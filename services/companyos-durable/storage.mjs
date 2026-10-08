@@ -79,7 +79,21 @@ export async function prepareSessionStorage(config, warn = console.error) {
     if (!await exists(config.storagePath)) throw new Error(guidance);
     warn(`companyos: ${guidance} Choose a separate COMPANYOS_SESSION if the destination already contains history.`);
   }
-  return acquireStorageOwnership(config.storagePath, config.memoryPath ? [config.memoryPath] : []);
+  const release = await acquireStorageOwnership(config.storagePath, config.memoryPath ? [config.memoryPath] : []);
+  try {
+    await assertNoPendingImport(config);
+    if (config.memoryPath && !await exists(config.storagePath) && await exists(config.memoryPath)) {
+      throw new Error("OptChat memory exists without its conversation database. Restore the complete session before opening; history retained.");
+    }
+    return release;
+  }
+  catch (error) { release(); throw error; }
+}
+
+export async function assertNoPendingImport(config) {
+  if (await exists(`${config.storagePath}.importing.json`)) {
+    throw new Error("Durable history import is incomplete. Run node main.mjs --recover-import before opening this session. History retained.");
+  }
 }
 
 // SQLite backup includes committed WAL contents. Publish without overwriting
@@ -91,6 +105,7 @@ export async function importSessionStorage(config, sourcePath) {
   const temporary = join(dirname(config.storagePath), `.import-${randomUUID()}.sqlite`);
   let database;
   try {
+    await assertNoPendingImport(config);
     if (await exists(config.storagePath)) throw new Error("Destination already contains history; select a new COMPANYOS_SESSION or COMPANYOS_STORAGE. Nothing was overwritten.");
     database = new DatabaseSync(source, { readOnly: true });
     // Bound import to the pinned Pi Durable schema, rather than silently

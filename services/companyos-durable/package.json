@@ -4,9 +4,10 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.19.0" },
-  "description": "companyos terminal chat on Pi Durable — one durable, host-owned session that survives restarts",
+  "description": "Shared Pi Durable and OptChat runtime with normal-machine terminal and HTTP hosts",
   "scripts": {
     "chat": "node main.mjs",
+    "serve": "node server.mjs",
     "test": "node --test *.test.mjs"
   },
   "dependencies": {
