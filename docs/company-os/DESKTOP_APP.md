@@ -86,9 +86,12 @@ desktop as working out of the box:
   redirects. A server without this route fails the check; the route ships on
   this branch.
 - **Credentials are plain files with full authority.** The person's credentials
-  are plain files with full authority, and one master RPC token guards the local
-  engine. Any same-user agent can act, including deciding approvals, as the
-  person.
+  are plain mode-600 files, and one RPC token file guards the local engine. Any
+  same-user agent can read that token and act as the person, including
+  answering permission prompts. On the desktop branch, children no longer
+  inherit credential environment variables, and the device relay refuses
+  Company OS, terminal and project-action methods. Keychain storage, a UI-only
+  decision capability and agent sandboxing are still open.
 
 The source-checkout connect path (one credentials home, desktop-agent run
 admission, recovery messages that say what is actually wrong) is fixed on the
