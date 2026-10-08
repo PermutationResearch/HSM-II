@@ -165,4 +165,7 @@ touch "${TMP_DIR}/release-A"
 wait "${pids[@]}"
 pids=()
 
+# Include the sandbox process-probe regression in this public test entry point.
+bash "${ROOT}/scripts/build-queue-permission.test.sh"
+
 printf 'build-queue contract passed\n'
