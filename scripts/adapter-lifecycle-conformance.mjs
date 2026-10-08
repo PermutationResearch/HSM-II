@@ -46,16 +46,14 @@ for (const [manifestId, shimId, adapterName, sourceId] of providerIds) {
     `${sourceId} has no executable adapter lifecycle`);
 }
 
-for (const phase of ['validate_manifest', 'AdapterSession', 'session.finish()', 'ingest_vendor_mcp_evidence']) {
+for (const phase of ['validate_manifest', 'AdapterSession', 'session.finish()', 'ingest_vendor_mcp_evidence', 'close_run']) {
   requireMatch(`${loaded.vendorHost}\n${loaded.vendorRuntime}`, new RegExp(phase.replace(/[.()]/g, '\\$&')),
     `vendor host is missing ${phase}`);
 }
-for (const field of [
-  'HSM_VENDOR_MCP_EVIDENCE_FILE',
-  'HSM_VENDOR_MCP_COMPANY_ID',
-  'HSM_VENDOR_MCP_RUN_ID',
-  'HSM_VENDOR_MCP_ATTEMPT_ID',
-]) requireMatch(loaded.vendorShim, new RegExp(field), `shim is missing ${field}`);
+// Vendor MCP evidence is journaled by the executor and collected by the host;
+// the model-reachable shim must not hand the MCP server an evidence file.
+assert.doesNotMatch(loaded.vendorShim, /HSM_VENDOR_MCP_/,
+  'shim must not configure model-side MCP evidence');
 
 for (const operation of ['initialize', 'tools/list', 'tools/call']) {
   requireMatch(loaded.mcpProtocol, new RegExp(operation.replace('/', '\\/')), `MCP protocol is missing ${operation}`);
@@ -82,8 +80,8 @@ const adapters = [
       `vendor host contains ${sourceId}`,
       `shim contains ${shimId}: ${adapterName}Adapter`,
       `${sourceId} source matches translate|buildArgv|prepare`,
-      'combined vendor host/runtime contains validate_manifest, AdapterSession, session.finish(), ingest_vendor_mcp_evidence',
-      'shim contains HSM_VENDOR_MCP_EVIDENCE_FILE, HSM_VENDOR_MCP_COMPANY_ID, HSM_VENDOR_MCP_RUN_ID, HSM_VENDOR_MCP_ATTEMPT_ID',
+      'combined vendor host/runtime contains validate_manifest, AdapterSession, session.finish(), ingest_vendor_mcp_evidence, close_run',
+      'shim does not contain HSM_VENDOR_MCP_',
     ],
   })),
   {

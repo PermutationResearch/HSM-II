@@ -472,11 +472,16 @@ fn executor_mcp_script_root(script: &Path) -> Result<PathBuf, String> {
 impl ExecutorMcp {
     /// Register a short-lived executor capability for one host-selected clone.
     /// The host control bearer never crosses into the vendor process.
+    ///
+    /// `ttl_ms` bounds the capability to the run's own deadline, so a revoke
+    /// that fails (or a cancelled run that never reaches it) leaves a token
+    /// that dies with the run rather than at the executor's ceiling.
     pub async fn register_run(
         &self,
         company_id: Uuid,
         run_id: Uuid,
         workspace_root: &Path,
+        ttl_ms: u64,
     ) -> Result<String, String> {
         let mut token_bytes = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut token_bytes);
@@ -497,6 +502,7 @@ impl ExecutorMcp {
                 "companyId": company_id,
                 "runId": run_id,
                 "workspaceRoot": workspace_root.to_string_lossy(),
+                "ttlMs": ttl_ms,
             }))
             .send()
             .await

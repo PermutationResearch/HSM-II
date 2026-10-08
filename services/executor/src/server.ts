@@ -86,9 +86,11 @@ import type {
 import { PersistentPythonSessionRegistry, PythonSessionError } from './python-sessions.js';
 import {
   runCapabilities,
+  runEvidenceRecord,
   runScopedExecuteRequest,
   type RunCapability,
 } from './run-capabilities.js';
+import type { ExecutorToolResultPayload } from './mcp-response.js';
 
 const PORT = parseInt(process.env['HSM_EXECUTOR_PORT'] ?? '3849', 10);
 const HOST = process.env['HSM_EXECUTOR_HOST'] ?? '127.0.0.1';
@@ -204,13 +206,26 @@ async function handleExecute(
     return;
   }
 
-  const result = await runExecutionWithEvidence(
-    execReq,
-    (scopedRequest, evidenceToken, terminalSignal, recordSandbox, recordCleanup) =>
-      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox, recordCleanup),
-    executionEvidence,
-    { terminalAbortSupported: sandboxSupportsHostTermination() },
-  );
+  // A run-token execution is journaled by the executor itself; the caller
+  // never writes its own evidence (see run-capabilities.ts).
+  runCapability?.evidence.begin();
+  let result: Awaited<ReturnType<typeof runExecutionWithEvidence>>;
+  try {
+    result = await runExecutionWithEvidence(
+      execReq,
+      (scopedRequest, evidenceToken, terminalSignal, recordSandbox, recordCleanup) =>
+        executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox, recordCleanup),
+      executionEvidence,
+      { terminalAbortSupported: sandboxSupportsHostTermination() },
+    );
+  } catch (error) {
+    runCapability?.evidence.abandon();
+    throw error;
+  }
+  if (runCapability) {
+    const delivered = JSON.parse(JSON.stringify(result)) as ExecutorToolResultPayload;
+    runCapability.evidence.finish(runEvidenceRecord(runCapability, delivered));
+  }
 
   if (result.status === 'waiting_for_interaction' && result.interaction) {
     // Store for re-run
@@ -443,6 +458,18 @@ export function startServer(): http.Server {
         }
         runCapabilities.revoke(body.token);
         json(res, 200, { revoked: true });
+      } else if (method === 'POST' && url === '/runs/close') {
+        const body = JSON.parse(await readBody(req)) as { token?: string };
+        if (!body.token || !/^[0-9a-f]{64}$/i.test(body.token)) {
+          json(res, 400, { code: 'invalid_run_capability', error: 'run token is invalid' });
+          return;
+        }
+        const evidence = runCapabilities.close(body.token);
+        if (!evidence) {
+          json(res, 404, { code: 'unknown_run_capability', error: 'run capability is unknown, expired, or closed' });
+          return;
+        }
+        json(res, 200, evidence);
       } else if (method === 'POST' && url === '/shell/run') {
         await handleShellRun(req, res);
       } else if (method === 'POST' && url === '/shell/session/close') {
