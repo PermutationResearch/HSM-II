@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section } from "@earendil-works/pi-durable";
-import { capText } from "./memory.mjs";
+import { capText } from "./memory-core.mjs";
 import { DATE_DESCRIPTION, MASTER, VIEW_DOC, ZOOM_DESCRIPTION } from "./prompts.mjs";
 
 export const MEMORY_SETTINGS = Object.freeze({ compaction: { enabled: false } });
@@ -64,12 +64,7 @@ export function entryMessages(entry, cap) {
   return [];
 }
 
-/**
- * `beforeView()` (optional) runs once per run, before that run's view is built and
- * frozen: it may append messages to the log (the living-world sync). It must not
- * throw; a failure that does escape is reported and the run continues without it.
- */
-export function createMemoryLink({ memory, harness, conversation, beforeView, onError = (error) => console.error(`companyos memory: ${error.message}`) }) {
+export function createMemoryLink({ memory, harness, conversation, beforeView, resolveChild, onError = error => console.error(`companyos memory: ${error.message}`) }) {
   let line = Promise.resolve();
 
   /** Project entries after the cursor, up to `upTo` (inclusive) when given. Serialized. */
@@ -121,8 +116,12 @@ export function createMemoryLink({ memory, harness, conversation, beforeView, on
   }
 
   async function beforeRequest(request, api, context) {
-    if (api.conversationId !== conversation.id) return undefined;
     try {
+      if (api.conversationId !== conversation.id) {
+        if (!resolveChild) return undefined;
+        const child = await resolveChild(api.conversationId, context);
+        return await child.beforeRequest(request, api, context);
+      }
       return await freshContext(request, api, context);
     } catch (error) {
       if (api.signal.aborted) throw error;
@@ -172,14 +171,24 @@ export function createMemoryLink({ memory, harness, conversation, beforeView, on
     description: ZOOM_DESCRIPTION,
     parameters: Type.Object({ id: Type.Integer({ minimum: 0 }), n: Type.Integer({ minimum: 1 }) }),
     replay: "safe",
-    execute: async ({ id, n }) => ({ content: [{ type: "text", text: memory.zoom(id, n) }] }),
+    execute: async ({ id, n }, api, context) => {
+      const target = api.conversationId === conversation.id ? memory
+        : (await resolveChild?.(api.conversationId, context))?.memory;
+      if (!target) throw new Error("No memory for this conversation.");
+      return { content: [{ type: "text", text: target.zoom(id, n) }] };
+    },
   });
   const date = defineTool({
     name: "date",
     description: DATE_DESCRIPTION,
     parameters: Type.Object({ id: Type.Integer({ minimum: 0 }) }),
     replay: "safe",
-    execute: async ({ id }) => ({ content: [{ type: "text", text: memory.date(id) }] }),
+    execute: async ({ id }, api, context) => {
+      const target = api.conversationId === conversation.id ? memory
+        : (await resolveChild?.(api.conversationId, context))?.memory;
+      if (!target) throw new Error("No memory for this conversation.");
+      return { content: [{ type: "text", text: target.date(id) }] };
+    },
   });
 
   const extension = defineExtension({
@@ -189,5 +198,5 @@ export function createMemoryLink({ memory, harness, conversation, beforeView, on
     hooks: [hook(GenerationTask, { beforeRequest })],
   });
 
-  return { extension, catchUp, project };
+  return { extension, catchUp, project, beforeRequest, memory };
 }
