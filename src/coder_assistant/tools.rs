@@ -2553,6 +2553,25 @@ mod tests {
         APPROVAL_ENV_MUTEX.get_or_init(|| Mutex::new(()))
     }
 
+    /// Context whose runtime telemetry clears the Ouroboros SLO thresholds. The
+    /// gate reads these from `env_vars` and treats a missing value as 0.0, so a
+    /// test that expects a high-risk tool (`bash`, `write`) to run must supply them.
+    fn gate_ready_context(cwd: &std::path::Path) -> ToolContext {
+        let mut context = ToolContext {
+            cwd: cwd.to_path_buf(),
+            ..ToolContext::default()
+        };
+        for key in [
+            "HSM_COHERENCE",
+            "HSM_STABILITY",
+            "HSM_MEAN_TRUST",
+            "HSM_COUNCIL_CONFIDENCE",
+        ] {
+            context.env_vars.insert(key.into(), "0.9".into());
+        }
+        context
+    }
+
     /// Restores a previous env value (or unsets) on drop.
     struct EnvSet {
         key: String,
@@ -2670,10 +2689,7 @@ mod tests {
         let _env = approval_env_lock().lock().await;
         let _appr = approval_allow_keys(&["tool:bash@builtin"]);
         let workspace = tempfile::tempdir().expect("workspace");
-        let mut context = ToolContext {
-            cwd: workspace.path().to_path_buf(),
-            ..ToolContext::default()
-        };
+        let mut context = gate_ready_context(workspace.path());
         context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context
             .execution_policy
@@ -3159,10 +3175,7 @@ mod tests {
         link(outside.path(), "linked_dir");
         link(&outside.path().join("new.txt"), "dangling");
         link(&workspace.path().join("real.txt"), "alias");
-        let executor = ToolExecutor::with_context(ToolContext {
-            cwd: workspace.path().to_path_buf(),
-            ..ToolContext::default()
-        });
+        let executor = ToolExecutor::with_context(gate_ready_context(workspace.path()));
         executor
             .execute("read", &json!({ "path": "README.md" }))
             .await
@@ -3196,10 +3209,7 @@ mod tests {
         let _appr = approval_allow_keys(&["tool:write@builtin"]);
         let workspace = tempfile::tempdir().expect("workspace");
         std::fs::write(workspace.path().join("README.md"), "readme").expect("readme");
-        let executor = ToolExecutor::with_context(ToolContext {
-            cwd: workspace.path().to_path_buf(),
-            ..ToolContext::default()
-        });
+        let executor = ToolExecutor::with_context(gate_ready_context(workspace.path()));
         let args = json!({ "path": "out.txt", "content": "x" });
 
         let uninvestigated = executor.execute("write", &args).await;
@@ -3228,10 +3238,7 @@ mod tests {
         let _env = approval_env_lock().lock().await;
         let _appr = approval_allow_keys(&["tool:bash@builtin"]);
         let workspace = tempfile::tempdir().expect("workspace");
-        let mut context = ToolContext {
-            cwd: workspace.path().to_path_buf(),
-            ..ToolContext::default()
-        };
+        let mut context = gate_ready_context(workspace.path());
         context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context.execution_policy.secret_boundary.deny_secret_echo = false;
         context
