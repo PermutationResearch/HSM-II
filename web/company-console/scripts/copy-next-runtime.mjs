@@ -67,7 +67,9 @@ function copyDependencies(source, destination, ancestors, omitted = new Set()) {
   const manifest = JSON.parse(fs.readFileSync(path.join(source, "package.json"), "utf8"));
   const require = createRequire(path.join(source, "package.json"));
   const optional = manifest.optionalDependencies ?? {};
-  const dependencies = { ...manifest.dependencies, ...optional };
+  const peers = Object.fromEntries(Object.entries(manifest.peerDependencies ?? {})
+    .filter(([name]) => !manifest.peerDependenciesMeta?.[name]?.optional));
+  const dependencies = { ...peers, ...manifest.dependencies, ...optional };
   for (const name of Object.keys(dependencies)) {
     if (omitted.has(name)) continue;
     let installed;

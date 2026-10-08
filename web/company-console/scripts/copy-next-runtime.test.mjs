@@ -52,7 +52,7 @@ test("standalone retains Next's transitive runtime dependencies after build depe
     fs.writeFileSync(path.join(installed, "app-runtime/index.js"), "module.exports = 'retained app runtime';");
     fs.writeFileSync(path.join(installed, "next/package.json"), JSON.stringify({ name: "next", dependencies: { helper: "1" } }));
     fs.writeFileSync(path.join(installed, "next/index.js"), "module.exports = require('helper');");
-    fs.writeFileSync(path.join(installed, "helper/package.json"), JSON.stringify({ name: "helper", exports: { ".": "./index.js" }, dependencies: { leaf: "1" } }));
+    fs.writeFileSync(path.join(installed, "helper/package.json"), JSON.stringify({ name: "helper", exports: { ".": "./index.js" }, peerDependencies: { leaf: "1" } }));
     fs.writeFileSync(path.join(installed, "helper/index.js"), "module.exports = require('leaf');");
     fs.writeFileSync(path.join(installed, "leaf/package.json"), '{"name":"leaf"}');
     fs.writeFileSync(path.join(installed, "leaf/index.js"), "module.exports = 'retained leaf';");
