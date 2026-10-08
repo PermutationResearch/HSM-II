@@ -46,6 +46,10 @@ test("standalone retains Next's transitive runtime dependencies after build depe
     fs.mkdirSync(path.join(installed, "helper"), { recursive: true });
     fs.mkdirSync(path.join(installed, "leaf"), { recursive: true });
     fs.writeFileSync(path.join(app, "package.json"), "{}");
+    fs.mkdirSync(path.join(installed, "app-runtime"), { recursive: true });
+    fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({ dependencies: { next: "1", helper: "1", "app-runtime": "1" } }));
+    fs.writeFileSync(path.join(installed, "app-runtime/package.json"), '{"name":"app-runtime"}');
+    fs.writeFileSync(path.join(installed, "app-runtime/index.js"), "module.exports = 'retained app runtime';");
     fs.writeFileSync(path.join(installed, "next/package.json"), JSON.stringify({ name: "next", dependencies: { helper: "1" } }));
     fs.writeFileSync(path.join(installed, "next/index.js"), "module.exports = require('helper');");
     fs.writeFileSync(path.join(installed, "helper/package.json"), JSON.stringify({ name: "helper", exports: { ".": "./index.js" }, dependencies: { leaf: "1" } }));
@@ -56,6 +60,9 @@ test("standalone retains Next's transitive runtime dependencies after build depe
     fs.rmSync(app, { recursive: true });
     const deployedRequire = createRequire(path.join(standalone, "server.js"));
     assert.equal(deployedRequire("next"), "retained leaf");
+    assert.equal(deployedRequire("app-runtime"), "retained app runtime");
+    assert.equal(fs.realpathSync(path.join(standalone, "node_modules/next/node_modules/helper")),
+      fs.realpathSync(path.join(standalone, "node_modules/helper")), "owner references must share the canonical installed package instance");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

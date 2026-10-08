@@ -13,6 +13,7 @@ export function copyNextRuntime(appRoot, standaloneRoot) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.cpSync(source, destination, { recursive: true, dereference: true });
   copyNextRuntimeDependencies(appRoot, standaloneRoot);
+  copyAppRuntimeDependencies(appRoot, standaloneRoot);
 }
 
 function installedPackage(require, name) {
@@ -38,15 +39,37 @@ export function copyNextRuntimeDependencies(appRoot, standaloneRoot) {
   const require = createRequire(path.join(appRoot, "package.json"));
   const source = installedPackage(require, "next");
   const destination = path.join(standaloneRoot, "node_modules", "next");
-  copyDependencies(source, destination, new Map([[source, destination]]));
+  copyDependencies(source, destination, appPackages(appRoot, standaloneRoot));
 }
 
-function copyDependencies(source, destination, ancestors) {
+export function copyAppRuntimeDependencies(appRoot, standaloneRoot) {
+  // Next tracing can omit all dependencies when the entire node_modules tree
+  // lives outside the app. Retain the installed production dependency graph.
+  copyDependencies(appRoot, standaloneRoot, appPackages(appRoot, standaloneRoot), new Set(["next"]));
+}
+
+function appPackages(appRoot, standaloneRoot) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(appRoot, "package.json"), "utf8"));
+  const require = createRequire(path.join(appRoot, "package.json"));
+  const packages = new Map();
+  for (const name of Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies })) {
+    try {
+      packages.set(installedPackage(require, name), path.join(standaloneRoot, "node_modules", name));
+    } catch (error) {
+      if (!Object.hasOwn(manifest.optionalDependencies ?? {}, name) || error.code !== "MODULE_NOT_FOUND") throw error;
+    }
+  }
+  packages.set(installedPackage(require, "next"), path.join(standaloneRoot, "node_modules", "next"));
+  return packages;
+}
+
+function copyDependencies(source, destination, ancestors, omitted = new Set()) {
   const manifest = JSON.parse(fs.readFileSync(path.join(source, "package.json"), "utf8"));
   const require = createRequire(path.join(source, "package.json"));
   const optional = manifest.optionalDependencies ?? {};
   const dependencies = { ...manifest.dependencies, ...optional };
   for (const name of Object.keys(dependencies)) {
+    if (omitted.has(name)) continue;
     let installed;
     try {
       installed = installedPackage(require, name);
@@ -58,11 +81,12 @@ function copyDependencies(source, destination, ancestors) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.rmSync(target, { recursive: true, force: true });
     const ancestor = ancestors.get(installed);
-    if (ancestor) {
+    if (ancestor && ancestor !== target) {
       fs.symlinkSync(path.relative(path.dirname(target), ancestor), target);
       continue;
     }
     fs.cpSync(installed, target, { recursive: true, dereference: true });
-    copyDependencies(installed, target, new Map([...ancestors, [installed, target]]));
+    ancestors.set(installed, target);
+    copyDependencies(installed, target, ancestors);
   }
 }
