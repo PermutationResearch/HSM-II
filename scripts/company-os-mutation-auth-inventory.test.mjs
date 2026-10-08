@@ -308,6 +308,27 @@ test('gate fails closed when the agent-principal class loses its row-locked iden
   })
 })
 
+test('gate fails closed when the agent-principal lock routine stops taking its share lock', () => {
+  withFixture(({ fixture, patch }) => {
+    // D1 introduced named authority classes so daemons and admins are not forced through
+    // the generic delegation triple. A class must be as unforgiving as the triple it
+    // replaces: `require_company_agent_principal_tx` qualifies only while it still binds
+    // the presented token to a LIVE agent row under a share lock. That lock now lives in the
+    // SECURITY DEFINER routine because the runtime role cannot take it directly; remove the SQL
+    // proof the inventory actually validates. The identity can then be revoked between the check
+    // and mutation, so the class must stop qualifying and take its routes with it.
+    patch('migrations/20260806170000__claim_principal_lock_definer.sql', (source) => {
+      const routine = source.indexOf(
+        'CREATE OR REPLACE FUNCTION public.company_principal_agent_lock',
+      )
+      assert.ok(routine >= 0, 'company_principal_agent_lock migration must exist')
+      return source.slice(0, routine)
+        + source.slice(routine).replace('FOR SHARE OF token, agent', '')
+    })
+    assertGateRejects(fixture, 'revalidation class agent-principal no longer holds')
+  })
+})
+
 test('gate fails closed when the agent-principal class stops requiring a principal token', () => {
   withFixture(({ fixture, patch }) => {
     // The other half of the class: a transport bearer must not satisfy it. If the helper
