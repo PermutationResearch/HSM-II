@@ -28,6 +28,12 @@ test('backup restore proof exercises both scripts and verifies restored data', (
   assert.match(source, /trap/);
   assert.match(source, /DISPOSABLE_CLUSTERS/);
   assert.match(source, /system_identifier/);
+  for (const required of ['HSM_COMMAND_LEDGER_DATABASE_URL', 'HSM_COMPANY_ID', 'HSM_COMMAND_ACTOR', 'HSM_BACKUP_TEST_APPROVAL_COMMAND', 'HSM_COMMAND_APPROVAL_ID', 'HSM_COMMAND_IDEMPOTENCY_KEY']) {
+    assert.ok(source.includes(required), `restore drill requires ${required}`);
+  }
+  assert.match(source, /approval_status.*|consumed/);
+  assert.match(source, /succeeded.*replayed/);
+  assert.doesNotMatch(source, /INSERT INTO company_approval_requests/);
 });
 
 test('backup and restore scope canonical roles and propagate restore failures', () => {
@@ -141,7 +147,9 @@ test('should_verify_final_privileges_for_all_company_os_lanes_on_the_Fly_migrate
   assert.match(startupGate, /HSM_COMPANY_OS_MIGRATION_DATABASE_URL/);
   assert.match(startupGate, /HSM_COMPANY_OS_READ_ONLY_DATABASE_URL/);
   for (const lane of lanes) assert.match(startupGate, new RegExp(lane));
-  assert.match(infrastructureGate, /company-os-migration-allowlist/);
-  assert.match(dockerfile, /migrations\/\*\.sql/);
-  assert.match(dockerfile, /company-os-migration-allowlist/);
+  assert.match(infrastructureGate, /company-os-migration-provenance/);
+  assert.match(dockerfile, /COPY migrations \.\/migrations/);
+  assert.match(dockerfile, /verify-migration-release\.sh/);
+  assert.match(dockerfile, /HSM_VERIFIED_MIGRATION_MANIFEST/);
+  assert.match(dockerfile, /company-os-migration-provenance/);
 });

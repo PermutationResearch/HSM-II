@@ -68,7 +68,7 @@ export function GssScenePanel({ onRecordingReady, canRecord }: GssScenePanelProp
       (module) => {
         if (!cancelled) setGss(module);
       },
-      (error: unknown) => {
+      (error) => {
         if (!cancelled) setLoadError(error instanceof Error ? error.message : "The GSS compiler could not be loaded.");
       },
     );
@@ -125,7 +125,7 @@ export function GssScenePanel({ onRecordingReady, canRecord }: GssScenePanelProp
   const startRecording = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || !sourceIsValid || !settingsCheck.ok) return;
-    if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
+    if (!("MediaRecorder" in globalThis) || !("captureStream" in canvas)) {
       setRecording({ kind: "error", message: "This browser cannot record a canvas. Use a current Chrome, Edge, Firefox, or Safari." });
       return;
     }

@@ -713,11 +713,8 @@ test("Starter and beginner routes keep Lab behind Power/System surfaces", () => 
   const startPage = read("web/company-console/app/workspace/start/page.tsx");
   const onboarding = read("web/company-console/app/components/workspace/FirstRunOnboarding.tsx");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
-  const primaryNav = shell.slice(
-    shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    // WORKSPACE_NAV_MORE was deleted; the primary list is exactly its own array literal.
-    shell.indexOf("];", shell.indexOf("const WORKSPACE_NAV_PRIMARY")),
-  );
+  const primaryNav = /const WORKSPACE_NAV_PRIMARY[^=]*=\s*(\[[\s\S]*?\]);/.exec(shell)?.[1];
+  assert.ok(primaryNav, "the primary navigation declaration must be found");
 
   [startPage, onboarding, primaryNav].forEach((source, index) => {
     for (const term of ["Lab", "GEPA", "RLM", "runtime mesh", "trace router", "frontier"]) {
@@ -818,11 +815,6 @@ test("workspace files expose research-backed document provenance gates", () => {
   const fileSystem = read("web/company-console/app/components/ui/file-system.tsx");
   const workspaceFilesApi = read("src/company_os/workspace_files.rs");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
-  const _primaryNav = shell.slice(
-    shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
-    // WORKSPACE_NAV_MORE was deleted; the primary list is exactly its own array literal.
-    shell.indexOf("];", shell.indexOf("const WORKSPACE_NAV_PRIMARY")),
-  );
 
   ["Classificator", "Splitter", "Parser", "Extraction", "Validator"].forEach((stage) => {
     assert.match(files, new RegExp(stage), `document pipeline stage missing ${stage}`);

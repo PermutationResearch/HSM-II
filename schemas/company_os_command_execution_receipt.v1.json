@@ -173,6 +173,14 @@
         }
       ]
     },
+    "stdout_truncated": {
+      "type": "boolean",
+      "description": "Captured stdout exceeded the retained byte limit; result_digest covers the entire drained stream."
+    },
+    "stderr_truncated": {
+      "type": "boolean",
+      "description": "Captured stderr exceeded the retained byte limit."
+    },
     "error": {
       "type": [
         "string",

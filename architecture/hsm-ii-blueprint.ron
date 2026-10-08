@@ -1,7 +1,7 @@
 (
     schema_version: 1,
     title: "HSM-II Unified Architecture Blueprint",
-    summary: "One organism. One world model (HyperStigmergicMorphogenesis). Every subsystem — Council, RLM, Paperclip, PersonalAgent, Federation, Tools, CompanyOS — is now a layer or method inside the same living hypergraph.",
+    summary: "Research blueprint for the HyperStigmergicMorphogenesis world model and optional bridges. Company OS product authority and durable company state live in Postgres; docs/company-os/CANONICAL_PRODUCT_PATH.md defines the product contract. These research layers are not required by the canonical product path.",
     layers: [
         (
             id: "world-model",
@@ -30,7 +30,7 @@
         (
             id: "intelligence",
             name: "Intelligence Layer (Paperclip)",
-            responsibility: "Company OS orchestration, goals, DRIs, signals, capabilities, living organization runtime. This is the IN-MEMORY runtime brain (not the durable Postgres store). Can be used standalone or bridged to Company OS.",
+            responsibility: "Optional research orchestration, goals, signals and in-process intelligence. A bridge may supply advisory context; canonical Company OS authorization and durable state remain in Postgres.",
             key_abstraction: "IntelligenceLayer",
             lives_inside: "World Model",
             code_modules: ["paperclip/", "company_os/"],
@@ -109,9 +109,9 @@
         (
             id: "personal-company-loop",
             name: "Personal / Company Loop",
-            description: "PersonalAgent or CompanyOS directly reads/writes the shared world model",
+            description: "PersonalAgent or an explicitly enabled research bridge reads/writes the research world model",
             steps: [
-                "PersonalAgent.heartbeat() or CompanyOS task",
+                "PersonalAgent.heartbeat() or an explicit research bridge",
                 "Direct access to HyperStigmergicMorphogenesis",
                 "Memory / Goal / DRI updates",
                 "Tool execution + feedback to Dream",
@@ -133,12 +133,12 @@
     dual_company_layers: r#"**Two distinct company layers (deliberately separate):**
 
 1. **Company OS (PostgreSQL)** — multi-tenant workspace
-   This is the Paperclip-class control plane: companies, goals, tasks, workforce agents, skills, spend, onboarding, etc. It lives in src/company_os/ and is optional.
+   This is the Paperclip-class control plane: companies, goals, tasks, workforce agents, skills, spend, onboarding, etc. It lives in src/company_os/ and is the canonical Company OS product control plane.
    Turned on with HSM_COMPANY_OS_DATABASE_URL pointing at Postgres; migrations run on startup.
    HTTP surface (via the console server): routes like /api/company/companies, /api/company/companies/:id/tasks, etc.
    If Postgres isn't configured → clear "not configured" error.
 
-2. **Paperclip IntelligenceLayer (in-process)** — runtime intelligence
+2. **Paperclip IntelligenceLayer (in-process)** — optional research intelligence
    Lives inside HyperStigmergicMorphogenesis as in-memory state (goals, DRIs, capabilities, signals).
    Exposed as /api/paperclip/*.
    Can be seeded from a template but is not automatically one row per Postgres company unless you wire it.

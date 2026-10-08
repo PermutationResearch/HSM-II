@@ -519,7 +519,7 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
                 <select
                   id="ca-visibility"
                   value={acctVisibility}
-                  onChange={(event) => setAcctVisibility(event.target.value as "member" | "company_shared")}
+                  onChange={(event) => setAcctVisibility(event.target.value === "company_shared" ? "company_shared" : "member")}
                   className="h-9 w-full rounded-md border border-admin-border bg-background px-3 text-sm"
                 >
                   <option value="member">Member-owned · grant agents individually</option>

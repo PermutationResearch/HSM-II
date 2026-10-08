@@ -17,4 +17,4 @@ done
 
 cd "$console" || exit 1
 NODE_OPTIONS='--experimental-strip-types --disable-warning=ExperimentalWarning' \
-  exec node_modules/.bin/oxlint --config oxlint.config.mjs "$@"
+  exec node ../../scripts/hooks/console-oxlint.mjs "$@"

@@ -8,7 +8,7 @@ Until that inventory and exact-candidate proof exist, TM-03 in the
 [Company OS system threat and abuse model](company-os-threat-model.md) is the
 release posture: shared multi-tenant serving remains closed.
 
-## Current inventory (2026-10-03, migration head `20261003210000`)
+## Current inventory (2026-10-07, migration head `20261005010000`)
 
 The statements below come from a generated inventory, not from this plan.
 `scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
@@ -24,17 +24,16 @@ silently go stale the way the 2026-05 table below did.
 
 | Coverage class | Tables | Meaning today |
 |---|---:|---|
-| `enforced` | 206 | RLS enabled with a policy; 68 of them are also `FORCE` |
+| `enforced` | 214 | RLS enabled with a policy; 74 of them are also `FORCE` |
 | `structural_only` | 264 | `company_id` exists, PostgreSQL enforces nothing |
 | `derived_scope` | 3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
 | `rls_without_policy` | 0 | would be an accidental deny-all |
 | `policy_without_rls` | 0 | would be an inert policy |
 
-Total: 473 scoped tables of 497 public tables. Generated from an isolated
+Total: 481 scoped tables of 505 public tables. Generated from an isolated
 five-role release lane migrated from an empty database, not from a shared
-working database. The `20261003210000` head (a nullable `agent_channels.archived_at`
-column) was applied as `hsm_company_migration_owner` to a template copy of that
-`20261003010000` lane; the regenerated table entries are unchanged.
+working database. This inventory is historical evidence from the recorded migration
+head; it must be regenerated for the integrated release candidate.
 
 What `enforced` means now, and how it differs from the plan below:
 
@@ -64,9 +63,9 @@ What `enforced` means now, and how it differs from the plan below:
 
 The gap this inventory makes explicit: the 264 `structural_only` tables
 (the 2026-05 baseline plus the tables added since) are isolated only by each
-handler's `WHERE` clause. 214 of them accept `INSERT`, `UPDATE`, or `DELETE`
-from at least one runtime lane, and 9 have a nullable `company_id`
-(`company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_flywheel_exploration_kill_receipts`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `host_cli_auth_exchanges`, `human_access_events`). That, plus everything the inventory does not see, is
+handler's `WHERE` clause. 213 of them accept `INSERT`, `UPDATE`, or `DELETE`
+from at least one runtime lane, and 8 have a nullable `company_id`
+(`company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `host_cli_auth_exchanges`, `human_access_events`). That, plus everything the inventory does not see, is
 what TM-03 calls unproven.
 
 ### Adversarial database-layer probes

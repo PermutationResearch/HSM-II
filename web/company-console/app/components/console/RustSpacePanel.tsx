@@ -6,48 +6,14 @@ import { Check, Copy, HardDrive, RefreshCw } from "lucide-react";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { getConsoleApiBase } from "@/app/lib/console-api-base";
 
-type StorageEntry = {
-  id: string;
-  label: string;
-  kind: "rebuildable" | "offline-cache" | "toolchains" | string;
-  path_hint: string;
-  exists: boolean;
-  bytes: number;
-  files: number;
-  directories: number;
-  visited_entries: number;
-  unreadable_entries: number;
-  complete: boolean;
-  available_bytes: number | null;
-};
+import { parseRustSpaceReport, readInventoryResponse } from "@/app/lib/operator-inventory-model";
 
-type RustSpaceReport = {
-  schema: "hsm.company_os.rust_space.v1";
-  available: boolean;
-  reason?: string;
-  generated_at: string;
-  workspace?: {
-    label: string;
-    path_hint: string;
-    target_directory: string;
-  };
-  entries: StorageEntry[];
-  running_rust_processes?: number | null;
-  cleanup: {
-    available: boolean;
-    reason?: string | null;
-    command?: string | null;
-    estimated_bytes?: number;
-    target_directory?: string;
-  };
-};
-
-const ENTRY_GUIDANCE: Record<string, string> = {
+const ENTRY_GUIDANCE = new Map<string, string>(Object.entries({
   "workspace-target": "Build outputs. Cargo can recreate these; the next build will take longer.",
   "cargo-registry": "Downloaded crates. Keeping these supports offline builds and avoids repeat downloads.",
   "cargo-git": "Git dependencies. Keeping these supports offline builds and avoids repeat clones.",
   "rustup-toolchains": "Installed compilers and components. Removing one can break workspaces pinned to it.",
-};
+}));
 
 function formatBytes(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "Unknown";
@@ -71,7 +37,7 @@ function useRustSpace(apiBase: string, companyId: string | null) {
         { cache: "no-store" },
       );
       if (!response.ok) throw new Error(`Rust space inventory ${response.status}`);
-      return response.json() as Promise<RustSpaceReport>;
+      return parseRustSpaceReport(await readInventoryResponse(response));
     },
     enabled: !!companyId,
     refetchOnWindowFocus: false,
@@ -118,7 +84,6 @@ export function RustSpacePanel() {
     );
   }
 
-  const target = data.entries.find((entry) => entry.id === "workspace-target");
   const isReviewed = reviewedAt === data.generated_at;
   const cleanupCommand = data.cleanup.command;
 
@@ -164,7 +129,7 @@ export function RustSpacePanel() {
                     <span className="text-[10px] uppercase tracking-wide text-amber-500">Rebuildable</span>
                   ) : null}
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">{ENTRY_GUIDANCE[entry.id]}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{ENTRY_GUIDANCE.get(entry.id)}</p>
                 <p className="mt-1 font-mono text-[11px] text-muted-foreground">{entry.path_hint}</p>
                 {!entry.complete || entry.unreadable_entries > 0 ? (
                   <p className="mt-1 text-xs text-amber-500">

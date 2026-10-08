@@ -35,6 +35,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -109,6 +110,8 @@ pub struct CommandOutput {
     pub streamed: bool,
     pub exit_status: Option<i32>,
     pub timed_out: bool,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
     /// Evidence emitted by the trusted executor for this attempt. The runner
     /// aggregates it across retries; it never infers business side effects
     /// from a declared policy or invents a cost when the executor did not
@@ -127,6 +130,8 @@ impl CommandOutput {
             streamed: false,
             exit_status: Some(status),
             timed_out: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
             observed_side_effects: Vec::new(),
             cost: None,
         }
@@ -234,6 +239,8 @@ where
             observed_side_effects: Vec::new(),
             cost: None,
             result_digest: None,
+            stdout_truncated: false,
+            stderr_truncated: false,
             error: None,
         };
 
@@ -387,6 +394,8 @@ where
             .stdout_digest
             .clone()
             .or_else(|| (!final_output.streamed).then(|| digest_bytes(&final_output.stdout)));
+        receipt.stdout_truncated = final_output.stdout_truncated;
+        receipt.stderr_truncated = final_output.stderr_truncated;
         receipt.error = error;
         self.finish(receipt, final_output, stopwatch, context.company_id)
     }
@@ -537,6 +546,8 @@ fn empty_output() -> CommandOutput {
         streamed: false,
         exit_status: None,
         timed_out: false,
+        stdout_truncated: false,
+        stderr_truncated: false,
         observed_side_effects: Vec::new(),
         cost: None,
     }
@@ -1035,6 +1046,8 @@ impl Dispatcher {
     }
 }
 
+/// Governed process execution requires Unix process groups and cancellable pipes.
+/// Other platforms fail before spawning a command.
 pub struct ProcessExecutor {
     repository_root: PathBuf,
     cargo_program: String,
@@ -1151,6 +1164,7 @@ impl ProcessExecutor {
 
 impl CommandExecutor for ProcessExecutor {
     fn prepare(&self, target: &CommandTarget, timeout: Duration) -> Result<PreparedCommand> {
+        require_supported_process_platform()?;
         let manifest = self.manifest_for(&target.typed_target)?;
         let mut command = Command::new(&self.cargo_program);
         command
@@ -1180,6 +1194,7 @@ impl CommandExecutor for ProcessExecutor {
     }
 
     fn execute(&self, prepared: &PreparedCommand, timeout: Duration) -> Result<CommandOutput> {
+        require_supported_process_platform()?;
         let mut command = Command::new(&prepared.program);
         command
             .args(&prepared.argv)
@@ -1193,24 +1208,37 @@ impl CommandExecutor for ProcessExecutor {
     }
 }
 
+fn require_supported_process_platform() -> Result<()> {
+    #[cfg(not(unix))]
+    bail!("governed process execution requires Unix process groups and cancellable pipes");
+    #[cfg(unix)]
+    Ok(())
+}
+
 fn run_process(command: &mut Command, timeout: Duration) -> Result<CommandOutput> {
     configure_process_group(command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
-    let stdout_reader = read_pipe_in_thread(child.stdout.take());
-    let stderr_reader = read_pipe_in_thread(child.stderr.take());
-    let started = Instant::now();
-    let (status, timed_out) = loop {
-        if let Some(status) = child.try_wait()? {
-            break (status, false);
-        }
-        if started.elapsed() >= timeout {
-            terminate_process_group(&mut child);
-            let status = child.wait()?;
-            break (status, true);
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    if let Err(error) = configure_nonblocking_pipe(stdout.as_ref())
+        .and_then(|_| configure_nonblocking_pipe(stderr.as_ref()))
+    {
+        terminate_process_group(&mut child);
+        let _ = child.wait();
+        return Err(error);
+    }
+    let stdout_reader = read_pipe_in_thread(stdout, stop.clone());
+    let stderr_reader = read_pipe_in_thread(stderr, stop.clone());
+    let (status, timed_out) = wait_for_process_and_pipes(
+        &mut child,
+        timeout,
+        &stdout_reader,
+        &stderr_reader,
+        &stop,
+        &mut [],
+    )?;
     let stdout = stdout_reader
         .join()
         .map_err(|_| anyhow!("command stdout reader panicked"))??;
@@ -1218,9 +1246,11 @@ fn run_process(command: &mut Command, timeout: Duration) -> Result<CommandOutput
         .join()
         .map_err(|_| anyhow!("command stderr reader panicked"))??;
     Ok(CommandOutput {
-        stdout,
-        stderr,
-        stdout_digest: None,
+        stdout: stdout.bytes,
+        stderr: stderr.bytes,
+        stdout_digest: Some(stdout.digest),
+        stdout_truncated: stdout.truncated,
+        stderr_truncated: stderr.truncated,
         streamed: false,
         exit_status: status.code(),
         timed_out,
@@ -1232,37 +1262,203 @@ fn run_process(command: &mut Command, timeout: Duration) -> Result<CommandOutput
 fn run_streaming_process(command: &mut Command, timeout: Duration) -> Result<CommandOutput> {
     configure_process_group(command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Host stdout/stderr may themselves be pipes with a stalled consumer.
+    // Owned forwarding processes isolate those blocking writes; the reader
+    // threads write only to private nonblocking pipes and can always cancel.
+    #[cfg(unix)]
+    let mut forwarders = vec![
+        OutputForwarder::spawn(false)?,
+        OutputForwarder::spawn(true)?,
+    ];
+    #[cfg(not(unix))]
+    let mut forwarders = Vec::new();
     let mut child = command.spawn()?;
-    let stdout_reader = stream_pipe_in_thread(child.stdout.take(), io::stdout());
-    let stderr_reader = stream_pipe_in_thread(child.stderr.take(), io::stderr());
-    let started = Instant::now();
-    let (status, timed_out) = loop {
-        if let Some(status) = child.try_wait()? {
-            break (status, false);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    if let Err(error) = configure_nonblocking_pipe(stdout.as_ref())
+        .and_then(|_| configure_nonblocking_pipe(stderr.as_ref()))
+    {
+        terminate_process_group(&mut child);
+        let _ = child.wait();
+        return Err(error);
+    }
+    #[cfg(unix)]
+    let stdout_writer = forwarders[0]
+        .child
+        .stdin
+        .take()
+        .expect("forwarder stdin is piped");
+    #[cfg(unix)]
+    let stderr_writer = forwarders[1]
+        .child
+        .stdin
+        .take()
+        .expect("forwarder stdin is piped");
+    #[cfg(not(unix))]
+    let stdout_writer = io::stdout();
+    #[cfg(not(unix))]
+    let stderr_writer = io::stderr();
+    let stdout_reader = stream_pipe_in_thread(stdout, stdout_writer, stop.clone());
+    let stderr_reader = stream_pipe_in_thread(stderr, stderr_writer, stop.clone());
+    let completion = wait_for_process_and_pipes(
+        &mut child,
+        timeout,
+        &stdout_reader,
+        &stderr_reader,
+        &stop,
+        &mut forwarders,
+    );
+    // Join both readers even when one reports an error; no spawned writer may
+    // outlive the completion seam exposed by CommandExecutor::execute.
+    let stdout_result = stdout_reader.join();
+    let stderr_result = stderr_reader.join();
+    let (status, timed_out) = completion?;
+    let stdout_digest =
+        stdout_result.map_err(|_| anyhow!("command stdout streaming reader panicked"))??;
+    stderr_result.map_err(|_| anyhow!("command stderr streaming reader panicked"))??;
+    if !timed_out {
+        for forwarder in &mut forwarders {
+            let status = forwarder.child.wait()?;
+            if !status.success() {
+                bail!("command output forwarder failed: {status}");
+            }
         }
-        if started.elapsed() >= timeout {
-            terminate_process_group(&mut child);
-            let status = child.wait()?;
-            break (status, true);
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let stdout_digest = stdout_reader
-        .join()
-        .map_err(|_| anyhow!("command stdout streaming reader panicked"))??;
-    stderr_reader
-        .join()
-        .map_err(|_| anyhow!("command stderr streaming reader panicked"))??;
+    }
     Ok(CommandOutput {
         stdout: Vec::new(),
         stderr: Vec::new(),
         stdout_digest: Some(stdout_digest),
+        stdout_truncated: false,
+        stderr_truncated: false,
         streamed: true,
         exit_status: status.code(),
         timed_out,
         observed_side_effects: Vec::new(),
         cost: None,
     })
+}
+
+/// A private process owns the potentially blocking host-descriptor write.
+/// Its stdin is the only descriptor set nonblocking; global stdout/stderr
+/// flags are never changed. RAII also reaps helpers on spawn/setup errors.
+struct OutputForwarder {
+    child: Child,
+}
+
+impl OutputForwarder {
+    #[cfg(unix)]
+    fn spawn(stderr: bool) -> Result<Self> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let mut command = Command::new("/bin/cat");
+        command.stdin(Stdio::piped()).stderr(Stdio::null());
+        if stderr {
+            let descriptor = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 0) };
+            if descriptor < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            // fcntl returned a fresh owned descriptor, including when the
+            // original host stderr is not managed by a Rust stdio handle.
+            command.stdout(Stdio::from(unsafe { OwnedFd::from_raw_fd(descriptor) }));
+        } else {
+            command.stdout(Stdio::inherit());
+        }
+        configure_process_group(&mut command);
+        let forwarder = Self {
+            child: command.spawn().context("spawn command output forwarder")?,
+        };
+        configure_nonblocking_pipe(forwarder.child.stdin.as_ref())?;
+        Ok(forwarder)
+    }
+}
+
+impl Drop for OutputForwarder {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            terminate_process_group(&mut self.child);
+            let _ = self.child.wait();
+        }
+    }
+}
+
+// A direct child exiting does not close pipes inherited by descendants.
+// Keep the deadline active until both readers reach EOF, and cancel reads on
+// timeout even if a descendant escaped the original process group.
+fn wait_for_process_and_pipes<A, B>(
+    child: &mut Child,
+    timeout: Duration,
+    stdout: &thread::JoinHandle<A>,
+    stderr: &thread::JoinHandle<B>,
+    stop: &AtomicBool,
+    forwarders: &mut [OutputForwarder],
+) -> Result<(std::process::ExitStatus, bool)> {
+    let started = Instant::now();
+    let mut status = None;
+    loop {
+        if status.is_none() {
+            status = match child.try_wait() {
+                Ok(status) => status,
+                Err(error) => {
+                    terminate_process_group(child);
+                    stop.store(true, Ordering::Release);
+                    let _ = child.wait();
+                    return Err(error.into());
+                }
+            };
+        }
+        let mut forwarders_finished = true;
+        for forwarder in &mut *forwarders {
+            match forwarder.child.try_wait() {
+                Ok(Some(_)) => {}
+                Ok(None) => forwarders_finished = false,
+                Err(error) => {
+                    stop.store(true, Ordering::Release);
+                    terminate_process_group(child);
+                    let _ = child.wait();
+                    return Err(error.into());
+                }
+            }
+        }
+        if let Some(status) = status {
+            if stdout.is_finished() && stderr.is_finished() && forwarders_finished {
+                return Ok((status, false));
+            }
+        }
+        if started.elapsed() >= timeout {
+            stop.store(true, Ordering::Release);
+            terminate_process_group(child);
+            for forwarder in &mut *forwarders {
+                terminate_process_group(&mut forwarder.child);
+            }
+            return Ok((
+                match status {
+                    Some(status) => status,
+                    None => child.wait()?,
+                },
+                true,
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn configure_nonblocking_pipe<R: std::os::fd::AsRawFd>(pipe: Option<&R>) -> Result<()> {
+    if let Some(pipe) = pipe {
+        let fd = pipe.as_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn configure_nonblocking_pipe<R>(_pipe: Option<&R>) -> Result<()> {
+    Ok(())
 }
 
 /// Run a governed terminal command with the user's actual terminal attached.
@@ -1369,6 +1565,8 @@ fn run_interactive_process(command: &mut Command, timeout: Duration) -> Result<C
         streamed: true,
         exit_status,
         timed_out,
+        stdout_truncated: false,
+        stderr_truncated: false,
         observed_side_effects: Vec::new(),
         cost: None,
     })
@@ -1382,7 +1580,10 @@ struct ForegroundTerminal {
 }
 
 #[cfg(unix)]
-#[expect(unsafe_code, reason = "terminal foreground and termios control via libc")]
+#[expect(
+    unsafe_code,
+    reason = "terminal foreground and termios control via libc"
+)]
 fn capture_foreground_terminal() -> Result<Option<ForegroundTerminal>> {
     let fd = libc::STDIN_FILENO;
     // SAFETY: isatty only inspects the descriptor number; an unopened fd returns 0.
@@ -1418,7 +1619,10 @@ fn capture_foreground_terminal() -> Result<Option<ForegroundTerminal>> {
 }
 
 #[cfg(unix)]
-#[expect(unsafe_code, reason = "terminal foreground and termios control via libc")]
+#[expect(
+    unsafe_code,
+    reason = "terminal foreground and termios control via libc"
+)]
 fn set_foreground_terminal_group(
     terminal: &ForegroundTerminal,
     process_group: libc::pid_t,
@@ -1432,7 +1636,10 @@ fn set_foreground_terminal_group(
 }
 
 #[cfg(unix)]
-#[expect(unsafe_code, reason = "terminal foreground and termios control via libc")]
+#[expect(
+    unsafe_code,
+    reason = "terminal foreground and termios control via libc"
+)]
 fn restore_foreground_terminal(terminal: &ForegroundTerminal) -> io::Result<()> {
     let foreground_result = set_foreground_terminal_group(terminal, terminal.foreground_group);
     let _blocked_sigttou = BlockSigttou::new()?;
@@ -1523,29 +1730,74 @@ fn terminate_process_group(child: &mut Child) {
     let _ = child.kill();
 }
 
-fn read_pipe_in_thread<R>(reader: Option<R>) -> thread::JoinHandle<Result<Vec<u8>>>
+/// Maximum retained bytes per captured stream; excess is drained and hashed.
+const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
+struct CapturedPipe {
+    bytes: Vec<u8>,
+    digest: String,
+    truncated: bool,
+}
+
+fn read_pipe_in_thread<R>(
+    reader: Option<R>,
+    stop: Arc<AtomicBool>,
+) -> thread::JoinHandle<Result<CapturedPipe>>
 where
     R: Read + Send + 'static,
 {
     thread::spawn(move || {
-        let Some(mut reader) = reader else {
-            return Ok(Vec::new());
-        };
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        let mut digest = Sha256::new();
+        let mut truncated = false;
+        if let Some(mut reader) = reader {
+            let mut buffer = [0u8; 8192];
+            while !stop.load(Ordering::Acquire) {
+                let read = match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                digest.update(&buffer[..read]);
+                let retained = read.min(CAPTURE_LIMIT - bytes.len());
+                bytes.extend_from_slice(&buffer[..retained]);
+                truncated |= retained < read;
+            }
+        }
+        Ok(CapturedPipe {
+            bytes,
+            digest: format!("sha256:{:x}", digest.finalize()),
+            truncated,
+        })
     })
 }
 
-fn stream_pipe_in_thread<R, W>(reader: Option<R>, writer: W) -> thread::JoinHandle<Result<String>>
+fn stream_pipe_in_thread<R, W>(
+    reader: Option<R>,
+    writer: W,
+    stop: Arc<AtomicBool>,
+) -> thread::JoinHandle<Result<String>>
 where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
 {
-    thread::spawn(move || stream_pipe(reader, writer))
+    thread::spawn(move || stream_pipe_cancellable(reader, writer, &stop))
 }
 
-fn stream_pipe<R, W>(reader: Option<R>, mut writer: W) -> Result<String>
+#[cfg(test)]
+fn stream_pipe<R: Read, W: Write>(reader: Option<R>, writer: W) -> Result<String> {
+    stream_pipe_cancellable(reader, writer, &AtomicBool::new(false))
+}
+
+fn stream_pipe_cancellable<R, W>(
+    reader: Option<R>,
+    mut writer: W,
+    stop: &AtomicBool,
+) -> Result<String>
 where
     R: Read,
     W: Write,
@@ -1555,13 +1807,36 @@ where
     };
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 8192];
-    loop {
-        let read = reader.read(&mut buffer)?;
+    while !stop.load(Ordering::Acquire) {
+        let read = match reader.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
         if read == 0 {
             break;
         }
         digest.update(&buffer[..read]);
-        writer.write_all(&buffer[..read])?;
+        let mut remaining = &buffer[..read];
+        while !remaining.is_empty() && !stop.load(Ordering::Acquire) {
+            match writer.write(remaining) {
+                Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero).into()),
+                Ok(written) => remaining = &remaining[written..],
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) if stop.load(Ordering::Acquire) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if !remaining.is_empty() {
+            break;
+        }
         writer.flush()?;
     }
     Ok(format!("sha256:{:x}", digest.finalize()))
@@ -1570,6 +1845,149 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Run only inside the owned subprocess below, whose host output pipes
+    // remain intentionally undrained until after the execution deadline.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "fixture executed by streaming_deadline_survives_host_backpressure"]
+    fn streaming_backpressure_child_fixture() {
+        let channel = std::env::var("HSM_TEST_STREAM_BACKPRESSURE_CHANNEL").unwrap();
+        let marker = std::env::var_os("HSM_TEST_STREAM_BACKPRESSURE_MARKER").unwrap();
+        fs::write(&marker, b"entered").unwrap();
+        let script = if channel == "stderr" {
+            "dd if=/dev/zero bs=8192 count=128 >&2 2>/dev/null"
+        } else {
+            "dd if=/dev/zero bs=8192 count=128 2>/dev/null"
+        };
+        let prepared = PreparedCommand {
+            program: "/bin/sh".into(),
+            argv: vec!["-c".into(), script.into()],
+            stdio: StdioMode::Streaming,
+        };
+        let started = Instant::now();
+        let output = ProcessExecutor::new(std::env::temp_dir())
+            .execute(&prepared, Duration::from_millis(150))
+            .unwrap();
+        assert!(
+            output.timed_out,
+            "saturated host {channel} must exhaust the command deadline"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "host {channel} backpressure escaped the deadline"
+        );
+        fs::write(&marker, b"completed").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_deadline_survives_host_backpressure() {
+        for channel in ["stdout", "stderr"] {
+            let marker =
+                std::env::temp_dir().join(format!("hsm-stream-backpressure-{}", Uuid::new_v4()));
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "tests::streaming_backpressure_child_fixture",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("HSM_TEST_STREAM_BACKPRESSURE_CHANNEL", channel)
+                .env("HSM_TEST_STREAM_BACKPRESSURE_MARKER", &marker)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut host = command.spawn().unwrap();
+            // Always drain and join before asserting, even when the old writer
+            // strands the subprocess. This releases its blocked Write and
+            // permits its normal child/process-group cleanup to complete.
+            thread::sleep(Duration::from_secs(2));
+            // The libtest summary may itself block after the API completes;
+            // observe the fixture's completion seam rather than process exit.
+            let completed_before_drain =
+                fs::read_to_string(&marker).unwrap_or_default() == "completed";
+            let stdout = host.stdout.take().unwrap();
+            let stderr = host.stderr.take().unwrap();
+            let stdout_drain = thread::spawn(move || io::copy(&mut { stdout }, &mut io::sink()));
+            let stderr_drain = thread::spawn(move || io::copy(&mut { stderr }, &mut io::sink()));
+            let status = host.wait().unwrap();
+            stdout_drain.join().unwrap().unwrap();
+            stderr_drain.join().unwrap().unwrap();
+            let completed = fs::read_to_string(&marker).unwrap_or_default() == "completed";
+            let _ = fs::remove_file(&marker);
+            assert!(
+                completed,
+                "streaming {channel} child fixture must actually run and finish its assertions"
+            );
+            assert!(
+                completed_before_drain,
+                "command deadline waited for host {channel} to drain"
+            );
+            assert!(
+                status.success(),
+                "public streaming {channel} fixture failed: {status}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn captured_descendant_pipes_remain_subject_to_deadline() {
+        let started = Instant::now();
+        let prepared = PreparedCommand {
+            program: "/bin/sh".into(),
+            argv: vec!["-c".into(), "sleep 2 & exit 0".into()],
+            stdio: StdioMode::Captured,
+        };
+        let output = ProcessExecutor::new(std::env::temp_dir())
+            .execute(&prepared, Duration::from_millis(100))
+            .unwrap();
+        assert!(output.timed_out, "inherited pipes must obey the deadline");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_descendant_pipes_remain_subject_to_deadline() {
+        let started = Instant::now();
+        let prepared = PreparedCommand {
+            program: "/bin/sh".into(),
+            argv: vec!["-c".into(), "sleep 2 & exit 0".into()],
+            stdio: StdioMode::Streaming,
+        };
+        let output = ProcessExecutor::new(std::env::temp_dir())
+            .execute(&prepared, Duration::from_millis(100))
+            .unwrap();
+        assert!(
+            output.timed_out,
+            "inherited streaming pipes must obey the deadline"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn captured_output_is_bounded_but_digest_covers_entire_stream() {
+        let expected_digest = digest_bytes(&vec![0u8; 513 * 8192]);
+        let prepared = PreparedCommand {
+            program: "/bin/sh".into(),
+            argv: vec!["-c".into(), "dd if=/dev/zero bs=8192 count=513 2>/dev/null; dd if=/dev/zero bs=8192 count=513 >&2 2>/dev/null".into()],
+            stdio: StdioMode::Captured,
+        };
+        let output = ProcessExecutor::new(std::env::temp_dir())
+            .execute(&prepared, Duration::from_secs(5))
+            .unwrap();
+        assert!(!output.timed_out);
+        assert_eq!(output.stdout.len(), CAPTURE_LIMIT);
+        assert_eq!(output.stderr.len(), CAPTURE_LIMIT);
+        assert!(output.stdout_truncated);
+        assert!(output.stderr_truncated);
+        assert_eq!(
+            output.stdout_digest.as_deref(),
+            Some(expected_digest.as_str())
+        );
+    }
 
     #[cfg(unix)]
     #[test]

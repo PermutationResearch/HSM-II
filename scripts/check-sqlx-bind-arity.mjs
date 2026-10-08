@@ -120,7 +120,7 @@ function maxPlaceholder(sql) {
 }
 
 // The statement span: from the call keyword to the first `;` at bracket depth
-// zero relative to the scan start, or to the closing brace of the enclosing
+// zero relative to the scan start (including match-arm commas), or to the closing brace of the enclosing
 // block (depth going negative) for tail expressions that end a function
 // without a semicolon — without that stop, a tail-expression site would
 // swallow the next function's query and mis-count its binds. A `,` at depth

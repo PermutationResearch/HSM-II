@@ -171,6 +171,15 @@ impl Auth {
         headers: &HeaderMap,
         scope: Scope,
     ) -> std::result::Result<String, Denied> {
+        self.authorize(headers, scope, true).await
+    }
+
+    pub async fn authorize(
+        &self,
+        headers: &HeaderMap,
+        scope: Scope,
+        consume: bool,
+    ) -> std::result::Result<String, Denied> {
         let token = headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
@@ -207,6 +216,9 @@ impl Auth {
         };
         if !scopes.contains(&scope) {
             return Err(Denied::Forbidden(scope));
+        }
+        if !consume {
+            return Ok(id);
         }
         let mut buckets = self
             .buckets
@@ -686,7 +698,7 @@ pub async fn v1_paper_trades(
     Query(query): Query<PaperQuery>,
 ) -> Response {
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
-    Json(json!({"trades": radar.paper_trades(limit), "note": PAPER_LEDGER_NOTE})).into_response()
+    Json(json!({"trades": radar.paper_trades(limit), "recovery_error": radar.paper_recovery_error(), "note": PAPER_LEDGER_NOTE})).into_response()
 }
 
 pub async fn record_paper_fill(
@@ -780,12 +792,12 @@ fn tools() -> Value {
         {
             "name": "record_paper_fill",
             "description": "Append one simulated partial or complete fill to a paper trade leg. This only records data; it never builds, signs, or submits an order. Unknown fees remain unknown.",
-            "inputSchema": {"type": "object", "properties": {"trade_id": {"type": "string"}, "leg_id": {"type": "string", "enum": ["buy", "sell"]}, "quantity_base": {"type": "string"}, "price_quote": {"type": "string"}, "fee_quote": {"type": ["string", "null"]}, "reported_at_unix_ms": {"type": ["integer", "null"]}, "source": {"type": ["string", "null"]}}, "required": ["trade_id", "leg_id", "quantity_base", "price_quote"], "additionalProperties": false}
+            "inputSchema": {"type": "object", "properties": {"event_id": {"type": "string", "minLength": 1, "maxLength": 256}, "trade_id": {"type": "string"}, "leg_id": {"type": "string", "enum": ["buy", "sell"]}, "quantity_base": {"type": "string"}, "price_quote": {"type": "string"}, "fee_quote": {"type": ["string", "null"]}, "reported_at_unix_ms": {"type": ["integer", "null"]}, "source": {"type": ["string", "null"]}}, "required": ["event_id", "trade_id", "leg_id", "quantity_base", "price_quote"], "additionalProperties": false}
         },
         {
             "name": "record_paper_funding",
             "description": "Append a signed funding cashflow to a paper perpetual leg (positive received, negative paid). Spot legs reject funding. This only records data and never submits orders.",
-            "inputSchema": {"type": "object", "properties": {"trade_id": {"type": "string"}, "leg_id": {"type": "string", "enum": ["buy", "sell"]}, "cashflow_quote": {"type": "string"}, "funding_rate": {"type": ["string", "null"]}, "reported_at_unix_ms": {"type": ["integer", "null"]}, "source": {"type": ["string", "null"]}}, "required": ["trade_id", "leg_id", "cashflow_quote"], "additionalProperties": false}
+            "inputSchema": {"type": "object", "properties": {"event_id": {"type": "string", "minLength": 1, "maxLength": 256}, "trade_id": {"type": "string"}, "leg_id": {"type": "string", "enum": ["buy", "sell"]}, "cashflow_quote": {"type": "string"}, "funding_rate": {"type": ["string", "null"]}, "reported_at_unix_ms": {"type": ["integer", "null"]}, "source": {"type": ["string", "null"]}}, "required": ["event_id", "trade_id", "leg_id", "cashflow_quote"], "additionalProperties": false}
         },
         {
             "name": "route_report",
@@ -877,7 +889,9 @@ fn call_tool(radar: &Radar, name: &str, arguments: &Value) -> std::result::Resul
                 .and_then(Value::as_u64)
                 .unwrap_or(100)
                 .clamp(1, 500) as usize;
-            Ok(json!({"trades": radar.paper_trades(limit), "note": PAPER_LEDGER_NOTE}))
+            Ok(
+                json!({"trades": radar.paper_trades(limit), "recovery_error": radar.paper_recovery_error(), "note": PAPER_LEDGER_NOTE}),
+            )
         }
         "record_paper_fill" => {
             let request =
@@ -1027,6 +1041,7 @@ fn mcp_response(outcome: std::result::Result<Option<Value>, (StatusCode, String)
 pub async fn mcp_gateway(
     radar: Arc<Radar>,
     upstream: Option<Arc<crate::gateway::Upstream>>,
+    auth: Option<Arc<Auth>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -1040,7 +1055,44 @@ pub async fn mcp_gateway(
     let header_version = headers
         .get("mcp-protocol-version")
         .and_then(|v| v.to_str().ok());
-    let outcome = handle_mcp(&radar, header_version, &message);
+    let paper_allowed = match &auth {
+        Some(auth) => auth.authorize(&headers, Scope::Paper, false).await.is_ok(),
+        None => true,
+    };
+    if message["method"] == "tools/call"
+        && matches!(
+            message.pointer("/params/name").and_then(Value::as_str),
+            Some("record_paper_fill" | "record_paper_funding")
+        )
+        && !paper_allowed
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(rpc_error(
+                &message["id"],
+                -32001,
+                "key lacks the Paper scope",
+                None,
+            )),
+        )
+            .into_response();
+    }
+    let mut outcome = handle_mcp(&radar, header_version, &message);
+    if !paper_allowed {
+        if let Ok(Some(reply)) = &mut outcome {
+            if let Some(list) = reply
+                .pointer_mut("/result/tools")
+                .and_then(Value::as_array_mut)
+            {
+                list.retain(|tool| {
+                    !matches!(
+                        tool["name"].as_str(),
+                        Some("record_paper_fill" | "record_paper_funding")
+                    )
+                });
+            }
+        }
+    }
     let (Some(upstream), Ok(Some(mut reply))) = (upstream, outcome.clone()) else {
         return mcp_response(outcome);
     };
@@ -1530,5 +1582,41 @@ mod tests {
         assert_eq!(summary["asset"], "JitoSOL");
         assert_eq!(summary["sizes_sol"], json!([10.0, 100.0]));
         assert_eq!(summary["capacity_usd"], 1_500.0);
+    }
+    #[tokio::test]
+    async fn mcp_only_keys_cannot_discover_or_call_paper_mutations() {
+        let radar = Radar::new(1, None, false);
+        let auth = Some(Arc::new(auth_with("secret", &[Scope::Mcp], 10)));
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"record_paper_fill","arguments":{}}});
+        let response = mcp_gateway(
+            radar.clone(),
+            None,
+            auth.clone(),
+            bearer("secret"),
+            request.to_string().into(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        let response = mcp_gateway(
+            radar,
+            None,
+            auth,
+            bearer("secret"),
+            request.to_string().into(),
+        )
+        .await;
+        let bytes = axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| !matches!(
+                tool["name"].as_str(),
+                Some("record_paper_fill" | "record_paper_funding")
+            )));
     }
 }

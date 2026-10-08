@@ -60,9 +60,9 @@ test("verified run route renders one server-authoritative run story", () => {
 
   assert.match(page, /VerifiedRunTimeline/);
   assert.match(index, /Run envelopes/);
-  // The index delegates row projection to VerifiedRunExplorer (2b9b1323); the envelope projection stays client-side there.
-  assert.match(index, /<VerifiedRunExplorer/);
-  assert.match(explorer, /buildVerifiedTaskRun/);
+  assert.match(index, /import \{ VerifiedRunExplorer \} from ["']@\/app\/components\/workspace\/VerifiedRunExplorer["']/);
+  assert.match(index, /<VerifiedRunExplorer runs=\{runs\} companySlug=\{companySlug\}/);
+  assert.match(explorer, /buildVerifiedTaskRun\(run, \[\]\)/);
   assert.match(client, /hsm\.company_os\.run_story\.v1/);
   assert.match(component, /RunStoryNodeTree/);
   assert.match(component, /RunStoryEvidenceRail/);

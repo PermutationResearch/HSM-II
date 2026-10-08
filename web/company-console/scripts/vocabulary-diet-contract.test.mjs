@@ -45,16 +45,17 @@ test("primary nav is exactly the four-step loop: Chat, Work, Proof, Operate", ()
   );
 });
 
-test("banned vocabulary synonyms never reappear as user-facing labels", () => {
+test("banned vocabulary synonyms stay banned except Beads on the exact task graph route", () => {
   for (const path of LABEL_SOURCES) {
-    const labels = extractLabels(read(path));
-    for (const [canon, banned] of Object.entries(BANNED_LABELS)) {
-      for (const term of banned) {
-        assert.equal(
-          labels.includes(term),
-          false,
-          `${path} labels a surface "${term}" — use the canonical ${canon} vocabulary (task / receipt / daemon) instead`,
-        );
+    const source = read(path);
+    const items = [...source.matchAll(/\{[^{}]*\blabel:\s*"([^"]+)"[^{}]*\}/g)]
+      .map((match) => ({ label: match[1], href: /href:\s*"([^"]+)"/.exec(match[0])?.[1] }));
+    assert.equal(items.length, extractLabels(source).length, "every quoted label must have an inspectable navigation owner");
+    for (const item of items) {
+      for (const [canon, banned] of Object.entries(BANNED_LABELS)) {
+        if (item.label === "Beads" && item.href === "/workspace/beads") continue;
+        assert.equal(banned.includes(item.label), false,
+          `${path} labels a surface "${item.label}" — use canonical ${canon} vocabulary; Beads is only the /workspace/beads task graph`);
       }
     }
   }

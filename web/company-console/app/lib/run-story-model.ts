@@ -1,3 +1,5 @@
+import type { JsonObject } from "@/app/lib/json-value";
+
 export function frameForSelection<T extends { id: string }>(
   story: { frames: T[] },
   selectedFrameId: string | null,
@@ -22,7 +24,7 @@ type EvidenceRow = { id?: string; event_id?: string };
 
 export function resolveStoryEvidence(
   story: {
-    run: { id: string; task: unknown };
+    run: { id: string; task: JsonObject };
     events: EvidenceRow[];
     frames: EvidenceRow[];
     decisions: EvidenceRow[];
@@ -33,10 +35,9 @@ export function resolveStoryEvidence(
     };
   },
   ref: { kind: string; id: string },
-): unknown | null {
+) {
   if (ref.kind === "agent_run" && story.run.id === ref.id) return story.run;
-  if (ref.kind === "task" && story.run.task && typeof story.run.task === "object"
-    && "id" in story.run.task && story.run.task.id === ref.id) return story.run.task;
+  if (ref.kind === "task" && story.run.task && story.run.task.id === ref.id) return story.run.task;
   const rows = ref.kind === "task_terminal_event" ? story.receipts.terminal_run_receipts
     : ref.kind === "outcome_quality_verdict" ? story.receipts.quality_verdict ? [story.receipts.quality_verdict] : []
       : ref.kind === "workflow_frame" ? story.frames

@@ -23,7 +23,7 @@ export const AGENT_APP_SCOPES = [
 
 export type AgentAppScope = (typeof AGENT_APP_SCOPES)[number];
 
-export const AGENT_APP_SCOPE_LABELS: Record<AgentAppScope, string> = {
+export const AGENT_APP_SCOPE_LABELS = {
   "company_os:connectors": "Use the company's connected apps",
   "company_os:customers": "Read and update customers and their requests",
   "company_os:memory": "Read and add to company memory",
@@ -31,13 +31,13 @@ export const AGENT_APP_SCOPE_LABELS: Record<AgentAppScope, string> = {
   "company_os:tools": "Run Company OS tools",
   "company_os:validation": "Run validation checks",
   "company_os:workspace_files": "Read and write workspace files",
-};
+} satisfies Record<AgentAppScope, string>;
 
 const MAX_PARAM_LENGTH = 2048;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export function isAgentAppScope(value: string): value is AgentAppScope {
-  return (AGENT_APP_SCOPES as readonly string[]).includes(value);
+  return AGENT_APP_SCOPES.some((scope) => scope === value);
 }
 
 /** Trimmed, deduplicated and sorted, exactly as the host signs and stores them. */

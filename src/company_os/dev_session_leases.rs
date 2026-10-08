@@ -27,7 +27,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -37,8 +37,8 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::agent_file_leases::{self, AcquireOutcome, AcquireRequest, LeaseMode};
+use super::http_api::VerifiedMutationAdmission;
 use super::no_db;
-use super::workspace_files::authorize_workspace_mutation_tx;
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -180,27 +180,11 @@ pub(crate) async fn ensure_path(
     })
 }
 
-async fn authorized_actor(
-    pool: &PgPool,
-    company_id: Uuid,
-    headers: &HeaderMap,
-) -> Result<String, ApiError> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| internal("begin dev-session lease authorization", error))?;
-    let (actor, _governance) =
-        authorize_workspace_mutation_tx(&mut tx, company_id, headers).await?;
-    tx.commit()
-        .await
-        .map_err(|error| internal("commit dev-session lease authorization", error))?;
-    Ok(actor)
-}
-
 async fn post_ensure(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<EnsureBody>,
 ) -> Result<Json<Value>, ApiError> {
     validate_session(&body.harness, &body.session_id)?;
@@ -211,7 +195,26 @@ async fn post_ensure(
         )));
     }
     let pool = state.company_db.as_ref().ok_or_else(no_db)?;
-    let actor = authorized_actor(pool, company_id, &headers).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| internal("begin dev-session lease authorization", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    let (actor, _governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| internal("commit dev-session lease authorization", error))?;
     let agent_id = session_agent_id(&actor, &body.harness, &body.session_id)?;
 
     let mut results = Vec::with_capacity(body.paths.len());
@@ -236,11 +239,31 @@ async fn post_release_session(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
     Json(body): Json<ReleaseBody>,
 ) -> Result<Json<Value>, ApiError> {
     validate_session(&body.harness, &body.session_id)?;
     let pool = state.company_db.as_ref().ok_or_else(no_db)?;
-    let actor = authorized_actor(pool, company_id, &headers).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| internal("begin dev-session lease authorization", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    let (actor, _governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_WORKSPACE_FILES,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| internal("commit dev-session lease authorization", error))?;
     let agent_id = session_agent_id(&actor, &body.harness, &body.session_id)?;
     let released = agent_file_leases::release_agent(pool, company_id, &agent_id)
         .await

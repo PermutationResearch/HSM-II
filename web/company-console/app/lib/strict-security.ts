@@ -192,7 +192,7 @@ function rateLimitKeyFromRequest(req: NextRequest, scope: string): string {
     const xff = req.headers.get("x-forwarded-for");
     if (xff) ip = xff.split(",")[0].trim();
   }
-  if (!ip || ip === "unknown") {
+  if (process.env.HSM_TRUST_PROXY === "1" && (!ip || ip === "unknown")) {
     ip = req.headers.get("x-real-ip")?.trim() ?? "unknown";
   }
   return `${scope}:${ip}`;
@@ -227,7 +227,8 @@ export function chatRateLimitPolicy(): RateLimitPolicy {
 
 /** Local-dev-only escape hatch. The chat limiter is otherwise always on. */
 export function chatRateLimitDisabled(): boolean {
-  return (process.env.HSM_CHAT_RATE_LIMIT_DISABLED ?? "").trim() === "1";
+  return process.env.NODE_ENV !== "production" &&
+    (process.env.HSM_CHAT_RATE_LIMIT_DISABLED ?? "").trim() === "1";
 }
 
 async function enforceRateLimit(key: string, policy: RateLimitPolicy): Promise<RateLimitResult> {
@@ -274,7 +275,7 @@ function chatRateLimitKey(req: NextRequest, scope: string, principal: RateLimitP
 /**
  * Always-on limiter for the AgentChat routes. It is keyed per principal when a
  * company principal session resolved, and otherwise per caller IP (which is
- * `unknown` without `HSM_TRUST_PROXY=1` or `x-real-ip`, so unauthenticated
+ * `unknown` without `HSM_TRUST_PROXY=1`, so unauthenticated
  * callers share one bucket until the principal-binding check refuses them).
  */
 export async function chatRateLimitFromRequest(

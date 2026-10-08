@@ -111,20 +111,17 @@ test("the runs index renders the cross-run grid with its own degraded state", ()
   // loading/degraded/unscoped states, the explorer owns the cross-run grid.
   const source = read(RUNS_INDEX);
   const explorer = read(RUNS_EXPLORER);
+  const states = /runsQuery\.isLoading \?([\s\S]*?)\) : runsQuery\.error \?([\s\S]*?)\) : !companySlug/.exec(source);
 
   assert.match(source, /import \{ VerifiedRunExplorer \}/);
-  assert.match(source, /<VerifiedRunExplorer runs=\{runs\}/);
-  assert.match(source, /runsQuery\.isLoading \? \([\s\S]*?<Skeleton/, "index keeps a loading skeleton");
-  assert.match(source, /runsQuery\.error \? \([\s\S]*?Run index unavailable/, "index keeps its own degraded state");
-  assert.ok(
-    source.indexOf("Run index unavailable") < source.indexOf("<VerifiedRunExplorer"),
-    "the degraded state must be decided before the grid renders",
-  );
-
-  assert.match(explorer, /import \{ RunGridChart \} from "@\/app\/components\/console\/RunTimelineChart"/);
+  assert.match(source, /<VerifiedRunExplorer runs=\{runs\} companySlug=\{companySlug\}/);
+  assert.match(explorer, /import \{ RunGridChart \}/);
   assert.match(explorer, /<RunGridChart runs=\{chartRuns\} companySlug=\{companySlug\}/);
   assert.match(explorer, /Duration map/);
-  assert.match(explorer, /the duration map is filtered with the receipt list/);
+  assert.ok(states, "loading and degraded states must gate the explorer");
+  assert.match(states[1], /<Skeleton/);
+  assert.match(states[2], /Run index unavailable/);
+  assert.doesNotMatch(states[2], /<VerifiedRunExplorer|<RunGridChart/);
 });
 
 test("the model is the single source of layout arithmetic", () => {

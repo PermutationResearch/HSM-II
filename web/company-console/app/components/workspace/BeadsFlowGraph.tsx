@@ -32,6 +32,8 @@ type BeadsFlowGraphProps = {
   nodes: BeadsFlowNode[];
   edges: BeadsFlowEdge[];
   selectedNodeId?: string | null;
+  prerequisiteIds?: string[];
+  dependentIds?: string[];
   showRelationshipLabels?: boolean;
   sizeMetric?: string;
   onSelectNode?: (nodeId: string) => void;
@@ -175,6 +177,8 @@ export function BeadsFlowGraph({
   nodes: inputNodes,
   edges: inputEdges,
   selectedNodeId,
+  prerequisiteIds,
+  dependentIds,
   showRelationshipLabels = false,
   sizeMetric = "pagerank",
   onSelectNode,
@@ -200,11 +204,11 @@ export function BeadsFlowGraph({
         selected: node.id === selectedNodeId,
         style: {
           ...node.style,
-          outline: node.id === selectedNodeId ? "2px solid rgba(255,255,255,0.92)" : "none",
+          outline: node.id === selectedNodeId ? "2px solid rgba(255,255,255,0.92)" : prerequisiteIds?.includes(node.id) ? "3px solid #fb923c" : dependentIds?.includes(node.id) ? "3px solid #38bdf8" : "none",
         },
       })),
     );
-  }, [selectedNodeId, setNodes]);
+  }, [selectedNodeId, prerequisiteIds, dependentIds, flowNodes, setNodes]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => {

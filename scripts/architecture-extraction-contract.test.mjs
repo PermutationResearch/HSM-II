@@ -40,65 +40,16 @@ test("A2 research workspace member owns research-module migration metadata", () 
   }
 });
 
-test("A7 manifest keeps RooDB/MySQL default-off with representative public cfg gates", () => {
-  const metadata = JSON.parse(
-    execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-    }),
-  );
-  const rootPackage = metadata.packages.find(
-    (pkg) => pkg.name === "hyper-stigmergy" && pkg.manifest_path === join(repoRoot, "Cargo.toml"),
-  );
-  const lib = readFileSync(join(repoRoot, "src/lib.rs"), "utf8");
-  const lcmStorage = readFileSync(join(repoRoot, "src/lcm/storage.rs"), "utf8");
-  const ledger = readFileSync(join(repoRoot, "docs/company-os/ARCHITECTURE_EXTRACTION_LEDGER.md"), "utf8");
-
-  assert.notEqual(rootPackage, undefined, "root hyper-stigmergy package missing from Cargo metadata");
-  const mysqlDependencies = rootPackage.dependencies.filter(
-    (dependency) =>
-      dependency.name === "mysql_async" && dependency.rename === null && dependency.kind === null,
-  );
-  assert.ok(
-    mysqlDependencies.length > 0,
-    "root must declare an unrenamed normal mysql_async dependency",
-  );
-  assert.ok(
-    mysqlDependencies.every((dependency) => dependency.optional),
-    "every unrenamed normal mysql_async dependency declaration must be optional",
-  );
-  assert.ok(
-    rootPackage.features["legacy-roodb"]?.includes("dep:mysql_async"),
-    "legacy-roodb must explicitly enable dep:mysql_async",
-  );
-  assert.ok(Object.hasOwn(rootPackage.features, "default"), "root default feature set is missing");
-
-  const reachableDefaultFeatures = new Set();
-  const pendingFeatures = ["default"];
-  while (pendingFeatures.length > 0) {
-    const feature = pendingFeatures.pop();
-    if (reachableDefaultFeatures.has(feature)) continue;
-    reachableDefaultFeatures.add(feature);
-    for (const edge of rootPackage.features[feature] ?? []) {
-      const activatesMysqlAsync =
-        edge === "dep:mysql_async" || edge === "mysql_async" || edge.startsWith("mysql_async/");
-      assert.equal(
-        activatesMysqlAsync,
-        false,
-        `default-reachable feature ${feature} must not activate mysql_async via ${edge}`,
-      );
-      if (!edge.startsWith("dep:") && !edge.includes("/")) pendingFeatures.push(edge);
-    }
-  }
-  assert.equal(
-    reachableDefaultFeatures.has("legacy-roodb"),
-    false,
-    "legacy-roodb must not be directly or transitively reachable from default",
-  );
-  assert.match(lib, /#\[cfg\(feature = "legacy-roodb"\)\]\s*pub mod database;/);
-  assert.match(lcmStorage, /#\[cfg\(feature = "legacy-roodb"\)\]\s*pub struct RooStorage/);
-  assert.match(ledger, /check --lib --no-default-features/);
-  assert.doesNotMatch(ledger, /remaining A7 compile blockers are unconditional RooDB\/MySQL references/);
+test("A7 canonical root has no RooDB/MySQL dependency or retired persistence implementation", () => {
+  const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd: repoRoot, encoding: "utf8" }));
+  const rootPackage = metadata.packages.find((pkg) => pkg.name === "hyper-stigmergy" && pkg.manifest_path === join(repoRoot, "Cargo.toml"));
+  assert.ok(rootPackage, "root package missing from Cargo metadata");
+  assert.equal(rootPackage.dependencies.some((dependency) => dependency.name === "mysql_async"), false, "removed MySQL dependency must not return, including renamed declarations");
+  assert.equal(Object.hasOwn(rootPackage.features, "legacy-roodb"), false, "retired RooDB feature must not return");
+  assert.equal(existsSync(join(repoRoot, "src/database.rs")), false, "retired RooDB implementation must not return");
+  assert.doesNotMatch(readFileSync(join(repoRoot, "src/lib.rs"), "utf8"), /(?:pub\s+)?mod database\s*;/);
+  assert.doesNotMatch(readFileSync(join(repoRoot, "src/lcm/storage.rs"), "utf8"), /RooStorage|mysql_async/);
+  assert.match(readFileSync(join(repoRoot, "docs/company-os/ARCHITECTURE_EXTRACTION_LEDGER.md"), "utf8"), /Postgres-only/);
 });
 
 test("A8 binary consolidation catalog classifies every current binary", () => {
@@ -112,7 +63,7 @@ test("A8 binary consolidation catalog classifies every current binary", () => {
     ...readdirSync(join(repoRoot, "crates/hsm-agent-cli/src/bin")).filter((name) =>
       name.endsWith(".rs"),
     ),
-    "main.rs",
+    ...(existsSync(join(repoRoot, "src/main.rs")) ? ["main.rs"] : []),
   ];
 
   assert.equal(catalog.binaries.length, bins.length);
@@ -134,23 +85,18 @@ test("A8 binary consolidation catalog classifies every current binary", () => {
   }
 });
 
-test("legacy binaries stay behind the explicit quarantine feature", () => {
-  const cargoToml = readFileSync(join(repoRoot, "Cargo.toml"), "utf8");
+test("retired binary sources cannot silently reenter the active runtime", () => {
   const catalog = JSON.parse(readFileSync(join(repoRoot, "docs/company-os/BINARY_CONSOLIDATION_CATALOG.json"), "utf8"));
-  const legacyFiles = catalog.binaries
-    .filter((entry) => entry.target === "legacy")
-    .map((entry) => entry.file);
-
-  assert.match(cargoToml, /legacy-binaries\s*=\s*\[/);
-  for (const file of legacyFiles) {
-    const escapedFile = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const section = cargoToml.match(
-      new RegExp(`name = "[^\"]+"[\\s\\S]*?path = "(?:src/)?(?:bin/)?${escapedFile}"[\\s\\S]*?(?=\\n\\[\\[bin\\]\\]|$)`),
-    )?.[0] ?? "";
-    assert.match(section, /required-features = \["legacy-binaries"\]/, `${file} is not quarantined`);
+  const activeNames = new Set(catalog.binaries.map((entry) => entry.file));
+  const retired = catalog.retired_binaries;
+  assert.ok(Array.isArray(retired) && retired.length > 0, "retirement history must remain explicit");
+  for (const entry of retired) {
+    assert.equal(activeNames.has(entry.file), false, `${entry.file} is both active and retired`);
+    assert.equal(entry.status, "source_removed");
+    for (const directory of ["src/bin", "crates/hsm-agent-cli/src/bin"]) {
+      assert.equal(existsSync(join(repoRoot, directory, entry.file)), false, `${entry.file} returned without reviewed active classification`);
+    }
+    if (entry.file === "main.rs") assert.equal(existsSync(join(repoRoot, "src/main.rs")), false);
   }
-  assert.match(
-    readFileSync(join(repoRoot, "docs/architecture/LEGACY_BINARY_REACHABILITY_MAP.md"), "utf8"),
-    /explicit Cargo target/i,
-  );
+  assert.doesNotMatch(readFileSync(join(repoRoot, "Cargo.toml"), "utf8"), /legacy-binaries\s*=\s*\[/, "retired quarantine feature must not return");
 });

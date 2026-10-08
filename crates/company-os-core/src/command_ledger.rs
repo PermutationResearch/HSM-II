@@ -78,6 +78,10 @@ pub struct CommandReceipt {
     pub observed_side_effects: Vec<SideEffect>,
     pub cost: Option<CommandCost>,
     pub result_digest: Option<String>,
+    #[serde(default)]
+    pub stdout_truncated: bool,
+    #[serde(default)]
+    pub stderr_truncated: bool,
     pub error: Option<String>,
 }
 
@@ -423,6 +427,8 @@ mod tests {
             observed_side_effects: Vec::new(),
             cost: None,
             result_digest: Some(digest("result")),
+            stdout_truncated: false,
+            stderr_truncated: false,
             error: None,
         }
     }

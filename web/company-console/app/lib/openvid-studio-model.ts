@@ -36,7 +36,7 @@ export type OpenvidBriefOptions = {
   visualSource: OpenvidVisualSource;
 };
 
-const RUN_OF_SHOW: Record<OpenvidBriefOptions["durationSeconds"], string[]> = {
+const RUN_OF_SHOW = {
   30: [
     "0:00–0:05  Lead with the outcome.",
     "0:05–0:22  Explain one decision and one supporting fact from the task.",
@@ -60,7 +60,7 @@ const RUN_OF_SHOW: Record<OpenvidBriefOptions["durationSeconds"], string[]> = {
     "0:45–2:20  Develop the decision with evidence and one concrete example.",
     "2:20–3:00  Recap, surface any open question, and name the next step.",
   ],
-};
+} satisfies Record<OpenvidBriefOptions["durationSeconds"], string[]>;
 
 function visualSourceLabel(source: OpenvidVisualSource): string {
   if (source === "shader-effects") return "Shader Effects by Shader Effects, Inc.";

@@ -3,6 +3,19 @@
 set -euo pipefail
 [[ "${HSM_BACKUP_TEST_DISPOSABLE_CLUSTERS:-0}" == "1" ]] || { echo "set HSM_BACKUP_TEST_DISPOSABLE_CLUSTERS=1 after provisioning two disposable clusters" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Approval authority must live in a separately provisioned, migrated ledger,
+# not in either disposable source/target database. The callback requests a real
+# exact-input approval from that authority and prints only its UUID. It receives
+# company, acting principal, operation ID, and the exact compatibility argv;
+# it must wait for a distinct authorized approver, never synthesize a grant.
+: "${HSM_COMMAND_LEDGER_DATABASE_URL:?set a migrated approval/receipt ledger URL}"
+: "${HSM_COMPANY_ID:?set the company owning the drill approval and receipts}"
+: "${HSM_COMMAND_ACTOR:?set the acting principal; the approver must differ}"
+: "${HSM_BACKUP_TEST_APPROVAL_COMMAND:?set an executable that requests an exact-input ledger approval}"
+[[ "$HSM_COMPANY_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || { echo "HSM_COMPANY_ID must be a UUID" >&2; exit 2; }
+[[ -x "$HSM_BACKUP_TEST_APPROVAL_COMMAND" ]] || { echo "approval command must be executable" >&2; exit 2; }
+export HSM_COMMAND_SURFACE="backup-restore-drill"
+
 SOURCE_ADMIN="${HSM_BACKUP_TEST_SOURCE_ADMIN_URL:-postgres://hsm:hsm@127.0.0.1:55432/postgres}"
 TARGET_ADMIN="${HSM_BACKUP_TEST_TARGET_ADMIN_URL:-postgres://hsm:hsm@127.0.0.1:55433/postgres}"
 STAMP="$(date +%s)_${RANDOM}"; DB="hsm_backup_proof_${STAMP}"; TMP_DIR="$(mktemp -d)"; DUMP="$TMP_DIR/company_os.sql"
@@ -71,9 +84,25 @@ GRANT SELECT ON backup_restore_proof,backup_restore_receipts TO hsm_company_read
 GRANT EXECUTE ON FUNCTION backup_restore_vcs_probe() TO hsm_vcs_broker;
 GRANT SELECT ON backup_restore_review_probe TO hsm_company_runtime,hsm_company_readonly;
 SQL
+unset HSM_COMMAND_APPROVAL_ID HSM_COMMAND_IDEMPOTENCY_KEY
 HSM_COMPANY_OS_DATABASE_URL="$SOURCE_URL" bash "$ROOT/scripts/company_os_backup.sh" --output "$DUMP"
 [[ $(psql "$TARGET_ADMIN" -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN ($role_list)") == 0 ]] || { echo "target roles existed before restore" >&2; exit 1; }
+approval_id=$("$HSM_BACKUP_TEST_APPROVAL_COMMAND" "$HSM_COMPANY_ID" "$HSM_COMMAND_ACTOR" \
+  company_os.database.restore --input "$DUMP" --target "$TARGET_URL")
+[[ "$approval_id" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || { echo "approval command must return exactly one approval UUID" >&2; exit 2; }
+export HSM_COMMAND_APPROVAL_ID="$approval_id"
+export HSM_COMMAND_IDEMPOTENCY_KEY="backup-restore-drill-$STAMP"
 bash "$ROOT/scripts/company_os_restore.sh" --input "$DUMP" --target "$TARGET_URL"
+# Repeating the exact admitted input must replay the durable result instead of
+# running restore against the now non-empty target or consuming another grant.
+bash "$ROOT/scripts/company_os_restore.sh" --input "$DUMP" --target "$TARGET_URL"
+approval_status=$(psql "$HSM_COMMAND_LEDGER_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 \
+  -c "SELECT status FROM company_approval_requests WHERE company_id='$HSM_COMPANY_ID'::uuid AND id='$approval_id'::uuid")
+[[ "$approval_status" == consumed ]] || { echo "restore approval was not consumed by the canonical ledger" >&2; exit 1; }
+key_digest="sha256:$(printf '%s' "$HSM_COMMAND_IDEMPOTENCY_KEY" | shasum -a 256 | cut -d ' ' -f 1)"
+restore_receipts=$(psql "$HSM_COMMAND_LEDGER_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 \
+  -c "SELECT count(*) FROM company_command_execution_receipts WHERE company_id='$HSM_COMPANY_ID'::uuid AND receipt->>'command_id'='company_os.database.restore' AND receipt->>'idempotency_key_digest'='$key_digest' AND ((receipt->>'status'='succeeded' AND receipt->>'approval_id'='$approval_id') OR receipt->>'status'='replayed')")
+[[ "$restore_receipts" -ge 2 ]] || { echo "restore completion and replay lack durable ledger receipts" >&2; exit 1; }
 [[ $(psql "$TARGET_URL" -Atc "SELECT payload FROM backup_restore_proof WHERE id=1") == durable-company-os-proof ]] || { echo "restored data mismatch" >&2; exit 1; }
 [[ $(psql "$TARGET_URL" -Atc "SELECT payload->>'kind' FROM backup_restore_receipts WHERE id=1") == terminal_settled ]] || { echo "restored receipt mismatch" >&2; exit 1; }
 [[ $(psql "$TARGET_URL" -Atc "SELECT backup_restore_vcs_probe()") == vcs-ledger-proof ]] || { echo "restored VCS routine mismatch" >&2; exit 1; }

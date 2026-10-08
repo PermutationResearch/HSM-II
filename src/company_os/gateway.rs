@@ -858,10 +858,12 @@ pub(crate) async fn queue_outbound_tx(
         .strip_prefix("run:")
         .and_then(|run| Uuid::parse_str(run).ok())
     {
-        Some(run_id) => super::run_untrusted_ingest::run_is_tainted_tx(&mut *tx, company_id, run_id)
-            .await
-            .map_err(gateway_db_error)?
-            .then_some(run_id),
+        Some(run_id) => {
+            super::run_untrusted_ingest::run_is_tainted_tx(&mut *tx, company_id, run_id)
+                .await
+                .map_err(gateway_db_error)?
+                .then_some(run_id)
+        }
         None => super::run_untrusted_ingest::tainted_running_run_for_task_tx(
             &mut *tx,
             company_id,
@@ -1059,10 +1061,12 @@ async fn get_outbox(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     Query(query): Query<OutboxQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(super::no_db());
     };
+    super::http_ops::require_company_member_read_principal(pool, company_id, &headers).await?;
     let status = query.status.as_deref().unwrap_or("queued").trim();
     if !matches!(status, "queued" | "claimed" | "delivered" | "failed") {
         return Err((
@@ -1079,7 +1083,6 @@ async fn get_outbox(
            WHERE company_id=$1 AND (
                ($2='queued' AND (
                    (status='queued' AND next_attempt_at <= NOW() AND attempt_count < max_attempts)
-                   OR (status='claimed' AND claim_expires_at <= NOW() AND attempt_count < max_attempts)
                ))
                OR ($2<>'queued' AND status=$2)
            )
@@ -1138,7 +1141,8 @@ async fn post_claim_outbound(
                claim_expires_at=NOW()+interval '5 minutes',attempt_count=attempt_count+1
            WHERE company_id=$1 AND id=$2 AND attempt_count < max_attempts AND (
                (status='queued' AND next_attempt_at <= NOW())
-               OR (status='claimed' AND claim_expires_at <= NOW())
+               -- An expired claim may already have reached the platform. It must
+               -- be reconciled explicitly, never automatically sent again.
            )
            RETURNING thread_id,task_id,platform,attempt_count"#,
     )
@@ -1233,8 +1237,8 @@ async fn post_complete_outbound(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    let row: Option<(Uuid, Uuid, String, String, Option<Uuid>, i32, i32)> = sqlx::query_as(
-        r#"SELECT thread_id,task_id,platform,status,claim_token,attempt_count,max_attempts
+    let row: Option<(Uuid, Uuid, String, String, Option<Uuid>, i32, i32, Option<String>)> = sqlx::query_as(
+        r#"SELECT thread_id,task_id,platform,status,claim_token,attempt_count,max_attempts,external_message_id
            FROM company_gateway_outbox
            WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
     )
@@ -1251,6 +1255,7 @@ async fn post_complete_outbound(
         stored_claim_token,
         attempt_count,
         max_attempts,
+        stored_external_message_id,
     )) = row
     else {
         return Err((
@@ -1258,6 +1263,16 @@ async fn post_complete_outbound(
             Json(json!({ "error": "outbox item not found" })),
         ));
     };
+    if status == "delivered"
+        && body.success
+        && stored_claim_token == Some(body.claim_token)
+        && stored_external_message_id == body.external_message_id
+    {
+        tx.commit().await.map_err(gateway_db_error)?;
+        return Ok(Json(
+            json!({ "outbox_id": outbox_id, "status": "delivered", "reused": true }),
+        ));
+    }
     if status != "claimed" || stored_claim_token != Some(body.claim_token) {
         return Err((
             StatusCode::CONFLICT,
@@ -1658,6 +1673,25 @@ mod tests {
         .expect("transport claims exact outbox row");
         let claim_token: Uuid = serde_json::from_value(claim.0["claim_token"].clone()).unwrap();
         let completed = post_complete_outbound(
+            State(state.clone()),
+            Path((company_id, outbox_id)),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(CompleteOutboundBody {
+                claim_token,
+                success: true,
+                external_message_id: Some("2.0".to_string()),
+                transcript: json!({ "fixture": "slack-http" }),
+                artifacts: json!([]),
+                error: None,
+                retryable: false,
+                retry_after_ms: None,
+            }),
+        )
+        .await
+        .expect("delivery completion persists receipt");
+        assert_eq!(completed.0["status"], json!("delivered"));
+        let repeated = post_complete_outbound(
             State(state),
             Path((company_id, outbox_id)),
             headers,
@@ -1674,8 +1708,8 @@ mod tests {
             }),
         )
         .await
-        .expect("delivery completion persists receipt");
-        assert_eq!(completed.0["status"], json!("delivered"));
+        .expect("lost acknowledgement can be replayed without another effect or receipt");
+        assert_eq!(repeated.0["reused"], json!(true));
 
         let status: String = sqlx::query_scalar(
             "SELECT status FROM company_gateway_outbox WHERE company_id=$1 AND id=$2",

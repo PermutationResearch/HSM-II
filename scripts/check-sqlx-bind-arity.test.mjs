@@ -183,3 +183,33 @@ async fn arms(tx: &mut sqlx::PgConnection, kind: &str) -> bool {
   assert.equal(broken.code, 1, broken.output)
   assert.match(broken.output, /highest placeholder is \$2 but the chain binds 1/)
 })
+
+test('match-arm commas end each fluent query without swallowing sibling arms', () => {
+  const { code, output } = runOn(`
+async fn select(pool: &sqlx::PgPool, choice: bool) {
+    let value = match choice {
+        true => sqlx::query_scalar::<_, i64>("SELECT $1")
+            .bind(1).fetch_one(pool).await?,
+        false => sqlx::query_scalar::<_, i64>("SELECT $1 + $2")
+            .bind(1).bind(2).fetch_one(pool).await?,
+    };
+}
+`)
+  assert.equal(code, 0, output)
+  assert.match(output, /across 2 decidable call sites/)
+})
+
+test('under-bound match arm still fails independently of sibling binds', () => {
+  const { code, output } = runOn(`
+async fn select(pool: &sqlx::PgPool, choice: bool) {
+    let value = match choice {
+        true => sqlx::query_scalar::<_, i64>("SELECT $1 + $2")
+            .bind(1).fetch_one(pool).await?,
+        false => sqlx::query_scalar::<_, i64>("SELECT $1")
+            .bind(1).fetch_one(pool).await?,
+    };
+}
+`)
+  assert.equal(code, 1)
+  assert.match(output, /highest placeholder is \$2 but the chain binds 1/)
+})

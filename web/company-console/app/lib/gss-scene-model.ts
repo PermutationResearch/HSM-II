@@ -1,3 +1,4 @@
+import { isRecordValue, isStringValue, isNumberValue } from "@/app/lib/json-value";
 import { OPENVID_MAX_UPLOAD_BYTES } from "@/app/lib/openvid-studio-model";
 
 /**
@@ -78,7 +79,7 @@ export function gssSourceBytes(source: string): number {
 }
 
 /** Converts a 0-based character offset into a 1-based line and column. */
-export function offsetToLineColumn(source: string, offset: number): { line: number; column: number } {
+export function offsetToLineColumn(source: string, offset: number) {
   const bounded = Math.max(0, Math.min(Math.trunc(offset), source.length));
   let line = 1;
   let lineStart = 0;
@@ -93,15 +94,15 @@ export function offsetToLineColumn(source: string, offset: number): { line: numb
 
 type ErrorLike = { message?: unknown; start?: unknown; end?: unknown; errors?: unknown };
 
-function isErrorLike(value: unknown): value is ErrorLike {
-  return typeof value === "object" && value !== null;
+function isErrorLike<T>(value: T): value is T & ErrorLike {
+  return isRecordValue(value);
 }
 
 function diagnosticFrom(source: string, caught: ErrorLike): GssDiagnostic {
-  const message = typeof caught.message === "string" && caught.message.trim()
+  const message = isStringValue(caught.message) && caught.message.trim()
     ? caught.message.trim()
     : "The GSS compiler rejected this scene.";
-  if (typeof caught.start === "number" && Number.isFinite(caught.start)) {
+  if (isNumberValue(caught.start) && Number.isFinite(caught.start)) {
     return { message, ...offsetToLineColumn(source, caught.start) };
   }
   return { message };
@@ -112,9 +113,9 @@ function diagnosticFrom(source: string, caught: ErrorLike): GssDiagnostic {
  * `GssErrors` (a list in `.errors`). Neither class is exported, so this reads
  * them structurally.
  */
-export function gssDiagnosticsFromError(source: string, caught: unknown): GssDiagnostic[] {
+export function gssDiagnosticsFromError<T>(source: string, caught: T): GssDiagnostic[] {
   if (!isErrorLike(caught)) {
-    return [{ message: typeof caught === "string" && caught.trim() ? caught.trim() : "The GSS compiler rejected this scene." }];
+    return [{ message: isStringValue(caught) && caught.trim() ? caught.trim() : "The GSS compiler rejected this scene." }];
   }
   if (Array.isArray(caught.errors) && caught.errors.length > 0) {
     return caught.errors.filter(isErrorLike).map((entry) => diagnosticFrom(source, entry));

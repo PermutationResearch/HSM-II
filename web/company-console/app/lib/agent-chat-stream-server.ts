@@ -3015,7 +3015,6 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     currentUsage,
     currentCostUsd,
     lastOperatorText,
-    agentRegistryId,
     detectedSkill,
     pureAnswerRequest,
     signal,

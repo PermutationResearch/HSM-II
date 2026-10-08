@@ -7,7 +7,7 @@
 import { UPSTREAM, readTextCapped, safeFetch } from "@/app/lib/agent-chat-server";
 import { createStructuredLogger } from "@/app/lib/structured-logger";
 import { asObject } from "@/app/lib/runtime-contract";
-import { isStringValue } from "@/app/lib/json-value";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -271,18 +271,16 @@ async function runParakeetRedux(params: {
       windowsHide: true,
       env: process.env,
     });
-    const payload = JSON.parse(stdout) as unknown;
-    const transcript = typeof payload === "object" && payload !== null && "text" in payload
-      ? (payload as { text?: unknown }).text
-      : undefined;
-    if (typeof transcript !== "string" || !transcript.trim()) {
+    const payload: unknown = JSON.parse(stdout);
+    const transcript = isRecordValue(payload) ? payload.text : undefined;
+    if (!isStringValue(transcript) || !transcript.trim()) {
       throw new Error("Parakeet Redux returned an empty transcript.");
     }
     return transcript.trim();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    const stderr = typeof error === "object" && error !== null && "stderr" in error
-      ? String((error as { stderr?: unknown }).stderr ?? "")
+    const stderr = error instanceof Error && "stderr" in error
+      ? String(error.stderr ?? "")
       : "";
     const diagnostic = `${detail}\n${stderr}`;
     if (diagnostic.includes("ENOENT") && diagnostic.includes("ffmpeg")) {

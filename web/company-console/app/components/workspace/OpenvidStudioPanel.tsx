@@ -560,7 +560,7 @@ export function OpenvidStudioPanel() {
                 <select
                   id="openvid-duration"
                   value={durationSeconds}
-                  onChange={(event) => setDurationSeconds(Number(event.target.value) as 30 | 60 | 90 | 180)}
+                  onChange={(event) => setDurationSeconds(DURATION_OPTIONS.find((option) => String(option.value) === event.target.value)?.value ?? 60)}
                   className="h-9 min-w-0 rounded-lg border border-[color:var(--apple-separator)] bg-background px-2 text-xs text-[color:var(--apple-label)] outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
                 >
                   {DURATION_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}

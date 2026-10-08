@@ -94,12 +94,37 @@ The command receipt schema is
 `hsm.company_os.command_execution_receipt.v1`. Receipts contain the operation
 identity, legacy path, task/run identity, authority, input and result digests,
 the consumed approval id, duration, attempts, exit status, declared/observed
-side effects, cost, and failure state.
+side effects, cost, and failure state. Captured stdout and stderr each retain
+at most 4 MiB; excess is drained, stdout is hashed across the full observed
+stream, and `stdout_truncated` / `stderr_truncated` make loss of retained
+output explicit. Unix process deadlines remain active until the child and
+pipe readers have finished, including pipes inherited by descendants.
 
 Surfaces pass references, not authority: `HSM_COMPANY_ID`, `HSM_COMMAND_ACTOR`,
 `HSM_COMMAND_APPROVAL_ID`, `HSM_COMMAND_IDEMPOTENCY_KEY`, `HSM_TASK_ID`, and
 `HSM_RUN_ID` are labels the ledger checks; none of them can admit a command on
 its own.
+
+## Authorized backup/restore drill
+
+`scripts/company-os-backup-restore-test.sh` requires two distinct disposable
+clusters and a separately migrated approval/receipt ledger. Supply
+`HSM_COMMAND_LEDGER_DATABASE_URL`, `HSM_COMPANY_ID`, `HSM_COMMAND_ACTOR`, and
+an executable `HSM_BACKUP_TEST_APPROVAL_COMMAND` in addition to the disposable
+cluster URLs and `HSM_BACKUP_TEST_DISPOSABLE_CLUSTERS=1`.
+
+The approval executable receives positional arguments: company UUID, acting
+principal, `company_os.database.restore`, then the exact `--input` dump path
+and `--target` URL. It requests the canonical `command_operation` approval
+for the exact `command_execution` input digest and waits for a distinct
+authorized approver. Its stdout must contain only the approval UUID; use
+stderr for operator interaction. The drill never creates an approved row.
+
+The script passes that reference and a unique idempotency key to the governed
+restore wrapper, repeats the identical input, and checks the consumed approval
+and durable completion/replay receipts. A refused or missing approval fails
+the drill. Running its source-contract tests does not establish a live restore
+or independent approval result.
 
 ## Surfaces
 

@@ -1,3 +1,4 @@
+import { boundedResponse } from './http.mjs';
 import { createHash, createHmac, createPublicKey, timingSafeEqual, verify as verifySignature } from 'node:crypto';
 
 const DISCORD_ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
@@ -169,15 +170,33 @@ function splitDestination(destination) {
   return { id, thread: thread || null };
 }
 
-async function platformJson(fetchImpl, url, init) {
-  const response = await fetchImpl(url, init);
-  const text = await response.text();
+function unconfirmedDelivery() {
+  const error = new Error('platform delivery returned no verifiable message receipt; reconcile before resubmitting');
+  error.retryable = false;
+  error.deliveryUnknown = true;
+  return error;
+}
+
+function receiptId(value) {
+  if (typeof value !== 'string' || !value.trim()) throw unconfirmedDelivery();
+  return value;
+}
+
+async function platformJson(fetchImpl, url, init, options = {}) {
+  const { response, text } = await boundedResponse(fetchImpl, url, { ...init, signal: options.signal }, options.timeoutMs ?? 30_000);
   let body = {};
   try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text.slice(0, 512) }; }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    if (response.ok) throw unconfirmedDelivery();
+    body = {};
+  }
   if (!response.ok || body.ok === false) {
     const detail = body.error ?? body.message ?? `${response.status} ${response.statusText}`;
     const error = new Error(`platform delivery failed: ${detail}`);
-    error.retryable = response.status === 429 || response.status >= 500;
+    // A 5xx may be emitted after the upstream effect. Only an explicit
+    // rate-limit refusal authorizes automatic resubmission.
+    error.retryable = response.status === 429;
+    error.deliveryUnknown = response.status >= 500;
     const retryAfter = Number(response.headers.get('retry-after'));
     if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000;
     throw error;
@@ -185,17 +204,18 @@ async function platformJson(fetchImpl, url, init) {
   return body;
 }
 
-export async function deliverTelegram(binding, item, fetchImpl = fetch) {
+export async function deliverTelegram(binding, item, fetchImpl = fetch, options = {}) {
   const { id: chatId, thread: messageThreadId } = splitDestination(item.external_thread_id);
   const payload = { chat_id: chatId, text: item.body };
   if (messageThreadId) payload.message_thread_id = Number(messageThreadId);
   const body = await platformJson(fetchImpl, `https://api.telegram.org/bot${binding.botToken}/sendMessage`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
-  });
-  return { externalMessageId: String(body.result?.message_id ?? ''), transcript: { platform: 'telegram', chat_id: chatId } };
+  }, options);
+  if (body.ok !== true || !Number.isSafeInteger(body.result?.message_id) || body.result.message_id <= 0) throw unconfirmedDelivery();
+  return { externalMessageId: String(body.result.message_id), transcript: { platform: 'telegram', chat_id: chatId } };
 }
 
-export async function deliverSlack(binding, item, fetchImpl = fetch) {
+export async function deliverSlack(binding, item, fetchImpl = fetch, options = {}) {
   const { id: channel, thread: threadTs } = splitDestination(item.external_thread_id);
   const payload = { channel, text: item.body };
   if (threadTs) payload.thread_ts = threadTs;
@@ -203,23 +223,24 @@ export async function deliverSlack(binding, item, fetchImpl = fetch) {
     method: 'POST',
     headers: { authorization: `Bearer ${binding.botToken}`, 'content-type': 'application/json; charset=utf-8' },
     body: JSON.stringify(payload),
-  });
-  return { externalMessageId: String(body.ts ?? ''), transcript: { platform: 'slack', channel } };
+  }, options);
+  if (body.ok !== true) throw unconfirmedDelivery();
+  return { externalMessageId: receiptId(body.ts), transcript: { platform: 'slack', channel } };
 }
 
-export async function deliverDiscord(binding, item, fetchImpl = fetch) {
+export async function deliverDiscord(binding, item, fetchImpl = fetch, options = {}) {
   const channelId = nonEmpty(item.external_thread_id, 'Discord channel id');
   const body = await platformJson(fetchImpl, `https://discord.com/api/v10/channels/${encodeURIComponent(channelId)}/messages`, {
     method: 'POST',
     headers: { authorization: `Bot ${binding.botToken}`, 'content-type': 'application/json' },
     body: JSON.stringify({ content: item.body }),
-  });
-  return { externalMessageId: String(body.id ?? ''), transcript: { platform: 'discord', channel_id: channelId } };
+  }, options);
+  return { externalMessageId: receiptId(body.id), transcript: { platform: 'discord', channel_id: channelId } };
 }
 
-export function deliverForPlatform(binding, item, fetchImpl = fetch) {
-  if (binding.platform === 'telegram') return deliverTelegram(binding, item, fetchImpl);
-  if (binding.platform === 'slack') return deliverSlack(binding, item, fetchImpl);
-  if (binding.platform === 'discord') return deliverDiscord(binding, item, fetchImpl);
+export function deliverForPlatform(binding, item, fetchImpl = fetch, options = {}) {
+  if (binding.platform === 'telegram') return deliverTelegram(binding, item, fetchImpl, options);
+  if (binding.platform === 'slack') return deliverSlack(binding, item, fetchImpl, options);
+  if (binding.platform === 'discord') return deliverDiscord(binding, item, fetchImpl, options);
   throw new Error(`unsupported transport platform ${binding.platform}`);
 }

@@ -41,7 +41,7 @@ function hostOf(url: string): string {
   }
 }
 
-const REFUSALS: Record<string, string> = {
+const REFUSALS = {
   not_owner_admin: "Only a company owner or administrator can connect an outside agent.",
   device_not_authorized: "This device is not authorized for that company yet.",
   membership_inactive: "Your membership in that company is not active.",
@@ -72,7 +72,7 @@ function AuthorizeContent() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [idempotencyKey] = useState(() => crypto.randomUUID());
-  const issuer = issuerOrigin(typeof window === "undefined" ? "" : window.location.origin);
+  const issuer = issuerOrigin("window" in globalThis ? window.location.origin : "");
 
   const clientId = parsed.ok ? parsed.request.clientId : search.get("client_id") ?? "";
   const redirectUri = parsed.ok ? parsed.request.redirectUri : search.get("redirect_uri") ?? "";
@@ -182,7 +182,7 @@ function AuthorizeContent() {
   const approve = async () => {
     setBusy(true);
     setError(null);
-    const result = await postJson("/api/agent-oauth/approve", {
+    const approval: JsonObject = {
       company_id: companyId,
       idempotency_key: idempotencyKey,
       client_id: request.clientId,
@@ -190,8 +190,9 @@ function AuthorizeContent() {
       resource: request.resource,
       scopes: [...chosen],
       code_challenge: request.codeChallenge,
-      ...(request.state ? { state: request.state } : {}),
-    }).catch(() => null);
+    };
+    if (request.state) approval.state = request.state;
+    const result = await postJson("/api/agent-oauth/approve", approval).catch(() => null);
     if (result?.ok && isStringValue(result.body.redirect_to)) {
       window.location.assign(result.body.redirect_to);
       return;
@@ -199,7 +200,7 @@ function AuthorizeContent() {
     setBusy(false);
     const code = isStringValue(result?.body.code) ? result.body.code : "";
     if (code === "device_sign_in_required" || code === "device_proof_invalid") setSignInNeeded(true);
-    setError(REFUSALS[code] ?? "Company OS could not approve this agent. Nothing was granted.");
+    setError(Object.entries(REFUSALS).find(([key]) => key === code)?.[1] ?? "Company OS could not approve this agent. Nothing was granted.");
   };
 
   return (

@@ -5,6 +5,7 @@ import { parseRefinementRequest } from "@/app/lib/agent-chat-refinement.mjs";
 import { refineAgentChatPrompt } from "@/app/lib/agent-chat-refinement-server";
 import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
 import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
+import { declaredBodyTooLarge, readBoundedUtf8Body } from "@/app/lib/integration-import";
 import { rateLimitFromRequest } from "@/app/lib/strict-security";
 
 export const maxDuration = 60;
@@ -13,8 +14,7 @@ const MAX_REQUEST_BYTES = 24 * 1024;
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse();
 
-  const contentLength = Number.parseInt(req.headers.get("content-length") ?? "0", 10);
-  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
+  if (declaredBodyTooLarge(req.headers, MAX_REQUEST_BYTES)) {
     return NextResponse.json({ error: "refinement request is too large" }, { status: 413 });
   }
 
@@ -23,7 +23,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }
 
-  const parsed = parseRefinementRequest(await req.json().catch(() => null));
+  const body = await readBoundedUtf8Body(req.body, MAX_REQUEST_BYTES);
+  if (!body.ok) {
+    return NextResponse.json({ error: "refinement request is too large" }, { status: 413 });
+  }
+  const payload = (() => {
+    try { return JSON.parse(body.text); } catch { return null; }
+  })();
+  const parsed = parseRefinementRequest(payload);
   if (!parsed.ok || !parsed.value) {
     return NextResponse.json({ error: parsed.error }, { status: 400 });
   }

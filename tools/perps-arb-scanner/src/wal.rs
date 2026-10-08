@@ -14,12 +14,12 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufReader, BufWriter, ErrorKind, Read, Write},
+    io::{BufReader, BufWriter, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -99,22 +99,66 @@ pub struct WalWriter {
     max_file_bytes: u64,
     file: Option<BufWriter<File>>,
     file_bytes: u64,
+    last_seq: u64,
 }
 
 impl WalWriter {
     pub fn open(dir: &Path, max_file_bytes: u64) -> Result<Self> {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let mut last_seq = 0;
+        let mut file = None;
+        let mut file_bytes = 0;
+        let has_logs = fs::read_dir(dir)?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .iter()
+            .any(|entry| {
+                entry.file_name().to_string_lossy().starts_with("wal-")
+                    && entry.file_name().to_string_lossy().ends_with(".log")
+            });
+        if has_logs {
+            let mut reader = WalReader::open(dir)?;
+            while let Some(event) = reader.next_event()? {
+                ensure!(
+                    event.global_seq > last_seq,
+                    "WAL sequence is not increasing"
+                );
+                last_seq = event.global_seq;
+            }
+            // Reader records the exact valid prefix; truncate only incomplete newest tail.
+            let newest = reader
+                .files
+                .last()
+                .cloned()
+                .context("missing newest WAL file")?;
+            if let Some((path, offset)) = reader.recovery_tail {
+                let recovered = OpenOptions::new().write(true).open(path)?;
+                recovered.set_len(offset)?;
+                recovered.sync_data()?;
+            }
+            let existing = OpenOptions::new().append(true).open(newest)?;
+            file_bytes = existing.metadata()?.len();
+            file = Some(BufWriter::with_capacity(1 << 20, existing));
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             max_file_bytes: max_file_bytes.max(1),
-            file: None,
-            file_bytes: 0,
+            file,
+            file_bytes,
+            last_seq,
         })
     }
 
     pub fn append(&mut self, event: &Event) -> Result<()> {
+        ensure!(
+            event.global_seq > self.last_seq,
+            "WAL sequence must increase"
+        );
         let payload = bincode::serialize(event).context("encoding WAL event")?;
         let len = u32::try_from(payload.len()).context("WAL event exceeds 4 GiB")?;
+        ensure!(
+            len <= 64 * 1024 * 1024,
+            "WAL event exceeds 64 MiB recovery bound"
+        );
         if self.file.is_none() || self.file_bytes >= self.max_file_bytes {
             self.rotate(event.global_seq)?;
         }
@@ -123,6 +167,7 @@ impl WalWriter {
         file.write_all(&crc32fast::hash(&payload).to_le_bytes())?;
         file.write_all(&payload)?;
         self.file_bytes += 8 + u64::from(len);
+        self.last_seq = event.global_seq;
         Ok(())
     }
 
@@ -142,6 +187,7 @@ impl WalWriter {
     pub fn flush(&mut self) -> Result<()> {
         if let Some(file) = self.file.as_mut() {
             file.flush()?;
+            file.get_ref().sync_data()?;
         }
         Ok(())
     }
@@ -154,13 +200,16 @@ pub struct WalReader {
     current: Option<BufReader<File>>,
     /// Set when the newest file ends in an incomplete or corrupt record.
     pub torn_tail: bool,
+    recovery_tail: Option<(PathBuf, u64)>,
 }
 
 impl WalReader {
     pub fn open(dir: &Path) -> Result<Self> {
         let mut files: Vec<PathBuf> = fs::read_dir(dir)
             .with_context(|| format!("reading {}", dir.display()))?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|entry| entry.path())
             .filter(|path| {
                 path.file_name()
                     .and_then(|name| name.to_str())
@@ -174,6 +223,7 @@ impl WalReader {
             index: 0,
             current: None,
             torn_tail: false,
+            recovery_tail: None,
         })
     }
 
@@ -182,10 +232,14 @@ impl WalReader {
             let Some(reader) = self.reader()? else {
                 return Ok(None);
             };
+            let offset = reader.stream_position()?;
             match read_record(reader)? {
                 Record::Event(event) => return Ok(Some(event)),
                 Record::EndOfFile => self.advance(),
-                Record::Torn(reason) => self.torn(reason)?,
+                Record::Torn(reason) => {
+                    self.recovery_tail = Some((self.files[self.index].clone(), offset));
+                    self.torn(reason)?;
+                }
             }
         }
     }
@@ -232,13 +286,17 @@ fn read_record(reader: &mut impl Read) -> Result<Record> {
         _ => return Ok(Record::Torn("partial header")),
     }
     let len = u32::from_le_bytes(header[..4].try_into()?) as usize;
+    ensure!(
+        len <= 64 * 1024 * 1024,
+        "WAL record exceeds 64 MiB recovery bound"
+    );
     let crc = u32::from_le_bytes(header[4..].try_into()?);
     let mut payload = vec![0_u8; len];
     if read_full(reader, &mut payload)? != len {
         return Ok(Record::Torn("partial payload"));
     }
     if crc32fast::hash(&payload) != crc {
-        return Ok(Record::Torn("checksum mismatch"));
+        anyhow::bail!("WAL checksum mismatch");
     }
     Ok(Record::Event(
         bincode::deserialize(&payload).context("decoding WAL event")?,
@@ -272,6 +330,8 @@ pub struct Sequencer {
     sender: SyncSender<Pending>,
     dropped: Arc<AtomicU64>,
     written: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
+    writer: Arc<Mutex<Option<thread::JoinHandle<Result<()>>>>>,
 }
 
 impl Sequencer {
@@ -287,22 +347,27 @@ impl Sequencer {
         let (sender, receiver) = mpsc::sync_channel(queue.max(1));
         let dropped = Arc::new(AtomicU64::new(0));
         let written = Arc::new(AtomicU64::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
+        let thread_failed = failed.clone();
         let (thread_dropped, thread_written) = (dropped.clone(), written.clone());
-        thread::Builder::new()
+        let writer = thread::Builder::new()
             .name("wal-sequencer".to_owned())
             .spawn(move || {
-                if let Err(error) =
-                    writer_loop(&mut wal, receiver, &thread_dropped, &thread_written, sink)
-                {
+                let result =
+                    writer_loop(&mut wal, receiver, &thread_dropped, &thread_written, sink);
+                if let Err(error) = &result {
+                    thread_failed.store(true, Ordering::Release);
                     eprintln!("WAL sequencer stopped: {error:#}");
                 }
-                let _ = wal.flush();
+                result
             })
             .context("starting WAL sequencer thread")?;
         Ok(Self {
             sender,
             dropped,
             written,
+            failed,
+            writer: Arc::new(Mutex::new(Some(writer))),
         })
     }
 
@@ -319,6 +384,28 @@ impl Sequencer {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    /// Flushes and joins the writer after the final producer handle is retired.
+    pub fn shutdown(self) -> Result<()> {
+        ensure!(
+            Arc::strong_count(&self.writer) == 1,
+            "retire all sequencer clones before shutdown"
+        );
+        let Self { sender, writer, .. } = self;
+        drop(sender);
+        let handle = writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("writer handle poisoned"))?
+            .take()
+            .context("writer already joined")?;
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("WAL writer panicked"))?
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
     pub fn dropped(&self) -> u64 {
@@ -339,7 +426,7 @@ fn writer_loop(
     written: &AtomicU64,
     sink: Option<SyncSender<Event>>,
 ) -> Result<()> {
-    let mut global_seq = 0_u64;
+    let mut global_seq = wal.last_seq;
     let mut reported_drops = 0_u64;
     let mut last_flush = Instant::now();
     let mut emit = |wal: &mut WalWriter,
@@ -537,10 +624,36 @@ mod tests {
             received.iter().map(|e| e.source_seq).collect::<Vec<_>>(),
             [500, 400, 600]
         );
-        drop(sequencer);
-        thread::sleep(Duration::from_millis(400));
+        sequencer.shutdown().unwrap();
         let (read, _) = read_all(&dir);
         assert_eq!(read, received, "the WAL holds exactly what the sink saw");
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn restart_recovers_sequence_and_torn_tail() {
+        let dir = temp_dir("restart");
+        let mut writer = WalWriter::open(&dir, 1 << 20).unwrap();
+        writer.append(&event(1, vec![1])).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&[1, 2])
+            .unwrap();
+        let (sink, rx) = mpsc::sync_channel(1);
+        let sequencer = Sequencer::start(&dir, 1 << 20, 1, Some(sink)).unwrap();
+        sequencer.record("test", 2, EventBody::Gap { dropped: 0 });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap().global_seq,
+            2
+        );
+        sequencer.shutdown().unwrap();
+        let (events, torn) = read_all(&dir);
+        assert_eq!(events.len(), 2);
+        assert!(!torn);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

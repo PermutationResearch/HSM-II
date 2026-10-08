@@ -8,56 +8,9 @@ import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 
-type ExtensionEntry = {
-  id: string;
-  extensionId: string;
-  version: string;
-  publisher: string;
-  manifestHash: string;
-  status: string;
-  generationEpoch: number;
-  requestedCapabilities: string[];
-  grantedCapabilities: string[];
-};
-
-type ApiObject = Record<string, unknown>;
-
-function objectValue(value: unknown): ApiObject {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as ApiObject)
-    : {};
-}
-
-function stringValue(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-}
-
-function parseEntry(value: unknown): ExtensionEntry | null {
-  const row = objectValue(value);
-  if (
-    typeof row.id !== "string" ||
-    typeof row.extensionId !== "string" ||
-    typeof row.version !== "string" ||
-    typeof row.status !== "string"
-  ) {
-    return null;
-  }
-  return {
-    id: row.id,
-    extensionId: row.extensionId,
-    version: row.version,
-    publisher: stringValue(row.publisher),
-    manifestHash: stringValue(row.manifestHash),
-    status: row.status,
-    generationEpoch: typeof row.generationEpoch === "number" ? row.generationEpoch : 0,
-    requestedCapabilities: stringList(row.requestedCapabilities),
-    grantedCapabilities: stringList(row.grantedCapabilities),
-  };
-}
+import { parseExtensionList, parseExtensionInspection, parseExtensionManifest, parseExtensionBlob, parseAdmittedExtensionId, readInventoryResponse } from "@/app/lib/operator-inventory-model";
+import type { ExtensionEntry, ExtensionInspection } from "@/app/lib/operator-inventory-model";
+import type { JsonObject } from "@/app/lib/json-value";
 
 function fileBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -67,24 +20,20 @@ function fileBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function fetchJson(url: string, init?: RequestInit): Promise<JsonObject> {
   const response = await fetch(url, {
     ...init,
     credentials: "include",
     headers: { "content-type": "application/json", ...init?.headers },
   });
-  const payload = objectValue(await response.json().catch(() => ({})));
-  if (!response.ok) {
-    throw new Error(stringValue(payload.error) || `${response.status} ${response.statusText}`);
-  }
-  return payload as T;
+  return readInventoryResponse(response);
 }
 
 export default function WorkspaceExtensionsPage() {
   const { apiBase, companyId } = useWorkspace();
   const [entries, setEntries] = useState<ExtensionEntry[]>([]);
   const [storeEntries, setStoreEntries] = useState<ExtensionEntry[]>([]);
-  const [inspection, setInspection] = useState<ApiObject | null>(null);
+  const [inspection, setInspection] = useState<ExtensionInspection | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -106,17 +55,17 @@ export default function WorkspaceExtensionsPage() {
     setError(null);
     try {
       const [payload, store] = await Promise.all([
-        fetchJson<{ extensions?: unknown[] }>(
+        fetchJson(
           companyOsUrl(apiBase, `/api/company/companies/${companyId}/extensions?limit=200`),
           { cache: "no-store" },
         ),
-        fetchJson<{ extensions?: unknown[] }>(
+        fetchJson(
           companyOsUrl(apiBase, `/api/company/companies/${companyId}/extensions/store?limit=200`),
           { cache: "no-store" },
         ),
       ]);
-      const next = (payload.extensions ?? []).map(parseEntry).filter((row): row is ExtensionEntry => row !== null);
-      const published = (store.extensions ?? []).map(parseEntry).filter((row): row is ExtensionEntry => row !== null);
+      const next = parseExtensionList(payload);
+      const published = parseExtensionList(store);
       setEntries(next);
       setStoreEntries(published);
       setSelectedId((current) => current && next.some((entry) => entry.id === current) ? current : next[0]?.id ?? null);
@@ -154,12 +103,12 @@ export default function WorkspaceExtensionsPage() {
     let cancelled = false;
     setInspection(null);
     const query = `?version=${encodeURIComponent(selected.version)}`;
-    void fetchJson<ApiObject>(companyOsUrl(
+    void fetchJson(companyOsUrl(
       apiBase,
       `/api/company/companies/${companyId}/extensions/${encodeURIComponent(selected.extensionId)}/inspection${query}`,
     ), { cache: "no-store" })
       .then((payload) => {
-        if (!cancelled) setInspection(payload);
+        if (!cancelled) setInspection(parseExtensionInspection(payload));
       })
       .catch((cause) => {
         if (!cancelled) {
@@ -183,19 +132,11 @@ export default function WorkspaceExtensionsPage() {
       if (packageFile.size === 0 || packageFile.size > 15 * 1024 * 1024) {
         throw new Error("Package must be between 1 byte and 15 MiB.");
       }
-      let manifest: unknown;
-      try {
-        manifest = JSON.parse(manifestText);
-      } catch {
-        throw new Error("Manifest must be valid JSON.");
-      }
-      if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
-        throw new Error("Manifest must be a JSON object.");
-      }
+      const manifest = parseExtensionManifest(manifestText);
 
       const contentType = packageFile.type || "application/octet-stream";
       const content = fileBase64(new Uint8Array(await packageFile.arrayBuffer()));
-      const blob = await fetchJson<ApiObject>(companyOsUrl(apiBase, "/api/company/blob-store"), {
+      const blob = await fetchJson(companyOsUrl(apiBase, "/api/company/blob-store"), {
         method: "POST",
         body: JSON.stringify({
           company_id: companyId,
@@ -207,16 +148,14 @@ export default function WorkspaceExtensionsPage() {
           metadata: { source: "company-extension-center" },
         }),
       });
-      if (typeof blob.artifact_id !== "string" || typeof blob.content_digest !== "string") {
-        throw new Error("Blob store did not return a content digest and artifact id.");
-      }
+      const packageArtifact = parseExtensionBlob(blob);
 
-      const admission = await fetchJson<ApiObject>(companyOsUrl(apiBase, `/api/company/companies/${companyId}/extensions/admissions`), {
+      const admission = await fetchJson(companyOsUrl(apiBase, `/api/company/companies/${companyId}/extensions/admissions`), {
         method: "POST",
         body: JSON.stringify({
           manifest,
-          artifactId: blob.artifact_id,
-          artifactDigest: blob.content_digest,
+          artifactId: packageArtifact.artifactId,
+          artifactDigest: packageArtifact.contentDigest,
           artifactSizeBytes: packageFile.size,
           artifactMediaType: contentType,
           mode: "stage",
@@ -230,8 +169,8 @@ export default function WorkspaceExtensionsPage() {
         ? "Signed package staged for the Company Store. It appears there after review; staging does not enable it."
         : "Signed package staged. Review its manifest and requested capabilities before granting access.");
       await refresh();
-      const staged = objectValue(admission.extension);
-      if (typeof staged.id === "string") setSelectedId(staged.id);
+      const stagedId = parseAdmittedExtensionId(admission);
+      if (stagedId) setSelectedId(stagedId);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

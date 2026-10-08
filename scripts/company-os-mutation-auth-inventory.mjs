@@ -348,6 +348,15 @@ const calledHelperBodies = (body, selfName) => {
   }
   return bodies
 }
+const callNamesByBody = new Map()
+const callNames = (body) => {
+  if (!callNamesByBody.has(body)) {
+    callNamesByBody.set(body, new Set(
+      [...body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((match) => match[1]),
+    ))
+  }
+  return callNamesByBody.get(body)
+}
 const guardedFunctions = new Set(
   [...functionEntries]
     .filter(([, entry]) => directGuardPatterns.some((pattern) => pattern.test(entry.fn.body)))
@@ -359,8 +368,8 @@ while (guardChanged) {
   const guardedNames = new Set([...guardedFunctions].map((key) => functionEntries.get(key).name))
   for (const [key, entry] of functionEntries) {
     if (guardedFunctions.has(key)) continue
-    for (const guardName of guardedNames) {
-      if (!new RegExp(`\\b${guardName}\\s*\\(`).test(entry.fn.body)) continue
+    for (const guardName of callNames(entry.fn.body)) {
+      if (!guardedNames.has(guardName)) continue
       const localKey = `${entry.file}::${guardName}`
       const globalTargets = functionRefs.get(guardName) ?? []
       const targets = functionEntries.has(localKey)
@@ -467,8 +476,7 @@ for (const row of rows) {
   if (!classification) continue
   usedClassifications.add(key)
   const evidenceFile = row.handler_file ?? row.file
-  const fnSource = productionSource(readFileSync(join(root, evidenceFile), 'utf8'))
-  const fn = functions(fnSource).get(row.handler)
+  const fn = defsByFile.get(join(root, evidenceFile))?.get(row.handler)
   for (const evidence of classification.evidence) {
     if (typeof evidence !== 'string' || !fn?.body.includes(evidence)) {
       classificationErrors.push(`classification evidence not found for ${key}: ${JSON.stringify(evidence)}`)
@@ -737,7 +745,50 @@ const eitherProperty = (...patterns) => ({
   toString: () => patterns.map(String).join(' OR '),
 })
 
+// Human decisions use membership authority rather than ordinary scope delegation.
+// Verify the callee's live membership/device/token proof as well as the calling
+// guard's refusal; merely recognizing a helper name would hide revoked authority.
+const humanAuthority = defsByFile.get(join(root, 'src/company_os/tool_call_approvals/authority.rs'))
+  ?.get('active_human_decider_authority_tx')
+const humanAuthorityProof = Boolean(humanAuthority)
+  && /Transaction\s*<'?_?/.test(humanAuthority.params)
+  && [
+    /!=\s*Some\(actor\)/,
+    /token\.principal_kind='human_membership'/,
+    /token\.status='active'/,
+    /token\.expires_at>clock_timestamp\(\)/,
+    /token\.authorization_version=membership\.authorization_version/,
+    /membership\.status='active' AND identity\.status='active'/,
+    /device_authorization\.status='active'/,
+    /device_authorization\.expires_at>clock_timestamp\(\)/,
+    /device\.status='active'/,
+    /FOR SHARE OF token,membership,identity,device_authorization,device/,
+  ].every((pattern) => pattern.test(humanAuthority.body))
+const humanAuthorityProperty = {
+  test: (body) => humanAuthorityProof && /active_human_decider_authority_tx\s*\(/.test(body),
+  toString: () => 'live, share-locked human membership/device/token authority',
+}
+
 const REVALIDATION_CLASSES = [
+  {
+    name: 'canonical-scoped-admission',
+    helpers: ['admit_tx_with_scope'],
+    requires: [/lock_mutation_authority_tx\s*\(/, /revalidate_mutation_admission_tx\s*\(/],
+    describe: 'canonical lock and revalidation on the caller transaction',
+  },
+  {
+    name: 'human-membership-approval',
+    helpers: ['require_human_approval_principal_tx'],
+    requires: [
+      /resolve_principal_read_only_tx\s*\(/,
+      /principal_token_id/,
+      /ok_or_else\s*\(/,
+      /let Some\(_\)/,
+      /return Err\(super::tool_call_approvals::human_membership_required\(\)\)/,
+      humanAuthorityProperty,
+    ],
+    describe: 'authenticated principal and live device-authorized human membership',
+  },
   {
     name: 'trace-rerun-admission',
     // The refusal-receipting handler delegates to an inner handler, which owns
@@ -851,7 +902,7 @@ for (const name of REVALIDATION_EQUIVALENTS) {
   let found = null
   let siblings = new Map()
   for (const file of sourceFiles) {
-    const defs = functions(productionSource(readFileSync(file, 'utf8')))
+    const defs = defsByFile.get(file)
     const candidate = defs.get(name)
     if (candidate) { found = candidate; siblings = defs; break }
   }
@@ -895,7 +946,7 @@ for (const klass of REVALIDATION_CLASSES) {
     let found = null
     let siblings = new Map()
     for (const file of sourceFiles) {
-      const defs = functions(productionSource(readFileSync(file, 'utf8')))
+      const defs = defsByFile.get(file)
       const candidate = defs.get(helperName)
       if (candidate) { found = candidate; siblings = defs; break }
     }
@@ -926,6 +977,16 @@ for (const klass of REVALIDATION_CLASSES) {
       )
     }
   }
+}
+
+const traceHumanGuard = defsByFile.get(join(root, 'src/company_os/trace_skill_promotion.rs'))
+  ?.get('trace_human_approval_guard_tx')
+if (traceHumanGuard && /Transaction\s*<'?_?/.test(traceHumanGuard.params)
+  && /lock_mutation_authority_tx\s*\(/.test(traceHumanGuard.body)
+  && /require_human_approval_principal_tx\s*\(/.test(traceHumanGuard.body)
+  && revalidationHelpers.has('require_human_approval_principal_tx')) {
+  revalidationHelpers.add('trace_human_approval_guard_tx')
+  revalidationClassOf.set('trace_human_approval_guard_tx', 'human-membership-approval')
 }
 
 // Reading the delegation policy is not sufficient if a handler can discard the result and pass
@@ -1010,7 +1071,7 @@ for (const [name, fn] of workPackageFunctions) {
 // flip the credit locally and read the errors.
 const discoveredLockingHelperSites = new Map()
 for (const file of sourceFiles) {
-  for (const [name, fn] of functions(productionSource(readFileSync(file, 'utf8')))) {
+  for (const [name, fn] of defsByFile.get(file)) {
     if (/\block_mutation_authority_tx\s*\(/.test(fn.body)) {
       const sites = discoveredLockingHelperSites.get(name) ?? []
       sites.push(relative(root, file))
@@ -1021,8 +1082,8 @@ for (const file of sourceFiles) {
 const discoveredLockingHelpers = new Set(discoveredLockingHelperSites.keys())
 // Each entry pins the complete source location set. A new helper, a renamed
 // helper, or another same-named implementation fails `--check` until its
-// authority model and lock lifetime are reviewed. `begin_write` deliberately
-// has two reviewed implementations.
+// authority model and lock lifetime are reviewed. Scope-selecting wrappers
+// are traced separately from the definition that actually acquires the lock.
 const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // Enterprise-context mutation routes share one helper that opens the transaction, takes the
   // canonical company lock, and revalidates before handing that transaction back to the handler.
@@ -1040,12 +1101,13 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // `_inner`; the public `admitted_task_company_context` is now a pure wrapper
   // (see REVIEWED_DELEGATING_ADMISSION_WRAPPERS) and reaches no lock itself.
   ['admitted_task_company_context_inner', ['src/company_os/http_worker.rs']],
-  // The navigator action family's shared gate on the caller's transaction:
+  // The navigator action family's scope-selecting gate on the caller's transaction:
   // canonical SCOPE_TASKS lock, admission revalidation, then a per-company
   // navigator advisory lock. Its routes still have to be registered
   // handler-owned; pinning the helper here only makes the inventory SEE that
   // they take the lock instead of counting them as guard-held by accident.
-  ['admit_tx', ['src/company_os/company_navigator/lifecycle.rs']],
+  ['admit_tx_with_scope', ['src/company_os/company_navigator/lifecycle.rs']],
+  ['admitted_tx', ['src/company_os/surfaces.rs']],
   ['apply_proposal_core', ['src/company_os/self_improvement.rs']],
   ['authorize_agent_lifecycle_tx', ['src/company_os/agents.rs']],
   // Process definitions/instances: opens the tenant transaction, takes the
@@ -1075,8 +1137,8 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['begin_papercut_mutation', ['src/company_os/papercuts.rs']],
   ['begin_write', [
     'src/company_os/workflow_definitions.rs',
-    'src/company_os/workflow_frames.rs',
   ]],
+  ['begin_write_with_scope', ['src/company_os/workflow_frames.rs']],
   ['create_and_enqueue', ['src/company_os/memory_engine.rs']],
   ['decide_experiment', ['src/company_os/promotion_registry.rs']],
   ['dispatch_external_wake_with_admission', ['src/company_os/external_adapter.rs']],
@@ -1103,6 +1165,7 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['resume_execution_inner', ['src/company_os/tool_catalog.rs']],
   ['runner_event', ['src/company_os/external_adapter.rs']],
   ['trace_rerun_admission_tx', ['src/company_os/trace_skill_promotion.rs']],
+  ['trace_human_approval_guard_tx', ['src/company_os/trace_skill_promotion.rs']],
   // Continuation revalidates the sealed original principal/delegation under
   // the tools authority lock; it grants no new scope to a queued input.
   ['revalidate_tx', ['src/company_os/agent_chat_continuation.rs']],
@@ -1143,6 +1206,26 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // provenance was never the invariant, the three calls are, and each is still verified
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  ['admitted_tx', {
+    site: 'src/company_os/surfaces.rs',
+    params: [/&'a\s+PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+      /lock_mutation_authority_tx\s*\(\s*&mut\s+tx\s*,/,
+      /revalidate_mutation_admission_tx\s*\(\s*&mut\s+tx\s*,/,
+      /Ok\s*\(\s*\(\s*tx\s*,/,
+    ],
+  }],
+  ['begin_write_with_scope', {
+    site: 'src/company_os/workflow_frames.rs',
+    params: [/&'a\s+ConsoleState/],
+    body: [
+      /begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+      /lock_mutation_authority_tx\s*\(\s*&mut\s+tx\s*,/,
+      /revalidate_mutation_admission_tx\s*\(\s*&mut\s+tx\s*,/,
+      /Ok\s*\(\s*\(\s*tx\s*,/,
+    ],
+  }],
   // Candidate publication owns one transaction and delegates authority to the
   // already body-verified memory guard on that exact transaction. Crediting
   // this helper also requires that guard to retain BOTH lock and revalidation.
@@ -1305,7 +1388,7 @@ const undiscoveredLockingHelpers = [...discoveredLockingHelpers]
 // check below and the deadlock invariant, so the two can never disagree about what "takes the
 // lock" means.
 const callsLockingHelper = (body) =>
-  [...lockingHelpers].some((helper) => new RegExp(`\\b${helper}\\s*\\(`).test(body))
+  [...callNames(body)].some((helper) => lockingHelpers.has(helper))
 
 // The global safe-mode transition is the sole mutation allowed to acquire the
 // company authority lock without first applying the safe-mode overlay: it must
@@ -1384,7 +1467,7 @@ const REVIEWED_INLINE_REVALIDATION_HANDLERS = new Map([
 const inlineRevalidationReviewed = (row) => {
   const expected = REVIEWED_INLINE_REVALIDATION_HANDLERS.get(row.handler)
   if (!expected || (row.handler_file ?? row.file) !== expected.site) return false
-  const defs = functions(productionSource(readFileSync(join(root, expected.site), 'utf8')))
+  const defs = defsByFile.get(join(root, expected.site))
   const fn = defs.get(row.handler)
   return Boolean(fn) && expected.body.every((pattern) => pattern.test(fn.body))
 }
@@ -1401,23 +1484,26 @@ const inlineRevalidationReviewed = (row) => {
 }
 for (const row of handlerOwnedRoutes) {
   const evidenceFile = row.handler_file ?? row.file
-  const defs = functions(productionSource(readFileSync(join(root, evidenceFile), 'utf8')))
+  const defs = defsByFile.get(join(root, evidenceFile))
   const fn = defs.get(row.handler)
-  // Resolve evidence through at most one directly-called helper defined in the same file that
-  // also takes the caller's transaction. Agent lifecycle routes share one authorization helper,
-  // and requiring the literal call in the handler would push callers to inline it or, worse, to
-  // register the route without the check.
-  // A delegate either receives the caller's transaction, or is itself a handler this one
-  // forwards to within the same request (e.g. a child-route wrapper).
-  const delegates = fn
-    ? [...defs.entries()].filter(([name, candidate]) =>
-      name !== row.handler
-        && new RegExp(`\\b${name}\\s*\\(`).test(fn.body)
-        // Either it receives the caller's transaction, or it received the request context in any
-        // of its forms: State<ConsoleState>, &ConsoleState, or ConsoleState by value.
-        && (/Transaction\s*<'?_?/.test(candidate.params)
-          || /\bConsoleState\b/.test(candidate.params)))
-    : []
+  // Follow same-file request/transaction delegates transitively. Pool helpers
+  // are credited separately by their reviewed transaction/lock/revalidation proof.
+  const delegates = []
+  const pending = fn ? [fn] : []
+  const seen = new Set([row.handler])
+  while (pending.length > 0) {
+    const caller = pending.pop()
+    for (const match of caller.body.matchAll(/\b([a-z_][A-Za-z0-9_]*)\s*\(/g)) {
+      const name = match[1]
+      const candidate = defs.get(name)
+      if (seen.has(name) || !candidate) continue
+      if (!(/Transaction\s*<'?_?/.test(candidate.params)
+        || /\bConsoleState\b/.test(candidate.params))) continue
+      seen.add(name)
+      delegates.push([name, candidate])
+      pending.push(candidate)
+    }
+  }
   const provides = (evidence) =>
     Boolean(fn?.body.includes(evidence))
     || delegates.some(([, candidate]) => candidate.body.includes(evidence))
@@ -1450,7 +1536,7 @@ for (const row of handlerOwnedRoutes) {
 // blocks on the guard forever. So taking the lock and being registered must go together.
 for (const row of rows.filter((candidate) => !matchesHandlerOwned(candidate.method, candidate.path))) {
   const evidenceFile = row.handler_file ?? row.file
-  const defs = functions(productionSource(readFileSync(join(root, evidenceFile), 'utf8')))
+  const defs = defsByFile.get(join(root, evidenceFile))
   const fn = defs.get(row.handler)
   if (!fn) continue
   // A route reaches the lock directly, through a same-file delegate, or by calling one of the
