@@ -23,8 +23,19 @@ node integrations/company-os-openui/build.mjs --check
 The pinned lockfile keeps this package independent of Console's React version.
 `build.mjs` generates the runtime, schema-derived prompt, and full third-party
 license notices. It copies the runtime to Console's static assets and embeds
-the prompt as a TypeScript export. When the desktop fork exists, it also copies
-the runtime/prompt into the native crates' assets. The runtime bundles are ignored build artifacts. Normal Console build and dev
+the prompt as a TypeScript export. Native publication is explicit and independent of Console builds:
+
+```sh
+node integrations/company-os-openui/build.mjs --desktop
+node integrations/company-os-openui/build.mjs --desktop --check
+```
+
+`--desktop` publishes or checks only native runtime/prompt assets and fails
+if the desktop checkout is missing. Default build/check commands touch only
+root and Console outputs; the presence of a desktop checkout grants no write
+authority.
+
+The runtime bundles are ignored build artifacts. Normal Console build and dev
 entrypoints install the exact integration lockfile, lint authored library code,
 and regenerate them before Next starts. Generated prompt and license notices
 remain checked in and reproducibly verified. Standalone packaging rejects

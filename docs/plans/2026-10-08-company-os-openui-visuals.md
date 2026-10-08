@@ -137,3 +137,10 @@ stale metadata to recompile. On 2026-10-08,
 passed with existing warnings. No running desktop smoke or live model reply is
 claimed. Forms, Surface schema extensions, authenticated
 durable restart/replay, and governed interactions remain pending.
+
+Native asset publication is explicitly independent: default shared builds and
+checks generate only root/Console outputs. Use
+`node integrations/company-os-openui/build.mjs --desktop` to publish native
+assets in an existing desktop checkout, followed by the same command with
+`--check`; these explicit commands touch only native outputs and fail closed
+when the checkout is absent. Console build/dev never publishes native assets.
