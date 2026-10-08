@@ -1259,9 +1259,9 @@ impl LcmContext {
         }
     }
 
-    /// Estimate token count (rough approximation: ~4 chars per token)
+    /// Estimate token count: the shared bytes ÷ 4 ceiling.
     pub fn estimate_tokens(text: &str) -> usize {
-        text.len() / 4
+        hsm_agent_context::approx_text_tokens(text)
     }
 
     /// Check if we can spawn a sub-agent (recursion guard)
@@ -1345,7 +1345,7 @@ mod tests {
 
     #[test]
     fn test_token_estimation() {
-        assert_eq!(LcmContext::estimate_tokens("hello world"), 2); // 11 chars / 4 = 2
+        assert_eq!(LcmContext::estimate_tokens("hello world"), 3); // ceil(11 bytes / 4)
         assert_eq!(LcmContext::estimate_tokens(""), 0);
     }
 

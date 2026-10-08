@@ -448,6 +448,16 @@ fn is_cloud_model(model: &str) -> bool {
         || m == "qwen3-coder:480b-cloud"
 }
 
+/// Prompt text bytes of one chat call, for token-count calibration.
+fn chat_prompt_bytes(system_prompt: &str, user_message: &str, history: &[ChatTurn]) -> usize {
+    system_prompt.len()
+        + user_message.len()
+        + history
+            .iter()
+            .map(|turn| turn.user.len() + turn.assistant.len())
+            .sum::<usize>()
+}
+
 /// Where an [`OllamaClient`] call for a model would go right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelRoute {
@@ -1357,6 +1367,15 @@ impl OllamaClient {
                 Ok(r) => {
                     self.record_call(r.latency_ms, r.prompt_tokens, r.tokens_generated)
                         .await;
+                    // Cloud routes only: local Ollama reports just the prompt
+                    // tokens it did not serve from its KV cache.
+                    if let Some(prompt_tokens) = r.prompt_tokens {
+                        crate::llm::token_counting::observe_prompt_usage(
+                            &self.config.model,
+                            chat_prompt_bytes(system_prompt, user_message, history),
+                            prompt_tokens as u64,
+                        );
+                    }
                     return persist_provider_spend(
                         &cloud.model_id,
                         r,

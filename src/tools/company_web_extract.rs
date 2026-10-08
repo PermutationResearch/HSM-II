@@ -509,10 +509,6 @@ fn filter_markdown_sections(markdown: &str, keywords: &[String]) -> String {
         .join("\n\n")
 }
 
-fn estimate_tokens(input: &str) -> usize {
-    input.chars().count().div_ceil(4)
-}
-
 fn result_metadata(url: &str, request_id: &str, success: bool, cache: &str) -> Value {
     json!({ "url": url, "request_id": request_id, "success": success, "cache": cache,
         "extraction_path": Value::Null, "source_content_type": Value::Null,
@@ -586,7 +582,7 @@ struct ExtractedSource {
     content: String,
     extraction_path: &'static str,
     source_content_type: String,
-    source_chars: usize,
+    source_bytes: usize,
 }
 
 fn source_from_body(
@@ -603,7 +599,7 @@ fn source_from_body(
         html_to_gfm(url, body)
     };
     ExtractedSource {
-        source_chars: content.chars().count(),
+        source_bytes: content.len(),
         content,
         extraction_path: if native_markdown {
             markdown_path
@@ -628,7 +624,7 @@ fn firecrawl_source(output: &ToolOutput, url: &str) -> ExtractedSource {
         .and_then(|v| v.as_str())
     {
         return ExtractedSource {
-            source_chars: markdown.chars().count(),
+            source_bytes: markdown.len(),
             content: markdown.to_string(),
             extraction_path: "firecrawl_markdown",
             source_content_type: "text/markdown".to_string(),
@@ -641,14 +637,14 @@ fn firecrawl_source(output: &ToolOutput, url: &str) -> ExtractedSource {
     {
         let content = html_to_gfm(url, html);
         return ExtractedSource {
-            source_chars: html.chars().count(),
+            source_bytes: html.len(),
             content,
             extraction_path: "firecrawl_html_to_gfm",
             source_content_type: "text/html".to_string(),
         };
     }
     ExtractedSource {
-        source_chars: output.result.chars().count(),
+        source_bytes: output.result.len(),
         content: output.result.clone(),
         extraction_path: "firecrawl_markdown",
         source_content_type: "text/markdown".to_string(),
@@ -775,7 +771,8 @@ impl Tool for CompanyWebExtractTool {
                     .await;
                 if out.success {
                     let source = firecrawl_source(&out, &url);
-                    let source_token_estimate = source.source_chars.div_ceil(4);
+                    let source_token_estimate =
+                        hsm_agent_context::approx_tokens(source.source_bytes);
                     let mut content = source.content;
                     if options.mode == ExtractionMode::Filtered {
                         content = filter_markdown_sections(&content, &options.keywords);
@@ -787,7 +784,7 @@ impl Tool for CompanyWebExtractTool {
                         extraction_path: source.extraction_path,
                         source_content_type: source.source_content_type,
                         source_token_estimate,
-                        output_token_estimate: estimate_tokens(&content),
+                        output_token_estimate: hsm_agent_context::approx_text_tokens(&content),
                         truncated,
                     };
                     cache_put(key.clone(), cached.clone());
@@ -856,7 +853,8 @@ impl Tool for CompanyWebExtractTool {
                             "html_to_gfm",
                         )
                     };
-                    let source_token_estimate = source.source_chars.div_ceil(4);
+                    let source_token_estimate =
+                        hsm_agent_context::approx_tokens(source.source_bytes);
                     let filtered = if options.mode == ExtractionMode::Filtered {
                         filter_markdown_sections(&source.content, &options.keywords)
                     } else {
@@ -869,7 +867,7 @@ impl Tool for CompanyWebExtractTool {
                         extraction_path: source.extraction_path,
                         source_content_type: source.source_content_type,
                         source_token_estimate,
-                        output_token_estimate: estimate_tokens(&content),
+                        output_token_estimate: hsm_agent_context::approx_text_tokens(&content),
                         truncated,
                     };
                     cache_put(key, cached.clone());
@@ -989,7 +987,7 @@ mod tests {
         let source = firecrawl_source(&output, "https://example.com/docs");
         assert_eq!(source.extraction_path, "firecrawl_html_to_gfm");
         assert_eq!(source.source_content_type, "text/html");
-        assert!(source.source_chars > MAX_OUTPUT_CHARS_PER_URL);
+        assert!(source.source_bytes > MAX_OUTPUT_CHARS_PER_URL);
         assert!(source.content.starts_with("# Title"));
     }
 

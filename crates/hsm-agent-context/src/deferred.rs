@@ -34,7 +34,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    estimate::{estimate_items_tokens, is_model_generated},
+    estimate::is_model_generated,
     manager::{
         compose_installed_text, eviction_receipt, CompactionGate, CompactionPlan,
         CompactionReceipt, CompactionStrategy, ContextManager, GateMarker, GateProposal,
@@ -528,7 +528,7 @@ fn boundary_refusal_report(
     manager: &ContextManager,
     economics: CompactionEconomics,
 ) -> CompactionEconomicsReport {
-    let before = estimate_items_tokens(manager.items());
+    let before = manager.estimate_tokens(manager.items());
     CompactionEconomicsReport {
         reason: CompactionEconomicReason::NotPlanBoundary,
         proceed: false,
@@ -550,7 +550,7 @@ fn evaluate_compaction_economics(
     policy: &CostAwareCompactionPolicy,
     economics: CompactionEconomics,
 ) -> CompactionEconomicsReport {
-    let before = estimate_items_tokens(manager.items());
+    let before = manager.estimate_tokens(manager.items());
     let mut installed = Vec::with_capacity(
         candidate.plan.retained.len()
             + candidate.plan.canonical_context.len()
@@ -563,7 +563,7 @@ fn evaluate_compaction_economics(
         summary: candidate.summary.clone(),
     });
     installed.extend(candidate.plan.recent.iter().cloned());
-    let after = estimate_items_tokens(&installed);
+    let after = manager.estimate_tokens(&installed);
     let token_savings = before.saturating_sub(after);
     let savings_ratio = if before == 0 {
         0.0
