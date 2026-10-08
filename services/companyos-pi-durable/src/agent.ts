@@ -59,6 +59,12 @@ export const GOVERNANCE_DOC = [
   "The company has a living world: small checked function definitions and the data they keep. world_inspect shows what exists; world_history shows one definition's versions and events; world_propose proposes one definition with worked examples; world_call runs an accepted definition with no model involved. Before you propose anything, read the language guide: call world_inspect with include_guide set to true. A proposal that fails its checks comes back as a result listing the issues: fix them and propose again. You can never accept a definition: only a person can, in Company OS. A proposed definition does nothing until then, so say it is waiting for a person rather than claiming it works. To repair a failed call, use world_history to find the failure, then propose with repairs_version_id and repair_of_error {event_id, error, args}, with the failing arguments as an example whose expected result is the correct one.",
 ].join("\n");
 
+class WorldCallApproval extends GovernanceError {
+  constructor(readonly approvalRequestId: string, readonly rejected: boolean) {
+    super(`World call ${rejected ? "rejected" : "awaiting approval"}: ${approvalRequestId}. Nothing was done.`);
+  }
+}
+
 export type ChatResult =
   | { readonly status: "answered"; readonly requestId: string; readonly answer: string }
   | { readonly status: "steered" | "queued" | "running" | "waiting_for_memory"; readonly requestId: string }
@@ -444,6 +450,7 @@ export class PiAgent extends DurableObject<Env> {
         name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
         args: Type.Optional(Type.Array(Type.Unknown())),
         expression: Type.Optional(Type.String({ minLength: 1, maxLength: 65_536 })),
+        dry_run: Type.Optional(Type.Boolean()),
       }),
       execute: async (args) => {
         const hasName = typeof args.name === "string" && args.name.trim() !== "";
@@ -452,7 +459,8 @@ export class PiAgent extends DurableObject<Env> {
         return this.companyTool("company_os_world_call", args, 0.5, (companyId) => ({
           method: "POST",
           path: `${world(companyId)}/calls`,
-          body: hasName ? { name: args.name, args: args.args ?? [] } : { expression: args.expression },
+          body: { ...(hasName ? { name: args.name, args: args.args ?? [] } : { expression: args.expression }),
+            ...(args.dry_run !== undefined ? { dry_run: args.dry_run } : {}) },
         }));
       },
     });
@@ -544,6 +552,12 @@ export class PiAgent extends DurableObject<Env> {
           const response = await this.companyOs.boundRequest(authorization, toolName, method, path, body);
           if (resultStatuses.includes(response.status)) {
             bodies[key] = { http_status: response.status, ...(typeof response.body === "object" && response.body !== null ? response.body : { body: response.body }) };
+          } else if (toolName === "company_os_world_call" && response.status === 403 &&
+            typeof response.body === "object" && response.body !== null &&
+            "code" in response.body && "approval_request_id" in response.body &&
+            typeof response.body.approval_request_id === "string" && response.body.approval_request_id &&
+            (response.body.code === "world_call_approval_required" || response.body.code === "world_call_approval_rejected")) {
+            throw new WorldCallApproval(response.body.approval_request_id, response.body.code === "world_call_approval_rejected");
           } else if (response.status >= 400) {
             throw new GovernanceError(`Company OS ${toolName} failed with HTTP ${response.status}: ${JSON.stringify(response.body).slice(0, 2000)}`);
           } else {
@@ -584,6 +598,11 @@ export class PiAgent extends DurableObject<Env> {
       }
       return textResult(`Company OS refused ${toolName}: ${outcome.reason}. Nothing was done.`, true);
     } catch (error) {
+      if (error instanceof WorldCallApproval) {
+        return textResult(error.rejected
+          ? `Company OS rejected this exact world call (approval_request_id ${error.approvalRequestId}). Nothing was done.`
+          : `Company OS requires a human approval before ${toolName} can run (approval_request_id ${error.approvalRequestId}). Nothing was done. After a person approves it, call the same tool again with the same arguments.`, error.rejected);
+      }
       if (error instanceof GovernanceError) return textResult(error.message, true);
       throw error;
     }
