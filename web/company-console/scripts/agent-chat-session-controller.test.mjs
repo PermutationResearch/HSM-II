@@ -320,6 +320,93 @@ test("stop aborts the in-flight stream and settles the partial transcript once",
   }
 });
 
+test("a stopped turn ignores late stream effects, including after the next turn starts", async () => {
+  const events = [];
+  const persisted = [];
+  const entered = latch();
+  const release = latch();
+  const restoreFetch = installTurnFetch([], () => "stream\n");
+  const ports = controllerPorts(events, persisted);
+  const inFlight = { current: null };
+  let emitLate;
+  let outcome;
+  try {
+    const controller = createAgentChatSessionController(selection(), ports, async (_body, consume) => {
+      emitLate = () => consume({ kind: "thin_harness", model: "late" });
+      consume({ kind: "thin_harness", model: "current" });
+      entered.open();
+      await release.wait;
+      emitLate();
+      return { reply: { ok: true, reply: "Late reply" }, hadStreamedText: false, aborted: false };
+    }, inFlight);
+    outcome = controller.sendHandoff();
+    await Promise.race([entered.wait, outcome.then(() => assert.fail("stream never opened"))]);
+    assert.equal(controller.stopHandoff(), true);
+    assert.equal(controller.stopHandoff(), false);
+    release.open();
+    assert.equal(await outcome, "stopped");
+    assert.equal(events.filter((event) => event === "effect").length, 1, "only pre-stop effects reach the UI");
+    const next = createAgentChatSessionController(selection(), ports, async () => {
+      emitLate();
+      return { reply: { ok: true, reply: "New reply" }, hadStreamedText: false, aborted: false };
+    }, inFlight);
+    assert.equal(await next.sendHandoff(), "completed");
+    assert.equal(events.filter((event) => event === "effect").length, 1, "old callbacks cannot affect a new turn");
+    assert.equal(persisted.at(-1).at(-1).text, "New reply");
+  } finally {
+    release.open();
+    await outcome;
+    restoreFetch();
+  }
+});
+
+test("a delayed run lookup cannot overwrite a subsequent turn", async () => {
+  const events = [];
+  const persisted = [];
+  const release = latch();
+  const lookedUp = latch();
+  const restoreFetch = installTurnFetch([], () => "stream\n");
+  const transport = globalThis.fetch;
+  const delivered = latch();
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/agent-runs/old-run")) {
+      lookedUp.open();
+      await release.wait;
+      const response = Response.json({ run: { id: "old-run", status: "completed" } });
+      const json = response.json.bind(response);
+      response.json = async () => {
+        const body = await json();
+        delivered.open();
+        return body;
+      };
+      return response;
+    }
+    return transport(input, init);
+  };
+  try {
+    const slot = { current: null };
+    const ports = controllerPorts(events, persisted);
+    const first = createAgentChatSessionController(selection(), ports, async () => ({
+      reply: { ok: true, run_id: "old-run", reply: "First" }, hadStreamedText: false,
+    }), slot);
+    assert.equal(await first.sendHandoff(), "completed");
+    await lookedUp.wait;
+    const next = createAgentChatSessionController(selection(), ports, async () => ({
+      reply: { ok: true, reply: "Second" }, hadStreamedText: false,
+    }), slot);
+    assert.equal(await next.sendHandoff(), "completed");
+    release.open();
+    await delivered.wait;
+    // Drain the lookup's promise continuations, without a wall-clock sleep.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(events.includes("merge-run"), false, "old run lookup must not reach the new turn");
+    assert.equal(persisted.at(-1).at(-1).text, "Second");
+  } finally {
+    release.open();
+    restoreFetch();
+  }
+});
+
 test("stream reader returns the partial state instead of throwing when its signal aborts", async () => {
   let bodyController;
   const body = new ReadableStream({
