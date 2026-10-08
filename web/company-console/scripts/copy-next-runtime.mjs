@@ -11,7 +11,7 @@ export function copyNextRuntime(appRoot, standaloneRoot) {
   const destination = path.join(standaloneRoot, "node_modules", "next");
   fs.rmSync(destination, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.cpSync(source, destination, { recursive: true, dereference: true });
+  fs.cpSync(source, destination, { recursive: true, dereference: true, mode: fs.constants.COPYFILE_FICLONE });
   copyNextRuntimeDependencies(appRoot, standaloneRoot);
   copyAppRuntimeDependencies(appRoot, standaloneRoot);
 }
@@ -87,7 +87,7 @@ function copyDependencies(source, destination, ancestors, omitted = new Set()) {
       fs.symlinkSync(path.relative(path.dirname(target), ancestor), target);
       continue;
     }
-    fs.cpSync(installed, target, { recursive: true, dereference: true });
+    fs.cpSync(installed, target, { recursive: true, dereference: true, mode: fs.constants.COPYFILE_FICLONE });
     ancestors.set(installed, target);
     copyDependencies(installed, target, ancestors);
   }
