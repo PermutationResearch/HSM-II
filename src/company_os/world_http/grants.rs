@@ -1,7 +1,7 @@
 //! Bounded human-issued authority for reversible world state writes.
 use super::*;
 
-fn snapshot(heads: &[HeadRow]) -> Value {
+pub(super) fn snapshot(heads: &[HeadRow]) -> Value {
     let entries: BTreeMap<_, _> = heads
         .iter()
         .map(|h| (h.name.clone(), h.version_id))
@@ -53,6 +53,8 @@ pub(super) struct GrantBody {
     ttl_seconds: i64,
     call_budget: i64,
     write_budget: i64,
+    #[serde(default)]
+    expected_snapshot: Option<BTreeMap<String, Uuid>>,
 }
 
 fn validate_grant(body: &GrantBody) -> Result<(), ApiError> {
@@ -102,6 +104,11 @@ pub(super) async fn issue_grant(
         validate_grant(&body)?;
         world_lock_tx(&mut tx, company_id).await?;
         let heads = load_heads_tx(&mut tx, company_id).await?;
+        if let Some(expected) = &body.expected_snapshot {
+            if serde_json::to_value(expected).map_err(db)? != snapshot(&heads) {
+                return Err(refuse(StatusCode::CONFLICT, "world_grant_review_stale", "accepted definitions changed since review; refresh and review the new snapshot"));
+            }
+        }
         if !heads.iter().any(|h| h.name == body.name)
             || effect_of(&heads, &body.name)? != Effect::WritesState
         {
@@ -224,7 +231,7 @@ pub(super) async fn consume_grant_tx(
         .bind(company_id).bind(agent_id).bind(name).bind(snapshot(heads)).fetch_all(&mut **tx).await.map_err(db)?;
     for row in rows {
         let issuer: String = row.get("issued_by");
-        let authority = super::super::tool_call_approvals::active_human_decider_authority_tx(
+        let authority = super::super::tool_call_approvals::standing_grant_issuer_authority_tx(
             tx,
             company_id,
             &issuer,
@@ -265,12 +272,16 @@ pub(super) fn exact_approval_key(
     company_id: Uuid,
     principal: &WorldPrincipal,
     name: &str,
+    expression: Option<&str>,
     heads: &[HeadRow],
     args: &[Value],
     history: &Value,
     context: Option<&super::super::run_capability_actions::VerifiedBoundMcpContext>,
 ) -> String {
-    let identity = json!({"company_id":company_id,"principal_id":principal.principal_id,"actor":principal.actor,"name":name,"snapshot":snapshot(heads),"args":args,"writes":history,"run_id":context.map(|c| c.run_id),"task_id":context.and_then(|c| c.task_id)});
+    let mut identity = json!({"company_id":company_id,"principal_id":principal.principal_id,"actor":principal.actor,"name":name,"snapshot":snapshot(heads),"args":args,"writes":history,"run_id":context.map(|c| c.run_id),"task_id":context.and_then(|c| c.task_id)});
+    if let Some(expression) = expression {
+        identity["expression"] = json!(expression);
+    }
     format!(
         "approval:v1:{}",
         sha256_hex(&serde_json::to_vec(&identity).expect("identity serializes"))

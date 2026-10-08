@@ -20,6 +20,34 @@ pub(crate) async fn active_human_decider_authority_tx(
     actor: &str,
     governance: &Value,
 ) -> Result<Option<HumanDecisionAuthority>, sqlx::Error> {
+    human_decider_authority_tx(tx, company_id, actor, governance, true).await
+}
+
+/// A standing grant remains valid after the issuance credential naturally
+/// expires. Explicit credential revocation and every durable human/device
+/// authority check still invalidate it; this cannot authorize a new human write.
+pub(crate) async fn standing_grant_issuer_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+) -> Result<Option<HumanDecisionAuthority>, sqlx::Error> {
+    Ok(
+        human_decider_authority_tx(tx, company_id, actor, governance, false)
+            .await?
+            .filter(|authority| {
+                super::super::agent_oversight::role_is_owner_or_admin(&authority.role)
+            }),
+    )
+}
+
+async fn human_decider_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    require_unexpired_token: bool,
+) -> Result<Option<HumanDecisionAuthority>, sqlx::Error> {
     let Some(token_id) = governance
         .get("principal_token_id")
         .and_then(Value::as_str)
@@ -58,8 +86,8 @@ pub(crate) async fn active_human_decider_authority_tx(
               AND device.human_identity_id=membership.human_identity_id
             WHERE token.company_id=$1 AND token.id=$2
               AND token.principal=$3 AND token.principal_kind='human_membership'
-              AND token.status='active'
-              AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
+              AND token.status='active' AND token.revoked_at IS NULL
+              AND (NOT $4 OR token.expires_at IS NULL OR token.expires_at>clock_timestamp())
               AND token.authorization_version=membership.authorization_version
               AND membership.status='active' AND identity.status='active'
               AND device_authorization.status='active'
@@ -71,6 +99,7 @@ pub(crate) async fn active_human_decider_authority_tx(
     .bind(company_id)
     .bind(token_id)
     .bind(actor)
+    .bind(require_unexpired_token)
     .fetch_optional(&mut **tx)
     .await
     .map(|authority| {

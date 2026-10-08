@@ -460,6 +460,11 @@ fn canonicalize_public_backend(value: &mut Value) {
 fn sanitize_agent_run_meta_patch(meta: &Value) -> SqlxJson<Value> {
     let mut value = meta.clone();
     if let Some(object) = value.as_object_mut() {
+        // Approval pause accounting is written only by the verified Pi adapter.
+        object.remove("pi_approval_pause");
+        object.remove("pi_paused_ms");
+        object.remove("external_adapter");
+        object.remove("execution_mode");
         object.remove("task_lifecycle_authority");
         object.remove("result_classification");
         // Provider turns may append receipts, but model affinity is an
@@ -512,6 +517,32 @@ fn run_requires_attended_capability(row: &AgentRunRow) -> bool {
         row.meta.0.get("execution_mode").and_then(Value::as_str),
         Some("worker" | "unattended")
     )
+}
+
+/// Reuse the canonical signed issuance and immutable receipt for an admitted
+/// external Pi run. The caller owns the task/run transaction and seals policy
+/// before invoking this helper; credentials are provisioned separately.
+pub(crate) async fn issue_external_pi_capability_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    actor: &str,
+    role: &str,
+) -> Result<SignedRunCapabilityGrant, (StatusCode, Json<Value>)> {
+    let row = sqlx::query_as::<_, AgentRunRow>(
+        "SELECT id,company_id,task_id,company_agent_id,external_run_id,external_system,status,started_at::text,finished_at::text,summary,meta FROM agent_runs WHERE company_id=$1 AND id=$2 AND external_system='external_adapter' AND status='running' FOR UPDATE",
+    ).bind(company_id).bind(run_id).fetch_one(&mut **tx).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))
+    ))?;
+    issue_attended_run_capability_tx(
+        tx,
+        company_id,
+        &row,
+        actor,
+        &json!({"identity":{"role":role}}),
+        false,
+    )
+    .await
 }
 
 async fn issue_attended_run_capability_tx(
@@ -1415,6 +1446,10 @@ async fn post_agent_run(
     let mut meta_v = body.meta.unwrap_or_else(|| json!({}));
     if !meta_v.is_object() {
         meta_v = json!({});
+    }
+    if let Some(object) = meta_v.as_object_mut() {
+        object.remove("pi_approval_pause");
+        object.remove("pi_paused_ms");
     }
     let mode_raw = meta_v
         .get("execution_mode")

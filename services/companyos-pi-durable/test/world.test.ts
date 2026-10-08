@@ -168,7 +168,7 @@ describe("world tools", () => {
     const waiting = await turnCalling(stub, name, "world_call", { name: "put!", args: ["safe/a", 3] });
     expect(waiting.isError).toBe(false);
     expect(waiting.text).toContain("approval_request_id world-approval-1");
-    expect(waiting.text).toContain("Nothing was done");
+    expect(waiting.text).toContain("That call did not execute; earlier completed calls retain their receipts");
     expect(waiting.text).not.toContain('"value"');
     expect(fake.settled).toMatchObject([{ outcome: "error" }]);
     code = "world_call_approval_rejected";
@@ -176,17 +176,17 @@ describe("world tools", () => {
     expect(rejected.isError).toBe(true);
     expect(rejected.text).toContain("rejected this exact world call");
     expect(rejected.text).toContain("approval_request_id world-approval-1");
-    expect(rejected.text).toContain("Nothing was done");
+    expect(rejected.text).toContain("That pending call was not executed; previously completed calls retain their receipts");
   });
 
   it("does nothing for a world tool that needs approval, is denied, or has no grant", async () => {
     const { name, stub } = await bound();
     fake.mcpDecision = "require_approval";
     const waiting = await turnCalling(stub, name, "world_call", { name: "invoice-total" });
-    expect(waiting.text).toMatch(/requires a human approval .*Nothing was done/);
+    expect(waiting.text).toMatch(/requires a human approval .*That call did not execute; earlier completed calls retain their receipts/);
     fake.mcpDecision = "deny";
     const denied = await turnCalling(stub, name, "world_propose", { source: "(defn f)", examples: [] });
-    expect(denied.text).toBe("Company OS refused company_os_world_propose: outside the signed tool ceiling. Nothing was done.");
+    expect(denied.text).toBe("Company OS refused company_os_world_propose: outside the signed tool ceiling. That call did not execute; earlier completed calls retain their receipts.");
     expect(fake.requests.every((request) => request.path.endsWith("/authorize"))).toBe(true);
     expect(fake.settled).toEqual([]);
 

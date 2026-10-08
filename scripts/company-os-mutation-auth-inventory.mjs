@@ -844,22 +844,29 @@ const eitherProperty = (...patterns) => ({
 // Human decisions use membership authority rather than ordinary scope delegation.
 // Verify the callee's live membership/device/token proof as well as the calling
 // guard's refusal; merely recognizing a helper name would hide revoked authority.
-const humanAuthority = defsByFile.get(join(root, 'src/company_os/tool_call_approvals/authority.rs'))
-  ?.get('active_human_decider_authority_tx')
-const humanAuthorityProof = Boolean(humanAuthority)
+const humanAuthorityDefinitions = defsByFile.get(join(root, 'src/company_os/tool_call_approvals/authority.rs'))
+const humanAuthority = humanAuthorityDefinitions?.get('active_human_decider_authority_tx')
+const humanAuthoritySql = humanAuthorityDefinitions?.get('human_decider_authority_tx')
+// The write-authority wrapper must require an unexpired token; the separate
+// standing-grant wrapper intentionally passes false and cannot prove a new write.
+const humanAuthorityProof = Boolean(humanAuthority) && Boolean(humanAuthoritySql)
   && /Transaction\s*<'?_?/.test(humanAuthority.params)
+  && /^\{\s*human_decider_authority_tx\s*\(\s*tx\s*,\s*company_id\s*,\s*actor\s*,\s*governance\s*,\s*true\s*\)\s*\.await\s*\}$/.test(humanAuthority.body.trim())
+  && /Transaction\s*<'?_?/.test(humanAuthoritySql.params)
+  && /require_unexpired_token\s*:\s*bool/.test(humanAuthoritySql.params)
+  && /\.bind\(company_id\)\s*\.bind\(token_id\)\s*\.bind\(actor\)\s*\.bind\(require_unexpired_token\)/.test(humanAuthoritySql.body)
   && [
     /!=\s*Some\(actor\)/,
     /token\.principal_kind='human_membership'/,
     /token\.status='active'/,
-    /token\.expires_at>clock_timestamp\(\)/,
+    /AND \(NOT \$4 OR token\.expires_at IS NULL OR token\.expires_at>clock_timestamp\(\)\)/,
     /token\.authorization_version=membership\.authorization_version/,
     /membership\.status='active' AND identity\.status='active'/,
     /device_authorization\.status='active'/,
     /device_authorization\.expires_at>clock_timestamp\(\)/,
     /device\.status='active'/,
     /FOR SHARE OF token,membership,identity,device_authorization,device/,
-  ].every((pattern) => pattern.test(humanAuthority.body))
+  ].every((pattern) => pattern.test(humanAuthoritySql.body))
 const humanAuthorityProperty = {
   test: (body) => humanAuthorityProof && /active_human_decider_authority_tx\s*\(/.test(body),
   toString: () => 'live, share-locked human membership/device/token authority',
@@ -1237,7 +1244,7 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['begin_write_with_scope', ['src/company_os/workflow_frames.rs']],
   ['create_and_enqueue', ['src/company_os/memory_engine.rs']],
   ['decide_experiment', ['src/company_os/promotion_registry.rs']],
-  ['dispatch_external_wake_with_admission', ['src/company_os/external_adapter.rs']],
+  ['dispatch_external_wake_with_admission_inner', ['src/company_os/external_adapter.rs']],
   ['post_task_run_telemetry_inner', ['src/company_os/http_worker.rs']],
   // Compact & Continue prepares its durable intent in a pool-owned tenant
   // transaction, then reuses a transaction-taking transition helper for every
@@ -1260,6 +1267,10 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // is registered handler-owned.
   ['resume_execution_inner', ['src/company_os/tool_catalog.rs']],
   ['runner_event', ['src/company_os/external_adapter.rs']],
+  // Qualified GET identity handler (not a shared mutation guard): owns its
+  // tenant transaction and tasks lock while proving live principal/grant/run
+  // identity, then commits. Pin the complete site so discovery sees this lock.
+  ['identity', ['src/company_os/run_capability_actions/identity.rs']],
   ['trace_rerun_admission_tx', ['src/company_os/trace_skill_promotion.rs']],
   ['trace_human_approval_guard_tx', ['src/company_os/trace_skill_promotion.rs']],
   // Continuation revalidates the sealed original principal/delegation under
@@ -1302,6 +1313,16 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // provenance was never the invariant, the three calls are, and each is still verified
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  ['dispatch_external_wake_with_admission_inner', {
+    site: 'src/company_os/external_adapter.rs',
+    params: [/&\s*PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+      /tx\s*\.\s*commit\s*\(/,
+    ],
+  }],
   // World grant routes are in a child module and call this parent-owned
   // transaction constructor. Verify the full human authority proof there.
   ['human_decision_tx', {

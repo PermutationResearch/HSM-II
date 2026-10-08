@@ -108,6 +108,18 @@ pub(super) async fn try_dispatch(
                 .unwrap_or("(no specification)")
         )
     });
+    let base_prompt = if external_adapter_config
+        .get("runtime")
+        .and_then(Value::as_str)
+        == Some("pi_durable")
+    {
+        format!(
+            "{}\n\n{base_prompt}",
+            agent_run_profile.system_context_addon
+        )
+    } else {
+        base_prompt
+    };
     let wake = super::super::external_adapter::ExternalWakeBody {
         task_id: Some(task_id),
         company_agent_id: Some(company_agent_id),

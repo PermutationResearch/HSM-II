@@ -12,6 +12,7 @@ import {
   defineExtension,
   defineTool,
   type EntryRecord,
+  type SubmissionId,
   GenerationTask,
   Harness,
   hook,
@@ -20,7 +21,9 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import { CompanyOsPlane, GovernanceError, sha256Digest } from "./company-os.ts";
+import { ApprovalContinuation, type CallContext } from "./approval-continuation.ts";
+import { agentToken, botIdentity, botKey, parseWake, verifyWake, type BotIdentity, type BotWake } from "./bot-identity.ts";
+import { CompanyOsPlane, GovernanceError, sha256Digest, validateRunBinding } from "./company-os.ts";
 import { DurableObjectSqliteDatabase } from "./do-sqlite.ts";
 import { createModelPlane, type ModelPlane, summarizerFor } from "./models.ts";
 import { pump } from "./optchat/compactor.ts";
@@ -52,7 +55,7 @@ export function viewDoc(name: string): string {
 }
 
 export const GOVERNANCE_DOC = [
-  "Company OS is your tool and governance plane. Company OS tools act for a company under a signed run grant; every call is authorized and receipted by Company OS. When a call needs a human approval, nothing has happened yet: tell the person what is waiting, and call the same tool again with the same arguments after they approve. Never claim an effect that a tool result does not show.",
+  "Company OS is your tool and governance plane. Company OS tools act for a company under a signed run grant; every call is authorized and receipted by Company OS. When a call needs a human approval, that call has not executed; earlier completed calls retain their receipts. Tell the person what is waiting, and call the same tool again with the same arguments after they approve. Never claim an effect that a tool result does not show.",
   "",
   "You may propose changes to your own instructions and extension tools with self_update_propose. A proposal does nothing until a human approves it in Company OS and an operator activates it; extension code runs in a sandbox with no network and no secrets.",
   "",
@@ -61,12 +64,13 @@ export const GOVERNANCE_DOC = [
 
 class WorldCallApproval extends GovernanceError {
   constructor(readonly approvalRequestId: string, readonly rejected: boolean) {
-    super(`World call ${rejected ? "rejected" : "awaiting approval"}: ${approvalRequestId}. Nothing was done.`);
+    super(`World call ${rejected ? "rejected" : "awaiting approval"}: ${approvalRequestId}. That call did not execute; earlier completed calls retain their receipts.`);
   }
 }
 
 export type ChatResult =
   | { readonly status: "answered"; readonly requestId: string; readonly answer: string }
+  | { readonly status: "waiting_for_approval"; readonly requestId: string; readonly approval_request_ids: readonly string[] }
   | { readonly status: "steered" | "queued" | "running" | "waiting_for_memory"; readonly requestId: string }
   | { readonly status: "unanswered"; readonly requestId: string; readonly reason: string };
 
@@ -192,6 +196,7 @@ export class PiAgent extends DurableObject<Env> {
   readonly memory: OptChatMemory;
   readonly companyOs: CompanyOsPlane;
   readonly selfUpdates: SelfUpdates;
+  private readonly approvalContinuation: ApprovalContinuation;
   private runtimePromise: Promise<Runtime> | undefined;
   private turnTail: Promise<unknown> = Promise.resolve();
   private turnActive = false;
@@ -200,8 +205,22 @@ export class PiAgent extends DurableObject<Env> {
     super(ctx, env);
     const sql = ctx.storage.sql;
     sql.exec(META_SCHEMA);
+    this.approvalContinuation = new ApprovalContinuation(sql);
     this.memory = new OptChatMemory(sql, PiAgent.memoryConfig(env), () => new Date(), (fn) => ctx.storage.transactionSync(fn));
-    this.companyOs = new CompanyOsPlane(sql, { apiBase: env.COMPANY_OS_API_BASE ?? "", bearerToken: env.COMPANY_OS_BEARER_TOKEN, principalToken: env.COMPANY_OS_PRINCIPAL_TOKEN });
+    const owner = this;
+    this.companyOs = new CompanyOsPlane(sql, { apiBase: env.COMPANY_OS_API_BASE ?? "", bearerToken: env.COMPANY_OS_BEARER_TOKEN,
+      get principalToken() {
+        const pinned = owner.meta("bot_identity");
+        return pinned ? agentToken(env, JSON.parse(pinned) as BotIdentity) : env.COMPANY_OS_PRINCIPAL_TOKEN;
+      },
+    });
+    sql.exec(`CREATE TABLE IF NOT EXISTS pi_bot_runs (
+      run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, prompt_digest TEXT NOT NULL,
+      submission_id TEXT, result_json TEXT NOT NULL, terminal INTEGER NOT NULL DEFAULT 0, binding_json TEXT
+    )`);
+    if (!sql.exec<{ name: string }>("PRAGMA table_info(pi_bot_runs)").toArray().some(column => column.name === "binding_json")) sql.exec("ALTER TABLE pi_bot_runs ADD COLUMN binding_json TEXT");
+    const previousBinding = this.companyOs.binding();
+    if (previousBinding) sql.exec("UPDATE pi_bot_runs SET binding_json = ? WHERE run_id = ? AND binding_json IS NULL", JSON.stringify(previousBinding), previousBinding.run_id);
     this.selfUpdates = new SelfUpdates(
       sql,
       (fn) => ctx.storage.transactionSync(fn),
@@ -258,12 +277,12 @@ export class PiAgent extends DurableObject<Env> {
   // ---------------------------------------------------------------- runtime
 
   /** Open the Pi Durable harness over this object's SQLite (once per instance). */
-  runtime(): Promise<Runtime> {
+  runtime(resume = true): Promise<Runtime> {
     this.runtimePromise ??= this.openRuntime().catch((error: unknown) => {
       this.runtimePromise = undefined;
       throw error;
     });
-    return this.runtimePromise;
+    return resume ? this.runtimePromise.then(runtime => { runtime.harness.resume(); return runtime; }) : this.runtimePromise;
   }
 
   private async openRuntime(): Promise<Runtime> {
@@ -290,7 +309,6 @@ export class PiAgent extends DurableObject<Env> {
     }
     // Continue whatever the previous instance left unfinished (an eviction,
     // a crash or a redeploy mid-turn): Pi Durable resumes from checkpoints.
-    harness.resume();
     return { plane, harness, root, registry };
   }
 
@@ -455,7 +473,7 @@ export class PiAgent extends DurableObject<Env> {
       execute: async (args) => {
         const hasName = typeof args.name === "string" && args.name.trim() !== "";
         const hasExpression = typeof args.expression === "string" && args.expression.trim() !== "";
-        if (hasName === hasExpression) return textResult("Give either a definition name (with args) or an expression, not both. Nothing was done.", true);
+        if (hasName === hasExpression) return textResult("Give either a definition name (with args) or an expression, not both. That call did not execute; earlier completed calls retain their receipts.", true);
         return this.companyTool("company_os_world_call", args, 0.5, (companyId) => ({
           method: "POST",
           path: `${world(companyId)}/calls`,
@@ -585,27 +603,93 @@ export class PiAgent extends DurableObject<Env> {
     request: (companyId: string) => RouteRequest,
     resultStatuses: readonly number[] = [],
   ) {
+    const runId = this.meta("bot_identity") ? this.companyOs.binding()?.run_id : undefined;
+    const binding = this.companyOs.binding();
+    if (runId && binding) {
+      const previous = await this.approvalContinuation.recorded(runId, {
+        toolName, input, risk, request: request(binding.company_id), resultStatuses,
+      });
+      if (previous?.phase === "done" || previous?.phase === "continued") {
+        const completed = JSON.parse(previous.result_json ?? "null") as { status?: string; value?: unknown; receipt?: string } | null;
+        if (completed?.status !== "done") return textResult("The recorded effect result is unavailable. Review Company OS receipts; this call will not be repeated automatically.", true);
+        return textResult(`${JSON.stringify(completed.value)}${completed.receipt ?? ""}`);
+      }
+      if (previous?.phase === "executing" || previous?.phase === "uncertain") {
+        return textResult("Effect outcome is unknown after an interrupted approved call. Review Company OS receipts; this call will not be repeated automatically.", true);
+      }
+    }
+    if (runId && risk > 0 && this.approvalContinuation.ids(runId).length) return textResult("This run is waiting for exact human approval. Its pending writes will resume through Company OS after approval; no additional write was taken.");
     try {
       const outcome = await this.companyCall(toolName, input, risk, request, resultStatuses);
       if (outcome.status === "unbound") {
-        return textResult("Company OS is not connected for this agent (no API base or run grant). Nothing was done.", true);
+        return textResult("Company OS is not connected for this agent (no API base or run grant). That call did not execute; earlier completed calls retain their receipts.", true);
       }
       if (outcome.status === "done") return textResult(`${JSON.stringify(outcome.value)}${outcome.receipt}`);
       if (outcome.status === "approval") {
+        await this.capturePendingCall(outcome.approvalRequestId, toolName, input, risk, request, resultStatuses);
         return textResult(
-          `Company OS requires a human approval before ${toolName} can run (approval_request_id ${outcome.approvalRequestId}). Nothing was done. After a person approves it, call the same tool again with the same arguments.`,
+          `Company OS requires a human approval before ${toolName} can run (approval_request_id ${outcome.approvalRequestId}). That call did not execute; earlier completed calls retain their receipts. After a person approves it, call the same tool again with the same arguments.`,
         );
       }
-      return textResult(`Company OS refused ${toolName}: ${outcome.reason}. Nothing was done.`, true);
+      return textResult(`Company OS refused ${toolName}: ${outcome.reason}. That call did not execute; earlier completed calls retain their receipts.`, true);
     } catch (error) {
       if (error instanceof WorldCallApproval) {
+        await this.capturePendingCall(error.approvalRequestId, toolName, input, risk, request, resultStatuses, error.rejected);
         return textResult(error.rejected
-          ? `Company OS rejected this exact world call (approval_request_id ${error.approvalRequestId}). Nothing was done.`
-          : `Company OS requires a human approval before ${toolName} can run (approval_request_id ${error.approvalRequestId}). Nothing was done. After a person approves it, call the same tool again with the same arguments.`, error.rejected);
+          ? `Company OS rejected this exact world call (approval_request_id ${error.approvalRequestId}). That pending call was not executed; previously completed calls retain their receipts.`
+          : `Company OS requires a human approval before ${toolName} can run (approval_request_id ${error.approvalRequestId}). That call did not execute; earlier completed calls retain their receipts. After a person approves it, call the same tool again with the same arguments.`, error.rejected);
       }
       if (error instanceof GovernanceError) return textResult(error.message, true);
       throw error;
     }
+  }
+
+  private async capturePendingCall(approvalId: string, toolName: string, input: unknown, risk: number, request: (companyId: string) => RouteRequest, resultStatuses: readonly number[], rejected = false): Promise<void> {
+    if (!this.meta("bot_identity")) return;
+    const binding = this.companyOs.binding();
+    if (!binding) throw new GovernanceError("pending approval has no bound run");
+    await this.approvalContinuation.capture(binding.run_id, approvalId, { toolName, input, risk, request: request(binding.company_id), resultStatuses }, rejected);
+  }
+
+  private effectiveBotResult(result: ChatResult): ChatResult {
+    const refused = this.approvalContinuation.refusal(result.requestId);
+    if (refused) return { status: "unanswered", requestId: result.requestId, reason: refused };
+    const ids = this.approvalContinuation.ids(result.requestId);
+    if (ids.length) return { status: "waiting_for_approval", requestId: result.requestId, approval_request_ids: ids };
+    if (this.approvalContinuation.hasDone(result.requestId)) return { status: "queued", requestId: result.requestId };
+    return result;
+  }
+
+  /** Unknown effect outcomes are fail-closed, never retried after eviction. */
+  private async retryApprovedCalls(runId: string): Promise<void> {
+    for (const row of this.approvalContinuation.rows(runId).filter(row => row.phase === "pending")) {
+      const context = JSON.parse(row.context_json) as CallContext;
+      this.approvalContinuation.phase(row.id, "executing");
+      try {
+        const outcome = await this.companyCall(context.toolName, context.input, context.risk, () => context.request, context.resultStatuses);
+        if (outcome.status === "done") this.approvalContinuation.phase(row.id, "done", outcome);
+        else if (outcome.status === "approval") this.approvalContinuation.pendingAgain(row.id, outcome.approvalRequestId);
+        else this.approvalContinuation.phase(row.id, "rejected");
+      } catch (error) {
+        if (error instanceof WorldCallApproval && !error.rejected) this.approvalContinuation.pendingAgain(row.id, error.approvalRequestId);
+        else this.approvalContinuation.phase(row.id, error instanceof WorldCallApproval ? "rejected" : "uncertain");
+      }
+    }
+  }
+
+  private enqueueApprovedContinuation(runId: string): boolean {
+    const store = this.approvalContinuation;
+    if (store.refusal(runId) || store.ids(runId).length || !store.hasDone(runId)) return false;
+    const completed = store.rows(runId).filter(row => row.phase === "done");
+    // IDs are deterministic and private call arguments never enter this prompt.
+    const requestId = `${runId}:approval:${completed[0]!.approval_id}`;
+    const text = "The human-approved pending tool calls completed under this same task run. Results: " + JSON.stringify(completed.map(row => JSON.parse(row.result_json ?? "null"))) + " Continue the original task, using these receipts; do not repeat these completed calls.";
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("INSERT INTO pi_inbox (request_id,text,created_at) VALUES (?,?,?) ON CONFLICT(request_id) DO NOTHING", requestId, text, new Date().toISOString());
+      store.continued(runId);
+      this.ctx.storage.sql.exec("UPDATE pi_bot_runs SET terminal=0,submission_id=NULL,result_json=? WHERE run_id=?", JSON.stringify({status:"queued",requestId:runId}),runId);
+    });
+    return true;
   }
 
   // ---------------------------------------------------------------- OptChat projection
@@ -806,6 +890,7 @@ export class PiAgent extends DurableObject<Env> {
   }
 
   private async chatInner(agent: string, input: { text: string; requestId?: string }): Promise<ChatResult> {
+    if (this.meta("bot_identity")) throw new RequestError("bot runs require the wake endpoint", 403);
     this.identify(agent);
     if (typeof input?.text !== "string" || !input.text.trim() || input.text.length > MAX_INPUT_CHARS) {
       throw new RequestError(`text must be a non-empty string of at most ${MAX_INPUT_CHARS} characters`);
@@ -837,7 +922,7 @@ export class PiAgent extends DurableObject<Env> {
       return requestId ? { status: "queued", requestId } : { status: "queued", requestId: "" };
     }
     const last = queued[queued.length - 1]!;
-    const resultId = requestId ?? last.request_id;
+    const resultId = requestId ?? (this.meta("bot_identity") ? this.companyOs.binding()?.run_id : undefined) ?? last.request_id;
     if (await this.busy(runtime)) {
       await this.armAlarm(1_000);
       return { status: "queued", requestId: resultId };
@@ -859,6 +944,7 @@ export class PiAgent extends DurableObject<Env> {
         { type: "input", content: queued.map((row) => row.text).join("\n\n"), requestId: `turn:${last.request_id}` },
         BACKGROUND_CONTEXT,
       );
+      if (this.meta("bot_identity")) this.ctx.storage.sql.exec("UPDATE pi_bot_runs SET submission_id = ? WHERE run_id = ?", submission.id, this.companyOs.binding()?.run_id ?? last.request_id);
       this.ctx.storage.sql.exec("DELETE FROM pi_inbox WHERE seq <= ?", last.seq);
     } finally {
       this.turnActive = false;
@@ -890,6 +976,19 @@ export class PiAgent extends DurableObject<Env> {
     if (!this.meta("agent_name")) return;
     const deadline = Date.now() + ALARM_WORK_MS;
     try {
+      const pinned = this.meta("bot_identity");
+      if (pinned) {
+        const binding = this.companyOs.binding();
+        const row = binding && this.ctx.storage.sql.exec<{ task_id: string }>("SELECT task_id FROM pi_bot_runs WHERE run_id = ?", binding.run_id).toArray()[0];
+        if (!binding || !row) throw new GovernanceError("bot run binding is missing");
+        await verifyWake(this.env, { ...JSON.parse(pinned) as BotIdentity, run_id: binding.run_id, task_id: row.task_id, prompt: "resume", run_binding: binding });
+      }
+      const botRunId = pinned ? this.companyOs.binding()?.run_id : undefined;
+      if (botRunId && (this.approvalContinuation.ids(botRunId).length || this.approvalContinuation.refusal(botRunId))) {
+        await this.refreshBotResult(botRunId);
+        return;
+      }
+      if (botRunId) this.enqueueApprovedContinuation(botRunId);
       const runtime = await this.runtime();
       if (this.turnActive) {
         await this.armAlarm(1_000);
@@ -904,7 +1003,10 @@ export class PiAgent extends DurableObject<Env> {
       }
       await this.serial(async () => {
         await this.compact(runtime.plane, Math.min(deadline, Date.now() + COMPACT_WAIT_MS));
-        await this.drain(runtime, undefined, deadline);
+        await this.refreshBotRun(runtime);
+        const result = await this.drain(runtime, undefined, deadline);
+        if (result.requestId) this.saveBotResult(result);
+        await this.refreshBotRun(runtime);
       });
       if (await this.busy(runtime)) await this.armAlarm(5_000);
       await this.armWorldSweep();
@@ -954,6 +1056,7 @@ export class PiAgent extends DurableObject<Env> {
 
   private async bindRunInner(agent: string, binding: unknown) {
     this.identify(agent);
+    if (this.meta("bot_identity")) throw new RequestError("bot grants require the wake endpoint", 403);
     this.companyOs.bind(binding);
     await this.armWorldSweep();
     return this.companyOs.describe();
@@ -996,6 +1099,108 @@ export class PiAgent extends DurableObject<Env> {
     const seq = this.selfUpdates.events().length;
     this.memory.append("note", `self-update: rolled back to version ${version}: ${reason}`, `self-update:rollback:${seq}`);
     return this.publicVersion(record);
+  }
+
+  private pinBot(identity: BotIdentity): void {
+    const current = this.meta("bot_identity");
+    if (current && botKey(JSON.parse(current) as BotIdentity) !== botKey(identity)) throw new RequestError("bot identity does not match this Durable Object", 409);
+  }
+
+  private saveBotResult(result: ChatResult): void {
+    result = this.effectiveBotResult(result);
+    this.ctx.storage.sql.exec("UPDATE pi_bot_runs SET result_json = ?, terminal = ? WHERE run_id = ?", JSON.stringify(result), result.status === "answered" || result.status === "unanswered" ? 1 : 0, result.requestId);
+  }
+
+  private async refreshBotRun(runtime: Runtime): Promise<void> {
+    const row = this.ctx.storage.sql.exec<{ run_id: string; submission_id: string | null }>("SELECT run_id, submission_id FROM pi_bot_runs WHERE terminal = 0 LIMIT 1").toArray()[0];
+    if (!row?.submission_id) return;
+    const submission = await runtime.harness.submission(row.submission_id as unknown as SubmissionId, BACKGROUND_CONTEXT);
+    const settled = await submission?.status(BACKGROUND_CONTEXT);
+    if (settled?.type === "input" && settled.status === "done") this.saveBotResult({ status: "answered", requestId: row.run_id, answer: await this.replyText(runtime.root, settled.answer) });
+    else if (settled?.status === "unanswered") this.saveBotResult({ status: "unanswered", requestId: row.run_id, reason: settled.reason });
+  }
+
+  private async wakeInner(wake: BotWake): Promise<ChatResult> {
+    this.pinBot(wake);
+    // Online checks run for retries too, so a revoked token cannot read a cached answer.
+    await verifyWake(this.env, wake);
+    const digest = await sha256Digest({ task_id: wake.task_id, prompt: wake.prompt });
+    const existing = this.ctx.storage.sql.exec<{ task_id: string; prompt_digest: string; result_json: string; terminal: number }>("SELECT task_id, prompt_digest, result_json, terminal FROM pi_bot_runs WHERE run_id = ?", wake.run_id).toArray()[0];
+    if (existing) {
+      if (existing.task_id !== wake.task_id || existing.prompt_digest !== digest) throw new RequestError("run wake differs from its admitted input", 409);
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec("UPDATE pi_bot_runs SET binding_json = ? WHERE run_id = ?", JSON.stringify(wake.run_binding), wake.run_id);
+        // A completed older run can be retried while a newer run owns tools.
+        // Renew its private binding without changing that newer global grant.
+        if (this.companyOs.binding()?.run_id === wake.run_id) this.companyOs.bind(wake.run_binding);
+      });
+      // Replaying completed A must not open a scheduler that could resume B.
+      // Pending same-run recovery runs through the alarm's own authority check.
+      await this.refreshBotResult(wake.run_id);
+      if (wake.approval_continuation && this.approvalContinuation.ids(wake.run_id).length && this.companyOs.binding()?.run_id === wake.run_id) {
+        const runtime = await this.runtime(false);
+        // Withdraw and join the old waiting generation before any exact retry.
+        // It cannot race to consume an approval outside this durable controller.
+        if (await this.busy(runtime)) await runtime.root.abort(BACKGROUND_CONTEXT);
+        if (!(await this.busy(runtime))) {
+          await this.retryApprovedCalls(wake.run_id);
+          if (this.enqueueApprovedContinuation(wake.run_id)) {
+            const result = await this.drain(runtime, wake.run_id, Date.now() + 1_000);
+            this.saveBotResult(result);
+          } else this.saveBotResult({ status: "queued", requestId: wake.run_id });
+        }
+      }
+      if (!existing.terminal && this.companyOs.binding()?.run_id === wake.run_id) await this.armAlarm(0);
+      return JSON.parse(this.ctx.storage.sql.exec<{ result_json: string }>("SELECT result_json FROM pi_bot_runs WHERE run_id = ?", wake.run_id).one().result_json) as ChatResult;
+    }
+    if (this.ctx.storage.sql.exec("SELECT run_id FROM pi_bot_runs WHERE terminal = 0 LIMIT 1").toArray().length) throw new RequestError("another bot run is active", 409);
+    // Bind identity, grant and inbox together before the model can run. Serial
+    // ownership includes verification and drain; another wake cannot replace it.
+    this.ctx.storage.transactionSync(() => {
+      this.setMeta("bot_identity", JSON.stringify(botIdentity(wake.company_id, wake.company_agent_id)));
+      this.identify(`bot-${wake.company_agent_id}`);
+      this.companyOs.bind(wake.run_binding);
+      this.ctx.storage.sql.exec("INSERT INTO pi_bot_runs (run_id, task_id, prompt_digest, result_json, binding_json) VALUES (?, ?, ?, ?, ?)", wake.run_id, wake.task_id, digest, JSON.stringify({ status: "queued", requestId: wake.run_id }), JSON.stringify(wake.run_binding));
+      this.ctx.storage.sql.exec("INSERT INTO pi_inbox (request_id, text, created_at) VALUES (?, ?, ?)", wake.run_id, wake.prompt, new Date().toISOString());
+    });
+    await this.armAlarm(0);
+    const runtime = await this.runtime();
+    const result = await this.drain(runtime, wake.run_id, Date.now() + 1_000);
+    this.saveBotResult(result);
+    return this.effectiveBotResult(result);
+  }
+
+  wake(wake: BotWake) {
+    // Re-validate the RPC shape; the DO remains an independent trust boundary.
+    return guarded(() => this.serial(() => this.wakeInner(parseWake({ ...wake, schema: "hsm.company_os.external_adapter.wake.v1", instructions_bundle: { run_binding: wake.run_binding } }))));
+  }
+
+  /** Result polling reads checkpoints without opening a scheduler or model. */
+  private async refreshBotResult(runId: string): Promise<void> {
+    const row = this.ctx.storage.sql.exec<{ submission_id: string | null; terminal: number }>("SELECT submission_id, terminal FROM pi_bot_runs WHERE run_id = ?", runId).toArray()[0];
+    if (!row?.submission_id || row.terminal) return;
+    const storage = await SqliteStorage.open(new DurableObjectSqliteDatabase(this.ctx.storage));
+    try {
+      const settled = await storage.submission(row.submission_id as unknown as SubmissionId, BACKGROUND_CONTEXT);
+      if (settled?.type === "input" && settled.status === "done") {
+        const entry = await storage.entry(settled.answer, BACKGROUND_CONTEXT);
+        const message = entry?.entry.model?.[0];
+        this.saveBotResult({ status: "answered", requestId: runId, answer: message?.role === "assistant" ? textOf((message as AssistantMessage).content) : "" });
+      } else if (settled?.status === "unanswered") this.saveBotResult({ status: "unanswered", requestId: runId, reason: settled.reason });
+    } finally { await storage.close(BACKGROUND_CONTEXT); }
+  }
+
+  runStatus(identity: BotIdentity, runId: string) {
+    return guarded(() => this.serial(async () => {
+      identity = botIdentity(identity.company_id, identity.company_agent_id);
+      this.pinBot(identity);
+      const row = this.ctx.storage.sql.exec<{ task_id: string; result_json: string; binding_json: string | null }>("SELECT task_id, result_json, binding_json FROM pi_bot_runs WHERE run_id = ?", runId).toArray()[0];
+      const binding = row?.binding_json ? validateRunBinding(JSON.parse(row.binding_json)) : undefined;
+      if (!row || !binding || binding.run_id !== runId) throw new RequestError("run not found", 404);
+      await verifyWake(this.env, { ...identity, run_id: runId, task_id: row.task_id, prompt: "status", run_binding: binding }, { purpose: "result" });
+      await this.refreshBotResult(runId);
+      return JSON.parse(this.ctx.storage.sql.exec<{ result_json: string }>("SELECT result_json FROM pi_bot_runs WHERE run_id = ?", runId).one().result_json) as ChatResult;
+    }));
   }
 
   // ---------------------------------------------------------------- RPC entry points
