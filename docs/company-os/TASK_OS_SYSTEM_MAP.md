@@ -72,8 +72,8 @@ Status labels:
 | --- | --- | --- |
 | Connectors | Live | Connector catalog, accounts, sessions, trigger subscriptions, account-aware discovery, OpenAPI/MCP tool-source ingestion, executor bridge status/sync, and BaseLayer browser connector template. |
 | OAuth/productized auth | Partial | Foundations exist, but fully polished OAuth flows for every connector are not complete. |
-| Triggers | Partial | `poll`, `schedule`, `webhook`, and `manual` delivery exist. Current mature action type is mainly `create_task`; broader action types remain future work. |
-| Notifications | Gap | Slack/Discord-style notification wiring is not yet fully productized. |
+| Triggers | Partial | `poll`, `schedule`, `webhook`, and `manual` delivery exist. Current mature action types are `create_task` and `company_script_run`; broader action types remain future work. Every trigger and gateway receipt can be followed through task admission, latest run outcome, and outbound delivery status in one read-only projection (`GET .../automation/flows`, Console Integrations → Automation flow). See `docs/company-os/AUTOMATION_FLOW.md`. |
+| Notifications | Partial | Proactive trigger checks can notify a human-registered Slack, Discord, Telegram, or email thread through the governed gateway outbox (connector policy, approval, and idempotency apply), and `services/company-os-gateway-transports` delivers it. Delivery status appears in the automation flow. Run-outcome notifications for trigger-created tasks are not wired yet. |
 
 ## Files, Artifacts, Trust, And Review
 

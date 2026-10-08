@@ -3,6 +3,7 @@ import { getConsoleApiBase } from "./console-api-base";
 import { companyOsUrl } from "./company-api-url";
 import { getErrorMessage, readJsonObject } from "./hsm-query-utils";
 import { asArray, asObject } from "./runtime-contract";
+import { parseAutomationFlows, type HsmAutomationFlows } from "./automation-flow";
 import {
   isBooleanValue,
   isNumberValue,
@@ -1660,6 +1661,23 @@ export function useTriggerDeliveryLog(apiBase: string, companyId: string | null)
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `trigger-delivery-log ${r.status}`));
       return parseArray(j.deliveries, isHsmTriggerDelivery);
+    },
+    enabled: !!companyId,
+    refetchInterval: 15_000,
+  });
+}
+
+/** Trigger and gateway receipts joined to their task, latest run, and outbound delivery. */
+export function useAutomationFlows(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "automation-flows", apiBase, companyId],
+    queryFn: async (): Promise<HsmAutomationFlows> => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/automation/flows?limit=50`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `automation/flows ${r.status}`));
+      return parseAutomationFlows(j);
     },
     enabled: !!companyId,
     refetchInterval: 15_000,

@@ -30,6 +30,7 @@ mod agents;
 pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;
+mod automation_flow;
 pub mod chat_history;
 mod human_preferences;
 mod run_capability_actions;
@@ -39,6 +40,7 @@ pub(crate) mod run_untrusted_ingest;
 mod summary_tree;
 #[cfg(feature = "asupersync-runtime")]
 pub use hsm_asupersync_runtime_adapter as asupersync_runtime_adapter;
+mod agent_app_auth;
 pub mod background_jobs;
 pub mod bead_correlation;
 pub(crate) mod bead_outbox;
@@ -51,9 +53,7 @@ pub mod capability_home;
 mod capability_integrity;
 pub(crate) mod ccir_registry;
 pub(crate) mod claim_preparation;
-mod agent_app_auth;
 mod cli_auth;
-mod customer_agent_access;
 pub mod code_mode_driver;
 pub mod code_mode_receipts;
 pub mod code_mode_session;
@@ -68,6 +68,7 @@ pub(crate) mod company_capacity;
 mod company_memory;
 pub(crate) mod company_navigator;
 mod company_resilience;
+mod customer_agent_access;
 pub mod edit_format_selection;
 // `pub` (not `pub(crate)`): the hsm_console bin crate starts the canary daemon.
 pub mod company_skills;
@@ -209,10 +210,10 @@ pub(crate) mod flywheel_dynamics;
 mod flywheel_outcome_lineage;
 pub(crate) mod flywheel_selector;
 pub mod gateway;
-mod operator_notice;
 mod gepa_service;
 pub mod goal_graph;
 pub(crate) mod integration_executor;
+mod operator_notice;
 pub mod workbench_store;
 // GOVERNANCE.md is generated and drift-checked by the test suite; it is not a
 // runtime route or authority dependency.
@@ -254,8 +255,8 @@ pub mod markdown_toc;
 pub(crate) mod memory_admission;
 pub mod memory_arbitrator;
 pub(crate) mod memory_communities;
-pub(crate) mod memory_engine;
 pub mod memory_consolidation;
+pub(crate) mod memory_engine;
 pub mod memory_jsonld;
 pub(crate) mod memory_ppr;
 pub mod memory_retrieval; // pub: used by src/bin/hsm_memory_embed_backfill.rs

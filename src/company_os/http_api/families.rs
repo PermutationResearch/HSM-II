@@ -96,7 +96,8 @@ pub(super) fn beads_bridge_routes() -> Router<ConsoleState> {
     Router::new()
 }
 
-/// External worker adapters, the executor bridge, the chat gateway and trigger delivery.
+/// External worker adapters, the executor bridge, the chat gateway, trigger delivery and
+/// the read-only automation flow that joins trigger/gateway receipts to runs and outbound delivery.
 #[cfg(feature = "external-adapters")]
 pub(super) fn external_adapter_routes() -> Router<ConsoleState> {
     Router::new()
@@ -105,6 +106,7 @@ pub(super) fn external_adapter_routes() -> Router<ConsoleState> {
         .merge(os::gateway::router())
         .merge(os::external_adapter::router())
         .merge(os::trigger_delivery::router())
+        .merge(os::automation_flow::router())
         .merge(os::executor_bridge::router())
 }
 

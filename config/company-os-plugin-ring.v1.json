@@ -97,9 +97,10 @@
         "adapter_protocol",
         "executor_bridge",
         "gateway",
-        "trigger_delivery"
+        "trigger_delivery",
+        "automation_flow"
       ],
-      "summary": "External worker adapters, executor bridge, chat gateway and trigger delivery.",
+      "summary": "External worker adapters, executor bridge, chat gateway, trigger delivery and the automation flow projection.",
       "tools": [],
       "boot_hooks": [
         "external adapter reconciler"

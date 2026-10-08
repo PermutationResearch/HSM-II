@@ -28,6 +28,7 @@ import {
 import type { HsmConnectorAccount } from "@/app/lib/hsm-api-types";
 import { isRecordValue, type JsonObject } from "@/app/lib/json-value";
 import { ConnectorBrandMark } from "@/app/components/workspace/ConnectorBrandMark";
+import { AutomationFlowList } from "@/app/components/workspace/AutomationFlowList";
 
 type Props = {
   apiBase: string;
@@ -519,6 +520,7 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
                 <select
                   id="ca-visibility"
                   value={acctVisibility}
+                  // SAFETY: this select renders only the "member" and "company_shared" options below.
                   onChange={(event) => setAcctVisibility(event.target.value as "member" | "company_shared")}
                   className="h-9 w-full rounded-md border border-admin-border bg-background px-3 text-sm"
                 >
@@ -713,6 +715,8 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
               ))}
             </ul>
           </div>
+
+          <AutomationFlowList apiBase={apiBase} companyId={companyId} />
 
           <div>
             <p className="mb-2 text-sm font-medium">Delivery log</p>
