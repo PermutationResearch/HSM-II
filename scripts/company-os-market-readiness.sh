@@ -182,6 +182,10 @@ run_step "Agent red squigglies" \
 run_step "Console lint" \
   npm --prefix "$ROOT/web/company-console" run lint
 
+run_step "Console production build" \
+  bash "$ROOT/scripts/build-queue.sh" run -- \
+    npm --prefix "$ROOT/web/company-console" run build
+
 run_step "Dependency boundaries" \
   node "$ROOT/scripts/dependency-boundaries.mjs"
 
