@@ -65,14 +65,11 @@ export async function forkTaskExecution(
   };
 }
 
-export async function listExecutionBackends(
-  apiBase: string,
-): Promise<{ backends: { id: string; label: string; available: boolean }[] }> {
-  const res = await fetch(`${apiBase}/api/company/execution/registry`);
-  const json = await readJson(res);
-  if (!res.ok) throw new Error(errorFromJson(json, res.statusText));
-  const o = asObject(json);
-  const backends = asArray(o?.backends).map((b) => {
+export type ExecutionBackendRow = { id: string; label: string; available: boolean };
+
+/** Rows of a `GET /api/company/execution/registry` body. */
+export function parseExecutionRegistry(json: JsonValue): ExecutionBackendRow[] {
+  return asArray(asObject(json)?.backends).map((b) => {
     const row = asObject(b) ?? {};
     return {
       id: isStringValue(row.id) ? row.id : "unknown",
@@ -80,7 +77,15 @@ export async function listExecutionBackends(
       available: isBooleanValue(row.available) ? row.available : false,
     };
   });
-  return { backends };
+}
+
+export async function listExecutionBackends(
+  apiBase: string,
+): Promise<{ backends: ExecutionBackendRow[] }> {
+  const res = await fetch(`${apiBase}/api/company/execution/registry`);
+  const json = await readJson(res);
+  if (!res.ok) throw new Error(errorFromJson(json, res.statusText));
+  return { backends: parseExecutionRegistry(json) };
 }
 
 /**

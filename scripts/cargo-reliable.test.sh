@@ -8,6 +8,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 cat >"${TMP_DIR}/cargo" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "test" ]]; then
+  [[ -z "${FAKE_CARGO_SLEEP:-}" ]] || sleep "${FAKE_CARGO_SLEEP}"
   printf '%b' "${FAKE_LIBTEST_STDOUT:-}"
   exit "${FAKE_CARGO_STATUS:-0}"
 fi
@@ -73,3 +74,33 @@ grep -q 'executed 0 tests' "${TMP_DIR}/out" && {
 }
 
 printf 'cargo-reliable zero-test guard passed\n'
+
+# The checkout and target can both sit on an external volume while macOS swap
+# fills the system container, so the watchdog must also measure / itself.
+mkdir -p "${TMP_DIR}/df-stub"
+cat >"${TMP_DIR}/df-stub/df" <<'EOF'
+#!/usr/bin/env bash
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+for path in "$@"; do
+  [[ "${path}" == -* ]] && continue
+  if [[ "${path}" == / ]]; then
+    printf '/dev/system 100000000 99999000 %s 99%% /\n' "${FAKE_DF_ROOT_KIB}"
+  else
+    printf '/dev/external 900000000 1000 899999000 1%% /Volumes/External\n'
+  fi
+done
+EOF
+chmod +x "${TMP_DIR}/df-stub/df"
+
+stub_df_path="${TMP_DIR}/df-stub:${TMP_DIR}:${PATH}"
+expect_status 75 'a nearly full / stops cargo even when target and checkout are elsewhere' \
+  PATH="${stub_df_path}" FAKE_DF_ROOT_KIB=1000 FAKE_CARGO_SLEEP=3
+grep -q '1000 KiB free is below' "${TMP_DIR}/out" || {
+  printf 'watchdog must report the free space measured on /; output:\n' >&2
+  cat "${TMP_DIR}/out" >&2
+  exit 1
+}
+expect_status 0 'room on / and elsewhere lets cargo finish' \
+  PATH="${stub_df_path}" FAKE_DF_ROOT_KIB=800000000
+
+printf 'cargo-reliable system-volume watchdog passed\n'

@@ -59,10 +59,11 @@ if [[ "${1:-}" == "test" ]]; then
     exit 78
   fi
   # Swap grows on the system container even when artifacts go elsewhere, so
-  # the floor applies to both the target volume and the checkout's volume.
+  # the floor applies to the target volume, the checkout's volume, and / itself:
+  # a worktree whose target also lives on an external volume touches neither.
   free_kib() {
     mkdir -p "${CARGO_TARGET_DIR}"
-    df -Pk "${CARGO_TARGET_DIR}" "${ROOT}" | awk 'NR > 1 && (min == "" || $4 < min) { min = $4 } END { print min }'
+    df -Pk "${CARGO_TARGET_DIR}" "${ROOT}" / | awk 'NR > 1 && (min == "" || $4 < min) { min = $4 } END { print min }'
   }
   [[ "$(free_kib)" =~ ^[0-9]+$ ]] || {
     echo "cargo-reliable: cannot determine free disk space; refusing test build" >&2

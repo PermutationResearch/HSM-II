@@ -31,7 +31,7 @@ export function ExecutionProfileControl() {
     power.powerMode,
     Boolean(power.enabledFeatures.traceRouter),
   );
-  const harnessUp = registry.some((b) => b.id === "claude_harness" && b.available);
+  const runtimeOnline = registry.some((b) => b.available);
   const subtitle =
     profileId === "auto" ? `recommended · ${autoLanePreview}` : profile.backendName;
 
@@ -48,7 +48,7 @@ export function ExecutionProfileControl() {
           <span
             className={cn(
               "size-1.5 shrink-0 rounded-full",
-              harnessUp ? "bg-emerald-500" : "bg-amber-500/80",
+              runtimeOnline ? "bg-emerald-500" : "bg-amber-500/80",
             )}
             aria-hidden
           />

@@ -12,7 +12,6 @@ import {
   looksLikeTechnicalQuestion,
 } from "@/app/lib/agent-chat-server";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
-import { canonicalRunPreferred } from "@/app/lib/canonical-worker-dispatch";
 import { isReceiptOnlyNoToolReport } from "@/app/lib/receipt-only-routing.mjs";
 import {
   planOperatorTurn,
@@ -92,6 +91,5 @@ export function buildOperatorTurnPlan(params: {
     }),
     runId: params.runId,
     intelSources: params.intelSources,
-    harnessCanonicalPreferred: canonicalRunPreferred(),
   });
 }

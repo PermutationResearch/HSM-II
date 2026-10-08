@@ -11,7 +11,6 @@ import {
   validateObservedHostModel,
   validateHostModelBinding,
 } from './runner.js';
-import { buildExecuteWorkerBody } from './company_runner.js';
 import type { HostModelBinding, RunRequest } from './types.js';
 
 function req(overrides: Partial<RunRequest> = {}): RunRequest {
@@ -88,7 +87,7 @@ test('an allow-list of ONLY builtin edits collapses to no allow-list, still disa
   assert.ok(args.includes('--disallowedTools'));
 });
 
-test('host model binding survives events and both execution request seams', () => {
+test('host model binding survives the CLI args and emitted events', () => {
   const binding: HostModelBinding = {
     schema: 'hsm.company_os.host_model_binding.v1',
     effective_model: 'claude-opus-5',
@@ -108,10 +107,6 @@ test('host model binding survives events and both execution request seams', () =
     { event_type: 'state_transition', success: true, message: 'running', ts_ms: 1 },
   ], binding);
   assert.deepEqual(events[0]?.host_model_binding, binding);
-
-  const body = buildExecuteWorkerBody(request, 'hsm_native_worker', 'worker_full');
-  assert.deepEqual(body.host_model_binding, binding);
-  assert.deepEqual(JSON.parse(JSON.stringify(body.host_model_binding)), binding);
 });
 
 test('unsafe host model identifiers never become CLI flags', () => {

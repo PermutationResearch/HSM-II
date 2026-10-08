@@ -1,4 +1,4 @@
-import { executorReachable } from "@/app/lib/canonical-worker-dispatch";
+import { executorReachable, fetchExecutionRegistry } from "@/app/lib/canonical-worker-dispatch";
 import {
   parseExecutionProfileCookie,
   resolveExecutionProfileDispatch,
@@ -20,7 +20,6 @@ export interface ExecutionProfileReceiptMeta {
   operator_tier: ExecutionProfileTier;
   power_mode: boolean;
   ralph_iterations: number;
-  prefer_harness_canonical: boolean;
   execution_profile_auto: boolean;
   execution_profile_blocked: string | null;
 }
@@ -38,10 +37,6 @@ function ralphIterationsFromPower(power: PowerModeState | null | undefined): num
   return Math.max(0, Math.min(5, power.ralphIterations ?? 0));
 }
 
-function canonicalRunPreferred(): boolean {
-  return false;
-}
-
 export async function resolveProfileDispatchFromRequest(params: {
   cookieHeader: string | null | undefined;
   registry?: RegistryBackendRow[];
@@ -51,17 +46,18 @@ export async function resolveProfileDispatchFromRequest(params: {
   const tier = operatorTierFromRequest(params.cookieHeader);
   const power = params.powerMode ?? parsePowerModeCookieHeader(params.cookieHeader);
   const profileId = parseExecutionProfileCookie(params.cookieHeader);
-  const executorHealthy = await executorReachable();
+  const [executorHealthy, registry] = await Promise.all([
+    executorReachable(),
+    params.registry ?? fetchExecutionRegistry(),
+  ]);
 
   const dispatch = resolveExecutionProfileDispatch({
     profileId,
     tier,
-    registry: params.registry ?? [],
+    registry,
     fallbackBackend: params.fallbackBackend,
-    harnessHealthy: false,
     executorHealthy,
     ralphIterationsFromPower: ralphIterationsFromPower(power),
-    canonicalRunPreferred: canonicalRunPreferred(),
   });
 
   return { ...dispatch, tier };
@@ -80,7 +76,6 @@ export function executionProfileReceiptMeta(
     power_mode: Boolean(power?.powerMode),
     ralph_iterations: dispatch.ralphIterations,
     worker_backend: dispatch.workerBackend,
-    prefer_harness_canonical: dispatch.preferHarnessCanonical,
     execution_profile_auto: dispatch.useAutoRouting || dispatch.profileId === "auto",
     execution_profile_blocked: dispatch.blocked ?? null,
   };

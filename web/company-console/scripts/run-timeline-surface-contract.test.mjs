@@ -12,6 +12,7 @@ function read(path) {
 const CHART = "app/components/console/RunTimelineChart.tsx";
 const RUN_DETAIL = "app/components/console/RunStoryEvidenceRail.tsx";
 const RUNS_INDEX = "app/workspace/runs/page.tsx";
+const RUNS_EXPLORER = "app/components/workspace/VerifiedRunExplorer.tsx";
 
 /**
  * Surface contract for the time-proportional run views
@@ -106,13 +107,24 @@ test("the run story evidence rail renders the Gantt and discloses server truncat
 });
 
 test("the runs index renders the cross-run grid with its own degraded state", () => {
+  // 2b9b1323 moved the index body into VerifiedRunExplorer: the page owns the
+  // loading/degraded/unscoped states, the explorer owns the cross-run grid.
   const source = read(RUNS_INDEX);
+  const explorer = read(RUNS_EXPLORER);
 
-  assert.match(source, /import \{ RunGridChart \}/);
-  assert.match(source, /<RunGridChart/);
-  assert.match(source, /Recent runs over time/);
-  assert.match(source, /runsQuery\.isLoading \? \(\s*<Skeleton/);
-  assert.match(source, /Run grid unavailable while the index is degraded/);
+  assert.match(source, /import \{ VerifiedRunExplorer \}/);
+  assert.match(source, /<VerifiedRunExplorer runs=\{runs\}/);
+  assert.match(source, /runsQuery\.isLoading \? \([\s\S]*?<Skeleton/, "index keeps a loading skeleton");
+  assert.match(source, /runsQuery\.error \? \([\s\S]*?Run index unavailable/, "index keeps its own degraded state");
+  assert.ok(
+    source.indexOf("Run index unavailable") < source.indexOf("<VerifiedRunExplorer"),
+    "the degraded state must be decided before the grid renders",
+  );
+
+  assert.match(explorer, /import \{ RunGridChart \} from "@\/app\/components\/console\/RunTimelineChart"/);
+  assert.match(explorer, /<RunGridChart runs=\{chartRuns\} companySlug=\{companySlug\}/);
+  assert.match(explorer, /Duration map/);
+  assert.match(explorer, /the duration map is filtered with the receipt list/);
 });
 
 test("the model is the single source of layout arithmetic", () => {
