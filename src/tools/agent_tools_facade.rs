@@ -75,6 +75,7 @@ pub struct RegistryBackedToolFacade {
     registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
     descriptor: ToolDescriptor,
     company_gateway: Option<crate::company_os::model_gateway::ActiveLlmGateway>,
+    application_authority: Option<super::application_authority::ApplicationAuthority>,
     workspace_root: Option<std::path::PathBuf>,
 }
 
@@ -97,8 +98,17 @@ impl RegistryBackedToolFacade {
             registry,
             descriptor,
             company_gateway: None,
+            application_authority: None,
             workspace_root: None,
         })
+    }
+
+    pub(crate) fn with_application_authority(
+        mut self,
+        authority: Option<super::application_authority::ApplicationAuthority>,
+    ) -> Self {
+        self.application_authority = authority;
+        self
     }
 
     /// Confine the tool's filesystem paths to `root` for every call. Like the
@@ -201,6 +211,8 @@ impl AgentTool for RegistryBackedToolFacade {
                 execution_registry.execute(call).await
             }
         };
+        let run =
+            super::application_authority::with_authority(self.application_authority.clone(), run);
         let result = match self.workspace_root.clone() {
             Some(root) => crate::harness::with_tool_workspace_root(root, run).await,
             None => run.await,

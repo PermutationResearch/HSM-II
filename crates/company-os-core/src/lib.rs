@@ -8,6 +8,8 @@
 
 pub mod ack;
 pub mod acp_session;
+pub mod application_functions;
+pub mod application_models;
 pub mod cluster_roles;
 pub mod command_ledger;
 pub mod command_registry;

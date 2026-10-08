@@ -198,12 +198,15 @@ pub use finalize_tool::FinalizeResponseTool;
 /// Goal-graph tools: plans become ledger state (ATG decomposition lane).
 pub mod company_goal_tools;
 pub use company_goal_tools::CompanyPlanMaterializeTool;
+/// Company OS human inbox + memory pool HTTP tools.
+pub(crate) mod application_authority;
+pub mod company_application;
 mod company_os_command_tool;
 pub mod company_os_tools;
-/// Company OS human inbox + memory pool HTTP tools.
 pub mod company_papercut;
 pub(crate) mod company_tool_http;
 pub mod decision_engine_tools;
+pub use company_application::CompanyApplicationTool;
 pub use company_os_command_tool::CompanyOsCommandTool;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
@@ -494,6 +497,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_daemon_validate"
         | "company_workflow_compile"
         | "company_workflow_doctor"
+        | "company_os_application_inspect"
         | "company_memory_search"
         | "company_memory_list_artifacts"
         | "company_operating_context"
@@ -605,6 +609,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         "company_create_task"
         | "company_delegate_subagent"
         | "company_update_task"
+        | "company_os_application"
         | "company_memory_append"
         | "company_papercut"
         | "company_run_feedback_append"
@@ -1497,6 +1502,8 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyWebSearchTool::new()));
     #[cfg(feature = "desktop-control")]
     registry.register(Arc::new(CompanyWebRunTool::new()));
+    registry.register(Arc::new(CompanyApplicationTool::inspect()));
+    registry.register(Arc::new(CompanyApplicationTool::mutate()));
     registry.register(Arc::new(CompanyPapercutTool::new()));
     registry.register(Arc::new(CompanyOsCommandTool::new()));
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));

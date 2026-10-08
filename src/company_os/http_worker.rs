@@ -5718,6 +5718,22 @@ async fn execute_worker_inner_for_surface_timed(
                 }
             };
 
+            // Capture only the authenticated admission identity. Internal/legacy
+            // workers receive no automatic application authority. Native tools
+            // execute sequentially in this scoped future through ToolRegistry.
+            let application_authority = match turn_context_bg.as_ref() {
+                Some(context) => match crate::tools::application_authority::ApplicationAuthority::capture(
+                    &pool_bg, task_company_id, &context.principal,
+                ).await {
+                    Ok(authority) => authority,
+                    Err(error) => {
+                        tracing::warn!(target: "hsm_worker_receipts", %task_id, %run_id, %error, "application authority withheld; application tools will refuse");
+                        None
+                    }
+                },
+                None => None,
+            };
+
             // Type-erase this exceptionally large worker future at the scope
             // boundary. Keeping its concrete state nested in the outer
             // execute-worker future duplicates the giant poll frame on
@@ -7677,7 +7693,10 @@ async fn execute_worker_inner_for_surface_timed(
                     .await;
                 }
             });
-            self::model_gateway::with_company_llm_scope(gateway, company_scoped_work).await;
+            self::model_gateway::with_company_llm_scope(
+                gateway,
+                crate::tools::application_authority::with_authority(application_authority, company_scoped_work),
+            ).await;
             }
         )
         .instrument(worker_span);

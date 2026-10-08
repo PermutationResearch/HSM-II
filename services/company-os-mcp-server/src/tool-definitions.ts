@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { applicationOperation } from "./application-client.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -90,6 +91,7 @@ export type CompanyOsToolDefinition = {
  */
 export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_os_health",
+  "company_os_application_inspect",
   "company_os_list_companies",
   "company_os_get_company",
   "company_os_get_document_profile",
@@ -867,6 +869,28 @@ tool(
     approval_id: z.string().uuid().optional(),
   },
   (input) => tools.company_os_publish_surface(input),
+);
+
+tool(
+  "company_os_application",
+  "Inspect, install, call, or roll back deterministic application functions in the governed Company OS kernel. Uses a host-configured capability token, never model-supplied credentials. action is {action:'inspect'}, {action:'install',program,initial_state?,checks}, {action:'call',function,input}, or {action:'rollback'}. Program schema hsm.company_os.application.v1 contains functions keyed by name, each with output and optional next_state expression. Expressions use op literal/value, input/pointer, state/pointer, add/left/right, equal/left/right, concat/items, array/items, object/fields, or if/condition/then/otherwise. Install checks require function,input,state,expected_output,expected_state for every function. Inspect first; mutations require the current expected_version from entry.valueVersion (null for creation). Updates and rollback preserve state. Program may also declare models (typed fields: string/number/boolean/reference, required, references) and screens [{id,title,kind:form|table|dashboard,model,fields,submit_function?,delete_function?}]. Records live in state.records by model and require stable string id. Expressions records/model returns records; record_upsert/model/record and record_delete/model/id return whole next state. Updates require migration expression for incompatible schema changes. Additional actions: preview/program/checks/migration? verifies without publication; checkpoint/name; restore/name restores code and data; fork/target_application_id requires authority for the destination. Schedule action {action:schedule,schedule:{id,function,input,next_due_ms,interval_ms?,enabled?}} retains a deterministic workflow; tick runs due functions using controller time; event action {action:event,event:{event_id,function,input}} records replay-safe output, refusing changed input for an existing ID. trigger action with trigger:{id,model,function} subscribes to create/update/delete on ordinary calls, with input {model,before,after}; remove_trigger/id removes it. Trigger functions publish in the same CAS and do not recurse. Host application worker ticks without inference. Installed screens open at /workspace/applications. No arbitrary code or external effects.",
+  {
+    company_id: companyId,
+    namespace: z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/),
+    application_id: z.string().min(1).max(256).regex(/^[A-Za-z0-9_.:-]+$/),
+    expected_version: z.number().int().positive().nullable().optional(),
+    action: companyOsJsonObjectSchema,
+    confirm,
+    approval_id: z.string().uuid().optional(),
+  },
+  (input) => applicationOperation(client, input),
+);
+
+tool(
+  "company_os_application_inspect",
+  "Read retained executable application definitions, active revision, state, and CAS valueVersion. Requires host-configured read authority; does not require mutation approval or modify the application.",
+  { company_id: companyId, namespace: z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/), application_id: z.string().min(1).max(256).regex(/^[A-Za-z0-9_.:-]+$/) },
+  (input) => applicationOperation(client, { ...input, action: { action: "inspect" } }),
 );
 
 tool(

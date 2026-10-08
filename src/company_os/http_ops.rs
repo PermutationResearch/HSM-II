@@ -778,6 +778,7 @@ fn specialized_or_bootstrap_mutation(path: &str) -> bool {
 
 #[derive(Clone, Copy)]
 enum MutationRouteMatch {
+    Template,
     Exact,
     Prefix,
     Contains,
@@ -792,6 +793,14 @@ struct MutationScopeRule {
 }
 
 impl MutationScopeRule {
+    const fn template(pattern: &'static str, scope: &'static str) -> Self {
+        Self {
+            route_match: MutationRouteMatch::Template,
+            pattern,
+            scope,
+        }
+    }
+
     const fn exact(pattern: &'static str, scope: &'static str) -> Self {
         Self {
             route_match: MutationRouteMatch::Exact,
@@ -826,6 +835,7 @@ impl MutationScopeRule {
 
     fn matches(self, path: &str) -> bool {
         match self.route_match {
+            MutationRouteMatch::Template => route_template_matches(self.pattern, path),
             MutationRouteMatch::Exact => path == self.pattern,
             MutationRouteMatch::Prefix => path.starts_with(self.pattern),
             MutationRouteMatch::Contains => path.contains(self.pattern),
@@ -842,6 +852,21 @@ use super::work_package_governance::{
     SCOPE_TASKS, SCOPE_TOOLS, SCOPE_TRACE_PROMOTION, SCOPE_VALIDATION, SCOPE_WORKFLOW,
     SCOPE_WORKSPACE_FILES,
 };
+
+fn route_template_matches(template: &str, path: &str) -> bool {
+    let Some(path) = path.strip_prefix('/') else {
+        return false;
+    };
+    let mut segments = path.split('/');
+    for expected in template.split('/') {
+        match segments.next() {
+            Some(segment) if expected == "*" && !segment.is_empty() => {}
+            Some(segment) if segment == expected => {}
+            _ => return false,
+        }
+    }
+    segments.next().is_none()
+}
 
 const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // First: an external_ref is caller-chosen text and must never select
@@ -945,6 +970,12 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/kill-criteria", SCOPE_VALIDATION),
     MutationScopeRule::contains("/dsh-adaptations", SCOPE_VALIDATION),
     MutationScopeRule::contains("/promotion", SCOPE_VALIDATION),
+    // Installed application behavior uses tools authority. Match only the exact
+    // public endpoint; extension trust, lifecycle and future sibling paths stay policy.
+    MutationScopeRule::template(
+        "api/company/companies/*/extensions/applications",
+        SCOPE_TOOLS,
+    ),
     // Extension Center admission, broker declarations, dev links, safe mode,
     // and crash reporting all revalidate the principal in their handler-owned
     // transaction and therefore share the extension policy lane.
@@ -8462,6 +8493,27 @@ mod centralized_mutation_admission_tests {
 
         assert_eq!(mutation_scope(path), SCOPE_TOOLS);
         assert!(handler_owns_admission("POST", path));
+    }
+
+    #[test]
+    fn application_requests_require_tools_without_relaxing_extension_policy() {
+        let root = "/api/company/companies/11111111-1111-1111-1111-111111111111/extensions";
+        assert_eq!(mutation_scope(&format!("{root}/applications")), SCOPE_TOOLS);
+        for suffix in [
+            "applications/trust",
+            "applications-extra",
+            "admissions",
+            "runtime/safe-mode",
+            "example/lifecycle",
+            "example/capabilities",
+        ] {
+            let path = format!("{root}/{suffix}");
+            assert_eq!(
+                mutation_scope(&path),
+                SCOPE_POLICY,
+                "extension governance changed for {path}"
+            );
+        }
     }
 
     #[test]

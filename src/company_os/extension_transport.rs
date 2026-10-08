@@ -7,24 +7,24 @@
 
 use async_trait::async_trait;
 use axum::{
-    Json, Router,
     extract::{
-        DefaultBodyLimit, Extension, Path, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
+        DefaultBodyLimit, Extension, Path, Query, State, WebSocketUpgrade,
     },
     http::HeaderMap,
     response::IntoResponse,
     routing::{get, post},
+    Json, Router,
 };
 use futures_util::StreamExt;
 use hsm_api_contract::extension::{
-    CapabilityToken, EXTENSION_LIFECYCLE_SCHEMA, ExtensionEffect, ExtensionFeatureSet,
-    ExtensionInvocation, ExtensionLifecycleMethod, ExtensionLifecycleRequest,
-    ExtensionLifecycleResponse, ExtensionNegotiationRequest, ExtensionNegotiationResponse,
+    CapabilityToken, ExtensionEffect, ExtensionFeatureSet, ExtensionInvocation,
+    ExtensionLifecycleMethod, ExtensionLifecycleRequest, ExtensionLifecycleResponse,
+    ExtensionNegotiationRequest, ExtensionNegotiationResponse, EXTENSION_LIFECYCLE_SCHEMA,
 };
 use hsm_api_contract::extension_policy::ExtensionPolicyAdvice;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -69,11 +69,148 @@ pub fn company_os_lifecycle_router() -> Router<ConsoleState> {
             post(company_os_http_lifecycle),
         )
         .route(
+            "/api/company/companies/:company_id/extensions/applications",
+            get(company_os_application_inspect).post(company_os_application),
+        )
+        .route(
             "/api/company/companies/:company_id/extensions/lifecycle/ws",
             get(company_os_websocket_upgrade),
         )
         .layer(DefaultBodyLimit::max(MAX_LIFECYCLE_FRAME_BYTES))
         .layer(Extension(CompanyOsLifecycleRuntime::default()))
+}
+
+/// A single request for embedded application tools. Uses the same token-aware
+/// host as lifecycle transports, without a disposable negotiation session.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApplicationRequest {
+    invocation_id: Uuid,
+    token: CapabilityToken,
+    input: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApplicationInspection {
+    namespace: String,
+    application_id: String,
+}
+
+async fn company_os_application_inspect(
+    State(state): State<ConsoleState>,
+    Extension(runtime): Extension<CompanyOsLifecycleRuntime>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(query): Query<ApplicationInspection>,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    use base64::Engine;
+    let encoded = headers
+        .get("x-hsm-extension-capability-token")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.len() <= 48 * 1024)
+        .ok_or_else(|| {
+            (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"application read authority required"})),
+            )
+        })?;
+    let token = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<CapabilityToken>(&bytes).ok())
+        .ok_or_else(|| {
+            (
+                axum::http::StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"invalid application read authority"})),
+            )
+        })?;
+    company_os_application(
+        State(state),
+        Extension(runtime),
+        Path(company_id),
+        Json(ApplicationRequest {
+            invocation_id: Uuid::new_v4(),
+            token,
+            input: json!({"operation":"application","namespace":query.namespace,
+            "applicationId":query.application_id,"action":{"action":"inspect"}}),
+        }),
+    )
+    .await
+}
+
+async fn company_os_application(
+    State(state): State<ConsoleState>,
+    Extension(runtime): Extension<CompanyOsLifecycleRuntime>,
+    Path(company_id): Path<Uuid>,
+    Json(request): Json<ApplicationRequest>,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    if request.input.get("operation").and_then(Value::as_str) != Some("application") {
+        return Err((
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"error":"application operation required"})),
+        ));
+    }
+    let namespace = request
+        .input
+        .get("namespace")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let application_id = request
+        .input
+        .get("applicationId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let read = matches!(
+        request
+            .input
+            .pointer("/action/action")
+            .and_then(Value::as_str),
+        Some("inspect" | "preview" | "call")
+    );
+    // Native canonicalization avoids cross-language number/hash discrepancies.
+    let invocation = ExtensionInvocation {
+        schema: hsm_api_contract::extension::EXTENSION_INVOCATION_SCHEMA.into(),
+        invocation_id: request.invocation_id,
+        capability: if read { "state:read" } else { "state:write" }.into(),
+        resource: hsm_api_contract::extension::ExtensionResourceScope::Exact {
+            resource_type: "extension_state".into(),
+            resource_id: format!("{namespace}/{application_id}"),
+        },
+        token: request.token,
+        idempotency_key: request.invocation_id.to_string(),
+        input_digest: hsm_api_contract::extension::canonical_input_digest(&request.input),
+        input: request.input,
+    };
+    let pool = state.company_db.ok_or_else(super::no_db)?;
+    super::verify_company(&pool, company_id).await?;
+    let host = CompanyOsLifecycleHost::new(pool.clone(), company_id, runtime.registry);
+    let extension_id = invocation.token.extension_id.clone();
+    let extension_version = invocation.token.extension_version.clone();
+    let payload = serde_json::to_value(invocation).map_err(|error| {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+    match host
+        .invoke(payload, &extension_id, &extension_version)
+        .await
+    {
+        Ok(result) => Ok(Json(result)),
+        Err(error) => {
+            // This also covers invalid outer envelopes which never reach the
+            // application dispatcher. Receipt failure does not mask refusal.
+            let _ = sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload) VALUES($1,'application_host','extension_application_refused','company_extension',$2,$3)")
+                .bind(company_id).bind(&extension_id)
+                .bind(sqlx::types::Json(json!({"reason_code":"extension_application_refused"})))
+                .execute(&pool).await;
+            Err((
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"code":error.code,"error":error.message})),
+            ))
+        }
+    }
 }
 
 async fn company_os_http_lifecycle(
@@ -1138,6 +1275,23 @@ impl CompanyOsLifecycleHost {
         let token = &invocation.token;
         let generation_epoch = token.generation_epoch;
         match operation {
+            TransportHostOperation::Application {
+                namespace,
+                application_id,
+                expected_version,
+                action,
+            } => super::application_kernel::dispatch(
+                &self.pool,
+                context,
+                extension_row_id,
+                token,
+                &namespace,
+                &application_id,
+                expected_version,
+                action,
+            )
+            .await
+            .map_err(super::extension_host_dispatch::ExtensionDispatchError::Refused),
             TransportHostOperation::Host {
                 request,
                 host_session_id,
@@ -1578,7 +1732,7 @@ mod cancellation_scope_tests {
     use super::*;
     use chrono::Utc;
     use hsm_api_contract::extension::{
-        CapabilityGrant, EXTENSION_TOKEN_SCHEMA, EffectClass, ExtensionResourceScope,
+        CapabilityGrant, EffectClass, ExtensionResourceScope, EXTENSION_TOKEN_SCHEMA,
     };
 
     fn token(company_id: Uuid, extension_id: &str, token_id: &str) -> CapabilityToken {
@@ -1660,6 +1814,12 @@ struct TransportCancellation {
     rename_all_fields = "camelCase"
 )]
 enum TransportHostOperation {
+    Application {
+        namespace: String,
+        application_id: String,
+        expected_version: Option<i64>,
+        action: super::application_kernel::ApplicationAction,
+    },
     Host {
         request: CapabilityRequest,
         #[serde(default)]
