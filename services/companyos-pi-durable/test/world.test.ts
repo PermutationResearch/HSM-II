@@ -151,6 +151,34 @@ describe("world tools", () => {
     expect(fake.requests).toEqual([]);
   });
 
+  it("forwards dry_run and reports exact inner world approvals without claiming effects", async () => {
+    const { name, stub } = await bound();
+    await turnCalling(stub, name, "world_call", { name: "put!", args: ["safe/a", 3], dry_run: true });
+    expect(fake.requests.find((request) => request.path === `${WORLD}/calls`)!.body).toEqual({ name: "put!", args: ["safe/a", 3], dry_run: true });
+    let code = "world_call_approval_required";
+    const original = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (...args) => {
+      const url = new URL(typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url);
+      if (url.pathname === `${WORLD}/calls`) {
+        return Response.json({ code, approval_request_id: "world-approval-1" }, { status: 403 });
+      }
+      return original(...args);
+    });
+    fake.settled.length = 0;
+    const waiting = await turnCalling(stub, name, "world_call", { name: "put!", args: ["safe/a", 3] });
+    expect(waiting.isError).toBe(false);
+    expect(waiting.text).toContain("approval_request_id world-approval-1");
+    expect(waiting.text).toContain("Nothing was done");
+    expect(waiting.text).not.toContain('"value"');
+    expect(fake.settled).toMatchObject([{ outcome: "error" }]);
+    code = "world_call_approval_rejected";
+    const rejected = await turnCalling(stub, name, "world_call", { name: "put!", args: ["safe/a", 3] });
+    expect(rejected.isError).toBe(true);
+    expect(rejected.text).toContain("rejected this exact world call");
+    expect(rejected.text).toContain("approval_request_id world-approval-1");
+    expect(rejected.text).toContain("Nothing was done");
+  });
+
   it("does nothing for a world tool that needs approval, is denied, or has no grant", async () => {
     const { name, stub } = await bound();
     fake.mcpDecision = "require_approval";

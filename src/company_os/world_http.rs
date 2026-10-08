@@ -11,6 +11,8 @@
 //! operation happens inside a synchronous helper that takes the loaded rows
 //! and returns plain data; no kernel value is held across an `.await`.
 
+mod grants;
+
 use std::collections::BTreeMap;
 
 use axum::{
@@ -20,7 +22,8 @@ use axum::{
     Json, Router,
 };
 use company_os_world::{
-    builtins::BUILTINS, CallOptions, CallOutcome, CheckReport, Effect, Example, World, LANGUAGE_GUIDE,
+    builtins::BUILTINS, CallOptions, CallOutcome, CheckReport, Effect, Example, World,
+    LANGUAGE_GUIDE,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -59,7 +62,10 @@ pub(super) fn router() -> Router<ConsoleState> {
             &format!("{base}/definitions"),
             get(list_definitions).post(propose_definition),
         )
-        .route(&format!("{base}/definitions/:version_id"), get(get_definition))
+        .route(
+            &format!("{base}/definitions/:version_id"),
+            get(get_definition),
+        )
         .route(
             &format!("{base}/definitions/:version_id/decision"),
             post(decide_definition),
@@ -67,6 +73,18 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(&format!("{base}/heads/:name/rollback"), post(rollback_head))
         .route(&format!("{base}/heads/:name/retire"), post(retire_head))
         .route(&format!("{base}/calls"), post(call_world))
+        .route(
+            &format!("{base}/grants"),
+            get(grants::list_grants).post(grants::issue_grant),
+        )
+        .route(
+            &format!("{base}/grants/:grant_id/revoke"),
+            post(grants::revoke_grant),
+        )
+        .route(
+            &format!("{base}/calls/:event_id/undo"),
+            post(grants::undo_call),
+        )
         .route(&format!("{base}/requests"), post(request_capability))
         .route(&format!("{base}/state"), get(list_state))
         .route(&format!("{base}/events"), get(list_events))
@@ -82,10 +100,7 @@ fn db(error: impl std::fmt::Display) -> ApiError {
 }
 
 fn refuse(status: StatusCode, code: &str, error: impl Into<String>) -> ApiError {
-    (
-        status,
-        Json(json!({"error": error.into(), "code": code})),
-    )
+    (status, Json(json!({"error": error.into(), "code": code})))
 }
 
 fn pool(state: &ConsoleState) -> Result<&PgPool, ApiError> {
@@ -97,7 +112,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn json_len(value: &Value) -> usize {
-    serde_json::to_vec(value).map(|v| v.len()).unwrap_or(usize::MAX)
+    serde_json::to_vec(value)
+        .map(|v| v.len())
+        .unwrap_or(usize::MAX)
 }
 
 fn bounded_text(field: &str, value: Option<String>) -> Result<String, ApiError> {
@@ -112,7 +129,10 @@ fn bounded_text(field: &str, value: Option<String>) -> Result<String, ApiError> 
     Ok(value)
 }
 
-async fn world_lock_tx(tx: &mut Transaction<'_, Postgres>, company_id: Uuid) -> Result<(), ApiError> {
+async fn world_lock_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, $2))")
         .bind(company_id.to_string())
         .bind(WORLD_LOCK_SALT)
@@ -186,7 +206,13 @@ async fn principal_tx(
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?
-    .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "principal_invalid", "principal token is not active"))?;
+    .ok_or_else(|| {
+        refuse(
+            StatusCode::UNAUTHORIZED,
+            "principal_invalid",
+            "principal token is not active",
+        )
+    })?;
     let kind = match row.get::<Option<String>, _>("principal_kind").as_deref() {
         Some("company_agent") => PrincipalKind::Agent,
         Some("human_membership") => PrincipalKind::Human,
@@ -204,7 +230,10 @@ async fn principal_tx(
     Ok(WorldPrincipal {
         actor,
         kind,
-        principal_id: row.try_get::<Option<Uuid>, _>("principal_id").ok().flatten(),
+        principal_id: row
+            .try_get::<Option<Uuid>, _>("principal_id")
+            .ok()
+            .flatten(),
     })
 }
 
@@ -233,7 +262,8 @@ async fn tools_mutation_tx<'a>(
         .await
         .map_err(db)?;
     lock_mutation_authority_tx(&mut tx, company_id, SCOPE).await?;
-    let (actor, governance) = revalidate_mutation_admission_tx(&mut tx, headers, admission, SCOPE).await?;
+    let (actor, governance) =
+        revalidate_mutation_admission_tx(&mut tx, headers, admission, SCOPE).await?;
     let principal = principal_tx(&mut tx, company_id, headers).await?;
     if principal.actor != actor {
         return Err(refuse(
@@ -277,11 +307,13 @@ async fn human_decision_tx<'a>(
     .map_err(db)?;
     let refusal = match &authority {
         None => Some(super::tool_call_approvals::human_membership_required()),
-        Some(authority) if !super::agent_oversight::role_is_owner_or_admin(&authority.role) => Some(refuse(
-            StatusCode::FORBIDDEN,
-            "approval_owner_or_admin_required",
-            "an owner or admin human membership decides the living world",
-        )),
+        Some(authority) if !super::agent_oversight::role_is_owner_or_admin(&authority.role) => {
+            Some(refuse(
+                StatusCode::FORBIDDEN,
+                "approval_owner_or_admin_required",
+                "an owner or admin human membership decides the living world",
+            ))
+        }
         Some(_) => None,
     };
     if let Some(refusal) = refusal {
@@ -322,7 +354,10 @@ struct HeadRow {
     examples: Vec<Example>,
 }
 
-async fn load_heads_tx(tx: &mut Transaction<'_, Postgres>, company_id: Uuid) -> Result<Vec<HeadRow>, ApiError> {
+async fn load_heads_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<Vec<HeadRow>, ApiError> {
     let rows = sqlx::query(
         r#"SELECT h.name, v.id, v.version, v.source, v.examples
              FROM company_world_heads h
@@ -342,7 +377,8 @@ async fn load_heads_tx(tx: &mut Transaction<'_, Postgres>, company_id: Uuid) -> 
                 version_id: row.get("id"),
                 version: row.get("version"),
                 source: row.get("source"),
-                examples: serde_json::from_value(examples).map_err(|e| db(format!("stored examples: {e}")))?,
+                examples: serde_json::from_value(examples)
+                    .map_err(|e| db(format!("stored examples: {e}")))?,
             })
         })
         .collect()
@@ -374,7 +410,11 @@ fn build_world(heads: &[HeadRow], without: Option<&str>) -> Result<World, ApiErr
     .map_err(|error| db(format!("an accepted definition no longer loads: {error}")))
 }
 
-fn check_against(heads: &[HeadRow], source: &str, examples: &[Example]) -> Result<CheckReport, ApiError> {
+fn check_against(
+    heads: &[HeadRow],
+    source: &str,
+    examples: &[Example],
+) -> Result<CheckReport, ApiError> {
     Ok(build_world(heads, None)?.check(source, examples))
 }
 
@@ -383,7 +423,10 @@ fn effect_of(heads: &[HeadRow], name: &str) -> Result<Effect, ApiError> {
 }
 
 fn dependents_of(heads: &[HeadRow], name: &str) -> Result<Vec<String>, ApiError> {
-    Ok(build_world(heads, None)?.dependents(name).into_iter().collect())
+    Ok(build_world(heads, None)?
+        .dependents(name)
+        .into_iter()
+        .collect())
 }
 
 fn inspect(heads: &[HeadRow]) -> Result<Vec<Value>, ApiError> {
@@ -484,11 +527,18 @@ async fn fetch_version_tx(
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?
-        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "not_found", "world definition version not found"))
+        .ok_or_else(|| {
+            refuse(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "world definition version not found",
+            )
+        })
 }
 
 fn stored_examples(row: &sqlx::postgres::PgRow) -> Result<Vec<Example>, ApiError> {
-    serde_json::from_value(row.get::<Value, _>("examples")).map_err(|e| db(format!("stored examples: {e}")))
+    serde_json::from_value(row.get::<Value, _>("examples"))
+        .map_err(|e| db(format!("stored examples: {e}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -574,7 +624,9 @@ async fn list_definitions(
         .await
         .map_err(db)?;
     tx.commit().await.map_err(db)?;
-    Ok(Json(json!({"versions": rows.iter().map(version_json).collect::<Vec<_>>()})))
+    Ok(Json(
+        json!({"versions": rows.iter().map(version_json).collect::<Vec<_>>()}),
+    ))
 }
 
 async fn get_definition(
@@ -643,6 +695,14 @@ struct ListEventsQuery {
     limit: Option<i64>,
 }
 
+/// Prior values are retained for server-side undo, not copied into agent memory.
+fn public_event_payload(mut payload: Value) -> Value {
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("write_history");
+    }
+    payload
+}
+
 async fn list_events(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -673,7 +733,7 @@ async fn list_events(
                 "version_id": row.get::<Option<Uuid>, _>("version_id"),
                 "actor": row.get::<String, _>("actor"),
                 "actor_kind": row.get::<String, _>("actor_kind"),
-                "payload": row.get::<Value, _>("payload"),
+                "payload": public_event_payload(row.get::<Value, _>("payload")),
                 "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
             })
         })
@@ -778,7 +838,11 @@ async fn propose_definition(
     .fetch_one(&mut *tx)
     .await
     .map_err(db)?;
-    let status = if report.ok { "pending_review" } else { "failed_checks" };
+    let status = if report.ok {
+        "pending_review"
+    } else {
+        "failed_checks"
+    };
     let sql = format!(
         r#"INSERT INTO company_world_versions
              (company_id, name, version, source, source_sha256, examples, doc, params, effect,
@@ -902,7 +966,9 @@ async fn decide_definition(
     if status != "pending_review" {
         return Err((
             StatusCode::CONFLICT,
-            Json(json!({"error": "only a version awaiting review can be decided", "code": "not_pending", "status": status})),
+            Json(
+                json!({"error": "only a version awaiting review can be decided", "code": "not_pending", "status": status}),
+            ),
         ));
     }
     if accept {
@@ -998,7 +1064,11 @@ async fn accept_version(
     let version_id: Uuid = row.get("id");
     let name: String = row.get("name");
     if !row.get::<bool, _>("checks_passed") {
-        return Err(refuse(StatusCode::CONFLICT, "checks_failed", "a version that failed its checks cannot be accepted"));
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            "checks_failed",
+            "a version that failed its checks cannot be accepted",
+        ));
     }
     let heads = load_heads_tx(&mut tx, company_id).await?;
     let source: String = row.get("source");
@@ -1094,7 +1164,9 @@ async fn accept_version(
     )
     .await?;
     tx.commit().await.map_err(db)?;
-    Ok(Json(json!({"version": version_json(&updated), "previous_version_id": previous})))
+    Ok(Json(
+        json!({"version": version_json(&updated), "previous_version_id": previous}),
+    ))
 }
 
 async fn move_head_tx(
@@ -1138,8 +1210,15 @@ async fn rollback_head(
 ) -> Result<Json<Value>, ApiError> {
     let note = bounded_text("note", body.note)?;
     let pool = pool(&state)?;
-    let (mut tx, decider) =
-        human_decision_tx(&state, pool, company_id, &headers, &admission, ("world_head", name.clone())).await?;
+    let (mut tx, decider) = human_decision_tx(
+        &state,
+        pool,
+        company_id,
+        &headers,
+        &admission,
+        ("world_head", name.clone()),
+    )
+    .await?;
     world_lock_tx(&mut tx, company_id).await?;
     let target = fetch_version_tx(&mut tx, company_id, body.version_id, false).await?;
     if target.get::<String, _>("name") != name || target.get::<String, _>("status") != "accepted" {
@@ -1158,10 +1237,18 @@ async fn rollback_head(
     .await
     .map_err(db)?;
     let Some(current) = current else {
-        return Err(refuse(StatusCode::NOT_FOUND, "not_found", "no definition with that name"));
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no definition with that name",
+        ));
     };
     let heads = load_heads_tx(&mut tx, company_id).await?;
-    let report = check_against(&heads, &target.get::<String, _>("source"), &stored_examples(&target)?)?;
+    let report = check_against(
+        &heads,
+        &target.get::<String, _>("source"),
+        &stored_examples(&target)?,
+    )?;
     if !report.ok {
         return Err((
             StatusCode::CONFLICT,
@@ -1173,7 +1260,8 @@ async fn rollback_head(
         ));
     }
     move_head_tx(&mut tx, company_id, &name, body.version_id, &decider.actor).await?;
-    let payload = json!({"from_version_id": current, "to_version_id": body.version_id, "note": note});
+    let payload =
+        json!({"from_version_id": current, "to_version_id": body.version_id, "note": note});
     insert_event_tx(
         &mut tx,
         company_id,
@@ -1196,7 +1284,9 @@ async fn rollback_head(
     )
     .await?;
     tx.commit().await.map_err(db)?;
-    Ok(Json(json!({"name": name, "version_id": body.version_id, "previous_version_id": current})))
+    Ok(Json(
+        json!({"name": name, "version_id": body.version_id, "previous_version_id": current}),
+    ))
 }
 
 #[derive(Deserialize, Default)]
@@ -1215,12 +1305,23 @@ async fn retire_head(
 ) -> Result<Json<Value>, ApiError> {
     let note = bounded_text("note", body.note)?;
     let pool = pool(&state)?;
-    let (mut tx, decider) =
-        human_decision_tx(&state, pool, company_id, &headers, &admission, ("world_head", name.clone())).await?;
+    let (mut tx, decider) = human_decision_tx(
+        &state,
+        pool,
+        company_id,
+        &headers,
+        &admission,
+        ("world_head", name.clone()),
+    )
+    .await?;
     world_lock_tx(&mut tx, company_id).await?;
     let heads = load_heads_tx(&mut tx, company_id).await?;
     let Some(head) = heads.iter().find(|h| h.name == name) else {
-        return Err(refuse(StatusCode::NOT_FOUND, "not_found", "no active definition with that name"));
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no active definition with that name",
+        ));
     };
     let version_id = head.version_id;
     let dependents = dependents_of(&heads, &name)?;
@@ -1267,7 +1368,9 @@ async fn retire_head(
     )
     .await?;
     tx.commit().await.map_err(db)?;
-    Ok(Json(json!({"name": name, "retired_version_id": version_id})))
+    Ok(Json(
+        json!({"name": name, "retired_version_id": version_id}),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1277,6 +1380,9 @@ async fn retire_head(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CallBody {
+    /// Evaluate the call without committing its writes or consuming authority.
+    #[serde(default)]
+    dry_run: bool,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -1300,13 +1406,23 @@ fn call_target(body: &CallBody) -> Result<CallTarget, ApiError> {
         ));
     }
     match (&body.name, &body.expression) {
-        (Some(name), None) if !name.trim().is_empty() => Ok(CallTarget::Definition(name.trim().to_string())),
+        (Some(name), None) if !name.trim().is_empty() => {
+            Ok(CallTarget::Definition(name.trim().to_string()))
+        }
         (None, Some(expression)) if !expression.trim().is_empty() => {
             if !body.args.is_empty() {
-                return Err(refuse(StatusCode::BAD_REQUEST, "invalid_call", "an expression takes no args"));
+                return Err(refuse(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_call",
+                    "an expression takes no args",
+                ));
             }
             if expression.len() > 16 * 1024 {
-                return Err(refuse(StatusCode::BAD_REQUEST, "invalid_call", "expressions are limited to 16 KiB"));
+                return Err(refuse(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_call",
+                    "expressions are limited to 16 KiB",
+                ));
             }
             Ok(CallTarget::Expression(expression.clone()))
         }
@@ -1395,35 +1511,143 @@ async fn call_world(
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<VerifiedMutationAdmission>,
+    bound: Option<Extension<super::run_capability_actions::VerifiedBoundMcpContext>>,
     Json(body): Json<CallBody>,
 ) -> Result<Json<Value>, ApiError> {
     let target = call_target(&body)?;
+    let context = bound.map(|Extension(context)| context);
+    if context
+        .as_ref()
+        .is_some_and(|context| context.company_id != company_id)
+    {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "run_capability_http_company",
+            "request company differs from verified run",
+        ));
+    }
+    let run_id = context.as_ref().map(|context| context.run_id);
+    let task_id = context.as_ref().and_then(|context| context.task_id);
     let (mut tx, principal, governance) =
         tools_mutation_tx(&state, company_id, &headers, &admission).await?;
-    let mut heads = load_heads_tx(&mut tx, company_id).await?;
+    // Definitions and state are evaluated under the same lock as authorization.
+    // This also prevents a read-only classification racing a new writing head.
+    world_lock_tx(&mut tx, company_id).await?;
+    let heads = load_heads_tx(&mut tx, company_id).await?;
     let (name, version_id) = match &target {
         CallTarget::Definition(name) => {
             let head = heads.iter().find(|h| &h.name == name).ok_or_else(|| {
-                refuse(StatusCode::NOT_FOUND, "not_found", format!("no accepted definition named '{name}'"))
+                refuse(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    format!("no accepted definition named '{name}'"),
+                )
             })?;
             (name.clone(), Some(head.version_id))
         }
         CallTarget::Expression(_) => ("(expression)".to_string(), None),
     };
-    let writes_possible = match &target {
-        CallTarget::Definition(name) => effect_of(&heads, name)? == Effect::WritesState,
-        CallTarget::Expression(_) => false,
-    };
-    if writes_possible {
-        // Serialise writers, then re-read the definitions under the lock.
-        world_lock_tx(&mut tx, company_id).await?;
-        heads = load_heads_tx(&mut tx, company_id).await?;
-    }
     let world_state = load_state_tx(&mut tx, company_id).await?;
-    let outcome = run_call(&heads, &target, &body.args, world_state)?;
+    let outcome = run_call(&heads, &target, &body.args, world_state.clone())?;
+    if body.dry_run {
+        tx.commit().await.map_err(db)?;
+        return Ok(Json(
+            json!({"name":name,"version_id":version_id,"dry_run":true,"outcome":outcome}),
+        ));
+    }
+    let history = grants::write_history(&outcome, &world_state);
+    let mut authorization = json!({"tier":"automatic_read_only"});
+    if outcome.ok && !outcome.writes.is_empty() {
+        if let Some(grant_id) =
+            grants::consume_grant_tx(&mut tx, company_id, &principal, &name, &heads, &outcome)
+                .await?
+        {
+            authorization = json!({"tier":"standing_grant","grant_id":grant_id});
+        } else {
+            let approval_key = grants::exact_approval_key(
+                company_id,
+                &principal,
+                &name,
+                &heads,
+                &body.args,
+                &history,
+                context.as_ref(),
+            );
+            let summary = format!("World call '{}' writes {} keys; no matching scoped standing grant. Accepted version: {:?}.",name,outcome.writes.len(),version_id);
+            let approval = super::tool_call_approvals::admit_approval_tx(
+                &mut tx,
+                company_id,
+                &principal.actor,
+                run_id,
+                task_id,
+                &approval_key,
+                "company_world_call",
+                "internal_mutation",
+                &summary,
+            )
+            .await
+            .map_err(db)?;
+            match approval {
+                super::tool_call_approvals::ToolCallApproval::Allowed {
+                    approval_request_id,
+                    ..
+                } => {
+                    authorization = json!({"tier":"single_call_approval","approval_request_id":approval_request_id});
+                }
+                other => {
+                    let (approval_request_id, code, message) = match other {
+                        super::tool_call_approvals::ToolCallApproval::Pending {
+                            approval_request_id,
+                        } => (
+                            approval_request_id,
+                            "world_call_approval_required",
+                            "a human must approve this exact state-writing call",
+                        ),
+                        super::tool_call_approvals::ToolCallApproval::Rejected {
+                            approval_request_id,
+                            ..
+                        } => (
+                            approval_request_id,
+                            "world_call_approval_rejected",
+                            "a human rejected this exact state-writing call",
+                        ),
+                        _ => unreachable!(),
+                    };
+                    sqlx::query("UPDATE company_approval_requests SET request_payload=request_payload || $3 WHERE company_id=$1 AND id=$2 AND status='pending'")
+                        .bind(company_id).bind(approval_request_id)
+                        .bind(json!({"world_call":{"name":name,"version_id":version_id,"args":body.args,"write_history":history}}))
+                        .execute(&mut *tx).await.map_err(db)?;
+                    // Commit the inbox request but never the unapproved world writes.
+                    tx.commit().await.map_err(db)?;
+                    let refusal = (
+                        StatusCode::FORBIDDEN,
+                        Json(
+                            json!({"error":message,"code":code,"approval_request_id":approval_request_id,"name":name,"version_id":version_id}),
+                        ),
+                    );
+                    super::http_worker::record_governance_refusal(
+                        &state,
+                        company_id,
+                        &principal.actor,
+                        "world_call_refused",
+                        "world_definition",
+                        name,
+                        refusal.0,
+                        &refusal.1 .0,
+                    )
+                    .await;
+                    return Err(refusal);
+                }
+            }
+        }
+    }
     let args_text = serde_json::to_string(&body.args).unwrap_or_default();
     let mut payload = json!({
         "ok": outcome.ok,
+        "authorization": authorization,
+        "run_id": run_id,
+        "task_id": task_id,
+        "write_history": history,
         "effect": outcome.effect.as_str(),
         "fuel_used": outcome.fuel_used,
         "args_sha256": sha256_hex(args_text.as_bytes()),
@@ -1449,7 +1673,7 @@ async fn call_world(
         payload.clone(),
     )
     .await?;
-    if !outcome.writes.is_empty() {
+    if outcome.ok && !outcome.writes.is_empty() {
         apply_writes_tx(&mut tx, company_id, &outcome, &principal.actor, event_id).await?;
         super::tool_catalog::record_governed_receipt_tx(
             &mut tx,
@@ -1458,7 +1682,7 @@ async fn call_world(
             "world_state_written",
             "world_definition",
             &name,
-            payload,
+            public_event_payload(payload),
             &governance,
         )
         .await?;
@@ -1627,8 +1851,13 @@ mod tests {
 
     #[test]
     fn a_call_names_a_definition_or_an_expression_but_not_both() {
-        assert!(matches!(call_target(&body(json!({"name": "f", "args": [1]}))), Ok(CallTarget::Definition(n)) if n == "f"));
-        assert!(matches!(call_target(&body(json!({"expression": "(+ 1 2)"}))), Ok(CallTarget::Expression(_))));
+        assert!(
+            matches!(call_target(&body(json!({"name": "f", "args": [1]}))), Ok(CallTarget::Definition(n)) if n == "f")
+        );
+        assert!(matches!(
+            call_target(&body(json!({"expression": "(+ 1 2)"}))),
+            Ok(CallTarget::Expression(_))
+        ));
         assert!(call_target(&body(json!({"name": "f", "expression": "(f)"}))).is_err());
         assert!(call_target(&body(json!({}))).is_err());
         assert!(call_target(&body(json!({"expression": "(f)", "args": [1]}))).is_err());
@@ -1669,7 +1898,13 @@ mod tests {
         ];
         assert_eq!(effect_of(&heads, "twice!").unwrap(), Effect::WritesState);
         assert_eq!(dependents_of(&heads, "bump!").unwrap(), vec!["twice!"]);
-        let outcome = run_call(&heads, &CallTarget::Definition("twice!".into()), &[], BTreeMap::new()).unwrap();
+        let outcome = run_call(
+            &heads,
+            &CallTarget::Definition("twice!".into()),
+            &[],
+            BTreeMap::new(),
+        )
+        .unwrap();
         assert!(outcome.ok, "{outcome:?}");
         assert_eq!(outcome.value, Some(json!(2)));
         assert_eq!(outcome.writes.len(), 1);

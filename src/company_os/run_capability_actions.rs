@@ -34,15 +34,23 @@ pub(crate) const RUN_CAPABILITY_SIGNATURE_HEADER: &str = "x-hsm-run-capability-s
 const RUN_ACTION_ID_HEADER: &str = "x-hsm-run-action-id";
 const RUN_TOOL_NAME_HEADER: &str = "x-hsm-run-tool-name";
 
+/// Identity derived from a signature- and ledger-validated broker action.
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedBoundMcpContext {
+    pub company_id: Uuid,
+    pub run_id: Uuid,
+    pub task_id: Option<Uuid>,
+}
+
 /// An ordinary MCP HTTP request carries the exact allowed action and grant.
 /// Check both again at the host boundary immediately before its route runs.
 pub(crate) async fn validate_bound_mcp_request(
     state: &ConsoleState,
     headers: &HeaderMap,
     path: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
+) -> Result<Option<VerifiedBoundMcpContext>, (StatusCode, Json<Value>)> {
     if capability_path_identity(path).is_some() {
-        return Ok(());
+        return Ok(None);
     }
     let bound = [
         RUN_CAPABILITY_GRANT_HEADER,
@@ -53,7 +61,7 @@ pub(crate) async fn validate_bound_mcp_request(
     .iter()
     .any(|name| headers.contains_key(*name));
     if !bound {
-        return Ok(());
+        return Ok(None);
     }
     let field = |name: &str| {
         headers
@@ -171,7 +179,11 @@ pub(crate) async fn validate_bound_mcp_request(
             failure.to_string(),
         )
     })?;
-    Ok(())
+    Ok(Some(VerifiedBoundMcpContext {
+        company_id: claims.company_id,
+        run_id: claims.run_id,
+        task_id: claims.task_id,
+    }))
 }
 
 // One-shot human approval doorbell (hsm-denial-one-shot-grant-dwsc). A
@@ -1616,7 +1628,10 @@ async fn authorize_action(
             })?;
             if let Some(row) = existing_denial {
                 let existing_payload: SqlxJson<Value> = row.get("payload");
-                if existing_payload.0.get("binding_digest").and_then(Value::as_str)
+                if existing_payload
+                    .0
+                    .get("binding_digest")
+                    .and_then(Value::as_str)
                     != Some(digest.as_str())
                 {
                     return Err(error(

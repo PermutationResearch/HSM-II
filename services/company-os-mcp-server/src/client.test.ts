@@ -1730,6 +1730,7 @@ test("living-world mutations need confirmation in strict mode and post exact bod
   await tools.company_os_world_propose({ source, examples, intent: "double numbers", confirm: true });
   await tools.company_os_world_call({ name: "double", args: [2], confirm: true });
   await tools.company_os_world_call({ expression: "(double 3)", confirm: true });
+  await tools.company_os_world_call({ name: "double", args: [2], dry_run: true, confirm: true });
   await tools.company_os_world_request({ intent: "double numbers", confirm: true });
   assert.throws(
     () => tools.company_os_world_call({ name: "double", expression: "(double 3)", confirm: true }),
@@ -1742,7 +1743,40 @@ test("living-world mutations need confirmation in strict mode and post exact bod
       ["POST", "/definitions", { source, examples, intent: "double numbers" }],
       ["POST", "/calls", { name: "double", args: [2] }],
       ["POST", "/calls", { expression: "(double 3)" }],
+      ["POST", "/calls", { name: "double", args: [2], dry_run: true }],
       ["POST", "/requests", { intent: "double numbers" }],
     ],
   );
+});
+
+
+test("brokered world calls defer strict and bound approval to server world policy", async () => {
+  for (const approvalMode of ["strict", "bound"] as const) {
+    const { fetchImpl, requests } = mockFetch({ ok: true });
+    const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1",
+      principalToken: "principal-secret", principalCompanyId: "company-1", approvalMode, fetchImpl });
+    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_call" });
+    const tools = createCompanyOsToolHandlers(client);
+    await tools.company_os_world_call({ expression: "(+ 1 2)" });
+    await tools.company_os_world_call({ name: "put!", args: ["safe/a", 3], dry_run: true });
+    await tools.company_os_world_call({ name: "put!", args: ["safe/a", 3] });
+    assert.equal(requests.length, 3);
+    assert.deepEqual(requests[1]!.body, { name: "put!", args: ["safe/a", 3], dry_run: true });
+    for (const request of requests) {
+      assert.equal(request.headers["x-hsm-run-capability-grant"], "signed-grant");
+      assert.equal(request.headers["x-hsm-run-tool-name"], "company_os_world_call");
+      assert.equal(request.headers["x-hsm-principal-token"], "principal-secret");
+    }
+    assert.throws(() => tools.company_os_world_propose({ source: "(defn f [] 1)", examples: [] }), ApprovalRequiredError);
+    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_propose" });
+    assert.throws(() => tools.company_os_world_call({ expression: "(+ 1 2)" }), ApprovalRequiredError);
+    assert.equal(requests.length, 3, "other actions cannot bypass confirmation");
+    if (approvalMode === "bound") {
+      await assert.rejects(client.post("/api/company/companies/company-1/world/definitions", {}, { principalCompanyId: "company-1" }), /approval/i);
+    }
+    client.principalToken = undefined;
+    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_call" });
+    assert.throws(() => tools.company_os_world_call({ expression: "(+ 1 2)" }), ApprovalRequiredError);
+    assert.equal(requests.length, 3, "a run grant alone cannot bypass confirmation");
+  }
 });

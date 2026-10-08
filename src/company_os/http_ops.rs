@@ -1044,6 +1044,9 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/companies/*/world/definitions/*/decision",
     "api/company/companies/*/world/heads/*/rollback",
     "api/company/companies/*/world/heads/*/retire",
+    "api/company/companies/*/world/grants",
+    "api/company/companies/*/world/grants/*/revoke",
+    "api/company/companies/*/world/calls/*/undo",
 ];
 
 /// Decisions an active `member` may take. Tool and native-action approvals
@@ -1380,6 +1383,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/heads/*/retire"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/calls"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/requests"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/grants"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/grants/*/revoke"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/calls/*/undo"),
     // Surface publication revalidates SCOPE_TASKS with its revision/event DML
     // under the same company authority lock.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
@@ -3014,12 +3020,15 @@ pub(crate) async fn require_company_mutation_admission(
     mut request: Request,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    super::run_capability_actions::validate_bound_mcp_request(
+    if let Some(context) = super::run_capability_actions::validate_bound_mcp_request(
         &state,
         request.headers(),
         request.uri().path(),
     )
-    .await?;
+    .await?
+    {
+        request.extensions_mut().insert(context);
+    }
     if is_company_mutation(request.method(), request.uri().path()) {
         require_company_api_transport(request.headers(), request.uri().path()).map_err(
             |status| {
@@ -8997,7 +9006,10 @@ mod centralized_mutation_admission_tests {
         // A definition name is caller-chosen; `tasks` must not select the tasks scope.
         let rollback = format!("{base}/heads/tasks/rollback");
         let retire = format!("{base}/heads/tool-call-approvals/retire");
-        for path in [&decision, &rollback, &retire] {
+        let grant = format!("{base}/grants");
+        let revoke = format!("{base}/grants/22222222-2222-4222-8222-222222222222/revoke");
+        let undo = format!("{base}/calls/22222222-2222-4222-8222-222222222222/undo");
+        for path in [&decision, &rollback, &retire, &grant, &revoke, &undo] {
             assert_eq!(mutation_scope(path), HUMAN_APPROVAL_SCOPE, "{path}");
             assert!(handler_owns_admission("POST", path), "{path}");
             assert!(!member_may_decide(path), "{path}");

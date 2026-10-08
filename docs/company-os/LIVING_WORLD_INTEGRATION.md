@@ -143,3 +143,49 @@ owner cannot accept their own bot's state-writing proposal alone.
 - Pi Durable: `feat/pi-durable-object`, `services/companyos-pi-durable/src/{agent,company-os,self-update}.ts`, `src/optchat/{memory,compactor}.ts`.
 - Terminal sketch: `services/companyos-durable/{storage,session,memory,memory-extension}.mjs`, `docs/company-os/DURABLE_SESSION_HISTORY.md`.
 - Zeron: `external/company-os-desktop` — `crates/engine/src/company_surfaces.rs` (client, allow-list, workflow decisions ~2396), `crates/harness/src/company_auth.rs` (device principal, run admission 855-1010), `crates/ui/src/company/agent_groups.rs` (Bots 1:1, 45-88), `crates/ui/src/shell.rs` (routes and nav), `crates/ui/src/workflow_story/surfaces.rs` (untracked).
+
+## Tiered execution policy and the Pi Durable boundary
+
+Pi Durable remains the agent runtime. OptChat supplies its durable memory and
+turn context; it does not authorize writes. Company OS owns the definitions,
+world state, authorization decisions and receipts. A Zeron chat reaches this
+server through its governed provider broker, while the Pi Durable object uses
+its signed run grant and authenticated company-agent principal. Those outer
+grants and the world's standing grants are separate checks; both must allow
+the call. A Zeron persona running under a human device token is not implicitly
+a company agent and cannot borrow a company-agent standing grant.
+
+The world call boundary is being extended to permit read-only calls and
+simulations automatically, scoped routine writes under human-issued standing
+grants, and an exact one-use approval otherwise. Standing authority must bind
+the company, authenticated agent, accepted definition versions, state-key
+scope, expiry, and call/write budgets. Changing a definition invalidates the
+old authority. Agents cannot issue or expand grants. World state undo requires
+recorded before/after values and must refuse to overwrite subsequent changes.
+
+The native Zeron experience still needs controls for reviewing definitions,
+issuing/revoking grants, showing remaining budgets, handling approval requests,
+and undoing eligible calls. The existing Console World page is the reference
+for definitions and history; server routes alone do not constitute a shipped
+desktop interface. No runtime replacement or deployment is implied.
+
+For example, an agent may calculate overdue invoices without approval, update
+`invoice-review/` records within a bounded grant, and request approval when it
+tries another namespace or exhausts the grant. Sending mail or paying invoices
+requires separately governed external connectors: the world kernel has no
+network or external I/O. World events project back into OptChat as context;
+Postgres remains authoritative.
+
+## Preserving memory and the model's prompt cache
+
+Pi Durable keeps running with OptChat memory. The object's SQLite log, summary
+tree and selected view survive restarts; its frozen `turn_view` keeps context
+stable during a turn. Provider caching additionally requires an identical
+request prefix, compatible model/account and an unexpired entry. It is separate
+from both durable history and Company OS write authority.
+
+The current implementation only partially follows the latest Taelin cache
+design. The [cache review](OPTCHAT_CACHE.md) explains the implemented persistence,
+the terminal sketch's restart limitation, and the outstanding merge batching,
+merge-order, shared compaction-prefix and cache-marking gaps. No measured
+Company OS cache hit percentage is established by this review.

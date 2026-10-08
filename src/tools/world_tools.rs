@@ -67,7 +67,10 @@ fn http_client() -> Client {
 }
 
 fn world_url(company_id: &str, suffix: &str) -> String {
-    format!("{}/api/company/companies/{company_id}/world{suffix}", api_base())
+    format!(
+        "{}/api/company/companies/{company_id}/world{suffix}",
+        api_base()
+    )
 }
 
 /// Percent-encodes a query or path value (definition names may end in `?`).
@@ -97,10 +100,18 @@ enum Method {
     Post(Value),
 }
 
-async fn request(client: &Client, method: Method, url: &str, params: &Value) -> Result<(u16, Value), String> {
+async fn request(
+    client: &Client,
+    method: Method,
+    url: &str,
+    params: &Value,
+) -> Result<(u16, Value), String> {
     let req = match method {
         Method::Get => client.get(url),
-        Method::Post(body) => client.post(url).header("Content-Type", "application/json").json(&body),
+        Method::Post(body) => client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .json(&body),
     };
     let resp = apply_auth(req, params)
         .send()
@@ -117,7 +128,11 @@ async fn request(client: &Client, method: Method, url: &str, params: &Value) -> 
 /// Shapes a response for the model: the summary line plus the JSON body.
 /// Kernel check failures (422/409 with a check report) are useful answers,
 /// not tool errors: the model fixes the definition and tries again.
-fn shape(tool: &str, outcome: Result<(u16, Value), String>, summary: impl FnOnce(&Value) -> String) -> ToolOutput {
+fn shape(
+    tool: &str,
+    outcome: Result<(u16, Value), String>,
+    summary: impl FnOnce(&Value) -> String,
+) -> ToolOutput {
     match outcome {
         Err(error) => ToolOutput::error(format!("{tool}: {error}")),
         Ok((status, body)) if (200..300).contains(&status) => {
@@ -131,21 +146,30 @@ fn shape(tool: &str, outcome: Result<(u16, Value), String>, summary: impl FnOnce
         Ok((status, body)) if body.get("check_report").is_some() => {
             let text = format!(
                 "{tool}: HTTP {status}: {}\n{}",
-                body.get("error").and_then(Value::as_str).unwrap_or("checks failed"),
+                body.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("checks failed"),
                 serde_json::to_string_pretty(&body["check_report"]).unwrap_or_default()
             );
             ToolOutput::success(clip(text)).with_metadata(body)
         }
         Ok((status, body)) => ToolOutput::error(format!(
             "{tool} failed HTTP {status}: {}",
-            serde_json::to_string(&body).unwrap_or_default().chars().take(800).collect::<String>()
+            serde_json::to_string(&body)
+                .unwrap_or_default()
+                .chars()
+                .take(800)
+                .collect::<String>()
         )),
     }
 }
 
 fn company(params: &Value, tool: &str) -> Result<String, ToolOutput> {
-    resolve_company_id_param(params)
-        .ok_or_else(|| ToolOutput::error(format!("{tool}: missing company_id (param or HSM_COMPANY_ID)")))
+    resolve_company_id_param(params).ok_or_else(|| {
+        ToolOutput::error(format!(
+            "{tool}: missing company_id (param or HSM_COMPANY_ID)"
+        ))
+    })
 }
 
 fn principal_schema_prop() -> Value {
@@ -168,7 +192,9 @@ fn check_summary(tool: &str, body: &Value) -> String {
     let report = &body["check_report"];
     let name = report["name"].as_str().unwrap_or("?");
     if body["duplicate"].as_bool() == Some(true) {
-        return format!("{tool}: an identical proposal of {name} already exists; nothing new was recorded.");
+        return format!(
+            "{tool}: an identical proposal of {name} already exists; nothing new was recorded."
+        );
     }
     if report["ok"].as_bool() == Some(true) {
         format!(
@@ -185,7 +211,10 @@ fn check_summary(tool: &str, body: &Value) -> String {
                     .collect()
             })
             .unwrap_or_default();
-        format!("{tool}: {name} failed its checks — fix and propose again:\n- {}", issues.join("\n- "))
+        format!(
+            "{tool}: {name} failed its checks — fix and propose again:\n- {}",
+            issues.join("\n- ")
+        )
     }
 }
 
@@ -196,7 +225,9 @@ macro_rules! world_tool {
         }
         impl $ty {
             pub fn new() -> Self {
-                Self { client: http_client() }
+                Self {
+                    client: http_client(),
+                }
             }
         }
         impl Default for $ty {
@@ -244,13 +275,27 @@ impl Tool for CompanyWorldInspectTool {
             Ok(id) => id,
             Err(output) => return output,
         };
-        let world = match request(&self.client, Method::Get, &world_url(&company_id, ""), &params).await {
+        let world = match request(
+            &self.client,
+            Method::Get,
+            &world_url(&company_id, ""),
+            &params,
+        )
+        .await
+        {
             Ok((status, body)) if (200..300).contains(&status) => body,
             other => return shape(TOOL_WORLD_INSPECT, other, |_| String::new()),
         };
         let mut combined = json!({ "world": world });
         if params["include_guide"].as_bool() == Some(true) {
-            match request(&self.client, Method::Get, &world_url(&company_id, "/guide"), &params).await {
+            match request(
+                &self.client,
+                Method::Get,
+                &world_url(&company_id, "/guide"),
+                &params,
+            )
+            .await
+            {
                 Ok((status, body)) if (200..300).contains(&status) => combined["guide"] = body,
                 other => return shape(TOOL_WORLD_INSPECT, other, |_| String::new()),
             }
@@ -263,7 +308,10 @@ impl Tool for CompanyWorldInspectTool {
             }
         }
         shape(TOOL_WORLD_INSPECT, Ok((200, combined)), |body| {
-            let count = body["world"]["definitions"].as_array().map(Vec::len).unwrap_or(0);
+            let count = body["world"]["definitions"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or(0);
             format!(
                 "{TOOL_WORLD_INSPECT}: {count} accepted definition(s), {} awaiting review.",
                 body["world"]["pending_review"].as_i64().unwrap_or(0)
@@ -306,12 +354,18 @@ impl Tool for CompanyWorldHistoryTool {
             return ToolOutput::error(format!("{TOOL_WORLD_HISTORY}: name is required"));
         };
         let limit = params["limit"].as_i64().unwrap_or(20).clamp(1, 200);
-        let versions_url = world_url(&company_id, &format!("/definitions?name={}&limit=50", encode(name)));
+        let versions_url = world_url(
+            &company_id,
+            &format!("/definitions?name={}&limit=50", encode(name)),
+        );
         let versions = match request(&self.client, Method::Get, &versions_url, &params).await {
             Ok((status, body)) if (200..300).contains(&status) => body,
             other => return shape(TOOL_WORLD_HISTORY, other, |_| String::new()),
         };
-        let events_url = world_url(&company_id, &format!("/events?name={}&limit={limit}", encode(name)));
+        let events_url = world_url(
+            &company_id,
+            &format!("/events?name={}&limit={limit}", encode(name)),
+        );
         let events = match request(&self.client, Method::Get, &events_url, &params).await {
             Ok((status, body)) if (200..300).contains(&status) => body,
             other => return shape(TOOL_WORLD_HISTORY, other, |_| String::new()),
@@ -373,7 +427,9 @@ impl Tool for CompanyWorldProposeTool {
             &params,
         )
         .await;
-        shape(TOOL_WORLD_PROPOSE, outcome, |body| check_summary(TOOL_WORLD_PROPOSE, body))
+        shape(TOOL_WORLD_PROPOSE, outcome, |body| {
+            check_summary(TOOL_WORLD_PROPOSE, body)
+        })
     }
 }
 
@@ -396,9 +452,11 @@ fn examples_reproduce(examples: &Value, failing_args: &Option<Value>) -> bool {
     let Some(failing_args) = failing_args else {
         return true;
     };
-    examples
-        .as_array()
-        .is_some_and(|examples| examples.iter().any(|example| &example["args"] == failing_args))
+    examples.as_array().is_some_and(|examples| {
+        examples
+            .iter()
+            .any(|example| &example["args"] == failing_args)
+    })
 }
 
 #[async_trait::async_trait]
@@ -470,7 +528,9 @@ impl Tool for CompanyWorldRepairTool {
             &params,
         )
         .await;
-        shape(TOOL_WORLD_REPAIR, outcome, |body| check_summary(TOOL_WORLD_REPAIR, body))
+        shape(TOOL_WORLD_REPAIR, outcome, |body| {
+            check_summary(TOOL_WORLD_REPAIR, body)
+        })
     }
 }
 
@@ -495,6 +555,7 @@ impl Tool for CompanyWorldCallTool {
                 "name": { "type": "string", "description": "Definition to call." },
                 "args": { "type": "array", "description": "Positional JSON arguments.", "items": {} },
                 "expression": { "type": "string", "description": "Instead of name/args: one read-only expression." },
+                "dry_run": { "type": "boolean", "description": "Simulate without committing state writes or consuming approval/grant budgets." },
                 "principal_token": principal_schema_prop()
             }
         })
@@ -513,9 +574,25 @@ impl Tool for CompanyWorldCallTool {
         if let Some(expression) = params["expression"].as_str() {
             body["expression"] = json!(expression);
         }
-        let outcome = request(&self.client, Method::Post(body), &world_url(&company_id, "/calls"), &params).await;
+        if let Some(dry_run) = params["dry_run"].as_bool() {
+            body["dry_run"] = json!(dry_run);
+        }
+        let outcome = request(
+            &self.client,
+            Method::Post(body),
+            &world_url(&company_id, "/calls"),
+            &params,
+        )
+        .await;
         shape(TOOL_WORLD_CALL, outcome, |body| {
             let outcome = &body["outcome"];
+            if body["dry_run"].as_bool() == Some(true) {
+                return format!(
+                    "{TOOL_WORLD_CALL}: simulated {}: {}. No state writes committed.",
+                    body["name"].as_str().unwrap_or("?"),
+                    outcome
+                );
+            }
             if outcome["ok"].as_bool() == Some(true) {
                 format!(
                     "{TOOL_WORLD_CALL}: {} returned {} ({} state write(s)).",
@@ -549,9 +626,18 @@ mod tests {
     #[test]
     fn a_repair_needs_an_example_with_the_failing_args() {
         let failing = Some(json!([0]));
-        assert!(examples_reproduce(&json!([{"args": [0], "expect": 0}]), &failing));
-        assert!(!examples_reproduce(&json!([{"args": [1], "expect": 1}]), &failing));
-        assert!(examples_reproduce(&json!([]), &None), "no recorded args: nothing to reproduce");
+        assert!(examples_reproduce(
+            &json!([{"args": [0], "expect": 0}]),
+            &failing
+        ));
+        assert!(!examples_reproduce(
+            &json!([{"args": [1], "expect": 1}]),
+            &failing
+        ));
+        assert!(
+            examples_reproduce(&json!([]), &None),
+            "no recorded args: nothing to reproduce"
+        );
     }
 
     #[test]
@@ -565,7 +651,10 @@ mod tests {
         assert_eq!(version.as_deref(), Some("v1"));
         assert_eq!(error["message"], "boom");
         assert_eq!(args, Some(json!([2])));
-        assert!(find_failure(&events, "a").is_none(), "a successful call is not a failure");
+        assert!(
+            find_failure(&events, "a").is_none(),
+            "a successful call is not a failure"
+        );
     }
 
     #[test]
@@ -574,7 +663,11 @@ mod tests {
         let out = shape(TOOL_WORLD_PROPOSE, Ok((422, body)), |_| String::new());
         assert!(out.success);
         assert!(out.result.contains("parse"));
-        let denied = shape(TOOL_WORLD_PROPOSE, Ok((403, json!({"error": "no"}))), |_| String::new());
+        let denied = shape(
+            TOOL_WORLD_PROPOSE,
+            Ok((403, json!({"error": "no"}))),
+            |_| String::new(),
+        );
         assert!(!denied.success);
     }
 }

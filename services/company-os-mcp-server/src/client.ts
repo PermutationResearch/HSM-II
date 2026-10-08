@@ -404,6 +404,16 @@ export class CompanyOsMcpClient {
     return this.request<T>("PUT", path, { ...options, body });
   }
 
+  /** Only the dedicated world-call endpoint may defer its decision to world policy.
+   * A brokered action and a company-bound principal must still accompany it.
+   */
+  isBrokeredWorldCall(companyId: string): boolean {
+    const action = this.governedRunAction;
+    return Boolean(this.principalToken && this.principalCompanyId &&
+      this.normalizeCompanyId(companyId) === this.normalizeCompanyId(this.principalCompanyId) &&
+      action?.grant && action.signature && action.actionId && action.toolName === "company_os_world_call");
+  }
+
   async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
     if (this.planMutations && method !== "GET") {
       // Captured before any auth header assembly so a plan never carries credentials.
@@ -415,7 +425,11 @@ export class CompanyOsMcpClient {
         headers: options.headers,
       });
     }
-    if (this.approvalMode === "bound" && method !== "GET") {
+    const worldCompany = /^\/api\/company\/companies\/([^/]+)\/world\/calls$/.exec(path)?.[1];
+    const brokeredWorldCall = method === "POST" && worldCompany !== undefined &&
+      options.principalCompanyId === decodeURIComponent(worldCompany) &&
+      this.isBrokeredWorldCall(decodeURIComponent(worldCompany));
+    if (this.approvalMode === "bound" && method !== "GET" && !brokeredWorldCall) {
       await this.verifyBoundApproval(`${method} ${path}`);
     }
     return await this.send<T>(method, path, options, false);
@@ -1234,10 +1248,10 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_world_call: (
-      params: WithConfirm & WithCompany & { name?: string; args?: JsonValue[]; expression?: string },
+      params: WithConfirm & WithCompany & { name?: string; args?: JsonValue[]; expression?: string; dry_run?: boolean },
     ) => {
-      requireConfirmation(client, "calling a living-world definition", params);
       const companyId = client.requireCompanyId(params.company_id);
+      if (!client.isBrokeredWorldCall(companyId)) requireConfirmation(client, "calling a living-world definition", params);
       const hasName = typeof params.name === "string" && params.name.trim() !== "";
       const hasExpression = typeof params.expression === "string" && params.expression.trim() !== "";
       if (hasName === hasExpression) {
@@ -1245,7 +1259,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       }
       return client.post(
         `/api/company/companies/${encode(companyId)}/world/calls`,
-        hasName ? { name: params.name, args: params.args ?? [] } : { expression: params.expression },
+        { ...(hasName ? { name: params.name, args: params.args ?? [] } : { expression: params.expression }),
+          ...(params.dry_run !== undefined ? { dry_run: params.dry_run } : {}) },
         { principalCompanyId: companyId },
       );
     },

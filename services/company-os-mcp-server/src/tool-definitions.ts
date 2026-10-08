@@ -940,12 +940,13 @@ tool(
 
 tool(
   "company_os_world_call",
-  "Call an accepted living-world definition with JSON args, or evaluate one read-only expression over the accepted definitions and world state. Runs with no model in the loop; a state-writing definition commits its writes, and a failure commits nothing and is recorded for repair.",
+  "Call an accepted living-world definition with JSON args, or evaluate one read-only expression over the accepted definitions and world state. Runs with no model in the loop. For brokered calls, server policy allows reads and simulations, permits writes within a human-issued standing grant, or requests approval for the exact write. A failure commits nothing and is recorded for repair.",
   {
     company_id: companyId,
     name: z.string().trim().min(1).max(64).optional(),
     args: z.array(companyOsJsonValueSchema).max(64).optional(),
     expression: z.string().min(1).max(16_384).optional(),
+    dry_run: z.boolean().optional().describe("Simulate without committing state writes or consuming world approval/grant budgets."),
     confirm,
     approval_id: z.string().uuid().optional(),
   },
