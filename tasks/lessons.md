@@ -1295,3 +1295,30 @@ the installed empty, typing and multiline states alongside the Home reference.
   were SIGKILLed on the root crate, so it has not compiled or run there yet. The
   standalone probe showed the transport error without the layer and HTTP 500
   with it, and a request sent before `serve` started got 200 once serving began.
+
+## 2026-10-08: Identical migration bytes under two versions
+
+- **Date:** 2026-10-08
+- **Trigger (user correction or failure):** The PR #48 integration merge brought
+  back `20260808120000__run_fork_workspace_promotions.sql` (byte-identical to
+  `20260808130000`) and `20261003020000__human_authority_runtime_boundary.sql`
+  (byte-identical to `20261001030000`). Fresh databases failed every
+  `#[sqlx::test]` at setup. Duplicate versions had already broken main on
+  2026-08-06 and 2026-10-06.
+- **Root cause:** The guard keyed only on the version prefix. Two files with
+  different versions and identical bytes pass it, and then the second one fails
+  when it recreates objects (`already exists`).
+- **Preventive rule:** `scripts/migration-version-guard.mjs` also refuses
+  byte-identical migrations under different versions. Remove an extra copy
+  only with the checksum-keyed ledger repair in
+  `docs/company-os/MIGRATION_DUPLICATE_REPAIR.md`, never by renaming a file a
+  database may have applied.
+- **Applied in files/areas:** `scripts/migration-version-guard.mjs`,
+  `scripts/migration-version-guard.test.mjs`,
+  `scripts/company-os-migration-ledger-repair.sql`,
+  `docs/company-os/MIGRATION_DUPLICATE_REPAIR.md`, `migrations/`.
+- **Verification that rule worked:** The guard run on the pre-fix migration set
+  exits 1 and names all four files. `node --test scripts/migration-version-guard.test.mjs`
+  passes 7/7, including the two identical-content tests that failed before the
+  check was added. A fresh Postgres 16.15 with pgvector 0.6.0 applies all 505
+  remaining files under `ON_ERROR_STOP`.

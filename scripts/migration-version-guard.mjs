@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-//! Refuse two migration files that share one sqlx version.
+//! Refuse two migration files that share one sqlx version, and two files whose
+//! bytes are identical under different versions.
 //!
 //! sqlx keys `_sqlx_migrations` on the numeric filename prefix and neither the
 //! `migrate!` macro nor the runtime migrator rejects a duplicate up front:
@@ -10,6 +11,11 @@
 //! It happened on 2026-08-06 (20260806120000) and again on 2026-10-06, when a
 //! merge brought `20261001100000__trigger_delivery_state.sql` next to the
 //! already-published `20261001100000__human_only_decisions.sql`.
+//!
+//! Identical bytes under two versions are refused too. sqlx applies both, so the
+//! second copy recreates what the first made and fails (CREATE FUNCTION without
+//! OR REPLACE, CREATE TABLE). Merging PR #48 on 2026-10-07 brought back a run-fork
+//! copy at 20260808120000 and a human-authority copy at 20261003020000 this way.
 //!
 //! `scripts/shared-tree-doctor.mjs` has the same check, but only CI ran it, and
 //! it walks the whole Rust tree. This guard reads one directory listing or the
@@ -26,8 +32,9 @@
 //!   node scripts/migration-version-guard.mjs --dir <path>
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /// Map each version used by more than one `.sql` file to those file names.
@@ -43,47 +50,85 @@ export function duplicateVersions(fileNames) {
   return new Map([...byVersion].filter(([, names]) => names.length > 1))
 }
 
-function stagedMigrationNames(cwd) {
+/// Map each content digest used by more than one `.sql` file to those file names.
+/// `entries` pairs a file name with a digest of its bytes (any stable digest).
+export function identicalContents(entries) {
+  const byDigest = new Map()
+  for (const { name, digest } of entries) {
+    if (!name.endsWith('.sql')) continue
+    if (!byDigest.has(digest)) byDigest.set(digest, [])
+    byDigest.get(digest).push(name)
+  }
+  return new Map([...byDigest].filter(([, names]) => names.length > 1))
+}
+
+/// Staged migrations as `{ name, digest }`, where the digest is the Git blob id
+/// the index holds, so the commit hook reads no file contents.
+function stagedMigrations(cwd) {
   const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim()
-  const listing = execFileSync('git', ['ls-files', '-z', '--', 'migrations/'], {
+  const listing = execFileSync('git', ['ls-files', '-s', '-z', '--', 'migrations/'], {
     cwd: top,
     encoding: 'utf8',
   })
+  // Each record is "<mode> <blob> <stage>\t<path>".
   return listing
     .split('\0')
-    .filter((path) => /^migrations\/[^/]+$/.test(path))
-    .map((path) => basename(path))
+    .map((record) => record.match(/^\d+ ([0-9a-f]+) \d+\t(migrations\/[^/]+)$/))
+    .filter((match) => match !== null)
+    .map(([, digest, path]) => ({ name: basename(path), digest }))
 }
 
-function directoryMigrationNames(dir) {
-  return existsSync(dir) ? readdirSync(dir) : []
+/// Working-tree migrations as `{ name, digest }`, digesting each file's bytes.
+function directoryMigrations(dir) {
+  if (!existsSync(dir)) return []
+  return readdirSync(dir)
+    .filter((name) => name.endsWith('.sql'))
+    .map((name) => ({
+      name,
+      digest: createHash('sha256').update(readFileSync(join(dir, name))).digest('hex'),
+    }))
 }
 
 function main(argv) {
   const repoRoot = resolve(import.meta.dirname, '..')
-  let names
+  let entries
   let source
   if (argv.includes('--index')) {
-    names = stagedMigrationNames(process.cwd())
+    entries = stagedMigrations(process.cwd())
     source = 'the Git index'
   } else {
     const at = argv.indexOf('--dir')
     const dir = at >= 0 && argv[at + 1] ? resolve(argv[at + 1]) : resolve(repoRoot, 'migrations')
-    names = directoryMigrationNames(dir)
+    entries = directoryMigrations(dir)
     source = dir
   }
-  const duplicates = duplicateVersions(names)
-  if (duplicates.size === 0) return 0
+  const duplicates = duplicateVersions(entries.map((entry) => entry.name))
+  const identical = identicalContents(entries)
+  if (duplicates.size === 0 && identical.size === 0) return 0
   for (const [version, files] of duplicates) {
     process.stderr.write(
       `duplicate migration version ${version} in ${source}: ${files.join(', ')}\n`,
     )
   }
-  process.stderr.write(
-    'sqlx keys _sqlx_migrations on this prefix: fresh databases fail on the primary key and '
-      + 'migrated databases fail with VersionMismatch. Renumber the file that is not on '
-      + 'origin/main (never rename one that a shared database already applied).\n',
-  )
+  if (duplicates.size > 0) {
+    process.stderr.write(
+      'sqlx keys _sqlx_migrations on this prefix: fresh databases fail on the primary key and '
+        + 'migrated databases fail with VersionMismatch. Renumber the file that is not on '
+        + 'origin/main (never rename one that a shared database already applied).\n',
+    )
+  }
+  for (const files of identical.values()) {
+    process.stderr.write(
+      `identical migration contents in ${source}: ${files.join(', ')}\n`,
+    )
+  }
+  if (identical.size > 0) {
+    process.stderr.write(
+      'sqlx applies each version, so the second copy recreates what the first made and fails. '
+        + 'Remove the copy that no shared database applied; a database that did apply it needs the '
+        + 'ledger repair in docs/company-os/MIGRATION_DUPLICATE_REPAIR.md.\n',
+    )
+  }
   return 1
 }
 

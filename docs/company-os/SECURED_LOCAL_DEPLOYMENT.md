@@ -152,7 +152,10 @@ behind a running installation.
 
 Upgrade only to another reviewed image digest containing the same boundary
 contract. Keep the previous digest and a database backup before applying
-migrations. An image rollback alone is not a database downgrade.
+migrations.
+If a database refuses to start with `VersionMismatch` or `VersionMissing` for
+`20260808120000`, `20261003020000`, or `20261001030000`, follow
+`docs/company-os/MIGRATION_DUPLICATE_REPAIR.md`. An image rollback alone is not a database downgrade.
 
 If the gateway is unhealthy, inspect its safe status logs and verify private
 file ownership and permissions. If inference returns an upstream error,

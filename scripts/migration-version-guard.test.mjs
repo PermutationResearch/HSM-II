@@ -78,3 +78,38 @@ test('--index judges what is staged, not untracked files', () => {
     assert.equal(guard(repo, '--dir', join(repo, 'migrations')).status, 1)
   })
 })
+
+test('byte-identical files under two versions fail, with both names', () => {
+  withRepo((repo) => {
+    const body = 'CREATE TABLE t (id int);\n'
+    writeFileSync(join(repo, 'migrations/20260808120000__run_fork.sql'), body)
+    writeFileSync(join(repo, 'migrations/20260808130000__run_fork.sql'), body)
+    const red = guard(repo, '--dir', join(repo, 'migrations'))
+    assert.equal(red.status, 1, red.stderr)
+    assert.match(red.stderr, /identical migration contents/)
+    assert.match(red.stderr, /20260808120000__run_fork\.sql/)
+    assert.match(red.stderr, /20260808130000__run_fork\.sql/)
+  })
+})
+
+test('same-length files with different bytes pass the identical-content check', () => {
+  withRepo((repo) => {
+    writeFileSync(join(repo, 'migrations/20260808120000__a.sql'), 'CREATE TABLE a (id int);\n')
+    writeFileSync(join(repo, 'migrations/20260808130000__b.sql'), 'CREATE TABLE b (id int);\n')
+    assert.equal(guard(repo, '--dir', join(repo, 'migrations')).status, 0)
+  })
+})
+
+test('--index fails on staged byte-identical files at two versions', () => {
+  withRepo((repo) => {
+    const body = 'CREATE FUNCTION f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\n'
+    writeFileSync(join(repo, 'migrations/20261001030000__human_authority.sql'), body)
+    writeFileSync(join(repo, 'migrations/20261003020000__human_authority.sql'), body)
+    execFileSync('git', ['add', 'migrations'], { cwd: repo })
+    const red = guard(repo, '--index')
+    assert.equal(red.status, 1, red.stderr)
+    assert.match(red.stderr, /identical migration contents/)
+    execFileSync('git', ['rm', '--quiet', '-f', 'migrations/20261003020000__human_authority.sql'], { cwd: repo })
+    assert.equal(guard(repo, '--index').status, 0)
+  })
+})
