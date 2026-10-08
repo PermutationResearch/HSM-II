@@ -166,6 +166,49 @@ fn verify_manifest_signature(
         })
 }
 
+/// Why a signed manifest was not bound to the package being admitted. The
+/// codes are catalogued in `docs/company-os/REASON_CODE_CATALOG.v1.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PackageBindingRefusal {
+    pub reason_code: &'static str,
+    pub detail: &'static str,
+}
+
+impl PackageBindingRefusal {
+    pub(crate) const DIGEST_MISSING: Self = Self {
+        reason_code: "extension_package_digest_missing",
+        detail: "signed extension manifest must declare metadata.digest for its package",
+    };
+    pub(crate) const DIGEST_MISMATCH: Self = Self {
+        reason_code: "extension_package_digest_mismatch",
+        detail: "artifact digest does not match the signed manifest metadata.digest",
+    };
+}
+
+/// Bind a signed manifest to the package bytes being admitted. The detached
+/// signature covers `metadata.digest`, so requiring it to equal the admitted
+/// package digest makes the signature attest to the code that will run, not
+/// only to the manifest's claims. A manifest without a digest fails closed.
+pub(crate) fn verify_signed_package_binding(
+    manifest: &Value,
+    package_digest: &str,
+) -> Result<(), PackageBindingRefusal> {
+    fn sha256_hex(digest: &str) -> Option<&str> {
+        digest
+            .strip_prefix("sha256:")
+            .filter(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }
+    let declared = manifest
+        .pointer("/metadata/digest")
+        .and_then(Value::as_str)
+        .filter(|digest| !digest.trim().is_empty())
+        .ok_or(PackageBindingRefusal::DIGEST_MISSING)?;
+    match (sha256_hex(declared), sha256_hex(package_digest)) {
+        (Some(declared), Some(package)) if declared.eq_ignore_ascii_case(package) => Ok(()),
+        _ => Err(PackageBindingRefusal::DIGEST_MISMATCH),
+    }
+}
+
 /// Registered extension row projection.
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct ExtensionRow {

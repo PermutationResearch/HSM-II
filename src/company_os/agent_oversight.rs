@@ -239,7 +239,7 @@ pub(crate) async fn principal_suspension_tx(
     principal: &str,
 ) -> Result<Option<Suspension>, sqlx::Error> {
     let agent: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT id, adapter_type IS NOT NULL FROM company_agents WHERE company_id=$1 AND name=$2",
+        "SELECT id, principal_kind = 'model' FROM company_agents WHERE company_id=$1 AND name=$2",
     )
     .bind(company_id)
     .bind(principal)
@@ -270,9 +270,9 @@ pub(crate) async fn principal_suspension_tx(
 /// active principal token authenticating as `principal` that is bound to an
 /// agent binding or to a company agent that is missing or model-backed. The
 /// token clause matters because a token's principal text need not equal its
-/// agent's current name. Humans (agent rows without a model adapter,
+/// agent's current name. Humans (agent rows whose principal_kind is human,
 /// `human_membership` tokens, operators) are not. The SQL twin is
-/// `public.company_principal_is_model_driven` (migration 20261001130000);
+/// `public.company_principal_is_model_driven` (migration 20261006120000);
 /// both must agree.
 pub(crate) async fn principal_is_model_driven_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -291,7 +291,7 @@ pub(crate) async fn principal_is_model_driven_tx(
         .await?;
     sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM company_agents
-                          WHERE company_id=$1 AND name=$2 AND adapter_type IS NOT NULL)
+                          WHERE company_id=$1 AND name=$2 AND principal_kind='model')
                OR EXISTS(SELECT 1 FROM agent_bindings WHERE company_id=$1 AND label=$2)
                OR EXISTS(SELECT 1 FROM company_principal_tokens token
                            LEFT JOIN company_agents agent
@@ -300,7 +300,7 @@ pub(crate) async fn principal_is_model_driven_tx(
                             AND token.status='active'
                             AND (token.principal_kind='agent_binding'
                                  OR (token.principal_kind='company_agent'
-                                     AND (agent.id IS NULL OR agent.adapter_type IS NOT NULL))))"#,
+                                     AND (agent.id IS NULL OR agent.principal_kind='model'))))"#,
     )
     .bind(company_id)
     .bind(principal)
@@ -548,9 +548,9 @@ async fn agent_row_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     agent_id: Uuid,
-) -> Result<(String, Option<String>), (StatusCode, Json<Value>)> {
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name, adapter_type FROM company_agents WHERE company_id=$1 AND id=$2 FOR UPDATE",
+) -> Result<(String, bool), (StatusCode, Json<Value>)> {
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT name, principal_kind = 'model' FROM company_agents WHERE company_id=$1 AND id=$2 FOR UPDATE",
     )
     .bind(company_id)
     .bind(agent_id)
@@ -599,21 +599,20 @@ pub(crate) async fn get_agent_suspension(
     let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("agent suspension", error))?;
-    let agent: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name, adapter_type FROM company_agents WHERE company_id=$1 AND id=$2",
+    let agent: Option<(String, bool)> = sqlx::query_as(
+        "SELECT name, principal_kind = 'model' FROM company_agents WHERE company_id=$1 AND id=$2",
     )
     .bind(company_id)
     .bind(agent_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| db_err("agent suspension", error))?;
-    let Some((name, adapter_type)) = agent else {
+    let Some((name, model_backed)) = agent else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "agent not found" })),
         ));
     };
-    let model_backed = adapter_type.is_some();
     let suspension = if model_backed {
         suspension_tx(&mut tx, company_id, &[agent_id])
             .await
@@ -651,8 +650,8 @@ pub(crate) async fn flag_malfunction_tx(
     governance: &Value,
     reason: &str,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
-    let (agent_name, adapter_type) = agent_row_tx(tx, company_id, agent_id).await?;
-    if adapter_type.is_none() {
+    let (agent_name, model_backed) = agent_row_tx(tx, company_id, agent_id).await?;
+    if !model_backed {
         return Err((
             StatusCode::CONFLICT,
             Json(json!({

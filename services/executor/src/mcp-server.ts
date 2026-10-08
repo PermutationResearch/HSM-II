@@ -16,7 +16,6 @@ import {
   parseExecutorHttpResponse,
   type ExecutorToolResultPayload,
 } from './mcp-response.js';
-import { recordVendorMcpEvidence, vendorMcpCorrelationFromEnv } from './mcp-run-evidence.js';
 
 const EXECUTOR_URL = (process.env['HSM_EXECUTOR_URL'] ?? 'http://127.0.0.1:3849').replace(
   /\/$/,
@@ -25,13 +24,10 @@ const EXECUTOR_URL = (process.env['HSM_EXECUTOR_URL'] ?? 'http://127.0.0.1:3849'
 const EXECUTOR_RUN_TOKEN = process.env['HSM_EXECUTOR_RUN_TOKEN']?.trim() || '';
 const EXECUTOR_TOKEN = EXECUTOR_RUN_TOKEN
   || process.env['HSM_EXECUTOR_CONTROL_TOKEN']?.trim() || '';
-const VENDOR_MCP_CORRELATION = vendorMcpCorrelationFromEnv();
 
-async function callExecutor(
-  path: string,
-  body: unknown,
-  mcpTool: 'execute',
-): Promise<ExecutorToolResultPayload> {
+// Evidence is journaled by the executor for the run token's registration; this
+// process is reachable by the model and cannot be trusted to write it.
+async function callExecutor(path: string, body: unknown): Promise<ExecutorToolResultPayload> {
   if (!EXECUTOR_TOKEN) {
     throw new Error('executor run or control token is not configured');
   }
@@ -44,9 +40,7 @@ async function callExecutor(
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000), // 2 min max per tool call
   });
-  const result = await parseExecutorHttpResponse(res) as ExecutorToolResultPayload;
-  await recordVendorMcpEvidence(VENDOR_MCP_CORRELATION, mcpTool, result);
-  return result;
+  return await parseExecutorHttpResponse(res) as ExecutorToolResultPayload;
 }
 
 const server = new McpServer({
@@ -78,7 +72,6 @@ On error returns:   { status: "error", error }`,
     const result = await callExecutor(
       '/execute',
       EXECUTOR_RUN_TOKEN ? { code } : { code, allowInteraction: false },
-      'execute',
     );
     const formatted = formatExecutorToolResult(result);
 

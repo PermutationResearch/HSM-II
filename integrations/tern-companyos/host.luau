@@ -150,6 +150,7 @@ local function beads_command(): { string }
 	if configured ~= nil and configured ~= "" then
 		return { configured }
 	end
+	local candidates = { "br" }
 	local home = tern.getenv("HOME")
 	if home ~= nil and home ~= "" then
 		local installed = home .. "/.local/bin/br"
@@ -158,7 +159,33 @@ local function beads_command(): { string }
 			return { installed }
 		end
 	end
-	return { "br" }
+	return candidates
+end
+
+-- Starts `br <args>` with the first candidate that spawns; `done` runs later
+-- with its result. Returns nil on success, else why nothing could start.
+local function run_br(args: { string }, options: ProcessOptions, done: (ProcessResult) -> ()): string?
+	local last = "no Beads CLI candidate"
+	for _, candidate in ipairs(beads_candidates()) do
+		if string.find(candidate, "/", 1, true) == nil or tern.fs.exists(candidate) then
+			local argv: { string } = { candidate }
+			for _, argument in ipairs(args) do
+				table.insert(argv, argument)
+			end
+			local ok, failure = pcall(function()
+				tern.process.run(argv, options, function(result: ProcessResult)
+					done(result)
+				end)
+			end)
+			if ok then
+				return nil
+			end
+			last = candidate .. ": " .. tostring(failure)
+		else
+			last = candidate .. " does not exist"
+		end
+	end
+	return last
 end
 
 -- The status line's data. The host polls `company-os status` and publishes
@@ -295,6 +322,27 @@ local function error_message(result: ProcessResult, label: string): string
 	return label .. " exited with code " .. tostring(result.status) .. "."
 end
 
+local function parse_ready_items(stdout: string): { BeadsIssue }?
+	local list_ok, issues = pcall(tern.json.decode, trim(stdout))
+	if not list_ok or type(issues) ~= "table" then
+		return nil
+	end
+	local items: { BeadsIssue } = {}
+	for _, issue in ipairs(issues) do
+		if type(issue) == "table" and type(issue.id) == "string" and type(issue.title) == "string" then
+			local priority = if type(issue.priority) == "number" then issue.priority else 4
+			local assignee = if type(issue.assignee) == "string" then issue.assignee else nil
+			table.insert(items, {
+				id = issue.id,
+				title = issue.title,
+				priority = priority,
+				assignee = assignee,
+			})
+		end
+	end
+	return items
+end
+
 local function refresh_beads(state: ReadinessState, cx: BlockCx, mounted: boolean)
 	local beads = ensure_beads_state(state)
 	beads.attempt += 1
@@ -314,18 +362,7 @@ local function refresh_beads(state: ReadinessState, cx: BlockCx, mounted: boolea
 		return
 	end
 
-	local br = beads_command()
-	local stats_argv = { br[1], "stats", "--no-activity", "--json" }
 	local options: ProcessOptions = { timeout_ms = 10000, cwd = cwd, env = { RUST_LOG = "error" } }
-	local ok, failure = pcall(function()
-		tern.process.run(stats_argv, options, function(stats_result: ProcessResult)
-			if attempt ~= beads.attempt then
-				return
-			end
-			if stats_result.status ~= 0 then
-				fail_beads(state, cx, attempt, error_message(stats_result, "Beads summary"), true)
-				return
-			end
 
 			local decoded_ok, stats = pcall(tern.json.decode, trim(stats_result.stdout))
 			if not decoded_ok or type(stats) ~= "table" or type(stats.summary) ~= "table" then

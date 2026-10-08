@@ -19,23 +19,25 @@ const MAX_PRINCIPAL_BYTES: usize = 256;
 const MAX_EXTERNAL_REFERENCE_BYTES: usize = 1_024;
 const MAX_PAYLOAD_BYTES: usize = 256 * 1_024;
 
+// Variants marked `allow(dead_code)` in these enums are reviewed vocabulary
+// that no caller or test constructs yet; the validators already handle them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EffectClass {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     ReadOnly,
     Mutation,
     Execution,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     ExternalEffect,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TargetRequirement {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Company,
     Work,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Run,
     CompanyOrExternal,
 }
@@ -44,7 +46,7 @@ pub(crate) enum TargetRequirement {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BudgetPolicy {
     NoSpend,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     GovernedDefault,
     Narrowable,
 }
@@ -90,7 +92,7 @@ pub(crate) enum IntentTarget {
     Work {
         work_id: Uuid,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Run {
         work_id: Uuid,
         run_id: Uuid,
@@ -111,15 +113,15 @@ pub(crate) enum EntryOrigin {
     Scheduler {
         scheduler_ref: String,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Native {
         caller_ref: String,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Branch {
         parent_run_id: Uuid,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Subagent {
         parent_run_id: Uuid,
         grant_ref: String,

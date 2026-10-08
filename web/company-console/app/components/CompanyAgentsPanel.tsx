@@ -11,6 +11,7 @@ import {
 } from "@/app/lib/example-company-agents";
 import { isJsonValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 import type { JsonValue } from "@/app/lib/json-value";
+import { DEFAULT_AGENT_RUNTIME } from "@/app/lib/agent-templates";
 
 export type CoAgentRow = {
   id: string;
@@ -82,7 +83,7 @@ export function CompanyAgentsPanel({
   const [newBriefing, setNewBriefing] = useState("");
   const [newCapabilities, setNewCapabilities] = useState("");
   const [newReportsTo, setNewReportsTo] = useState("");
-  const [newAdapterType, setNewAdapterType] = useState("");
+  const [newAdapterType, setNewAdapterType] = useState(DEFAULT_AGENT_RUNTIME);
   const [newAdapterJson, setNewAdapterJson] = useState("{}");
   const [newBudgetDollars, setNewBudgetDollars] = useState("");
 
@@ -121,7 +122,7 @@ export function CompanyAgentsPanel({
     setNewTitle(p.title ?? "");
     setNewBriefing(p.briefing ?? "");
     setNewCapabilities(p.capabilities ?? "");
-    setNewAdapterType(p.adapter_type ?? "");
+    setNewAdapterType(p.adapter_type ?? DEFAULT_AGENT_RUNTIME);
     setNewAdapterJson(JSON.stringify(p.adapter_config ?? {}, null, 2));
   }, []);
 
@@ -180,7 +181,7 @@ export function CompanyAgentsPanel({
       setNewBriefing("");
       setNewCapabilities("");
       setNewReportsTo("");
-      setNewAdapterType("");
+      setNewAdapterType(DEFAULT_AGENT_RUNTIME);
       setNewAdapterJson("{}");
       setNewBudgetDollars("");
       setCreating(false);
@@ -343,7 +344,7 @@ export function CompanyAgentsPanel({
               />
               <input
                 className="rounded-lg border border-line bg-ink px-3 py-2 font-mono text-sm"
-                placeholder="Adapter type (e.g. hermes, ollama, claude_local)"
+                placeholder="Runtime (required for non-owner agents, e.g. hsm_native_worker)"
                 value={newAdapterType}
                 onChange={(e) => setNewAdapterType(e.target.value)}
               />

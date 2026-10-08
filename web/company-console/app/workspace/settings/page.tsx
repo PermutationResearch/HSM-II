@@ -4,6 +4,7 @@ import { PowerModeBanner } from "@/app/components/console/PowerModeControl";
 import { ExecutionProfileControl } from "@/app/components/console/ExecutionProfileControl";
 import { LabCapabilityStatusGrid } from "@/app/components/console/LabCapabilityStatusGrid";
 import { CodeFontPreferencesPanel } from "@/app/components/workspace/CodeFontPreferencesPanel";
+import { VisualHtmlPreferencePanel } from "@/app/components/workspace/VisualHtmlPreferencePanel";
 import { usePowerMode } from "@/app/context/PowerModeContext";
 import { EXECUTION_PROFILES } from "@/app/lib/execution-profiles";
 import { POWER_FEATURE_LABELS, type PowerFeatureKey } from "@/app/lib/power-mode";
@@ -96,6 +97,8 @@ export default function WorkspaceSettingsPage() {
       <PowerModeBanner />
 
       <CodeFontPreferencesPanel />
+
+      <VisualHtmlPreferencePanel />
 
       <section className="rounded-xl border border-[#1e1e1e] bg-[#0e0e0e] p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

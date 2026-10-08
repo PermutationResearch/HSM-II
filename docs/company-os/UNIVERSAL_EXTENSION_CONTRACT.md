@@ -227,6 +227,38 @@ different resolved resource invalidates authority immediately rather than
 waiting for the short token TTL. A historical receipt remains explanatory
 evidence; it cannot silently trigger failover or authorize a different grant.
 
+## Signed package binding
+
+The detached Ed25519 signature covers the canonical manifest, including
+`metadata.digest`. Package admission
+(`POST /api/company/companies/:company_id/extensions/admissions`) binds that
+signed claim to the bytes being admitted:
+
+- the manifest must declare `metadata.digest`; otherwise admission is refused
+  with `extension_package_digest_missing`;
+- `metadata.digest` must equal the request's `artifactDigest` (SHA-256 hex,
+  compared case-insensitively); otherwise admission is refused with
+  `extension_package_digest_mismatch`;
+- the blob-index check then ties `artifactDigest` to a tenant-owned blob, so the
+  signature transitively identifies the package that will run.
+
+Both refusals return HTTP 422 with a `reason_code` field and run before any
+database work. The codes are catalogued in `REASON_CODE_CATALOG.v1.json`.
+
+Exemptions, decided 2026-10-07:
+
+- **Unsigned registration** is not exempt from anything at this endpoint,
+  because the endpoint admits only signed manifests. The internal
+  `register_extension(..., require_signature = false, ...)` path takes no
+  package artifact, so there is no package digest to bind. A manifest staged
+  that way carries no signature-backed package claim.
+- **Dev links** are exempt. A dev link points an already-registered version at
+  a mutable local source path with its own `sourceDigest`, and hot reload
+  changes those bytes by design. Dev links therefore make no signed-package
+  claim. They require `HSM_COMPANY_EXTENSION_DEV_MODE=1`, reject disabled,
+  quarantined, and revoked extensions, and appear in the extension doctor's
+  `devLinks` count. Production deployments must leave dev mode off.
+
 ## Tenant admission and rollout
 
 Global registry trust and tenant rollout are separate authorities. A globally

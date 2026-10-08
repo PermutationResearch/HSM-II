@@ -222,7 +222,7 @@ async fn close_gate_refuses_until_validated_evidence_exists(pool: PgPool) {
     assert_eq!(still_open, "open");
 
     // Land a validated repo_grounded note, then the same close succeeds.
-    post_task_stigmergic_note(
+    let _ = post_task_stigmergic_note(
         State(state.clone()),
         Path(task_id),
         headers.clone(),

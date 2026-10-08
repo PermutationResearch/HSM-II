@@ -19,7 +19,18 @@ import {
   countCrmStatuses,
   crmAccountsToCsv,
   crmActivityTrend,
+  crmAccountOwner,
+  crmAccountStage,
+  crmActivityBreakdown,
+  crmDealRows,
+  crmLastInteraction,
+  crmOpenStageCounts,
+  crmOwners,
+  crmPipelineTotals,
+  crmStageProgress,
+  crmWeeklyActivity,
   filterCrmAccounts,
+  sortCrmAccounts,
   findCrmDuplicates,
   formatCrmMoney,
   nextCrmDealPage,
@@ -456,4 +467,96 @@ test("capture account lookup finds a match from any search and refuses to call a
   assert.equal(saturated.status, "unverified", "5 rows at limit 5 may be hiding the match; creating would duplicate it");
   assert.match(saturated.message, /Nothing was created/);
   assert.equal(resolveCrmCaptureAccount(capture, [filler, rows(match)], 5).status, "found", "a match in any search still wins");
+});
+
+// ── Table view ───────────────────────────────────────────────────────────────
+
+const tableDeals = {
+  records: [
+    { id: "t1", kind: "deal", title: "Acme renewal", counterparty: "Acme Corp", owner: "Rosa", amount_cents: 900_000, currency: "CAD", updated_at: "2026-09-01T00:00:00Z", payload: { stage: "proposal_sent" } },
+    { id: "t2", kind: "deal", title: "Acme add-on", counterparty: "Acme Corp", owner: "Marc", amount_cents: 100_000, currency: "CAD", updated_at: "2026-10-01T00:00:00Z", payload: { stage: "lead" } },
+    { id: "t3", kind: "deal", title: "Acme old", status: "won", counterparty: "Acme Corp", owner: "Old Owner", updated_at: "2026-10-05T00:00:00Z", payload: { stage: "contract_returned" } },
+    { id: "t4", kind: "deal", title: "Bolt pilot", counterparty: "Bolt Labs", amount_cents: 2_000_000, currency: "CAD", updated_at: "2026-08-01T00:00:00Z" },
+    { id: "t5", kind: "deal", title: "Stray", counterparty: "Nobody Inc", owner: "Rosa", updated_at: "2026-10-04T00:00:00Z", payload: { stage: "contract_sent" } },
+  ],
+};
+
+function tableAccounts() {
+  return buildCrmAccounts(parseCrmCustomers(customersPayload), parseCrmDeals(tableDeals), parseCrmEntityActivity(invoices), NOW);
+}
+
+function tableAccount(id) {
+  const found = tableAccounts().find((item) => item.customer.id === id);
+  assert.ok(found, `account ${id} should exist`);
+  return found;
+}
+
+test("account owner comes from the newest open deal; stage is the furthest open stage", () => {
+  const acme = tableAccount("c-acme");
+  assert.equal(crmAccountOwner(acme), "Marc", "newest open deal wins over the newer won deal");
+  assert.equal(crmAccountStage(acme), "proposal_sent", "won deals do not count toward stage");
+  assert.deepEqual(crmStageProgress("proposal_sent"), { step: 3, of: 5 });
+  assert.equal(crmAccountStage(tableAccount("c-bolt")), null, "a deal without a stage gives no stage");
+  assert.equal(crmStageProgress(null), null);
+  assert.equal(crmAccountOwner(tableAccount("c-dune")), null);
+  assert.deepEqual(crmOwners(tableAccounts()), ["Marc"]);
+});
+
+test("weekly sparkline buckets 7-day windows ending now, oldest first, ignoring the future", () => {
+  const items = [
+    { at: "2026-10-06T11:00:00Z" },
+    { at: "2026-09-30T13:00:00Z" },
+    { at: "2026-09-29T11:00:00Z" },
+    { at: "2026-10-07T00:00:00Z" },
+    { at: null },
+  ];
+  assert.deepEqual(crmWeeklyActivity(items, NOW, 3), [0, 1, 2]);
+});
+
+test("last interaction is the newest linked record or deal update, labelled by kind", () => {
+  assert.deepEqual(crmLastInteraction(tableAccount("c-acme")), { at: "2026-10-05T00:00:00Z", label: "Deal update" });
+  assert.deepEqual(crmLastInteraction(account("c-cove")), { at: "2026-02-01T00:00:00Z", label: "Request" });
+  assert.equal(crmLastInteraction(tableAccount("c-dune")), null);
+});
+
+test("sorting orders numbers descending and names ascending, with name as the tie-break", () => {
+  const all = tableAccounts();
+  const order = (sort) => sortCrmAccounts(all, sort).map((a) => a.customer.name);
+  assert.deepEqual(order("pipeline"), ["Bolt Labs", "Acme Corp", "Cove Café", "Dune Studio"]);
+  assert.deepEqual(order("stage"), ["Acme Corp", "Bolt Labs", "Cove Café", "Dune Studio"]);
+  assert.deepEqual(order("name"), ["Acme Corp", "Bolt Labs", "Cove Café", "Dune Studio"]);
+  assert.deepEqual(order("last_activity").slice(0, 2), ["Acme Corp", "Bolt Labs"]);
+});
+
+test("owner, stage, and activity-window filters narrow the table", () => {
+  const all = tableAccounts();
+  const names = (filters) => filterCrmAccounts(all, { ...EMPTY_CRM_FILTERS, ...filters }, NOW).map((a) => a.customer.name);
+  assert.deepEqual(names({ owner: "Marc" }), ["Acme Corp"]);
+  assert.deepEqual(names({ stage: "lead" }), ["Acme Corp"]);
+  assert.deepEqual(names({ stage: "contract_returned" }), [], "closed deals never match a stage filter");
+  assert.deepEqual(names({ activityDays: 7 }), ["Acme Corp"]);
+  assert.deepEqual(names({ activityDays: 90 }), ["Acme Corp", "Bolt Labs"]);
+});
+
+test("activity breakdown counts linked records by kind inside the window", () => {
+  const acme = tableAccount("c-acme");
+  assert.deepEqual(crmActivityBreakdown(acme.activity, NOW, 30), { total: 1, byKind: { order: 0, invoice: 1, ticket: 0, request: 0, email: 0 } });
+  assert.equal(crmActivityBreakdown(acme.activity, NOW, 365).total, 2);
+});
+
+test("stage counts and pipeline totals cover open deals only, per currency", () => {
+  const acme = tableAccount("c-acme");
+  const counts = crmOpenStageCounts(acme.deals);
+  assert.equal(counts.byStage.lead, 1);
+  assert.equal(counts.byStage.proposal_sent, 1);
+  assert.equal(counts.byStage.contract_returned, 0);
+  assert.equal(counts.unstaged, 0);
+  assert.deepEqual(crmPipelineTotals(tableAccounts()), { open: 3, openValueCents: { CAD: 3_000_000 } });
+});
+
+test("deal rows list confirmed deals with their account, open and furthest stage first", () => {
+  const rows = crmDealRows(parseCrmDeals(tableDeals), tableAccounts());
+  assert.deepEqual(rows.map((row) => row.deal.id), ["t5", "t1", "t2", "t4", "t3"]);
+  assert.equal(rows.find((row) => row.deal.id === "t5").accountName, null, "unmatched deals still list, without an account");
+  assert.equal(rows.find((row) => row.deal.id === "t1").accountId, "c-acme");
 });

@@ -2157,6 +2157,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/tasks/*/human-preference-subject"),
     MutationRoutePattern::template("/api/company/companies/*/memory/*/delete"),
     MutationRoutePattern::template("/api/company/companies/*/memory/*/edges"),
+    // Watched-source refresh/disable (the create route is covered by `/memory/*` above). Each
+    // handler opens ONE transaction, and `memory_source_watch::authorize_mutation_tx` takes the
+    // canonical SCOPE_MEMORY lock on it and revalidates the admission before the UPDATE, the
+    // governed receipt and the commit run on that same transaction.
+    MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/refresh"),
+    MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/disable"),
     MutationRoutePattern::template("/api/company/companies/*/memory-edges/*"),
     MutationRoutePattern::template("/api/company/companies/*/memory-candidates/*/review"),
     // Watched-source refresh/disable: each handler opens ONE transaction in which
