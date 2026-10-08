@@ -1349,17 +1349,11 @@ struct OutputForwarder {
 impl OutputForwarder {
     #[cfg(unix)]
     fn spawn(stderr: bool) -> Result<Self> {
-        use std::os::fd::{FromRawFd, OwnedFd};
         let mut command = Command::new("/bin/cat");
         command.stdin(Stdio::piped()).stderr(Stdio::null());
         if stderr {
-            let descriptor = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 0) };
-            if descriptor < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            // fcntl returned a fresh owned descriptor, including when the
-            // original host stderr is not managed by a Rust stdio handle.
-            command.stdout(Stdio::from(unsafe { OwnedFd::from_raw_fd(descriptor) }));
+            let descriptor = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 0)?;
+            command.stdout(Stdio::from(descriptor));
         } else {
             command.stdout(Stdio::inherit());
         }
@@ -1443,15 +1437,10 @@ fn wait_for_process_and_pipes<A, B>(
 }
 
 #[cfg(unix)]
-fn configure_nonblocking_pipe<R: std::os::fd::AsRawFd>(pipe: Option<&R>) -> Result<()> {
+fn configure_nonblocking_pipe<R: std::os::fd::AsFd>(pipe: Option<&R>) -> Result<()> {
     if let Some(pipe) = pipe {
-        let fd = pipe.as_raw_fd();
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-        }
+        let flags = rustix::fs::fcntl_getfl(pipe)?;
+        rustix::fs::fcntl_setfl(pipe, flags | rustix::fs::OFlags::NONBLOCK)?;
     }
     Ok(())
 }

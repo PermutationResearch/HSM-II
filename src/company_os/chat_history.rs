@@ -275,6 +275,30 @@ struct RawSummaryMessage {
     content: String,
 }
 
+/// Resolve an existing actor identity within its company, without creating
+/// identity or companion authority during an ownership check.
+pub(crate) async fn companion_owner(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+) -> Result<(Uuid, Uuid), ChatHistoryError> {
+    let (provider, provider_user_id) = super::identity::parse_actor(actor);
+    let mut tx =
+        company_os_core::database::begin_read_only_tenant_transaction(pool, company_id).await?;
+    let owner = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT id, internal_user_id FROM user_identities \
+         WHERE company_id=$1 AND provider=$2 AND provider_user_id=$3",
+    )
+    .bind(company_id)
+    .bind(provider)
+    .bind(provider_user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ChatHistoryError::NotFound)?;
+    tx.commit().await?;
+    Ok(owner)
+}
+
 /// Create or resolve the single thread for a company user and roster companion.
 pub async fn open_companion_thread(
     pool: &PgPool,

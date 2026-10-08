@@ -1,8 +1,9 @@
 # =============================================================================
 # Company console (Next.js)
 # =============================================================================
-web/company-console/node_modules/
-web/company-console/.next/
+# These generated paths may be symlinks to a build volume on small machines.
+web/company-console/node_modules
+web/company-console/.next
 web/company-console/tsconfig.tsbuildinfo
 
 # =============================================================================

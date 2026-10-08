@@ -38,10 +38,17 @@ hsm_bq_proc_start() {
 }
 
 hsm_bq_ticket_alive() {
-  local pid="" start="" current
+  local pid="" start="" current probe_error
   { IFS= read -r pid && IFS= read -r start; } <"$1" 2>/dev/null || return 1
   [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
-  kill -0 "${pid}" 2>/dev/null || return 1
+  if ! probe_error="$(LC_ALL=C kill -0 "${pid}" 2>&1)"; then
+    # A sandbox's EPERM is not evidence that the owner died. Preserve the
+    # ticket so a status probe cannot admit concurrent builds accidentally.
+    case "${probe_error}" in
+      *[Oo]peration\ not\ permitted* | *[Pp]ermission\ denied*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
   [[ -n "${start}" ]] || return 0
   current="$(hsm_bq_proc_start "${pid}")"
   [[ -z "${current}" || "${current}" == "${start}" ]]
