@@ -968,6 +968,26 @@ tool(
 );
 
 tool(
+  "company_os_openui",
+  "Compile, read, or publish an interactive OpenUI Surface through the authenticated Company OS compiler. operation compile requires source; read requires surface_id; publish requires source, title, the live operator-chat run_id, and a stable idempotency_key. Source uses only the supplied component catalog; grounded bindings must be task:UUID or memory:UUID from the selected company. Publication compiles and validates inert source and state on the server; agents do not construct snapshot chunks. Operator-owned save and submit remain in the product host. All operations use the configured confirmation/approval boundary.",
+  {
+    company_id: companyId,
+    operation: z.enum(["compile", "read", "publish"]),
+    source: z.string().refine(value => Buffer.byteLength(value, "utf8") <= 256 * 1024, "source exceeds 256 KiB").optional(),
+    is_streaming: z.boolean().optional(),
+    surface_id: z.string().uuid().optional(),
+    title: z.string().min(1).max(256).optional(),
+    run_id: z.string().uuid().optional(),
+    task_id: z.string().uuid().optional(),
+    idempotency_key: z.string().min(1).max(128).optional(),
+    state: companyOsJsonObjectSchema.optional(),
+    confirm,
+    approval_id: z.string().uuid().optional(),
+  },
+  (input) => tools.company_os_openui(input),
+);
+
+tool(
   "company_os_application",
   "Inspect, install, call, or roll back deterministic application functions in the governed Company OS kernel. Uses a host-configured capability token, never model-supplied credentials. action is {action:'inspect'}, {action:'install',program,initial_state?,checks}, {action:'call',function,input}, or {action:'rollback'}. Program schema hsm.company_os.application.v1 contains functions keyed by name, each with output and optional next_state expression. Expressions use op literal/value, input/pointer, state/pointer, add/left/right, equal/left/right, concat/items, array/items, object/fields, or if/condition/then/otherwise. Install checks require function,input,state,expected_output,expected_state for every function. Inspect first; mutations require the current expected_version from entry.valueVersion (null for creation). Updates and rollback preserve state. Program may also declare models (typed fields: string/number/boolean/reference, required, references) and screens [{id,title,kind:form|table|dashboard,model,fields,submit_function?,delete_function?}]. Records live in state.records by model and require stable string id. Expressions records/model returns records; record_upsert/model/record and record_delete/model/id return whole next state. Updates require migration expression for incompatible schema changes. Additional actions: preview/program/checks/migration? verifies without publication; checkpoint/name; restore/name restores code and data; fork/target_application_id requires authority for the destination. Schedule action {action:schedule,schedule:{id,function,input,next_due_ms,interval_ms?,enabled?}} retains a deterministic workflow; tick runs due functions using controller time; event action {action:event,event:{event_id,function,input}} records replay-safe output, refusing changed input for an existing ID. trigger action with trigger:{id,model,function} subscribes to create/update/delete on ordinary calls, with input {model,before,after}; remove_trigger/id removes it. Trigger functions publish in the same CAS and do not recurse. Host application worker ticks without inference. Installed screens open at /workspace/applications. No arbitrary code or external effects.",
   {

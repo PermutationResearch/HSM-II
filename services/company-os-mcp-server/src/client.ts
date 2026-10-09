@@ -833,6 +833,55 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     );
   };
 
+  const openUI = (params: WithConfirm & WithCompany & {
+    operation: "compile" | "read" | "publish";
+    source?: string;
+    is_streaming?: boolean;
+    surface_id?: string;
+    title?: string;
+    run_id?: string;
+    task_id?: string;
+    idempotency_key?: string;
+    state?: JsonObject;
+  }) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const identity = (value: string | undefined, field: string) => {
+      if (!value || !uuid.test(value)) throw new Error(`${field} must be a UUID`);
+      return value;
+    };
+    identity(companyId, "company_id");
+    const body: JsonObject = { operation: params.operation, companyId };
+    if (params.operation === "read") {
+      body.surfaceId = identity(params.surface_id, "surface_id");
+    } else if (params.operation === "compile" || params.operation === "publish") {
+      if (typeof params.source !== "string" || Buffer.byteLength(params.source, "utf8") > 256 * 1024) {
+        throw new Error("source must be text of at most 256 KiB");
+      }
+      body.source = params.source;
+      if (params.operation === "compile") {
+        body.isStreaming = params.is_streaming === true;
+      } else {
+        body.runId = identity(params.run_id, "run_id");
+        if (typeof params.title !== "string" || !params.title.trim() || Buffer.byteLength(params.title, "utf8") > 256) {
+          throw new Error("publish requires a title of at most 256 UTF-8 bytes");
+        }
+        const key = params.idempotency_key;
+        if (!key?.trim() || key.length > 128 || /[\u0000-\u001f\u007f]/.test(key)) {
+          throw new Error("publish requires an idempotency_key of 1–128 printable characters");
+        }
+        body.title = params.title;
+        body.idempotencyKey = key;
+        body.state = params.state ?? {};
+        if (params.task_id !== undefined) body.taskId = identity(params.task_id, "task_id");
+      }
+    } else {
+      throw new Error("Unsupported OpenUI operation; operators own save and submit");
+    }
+    requireConfirmation(client, "requesting an authenticated Company OS OpenUI projection", params);
+    return client.post(`/api/company/companies/${encode(companyId)}/openui`, body, { principalCompanyId: companyId });
+  };
+
   const queryTraces = (params: TraceQueryParams) => {
     const companyId = client.requireCompanyId(params.company_id);
     return client.post(
@@ -1530,6 +1579,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     company_os_run_story: readRunStory,
     company_os_list_run_surfaces: readRunSurfaces,
     company_os_publish_surface: publishSurface,
+    company_os_openui: openUI,
     company_os_trace_query: queryTraces,
     company_os_inspect: readRunStory,
     company_os_what: readRunStory,

@@ -1,4 +1,6 @@
 import React from "react";
+import { Form, GroundedRecord } from "./forms.mjs";
+import { PricingCalculator } from "./pricing.mjs";
 import { createLibrary, defineComponent } from "@openuidev/react-lang";
 import { z } from "zod/v4";
 
@@ -53,9 +55,9 @@ const Chart = define("Chart", "Bar or line chart of measured values; include uni
     h("details", null, h("summary", null, "View chart data"), h(Table.component, { props: { columns: ["Label", "Value"], rows: points.map(p => [p.label, String(p.value)]) } })));
 });
 
-export const components = [Stack, Row, Text, Card, Metric, Table, Chart];
+export const components = [Stack, Row, Text, Card, Metric, Table, Chart, PricingCalculator, Form, GroundedRecord];
 export const library = createLibrary({ components, root: "Stack" });
-export const libraryVersion = "company-os-openui.v1";
+export const libraryVersion = "company-os-openui.v2";
 export const style = `
 :root{--zeron-bg:#101113;--zeron-surface:#181a1e;--zeron-text:#e1e3e6;--zeron-muted:#a3a8b2;--zeron-border:#383d46;--zeron-accent:#7ab8ff;color-scheme:dark}
 *{box-sizing:border-box}body{margin:0;background:var(--zeron-bg);color:var(--zeron-text);font:14px/1.55 system-ui,sans-serif}h3,p,dl,dd,figure{margin:0}h3{font-size:15px;font-weight:600;margin-bottom:10px}.oui-stack,.oui-card{display:grid;gap:12px}.oui-row{display:flex;flex-wrap:wrap;gap:16px}.oui-row>div{flex:1 1 180px;min-width:0}.oui-card{padding:16px;border:1px solid var(--zeron-border);border-radius:8px;background:var(--zeron-surface)}.oui-text{white-space:pre-wrap;overflow-wrap:anywhere}.oui-metric dt,figcaption{color:var(--zeron-muted);font-size:12px}.oui-metric dd{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums}.oui-metric p{font-size:12px;color:var(--zeron-muted)}.oui-table-scroll{overflow:auto;max-width:100%}table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:8px 10px;border-bottom:1px solid var(--zeron-border);text-align:left;overflow-wrap:anywhere}th{font-weight:600}svg{display:block;width:100%;max-height:320px}.oui-chart details{margin-top:8px;font-size:12px}summary{cursor:pointer;color:var(--zeron-muted)}.oui-error{border:1px solid var(--zeron-border);padding:12px;color:var(--zeron-muted)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}

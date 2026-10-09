@@ -155,6 +155,8 @@ test("cross-language capability ceilings reference executable tool definitions",
   const brokerCeiling = brokerSource
     .match(/readonly DEFAULT_COMPANY_OS_MCP_TOOLS="([^"]+)"/)?.[1]
     ?.split(",");
+  assert.ok(brokerCeiling?.includes("company_os_openui"), "native broker must expose governed OpenUI authoring");
+  assert.ok(brokerCeiling?.includes("company_os_list_run_surfaces"), "native broker must expose publication readback");
   assert.ok(brokerCeiling?.length, "provider-broker MCP ceiling was not parseable");
   for (const name of brokerCeiling) {
     assert.ok(runtime.toolDefinitions.has(name), `${name} is granted by the broker but has no definition`);

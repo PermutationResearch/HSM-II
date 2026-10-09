@@ -1275,6 +1275,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/quality-verdicts", SCOPE_POLICY),
     MutationScopeRule::contains("/agent-runs", SCOPE_TASKS),
     MutationScopeRule::contains("/surfaces", SCOPE_TASKS),
+    MutationScopeRule::contains("/openui", SCOPE_TASKS),
     MutationScopeRule::contains("/dri-assignments", SCOPE_TASKS),
     MutationScopeRule::contains("/issue-labels", SCOPE_TASKS),
     // News-digest configuration and runs are egress-policy mutations: both
@@ -1388,6 +1389,8 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // The OpenUI host delegates writes to governed Surface admission.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/openui"),
     // Living world: proposals and calls revalidate SCOPE_TOOLS, and decisions, rollbacks and
     // retirements revalidate the human-approval lane, each under the company authority lock
     // with its version/head/state DML, ledger event and receipt in the same transaction.

@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { OpenUIVisual } from "./OpenUIVisual";
+import { decodeOpenUISurface } from "@/app/lib/openui-surface-storage";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { WorkspaceMarkdownBody } from "@/app/components/console/WorkspaceMarkdownBody";
@@ -69,12 +71,13 @@ function SurfaceCard({ surface, apiBase }: { surface: CompanySurfaceDocument; ap
     await submitSurfaceInput(apiBase, surface.companyId, surface.id, surface.revision, key, value, idempotencyKey);
     await queryClient.invalidateQueries({ queryKey: ["company-surfaces-v0", apiBase, surface.companyId, surface.content.runId] });
   };
+  const visual = decodeOpenUISurface(surface);
   return <article className="rounded border border-admin-border bg-card p-4" data-testid="company-surface">
     <header className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-admin-border pb-3">
       <div><p className="text-[10px] uppercase tracking-wider text-muted-foreground">{surface.provenance.kind} supplied Surface · {surface.lifecycle}</p><h3 className="mt-1 text-base font-medium">{surface.content.title}</h3></div>
       <span className="font-mono text-[10px] text-muted-foreground">revision {surface.revision}</span>
     </header>
-    <SurfaceElement node={surface.content.tree} taskId={surface.content.taskId} submit={submit} />
+    {visual ? <OpenUIVisual source={visual.source} surface={{ id: surface.id, companyId: surface.companyId }} /> : <SurfaceElement node={surface.content.tree} taskId={surface.content.taskId} submit={submit} />}
   </article>;
 }
 

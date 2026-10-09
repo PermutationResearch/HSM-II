@@ -1,4 +1,5 @@
 "use client";
+import { OpenUICompanyContext } from "./OpenUIVisual";
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -3230,7 +3231,7 @@ export function WorkspaceRightRail() {
             </div>
           ) : null}
 
-          <WorkspaceAgentTranscript
+          <OpenUICompanyContext.Provider value={companyId ?? undefined}><WorkspaceAgentTranscript
             scrollRef={chatScrollRef}
             items={transcriptItems}
             harnessLayoutActive={harnessLayoutActive}
@@ -3254,7 +3255,7 @@ export function WorkspaceRightRail() {
             renderToolRow={(key, event) => (
               <OperatorTranscriptToolRow key={key} event={event} selectedCompanyId={companyId} />
             )}
-          />
+          /></OpenUICompanyContext.Provider>
 
           {(runNeedsApproval || runActionErr || liveRun?.status === "error" || liveRun?.status === "cancelled")
             ? renderRunHarnessFooter("bottom")

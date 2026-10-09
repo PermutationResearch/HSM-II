@@ -9,7 +9,11 @@ const repo = path.resolve(here, "../..");
 const check = process.argv.includes("--check");
 const desktop = process.argv.includes("--desktop");
 const { outputFiles } = await build({ entryPoints: [path.join(here, "renderer.mjs")], write: false, bundle: true, minify: true, format: "iife", target: "es2020", define: { "process.env.NODE_ENV": '"production"' }, legalComments: "eof" });
-const prompt = `Company OS supports inline read-only visuals (${libraryVersion}). Use a fenced block labeled openui when a chart, comparison, table, card, or structured explanation helps the user's goal. Keep prose and citations outside the block. Never invent measurements; identify units and sources, and label illustrative data. Use only this library. Do not use Query, Mutation, state, actions, URLs, HTML, scripts, or external resources.\n\n${library.prompt({ preamble: "The following syntax applies only INSIDE an openui fenced block. The rest of your response is ordinary Markdown.", toolCalls: false, bindings: false })}\n\nWrap ONLY the OpenUI program in the openui fence; the surrounding reply remains normal Markdown.\n`;
+const serverBuild = await build({ entryPoints: [path.join(here, "server-entry.mjs")], write: false, bundle: true, minify: true, format: "cjs", platform: "node", target: "node18", tsconfig: path.join(repo, "web/company-console/tsconfig.json"), legalComments: "eof" });
+const serverCompiler = serverBuild.outputFiles[0].text;
+const prompt = `Company OS supports inline visuals with local calculators and validated forms (${libraryVersion}). Use a fenced block labeled openui when a chart, comparison, table, card, form, grounded record, pricing calculator, or structured explanation helps the user's goal. Keep prose and citations outside the block. Never invent measurements; identify units and sources, and label illustrative data. Use only this library. PricingCalculator keeps seat adjustments local and does not execute any action; provide grounded or explicitly illustrative prices. Form fields use name, label, type (text, textarea, number, select, checkbox), optional initialValue, required, options (select), min and max (number). Form id must be unique and stable. Inline chat forms are previews with submission disabled. Submit forms only after publication to an accepted run-linked interactive Surface. To publish source, use the governed company_os_openui tool with operation publish, source, title, the current live operator-chat run_id, and a stable idempotency_key; the server compiles and stores inert snapshots. Read with operation read and surface_id. Never invent a run identity or construct snapshot chunks manually. Publication requires the existing approved runtime principal, and submission requires that live operator-chat run. Form submission passes values to governed host review; it does not execute arbitrary actions. GroundedRecord uses only an authorized task:UUID or memory:UUID bindingId; record data comes from the server. Do not use Query, Mutation, state, actions, URLs, HTML, scripts, or external resources.\n\n${library.prompt({ preamble: "The following syntax applies only INSIDE an openui fenced block. The rest of your response is ordinary Markdown.", toolCalls: false, bindings: false })}\n\nWrap ONLY the OpenUI program in the openui fence; the surrounding reply remains normal Markdown.\n`;
+// Native uses the same authenticated compiler and governed Surface contract.
+const nativePrompt = prompt;
 const packages = ["@openuidev/react-lang", "@openuidev/lang-core", "@openuidev/observability", "react", "react-dom", "scheduler", "zod"];
 const notices = [];
 for (const name of packages) {
@@ -27,9 +31,13 @@ const notice = notices.join("\n\n---\n\n");
 // Carry full licenses in every distributed runtime, including the native binary.
 const renderer = Buffer.from(`${outputFiles[0].text}\n/*\n${notice.replaceAll("*/", "* /")}\n*/\n`);
 if (renderer.length > 1536 * 1024) throw new Error("Packaged OpenUI renderer exceeds the trusted asset budget.");
+const packagedCompiler = `${serverCompiler}\n/*\n${notice.replaceAll("*/", "* /")}\n*/\n`;
+if (Buffer.byteLength(packagedCompiler) > 1536 * 1024) throw new Error("Packaged OpenUI server compiler exceeds the trusted asset budget.");
 let destinations = [
   ["integrations/company-os-openui/dist", "renderer.js", renderer],
+  ["integrations/company-os-openui/dist", "server-compiler.js", packagedCompiler],
   ["integrations/company-os-openui/dist", "prompt.txt", prompt],
+  ["integrations/company-os-openui/dist", "native-prompt.txt", nativePrompt],
   ["integrations/company-os-openui/dist", "THIRD_PARTY_NOTICES.txt", notice],
   ["web/company-console/public/vendor/openui", "renderer.js", renderer],
   ["web/company-console/public/vendor/openui", "THIRD_PARTY_NOTICES.txt", notice],
@@ -40,7 +48,7 @@ if (desktop) {
   await readFile(path.join(repo, "external/company-os-desktop/Cargo.toml"));
   destinations = [
     ["external/company-os-desktop/crates/ui/assets/openui", "renderer.js", renderer],
-    ["external/company-os-desktop/crates/engine/assets/openui", "prompt.txt", prompt],
+    ["external/company-os-desktop/crates/engine/assets/openui", "prompt.txt", nativePrompt],
   ];
 }
 for (const [directory, name, content] of destinations) {

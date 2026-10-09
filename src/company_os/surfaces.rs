@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+mod openui;
+
 type ApiError = (StatusCode, Json<Value>);
 const SCOPE: &str = super::work_package_governance::SCOPE_TASKS;
 
@@ -50,7 +52,15 @@ pub(super) fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/surfaces/:surface_id/events",
             axum::routing::post(post_surface_event),
         )
+        .route(
+            "/api/company/companies/:company_id/surfaces/:surface_id/input-state",
+            get(get_surface_input_state),
+        )
         .layer(DefaultBodyLimit::max(MAX_SURFACE_REQUEST_BYTES + 2_048))
+        .route(
+            "/api/company/companies/:company_id/openui",
+            axum::routing::post(openui::handle).layer(DefaultBodyLimit::max(300 * 1024)),
+        )
 }
 
 #[derive(Deserialize)]
@@ -683,6 +693,38 @@ async fn post_surface_event(
         return Err(conflict("archived Surface does not accept events"));
     }
     interaction.validate(&prior.content).map_err(bad_request)?;
+    if prior.content.kind == "openui_interactive"
+        && matches!(
+            interaction.event_type,
+            SurfaceInteractionType::Change | SurfaceInteractionType::Submit
+        )
+    {
+        openui::validate_interaction(&prior.content, &interaction).await?;
+    }
+
+    if matches!(
+        interaction.event_type,
+        SurfaceInteractionType::Change | SurfaceInteractionType::Submit
+    ) {
+        sqlx::query(
+            "INSERT INTO company_surface_input_state(company_id,surface_id,actor,node_key,input) \
+             VALUES($1,$2,$3,$4,$5) ON CONFLICT(company_id,surface_id,actor,node_key) \
+             DO UPDATE SET input=EXCLUDED.input,updated_at=clock_timestamp()",
+        )
+        .bind(company_id)
+        .bind(surface_id)
+        .bind(&actor)
+        .bind(&interaction.node_key)
+        .bind(
+            interaction
+                .input
+                .as_deref()
+                .expect("validated input interaction"),
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
     let mut input_id = None;
     let mut thread_id = None;
     if interaction.event_type == SurfaceInteractionType::Submit {
@@ -831,6 +873,50 @@ async fn append_event_tx(
     )
     .await?;
     Ok(())
+}
+
+async fn get_surface_input_state(
+    State(state): State<ConsoleState>,
+    Path((company_id, surface_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool(&state)?, company_id)
+        .await
+        .map_err(db)?;
+    let actor =
+        super::http_ops::require_company_surface_read_principal_tx(&mut tx, company_id, &headers)
+            .await?;
+    // Lock the projection so revision and state are a coherent readback.
+    let revision: Option<i64> = sqlx::query_scalar(
+        "SELECT revision FROM company_surface_documents WHERE company_id=$1 AND id=$2 FOR SHARE",
+    )
+    .bind(company_id)
+    .bind(surface_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let revision = revision.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"Surface not found"})),
+        )
+    })?;
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT node_key,input FROM company_surface_input_state \
+         WHERE company_id=$1 AND surface_id=$2 AND actor=$3 ORDER BY node_key",
+    )
+    .bind(company_id)
+    .bind(surface_id)
+    .bind(actor)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let state: serde_json::Map<String, Value> = rows
+        .into_iter()
+        .map(|(key, value)| (key, Value::String(value)))
+        .collect();
+    tx.commit().await.map_err(db)?;
+    Ok(Json(json!({"revision":revision,"state":state})))
 }
 
 async fn get_surface(

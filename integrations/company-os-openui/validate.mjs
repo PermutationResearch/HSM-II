@@ -24,7 +24,8 @@ export function validateVisual(response, isStreaming = false) {
     if (++count > 300 || depth > 24) throw new Error("Visual is too complex.");
     if (node.type !== "element" || !byName.has(node.typeName)) throw new Error("Unsupported visual component.");
     const component = byName.get(node.typeName);
-    if (!component.props.safeParse(node.props).success) throw new Error("Invalid visual data.");
+    const admitted = component.props.safeParse(node.props);
+    if (!admitted.success || Object.keys(node.props).some(key => !(key in admitted.data))) throw new Error("Invalid visual data.");
     if (node.typeName === "Table" && node.props.rows.some(row => row.length !== node.props.columns.length)) {
       throw new Error("Table cells do not match its columns.");
     }

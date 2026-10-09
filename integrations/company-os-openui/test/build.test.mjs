@@ -12,8 +12,12 @@ test("web build preserves independent desktop assets; only explicit desktop mode
   try {
     const integration = path.join(root, "integrations/company-os-openui");
     fs.mkdirSync(integration, { recursive: true });
-    for (const name of ["build.mjs", "library.mjs", "renderer.mjs", "validate.mjs"]) fs.copyFileSync(path.join(source, name), path.join(integration, name));
+    for (const name of ["build.mjs", "library.mjs", "renderer.mjs", "validate.mjs", "compiler.mjs", "forms.mjs", "form-values.mjs", "pricing.mjs", "server-entry.mjs"]) fs.copyFileSync(path.join(source, name), path.join(integration, name));
     fs.symlinkSync(path.join(source, "node_modules"), path.join(integration, "node_modules"), "dir");
+    const consoleRoot = path.join(root, "web/company-console");
+    fs.mkdirSync(path.join(consoleRoot, "app/lib"), { recursive: true });
+    for (const name of ["openui-server.ts", "openui-surface-storage.ts", "json-value.ts", "company-surface.ts", "company-api-url.ts"]) fs.copyFileSync(path.resolve(source, "../../web/company-console/app/lib", name), path.join(consoleRoot, "app/lib", name));
+    fs.copyFileSync(path.resolve(source, "../../web/company-console/tsconfig.json"), path.join(consoleRoot, "tsconfig.json"));
     const desktop = path.join(root, "external/company-os-desktop");
     const nativeRenderer = path.join(desktop, "crates/ui/assets/openui/renderer.js");
     const nativePrompt = path.join(desktop, "crates/engine/assets/openui/prompt.txt");
