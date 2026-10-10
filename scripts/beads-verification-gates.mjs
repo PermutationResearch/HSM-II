@@ -91,7 +91,7 @@ function flag(args, name) {
 // so `bead-cite.mjs check` can tell when the wording or acceptance criteria
 // moved after the gate passed.
 function citeBead(bead) {
-  const shown = run("br", ["show", bead, "--json"]);
+  const shown = run("br", ["show", bead, "--json", "--no-auto-import", "--no-auto-flush"]);
   let issue = null;
   try {
     issue = issueFromShow(JSON.parse(shown.stdout));
@@ -105,8 +105,9 @@ function citeBead(bead) {
 function reportGate({ bead, gate, provider, passed, note }) {
   const cited = `${citeBead(bead)} | ${note}`;
   const bounded = cited.length > MAX_NOTE ? `${cited.slice(0, MAX_NOTE)}…` : cited;
-  const result = run("br", [
+  const result = run(process.execPath, [resolve(REPO_ROOT, "scripts/br-governed.mjs"),
     "gate", "report", bead,
+    ...(flag(process.argv.slice(2), "--to") ? ["--to", flag(process.argv.slice(2), "--to")] : []),
     "--gate", gate,
     "--provider", provider,
     "--status", passed ? "pass" : "fail",

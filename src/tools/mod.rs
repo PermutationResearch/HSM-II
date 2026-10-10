@@ -397,6 +397,7 @@ impl ToolAnnotations {
     /// Derive the policy metadata used by both descriptor projection and live
     /// registry enforcement. Unknown names fail closed as unclassified mutations.
     pub fn for_tool(tool_name: &str, params_or_schema: &Value) -> Self {
+        let tool_name = company_os_run_capability::canonical_world_tool_name(tool_name);
         let is_schema = params_or_schema.get("type").and_then(Value::as_str) == Some("object")
             && params_or_schema
                 .get("properties")
@@ -1054,6 +1055,35 @@ mod descriptor_tests {
     use serde_json::json;
 
     struct LegacyTool;
+
+    #[test]
+    fn world_broker_alias_annotations_preserve_canonical_effect_and_permissions() {
+        for (canonical, alias) in [
+            ("company_world_propose", "company_os_world_propose"),
+            ("company_world_history", "company_os_world_history"),
+            ("company_world_repair", "company_os_world_repair"),
+            ("company_world_call", "company_os_world_call"),
+            ("company_world_inspect", "company_os_world_inspect"),
+        ] {
+            let expected = ToolAnnotations::for_tool(canonical, &json!({}));
+            let actual = ToolAnnotations::for_tool(alias, &json!({}));
+            assert_eq!(actual.effect, expected.effect, "effect differs for {alias}");
+            assert_eq!(
+                actual.permissions, expected.permissions,
+                "permissions differ for {alias}"
+            );
+            assert_eq!(
+                actual.approval, expected.approval,
+                "approval differs for {alias}"
+            );
+        }
+        assert_eq!(
+            ToolAnnotations::for_tool("company_os_world_accept", &json!({}))
+                .effect
+                .as_deref(),
+            Some("unclassified_mutation")
+        );
+    }
 
     #[test]
     fn failed_tool_telemetry_is_bounded() {

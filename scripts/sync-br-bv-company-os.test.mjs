@@ -5,6 +5,7 @@ import {
   acquireSyncProcessLock,
   beadsEpochSourceRevision,
   canonicalGateSummary,
+  canonicalBeadsGateRows,
   canonicalBeadsSnapshotDigest,
   planFullSnapshotProjection,
   projectionCapabilityRefs,
@@ -12,6 +13,7 @@ import {
   readStableBeadsEpoch,
   requireZeroDeferredProjectionDrift,
   runBoundedPeriodic,
+  worldRepairReference,
 } from './sync-br-bv-company-os.mjs'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -478,4 +480,26 @@ test('cross-process lock refuses live owners and recovers stale owners', () => {
   })
   releaseRecovered()
   assert.equal(existsSync(lockPath), false)
+})
+
+ test('world repair references stay tenant-bound and advertise narrow world capabilities', () => {
+  const company = '11111111-1111-4111-8111-111111111111'
+  const episode = '22222222-2222-4222-8222-222222222222'
+  const issue = { id: 'repair-1', external_ref: `companyos-world-repair:${company}:${episode}`, labels: ['world-repair'] }
+  assert.deepEqual(worldRepairReference(issue, company), { companyId: company, episodeId: episode })
+  assert.throws(() => worldRepairReference(issue, episode), /cross-company/)
+  const refs = projectionCapabilityRefs(issue)
+  assert.ok(refs.some((r) => r.ref === 'company_world_repair'))
+  assert.ok(!refs.some((r) => r.ref === 'hsm-ii-engineering' || r.ref === 'unattended'))
+})
+
+test('current br closure requirements remain visible without blocking repair claim', () => {
+  const rows = canonicalBeadsGateRows({ current_status: 'open', history: [], legacy_results: [], gated_transitions: [
+    { from: 'open', to: 'closed', gates: [{ gate: 'world_regression_verified', satisfied: false }] },
+    { from: 'open', to: 'in_progress', gates: [{ gate: 'claim_ready', satisfied: true }] },
+  ] })
+  const summary = canonicalGateSummary(rows)
+  assert.equal(summary.all_required_passed, true)
+  assert.equal(summary.closure.all_required_passed, false)
+  assert.equal(canonicalGateSummary(canonicalBeadsGateRows({ current_status: 'open', history: [], legacy_results: [], gated_transitions: [{ from: 'open', to: 'in_progress', gates: [{ gate: 'claim_ready', satisfied: false }] }] })).all_required_passed, false)
 })

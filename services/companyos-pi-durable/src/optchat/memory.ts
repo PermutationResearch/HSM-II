@@ -205,6 +205,11 @@ export function worldEventText(event: WorldEvent): string {
   const name = event.name?.trim() || "(expression)";
   const by = event.actor ? ` by ${event.actor}` : "";
   const payload = isRecord(event.payload) ? event.payload : {};
+  if (event.kind.startsWith("repair_")) {
+    const refs = ["episode_id", "bead_id", "task_id", "candidate_version_id", "verification_id", "receipt_id"]
+      .flatMap((key) => typeof payload[key] === "string" ? [`${key}=${payload[key]}`] : []);
+    return `${event.kind.replace(/_/g, " ")} ${name}${refs.length ? ` (${refs.join(", ")})` : ""}`.slice(0, WORLD_TEXT_LIMIT);
+  }
   const version = worldVersion(event);
   const versioned = version ? `${name} ${version}` : name;
   let text: string;

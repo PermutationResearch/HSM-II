@@ -145,6 +145,7 @@ test("console, UI, projection, and Beads outbox supervision use measured child s
     ["next_backoff", "NEXT_STARTED_AT"],
     ["beads_backoff", "BEADS_SYNC_STARTED_AT"],
     ["beads_outbox_backoff", "BEADS_OUTBOX_STARTED_AT"],
+    ["world_repair_backoff", "WORLD_REPAIR_STARTED_AT"],
   ]) {
     assert.match(
       source,
@@ -156,7 +157,7 @@ test("console, UI, projection, and Beads outbox supervision use measured child s
   assert.match(source, /A process that stayed alive while failing its health probe/);
   assert.match(source, /HSM_STARTED_AT=0/);
   assert.match(source, /export HSM_BR_BV_BINDING_FILE=/);
-  assert.equal((source.match(/local binding_file="\$\{HSM_BR_BV_BINDING_FILE/g) ?? []).length, 2);
+  assert.equal((source.match(/local binding_file="\$\{HSM_BR_BV_BINDING_FILE/g) ?? []).length, 3);
   assert.match(source, /HSM_BEADS_PROJECTION_PID_FILE/);
   assert.match(source, /beads-projection-sync\.pid/);
   assert.match(source, /HSM_BEADS_OUTBOX_PID_FILE/);
@@ -746,4 +747,11 @@ test("sidecar flags set by the launching shell win over env files", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "0 1 0", "the caller's HSM_CLAUDE_HARNESS=1 must survive dotenv loading");
   assert.doesNotMatch(result.stderr, /HSM_CLAUDE_HARNESS=/);
+});
+
+test("world repair sidecar remains off until explicitly opted in", () => {
+  const environment = { ...process.env }; delete environment.HSM_WORLD_REPAIR_WORKER;
+  const result = spawnSync('bash', ['-c', `${projectionSupervisionFunctions()}\nROOT=/does-not-exist\nstart_world_repair_worker\nprintf '%s %s' "$WORLD_REPAIR_DESIRED" "$WORLD_REPAIR_ENABLED"`], { encoding: 'utf8', env: environment });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '0 0');
 });

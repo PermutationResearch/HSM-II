@@ -8,8 +8,8 @@
 //
 // The projection is idempotent: each ledger event becomes at most one message,
 // keyed by the event id, and the key is claimed in the same transaction as the
-// append (Memory.append). There is no cursor to lose: re-reading a window of
-// recent events is harmless.
+// append (Memory.appendWorldPage). The server commit-safe projection cursor is
+// advanced in that same transaction; recent-window polling is never a fallback.
 //
 // This sketch has no Company OS governance plane, so nothing here mutates the
 // world: only two GET requests exist (events and definitions). Credentials are
@@ -34,6 +34,11 @@ export function worldText(event) {
   const name = oneLine(event.name ?? "");
   const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
   const by = event.actor ? ` by ${oneLine(event.actor)}` : "";
+  if (String(event.kind).startsWith("repair_")) {
+    const refs = ["episode_id", "bead_id", "task_id", "candidate_version_id", "verification_id", "receipt_id"]
+      .flatMap(key => typeof payload[key] === "string" ? [`${key}=${payload[key]}`] : []);
+    return `world: ${oneLine(event.kind).replace(/_/g, " ")} ${name}${refs.length ? ` (${refs.join(", ")})` : ""}`;
+  }
   const version = Number.isInteger(payload.version) ? ` v${payload.version}` : "";
   const note = typeof payload.note === "string" && payload.note.trim() ? ` (${clip(payload.note, 120)})` : "";
   let body;
@@ -146,11 +151,25 @@ export async function fetchWorld(config, options) {
  * failure costs one short warning per outage (not per turn) and the turn goes on.
  * Resolves `true` when the projection ran.
  */
-export function createWorldSync({ memory, config, fetch, limit, warn = (message) => console.error(message) }) {
+export function createWorldSync({ memory, config, fetch, limit = WORLD_EVENTS_LIMIT, warn = (message) => console.error(message) }) {
   let failing = false;
-  return async function sync() {
+  let tail = Promise.resolve();
+  const sync = async () => {
     try {
-      projectWorldEvents(memory, await fetchWorldEvents(config, { fetch, limit }));
+      for (let page = 0; page < 20; page++) {
+        const after = memory.worldCursor;
+        const body = await getJson(config, `world/projection?after=${after}&limit=${limit}`, { fetch });
+        if (!body || body.gap !== false || !Array.isArray(body.entries) || !Number.isSafeInteger(body.cursor) || body.cursor < after || typeof body.has_more !== "boolean") throw new Error("projection unavailable, malformed, or retention gap; cursor retained");
+        let sequence = after;
+        const items = body.entries.map(event => {
+          if (!event || typeof event.id !== "string" || !event.id || typeof event.kind !== "string" || !Number.isSafeInteger(event.sequence) || event.sequence <= sequence || event.sequence > body.cursor) throw new Error("projection is not strictly ordered; cursor retained");
+          sequence = event.sequence;
+          return { kind: WORLD_KIND, text: worldText(event).slice(7), key: `world:${event.id}`, date: Number.isNaN(Date.parse(event.created_at)) ? undefined : new Date(event.created_at) };
+        });
+        if (body.has_more && (!items.length || body.cursor === after)) throw new Error("projection did not advance; cursor retained");
+        memory.appendWorldPage(items, body.cursor);
+        if (!body.has_more) break;
+      }
       failing = false;
       return true;
     } catch (error) {
@@ -158,6 +177,11 @@ export function createWorldSync({ memory, config, fetch, limit, warn = (message)
       failing = true;
       return false;
     }
+  };
+  return () => {
+    const result = tail.then(sync);
+    tail = result.catch(() => undefined);
+    return result;
   };
 }
 

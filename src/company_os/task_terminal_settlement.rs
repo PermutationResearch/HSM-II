@@ -272,6 +272,16 @@ async fn validate_locked_task_terminal_settlement_tx(
     {
         return Ok(Err(TerminalSettlementRefusal::RequiredCapabilityUnresolved));
     }
+    super::world_http::lock_repair_settlement_tx(tx, company_id, task_id).await?;
+    let repair_valid: bool = sqlx::query_scalar("SELECT company_world_repair_closeable($1,$2,$3) AND company_world_repair_gates_current($1,$2,$3)")
+        .bind(company_id)
+        .bind(task_id)
+        .bind(expected_run_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !repair_valid {
+        return Ok(Err(TerminalSettlementRefusal::ExternalCloseUnsettled));
+    }
     let links = terminal_link_evidence_tx(tx, company_id, task_id, expected_run_id).await?;
     if links.iter().any(|link| link.violation.is_some()) {
         return Ok(Err(TerminalSettlementRefusal::ExternalCloseUnsettled));

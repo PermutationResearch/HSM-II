@@ -338,10 +338,11 @@ impl Tool for CompanyWorldHistoryTool {
             "properties": {
                 "company_id": { "type": "string", "description": "Company UUID (or set HSM_COMPANY_ID)." },
                 "name": { "type": "string", "description": "Definition name." },
+                "repair_episode_id": { "type": "string", "format":"uuid", "description":"Exact repair episode; read retained arguments, state, dependency sources and clock instead of recent-event history." },
                 "limit": { "type": "integer", "description": "Most events to return (default 20)." },
                 "principal_token": principal_schema_prop()
             },
-            "required": ["name"]
+            "anyOf": [{"required": ["name"]}, {"required": ["repair_episode_id"]}]
         })
     }
 
@@ -350,6 +351,26 @@ impl Tool for CompanyWorldHistoryTool {
             Ok(id) => id,
             Err(output) => return output,
         };
+        if let Some(episode) = params["repair_episode_id"].as_str() {
+            if uuid::Uuid::parse_str(episode).is_err() {
+                return ToolOutput::error(format!(
+                    "{TOOL_WORLD_HISTORY}: repair_episode_id must be a UUID"
+                ));
+            }
+            return shape(
+                TOOL_WORLD_HISTORY,
+                request(
+                    &self.client,
+                    Method::Get,
+                    &world_url(&company_id, &format!("/repairs/{episode}/context")),
+                    &params,
+                )
+                .await,
+                |_| {
+                    "Retained repair context; use exact args, state, now_ms and pinned sources in the regression.".into()
+                },
+            );
+        }
         let Some(name) = params["name"].as_str().filter(|n| !n.trim().is_empty()) else {
             return ToolOutput::error(format!("{TOOL_WORLD_HISTORY}: name is required"));
         };
@@ -447,6 +468,24 @@ fn find_failure(events: &Value, event_id: &str) -> Option<(Option<String>, Value
     })
 }
 
+/// Resolve only the exact occurrence, never another event's reproduction.
+fn retained_failure(
+    contexts: &Value,
+    event_id: &str,
+) -> Option<(Option<String>, Value, Option<Value>)> {
+    let occurrence = contexts["contexts"]
+        .as_array()?
+        .iter()
+        .find(|row| row["source_event_id"].as_str() == Some(event_id))?;
+    let context = &occurrence["context"];
+    let version = context["failed_version_id"].as_str().map(str::to_owned);
+    Some((
+        version,
+        context["error"].clone(),
+        context.get("args").cloned(),
+    ))
+}
+
 /// A repair must carry an example that reproduces the recorded failure.
 fn examples_reproduce(examples: &Value, failing_args: &Option<Value>) -> bool {
     let Some(failing_args) = failing_args else {
@@ -479,6 +518,7 @@ impl Tool for CompanyWorldRepairTool {
             "properties": {
                 "company_id": { "type": "string", "description": "Company UUID (or set HSM_COMPANY_ID)." },
                 "failed_event_id": { "type": "string", "description": "The call_failed event to repair." },
+                "repair_episode_id": { "type": "string", "format":"uuid", "description":"Exact admitted repair episode; retrieves durable reproduction beyond the recent-event window." },
                 "source": { "type": "string", "description": "The corrected (defn ...) form, same name." },
                 "examples": examples_schema(),
                 "intent": { "type": "string", "description": "What was wrong, in plain words." },
@@ -496,15 +536,44 @@ impl Tool for CompanyWorldRepairTool {
         let Some(event_id) = params["failed_event_id"].as_str().filter(|v| !v.is_empty()) else {
             return ToolOutput::error(format!("{TOOL_WORLD_REPAIR}: failed_event_id is required"));
         };
-        let events_url = world_url(&company_id, "/events?limit=500");
-        let events = match request(&self.client, Method::Get, &events_url, &params).await {
-            Ok((status, body)) if (200..300).contains(&status) => body,
-            other => return shape(TOOL_WORLD_REPAIR, other, |_| String::new()),
+        let retained = if let Some(episode) = params["repair_episode_id"].as_str() {
+            if uuid::Uuid::parse_str(episode).is_err() {
+                return ToolOutput::error(format!(
+                    "{TOOL_WORLD_REPAIR}: repair_episode_id must be a UUID"
+                ));
+            }
+            match request(
+                &self.client,
+                Method::Get,
+                &world_url(&company_id, &format!("/repairs/{episode}/context")),
+                &params,
+            )
+            .await
+            {
+                Ok((status, body)) if (200..300).contains(&status) => Some(body),
+                other => return shape(TOOL_WORLD_REPAIR, other, |_| String::new()),
+            }
+        } else {
+            None
         };
-        let Some((version_id, error, args)) = find_failure(&events, event_id) else {
-            return ToolOutput::error(format!(
-                "{TOOL_WORLD_REPAIR}: no call_failed event {event_id} among the 500 most recent world events"
-            ));
+        let failure = if let Some(contexts) = &retained {
+            retained_failure(contexts, event_id)
+        } else {
+            let events = match request(
+                &self.client,
+                Method::Get,
+                &world_url(&company_id, "/events?limit=500"),
+                &params,
+            )
+            .await
+            {
+                Ok((status, body)) if (200..300).contains(&status) => body,
+                other => return shape(TOOL_WORLD_REPAIR, other, |_| String::new()),
+            };
+            find_failure(&events, event_id)
+        };
+        let Some((version_id, error, args)) = failure else {
+            return ToolOutput::error(format!("{TOOL_WORLD_REPAIR}: failure {event_id} unavailable; supply repair_episode_id to read retained context"));
         };
         let examples = params.get("examples").cloned().unwrap_or(json!([]));
         if !examples_reproduce(&examples, &args) {

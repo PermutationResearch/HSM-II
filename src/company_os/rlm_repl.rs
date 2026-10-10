@@ -286,6 +286,11 @@ async fn settle_rlm_worker_run(
     let Some((_current_task_state, has_linked_bead)) = task else {
         return Err(sqlx::Error::RowNotFound);
     };
+    let repair_builder = if status == "success" {
+        super::world_http::park_repair_builder_tx(&mut tx, company_id, task_id, run_id).await?
+    } else {
+        false
+    };
     let existing: Option<(String, Option<String>, bool)> =
         sqlx::query_as(RLM_TERMINAL_RUN_LOCK_SQL)
             .bind(run_id)
@@ -297,7 +302,7 @@ async fn settle_rlm_worker_run(
     let Some((existing_status, existing_summary, finished)) = existing else {
         return Err(sqlx::Error::RowNotFound);
     };
-    let projected_status = if status == "success" && has_linked_bead {
+    let projected_status = if status == "success" && has_linked_bead && !repair_builder {
         "settlement_pending"
     } else {
         status
@@ -313,13 +318,17 @@ async fn settle_rlm_worker_run(
     } else {
         "execution_complete"
     };
-    let task_state = match (status, has_linked_bead) {
-        ("success", true) => "close_pending",
-        ("success", false) => "done",
-        ("waiting", _) => "blocked",
-        _ => "open",
+    let task_state = if repair_builder {
+        "blocked"
+    } else {
+        match (status, has_linked_bead) {
+            ("success", true) => "close_pending",
+            ("success", false) => "done",
+            ("waiting", _) => "blocked",
+            _ => "open",
+        }
     };
-    let staged_task_state = if status == "success" && !has_linked_bead {
+    let staged_task_state = if status == "success" && !has_linked_bead && !repair_builder {
         "in_progress"
     } else {
         task_state
@@ -380,7 +389,7 @@ async fn settle_rlm_worker_run(
     if updated != Some(run_id) {
         return Err(sqlx::Error::RowNotFound);
     }
-    if status == "success" && has_linked_bead {
+    if status == "success" && has_linked_bead && !repair_builder {
         super::task_terminal_settlement::stage_settlement_pending_snapshot_tx(
             &mut tx,
             company_id,
@@ -406,7 +415,7 @@ async fn settle_rlm_worker_run(
     let Some(released_checkout) = released_checkout else {
         return Err(sqlx::Error::RowNotFound);
     };
-    if status == "success" && !has_linked_bead {
+    if status == "success" && !has_linked_bead && !repair_builder {
         let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
             &mut tx,
             company_id,

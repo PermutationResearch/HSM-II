@@ -878,8 +878,11 @@ fn is_company_mutation(method: &Method, path: &str) -> bool {
         || path == company_os_api::http::COMPANY_RUNTIME_CHAT_PATH)
 }
 
+mod world_repair_admission;
+use world_repair_admission::world_repair_executor_route;
+
 fn specialized_or_bootstrap_mutation(path: &str) -> bool {
-    path == "/api/company/companies"
+    world_repair_executor_route(path) || path == "/api/company/companies"
         // A company with no usable owner/admin credential must be able to
         // self-issue its first owner token through the handler's explicit
         // root-transport recovery branch. Once a usable admin token exists,
@@ -1056,6 +1059,10 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/companies/*/world/grants",
     "api/company/companies/*/world/grants/*/revoke",
     "api/company/companies/*/world/calls/*/undo",
+    "api/company/companies/*/world/repair-enrollment",
+    "api/company/companies/*/world/repairs/*/triage",
+    "api/company/companies/*/world/repairs/*/retry",
+    "api/company/companies/*/world/repairs/intake/*/triage",
 ];
 
 /// Decisions an active `member` may take. Tool and native-action approvals
@@ -1406,6 +1413,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/grants"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/grants/*/revoke"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/calls/*/undo"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/repair-enrollment"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/repairs/*/triage"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/repairs/*/retry"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/repairs/intake/*/triage"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/repairs/*/candidate"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/repairs/*/verification"),
     // Surface publication revalidates SCOPE_TASKS with its revision/event DML
     // under the same company authority lock.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
@@ -3909,7 +3922,12 @@ async fn finalize_auto_dispatch(
     .bind(task_id)
     .fetch_one(&mut *tx)
     .await?;
-    let run_status = if succeeded && has_linked_bead {
+    let repair_builder = if succeeded {
+        super::world_http::park_repair_builder_tx(&mut tx, company_id, task_id, run_id).await?
+    } else {
+        false
+    };
+    let run_status = if succeeded && has_linked_bead && !repair_builder {
         "settlement_pending"
     } else if succeeded {
         "success"
@@ -3941,7 +3959,7 @@ async fn finalize_auto_dispatch(
     if run_rows != 1 {
         return Err(sqlx::Error::RowNotFound);
     }
-    if succeeded && has_linked_bead {
+    if succeeded && has_linked_bead && !repair_builder {
         super::task_terminal_settlement::stage_settlement_pending_snapshot_tx(
             &mut tx, company_id, task_id, run_id, None,
         )
@@ -3957,14 +3975,16 @@ async fn finalize_auto_dispatch(
     // Beads close necessarily come afterward.  `close_pending` is deliberately
     // non-runnable and nonterminal; the applied close settlement performs the
     // final governed transition.
-    let task_state = if succeeded && has_linked_bead {
+    let task_state = if repair_builder {
+        "blocked"
+    } else if succeeded && has_linked_bead {
         "close_pending"
     } else if succeeded {
         "done"
     } else {
         "open"
     };
-    let staged_task_state = if succeeded && !has_linked_bead {
+    let staged_task_state = if succeeded && !has_linked_bead && !repair_builder {
         "in_progress"
     } else {
         task_state
@@ -4005,7 +4025,7 @@ async fn finalize_auto_dispatch(
     if task_rows != 1 {
         return Err(sqlx::Error::RowNotFound);
     }
-    if succeeded && !has_linked_bead {
+    if succeeded && !has_linked_bead && !repair_builder {
         let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
             &mut tx,
             company_id,
@@ -4022,7 +4042,7 @@ async fn finalize_auto_dispatch(
         }
     }
 
-    let action = if succeeded && has_linked_bead {
+    let action = if succeeded && has_linked_bead && !repair_builder {
         "task_close_pending"
     } else if succeeded {
         "task_completed"

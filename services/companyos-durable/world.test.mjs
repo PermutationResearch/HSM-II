@@ -39,7 +39,16 @@ function fakeServer({ events = [], definitions = [], pending_review = 0 } = {}) 
   server.fetch = async (url, init) => {
     server.requests.push({ url: String(url), headers: init.headers, method: init.method });
     if (server.fail) throw server.fail;
-    const body = String(url).includes("/world/events") ? { events: server.events }
+    const parsed = new URL(url);
+    let body;
+    if (parsed.pathname.endsWith("/world/projection")) {
+      const after = Number(parsed.searchParams.get("after") ?? 0);
+      const limit = Number(parsed.searchParams.get("limit") ?? 100);
+      const all = [...server.events].reverse().map((event, index) => ({ ...event, sequence: index + 1 }));
+      const entries = all.filter(event => event.sequence > after).slice(0, limit);
+      const cursor = entries.at(-1)?.sequence ?? after;
+      body = { entries, cursor, has_more: cursor < all.length, gap: false };
+    } else body = String(url).includes("/world/events") ? { events: server.events.slice(0, Number(parsed.searchParams.get("limit") ?? 100)) }
       : { definitions: server.definitions, pending_review: server.pending_review };
     return { ok: true, status: 200, json: async () => body };
   };
@@ -207,7 +216,7 @@ test("the sync sends the Company OS headers and projects events once across two 
   assert.deepEqual(lines(memory), ["world: proposed invoice-total v1 by alice", "world: accepted invoice-total v1 by alice"]);
   const [request] = server.requests;
   assert.equal(request.method, "GET");
-  assert.equal(request.url, "http://127.0.0.1:3847/api/company/companies/c-1/world/events?limit=100");
+  assert.equal(request.url, "http://127.0.0.1:3847/api/company/companies/c-1/world/projection?after=0&limit=100");
   assert.equal(request.headers.authorization, "Bearer bearer-secret");
   assert.equal(request.headers["x-hsm-principal-token"], "principal-secret");
   assert.equal(request.headers["x-hsm-principal-company-id"], "c-1");
@@ -296,4 +305,51 @@ test("/world explains a missing configuration and survives a failing server", as
   const text = await worldCommand({ settings: worldSettings(CREDENTIALS), fetch: server.fetch });
   assert.equal(text, "world: unavailable (fetch failed)");
   assert.doesNotMatch(text, /secret/);
+});
+
+
+test("paginated catch-up survives restart and backwards timestamps without losing more than 500 events", async (t) => {
+  const path = await tempPath(t);
+  let memory = Memory.open(path, { summarize: async () => "summary" });
+  t.after(() => memory.close());
+  const events = Array.from({ length: 603 }, (_, index) => ev(`burst-${index}`, "repair_closed", "f", {
+    created_at: "2026-10-01T10:00:00Z", payload: { episode_id: `episode-${index}` },
+  })).reverse();
+  const server = fakeServer({ events });
+  const config = worldSettings(CREDENTIALS).config;
+  assert.equal(await createWorldSync({ memory, config, fetch: server.fetch })(), true);
+  assert.equal(memory.count, 603);
+  assert.equal(memory.worldCursor, 603);
+  await memory.close();
+  memory = Memory.open(path, { summarize: async () => "summary" });
+  server.events.unshift(ev("late-commit", "accepted", "f", { created_at: "2020-01-01T00:00:00Z" }));
+  const sync = createWorldSync({ memory, config, fetch: server.fetch });
+  assert.deepEqual(await Promise.all([sync(), sync()]), [true, true]);
+  assert.equal(memory.count, 604);
+  assert.equal(memory.worldCursor, 604);
+  assert.match(lines(memory).at(-1), /accepted f/);
+});
+
+test("a retention gap keeps the cursor and memory unchanged", async (t) => {
+  const memory = await openMemory(t);
+  const warnings = [];
+  const sync = createWorldSync({ memory, config: worldSettings(CREDENTIALS).config,
+    fetch: async () => ({ ok: true, json: async () => ({ entries: [ev("lost", "accepted", "f")], cursor: 99, has_more: false, gap: true }) }),
+    warn: message => warnings.push(message),
+  });
+  assert.equal(await sync(), false);
+  assert.equal(memory.worldCursor, 0);
+  assert.equal(memory.count, 0);
+  assert.match(warnings[0], /retention gap/);
+});
+
+test("page append failure atomically rolls back both messages and cursor", async (t) => {
+  const memory = await openMemory(t);
+  assert.throws(() => memory.appendWorldPage([
+    { kind: "world", text: "first", key: "world:first" },
+    { kind: "world", text: "invalid date", key: "world:second", date: new Date(NaN) },
+  ], 2), /Invalid time/);
+  assert.equal(memory.count, 0);
+  assert.equal(memory.worldCursor, 0);
+  assert.equal(memory.appendWorldPage([{ kind: "world", text: "first", key: "world:first" }], 1).length, 1);
 });

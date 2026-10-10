@@ -292,18 +292,53 @@ function requiredSkill(issue) {
   return 'hsm-ii-engineering'
 }
 
+export function worldRepairReference(issue, companyId) {
+  const ref = issue?.external_ref
+  if (typeof ref !== 'string' || !ref.startsWith('companyos-world-repair:')) return null
+  const match = /^companyos-world-repair:([0-9a-f-]{36}):([0-9a-f-]{36})$/.exec(ref)
+  if (!match || match[1] !== companyId) throw new Error('refused malformed or cross-company world repair projection')
+  return { companyId: match[1], episodeId: match[2] }
+}
+
 export function projectionCapabilityRefs(issue) {
   const labels = Array.isArray(issue?.labels) ? issue.labels : []
   return [
-    { kind: 'skill', ref: requiredSkill(issue) },
+    ...(issue?.external_ref?.startsWith('companyos-world-repair:') ? [
+      { kind: 'tool', ref: 'company_world_inspect' },
+      { kind: 'tool', ref: 'company_world_history' },
+      { kind: 'tool', ref: 'company_world_propose' },
+      { kind: 'tool', ref: 'company_world_repair' },
+    ] : [{ kind: 'skill', ref: requiredSkill(issue) }]),
     { kind: 'ticket', ref: issue.id },
     ...(labels.includes('company-os-auto') ? [{ kind: 'mode', ref: 'unattended' }] : []),
     ...labels.slice(0, 12).map((label) => ({ kind: 'label', ref: label })),
   ]
 }
 
+export function canonicalBeadsGateRows(value) {
+  if (Array.isArray(value)) return value
+  if (Array.isArray(value?.results)) return value.results
+  if (!Array.isArray(value?.gated_transitions)) throw new Error('invalid canonical Beads gate response')
+  const requirements = value.gated_transitions.flatMap((transition) => transition.gates.map((gate) => ({
+    gate: gate.gate,
+    passed: gate.satisfied === true,
+    from_status: transition.from,
+    to_status: transition.to,
+    source: 'required_transition',
+  })))
+  const latest = new Map()
+  for (const gate of value.history ?? []) {
+    if (gate.from_status !== value.current_status || gate.to_status === 'closed') continue
+    const key = `${gate.gate}:${gate.to_status}`
+    if (!latest.has(key) || latest.get(key).id < gate.id) latest.set(key, gate)
+  }
+  return [...requirements, ...latest.values(), ...(value.legacy_results ?? [])]
+}
+
 export function canonicalGateSummary(gates) {
-  const rows = Array.isArray(gates) ? gates : []
+  const allRows = Array.isArray(gates) ? gates : []
+  const closeRows = allRows.filter((gate) => gate.to_status === 'closed')
+  const rows = allRows.filter((gate) => gate.to_status !== 'closed')
   const passed = rows.filter((gate) => gate?.passed === true).length
   const failed = rows.filter((gate) => gate?.passed === false).length
   return {
@@ -315,6 +350,7 @@ export function canonicalGateSummary(gates) {
     passed,
     failed,
     total: rows.length,
+    ...(closeRows.length ? { closure: { all_required_passed: closeRows.every((gate) => gate.passed === true), required: closeRows.length, passed: closeRows.filter((gate) => gate.passed === true).length } } : {}),
   }
 }
 
@@ -575,7 +611,7 @@ async function syncOnce() {
     readFullSnapshot: () => runJson('br', [...brBase, 'list', '--all', '--json']),
     readReadyIssues: () => runJson('br', [...brBase, 'ready', '--json']),
     readPriorities: () => runJson('bv', ['--robot-priority', '--format', 'json']).recommendations ?? [],
-    readGates: (issue) => runJson('br', [...brBase, 'gate', 'list', issue.id, '--json']).results ?? [],
+    readGates: (issue) => canonicalBeadsGateRows(runJson('br', [...brBase, 'gate', 'list', issue.id, '--robot'])),
   })
   const fullSnapshot = beadEpoch.snapshot
   const allIssues = fullSnapshot.issues
@@ -590,7 +626,7 @@ async function syncOnce() {
   )
   const linkedByBead = new Map()
   for (const entry of correlations) {
-    if (entry.phase !== 'linked' || entry.provenance !== 'canonical_br_bv_opener') continue
+    if (entry.phase !== 'linked' || !['canonical_br_bv_opener', 'world_repair'].includes(entry.provenance)) continue
     const existing = linkedByBead.get(entry.bead_id) ?? []
     existing.push(entry)
     linkedByBead.set(entry.bead_id, existing)
@@ -602,6 +638,9 @@ async function syncOnce() {
   let evidenceSnapshots = 0
 
   for (const issue of allIssues) {
+    // The publication observation owns atomic repair task creation/linking.
+    // Never mint a generic engineering task while that handoff is pending.
+    if (worldRepairReference(issue, companyId)) continue
     if ((linkedByBead.get(issue.id) ?? []).length > 0) continue
     const created = await request(`/api/company/companies/${companyId}/tasks`, {
       method: 'POST',

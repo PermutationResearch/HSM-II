@@ -193,6 +193,15 @@ export class FakeCompanyOs {
     if (method === "GET" && path === "") return Response.json({ definitions: [{ name: "invoice-total" }], pending_review: 1, state: {} });
     if (method === "GET" && path === "/guide") return Response.json({ guide: "THE LANGUAGE GUIDE", builtins: ["+", "/"] });
     if (method === "GET" && path === "/definitions") return Response.json({ versions: [{ name: query.get("name"), version: 1 }] });
+    if (method === "GET" && /^\/repairs\/[^/]+\/context$/.test(path)) return Response.json({ contexts: [{ source_event_id: "failure-1", context: { args: [10, 0], state: { "safe/a": 1 }, now_ms: 123, heads: [{ name: "ratio", source: "(defn ratio [a b] (/ a b))" }] } }] });
+    if (method === "GET" && path === "/projection") {
+      if (this.worldEventsStatus !== 200) return Response.json({ error: "world unavailable" }, { status: this.worldEventsStatus });
+      const after = Number(query.get("after") ?? 0);
+      const limit = Number(query.get("limit") ?? 100);
+      const entries = this.worldEvents.map((event, index) => ({ ...event, sequence: index + 1 })).filter((event) => event.sequence > after).slice(0, limit);
+      const cursor = entries.at(-1)?.sequence ?? after;
+      return Response.json({ entries, cursor, has_more: cursor < this.worldEvents.length, gap: false });
+    }
     if (method === "GET" && path === "/events") {
       if (this.worldEventsStatus !== 200) return Response.json({ error: "world unavailable" }, { status: this.worldEventsStatus });
       const name = query.get("name");

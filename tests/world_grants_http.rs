@@ -872,3 +872,7 @@ mod grant_issuer;
 
 #[path = "world_grants_http/pi_admission.rs"]
 mod pi_admission;
+
+#[cfg(feature = "beads-bridge")]
+#[path = "world_grants_http/world_repairs.rs"]
+mod world_repairs;

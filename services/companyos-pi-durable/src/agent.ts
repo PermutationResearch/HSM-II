@@ -35,9 +35,8 @@ const MAX_INPUT_CHARS = 100_000;
 const TURN_WAIT_MS = 120_000;
 const COMPACT_WAIT_MS = 60_000;
 const ALARM_WORK_MS = 600_000;
-/** World steward: events read per sweep, repair turns queued per sweep, default sweep cadence. */
-const WORLD_EVENTS_LIMIT = 50;
-const WORLD_REPAIRS_PER_SWEEP = 3;
+/** World observer: events read per sweep and default sweep cadence. */
+const WORLD_EVENTS_LIMIT = 100;
 const WORLD_SWEEP_MS = 60_000;
 
 export function viewDoc(name: string): string {
@@ -59,6 +58,7 @@ export const GOVERNANCE_DOC = [
   "",
   "You may propose changes to your own instructions and extension tools with self_update_propose. A proposal does nothing until a human approves it in Company OS and an operator activates it; extension code runs in a sandbox with no network and no secrets.",
   "",
+  "Repair work is coordinated by Company OS and arrives only through an admitted run. Remembered acceptance and verification can become stale: fetch the current world and repair episode authority before mutation. Observing a failure never authorizes another repair turn.",
   "The company has a living world: small checked function definitions and the data they keep. world_inspect shows what exists; world_history shows one definition's versions and events; world_propose proposes one definition with worked examples; world_call runs an accepted definition with no model involved. Before you propose anything, read the language guide: call world_inspect with include_guide set to true. A proposal that fails its checks comes back as a result listing the issues: fix them and propose again. You can never accept a definition: only a person can, in Company OS. A proposed definition does nothing until then, so say it is waiting for a person rather than claiming it works. To repair a failed call, use world_history to find the failure, then propose with repairs_version_id and repair_of_error {event_id, error, args}, with the failing arguments as an example whose expected result is the correct one.",
 ].join("\n");
 
@@ -199,6 +199,7 @@ export class PiAgent extends DurableObject<Env> {
   private readonly approvalContinuation: ApprovalContinuation;
   private runtimePromise: Promise<Runtime> | undefined;
   private turnTail: Promise<unknown> = Promise.resolve();
+  private worldSweepTail: Promise<unknown> = Promise.resolve();
   private turnActive = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -416,22 +417,25 @@ export class PiAgent extends DurableObject<Env> {
     const worldHistory = defineTool({
       name: "world_history",
       description:
-        "One definition's versions and its ledger events (requested, proposed, accepted, rejected, rolled_back, retired, called, call_failed), newest first. A call_failed event records the error and, when small, the failing arguments.",
-      parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 200 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })) }),
-      execute: async (args) =>
-        this.companyTool("company_os_world_history", args, 0, (companyId) => {
-          const name = encodeURIComponent(args.name);
+        "Read one definition's recent versions/events by name, or the exact retained repair reproduction by repair_episode_id. Repair context preserves large args, state, now_ms and pinned dependency sources. Use that context for the regression; recent events and remembered acceptance are not execution authority.",
+      parameters: Type.Object({ name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })), repair_episode_id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })) }),
+      execute: async (args) => {
+        if (!!args.name === !!args.repair_episode_id) return textResult("Give either name or repair_episode_id, exactly one. No request executed.", true);
+        return this.companyTool("company_os_world_history", args, 0, (companyId): RouteRequest => {
+          if (args.repair_episode_id) return { context: { method: "GET", path: `${world(companyId)}/repairs/${encodeURIComponent(args.repair_episode_id)}/context` } };
+          const name = encodeURIComponent(args.name!);
           const limit = Math.min(Math.max(Math.trunc(args.limit ?? 20), 1), 200);
           return {
             versions: { method: "GET", path: `${world(companyId)}/definitions?name=${name}&limit=50` },
             events: { method: "GET", path: `${world(companyId)}/events?name=${name}&limit=${limit}` },
           };
-        }),
+        });
+      },
     });
     const worldPropose = defineTool({
       name: "world_propose",
       description:
-        "Propose one definition: `(defn name \"doc\" [params] body)` in the world's small Lisp, plus worked examples ({args, expect} or {args, expect_error}). Company OS checks it and records it for a person to accept or reject; you cannot accept it. A proposal that fails its checks comes back as a result with check_report (HTTP 422): fix the issues and propose again. To repair a recorded failure, pass repairs_version_id and repair_of_error {event_id, error, args} and include the failing args as an example with the correct result.",
+        "Propose one definition: `(defn name \"doc\" [params] body)` in the world's small Lisp, plus worked examples ({args, expect} or {args, expect_error}). Company OS checks it and records it for a person to accept or reject; you cannot accept it. A proposal that fails its checks comes back as a result with check_report (HTTP 422): fix the issues and propose again. To repair an enrolled episode, first call world_history with repair_episode_id. Pass repairs_version_id and include the exact retained args, state and now_ms in a regression example with the correct successful expect. Preserve original examples and check dependent sources. The backend binds a candidate only to its admitted repair task/run; a person must accept the exact candidate before canonical verification. Legacy repair_of_error {event_id, error, args} may describe an occurrence but does not grant repair or completion authority.",
       parameters: Type.Object({
         source: Type.String({ minLength: 1, maxLength: 65_536 }),
         examples: Type.Array(Type.Record(Type.String(), Type.Unknown()), { maxItems: 32 }),
@@ -774,78 +778,57 @@ export class PiAgent extends DurableObject<Env> {
     await this.armAlarm(Math.max(0, Number(this.meta("world_steward_next_at") ?? "0") - Date.now()));
   }
 
-  /**
-   * Read recent world events through the governed GET (authorize, bound read,
-   * settle; risk 0), project them into the OptChat log, and queue one repair
-   * turn per NEW call_failed event: at most WORLD_REPAIRS_PER_SWEEP per sweep,
-   * the rest wait for the next. "New" means recorded after the steward was
-   * enabled and not queued before (`pi_world_failures`), so a failure is
-   * queued at most once even when sweeps overlap. Never throws: a failed
-   * sweep is reported and retried at the next one.
-   */
-  async sweepWorld(): Promise<WorldSweep> {
+  /** Read and remember world events. Repair dispatch belongs to admitted /wake runs. */
+  sweepWorld(): Promise<WorldSweep> {
+    const sweep = this.worldSweepTail.then(() => this.sweepWorldInner());
+    this.worldSweepTail = sweep.catch(() => undefined);
+    return sweep;
+  }
+
+  private async sweepWorldInner(): Promise<WorldSweep> {
     if (!this.worldStewardEnabled()) return { status: "disabled", ...NO_SWEEP };
     if (!this.companyOs.configured || !this.companyOs.binding()) return { status: "unbound", ...NO_SWEEP };
     this.setMeta("world_steward_next_at", String(Date.now() + this.worldSweepMs()));
-    let sweep: WorldSweep;
+    let sweep: WorldSweep = { status: "done", ...NO_SWEEP };
     try {
-      const outcome = await this.companyCall("company_os_world_history", { steward: "events", limit: WORLD_EVENTS_LIMIT }, 0, (companyId) => ({
-        method: "GET",
-        path: `/api/company/companies/${companyId}/world/events?limit=${WORLD_EVENTS_LIMIT}`,
-      }));
-      if (outcome.status === "approval") sweep = { status: "approval_required", reason: `approval_request_id ${outcome.approvalRequestId}`, ...NO_SWEEP };
-      else if (outcome.status === "refused" || outcome.status === "unbound") sweep = { status: "refused", reason: outcome.status === "refused" ? outcome.reason : "unbound", ...NO_SWEEP };
-      else {
-        const events = (outcome.value as { events?: unknown } | null)?.events;
-        if (!Array.isArray(events)) throw new GovernanceError("Company OS world events response has no events array");
-        sweep = this.ctx.storage.transactionSync(() => this.absorbWorldEvents(events as WorldEvent[]));
+      for (let page = 0; page < 20; page++) {
+        const after = Number(this.meta("world_projection_cursor") ?? "0");
+        const outcome = await this.companyCall("company_os_world_history", { steward: "projection", after, limit: WORLD_EVENTS_LIMIT }, 0, (companyId) => ({
+          method: "GET",
+          path: `/api/company/companies/${companyId}/world/projection?after=${after}&limit=${WORLD_EVENTS_LIMIT}`,
+        }));
+        if (outcome.status === "approval") { sweep = { ...sweep, status: "approval_required", reason: `approval_request_id ${outcome.approvalRequestId}` }; break; }
+        if (outcome.status === "refused" || outcome.status === "unbound") { sweep = { ...sweep, status: "refused", reason: outcome.status === "refused" ? outcome.reason : "unbound" }; break; }
+        const body = outcome.value as { entries?: Array<WorldEvent & { sequence: number }>; cursor?: number; has_more?: boolean; gap?: boolean } | null;
+        if (!body || body.gap !== false || !Array.isArray(body.entries) || !Number.isSafeInteger(body.cursor) || body.cursor! < after || typeof body.has_more !== "boolean") throw new GovernanceError("World projection unavailable, malformed, or retention gap; cursor retained");
+        let sequence = after;
+        for (const event of body.entries) {
+          if (!event || typeof event.id !== "string" || !event.id || typeof event.kind !== "string" || !Number.isSafeInteger(event.sequence) || event.sequence <= sequence || event.sequence > body.cursor!) throw new GovernanceError("World projection is not strictly ordered; cursor retained");
+          sequence = event.sequence;
+        }
+        if (body.has_more && (body.entries.length === 0 || body.cursor === after)) throw new GovernanceError("World projection did not advance; cursor retained");
+        const pageResult = this.ctx.storage.transactionSync(() => {
+          const result = this.absorbWorldEvents(body.entries!);
+          this.setMeta("world_projection_cursor", String(body.cursor));
+          return result;
+        });
+        sweep = { ...sweep, fetched: sweep.fetched + pageResult.fetched, projected: sweep.projected + pageResult.projected };
+        if (!body.has_more) break;
+        if (page === 19) this.setMeta("world_steward_next_at", "0");
       }
     } catch (error) {
-      console.error("pi world steward sweep", error);
-      sweep = { status: "error", reason: error instanceof Error ? error.message : String(error), ...NO_SWEEP };
+      console.error("pi world observer sweep", error);
+      sweep = { ...sweep, status: "error", reason: error instanceof Error ? error.message : String(error) };
     }
     this.setMeta("world_steward_last_sweep", JSON.stringify({ ...sweep, at: new Date().toISOString() }));
     return sweep;
   }
 
-  /** Synchronous (one transaction): project the events and queue the repair turns. */
+  /** Observation never grants work authority, including failures caused by this bot. */
   private absorbWorldEvents(events: readonly WorldEvent[]): WorldSweep {
     const valid = events.filter((event) => event && typeof event.id === "string" && event.id && typeof event.kind === "string");
     const projected = this.memory.projectWorldEvents(valid).appended;
-    const since = Date.parse(this.meta("world_steward_since") ?? "");
-    const sql = this.ctx.storage.sql;
-    const own = this.companyOs.ownActors();
-    const fresh = valid
-      .map((event, index) => ({ event, index, at: Date.parse(event.created_at ?? "") }))
-      .filter(({ event, at }) => event.kind === "call_failed" && Number.isFinite(at) && at >= since);
-    // A failure caused by this agent's own call (its own principal) is memory, not work: queueing it would loop.
-    const mine = ({ event }: { event: WorldEvent }) => typeof event.actor === "string" && own.has(event.actor.trim().toLowerCase());
-    const failed = fresh
-      .filter((candidate) => !mine(candidate))
-      .filter(({ event }) => sql.exec("SELECT 1 FROM pi_world_failures WHERE event_id = ?", event.id).toArray().length === 0)
-      .sort((a, b) => a.at - b.at || b.index - a.index);
-    const now = new Date().toISOString();
-    const chosen = failed.slice(0, WORLD_REPAIRS_PER_SWEEP);
-    for (const { event } of chosen) {
-      sql.exec("INSERT INTO pi_world_failures (event_id, name, event_created_at, enqueued_at) VALUES (?, ?, ?, ?)", event.id, event.name ?? "", event.created_at ?? "", now);
-      sql.exec(
-        "INSERT INTO pi_inbox (request_id, text, created_at) VALUES (?, ?, ?) ON CONFLICT(request_id) DO NOTHING",
-        `world-repair:${event.id}`,
-        repairTurnText(event),
-        now,
-      );
-    }
-    const newest = valid
-      .map((event) => ({ event, at: Date.parse(event.created_at ?? "") }))
-      .filter(({ at }) => Number.isFinite(at))
-      .sort((a, b) => b.at - a.at)[0];
-    if (newest) {
-      const cursor = JSON.parse(this.meta("world_cursor") ?? "null") as { created_at: string } | null;
-      if (!cursor || Date.parse(cursor.created_at) <= newest.at) {
-        this.setMeta("world_cursor", JSON.stringify({ created_at: newest.event.created_at, id: newest.event.id }));
-      }
-    }
-    return { status: "done", fetched: valid.length, projected, enqueued: chosen.length, deferred: failed.length - chosen.length, ownSkipped: fresh.filter(mine).length };
+    return { status: "done", fetched: valid.length, projected, enqueued: 0, deferred: 0, ownSkipped: 0 };
   }
 
   private worldStewardStatus() {
@@ -855,8 +838,12 @@ export class PiAgent extends DurableObject<Env> {
     };
     return {
       enabled: this.worldStewardEnabled(),
+      mode: "observer",
+      legacyPending: Number(this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_inbox WHERE request_id LIKE 'world-repair:%'").one().n),
+      cutover: this.ctx.storage.sql.exec("SELECT 1 FROM pi_inbox WHERE request_id LIKE 'world-repair:%' LIMIT 1").toArray().length ? "review_required" : "complete",
       since: this.meta("world_steward_since") ?? null,
-      cursor: parse("world_cursor"),
+      cursor: Number(this.meta("world_projection_cursor") ?? "0"),
+      legacyCursor: parse("world_cursor"),
       lastSweep: parse("world_steward_last_sweep"),
       repairsQueued: Number(this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_world_failures").one().n),
     };
@@ -916,7 +903,7 @@ export class PiAgent extends DurableObject<Env> {
   /** Start one turn with everything queued, once the memory view is fully summarized. */
   private async drain(runtime: Runtime, requestId: string | undefined, deadline: number): Promise<ChatResult> {
     const queued = this.ctx.storage.sql
-      .exec<{ seq: number; request_id: string; text: string }>("SELECT seq, request_id, text FROM pi_inbox ORDER BY seq")
+      .exec<{ seq: number; request_id: string; text: string }>("SELECT seq, request_id, text FROM pi_inbox WHERE request_id NOT LIKE 'world-repair:%' ORDER BY seq")
       .toArray();
     if (queued.length === 0) {
       return requestId ? { status: "queued", requestId } : { status: "queued", requestId: "" };
@@ -945,7 +932,10 @@ export class PiAgent extends DurableObject<Env> {
         BACKGROUND_CONTEXT,
       );
       if (this.meta("bot_identity")) this.ctx.storage.sql.exec("UPDATE pi_bot_runs SET submission_id = ? WHERE run_id = ?", submission.id, this.companyOs.binding()?.run_id ?? last.request_id);
-      this.ctx.storage.sql.exec("DELETE FROM pi_inbox WHERE seq <= ?", last.seq);
+      // Preserve legacy repair turns for reviewed correlation/disposition.
+      this.ctx.storage.transactionSync(() => {
+        for (const row of queued) this.ctx.storage.sql.exec("DELETE FROM pi_inbox WHERE seq = ?", row.seq);
+      });
     } finally {
       this.turnActive = false;
     }
@@ -996,7 +986,7 @@ export class PiAgent extends DurableObject<Env> {
       }
       await withDeadline(deadline - Date.now() - COMPACT_WAIT_MS, (context) => runtime.harness.waitForIdle(context)).catch(() => undefined);
       await this.syncLog(runtime.root);
-      // The world steward queues repair turns and projects world events; a
+      // The world observer projects events without scheduling repair turns; a
       // failure there must not hold up compaction or the queued turns.
       if (this.worldStewardEnabled() && Date.now() >= Number(this.meta("world_steward_next_at") ?? "0")) {
         await this.sweepWorld().catch((error: unknown) => console.error("pi world steward", error));

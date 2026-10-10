@@ -20,6 +20,7 @@ pub(super) async fn evaluate_claim_eligibility_after_task_lock_tx(
                WHERE company_id=$1 AND task_id=$2 AND bead_id=$3
                  AND operation='claim'
                  AND status IN ('prepared','executing','applied','reconciliation_required')
+                 AND NOT (status='applied' AND company_world_repair_claim_historical(company_id,id))
            )"#,
     )
     .bind(request.company_id)

@@ -108,6 +108,17 @@ export class Memory {
     return row ? Number(row.value) : 0;
   }
 
+  /** Commit-safe Company OS projection position, independent of chat projection. */
+  get worldCursor() {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'world_cursor'").get();
+    return row ? Number(row.value) : 0;
+  }
+
+  appendWorldPage(items, cursor) {
+    if (!Number.isSafeInteger(cursor) || cursor < this.worldCursor) throw new Error("Invalid world projection cursor.");
+    return this.append(items, undefined, undefined, cursor);
+  }
+
   /** The conversation entries this memory was projected from: `{ anchor, origin }`, each `{ entry, digest }`, absent on legacy files. */
   get binding() {
     const read = (key) => {
@@ -153,7 +164,7 @@ export class Memory {
    * transaction as the row, so a crash or a replay can neither lose nor double it.
    * Returns the indexes of the messages actually appended.
    */
-  append(items, projected, binding) {
+  append(items, projected, binding, worldCursor) {
     if (this.closed) throw new Error("Memory is closed.");
     const insert = this.db.prepare("INSERT INTO messages (i, kind, text, size, date, entry) VALUES (?, ?, ?, ?, ?, ?)");
     const claim = this.db.prepare("INSERT OR IGNORE INTO keys (key, i) VALUES (?, ?)");
@@ -176,6 +187,7 @@ export class Memory {
           .run(String(projected));
       }
       this.writeBinding(binding);
+      if (worldCursor !== undefined) this.db.prepare("INSERT INTO meta (key, value) VALUES ('world_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(worldCursor));
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     for (const row of rows) { this.log.push(row); this.view.push({ l: 0, i: row.i }); this.fit(false); }

@@ -181,7 +181,7 @@ test("crash-recovered executing operation is read back and never re-executed", a
   const commands = [];
   const command = (_config, args) => {
     commands.push(args);
-    return { status: 0, stdout: JSON.stringify([{ id: executing.bead_id, status: "in_progress" }]), stderr: "", error: null };
+    return { status: 0, stdout: JSON.stringify([{ id: executing.bead_id, status: "in_progress", assignee: config().actor }]), stderr: "", error: null };
   };
 
   const result = await drainOnce(config(), { request, command });

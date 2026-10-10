@@ -2802,11 +2802,20 @@ async fn settle_native_worker_run(
     let Some((current_task_state, has_linked_bead, requires_human)) = task else {
         return Err(sqlx::Error::RowNotFound);
     };
+    let repair_builder = if terminal.status == "success" {
+        super::world_http::park_repair_builder_tx(&mut tx, company_id, task_id, identity.run_id)
+            .await?
+    } else {
+        false
+    };
     let terminal = native_terminal_after_governance_recheck(terminal, requires_human);
     let terminal_fingerprint = native_terminal_fingerprint(&terminal);
     let human_handoff = terminal.status == "waiting";
-    let successful_completion = terminal.status == "success" && terminal.complete_task;
-    let next_task_state = if human_handoff {
+    let successful_completion =
+        terminal.status == "success" && terminal.complete_task && !repair_builder;
+    let next_task_state = if repair_builder {
+        "blocked"
+    } else if human_handoff {
         current_task_state.as_str()
     } else if successful_completion && has_linked_bead {
         "close_pending"
