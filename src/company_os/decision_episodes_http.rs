@@ -648,7 +648,7 @@ mod tests {
 
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authenticated_operator_can_create_and_read_a_decision_episode(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,'Decision HTTP') RETURNING id",

@@ -1656,7 +1656,7 @@ mod credential_governance_tests {
     /// immediately below admission is. No credential rows exist, so no
     /// `HSM_COMPANY_CREDENTIALS_KEY` is needed; the gate is reached and
     /// decided before the rewrap loop ever runs.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_rewrap_credentials(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name,metadata) VALUES('credential-rewrap-model-admin','Credential rewrap model admin','{\"work_package_policy\":{\"enforce_delegation\":true}}') RETURNING id",
@@ -1779,7 +1779,7 @@ mod credential_governance_tests {
         assert_eq!(rewrapped["ok"], true);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn credential_mutations_require_delegation_and_store_only_encrypted_material(
         pool: sqlx::PgPool,
     ) {
@@ -5093,7 +5093,7 @@ async fn record_thread_session_revision_refusal(
 mod builder_session_revision_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn builder_session_fence_preserves_newer_conversation_and_receipts_conflict(
         pool: sqlx::PgPool,
     ) {
@@ -5276,7 +5276,7 @@ mod email_mutation_authorization_tests {
     use sqlx::PgPool;
     use tower::ServiceExt;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn email_mutations_require_verified_principal(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug,display_name,metadata)
@@ -5460,6 +5460,25 @@ mod email_mutation_authorization_tests {
                 json!({"decision":"reject","actor":"forged-owner"}),
             )
             .await,
+            StatusCode::FORBIDDEN
+        );
+        let human = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            pool,
+            company_id,
+            "email-reviewer",
+            "owner",
+        )
+        .await;
+        assert_eq!(
+            post(
+                state.clone(),
+                company_id,
+                &human.actor,
+                format!("/api/company/email/operator-queue/{item_id}/decision"),
+                &human.principal_token,
+                json!({"decision":"reject","actor":"forged-owner"}),
+            )
+            .await,
             StatusCode::OK
         );
         let decided_by: String =
@@ -5468,7 +5487,7 @@ mod email_mutation_authorization_tests {
                 .fetch_one(pool)
                 .await
                 .unwrap();
-        assert_eq!(decided_by, "email-worker");
+        assert_eq!(decided_by, human.actor);
 
         let foreign_company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('email-auth-foreign','foreign') RETURNING id",

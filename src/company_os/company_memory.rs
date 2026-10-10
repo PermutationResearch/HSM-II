@@ -38,6 +38,8 @@ const MEMORY_GOVERNANCE_SCOPE: &str = "company_os:memory";
 mod memory_consolidation_routes;
 #[path = "memory_review.rs"]
 mod memory_review;
+#[cfg(test)]
+pub(crate) use memory_review::tests::attest_human_actor as attest_memory_human_for_tests;
 
 fn db_err_json(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     (
@@ -2044,7 +2046,7 @@ mod delegation_posture_tests {
     /// attributable recovery path, tested below). If this test starts
     /// failing, the security posture regressed to fail-open — that is a
     /// regression, not a signal.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_unscoped_bearer_is_refused_by_default(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-default").await;
         let mut tx = pool.begin().await.unwrap();
@@ -2063,7 +2065,7 @@ mod delegation_posture_tests {
     /// The documented recovery path: a company (or the environment) may opt
     /// OUT explicitly, and the resolution is attributable — source becomes
     /// "company_metadata", never "default".
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn explicit_opt_out_restores_unscoped_bearer_and_is_attributable(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-optout").await;
         sqlx::query(
@@ -2098,7 +2100,7 @@ mod delegation_posture_tests {
 
     /// Explicit company-metadata enablement continues to work (now redundant
     /// with the default, kept as the attributable-source regression).
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn enforcement_refuses_an_unscoped_bearer_once_enabled(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-enforced").await;
         sqlx::query(
@@ -2124,7 +2126,7 @@ mod delegation_posture_tests {
 
     /// A scoped delegation is unaffected by enforcement — the guard targets the
     /// unscoped mode specifically, not delegation in general.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_scoped_delegation_passes_under_enforcement(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-scoped").await;
         sqlx::query(
@@ -2193,7 +2195,7 @@ mod retention_substitution_tests {
     /// view would silently drop it from every read. The migration's own guard
     /// cannot catch that — it only runs at its own point in the sequence — so
     /// this test is the standing check.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_view_columns_stay_in_step_with_the_base_table(pool: PgPool) {
         let relkind: String = sqlx::query_scalar(
             "SELECT relkind::text FROM pg_class WHERE oid='public.company_memory_entries'::regclass",
@@ -2223,7 +2225,7 @@ mod retention_substitution_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_reads_respect_the_retention_boundary(pool: PgPool) {
         let company_id = seed_company(&pool, "memory-retention").await;
         seed_memory(&pool, company_id, "fresh", 5).await;
@@ -2275,7 +2277,7 @@ mod retention_substitution_tests {
 
     /// The 26 existing write sites address the view by name and were not edited,
     /// so the view has to stay auto-updatable.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_view_remains_writable_for_existing_call_sites(pool: PgPool) {
         let company_id = seed_company(&pool, "memory-view-writable").await;
         seed_memory(&pool, company_id, "entry", 1).await;
@@ -2305,7 +2307,7 @@ mod governance_adoption_tests {
     use super::*;
     use axum::http::HeaderMap;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_create_redacts_input_and_stamps_governance_context(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('memory-governance-create', 'Memory Governance Create') RETURNING id",
@@ -2389,7 +2391,7 @@ mod governance_adoption_tests {
         (company_id, memory_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_patch_redacts_and_writes_governance_receipt(pool: PgPool) {
         let (company_id, memory_id) = test_memory(&pool, "memory-patch-governance").await;
         let state = ConsoleState::new(
@@ -2429,7 +2431,7 @@ mod governance_adoption_tests {
         assert!(!receipt.0.to_string().contains(secret));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_edge_rejects_cross_company_target(pool: PgPool) {
         let (company_id, memory_id) = test_memory(&pool, "memory-edge-local").await;
         let (_, foreign_memory_id) = test_memory(&pool, "memory-edge-foreign").await;
@@ -2454,7 +2456,7 @@ mod governance_adoption_tests {
         assert_eq!(result.unwrap_err().0, StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn deleting_supersedes_edge_recomputes_predecessor_latest_state(pool: PgPool) {
         let (company_id, newer_id) = test_memory(&pool, "memory-edge-delete-latest").await;
         let predecessor_id = sqlx::query_scalar::<_, Uuid>(
@@ -2506,7 +2508,7 @@ mod governance_adoption_tests {
         assert!(after);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_enforcement_denies_unscoped_and_accepts_matching_delegation(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             r#"INSERT INTO companies (slug,display_name,metadata)
@@ -2667,7 +2669,7 @@ mod citation_contract_tests {
 mod shared_memory_fallback_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fallback_excludes_superseded_and_temporally_invalid_rows(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug, display_name) VALUES ('shared-memory-fallback', 'Shared memory fallback') RETURNING id",
@@ -2697,7 +2699,7 @@ mod shared_memory_fallback_tests {
         assert!(!addon.contains("must not be injected"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fallback_returns_empty_when_no_current_shared_rows_exist(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug, display_name) VALUES ('shared-memory-fallback-empty', 'Shared memory fallback empty') RETURNING id",
@@ -2776,7 +2778,7 @@ mod memory_addon_render_tests {
         assert!(render_memory_addon("Heading", &[], 4_096).is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_addon_excludes_superseded_and_expired_rows(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug, display_name) VALUES ('agent-memory-addon', 'Agent memory addon') RETURNING id",
@@ -2835,7 +2837,7 @@ mod project_scoped_memory_tests {
 
     // ── Project-scoped memory ───────────────────────────────────────────────
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_child_project_inherits_its_parents_knowledge_but_not_a_siblings(pool: PgPool) {
         let company_id = seed_company(&pool, "project-memory-inheritance").await;
 
@@ -2912,7 +2914,7 @@ mod project_scoped_memory_tests {
         assert_eq!(visible(ids["Work"]).await, vec!["top-level note"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_scope_must_name_the_thing_it_is_scoped_to(pool: PgPool) {
         let company_id = seed_company(&pool, "project-memory-pairing").await;
         let project_id = sqlx::query_scalar::<_, Uuid>(

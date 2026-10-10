@@ -4325,7 +4325,7 @@ mod tests {
         .expect("external receipt count")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn channels_are_idempotent_across_kinds(pool: PgPool) {
         let company_id = company(&pool).await;
         // Direct is order-independent.
@@ -4423,7 +4423,7 @@ mod tests {
 
     /// `tasks` has no `source`/`source_ref` columns; the reply projection used
     /// to filter on them, so every successful group run failed to post.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_successful_group_run_posts_its_reply_into_the_room(pool: PgPool) {
         let company_id = company(&pool).await;
         let agent = |name: &'static str| {
@@ -4449,6 +4449,9 @@ mod tests {
         )
         .await
         .expect("group room");
+        add_named_channel_member(&pool, company_id, room.id, &vera.to_string(), "owner")
+            .await
+            .expect("seat addressed agent");
         let task_id: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Group turn · vera','open',1,$2) RETURNING id",
         )
@@ -4516,7 +4519,7 @@ mod tests {
         assert_eq!(posted, (vera.to_string(), Some(prompt.id)));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_name_addressee_resolves_to_its_principal(pool: PgPool) {
         let (company_id, _) = sibling_run(&pool).await;
         assert_eq!(
@@ -4527,7 +4530,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sibling_run_addressee_resolves_to_its_bound_principal(pool: PgPool) {
         let (company_id, run_id) = sibling_run(&pool).await;
         assert_eq!(
@@ -4538,7 +4541,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bare_addressee_passes_through_unchanged(pool: PgPool) {
         let company_id = company(&pool).await;
         assert_eq!(
@@ -4549,7 +4552,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unknown_agent_addressee_is_refused_and_receipted(pool: PgPool) {
         let company_id = company(&pool).await;
         let refusals_before = receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await;
@@ -4564,7 +4567,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn foreign_run_addressee_is_refused_and_receipted(pool: PgPool) {
         let (_, run_id) = sibling_run(&pool).await;
         let other_company = company(&pool).await;
@@ -4580,7 +4583,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn malformed_run_addressee_is_refused_and_receipted(pool: PgPool) {
         let company_id = company(&pool).await;
         let refusals_before = receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await;
@@ -4596,7 +4599,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_undelivered_message_is_invisible_to_read_and_reply_lookup(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = direct_channel(&pool, company_id).await;
@@ -4671,7 +4674,7 @@ mod tests {
         assert_eq!(again.id, delayed.id);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_due_message_becomes_visible_without_a_new_send(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = direct_channel(&pool, company_id).await;
@@ -4745,7 +4748,7 @@ mod tests {
         assert_eq!(reply.id, delayed.id);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_delivery_time_in_the_past_is_immediately_visible_and_receipted(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = direct_channel(&pool, company_id).await;
@@ -4793,7 +4796,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn channel_creation_records_one_system_receipt_per_new_channel(pool: PgPool) {
         let company_id = company(&pool).await;
         let spec = ChannelSpec::Named("receipt-once".into());
@@ -4824,7 +4827,7 @@ mod tests {
         assert_eq!(receipt.2["channel_id"], json!(first.id));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn channel_discovery_is_tenant_scoped_ordered_and_bounded(pool: PgPool) {
         let company_a = company(&pool).await;
         let company_b = company(&pool).await;
@@ -4866,7 +4869,7 @@ mod tests {
     /// Non-vacuous by construction: swap `require_channel_access_tx` back for
     /// `require_channel_access` in `acknowledge` and this test hangs until the
     /// acquire timeout instead of passing.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn acknowledging_on_a_single_connection_pool_does_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -4923,7 +4926,7 @@ mod tests {
         assert_eq!(rows, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn direct_and_named_membership_prevents_confidentiality_bypass(pool: PgPool) {
         let company_id = company(&pool).await;
         let direct = ensure_channel(
@@ -5008,7 +5011,7 @@ mod tests {
             .unwrap());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn membership_http_is_authenticated_authorized_and_receipt_backed(pool: PgPool) {
         use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
@@ -5198,7 +5201,7 @@ mod tests {
     /// admin-titled agent is wired to a model adapter and is deliberately
     /// NOT the creator, so any success here can only come from the
     /// owner/admin clause — which the guard must refuse.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_add_a_channel_member(pool: PgPool) {
         use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
@@ -5346,7 +5349,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     // Only asserts the send is refused at the cap; it does not check
     // receipt_count or next_seq. The code allocates `seq` before the
     // pending-cap check and relies on the caller's transaction rollback to
@@ -5378,7 +5381,7 @@ mod tests {
         assert!(matches!(err, Err(ChannelError::Refused(_))));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn should_allow_send_when_history_is_acknowledged(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -5392,8 +5395,9 @@ mod tests {
         add_named_channel_member(&pool, company_id, channel.id, "bob", "alice")
             .await
             .expect("add bob");
+        // Acknowledged history predates the current sender-rate window.
         sqlx::query(
-            "INSERT INTO agent_channel_messages(company_id,channel_id,sequence,sender,idempotency_key,body,attachment_refs) SELECT $1,$2,g,'alice','acked-'||g,'x','[]'::jsonb FROM generate_series(0,1999) g",
+            "INSERT INTO agent_channel_messages(company_id,channel_id,sequence,sender,idempotency_key,body,attachment_refs,created_at) SELECT $1,$2,g,'alice','acked-'||g,'x','[]'::jsonb,now()-interval '2 minutes' FROM generate_series(0,1999) g",
         )
         .bind(company_id)
         .bind(channel.id)
@@ -5431,7 +5435,7 @@ mod tests {
         assert_eq!(result.0.sequence, 2000);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sender_rate_cap_refuses_distinct_send_but_not_idempotent_replay(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -5474,7 +5478,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn send_is_idempotent_gapless_and_receipt_backed(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -5598,7 +5602,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn replies_require_an_existing_parent_in_the_same_company_and_channel(pool: PgPool) {
         let company_a = company(&pool).await;
         let company_b = company(&pool).await;
@@ -5740,7 +5744,7 @@ mod tests {
         assert_eq!(stored_parent, Some(parent.id));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_duplicate_sends_yield_one_message(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -5788,7 +5792,7 @@ mod tests {
         assert_eq!(count, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn body_and_attachments_are_bounded_and_reference_only(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("b".into()), "alice")
@@ -5835,7 +5839,7 @@ mod tests {
         assert!(ok.is_ok());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cursor_advances_forward_only_and_replays_bounded(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
@@ -5886,7 +5890,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ack_is_idempotent_and_overdue_evidence_is_exact(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("a".into()), "alice")
@@ -5952,7 +5956,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn should_page_overdue_acks(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -6017,7 +6021,7 @@ mod tests {
         assert_eq!(second.entries[0]["sequence"], json!(25));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn presence_is_advisory_and_expires(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("p".into()), "alice")
@@ -6090,7 +6094,7 @@ mod tests {
         assert_eq!(details[0].expires_at, now + ChronoDuration::seconds(60));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn messages_are_append_only(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("ao".into()), "alice")
@@ -6117,7 +6121,7 @@ mod tests {
         assert!(update.is_err(), "messages must be append-only");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cross_tenant_message_is_rejected(pool: PgPool) {
         let company_a = company(&pool).await;
         let company_b = company(&pool).await;
@@ -6141,7 +6145,7 @@ mod tests {
         assert!(matches!(err, ChannelError::Refused(_)));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn moderation_visibility_is_append_only_receipt_backed_and_reversible(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -6247,7 +6251,7 @@ mod tests {
         assert!(delete.is_err(), "moderation facts cannot be deleted");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn moderation_rejects_cross_tenant_and_invalid_inputs_without_receipts(pool: PgPool) {
         let company_a = company(&pool).await;
         let company_b = company(&pool).await;
@@ -6309,7 +6313,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn moderation_event_and_receipt_rollback_together(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -6362,7 +6366,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn moderation_http_requires_authenticated_admin_principal(pool: PgPool) {
         use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
@@ -6538,7 +6542,7 @@ mod tests {
     /// not authority. An admin-titled agent wired to a model adapter is
     /// refused moderation-ledger authority exactly like the unauthenticated
     /// and worker cases above.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_read_the_moderation_ledger(pool: PgPool) {
         use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
 
@@ -6633,7 +6637,7 @@ mod tests {
         assert_eq!(allowed.0["entries"], json!([]));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sender_and_idempotency_names_cannot_deadlock_advisory_locks(pool: PgPool) {
         let company_id = company(&pool).await;
         let alice_channel = ensure_channel(
@@ -6746,7 +6750,7 @@ mod tests {
         )
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_signed_channel_message_is_independently_verifiable(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
@@ -6823,7 +6827,7 @@ mod tests {
         assert_eq!(signer.principal, "alice");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_message_signed_by_another_principal_is_refused(pool: PgPool) {
         // `sender` is caller-supplied on this path, so a valid signature from
         // the wrong key must not let a message land under another member's name.
@@ -6881,7 +6885,7 @@ mod tests {
         assert_eq!(stored, 0, "the refused send must leave no message");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_tampered_body_is_refused_and_leaves_no_message(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
@@ -6933,7 +6937,7 @@ mod tests {
         assert_eq!(stored, 0, "the insert must roll back with its signature");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unsigned_messages_are_accepted_by_default(pool: PgPool) {
         // KNOWN GAP, pinned deliberately: signing is opt-in while the room is
         // adopted, and humans cannot sign at all until WebAuthn enrollment
@@ -6959,7 +6963,7 @@ mod tests {
         assert!(message.signing_key_id.is_none() && message.signature_base64.is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn humans_and_agents_are_seated_in_the_same_channel(pool: PgPool) {
         // The structural half of "humans and agents in the same room": one
         // membership table, one receipt shape, no privileged kind.
@@ -7136,12 +7140,13 @@ mod tests {
             .collect()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn group_rename_is_receipted_and_name_collisions_conflict(pool: PgPool) {
         let company_id = company(&pool).await;
         let alice = group_edit_principal(&pool, company_id, "alice", "worker").await;
-        let alpha_name = format!("zeron-group:{}:Alpha", Uuid::new_v4());
-        let beta_name = format!("zeron-group:{}:Beta", Uuid::new_v4());
+        let group_id = Uuid::new_v4();
+        let alpha_name = format!("zeron-group:{group_id}:Alpha");
+        let beta_name = format!("zeron-group:{group_id}:Beta");
         let alpha = ensure_channel(
             &pool,
             company_id,
@@ -7242,7 +7247,7 @@ mod tests {
         assert_eq!(stored, renamed_to);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn archived_group_is_hidden_by_default_and_refuses_new_turns(pool: PgPool) {
         let company_id = company(&pool).await;
         let alice = group_edit_principal(&pool, company_id, "alice", "worker").await;
@@ -7376,7 +7381,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn group_edits_require_creator_or_human_admin_and_record_refusals(pool: PgPool) {
         let company_id = company(&pool).await;
         let mallory = group_edit_principal(&pool, company_id, "mallory", "worker").await;
@@ -7479,7 +7484,7 @@ mod tests {
         assert!(archived["channel"]["archived_at"].is_string());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn member_removal_is_receipted_event_sourced_and_spares_the_creator(pool: PgPool) {
         let company_id = company(&pool).await;
         let alice = group_edit_principal(&pool, company_id, "alice", "worker").await;
@@ -7568,9 +7573,17 @@ mod tests {
     /// recalls on a one-word query. 63 older messages decompose into five
     /// nodes plus one raw message; the v1 walk overflowed 3 KiB and dropped
     /// messages 0-31.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn group_history_covers_every_older_message_and_recalls_one_word(pool: PgPool) {
         let company_id = company(&pool).await;
+        for principal in ["alice", "bob", "carol"] {
+            sqlx::query("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active')")
+                .bind(company_id)
+                .bind(principal)
+                .execute(&pool)
+                .await
+                .expect("registered room actor");
+        }
         let channel = ensure_channel(
             &pool,
             company_id,
@@ -7579,12 +7592,26 @@ mod tests {
         )
         .await
         .expect("channel");
+        for principal in ["bob", "carol"] {
+            add_named_channel_member(&pool, company_id, channel.id, principal, "alice")
+                .await
+                .expect("seat room actor");
+        }
+        // History coverage is independent of the live per-sender rate limit.
+        // Each legitimate member contributes fewer than 30 current messages.
         for n in 0..71 {
+            let sender = if n < 25 {
+                "alice"
+            } else if n < 50 {
+                "bob"
+            } else {
+                "carol"
+            };
             send_message(
                 &pool,
                 company_id,
                 channel.id,
-                "alice",
+                sender,
                 &format!("history-{n}"),
                 &format!("Message {n} about supplier Supplier{n} delivery windows, freight costs and the receiving dock schedule for next week."),
                 json!([]),
@@ -7640,7 +7667,7 @@ mod tests {
         );
         assert!(context.contains("- Message 5: alice: Message 5 about supplier Supplier5"));
     }
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn only_a_member_s_own_group_task_resolves_to_its_room(pool: PgPool) {
         let company_id = company(&pool).await;
         let vera: Uuid = sqlx::query_scalar(

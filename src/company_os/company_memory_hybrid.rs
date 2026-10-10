@@ -3300,7 +3300,7 @@ mod tests {
         assert_eq!(fused, vec![random_second, random_first]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stored_vectors_require_current_tenant_source_and_space(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('vector-revision-test','Vector Revision Test') RETURNING id",
@@ -3447,7 +3447,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn exact_route_executes_only_lexical_retrieval(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug, display_name) VALUES('exact-route-only', 'Exact Route Only') RETURNING id",

@@ -5,7 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::agent_chat_continuation::{self, ContinuationAuthority};
-use super::run_execution_events::{append_guarded_idempotent_tx, AppendRunEventBody};
+use super::run_execution_events::{append_trusted_detached_idempotent_tx, TrustedDetachedEvent};
 use crate::console::ConsoleState;
 
 const REFUSED: &str = "authored_agent_chat_continuation_refused";
@@ -107,28 +107,8 @@ async fn prepare(
         )
         .await
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
-        append_guarded_idempotent_tx(
-            &mut tx,
-            run,
-            company,
-            None,
-            &AppendRunEventBody {
-                event_type: "tool_result_delivery_claimed".into(),
-                phase: Some("completed".into()),
-                lane: Some("detached_tool".into()),
-                backend: Some("company_os".into()),
-                model: None,
-                tool_name: tool,
-                duration_ms: None,
-                error_code: None,
-                fallback_reason: None,
-                payload: Some(
-                    json!({"idempotency_key":format!("detached-claim:{landing}"),
-                "landing_event_id":landing,"delivery":"queued_input","input_id":input.input_id}),
-                ),
-            },
-        )
-        .await?;
+        let event = TrustedDetachedEvent::queued_claim(landing, input.input_id, tool.clone());
+        append_trusted_detached_idempotent_tx(&mut tx, run, company, None, &event).await?;
         // Typed uncertainty must retain its reconciliation boundary when the
         // journal result becomes chat input. Never invite an automatic replay.
         if let Some(reason) = automatic_result_refusal(&status, &payload["result"]) {

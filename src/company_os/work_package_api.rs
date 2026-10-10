@@ -749,8 +749,12 @@ async fn replace_daemon_trigger_subscriptions_tx(
         });
         if let Some(check) = trigger.get("check").filter(|check| !check.is_null()) {
             filter_spec["check"] = check.clone();
-            super::operator_notice::validate_subscription_check_tx(&mut *tx, company_id, &filter_spec)
-                .await?;
+            super::operator_notice::validate_subscription_check_tx(
+                &mut *tx,
+                company_id,
+                &filter_spec,
+            )
+            .await?;
         }
         let row = sqlx::query(
             r#"INSERT INTO company_trigger_subscriptions
@@ -2279,6 +2283,27 @@ async fn issue_principal_token(
     headers: HeaderMap,
     Json(body): Json<PrincipalTokenBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let allow_owner_recovery = std::env::var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY")
+        .ok()
+        .as_deref()
+        == Some("1");
+    issue_principal_token_with_owner_recovery(
+        State(st),
+        Path(company_id),
+        headers,
+        Json(body),
+        allow_owner_recovery,
+    )
+    .await
+}
+
+async fn issue_principal_token_with_owner_recovery(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<PrincipalTokenBody>,
+    allow_owner_recovery: bool,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -2319,12 +2344,7 @@ async fn issue_principal_token(
             // transaction when the flag is absent. A company that already has
             // an owner/admin falls through to the normal first-token bootstrap
             // below and is not gated here.
-            if recovery["owner_seeded"] == true
-                && std::env::var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY")
-                    .ok()
-                    .as_deref()
-                    != Some("1")
-            {
+            if recovery["owner_seeded"] == true && !allow_owner_recovery {
                 return Err((
                     StatusCode::FORBIDDEN,
                     Json(json!({
@@ -3784,7 +3804,7 @@ mod model_backed_authority_tests {
     /// `company_active_delegation`, the expiry sweep, and the delegation list's
     /// `effective` flag must agree: a chain rooted in a model-backed admin is
     /// not effective, and the same chain is once the root is human-backed.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_delegation_rooted_in_a_model_backed_admin_is_not_effective(pool: sqlx::PgPool) {
         let seeded = seed(&pool, "ag3-delegation-root").await;
         sqlx::query(
@@ -3863,7 +3883,7 @@ mod model_backed_authority_tests {
     /// The definer routines that re-check the acting principal by id refuse a
     /// model-backed admin with SQLSTATE 42501, and accept the same call once the
     /// admin is human-backed.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn definer_routines_refuse_a_model_backed_actor(pool: sqlx::PgPool) {
         let seeded = seed(&pool, "ag3-definer-routines").await;
 
@@ -3980,7 +4000,7 @@ deny:
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn policy_and_lifecycle_controls_are_audited_and_company_scoped(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('lifecycle-a', 'Lifecycle A') RETURNING id",
@@ -4256,7 +4276,7 @@ deny:
 
     /// Member-reserved: an admin cannot create root authority or mint a
     /// credential that acts as an owner; the owner can.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn root_grants_and_owner_credentials_are_member_reserved(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('member-reserved', 'Member Reserved') RETURNING id",
@@ -4359,7 +4379,7 @@ deny:
             .expect("the owner grants root authority");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn owner_admin_can_manage_other_principals_lifecycle(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('lifecycle-admin', 'Lifecycle Admin') RETURNING id",
@@ -4452,7 +4472,7 @@ deny:
         .expect("owner revokes managed delegation");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn context_canvas_redacts_secret_shaped_text_fields_before_analysis_and_persistence(
         pool: sqlx::PgPool,
     ) {
@@ -4522,7 +4542,7 @@ deny:
         .0
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn receipts_stamp_identity_delegation_and_redaction(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('gov-test', 'Gov Co') RETURNING id",
@@ -4539,6 +4559,7 @@ deny:
         .expect("seed agent");
         // Token only — THIS test exercises the real create_delegation grant.
         let governed = governed_test_headers(&pool, company_id, "research-analyst", &[]).await;
+        let owner_headers = governed_test_headers(&pool, company_id, "owner", &[]).await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-gov-test"),
             Some(pool.clone()),
@@ -4548,7 +4569,7 @@ deny:
         let grant = create_delegation(
             State(state.clone()),
             Path(company_id),
-            governed.clone(),
+            owner_headers,
             admission(company_id, "owner"),
             Json(DelegationBody {
                 grantor: "owner".to_string(),
@@ -4625,7 +4646,7 @@ deny:
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn halo_promotion_gate_is_model_scoped(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('gov-gate-test', 'Gov Gate Co') RETURNING id",
@@ -4710,7 +4731,7 @@ deny:
     /// the principal-token HEADER — a request body can never set `auth_mode`.
     /// This pins the consequence: a tokened principal WITHOUT a delegation is
     /// still refused, so the exemption did not widen into a bypass.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn platform_internal_exemption_does_not_reach_http_callers(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('wake-exemption', 'Wake Exemption') RETURNING id",
@@ -4781,7 +4802,7 @@ deny:
         assert!(denial_payload.0["governance"].get("on_behalf_of").is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn principal_token_authenticates_the_actor(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('token-test', 'Token Co') RETURNING id",
@@ -4909,7 +4930,7 @@ deny:
         assert_eq!(err.0, StatusCode::UNAUTHORIZED);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn owner_recovery_requires_explicit_opt_in(pool: sqlx::PgPool) {
         // A legacy/imported company with no owner/admin row and no usable
         // credential: tokenless owner self-issuance must refuse without the
@@ -4930,33 +4951,33 @@ deny:
             actor: Some("owner".into()),
         };
 
-        let refused = issue_principal_token(
+        let refused = issue_principal_token_with_owner_recovery(
             State(state.clone()),
             Path(company_id),
             HeaderMap::new(),
             Json(body()),
+            false,
         )
         .await
         .expect_err("owner recovery is refused without the opt-in flag");
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
 
-        std::env::set_var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY", "1");
-        let recovered = issue_principal_token(
+        let recovered = issue_principal_token_with_owner_recovery(
             State(state.clone()),
             Path(company_id),
             HeaderMap::new(),
             Json(body()),
+            true,
         )
         .await
         .expect("owner recovery succeeds with the opt-in flag")
         .0;
-        std::env::remove_var("HSM_COMPANY_OS_ALLOW_OWNER_RECOVERY");
 
         assert_eq!(recovered["principal"], json!("owner"));
         assert!(recovered["token"].as_str().unwrap().starts_with("hsmp_"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn enforcement_denies_unscoped_and_admits_delegated(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('enforce-test', 'Enforce Co') RETURNING id",
@@ -5168,7 +5189,7 @@ mod halo_persist_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn halo_report_persists_receipt_and_optional_task(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('halo-test', 'Halo Co') RETURNING id",
@@ -5260,7 +5281,7 @@ mod halo_persist_tests {
         .0
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn halo_promotion_gate_requires_trailing_clean_streak(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('halo-gate-test', 'Halo Gate Co') RETURNING id",
@@ -5337,7 +5358,7 @@ mod human_delegation_tests {
     use super::super::work_package_governance;
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn owner_can_grant_expiring_tools_scope_to_device_authorized_member(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('human-agentchat-delegation','Human AgentChat') RETURNING id",
@@ -5523,7 +5544,7 @@ Only create one unit of work per open coalescing key.
         q.fetch_one(pool).await.unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn daemon_wake_is_idempotent_under_coalescing(pool: sqlx::PgPool) {
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::ERROR)
@@ -5629,7 +5650,7 @@ Only create one unit of work per open coalescing key.
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_duplicate_wakes_claim_run_before_creating_task(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('wake-concurrent-claim', 'Wake Concurrent Claim') RETURNING id",
@@ -5689,7 +5710,7 @@ Only create one unit of work per open coalescing key.
 mod workflow_dag_persistence_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn workflow_trigger_persists_compiled_dependency_edges(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('workflow-dag-persistence', 'Workflow DAG Persistence') RETURNING id",
@@ -5768,7 +5789,7 @@ mod workflow_dag_persistence_tests {
 mod governance_bootstrap_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn legacy_company_can_recover_first_owner_and_token_atomically(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('legacy-owner-recovery', 'Legacy Owner Recovery') RETURNING id",
@@ -5781,7 +5802,7 @@ mod governance_bootstrap_tests {
             Some(pool.clone()),
         );
 
-        let issued = issue_principal_token(
+        let issued = issue_principal_token_with_owner_recovery(
             State(state),
             Path(company_id),
             HeaderMap::new(),
@@ -5790,6 +5811,7 @@ mod governance_bootstrap_tests {
                 expires_in_hours: Some(24 * 30),
                 actor: Some("owner".into()),
             }),
+            true,
         )
         .await
         .expect("tokenless recovery seeds the first owner credential")
@@ -5814,7 +5836,7 @@ mod governance_bootstrap_tests {
         assert_eq!(authority, (true, 1));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn company_creation_bootstrap_seeds_owner_and_show_once_token(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('bootstrap-owner', 'Bootstrap Owner') RETURNING id",
@@ -5929,7 +5951,7 @@ mod governance_bootstrap_tests {
         assert_eq!(still_one, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_identity_bootstrap_rolls_back_the_new_company(pool: sqlx::PgPool) {
         let slug = "bootstrap-atomic-failure";
         let mut tx = pool.begin().await.expect("creation transaction");
@@ -5965,7 +5987,7 @@ mod governance_bootstrap_tests {
         assert!(!company_exists, "no identity-less company may survive");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_bootstrap_mints_exactly_one_owner_credential(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('bootstrap-concurrent', 'Bootstrap Concurrent') RETURNING id",
@@ -5998,7 +6020,7 @@ mod governance_bootstrap_tests {
         assert_eq!(counts, (1, 1, 0, (known_scopes().len() - 1) as i64));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn batch_import_bootstrap_seeds_owner_without_blocking_manual_mint(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('bootstrap-batch', 'Bootstrap Batch') RETURNING id",
@@ -6047,7 +6069,7 @@ mod authority_hardening_tests {
         })
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_role_cannot_write_company_delegations_directly(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('delegation-narrowing', 'Delegation Narrowing') RETURNING id",
@@ -6170,7 +6192,7 @@ mod authority_hardening_tests {
             .expect("reset role");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_role_cannot_disable_delegation_enforcement_directly(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('policy-narrowing', 'Policy Narrowing') RETURNING id",
@@ -6257,7 +6279,7 @@ mod authority_hardening_tests {
             .expect("reset role");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_role_cannot_write_company_principal_tokens_directly(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('token-narrowing', 'Token Narrowing') RETURNING id",
@@ -6396,7 +6418,7 @@ mod authority_hardening_tests {
             .expect("reset role");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn lifecycle_admin_rejects_claimed_actor_once_tokens_exist(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('authority-hardening', 'Authority Hardening') RETURNING id",
@@ -6456,7 +6478,7 @@ mod authority_hardening_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn forged_external_receipts_do_not_advance_the_halo_gate(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('halo-gate-forgery', 'Halo Gate Forgery') RETURNING id",
@@ -6532,7 +6554,7 @@ mod authority_hardening_tests {
         assert_eq!(resp["trailing_clean_streak"], json!(0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn worker_cannot_grant_delegation_authority(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('delegation-authority', 'Delegation Authority') RETURNING id",
@@ -6605,7 +6627,7 @@ mod authority_hardening_tests {
         assert_eq!(denied.0, StatusCode::FORBIDDEN);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn delegation_enforcement_requires_authenticated_principal(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name, metadata) VALUES ('delegation-authn', 'Delegation Authn', '{\"work_package_policy\":{\"enforce_delegation\":true}}') RETURNING id",
@@ -6639,7 +6661,7 @@ mod authority_hardening_tests {
         assert_eq!(denied.0, StatusCode::UNAUTHORIZED);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn inactive_principal_tokens_do_not_block_authority_recovery(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('token-recovery', 'Token Recovery') RETURNING id",
@@ -6672,7 +6694,7 @@ mod authority_hardening_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_worker_token_does_not_deadlock_owner_credential_recovery(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('worker-token-recovery', 'Worker Token Recovery') RETURNING id",
@@ -6724,7 +6746,7 @@ mod authority_hardening_tests {
         assert!(issued.0["token"].as_str().is_some());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn non_admin_named_operator_cannot_bootstrap_delegation(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('operator-sentinel', 'Operator Sentinel') RETURNING id",
@@ -6778,7 +6800,7 @@ mod authority_hardening_tests {
         assert_eq!(denied.0, StatusCode::FORBIDDEN);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bootstrap_ensures_named_owner_when_a_different_admin_exists(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('bootstrap-admin-only', 'Bootstrap Admin Only') RETURNING id",
@@ -6807,7 +6829,7 @@ mod authority_hardening_tests {
         assert_eq!(verified.map(|(_, p)| p).as_deref(), Some("owner"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_token_cannot_be_rotated(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('expired-rotation', 'Expired Rotation') RETURNING id",
@@ -6857,7 +6879,7 @@ mod authority_hardening_tests {
         ));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn inactive_grantor_invalidates_delegation(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('grantor-validity', 'Grantor Validity') RETURNING id",
@@ -6894,7 +6916,7 @@ mod authority_hardening_tests {
         assert_eq!(governance["delegation"]["mode"], "unscoped_bearer");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_delegation_must_be_expiring_and_unique(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('grant-uniqueness', 'Grant Uniqueness') RETURNING id",
@@ -7015,7 +7037,7 @@ mod signing_key_enrolment_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_enrolled_human_can_produce_an_attributable_event(pool: sqlx::PgPool) {
         let (company_id, headers) = owner_company(&pool, "enrol-human").await;
         let (signing, public) = keypair(71);
@@ -7077,7 +7099,7 @@ mod signing_key_enrolment_tests {
         assert_eq!(receipts, 1, "enrolment must be attributable too");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn enrolment_requires_an_authenticated_admin(pool: sqlx::PgPool) {
         // Enrolling a key mints the ability to author events as `principal`, so
         // an unauthenticated caller must not be able to manufacture an identity.
@@ -7101,7 +7123,7 @@ mod signing_key_enrolment_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_agent_key_must_name_a_real_active_agent(pool: sqlx::PgPool) {
         // Agent attribution points at a registry row, not a free-text label.
         let (company_id, headers) = owner_company(&pool, "enrol-ghost").await;
@@ -7121,7 +7143,7 @@ mod signing_key_enrolment_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unusable_key_material_is_refused_at_enrolment(pool: sqlx::PgPool) {
         let (company_id, headers) = owner_company(&pool, "enrol-malformed").await;
         let state = ConsoleState::new(
@@ -7139,7 +7161,7 @@ mod signing_key_enrolment_tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revocation_is_admin_gated_and_leaves_a_receipt(pool: sqlx::PgPool) {
         let (company_id, headers) = owner_company(&pool, "enrol-revoke").await;
         let (_, public) = keypair(74);
@@ -7319,7 +7341,7 @@ mod org_chart_authority_tests {
         found.is_some()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_manager_can_carve_a_grant_for_its_own_report(pool: sqlx::PgPool) {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-happy").await;
         let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
@@ -7371,7 +7393,7 @@ mod org_chart_authority_tests {
         assert!(resolves(&pool, company_id, "builder", SCOPE_TASKS).await);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_carve_out_can_widen_neither_scope_nor_lifetime(pool: sqlx::PgPool) {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-widen").await;
         let (exec, cos, mgr) = (a[0], a[1], a[2]);
@@ -7441,7 +7463,7 @@ mod org_chart_authority_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_grant_cannot_leave_the_grantors_subtree(pool: sqlx::PgPool) {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-subtree").await;
         let (exec, cos, mgr, other_builder) = (a[0], a[1], a[2], a[5]);
@@ -7509,7 +7531,7 @@ mod org_chart_authority_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoking_a_root_grant_collapses_everything_beneath_it(pool: sqlx::PgPool) {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-revoke").await;
         let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
@@ -7583,7 +7605,7 @@ mod org_chart_authority_tests {
         assert_eq!(leaf_status, "active");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_locking_and_preflight_paths_agree(pool: sqlx::PgPool) {
         // These were two hand-copied predicates before sub-delegation and are now one
         // SQL function behind a flag. Drift here does not fail loudly — it makes the
@@ -7665,7 +7687,7 @@ mod org_chart_authority_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_chart_and_the_chain_are_both_depth_bounded(pool: sqlx::PgPool) {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-depth").await;
         let (exec, cos, mgr, builder) = (a[0], a[1], a[2], a[3]);
@@ -7774,7 +7796,7 @@ mod org_chart_authority_tests {
         assert!(last_ok.is_some(), "the chain should have reached the cap");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn re_parenting_revokes_the_grants_it_invalidates(pool: sqlx::PgPool) {
         let (company_id, a) = org_chart_fixture(&pool, "subdel-reparent").await;
         let (exec, cos, mgr, builder, other_mgr) = (a[0], a[1], a[2], a[3], a[4]);

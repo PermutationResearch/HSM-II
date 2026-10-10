@@ -1548,7 +1548,7 @@ mod tests {
     /// The durable half of the design: guidance sent while no run is live
     /// stays pending, and the next run's drain claims it exactly once, with
     /// send and delivery as separate task-ledger facts.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_nudge_to_a_parked_task_is_claimed_by_the_next_run(pool: sqlx::PgPool) {
         let (company_id, task_id) = nudge_task(&pool).await;
         let nudge_id = send_nudge(
@@ -1596,7 +1596,7 @@ mod tests {
 
     /// The authority claim is verified against the spawn ledger, not trusted:
     /// a run that never spawned this task cannot nudge it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_unrelated_run_cannot_claim_parent_authority(pool: sqlx::PgPool) {
         let (company_id, task_id) = nudge_task(&pool).await;
         let refused = send_nudge(
@@ -1621,7 +1621,7 @@ mod tests {
 
     /// Bounded pending: beyond the cap the sender is refused loudly rather
     /// than guidance being silently dropped or state growing unbounded.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn pending_nudges_are_bounded_per_task(pool: sqlx::PgPool) {
         let (company_id, task_id) = nudge_task(&pool).await;
         for index in 0..MAX_PENDING_NUDGES_PER_TASK {
@@ -1649,7 +1649,7 @@ mod tests {
     }
 
     /// Redaction happens before the insert: the store never holds the secret.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_nudge_body_is_redacted_before_it_is_stored(pool: sqlx::PgPool) {
         let (company_id, task_id) = nudge_task(&pool).await;
         let secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -1809,7 +1809,7 @@ mod tests {
         assert_eq!(live_rx.recv().await.as_deref(), Some("still live"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn handler_revalidates_the_admitted_principal_before_delivery(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('run-steer-admission','Run steer admission') RETURNING id",

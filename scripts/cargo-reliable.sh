@@ -42,10 +42,9 @@ if [[ "${1:-}" == "test" || "${1:-}" == "t" ]]; then
   export CARGO_PROFILE_DEV_DEBUG=0
 
   if [[ "$(uname -s)" == "Darwin" ]]; then
-    # This wrapper adds -no_compact_unwind only to the root test link and
-    # delegates every other rustc invocation unchanged.  It is deliberately
-    # scoped to test commands so normal development/build wrapper behavior is
-    # preserved.
+    # Retain the compatibility wrapper entrypoint without altering platform
+    # unwind tables. Resource settings above and the watchdog below remain
+    # responsible for bounded test builds.
     export RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
     export CARGO_BUILD_RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
   fi

@@ -2087,7 +2087,7 @@ mod tests {
         assert_eq!(snapshot.executable_slots(), 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admission_snapshot_uses_immutable_agent_identity_and_surfaces_unresolved_spend(
         pool: PgPool,
     ) {
@@ -2196,7 +2196,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn linked_beads_scope_excludes_uncorrelated_company_tasks_before_limit(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('admission-linked-beads','Admission Linked Beads') RETURNING id",
@@ -2208,14 +2208,14 @@ mod tests {
         // were applied after the LIMIT instead of in the WHERE clause, this row
         // would consume the one requested slot and hide the bead-linked task.
         sqlx::query(
-            "INSERT INTO tasks(company_id,title,priority) VALUES($1,'Uncorrelated task',100)",
+            "INSERT INTO tasks(company_id,title,priority,display_number) VALUES($1,'Uncorrelated task',100,1)",
         )
         .bind(company_id)
         .execute(&pool)
         .await
         .unwrap();
         let bead_task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,priority) VALUES($1,'Bead-linked task',1) RETURNING id",
+            "INSERT INTO tasks(company_id,title,priority,display_number) VALUES($1,'Bead-linked task',1,2) RETURNING id",
         )
         .bind(company_id)
         .fetch_one(&pool)
@@ -2299,7 +2299,7 @@ mod lease_conflict_tests {
     /// The projection's two queries against the real lease ledger: an active
     /// exclusive lease appears; a refused second acquisition appears as a
     /// recent conflict; a foreign tenant sees neither.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn lease_ground_truth_projects_active_holds_and_conflicts_tenant_scoped(pool: PgPool) {
         let company_id = company(&pool).await;
         let other_company = company(&pool).await;
@@ -2387,7 +2387,7 @@ mod coordination_evidence_tests {
     /// The projection against the real channel ledger: send/ack/cursor ground
     /// truth aggregates per channel, an old unacknowledged message counts as
     /// overdue, no message body leaks, and a foreign tenant sees nothing.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn coordination_ground_truth_aggregates_acks_overdue_and_lag_tenant_scoped(pool: PgPool) {
         let company_id = company(&pool).await;
         let other_company = company(&pool).await;
@@ -2550,7 +2550,7 @@ mod selection_decision_tests {
         (decision_id, task_id, receipt_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn selection_decisions_project_the_score_explanation(pool: PgPool) {
         let company_id = company(&pool).await;
         seed_decision(&pool, company_id, 87).await;
@@ -2571,7 +2571,7 @@ mod selection_decision_tests {
         assert_eq!(row["recommendation"]["admit"], true);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn selection_decisions_are_tenant_scoped(pool: PgPool) {
         let company_id = company(&pool).await;
         seed_decision(&pool, company_id, 42).await;
@@ -2583,7 +2583,7 @@ mod selection_decision_tests {
             .is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn claim_handoffs_project_decision_to_operation(pool: PgPool) {
         let company_id = company(&pool).await;
         let (decision_id, task_id, receipt_id) = seed_decision(&pool, company_id, 91).await;
@@ -2675,7 +2675,7 @@ mod selection_decision_tests {
             .is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_evidence_projects_summaries_and_freshness(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id: Uuid = sqlx::query_scalar(
@@ -2861,7 +2861,7 @@ mod override_tests {
         .expect("database clock must advance");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn hold_then_release_derives_effective_state(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -2907,7 +2907,7 @@ mod override_tests {
         assert_eq!(ledger.len(), 2);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rollback_restores_the_state_before_the_override(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -2951,7 +2951,7 @@ mod override_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn task_lock_order_not_transaction_start_time_determines_effective_override(
         pool: PgPool,
     ) {
@@ -3088,7 +3088,7 @@ mod override_tests {
         assert_eq!(restored[0]["action"], "hold");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_override_can_be_rolled_back_only_once(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3112,7 +3112,7 @@ mod override_tests {
         assert!(second.is_err(), "an override is revertible at most once");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_rollback_cannot_itself_be_rolled_back(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3137,7 +3137,7 @@ mod override_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_override_ledger_is_append_only(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3158,7 +3158,7 @@ mod override_tests {
         assert!(deleted.is_err(), "an operator action is never erased");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn overrides_are_tenant_scoped(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3199,7 +3199,7 @@ mod override_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_receipt_backed_action_must_state_a_reason(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3279,7 +3279,7 @@ mod override_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_authenticated_worker_cannot_override_admission(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3316,7 +3316,7 @@ mod override_tests {
     /// Review finding AG-3: `role` on a model-backed agent is a job title, not
     /// authority. An authenticated agent wired to an adapter whose role reads
     /// `admin` is refused exactly like a worker.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_override_admission(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3351,7 +3351,7 @@ mod override_tests {
             .is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_owner_hold_is_receipt_backed_and_withholds_the_candidate(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3412,7 +3412,7 @@ mod override_tests {
         assert_eq!(duplicate.0, StatusCode::CONFLICT);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admission_task_lock_serializes_a_concurrent_operator_hold(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3516,7 +3516,7 @@ mod override_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn override_mutation_completes_with_one_database_connection(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3549,7 +3549,7 @@ mod override_tests {
         .expect("single-connection hold");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn releasing_a_candidate_that_is_not_held_is_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3578,7 +3578,7 @@ mod override_tests {
         assert_eq!(error.0, StatusCode::CONFLICT);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rollback_is_authenticated_and_reverts_the_hold(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3672,7 +3672,7 @@ mod override_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_rollback_cannot_reach_across_companies(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;
@@ -3717,7 +3717,7 @@ mod override_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_worker_cannot_set_the_model_gateway_policy(pool: PgPool) {
         let company_id = company(&pool).await;
         let headers = principal(
@@ -3747,7 +3747,7 @@ mod override_tests {
         assert_eq!(rows, 0, "a refused write leaves no policy row");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_owner_sets_the_llm_kill_switch_with_a_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         let headers = principal(&pool, company_id, "owner", "owner", "hsm_pt_gateway_owner").await;
@@ -3799,7 +3799,7 @@ mod override_tests {
 
     /// Review finding L1: the kill switch must reach live runs on every lane,
     /// and must not rewrite history on finished ones.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn engaging_the_kill_switch_cancels_live_runs_and_spares_finished_ones(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id, 1).await;

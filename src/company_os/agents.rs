@@ -10,7 +10,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -2367,37 +2367,106 @@ fn run_profile_from_row(row: &CompanyAgentRow, matched_as: &str) -> AgentRunProf
     }
 }
 
-/// Load an active `company_agents` row through the shared ambiguity-safe
-/// name/UUID resolver, then hydrate the profile by immutable identity.
+enum ActiveAgentResolution {
+    Resolved(CompanyAgentRow),
+    Ambiguous,
+    Missing,
+}
+
+struct ActiveAgentCandidate {
+    agent: CompanyAgentRow,
+    matched_name: bool,
+    exact_name: bool,
+    matched_id: bool,
+}
+
+async fn resolve_active_agent_snapshot(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_ref: &str,
+) -> Result<ActiveAgentResolution, sqlx::Error> {
+    let requested = agent_ref.trim();
+    if requested.is_empty() {
+        return Ok(ActiveAgentResolution::Missing);
+    }
+    let requested_id = Uuid::parse_str(requested).ok();
+    let rows = sqlx::query(
+        r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
+                  adapter_config, budget_monthly_cents, briefing, status, sort_order,
+                  created_at::text, updated_at::text,
+                  lower(name)=lower($2) AS matched_name,
+                  name=$2 AS exact_name,
+                  ($3::uuid IS NOT NULL AND id=$3) AS matched_id
+           FROM company_agents
+           WHERE company_id=$1 AND status='active'
+             AND (lower(name)=lower($2) OR id=$3)
+           ORDER BY CASE WHEN name=$2 THEN 0 ELSE 1 END,id"#,
+    )
+    .bind(company_id)
+    .bind(requested)
+    .bind(requested_id)
+    .fetch_all(pool)
+    .await?;
+    let mut candidates = Vec::with_capacity(rows.len());
+    for row in rows {
+        candidates.push(ActiveAgentCandidate {
+            matched_name: row.try_get("matched_name")?,
+            exact_name: row.try_get("exact_name")?,
+            matched_id: row.try_get("matched_id")?,
+            agent: CompanyAgentRow::from_row(&row)?,
+        });
+    }
+
+    let name_matches = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.matched_name)
+        .collect::<Vec<_>>();
+    let name_index = match name_matches.as_slice() {
+        [] => None,
+        [(index, _)] => Some(*index),
+        _ => match name_matches
+            .iter()
+            .find(|(_, candidate)| candidate.exact_name)
+        {
+            Some((index, _)) => Some(*index),
+            None => return Ok(ActiveAgentResolution::Ambiguous),
+        },
+    };
+    let id_index = candidates.iter().position(|candidate| candidate.matched_id);
+    let resolved_index = match (name_index, id_index) {
+        (Some(by_name), Some(by_id)) if by_name != by_id => {
+            return Ok(ActiveAgentResolution::Ambiguous);
+        }
+        (Some(by_name), _) => Some(by_name),
+        (None, Some(by_id)) => Some(by_id),
+        (None, None) => None,
+    };
+    Ok(match resolved_index {
+        Some(index) => ActiveAgentResolution::Resolved(candidates.swap_remove(index).agent),
+        None => ActiveAgentResolution::Missing,
+    })
+}
+
+/// Load an active `company_agents` row through one ambiguity-safe name/UUID
+/// snapshot. Ambiguous references remain unresolved.
 pub async fn load_active_agent_by_name_ci(
     pool: &PgPool,
     company_id: Uuid,
     name: &str,
 ) -> Result<Option<CompanyAgentRow>, sqlx::Error> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Ok(None);
-    }
-    let Some(identity) =
-        super::spend_identity::resolve_active_spend_agent(pool, company_id, name).await?
-    else {
-        return Ok(None);
-    };
-    sqlx::query_as::<_, CompanyAgentRow>(
-        r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
-                  adapter_config, budget_monthly_cents, briefing, status, sort_order,
-                  created_at::text, updated_at::text
-           FROM company_agents
-           WHERE company_id = $1 AND status = 'active' AND id = $2"#,
+    Ok(
+        match resolve_active_agent_snapshot(pool, company_id, name).await? {
+            ActiveAgentResolution::Resolved(agent) => Some(agent),
+            ActiveAgentResolution::Ambiguous | ActiveAgentResolution::Missing => None,
+        },
     )
-    .bind(company_id)
-    .bind(identity.id)
-    .fetch_optional(pool)
-    .await
 }
 
 /// Resolve an active checked-out agent first, then fall back to the task's
 /// owner persona if the checkout reference is missing or no longer resolves.
+/// An ambiguous case-folded checkout remains unresolved instead of silently
+/// changing the execution identity to the owner.
 pub async fn resolve_run_profile_for_task(
     pool: &PgPool,
     company_id: Uuid,
@@ -2406,8 +2475,12 @@ pub async fn resolve_run_profile_for_task(
 ) -> Result<AgentRunProfile, sqlx::Error> {
     let cr = checkout_ref.trim();
     if !cr.is_empty() {
-        if let Some(row) = load_active_agent_by_name_ci(pool, company_id, cr).await? {
-            return Ok(run_profile_from_row(&row, "checkout_ref"));
+        match resolve_active_agent_snapshot(pool, company_id, cr).await? {
+            ActiveAgentResolution::Resolved(agent) => {
+                return Ok(run_profile_from_row(&agent, "checkout_ref"));
+            }
+            ActiveAgentResolution::Ambiguous => return Ok(empty_run_profile()),
+            ActiveAgentResolution::Missing => {}
         }
     }
     if let Some(p) = owner_persona.map(str::trim).filter(|s| !s.is_empty()) {
@@ -3279,7 +3352,7 @@ mod authority_lifecycle_tests {
     /// is refused with a receipt; clearing it under a non-privileged role and
     /// then promoting through the role path reaches the same end state. The
     /// privileged-role trigger refuses the same write from the runtime role.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn clearing_a_model_backed_admins_adapter_requires_the_promotion_path(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let seed_model_admin = |name: &'static str| {
@@ -3382,7 +3455,7 @@ mod authority_lifecycle_tests {
         assert_eq!(demoted.rows_affected(), 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn builder_create_saves_paused_status_and_narrow_skills_together(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let mut body = create_body("weekly-assistant", "worker");
@@ -3420,7 +3493,7 @@ mod authority_lifecycle_tests {
         assert_eq!(receipt, "paused");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_non_owner_agent_cannot_be_created_without_a_runtime(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         for adapter_type in [None, Some("  ".to_string())] {
@@ -3448,7 +3521,7 @@ mod authority_lifecycle_tests {
         assert_eq!(stored, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn builder_agent_revision_fence_preserves_newer_edit_and_receipts_conflict(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let (_, Json(created)) = create_agent(
@@ -3522,7 +3595,7 @@ mod authority_lifecycle_tests {
         assert_eq!(legacy["agent"]["title"], "Unversioned client update");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn builder_can_clear_budget_and_manager_with_explicit_null(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let owner_id = sqlx::query_scalar::<_, Uuid>(
@@ -3570,7 +3643,7 @@ mod authority_lifecycle_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn hire_pack_materializes_roster_atomically_and_idempotently(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -3704,7 +3777,7 @@ mod authority_lifecycle_tests {
         assert_eq!(summary_after, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn workforce_authority_is_transactional_and_tasks_scope_cannot_escalate(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -3944,7 +4017,9 @@ mod authority_lifecycle_tests {
         action: &str,
     ) -> String {
         sqlx::query_scalar(
-            "SELECT payload->>'reason_code' FROM governance_events
+            "SELECT CASE WHEN action='company_agent_update_refused'
+                      THEN payload->>'reason_code'
+                      ELSE payload #>> '{detail,reason_code}' END FROM governance_events
              WHERE company_id=$1 AND action=$2 AND subject_id=$3
              ORDER BY created_at DESC LIMIT 1",
         )
@@ -3978,7 +4053,7 @@ mod authority_lifecycle_tests {
         .unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_is_not_remaining_authority_for_owner_demotion(pool: PgPool) {
         let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
         let owner_id = agent_id_named(&pool, company_id, "owner").await;
@@ -4023,7 +4098,7 @@ mod authority_lifecycle_tests {
         assert_eq!(agent_role_and_adapter(&pool, owner_id).await.0, "worker");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_is_not_remaining_authority_for_owner_deletion(pool: PgPool) {
         let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
         let owner_id = agent_id_named(&pool, company_id, "owner").await;
@@ -4056,7 +4131,7 @@ mod authority_lifecycle_tests {
 
     /// Wiring the last human owner to a model adapter removes its authority as
     /// surely as demoting it, even though `role` never changes.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn wiring_the_last_human_authority_to_a_model_adapter_is_refused(pool: PgPool) {
         let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
         let owner_id = agent_id_named(&pool, company_id, "owner").await;
@@ -4125,7 +4200,7 @@ mod authority_lifecycle_tests {
     /// still unfinished while the lock is held and finishes once it is
     /// released — a test that merely ran two futures concurrently would prove
     /// nothing, because it could not tell contention from luck.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authorized_lifecycle_changes_survive_concurrent_revocation(pool: PgPool) {
         // The company authority lock, byte-identical to lock_mutation_authority_tx.
         // If that statement ever changes, this test stops contending and the
@@ -4347,7 +4422,7 @@ mod authority_lifecycle_tests {
 
     /// Member-reserved tier: an admin keeps ordinary lifecycle authority but
     /// cannot grant owner/admin, change an owner's standing, or rebind a model.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_admin_cannot_take_member_reserved_agent_actions(pool: PgPool) {
         let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
         let (admin_token, admin_admission) = seed_admin(&pool, company_id).await;
@@ -4490,7 +4565,7 @@ mod authority_lifecycle_tests {
 
     /// Succession: with no active human owner, an admin may install a human
     /// agent as owner and nothing else.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_admin_installs_an_owner_only_during_a_vacancy(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -4537,7 +4612,7 @@ mod authority_lifecycle_tests {
 
     /// Review finding X2: pausing an agent must reach its live runs, not only
     /// future dispatch. Another agent's run is untouched.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn pausing_an_agent_requests_cancel_of_its_live_runs_only(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let seed_agent = |name: &'static str| {
@@ -4637,7 +4712,7 @@ mod authority_lifecycle_tests {
     /// to decode a NULL column value (sqlx 0.8.6 `PgValueRef::as_str`
     /// returns `UnexpectedNullError`), so GET .../tasks/:id/llm-context
     /// returned 500 for every company that had never set either value.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn llm_context_succeeds_for_a_company_with_no_context_markdown_or_hsmii_home(
         pool: PgPool,
     ) {

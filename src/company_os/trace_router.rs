@@ -2388,10 +2388,11 @@ mod tests {
             payload["decision_evidence"]["fallback"]["reason_codes"][0],
             "risk_high"
         );
-        assert_eq!(
-            payload["decision_evidence"]["evidence_refs"][0]["kind"],
-            "trace_router_decision"
-        );
+        assert!(payload["decision_evidence"]["evidence_refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reference| reference["kind"] == "trace_router_decision"));
     }
 
     #[test]

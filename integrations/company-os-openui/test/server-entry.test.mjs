@@ -10,25 +10,23 @@ function invoke(input) {
   assert.equal(child.status, 0, child.stderr);
   return JSON.parse(child.stdout);
 }
-test('packaged compiler requests authenticated company read before compiling', () => {
+test('packaged compiler keeps an ungrounded company compile inert', () => {
   const request = { operation: 'compile', companyId, source: 'root = Stack([Text("hello")]);' };
   const initial = invoke({ request });
-  assert.deepEqual(initial.call, { method: 'GET', path: ['companies', companyId, 'surfaces'] });
-  const completed = invoke({ request, responses: [{ call: initial.call, result: [] }] });
-  assert.equal(completed.result.document.root.props.children[0].props.text, 'hello');
+  assert.equal(initial.result.document.root.props.children[0].props.text, 'hello');
 });
 test('packaged compiler refuses forged transcripts and arbitrary binding IDs', () => {
   const request = { operation: 'compile', companyId, source: 'root = Stack([GroundedRecord("https://evil.example")]);' };
-  const call = invoke({ request }).call;
-  assert.match(invoke({ request, responses: [{call, result: []}] }).error, /Invalid/);
-  const forged = invoke({request, responses:[{call:{method:'GET',path:['other']},result:[]}]});
+  assert.match(invoke({ request }).error, /Invalid/);
+  const valid = { operation: 'compile', companyId, source: 'root = Stack([GroundedRecord("task:20000000-0000-4000-8000-000000000002")]);' };
+  const forged = invoke({request:valid, responses:[{call:{method:'GET',path:['other']},result:[]}]});
   assert.match(forged.error, /transcript mismatch/);
 });
 test('grounded records use tenant backend and expose only allowlisted fields', () => {
   const record = '20000000-0000-4000-8000-000000000002';
   const request = {operation:'compile',companyId,source:`root = Stack([GroundedRecord("task:${record}")]);`};
   const first = invoke({request}).call;
-  const responses = [{call:first,result:[]}];
+  const responses = [];
   const second = invoke({request,responses}).call;
   assert.deepEqual(second.path,['companies',companyId,'tasks',record]);
   responses.push({call:second,result:{title:'Task',state:'ready',secret:'DO NOT EXPOSE'}});

@@ -1748,7 +1748,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn per_call_check_refuses_over_the_daily_cap_and_ledgers_the_refusal(pool: PgPool) {
         let company_id = seed_company_with_gateway_policy(&pool, "per-call-cap", 1.0, false).await;
         let run_id = Uuid::new_v4();
@@ -1781,7 +1781,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn per_call_check_refuses_when_the_kill_switch_is_flipped_mid_run(pool: PgPool) {
         let company_id =
             seed_company_with_gateway_policy(&pool, "per-call-kill", 100.0, true).await;
@@ -1806,7 +1806,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn per_call_check_admits_under_the_cap_without_a_receipt(pool: PgPool) {
         let company_id = seed_company_with_gateway_policy(&pool, "per-call-ok", 100.0, false).await;
         let run_id = Uuid::new_v4();
@@ -1833,7 +1833,7 @@ mod tests {
             .is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn numeric_gateway_cost_resolves_the_canonical_receipt_procedure(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('gateway-numeric-binding','Gateway numeric binding') RETURNING id",
@@ -1889,7 +1889,7 @@ mod tests {
         assert_eq!(cost, 0.125);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn spawn_log_llm_gateway_event_is_awaitable_and_persists(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('gateway-awaitable-spend','Gateway awaitable spend') RETURNING id",

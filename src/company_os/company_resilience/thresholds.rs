@@ -729,7 +729,7 @@ mod tests {
         assert!(comparison_operator(&json!({"operator":"<"})).is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn all_configured_owner_families_project_and_record_idempotently(pool: PgPool) {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();

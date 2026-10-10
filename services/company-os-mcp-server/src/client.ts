@@ -863,8 +863,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         body.isStreaming = params.is_streaming === true;
       } else {
         body.runId = identity(params.run_id, "run_id");
-        if (typeof params.title !== "string" || !params.title.trim() || Buffer.byteLength(params.title, "utf8") > 256) {
-          throw new Error("publish requires a title of at most 256 UTF-8 bytes");
+        if (typeof params.title !== "string" || !params.title.trim() || Buffer.byteLength(params.title, "utf8") > 160) {
+          throw new Error("publish requires a title of at most 160 UTF-8 bytes");
         }
         const key = params.idempotency_key;
         if (!key?.trim() || key.length > 128 || /[\u0000-\u001f\u007f]/.test(key)) {

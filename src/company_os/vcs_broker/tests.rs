@@ -139,21 +139,31 @@ fn broker_protocol_rejects_path_shaped_agent_ids_and_capability_leaks() {
     assert!(debug.contains("[REDACTED]"));
 }
 
+fn current_test_peer_identity() -> (u32, u32) {
+    // Kernel peer credentials describe the caller, independently of the socket's group.
+    unsafe { (libc::geteuid(), libc::getegid()) }
+}
+
+fn current_test_peer_policy() -> VcsBrokerPeerPolicy {
+    let (uid, gid) = current_test_peer_identity();
+    VcsBrokerPeerPolicy::new(uid, gid).unwrap()
+}
+
 #[test]
 fn broker_accepts_only_the_configured_unix_peer_identity() {
     let (server, _client) = UnixStream::pair().unwrap();
-    let process = std::fs::metadata(".").unwrap();
-    let policy = VcsBrokerPeerPolicy::new(process.uid(), process.gid()).unwrap();
+    let process = current_test_peer_identity();
+    let policy = VcsBrokerPeerPolicy::new(process.0, process.1).unwrap();
 
     let verified = verify_broker_peer(&server, &policy).unwrap();
-    assert_eq!(verified.uid(), process.uid());
-    assert_eq!(verified.gid(), process.gid());
+    assert_eq!(verified.uid(), process.0);
+    assert_eq!(verified.gid(), process.1);
     assert_eq!(verified.pid(), unsafe { libc::getpid() } as u32);
     #[cfg(target_os = "macos")]
     assert!(verified.pid_version() > 0);
 
-    let wrong_uid = process.uid().checked_add(1).unwrap();
-    let wrong_policy = VcsBrokerPeerPolicy::new(wrong_uid, process.gid()).unwrap();
+    let wrong_uid = process.0.checked_add(1).unwrap();
+    let wrong_policy = VcsBrokerPeerPolicy::new(wrong_uid, process.1).unwrap();
     let error = verify_broker_peer(&server, &wrong_policy).unwrap_err();
     assert!(error.contains("peer identity is not authorized"));
 }
@@ -280,8 +290,15 @@ fn broker_control_handoff_requires_ack_and_remains_one_shot() {
 
 /// Shared with the `workspace_clone` child module's tests, which provision
 /// clones inside the same governed vault layout.
+fn align_fixture_owner_with_current_peer(path: &Path) {
+    let (uid, gid) = current_test_peer_identity();
+    std::os::unix::fs::chown(path, Some(uid), Some(gid))
+        .expect("fixture owner matches the kernel peer identity");
+}
+
 pub(crate) fn broker_vault_fixture() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
+    align_fixture_owner_with_current_peer(root.path());
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     for child in [
         "repositories",
@@ -299,6 +316,7 @@ pub(crate) fn broker_vault_fixture() -> tempfile::TempDir {
 
 fn broker_operator_fixture() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
+    align_fixture_owner_with_current_peer(root.path());
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     root
 }
@@ -914,7 +932,7 @@ async fn broker_daemon_restart_preserves_an_active_socket() {
     drop(first_runtime);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_daemon_continues_after_a_malformed_connection(pool: PgPool) {
     let operator = broker_operator_fixture();
     let vault_directory = broker_vault_fixture();
@@ -1618,12 +1636,12 @@ async fn issued_request_for_source_backend(
 
 fn verified_test_peer() -> super::VerifiedVcsBrokerPeer {
     let (server, _client) = UnixStream::pair().unwrap();
-    let process = std::fs::metadata(".").unwrap();
-    let policy = VcsBrokerPeerPolicy::new(process.uid(), process.gid()).unwrap();
+    let process = current_test_peer_identity();
+    let policy = VcsBrokerPeerPolicy::new(process.0, process.1).unwrap();
     verify_broker_peer(&server, &policy).unwrap()
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_authorizes_an_exact_active_capability(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-capability-valid").await)
@@ -1637,7 +1655,7 @@ async fn broker_authorizes_an_exact_active_capability(pool: PgPool) {
     assert_eq!(authorized.peer().uid(), verified_test_peer().uid());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_prepare_is_capability_scoped_and_durable(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-publication-prepare").await)
@@ -1692,7 +1710,7 @@ async fn broker_publication_prepare_is_capability_scoped_and_durable(pool: PgPoo
     assert_eq!(event_count, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_startup_recovery_holds_one_lock_and_lists_only_immutable_proof(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-startup-recovery-list").await,
@@ -1742,7 +1760,7 @@ async fn broker_startup_recovery_holds_one_lock_and_lists_only_immutable_proof(p
     assert!(!format!("{row:?}").contains(&"a".repeat(64)));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_startup_recovers_initial_crash_after_prepare_before_promotion(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-recover-initial-prepared").await,
@@ -1803,7 +1821,7 @@ async fn broker_startup_recovers_initial_crash_after_prepare_before_promotion(po
     assert_eq!(state, "completed");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_startup_recovers_successor_crash_after_prepare_before_swap(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-recover-successor-prepared").await,
@@ -1877,7 +1895,7 @@ async fn broker_startup_recovers_successor_crash_after_prepare_before_swap(pool:
     assert_eq!(state, "completed");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_startup_recovers_successor_crash_after_swap_before_ledger_publish(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-recover-successor-swapped").await,
@@ -1958,7 +1976,7 @@ async fn broker_startup_recovers_successor_crash_after_swap_before_ledger_publis
     assert_eq!(state, "completed");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_startup_resolves_unverified_published_commit_from_exact_filesystem_proof(
     pool: PgPool,
 ) {
@@ -2029,7 +2047,7 @@ async fn broker_startup_resolves_unverified_published_commit_from_exact_filesyst
     assert_eq!(row, ("completed".to_string(), 1, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_startup_completes_a_proven_published_ledger_row(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-recover-published-row").await,
@@ -2087,7 +2105,7 @@ async fn broker_startup_completes_a_proven_published_ledger_row(pool: PgPool) {
     assert_eq!(state, "completed");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_startup_marks_tampered_prepared_content_for_reconciliation(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-recover-tampered-prepared").await,
@@ -2156,7 +2174,7 @@ async fn broker_startup_marks_tampered_prepared_content_for_reconciliation(pool:
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_startup_resolves_unverified_completed_commit_from_exact_filesystem_proof(
     pool: PgPool,
 ) {
@@ -2230,7 +2248,7 @@ async fn broker_startup_resolves_unverified_completed_commit_from_exact_filesyst
     assert_eq!(row, ("completed".to_string(), 1, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_prepare_rechecks_capability_after_authorization(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-publication-revoked").await)
@@ -2280,7 +2298,7 @@ async fn broker_publication_prepare_rechecks_capability_after_authorization(pool
     assert_eq!(count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_ledger_records_published_then_completed(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-publication-complete").await)
@@ -2334,7 +2352,7 @@ async fn broker_publication_ledger_records_published_then_completed(pool: PgPool
     assert_eq!(events, vec!["prepared", "published", "completed"]);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_ledger_persists_reconciliation_evidence(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-publication-reconcile").await,
@@ -2390,7 +2408,7 @@ async fn broker_publication_ledger_persists_reconciliation_evidence(pool: PgPool
     assert_eq!(event.1.as_deref(), Some("post_swap_identity_ambiguous"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_prepare_resolves_a_lost_successful_commit(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-publication-lost-commit").await,
@@ -2440,7 +2458,7 @@ async fn broker_publication_prepare_resolves_a_lost_successful_commit(pool: PgPo
     assert_eq!(events, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_transition_resolves_a_lost_successful_commit(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-published-lost-commit").await,
@@ -2496,7 +2514,7 @@ async fn broker_publication_transition_resolves_a_lost_successful_commit(pool: P
     assert_eq!(events, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_transition_persists_unverified_commit_outcome(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-published-failed-commit").await,
@@ -2559,7 +2577,7 @@ async fn broker_publication_transition_persists_unverified_commit_outcome(pool: 
     assert_eq!(events, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_request_ids_are_globally_unique(pool: PgPool) {
     let definition = sqlx::query_scalar::<_, String>(
         r#"SELECT indexdef FROM pg_indexes
@@ -2574,7 +2592,7 @@ async fn broker_publication_request_ids_are_globally_unique(pool: PgPool) {
     assert!(definition.ends_with("USING btree (request_id)"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_publication_ledger_rejects_direct_runtime_insertion(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-publication-direct-dml").await,
@@ -2614,7 +2632,7 @@ async fn broker_publication_ledger_rejects_direct_runtime_insertion(pool: PgPool
         .contains("direct Company OS VCS ledger DML"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_governed_successor_couples_ledger_and_filesystem_boundaries(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-governed-successor").await)
@@ -2671,7 +2689,7 @@ async fn broker_governed_successor_couples_ledger_and_filesystem_boundaries(pool
     assert_eq!(row.4, Some(i64::try_from(receipt.retired_inode()).unwrap()));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_governed_initial_couples_ledger_before_exclusive_publication(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-governed-initial").await)
@@ -2718,7 +2736,7 @@ async fn broker_governed_initial_couples_ledger_before_exclusive_publication(poo
     assert_eq!(row.4, None);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_governed_initial_preserves_a_target_that_appears_before_rename(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-governed-initial-race").await,
@@ -2769,7 +2787,7 @@ async fn broker_governed_initial_preserves_a_target_that_appears_before_rename(p
     assert_eq!(row.1.as_deref(), Some("filesystem_publication_unverified"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_governed_initial_rejects_publication_parent_replacement(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-governed-parent-race").await)
@@ -2819,7 +2837,7 @@ async fn broker_governed_initial_rejects_publication_parent_replacement(pool: Pg
     assert_eq!(state, "reconciliation_required");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_governed_initial_rejects_prepared_root_replacement(pool: PgPool) {
     let request = VcsBrokerRequest::from_json(
         issued_request(&pool, "vcs-broker-governed-prepared-race").await,
@@ -2878,7 +2896,7 @@ async fn broker_governed_initial_rejects_prepared_root_replacement(pool: PgPool)
     assert_eq!(state, "reconciliation_required");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_rejects_a_foreign_capability_scope(pool: PgPool) {
     let mut value = issued_request(&pool, "vcs-broker-capability-foreign").await;
     value["authorization"]["agent_id"] = json!("foreign-agent");
@@ -2891,7 +2909,7 @@ async fn broker_rejects_a_foreign_capability_scope(pool: PgPool) {
     assert!(error.contains("invalid or expired"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_rejects_a_revoked_capability(pool: PgPool) {
     let value = issued_request(&pool, "vcs-broker-capability-revoked").await;
     let company_id = value["authorization"]["company_id"]
@@ -2920,7 +2938,7 @@ async fn broker_rejects_a_revoked_capability(pool: PgPool) {
     assert!(error.contains("invalid or expired"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_resolves_repository_source_only_from_authoritative_registration(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-source-authoritative").await)
@@ -2948,7 +2966,7 @@ async fn broker_resolves_repository_source_only_from_authoritative_registration(
     assert_eq!(source.backend(), VcsBackendKind::Git);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_repository_source_resolution_rechecks_revocation(pool: PgPool) {
     let request =
         VcsBrokerRequest::from_json(issued_request(&pool, "vcs-broker-source-revoked").await)
@@ -3752,7 +3770,7 @@ async fn broker_runs_pinned_jujutsu_with_private_store_and_working_copy() {
     assert_eq!(snapshot.change_id.as_deref(), Some(initialized.change_id()));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_provisioner_runs_real_git_to_a_completed_typed_receipt(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
     let source = source_parent.path().join("source");
@@ -3815,7 +3833,7 @@ async fn broker_provisioner_runs_real_git_to_a_completed_typed_receipt(pool: PgP
     assert_eq!(state, "completed");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_replays_a_completed_request_without_reopening_the_source(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
     let source = source_parent.path().join("source");
@@ -3966,7 +3984,7 @@ async fn broker_replays_a_completed_request_without_reopening_the_source(pool: P
     assert_eq!(state, "reconciliation_required");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_provisioner_runs_real_jujutsu_to_a_completed_typed_receipt(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
     let source = source_parent.path().join("source");
@@ -4036,7 +4054,7 @@ async fn broker_provisioner_runs_real_jujutsu_to_a_completed_typed_receipt(pool:
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_socket_dispatches_real_git_and_returns_completed_receipt(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
     let source = source_parent.path().join("source");
@@ -4072,8 +4090,7 @@ async fn broker_socket_dispatches_real_git_and_returns_completed_receipt(pool: P
     let socket_directory = broker_socket_directory();
     let socket_identity = std::fs::metadata(socket_directory.path()).unwrap();
     let socket = socket_directory.path().join("dispatch.sock");
-    let peer_policy =
-        VcsBrokerPeerPolicy::new(socket_identity.uid(), socket_identity.gid()).unwrap();
+    let peer_policy = current_test_peer_policy();
     let server = VcsBrokerServer::bind(
         &socket,
         socket_identity.uid(),
@@ -4100,7 +4117,7 @@ async fn broker_socket_dispatches_real_git_and_returns_completed_receipt(pool: P
     assert_eq!(response.error_class(), None);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_materializes_receipted_worker_edit_into_review_artifact(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
     let source = source_parent.path().join("source");
@@ -4153,6 +4170,7 @@ async fn broker_materializes_receipted_worker_edit_into_review_artifact(pool: Pg
         .await
         .unwrap();
     let published = published_parent.join(provision_response.workspace_slug().unwrap());
+    let expected_file_digest = hsm_hashline::file_digest(b"before\n");
     crate::company_os::workspace_hashline::governed_write_for_run(
         &pool,
         &published,
@@ -4162,7 +4180,7 @@ async fn broker_materializes_receipted_worker_edit_into_review_artifact(pool: Pg
         "rlm_repl",
         "payload.txt",
         "after\n",
-        None,
+        Some(&expected_file_digest),
     )
     .await
     .unwrap();
@@ -4216,7 +4234,7 @@ async fn broker_materializes_receipted_worker_edit_into_review_artifact(pool: Pg
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_checkpoint_and_restore_round_trip_failed_execute(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
     let source = source_parent.path().join("source");
@@ -4396,7 +4414,7 @@ async fn broker_checkpoint_and_restore_round_trip_failed_execute(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_socket_returns_a_redacted_error_when_pinned_backend_is_unavailable(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
     let source = source_parent.path().join("source");
@@ -4437,8 +4455,7 @@ async fn broker_socket_returns_a_redacted_error_when_pinned_backend_is_unavailab
     let socket_directory = broker_socket_directory();
     let socket_identity = std::fs::metadata(socket_directory.path()).unwrap();
     let socket = socket_directory.path().join("dispatch-error.sock");
-    let peer_policy =
-        VcsBrokerPeerPolicy::new(socket_identity.uid(), socket_identity.gid()).unwrap();
+    let peer_policy = current_test_peer_policy();
     let server = VcsBrokerServer::bind(
         &socket,
         socket_identity.uid(),
@@ -4472,6 +4489,7 @@ async fn broker_socket_returns_a_redacted_error_when_pinned_backend_is_unavailab
 
 fn broker_socket_directory() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
+    align_fixture_owner_with_current_peer(directory.path());
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o710)).unwrap();
     directory
 }
@@ -4611,7 +4629,7 @@ fn broker_client_response_timeout_override_remains_bounded() {
     assert!(excessive.contains("outside the bounded range"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_service_receives_only_a_peer_and_capability_authorized_request(pool: PgPool) {
     let value = issued_request(&pool, "vcs-broker-service-authorized").await;
     let expected_request_id = value["request_id"]
@@ -4620,8 +4638,8 @@ async fn broker_service_receives_only_a_peer_and_capability_authorized_request(p
         .parse::<Uuid>()
         .unwrap();
     let (mut server, mut client) = UnixStream::pair().unwrap();
-    let process = std::fs::metadata(".").unwrap();
-    let policy = VcsBrokerPeerPolicy::new(process.uid(), process.gid()).unwrap();
+    let process = current_test_peer_identity();
+    let policy = VcsBrokerPeerPolicy::new(process.0, process.1).unwrap();
     let mut wire = serde_json::to_vec(&value).unwrap();
     wire.push(b'\n');
     client.write_all(&wire).unwrap();
@@ -4635,7 +4653,7 @@ async fn broker_service_receives_only_a_peer_and_capability_authorized_request(p
     assert_eq!(envelope.request().request_id, expected_request_id);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_authorization_uses_the_captured_peer_after_control_eof(pool: PgPool) {
     let value = issued_request(&pool, "vcs-broker-captured-peer").await;
     let expected_request_id = value["request_id"]
@@ -4644,8 +4662,8 @@ async fn broker_authorization_uses_the_captured_peer_after_control_eof(pool: PgP
         .parse::<Uuid>()
         .unwrap();
     let (mut server, mut client) = UnixStream::pair().unwrap();
-    let process = std::fs::metadata(".").unwrap();
-    let policy = VcsBrokerPeerPolicy::new(process.uid(), process.gid()).unwrap();
+    let process = current_test_peer_identity();
+    let policy = VcsBrokerPeerPolicy::new(process.0, process.1).unwrap();
     let captured_peer = verify_broker_peer(&server, &policy).unwrap();
     let mut wire = serde_json::to_vec(&value).unwrap();
     wire.push(b'\n');
@@ -4662,11 +4680,11 @@ async fn broker_authorization_uses_the_captured_peer_after_control_eof(pool: PgP
     assert_eq!(envelope.authorization().peer(), captured_peer);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_service_rejects_an_oversized_frame_before_authorization(pool: PgPool) {
     let (mut server, mut client) = UnixStream::pair().unwrap();
-    let process = std::fs::metadata(".").unwrap();
-    let policy = VcsBrokerPeerPolicy::new(process.uid(), process.gid()).unwrap();
+    let process = current_test_peer_identity();
+    let policy = VcsBrokerPeerPolicy::new(process.0, process.1).unwrap();
     let writer = std::thread::spawn(move || {
         let _ = client.write_all(&vec![b'x'; 20 * 1024]);
         let _ = client.write_all(b"\n");
@@ -4688,7 +4706,7 @@ fn broker_server_refuses_to_replace_a_stale_socket() {
     let socket = directory.path().join("stale.sock");
     let _stale = UnixListener::bind(&socket).unwrap();
     let before = std::fs::symlink_metadata(&socket).unwrap();
-    let peer_policy = VcsBrokerPeerPolicy::new(identity.uid(), identity.gid()).unwrap();
+    let peer_policy = current_test_peer_policy();
 
     let error =
         VcsBrokerServer::bind(&socket, identity.uid(), identity.gid(), peer_policy).unwrap_err();
@@ -4698,12 +4716,12 @@ fn broker_server_refuses_to_replace_a_stale_socket() {
     assert_eq!(before.ino(), after.ino());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_server_accepts_and_authorizes_one_client_frame(pool: PgPool) {
     let directory = broker_socket_directory();
     let identity = std::fs::metadata(directory.path()).unwrap();
     let socket = directory.path().join("server.sock");
-    let peer_policy = VcsBrokerPeerPolicy::new(identity.uid(), identity.gid()).unwrap();
+    let peer_policy = current_test_peer_policy();
     let server =
         VcsBrokerServer::bind(&socket, identity.uid(), identity.gid(), peer_policy).unwrap();
     let request =
@@ -4722,12 +4740,12 @@ async fn broker_server_accepts_and_authorizes_one_client_frame(pool: PgPool) {
     assert_eq!(envelope.request().request_id, expected_request_id);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_server_rejects_the_legacy_direct_request_transport(pool: PgPool) {
     let directory = broker_socket_directory();
     let identity = std::fs::metadata(directory.path()).unwrap();
     let socket = directory.path().join("legacy-direct.sock");
-    let peer_policy = VcsBrokerPeerPolicy::new(identity.uid(), identity.gid()).unwrap();
+    let peer_policy = current_test_peer_policy();
     let server =
         VcsBrokerServer::bind(&socket, identity.uid(), identity.gid(), peer_policy).unwrap();
     let mut client = UnixStream::connect(&socket).unwrap();
@@ -4738,7 +4756,7 @@ async fn broker_server_rejects_the_legacy_direct_request_transport(pool: PgPool)
     assert!(error.contains("direct request protocol is forbidden"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_admin_completed_proof_is_narrow_and_not_broker_read_authority(pool: PgPool) {
     let (owner, security_definer, volatility, definition): (String, bool, String, String) =
             sqlx::query_as(
@@ -4775,7 +4793,7 @@ async fn broker_admin_completed_proof_is_narrow_and_not_broker_read_authority(po
     assert!(!definition.contains("source_root"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_login_is_locked_down_to_only_the_broker_role(pool: PgPool) {
     let attributes = sqlx::query_as::<_, (bool, bool, bool, bool, bool, bool, bool, i32)>(
         r#"SELECT rolcanlogin, rolinherit, rolsuper, rolcreatedb,

@@ -2369,7 +2369,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
     /// The receipt names the run that asked. Before this the request carried
     /// `provenance.run_id`, dropped it before the arbitrator, and the receipt
     /// table had no column for it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admission_receipt_is_bound_to_the_requesting_run(pool: PgPool) {
         let company_id = admission_test_company(&pool, "memory-admission-run-binding").await;
         let run_id: Uuid = sqlx::query_scalar(
@@ -2398,7 +2398,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
         assert_eq!(bound, vec![Some(run_id), None]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admission_receipt_merges_exact_duplicate_without_raw_body(pool: PgPool) {
         let company_id = admission_test_company(&pool, "memory-admission-merge").await;
         let secret = "unique-body-that-must-not-enter-receipt";
@@ -2446,7 +2446,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
     /// F4 fix: a caller-supplied source string can no longer purchase
     /// authority. A free-text "ledger" claim neither supersedes a governed
     /// fact nor blocks the governed pipeline from superseding afterwards.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn self_asserted_ledger_source_cannot_poison_or_block_supersession(pool: PgPool) {
         let company_id = admission_test_company(&pool, "admission-authority-forgery").await;
         let incumbent = write_memory(
@@ -2516,7 +2516,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn trusted_same_key_write_atomically_supersedes_and_links(pool: PgPool) {
         let company_id = admission_test_company(&pool, "memory-admission-supersede").await;
         let first = write_memory(
@@ -2574,7 +2574,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
     /// The structured-opposition arm must not disturb the two decisions that
     /// already defend the same-key path: an identical rewrite still merges, and
     /// a same-key change with no opposing field still supersedes.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn structured_detection_leaves_merge_and_supersede_paths_intact(pool: PgPool) {
         let company_id = admission_test_company(&pool, "admission-structured-neutral").await;
         let mut first = governed_entity_request(company_id, "Invoice 91 is open");
@@ -2609,7 +2609,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
     /// The slice's reason for existing: a same-key write whose structured
     /// fields contradict the incumbent is quarantined for review instead of
     /// silently superseding it, with no writer tag involved anywhere.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn untagged_structured_opposition_quarantines_instead_of_superseding(pool: PgPool) {
         let company_id = admission_test_company(&pool, "admission-structured-opposition").await;
         let mut incumbent = governed_entity_request(company_id, "Invoice 91 is open");
@@ -2694,7 +2694,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
     /// Quarantine holds a claim for review; rejection refuses malformed input.
     /// Only the first is worth retaining, so a rejected write must not leave a
     /// row for a human to adjudicate.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rejected_writes_are_not_held_for_review(pool: PgPool) {
         let company_id = admission_test_company(&pool, "admission-reject-no-hold").await;
         let parent = write_memory(
@@ -2730,7 +2730,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
     /// A writer's explicit assertion outranks the field heuristic: the same
     /// opposing-field write tagged as an obvious conflict takes the contradict
     /// path (storing both facts and linking them) rather than quarantining.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn writer_obvious_tag_outranks_the_structured_heuristic(pool: PgPool) {
         let company_id = admission_test_company(&pool, "admission-structured-tag-wins").await;
         let mut incumbent = governed_entity_request(company_id, "Invoice 91 is open");
@@ -2775,7 +2775,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
         assert_eq!(edge_metadata.as_deref(), Some("memory_admission"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn borrowed_denial_rolls_back_outer_effects_but_persists_one_receipt(pool: PgPool) {
         let company_id = admission_test_company(&pool, "memory-admission-durable-denial").await;
         write_memory(
@@ -2846,7 +2846,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
         assert_eq!(held.2, "ambiguous_contradiction_requires_review");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn consolidation_persists_verified_lineage_and_derives_edges(pool: PgPool) {
         let company_id = admission_test_company(&pool, "memory-consolidation-lineage").await;
         let parent_a = write_memory(
@@ -2907,7 +2907,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
         assert_eq!(parent_latest, vec![true, true]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn consolidation_rejects_foreign_parent_and_keeps_durable_receipt(pool: PgPool) {
         let company_id = admission_test_company(&pool, "memory-consolidation-local").await;
         let foreign_company = admission_test_company(&pool, "memory-consolidation-foreign").await;
@@ -3046,7 +3046,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
     }
 
     /// Successful execution does not prove every claim in a final model reply.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn task_completions_remain_candidates_until_evidence_review(pool: PgPool) {
         let company_id = admission_test_company(&pool, "memory-task-candidate").await;
         let task_id = Uuid::new_v4();

@@ -1835,7 +1835,7 @@ mod tests {
         assert!(error.contains("governed workspace slug"), "{error}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bound_branch_capability_is_exact_and_idempotent(pool: PgPool) {
         let company_id = company(&pool, "bound-branch-capability").await;
         let parent_task: Uuid = sqlx::query_scalar(
@@ -2040,7 +2040,7 @@ mod tests {
         assert!(error.to_string().contains("exact canonical run binding"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn preparation_is_idempotent_and_binding_requires_exact_canonical_identity(pool: PgPool) {
         let company_id = company(&pool, "fork-execution-preparation").await;
         let parent_task: Uuid = sqlx::query_scalar(
@@ -2356,7 +2356,7 @@ mod tests {
         assert_eq!(terminal_receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mismatched_generation_stays_dispatching_then_fails_once(pool: PgPool) {
         let company_id = company(&pool, "fork-execution-failure").await;
         let parent_task: Uuid = sqlx::query_scalar(
@@ -2452,7 +2452,7 @@ mod tests {
         .expect("failure retry"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn dispatching_retry_is_refused_after_gate_settlement(pool: PgPool) {
         let company_id = company(&pool, "fork-execution-gate-fence").await;
         let parent_task: Uuid = sqlx::query_scalar(

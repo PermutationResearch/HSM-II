@@ -1,7 +1,8 @@
-import { components, libraryVersion } from './library.mjs';
-import { bindingSchema } from './forms.mjs';
+import { components, libraryVersion } from './catalog.mjs';
+import { bindingSchema } from './schemas.mjs';
 import { validateVisual, MAX_SOURCE_BYTES } from './validate.mjs';
 const catalog = new Map(components.map(c=>[c.name,c]));
+export const MAX_GROUNDED_BINDINGS = 32;
 function onlyKeys(value,keys) { if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key=>!keys.includes(key))) throw new Error('Invalid compiled visual'); }
 export function validateCompiled(document) {
   if (new TextEncoder().encode(JSON.stringify(document)).length>MAX_SOURCE_BYTES) throw new Error('Compiled visual exceeds limit');
@@ -31,12 +32,24 @@ export function validateCompiled(document) {
 export async function compileVisual(response,{isStreaming=false,resolveBinding}={}) {
   const parsed=validateVisual(response,isStreaming);
   const bindings=Object.create(null);
+  const pendingBindings=new Map();
+  const resolveBindingOnce=async bindingId => {
+    let pending=pendingBindings.get(bindingId);
+    if (!pending) {
+      if (pendingBindings.size >= MAX_GROUNDED_BINDINGS) throw new Error('Visual uses too many grounded records');
+      pending=Promise.resolve(resolveBinding(bindingId)).then(value=>bindingSchema.parse(value));
+      pendingBindings.set(bindingId,pending);
+    }
+    const value=await pending;
+    bindings[bindingId]=value;
+    return value;
+  };
   const copy=async(node,path)=>{
     if(!node) return null;
     const props=JSON.parse(JSON.stringify(node.props));
     if(node.typeName==='GroundedRecord') {
       if(typeof resolveBinding!=='function') throw new Error('Grounded binding resolver required');
-      if(!Object.hasOwn(bindings,props.bindingId)) bindings[props.bindingId]=bindingSchema.parse(await resolveBinding(props.bindingId));
+      await resolveBindingOnce(props.bindingId);
     }
     if(props.children) props.children=await Promise.all(node.props.children.map((child,i)=>copy(child,`${path}.children.${i}`)));
     return {key:path,typeName:node.typeName,props};

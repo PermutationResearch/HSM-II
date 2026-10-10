@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::generate_proposals;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn deterministic_generation_persists_the_weakest_valid_selection_receipt(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('si-weakness','SI Weakness') RETURNING id",

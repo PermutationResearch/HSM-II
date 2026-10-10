@@ -682,7 +682,7 @@ mod tests {
         dir
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn plan_and_apply_import_roster_and_skills(pool: PgPool) {
         let home = scratch("ok");
         seed_pack(&home, false);
@@ -732,7 +732,7 @@ mod tests {
 
     /// The import used to write each agent on its own connection, so a roster that failed halfway
     /// left the successfully inserted agents behind. Phase B is now one transaction.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_import_leaves_no_partial_roster(pool: PgPool) {
         let home = scratch("orphan");
         seed_pack(&home, true);

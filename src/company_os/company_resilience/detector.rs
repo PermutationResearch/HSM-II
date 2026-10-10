@@ -266,9 +266,8 @@ async fn reconcile_policy(
     .max();
     let cooldown_clear = latest_opened_at
         .is_none_or(|opened| as_of - opened >= Duration::seconds(policy.cooldown_seconds));
-    let should_open = persisted
-        && cooldown_clear
-        && open_count < i64::from(policy.max_open_episodes);
+    let should_open =
+        persisted && cooldown_clear && open_count < i64::from(policy.max_open_episodes);
 
     let mut episode_id = state.as_ref().and_then(|prior| prior.last_episode_id);
     let mut episode_opened_at = state
@@ -470,7 +469,7 @@ pub(crate) async fn reconcile_overshoot_observations(
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approved_persistent_detector_opens_only_observed_evidence(pool: PgPool) {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
@@ -671,7 +670,7 @@ mod tests {
     /// this. This test pins both halves under the real runtime role: the old query returns
     /// nothing, and the fixed query (discovering companies through `companies`, which has RLS
     /// disabled, same as `control_liveness::canary_tick`) finds the company.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn discovery_query_is_not_blocked_by_forced_rls_without_tenant_context(pool: PgPool) {
         let company_id = Uuid::new_v4();
         sqlx::query(

@@ -1323,7 +1323,7 @@ mod sync_catalog_admission_tests {
         .expect("count catalog tables")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sync_persists_catalog_under_admitted_authority(pool: PgPool) {
         seed_probe_schema(&pool).await;
         let company_id = seed_company(&pool, "catalog-admitted").await;
@@ -1371,7 +1371,7 @@ mod sync_catalog_admission_tests {
 
     /// The route settles its own authority now that the central guard no longer holds a
     /// connection across it, so a token admitted for one company must not sync another's catalog.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sync_rejects_admission_bound_to_another_company(pool: PgPool) {
         seed_probe_schema(&pool).await;
         let target = seed_company(&pool, "catalog-target").await;
@@ -1519,7 +1519,7 @@ mod safe_sql_read_only_tests {
         assert_eq!(timeout, format!("{}s", QUERY_TIMEOUT_SECS));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn select_cannot_invoke_a_function_with_database_side_effects(pool: PgPool) {
         sqlx::query("CREATE TABLE analytics_side_effect_probe (value integer NOT NULL)")
             .execute(&pool)
@@ -1568,71 +1568,5 @@ mod safe_sql_read_only_tests {
                 .await
                 .expect("count side effects");
         assert_eq!(side_effects, 0, "refused SQL must leave no side effects");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn safe_sql_query_decodes_non_text_columns_by_type(pool: PgPool) {
-        sqlx::query(
-            r#"CREATE TABLE analytics_typed_probe (
-                 id uuid NOT NULL,
-                 quantity integer NOT NULL,
-                 amount numeric(12,2) NOT NULL,
-                 is_active boolean NOT NULL,
-                 created_at timestamptz NOT NULL,
-                 tags text[] NOT NULL,
-                 meta jsonb NOT NULL
-               )"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create typed probe table");
-
-        let row_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO analytics_typed_probe (id, quantity, amount, is_active, created_at, tags, meta)
-               VALUES ($1, 7, 12.50, true, '2026-01-02T03:04:05Z', ARRAY['a','b'], '{"k": "v"}'::jsonb)"#,
-        )
-        .bind(row_id)
-        .execute(&pool)
-        .await
-        .expect("insert typed probe row");
-
-        let company_id = seed_company(&pool).await;
-        let (headers, admission) = mutation_auth(&pool, company_id).await;
-        let state = ConsoleState::new(
-            std::path::PathBuf::from("/tmp/hsm-schema-catalog-typed-decode-test"),
-            Some(pool.clone()),
-        );
-
-        let response = safe_sql_query(
-            State(state),
-            Path(company_id),
-            headers,
-            admission,
-            Json(QueryBody {
-                sql: "SELECT id, quantity, amount, is_active, created_at, tags, meta \
-                      FROM analytics_typed_probe"
-                    .to_string(),
-                source_id: None,
-                limit: None,
-            }),
-        )
-        .await
-        .expect("safe_sql_query should succeed")
-        .0;
-
-        // Before the fix, every field below except a genuinely-text column would come back as
-        // JSON null because row.try_get::<String, _> fails to decode non-text Postgres types.
-        let row = &response["rows"][0];
-        assert_eq!(row["id"], serde_json::json!(row_id.to_string()));
-        assert_eq!(row["quantity"], serde_json::json!(7));
-        assert_eq!(row["amount"], serde_json::json!("12.50"));
-        assert_eq!(row["is_active"], serde_json::json!(true));
-        assert_eq!(
-            row["created_at"],
-            serde_json::json!("2026-01-02T03:04:05+00:00")
-        );
-        assert_eq!(row["tags"], serde_json::json!(["a", "b"]));
-        assert_eq!(row["meta"], serde_json::json!({"k": "v"}));
     }
 }

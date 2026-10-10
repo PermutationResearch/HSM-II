@@ -630,9 +630,9 @@ mod tests {
 
     #[test]
     fn qualification_reconciliation_descriptor_is_loopback_only() {
-        let descriptor = json!({
+        let mut descriptor = json!({
             "mode":"operation_lookup_v1",
-            "base_url":"https://contractor.example.com",
+            "base_url":"http://contractor.example.com",
             "path":"/assignments/{operation_id}",
             "method":"GET",
             "operation_id_arg":"operation_id",
@@ -645,10 +645,16 @@ mod tests {
             .expect_err("non-loopback reconciliation must be refused");
 
         assert!(refusal.contains("numeric loopback"));
+        descriptor["base_url"] = json!("https://127.0.0.1");
+        assert!(validate_reconciliation_descriptor(&descriptor).is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn uncertain_assignment_is_reconciled_by_get_without_redispatch(pool: sqlx::PgPool) {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_test_writer()
+            .try_init();
         let requests = Arc::new(Mutex::new(Vec::<(Method, String)>::new()));
         let served_requests = Arc::clone(&requests);
         let app = Router::new().route(
@@ -694,6 +700,7 @@ mod tests {
         .await
         .expect("accepted provider observation should settle the uncertain execution");
         server.abort();
+        let _ = server.await;
 
         let replay = reconcile_execution(
             State(state),
@@ -771,7 +778,140 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn receipt_failure_rolls_back_settlement_and_allows_a_retry(pool: sqlx::PgPool) {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_test_writer()
+            .try_init();
+        let requests = Arc::new(Mutex::new(Vec::<(Method, String)>::new()));
+        let served_requests = Arc::clone(&requests);
+        let app = Router::new().route(
+            "/assignments/:operation_id",
+            axum::routing::any(move |method: Method, Path(operation_id): Path<String>| {
+                let requests = Arc::clone(&served_requests);
+                async move {
+                    requests
+                        .lock()
+                        .unwrap()
+                        .push((method, operation_id.clone()));
+                    Json(json!({"operation_id":operation_id,"state":"accepted"}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) \
+             VALUES('qualification-reconcile-rollback','Qualification reconcile GET') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let operation_id = "contractor-assignment-001";
+        let execution_id =
+            seed_uncertain_execution(&pool, company_id, &base_url, operation_id).await;
+        let headers = owner_headers(&pool, company_id).await;
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+
+        let before: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(execution) FROM company_tool_executions execution WHERE id=$1",
+        )
+        .bind(execution_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let events_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_tool_execution_events WHERE execution_id=$1",
+        )
+        .bind(execution_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(r#"CREATE FUNCTION reject_reconciliation_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.action='authored_tool_effect_reconciled' THEN
+                    RAISE EXCEPTION 'forced reconciliation receipt failure';
+                END IF;
+                RETURN NEW;
+            END $$"#).execute(&pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER reject_reconciliation_receipt BEFORE INSERT ON governance_events_stored FOR EACH ROW EXECUTE FUNCTION reject_reconciliation_receipt()")
+            .execute(&pool).await.unwrap();
+        let admission = super::super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "qualification-owner".into(),
+            platform_authority: false,
+        };
+        let refusal = reconcile_execution(
+            State(state.clone()),
+            Path((company_id, execution_id)),
+            headers.clone(),
+            Extension(admission.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refusal.0, StatusCode::INTERNAL_SERVER_ERROR);
+        let after: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(execution) FROM company_tool_executions execution WHERE id=$1",
+        )
+        .bind(execution_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after.0, before.0,
+            "receipt failure must roll back the entire execution projection"
+        );
+        let events_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_tool_execution_events WHERE execution_id=$1",
+        )
+        .bind(execution_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            events_after, events_before,
+            "receipt failure must roll back the transition event"
+        );
+        let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_tool_effect_reconciled' AND subject_id=$2")
+            .bind(company_id).bind(execution_id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(receipts, 0);
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            &[(Method::GET, operation_id.to_string())]
+        );
+        sqlx::query("DROP TRIGGER reject_reconciliation_receipt ON governance_events_stored")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION reject_reconciliation_receipt()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let Json(retried) = reconcile_execution(
+            State(state),
+            Path((company_id, execution_id)),
+            headers,
+            Extension(admission),
+        )
+        .await
+        .expect("the same uncertain execution can settle after receipt persistence recovers");
+        assert_eq!(retried["execution"]["status"], "success");
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            &[
+                (Method::GET, operation_id.to_string()),
+                (Method::GET, operation_id.to_string()),
+            ],
+            "both attempts only observe the provider and never redispatch a mutation"
+        );
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cross_tenant_reconciliation_is_refused_before_provider_io(pool: sqlx::PgPool) {
         let owner_company: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) \

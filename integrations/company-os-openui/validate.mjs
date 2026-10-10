@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
-import { createParser } from "@openuidev/react-lang";
-import { components, library } from "./library.mjs";
+import { createParser } from "@openuidev/lang-core";
+import { components, library } from "./catalog.mjs";
 
 export const MAX_SOURCE_BYTES = 256 * 1024;
 const byName = new Map(components.map(component => [component.name, component]));

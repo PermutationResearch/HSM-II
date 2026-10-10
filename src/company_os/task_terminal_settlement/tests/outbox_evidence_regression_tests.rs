@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn terminal_outbox_projection_is_immutable_and_company_cascade_survives(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-outbox-cascade").await;
     let bead_id = "hsm-terminal-outbox-cascade";

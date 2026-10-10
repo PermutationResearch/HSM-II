@@ -664,7 +664,7 @@ mod tests {
         assert!(receipt.binding_digest.starts_with("sha256:"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn should_join_every_agentchat_terminal_event_to_one_durable_run(
         sqlx_pool: sqlx::PgPool,
     ) {
@@ -766,7 +766,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_chat_settlement_fails_closed_for_wrong_surface_or_second_terminal(
         sqlx_pool: sqlx::PgPool,
     ) {

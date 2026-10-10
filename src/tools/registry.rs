@@ -6187,7 +6187,7 @@ mod tests {
         assert!(result.output.result.contains("hello"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn company_private_tool_cycle_checkpoint_wraps_real_execution_and_rejects_unbound_calls(
         pool: sqlx::PgPool,
     ) {
@@ -6451,6 +6451,23 @@ mod tests {
             ) if response == "retrieved capable response"
         ));
         assert_eq!(capable_calls.load(Ordering::SeqCst), 1);
+        // Each phase owns a different implementation of the canonical write tool.
+        let mutation_test_config = registry.test_config.clone();
+        let fresh_private_registry = || {
+            let mut phase = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+            phase.test_config.clone_from(&mutation_test_config);
+            phase.set_private_tool_cycle_journal_scope(
+                crate::company_os::tool_cycle_journal::ToolCycleJournalRunScope::new(
+                    pool.clone(),
+                    company_id,
+                    Some(task_id),
+                    run_id,
+                    "registry-session",
+                )
+                .expect("valid isolated phase scope"),
+            );
+            phase
+        };
 
         let replay_scope = crate::company_os::tool_cycle_journal::ToolCycleJournalRunScope::new(
             pool.clone(),
@@ -6498,15 +6515,16 @@ mod tests {
             .await
             .expect("persist completed call result");
         let replayed_tool_executions = Arc::new(AtomicUsize::new(0));
-        registry.register(Arc::new(JournalDroppingWriteTool {
+        let mut replay_registry = fresh_private_registry();
+        replay_registry.register(Arc::new(JournalDroppingWriteTool {
             pool: pool.clone(),
             executions: replayed_tool_executions.clone(),
         }));
-        registry.init_task_state("resume-replay-budget", 7, 0);
-        registry
+        replay_registry.init_task_state("resume-replay-budget", 7, 0);
+        replay_registry
             .bind_private_tool_cycle_call(&replay_call_id, 6)
             .expect("bind completed replay call");
-        let replayed = registry
+        let replayed = replay_registry
             .execute(ToolCall {
                 call_id: replay_call_id,
                 idempotency_key: Some("stable-call-reuse".into()),
@@ -6521,7 +6539,7 @@ mod tests {
             "completed destructive result must be reused rather than executed"
         );
         assert_eq!(
-            lock_unpoisoned(&registry.shared.task_state)
+            lock_unpoisoned(&replay_registry.shared.task_state)
                 .as_ref()
                 .expect("resume task state")
                 .mutation_count,
@@ -6529,9 +6547,10 @@ mod tests {
             "reusing a completed result must not reserve mutation budget"
         );
 
-        registry.init_task_state("resume-result-loss", 7, 2);
+        let mut result_loss_registry = fresh_private_registry();
+        result_loss_registry.init_task_state("resume-result-loss", 7, 2);
         let executed = Arc::new(AtomicUsize::new(0));
-        registry.register(Arc::new(JournalDroppingWriteTool {
+        result_loss_registry.register(Arc::new(JournalDroppingWriteTool {
             pool: pool.clone(),
             executions: executed.clone(),
         }));
@@ -6540,10 +6559,10 @@ mod tests {
             idempotency_key: Some("stable-call-result-loss".into()),
             ..call
         };
-        registry
+        result_loss_registry
             .bind_private_tool_cycle_call(&lost_result_call.call_id, 5)
             .expect("bind result-loss call");
-        let result_loss = registry.execute(lost_result_call).await;
+        let result_loss = result_loss_registry.execute(lost_result_call).await;
         assert_eq!(executed.load(Ordering::SeqCst), 1, "side effect ran once");
         assert!(!result_loss.output.success);
         assert!(
@@ -8081,6 +8100,7 @@ mod tests {
             let mut registry =
                 ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
             let _evidence = configure_mutation_evidence(&mut registry);
+            allow_required_test_approval(&mut registry);
             let task = format!("{}-filesystem-targets", case.name);
             registry.init_task_state(&task, 7, 3);
             registry.register(Arc::new(NamedFileAliasTool {
@@ -10068,7 +10088,7 @@ mod tests {
     /// Auto-suspension reaches tool admission live: the sealed contract allows
     /// the tool, yet a company without a human owner refuses it until an owner
     /// is restored mid-run.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_suspended_run_is_refused_every_tool_until_oversight_returns(pool: sqlx::PgPool) {
         let company_id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,'Oversight registry') RETURNING id",
@@ -10087,7 +10107,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("seed task");
-        let policy = json!({"tool_policy": {"test_tool": "allow"}});
+        let policy = json!({"guardrails": {"tool_policy": {"test_tool": "allow"}}});
         let contract = crate::company_os::effective_guardrails::resolve_admission_contract(
             crate::company_os::effective_guardrails::AdmissionGuardrailEvidence {
                 runtime_composition_digest: "sha256:oversight-registry-test",
@@ -10099,12 +10119,17 @@ mod tests {
             },
         )
         .expect("admission contract");
+        let run_id: uuid::Uuid = sqlx::query_scalar("INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id")
+            .bind(company_id).bind(task_id).fetch_one(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        company_os_core::guardrail_contract::seal_effective_guardrails_tx(
+            &mut tx, company_id, run_id, &contract,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
         let gateway = crate::company_os::model_gateway::ActiveLlmGateway::for_tool_test(
-            &pool,
-            company_id,
-            task_id,
-            uuid::Uuid::new_v4(),
-            contract,
+            &pool, company_id, task_id, run_id, contract,
         );
         let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
         registry.register(Arc::new(TestTool));

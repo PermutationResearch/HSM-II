@@ -403,7 +403,7 @@ mod tests {
         .await
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_checkpoint_chain_verifies_from_the_database_alone(pool: PgPool) {
         let kit = signerkit(&pool, "checkpoint-happy").await;
         checkpoint(&pool, &kit, "thread-a", "hash1", 10, None)
@@ -423,7 +423,7 @@ mod tests {
         assert_eq!(verified.head.unwrap().event_count, 40);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn truncation_is_refused(pool: PgPool) {
         // The attack per-entry signatures cannot see: the store loses entries,
         // and everything that remains still verifies.
@@ -444,7 +444,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn equivocation_at_the_same_height_is_refused(pool: PgPool) {
         // Two different histories presented at the same length.
         let kit = signerkit(&pool, "checkpoint-fork").await;
@@ -465,7 +465,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_checkpoint_signed_for_a_stale_position_is_refused(pool: PgPool) {
         // The predecessor link is derived server-side, so signing against an
         // out-of-date head cannot produce a recordable checkpoint.
@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(verified.checkpoints, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_forged_checkpoint_body_does_not_verify(pool: PgPool) {
         let kit = signerkit(&pool, "checkpoint-forged").await;
         let signature = sign(&kit, "thread-a", "hash1", 10, None);
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(verified.checkpoints, 0, "the rejected insert rolled back");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn checkpoints_are_append_only(pool: PgPool) {
         let kit = signerkit(&pool, "checkpoint-append-only").await;
         checkpoint(&pool, &kit, "thread-a", "hash1", 10, None)
@@ -553,7 +553,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn streams_are_independent(pool: PgPool) {
         let kit = signerkit(&pool, "checkpoint-streams").await;
         checkpoint(&pool, &kit, "thread-a", "a1", 40, None)
@@ -581,7 +581,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stream_state_reads_the_live_chain_head(pool: PgPool) {
         // Binds this module to the store it checkpoints: if dialogue_store's
         // head stops advancing on append, checkpoints silently stop meaning

@@ -421,7 +421,7 @@ mod tests {
         // A reviewed-snapshot lane can point these tests at a committed migration
         // tree via `HSM_COMMITTED_MIGRATIONS_DIR`. Unset, the crate's own
         // `migrations/` is the reviewed set, so the suite runs unattended like
-        // every other `#[sqlx::test(migrations = "./migrations")]` case here.
+        // every other `#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]` case here.
         let migrations = std::env::var("HSM_COMMITTED_MIGRATIONS_DIR")
             .unwrap_or_else(|_| format!("{}/migrations", env!("CARGO_MANIFEST_DIR")));
         sqlx::migrate::Migrator::new(std::path::Path::new(&migrations))

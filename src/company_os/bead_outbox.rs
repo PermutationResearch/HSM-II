@@ -1199,7 +1199,7 @@ mod tests {
     #[path = "preparation_integrity_tests.rs"]
     mod preparation_integrity_tests;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn claim_replay_survives_active_task_but_new_claim_is_refused(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-active-claim").await;
         for bead_id in ["hsm-claim-replay", "hsm-claim-new"] {
@@ -1265,7 +1265,7 @@ mod tests {
         assert_eq!(receipt_count, 1, "replay and refusal must mint no receipt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn embedded_claim_replay_survives_active_task_without_a_receipt(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-embedded-replay").await;
         link_bead_to_task(
@@ -1322,7 +1322,7 @@ mod tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn execution_boundaries_lost_success_and_duplicates_converge(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-execution").await;
         link_bead_to_task(
@@ -1470,7 +1470,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn typed_failures_are_refused_and_audited(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-refusals").await;
         for (index, classification) in [
@@ -1542,7 +1542,7 @@ mod tests {
         assert_eq!(events, 4);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn operator_queries_are_authenticated_bounded_and_tenant_scoped(pool: PgPool) {
         use crate::company_os::work_package_api::bootstrap_owner_principal;
         use crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER;
@@ -1651,7 +1651,7 @@ mod tests {
     /// refused by `require_operator` exactly like a worker would be, even
     /// though the identical token setup for a human admin succeeds (see
     /// `operator_queries_are_authenticated_bounded_and_tenant_scoped`).
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_query_operator_endpoints(pool: PgPool) {
         use crate::company_os::work_package_governance::{
             hash_principal_token, PRINCIPAL_TOKEN_HEADER,
@@ -1742,7 +1742,7 @@ mod tests {
         assert_eq!(allowed["principal"], "model-admin");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn executor_header_requires_company_principal_and_derives_attempt_identity(pool: PgPool) {
         use crate::company_os::work_package_api::bootstrap_owner_principal;
         use crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER;
@@ -1870,7 +1870,7 @@ mod tests {
     /// calls such fields untrusted display hints, which means they must not be able to rebind an
     /// execution key already bound to a derived identity — otherwise a caller could reuse another
     /// executor's key by varying its own label.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn caller_version_label_cannot_rebind_a_bound_execution_key(pool: PgPool) {
         let (state, company_id, operation_id, headers) =
             executor_lane(&pool, "bead-outbox-label-rebind").await;
@@ -1926,7 +1926,7 @@ mod tests {
     /// `BeginBody` nor `ExecutionObservation` carries an identity field, and the event records
     /// `attempt_id` rather than an identity string — so event identity is a server-side reference
     /// to the derived one. This pins that binding, which a reading of the SQL alone would not.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_event_identity_resolves_to_the_derived_executor(pool: PgPool) {
         let (state, company_id, operation_id, headers) =
             executor_lane(&pool, "bead-outbox-event-identity").await;
@@ -1992,7 +1992,7 @@ mod tests {
 
     /// A legitimate retry — same credential, same key, same label — must converge on the one
     /// registered identity rather than minting a second attempt.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn legitimate_retry_preserves_exactly_one_registered_identity(pool: PgPool) {
         let (state, company_id, operation_id, headers) =
             executor_lane(&pool, "bead-outbox-retry-identity").await;
@@ -2033,7 +2033,7 @@ mod tests {
     /// The executor header alone is not authority: identity comes from a registered principal, so
     /// revoking or expiring that principal must close the lane even though the executor credential
     /// still verifies. Both are checked, because they fail through different columns.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoked_principal_cannot_begin_an_attempt(pool: PgPool) {
         for (slug, invalidate) in [
             (
@@ -2082,7 +2082,7 @@ mod tests {
         assert_eq!(attempts, 0, "{slug} must leave no attempt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn close_lifecycle_completes_with_a_single_connection_pool(pool: PgPool) {
         use std::time::Duration;
 
@@ -2175,7 +2175,7 @@ mod tests {
         single_connection_pool.close().await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn close_settlement_rechecks_the_exact_link(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-close-link-recheck").await;
         let bead_id = "hsm-outbox-close-link-recheck";
@@ -2261,7 +2261,7 @@ mod tests {
         assert!(error.contains("exact bead/task link"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn applied_close_replay_survives_an_unresolved_sibling_close(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-sibling-close-replay").await;
         let bead_a = "hsm-outbox-sibling-close-a";
@@ -2331,7 +2331,7 @@ mod tests {
         assert_eq!((results, applied_events, receipts), (1, 1, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_receipt_failure_rolls_back_close_and_all_projections(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-terminal-receipt-rollback").await;
         let bead_id = "hsm-outbox-terminal-receipt-rollback";
@@ -2422,7 +2422,7 @@ mod tests {
         assert_eq!((results, terminal_events, receipts), (0, 0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_identical_final_close_records_once_and_replays_once(pool: PgPool) {
         use std::time::Duration;
 
@@ -2497,7 +2497,7 @@ mod tests {
         assert_eq!((results, applied_events, receipts), (1, 1, 1));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn close_requires_exact_successful_run_gates_and_supports_reconciliation(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-close").await;
         let missing = prepare(

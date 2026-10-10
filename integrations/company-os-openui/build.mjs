@@ -2,14 +2,18 @@ import { build } from "esbuild";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { library, libraryVersion } from "./library.mjs";
+import { library, libraryVersion } from "./catalog.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../..");
 const check = process.argv.includes("--check");
 const desktop = process.argv.includes("--desktop");
 const { outputFiles } = await build({ entryPoints: [path.join(here, "renderer.mjs")], write: false, bundle: true, minify: true, format: "iife", target: "es2020", define: { "process.env.NODE_ENV": '"production"' }, legalComments: "eof" });
-const serverBuild = await build({ entryPoints: [path.join(here, "server-entry.mjs")], write: false, bundle: true, minify: true, format: "cjs", platform: "node", target: "node18", tsconfig: path.join(repo, "web/company-console/tsconfig.json"), legalComments: "eof" });
+const serverBuild = await build({ metafile: true, entryPoints: [path.join(here, "server-entry.mjs")], write: false, bundle: true, minify: true, format: "cjs", platform: "node", target: "node18", tsconfig: path.join(repo, "web/company-console/tsconfig.json"), legalComments: "eof" });
+const forbiddenServerInputs = Object.keys(serverBuild.metafile.inputs).filter(input =>
+  /(?:^|\/)node_modules\/(?:react(?:-dom)?|@openuidev\/react-lang)(?:\/|$)/.test(input)
+  || /(?:^|\/)(?:renderer|library|forms|pricing)\.mjs$/.test(input));
+if (forbiddenServerInputs.length) throw new Error(`Server compiler imports browser render code: ${forbiddenServerInputs.join(", ")}`);
 const serverCompiler = serverBuild.outputFiles[0].text;
 const prompt = `Company OS supports inline visuals with local calculators and validated forms (${libraryVersion}). Use a fenced block labeled openui when a chart, comparison, table, card, form, grounded record, pricing calculator, or structured explanation helps the user's goal. Keep prose and citations outside the block. Never invent measurements; identify units and sources, and label illustrative data. Use only this library. PricingCalculator keeps seat adjustments local and does not execute any action; provide grounded or explicitly illustrative prices. Form fields use name, label, type (text, textarea, number, select, checkbox), optional initialValue, required, options (select), min and max (number). Form id must be unique and stable. Inline chat forms are previews with submission disabled. Submit forms only after publication to an accepted run-linked interactive Surface. To publish source, use the governed company_os_openui tool with operation publish, source, title, the current live operator-chat run_id, and a stable idempotency_key; the server compiles and stores inert snapshots. Read with operation read and surface_id. Never invent a run identity or construct snapshot chunks manually. Publication requires the existing approved runtime principal, and submission requires that live operator-chat run. Form submission passes values to governed host review; it does not execute arbitrary actions. GroundedRecord uses only an authorized task:UUID or memory:UUID bindingId; record data comes from the server. Do not use Query, Mutation, state, actions, URLs, HTML, scripts, or external resources.\n\n${library.prompt({ preamble: "The following syntax applies only INSIDE an openui fenced block. The rest of your response is ordinary Markdown.", toolCalls: false, bindings: false })}\n\nWrap ONLY the OpenUI program in the openui fence; the surrounding reply remains normal Markdown.\n`;
 // Native uses the same authenticated compiler and governed Surface contract.

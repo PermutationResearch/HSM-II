@@ -1280,7 +1280,7 @@ mod tests {
         assert_eq!(radar_schema(), "company_os.outcome_radar.v1");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn radar_read_requires_a_company_bound_principal(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('radar-read-auth','Radar Read Auth') RETURNING id",
@@ -1342,7 +1342,7 @@ mod tests {
         assert_eq!(valid.status(), StatusCode::OK);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn radar_accept_creates_one_task_and_authenticated_receipts(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('radar-atomic','Radar Atomic') RETURNING id",
@@ -1359,8 +1359,19 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let (principal_token, admission) =
-            seed_task_principal(&pool, company_id, "radar-acceptor").await;
+        let human = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "radar-acceptor",
+            "owner",
+        )
+        .await;
+        let principal_token = human.principal_token;
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: human.actor,
+            platform_authority: false,
+        };
         let app = router().with_state(ConsoleState::new(
             "/tmp/radar-atomic".into(),
             Some(pool.clone()),

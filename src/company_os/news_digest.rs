@@ -161,7 +161,7 @@ mod tests {
         .expect("company")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn insert_list_get_are_tenant_scoped(pool: PgPool) {
         let company_a = seed_company(&pool).await;
         let company_b = seed_company(&pool).await;

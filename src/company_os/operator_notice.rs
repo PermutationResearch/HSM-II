@@ -489,7 +489,9 @@ pub(crate) async fn deliver_check_notice(
     )
     .bind(company_id)
     .bind(subscription_id)
-    .bind(SqlxJson(json!({ "check": eval.summary(), "notice": notice })))
+    .bind(SqlxJson(
+        json!({ "check": eval.summary(), "notice": notice }),
+    ))
     .execute(&mut *tx)
     .await
     .map_err(|e| format!("notice log: {e}"))?;
@@ -586,7 +588,12 @@ mod tests {
             fingerprint: fingerprint_ids(["a", "b"]),
         };
         let checked_at = Utc::now();
-        let decision = decide(&spec, Ok(&probe), &CheckState::default(), checked_at.timestamp());
+        let decision = decide(
+            &spec,
+            Ok(&probe),
+            &CheckState::default(),
+            checked_at.timestamp(),
+        );
         CheckEvaluation {
             spec,
             probe: Some(probe),
@@ -603,22 +610,32 @@ mod tests {
             .expect("scalar")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn notice_to_registered_thread_queues_once_with_receipt(pool: PgPool) {
         let f = seed(&pool, "notice-queued", json!({ "outbound_enabled": true })).await;
         let eval = notify_eval(f.target_id);
 
-        let first = deliver_check_notice(&pool, f.company_id, f.subscription_id, "Approvals", &eval)
-            .await
-            .expect("notice queued");
+        let first =
+            deliver_check_notice(&pool, f.company_id, f.subscription_id, "Approvals", &eval)
+                .await
+                .expect("notice queued");
         assert_eq!(first["status"], "queued");
-        let retry = deliver_check_notice(&pool, f.company_id, f.subscription_id, "Approvals", &eval)
-            .await
-            .expect("retry of the same occurrence");
-        assert_eq!(retry["status"], "reused", "same occurrence must not send twice");
+        let retry =
+            deliver_check_notice(&pool, f.company_id, f.subscription_id, "Approvals", &eval)
+                .await
+                .expect("retry of the same occurrence");
+        assert_eq!(
+            retry["status"], "reused",
+            "same occurrence must not send twice"
+        );
 
         assert_eq!(
-            scalar(&pool, "SELECT count(*) FROM company_gateway_outbox WHERE company_id = $1", f.company_id).await,
+            scalar(
+                &pool,
+                "SELECT count(*) FROM company_gateway_outbox WHERE company_id = $1",
+                f.company_id
+            )
+            .await,
             1
         );
         assert_eq!(
@@ -630,13 +647,17 @@ mod tests {
             .await,
             1
         );
-        let thread_of_outbox: Uuid =
-            sqlx::query_scalar("SELECT thread_id FROM company_gateway_outbox WHERE company_id = $1")
-                .bind(f.company_id)
-                .fetch_one(&pool)
-                .await
-                .expect("outbox row");
-        assert_eq!(thread_of_outbox, f.thread_id, "only the registered thread is reachable");
+        let thread_of_outbox: Uuid = sqlx::query_scalar(
+            "SELECT thread_id FROM company_gateway_outbox WHERE company_id = $1",
+        )
+        .bind(f.company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("outbox row");
+        assert_eq!(
+            thread_of_outbox, f.thread_id,
+            "only the registered thread is reachable"
+        );
         let attempt: String = sqlx::query_scalar(
             "SELECT last_attempt_outcome FROM company_trigger_delivery_state WHERE subscription_id = $1",
         )
@@ -647,7 +668,7 @@ mod tests {
         assert_eq!(attempt, "notified");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn connector_requiring_approval_leaves_a_pending_request_and_no_send(pool: PgPool) {
         let f = seed(
             &pool,
@@ -666,7 +687,12 @@ mod tests {
         .expect("handled");
         assert_eq!(notice["status"], "approval_required");
         assert_eq!(
-            scalar(&pool, "SELECT count(*) FROM company_gateway_outbox WHERE company_id = $1", f.company_id).await,
+            scalar(
+                &pool,
+                "SELECT count(*) FROM company_gateway_outbox WHERE company_id = $1",
+                f.company_id
+            )
+            .await,
             0,
             "nothing is queued before a human approves"
         );
@@ -681,7 +707,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoked_target_refuses_so_the_caller_escalates(pool: PgPool) {
         let f = seed(&pool, "notice-revoked", json!({ "outbound_enabled": true })).await;
         sqlx::query(
@@ -701,14 +727,24 @@ mod tests {
         .await;
         assert!(result.is_err(), "a revoked target must not receive notices");
         assert_eq!(
-            scalar(&pool, "SELECT count(*) FROM company_gateway_outbox WHERE company_id = $1", f.company_id).await,
+            scalar(
+                &pool,
+                "SELECT count(*) FROM company_gateway_outbox WHERE company_id = $1",
+                f.company_id
+            )
+            .await,
             0
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn install_validation_requires_a_registered_target(pool: PgPool) {
-        let f = seed(&pool, "notice-validate", json!({ "outbound_enabled": true })).await;
+        let f = seed(
+            &pool,
+            "notice-validate",
+            json!({ "outbound_enabled": true }),
+        )
+        .await;
         let check = |target: Uuid| {
             json!({
                 "check": {
@@ -725,9 +761,10 @@ mod tests {
                 .await
                 .is_ok()
         );
-        let (status, _) = validate_subscription_check_tx(&mut tx, f.company_id, &check(Uuid::new_v4()))
-            .await
-            .expect_err("unregistered target");
+        let (status, _) =
+            validate_subscription_check_tx(&mut tx, f.company_id, &check(Uuid::new_v4()))
+                .await
+                .expect_err("unregistered target");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(
             validate_subscription_check_tx(&mut tx, f.company_id, &json!({ "interval_sec": 60 }))
@@ -749,6 +786,9 @@ mod tests {
         let eval = notify_eval(Uuid::nil());
         let text = compose_notice("Approvals waiting", &eval);
         assert!(text.starts_with("Approvals waiting\n"));
-        assert!(text.contains("approvals_pending: 2 (alert when > 0)"), "{text}");
+        assert!(
+            text.contains("approvals_pending: 2 (alert when > 0)"),
+            "{text}"
+        );
     }
 }

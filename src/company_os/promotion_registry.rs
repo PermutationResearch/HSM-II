@@ -621,7 +621,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn registry_promotion_requires_server_evidence_and_a_distinct_verifier(
         pool: sqlx::PgPool,
     ) {

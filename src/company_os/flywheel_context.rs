@@ -313,7 +313,10 @@ async fn memory_feature(
         source: "company_memory_entries+memory_edges",
         scope: json!({"company_id":company_id,"task_id":task_id,"agent_ref":agent_ref}),
         freshness: {
-            let stale_count = items.iter().filter(|item| item["freshness"] == "stale").count();
+            let stale_count = items
+                .iter()
+                .filter(|item| item["freshness"] == "stale")
+                .count();
             if stale_count > 0 && stale_count < items.len() {
                 // Only a subset of memory rows are stale: a genuine blend.
                 "mixed".into()
@@ -655,7 +658,7 @@ mod tests {
         result
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn context_is_bounded_redacted_tenant_scoped_and_repeatable(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-context','Flywheel Context') RETURNING id",
@@ -838,7 +841,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_context_is_labeled_and_cannot_change_selector_authority(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-context-stale','Stale Context') RETURNING id",

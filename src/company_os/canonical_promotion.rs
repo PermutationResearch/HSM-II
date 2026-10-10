@@ -1274,7 +1274,7 @@ mod governance_tests {
         assert!(results.iter().all(Result::is_ok), "{results:?}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn canonical_promotion_rejects_an_unauthenticated_actor_before_git_side_effects(
         pool: sqlx::PgPool,
     ) {
@@ -1327,7 +1327,7 @@ mod governance_tests {
     /// admin-or-delegated message before any git side effect -- the same
     /// shape as the unauthenticated case above, but past authentication and
     /// at the authority check itself.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_promote_without_delegation(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('canonical-model-admin','Canonical model admin') RETURNING id",
@@ -1460,7 +1460,7 @@ mod governance_tests {
         assert_ne!(promotion_state, "running");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn git_failure_leaves_a_durable_reconcilable_promotion_state(pool: sqlx::PgPool) {
         let _env = repo_env_lock().await;
         let company_id: Uuid = sqlx::query_scalar(

@@ -688,7 +688,7 @@ mod tests {
         assert_eq!(projected["freshness"]["status"], "not_observed");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn supervised_reconciler_appends_one_due_measurement_without_authority(pool: PgPool) {
         let company_id = Uuid::new_v4();
         let definition = json!({

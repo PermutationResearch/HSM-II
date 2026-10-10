@@ -193,28 +193,14 @@ async fn require_owner_or_admin(
     actor: &str,
     governance: &Value,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    // Enrollment is admitted by a signing-key delegation, which only operator
-    // principals can hold; a device-authorized human membership is accepted
-    // too. Either way the role must be owner/admin and never model-backed.
-    let allowed = match super::tool_call_approvals::active_human_decider_authority_tx(
-        tx,
-        company_id,
-        actor,
-        governance,
+    // Enrollment requires a live device-authorized human owner/admin.
+    let authority = super::tool_call_approvals::active_human_decider_authority_tx(
+        tx, company_id, actor, governance,
     )
     .await
     .map_err(|error| db_err("webauthn owner/admin guard", error))?
-    {
-        Some(authority) => super::agent_oversight::role_is_owner_or_admin(&authority.role),
-        None => sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
-        )
-        .bind(company_id)
-        .bind(actor)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| db_err("webauthn owner/admin guard", error))?,
-    };
+    .ok_or_else(super::tool_call_approvals::human_membership_required)?;
+    let allowed = super::agent_oversight::role_is_owner_or_admin(&authority.role);
     if !allowed {
         return Err((
             StatusCode::FORBIDDEN,
@@ -939,14 +925,35 @@ async fn extension_effect_approval_finish(
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let (actor, governance) = super::http_api::require_human_approval_principal_tx(
+    let principal = super::http_api::require_human_approval_principal_tx(
         &mut actor_tx,
         company_id,
         &headers,
         "",
-        "operator",
     )
-    .await?;
+    .await;
+    let (actor, governance) = match principal {
+        Ok(value) => value,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                if let Err(error) = actor_tx.rollback().await {
+                    tracing::warn!(%company_id, %error, "extension_effect_approval_refused rollback failed");
+                }
+                super::http_worker::record_governance_refusal(
+                    &st,
+                    company_id,
+                    "company-os-admission",
+                    "extension_effect_approval_refused",
+                    "extension_effect_challenge",
+                    body.challenge_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
         &mut actor_tx,
         company_id,
@@ -1378,7 +1385,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approval_signature_requirement_is_company_policy_controlled(pool: PgPool) {
         let disabled_company: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name,metadata)
@@ -1450,7 +1457,7 @@ mod tests {
     /// tests `verify_human_approval_tx` directly) since `registration_finish`
     /// reaches this guard before any ceremony configuration or lookup, and no
     /// WebAuthn ceremony state is needed to exercise it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_pass_the_webauthn_enrollment_guard(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('webauthn-model-admin','WebAuthn model admin') RETURNING id",

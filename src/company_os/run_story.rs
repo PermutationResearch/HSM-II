@@ -2290,7 +2290,7 @@ mod tests {
         (company_id, task_id, run_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn worker_usage_is_deduplicated_and_gateway_accounting_takes_precedence(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "run-story-vendor-usage", "running").await;
@@ -2345,7 +2345,7 @@ mod tests {
         assert_eq!(story.economics["usage"]["cache_usage_known_completions"], 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_query_joins_workflow_economics_and_exact_approval(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "run-story-workflow", "running").await;
@@ -2467,7 +2467,7 @@ mod tests {
             .any(|action| action.id == "decide_approval"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_query_projects_the_exact_git_commit_bound_to_the_run(pool: PgPool) {
         use crate::company_os::vcs_workspace_ledger::{
             begin_vcs_workspace_intent, complete_vcs_workspace_intent, record_vcs_rewind_point,
@@ -2584,7 +2584,7 @@ mod tests {
         assert_eq!(story.receipts["rewind_points"][0]["backend"], "git");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_query_refuses_cross_company_and_masks_bounded_pending_events(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "run-story-pending", "settlement_pending").await;
@@ -2632,7 +2632,7 @@ mod tests {
         assert_ne!(company_id, other_company_id);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fork_branch_masking_follows_the_branchs_own_run_status_not_the_parents(pool: PgPool) {
         // Parent run is already settled; its own branch is still
         // settlement_pending. Masking must key off the branch's run, so the
@@ -2720,15 +2720,23 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        sqlx::query(
+        let branch_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO company_os_run_fork_branches(
-                   company_id,fork_id,label,workspace_slug,budget_scope,branch_run_id,state
-               ) VALUES($1,$2,'branch-a','workspace-fork-branch-a','budget-fork-branch-a',$3,'executing')"#,
+                   company_id,fork_id,label,workspace_slug,budget_scope,state
+               ) VALUES($1,$2,'branch-a','workspace-fork-branch-a','budget-fork-branch-a','executing') RETURNING id"#,
         )
         .bind(company_id)
         .bind(fork_id)
-        .bind(branch_run_id)
-        .execute(&pool)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        crate::company_os::run_fork::bind_branch_run(
+            &pool,
+            company_id,
+            branch_id,
+            branch_run_id,
+            "test",
+        )
         .await
         .unwrap();
 

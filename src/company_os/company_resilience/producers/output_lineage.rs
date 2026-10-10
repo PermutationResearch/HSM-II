@@ -525,7 +525,7 @@ pub(crate) async fn reconcile_output_lineage(
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_frame_output_gets_exact_run_resource_and_value_lineage(pool: PgPool) {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();

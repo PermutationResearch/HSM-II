@@ -840,7 +840,7 @@ mod tests {
         assert!(validate_observation(&request, now).is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn projection_uses_durable_model_evidence_and_keeps_optional_desktop_unconfigured(
         pool: sqlx::PgPool,
     ) {
@@ -894,7 +894,7 @@ mod tests {
         assert_eq!(body["overall"]["ready"], false);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn desktop_setup_readiness_accepts_only_device_authorized_human_reads(
         pool: sqlx::PgPool,
     ) {
@@ -961,7 +961,7 @@ mod tests {
         desktop_tx.commit().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn observation_replay_returns_one_immutable_receipt(pool: sqlx::PgPool) {
         let (company_id, token) = company_with_owner(&pool, "setup-readiness-observation").await;
         let state = ConsoleState::new(

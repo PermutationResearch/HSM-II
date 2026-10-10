@@ -198,12 +198,12 @@ async fn native_lease_loss_signal_preempts_and_drops_the_active_worker_future() 
     let lost = Arc::new(AtomicBool::new(false));
     let (lost_tx, lost_rx) = tokio::sync::watch::channel(false);
     let (_cancel_requested_tx, cancel_requested_rx) = tokio::sync::watch::channel(false);
-    let heartbeat = NativeWorkerLeaseHeartbeat {
+    let mut heartbeat = NativeWorkerLeaseHeartbeat {
         lost,
         lost_tx,
         lost_rx,
         cancel_requested_rx,
-        handle: tokio::spawn(std::future::pending()),
+        handle: Some(tokio::spawn(std::future::pending())),
     };
     let dropped = Arc::new(AtomicBool::new(false));
     let work_dropped = dropped.clone();
@@ -219,6 +219,7 @@ async fn native_lease_loss_signal_preempts_and_drops_the_active_worker_future() 
     }
     drop(work);
     assert!(dropped.load(Ordering::SeqCst));
+    heartbeat.shutdown().await;
 }
 
 #[test]
@@ -265,7 +266,7 @@ fn worker_prompt_enforces_the_company_os_operator_contract() {
     assert!(prompt.contains("For a read-only question"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn object_id_worker_admission_rejects_foreign_company_task(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('worker-admission','worker-admission') RETURNING id",
@@ -315,7 +316,7 @@ async fn object_id_worker_admission_rejects_foreign_company_task(pool: PgPool) {
     assert_eq!(denied.0, StatusCode::FORBIDDEN);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn active_runtime_policy_actually_controls_worker_memory_injection(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('runtime-memory-switch','Runtime Memory Switch') RETURNING id",
@@ -409,7 +410,7 @@ async fn seed_worker_skill(
     .expect("seed worker skill");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn worker_skill_prompt_requires_promoted_trusted_enabled_row(pool: PgPool) {
     let (company_id, _task_id) = seed_native_receipt_task(&pool, "worker-skill-eligibility").await;
     assert!(
@@ -474,7 +475,7 @@ async fn worker_skill_prompt_requires_promoted_trusted_enabled_row(pool: PgPool)
     assert!(prompt.contains("promoted HSM Company Skill"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn worker_skill_prompt_enforces_required_permission_authority(pool: PgPool) {
     let (company_id, _task_id) = seed_native_receipt_task(&pool, "worker-skill-permissions").await;
     seed_worker_skill(
@@ -554,7 +555,7 @@ async fn worker_skill_prompt_enforces_required_permission_authority(pool: PgPool
         "promoted",
         "trusted",
         true,
-        json!([]),
+        json!([{"permission":"company_os:tasks","required":false}]),
     )
     .await;
     sqlx::query(
@@ -576,7 +577,7 @@ async fn worker_skill_prompt_enforces_required_permission_authority(pool: PgPool
     assert_eq!(refused.1["code"], "worker_skill_tool_unsupported");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn ineligible_worker_skill_dispatch_is_refused_and_receipted(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "worker-skill-dispatch-refusal").await;
@@ -675,6 +676,13 @@ pub(super) async fn seed_native_receipt_task(pool: &PgPool, slug: &str) -> (Uuid
             .fetch_one(pool)
             .await
             .expect("seed native receipt company");
+    sqlx::query(
+        "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,2,100)",
+    )
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Receipt task',1) RETURNING id",
         )
@@ -685,7 +693,7 @@ pub(super) async fn seed_native_receipt_task(pool: &PgPool, slug: &str) -> (Uuid
     (company_id, task_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_dispatch_records_one_cross_domain_governed_admission(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-governed-execution-admission").await;
@@ -833,7 +841,7 @@ async fn seed_linked_native_terminal_run(
     (company_id, task_id, identity)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn channel_principal_comes_from_active_canonical_assignment(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "channel-principal-canonical-assignment").await;
@@ -876,7 +884,7 @@ async fn channel_principal_comes_from_active_canonical_assignment(pool: PgPool) 
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn execute_worker_refuses_uuid_shaped_name_conflict_before_spend_persistence(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "execute-worker-uuid-name-conflict").await;
@@ -1234,17 +1242,10 @@ fn native_worker_has_no_post_settlement_checkout_release() {
     assert!(!production.contains("http_tasks::release_task("));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_role_starts_native_worker_after_applied_external_claim(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-runtime-applied-claim").await;
-    sqlx::query(
-        "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,2,100)",
-    )
-    .bind(company_id)
-    .execute(&pool)
-    .await
-    .unwrap();
     let bead_id = "bead-native-runtime-applied-claim";
     super::super::bead_correlation::link_bead_to_task(
         &pool,
@@ -1479,7 +1480,7 @@ fn native_admission_binds_snapshot_to_run_and_dispatch_generation() {
         .contains("dispatch_generation=EXCLUDED.dispatch_generation"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn analytical_binding_failure_cannot_block_live_native_dispatch(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-lineage-binding-fault").await;
@@ -1558,7 +1559,7 @@ async fn analytical_binding_failure_cannot_block_live_native_dispatch(pool: PgPo
     assert_eq!(persisted, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_worker_required_receipt_start_failure_rolls_back_run(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-receipt-start-rollback").await;
@@ -1612,7 +1613,7 @@ async fn native_worker_required_receipt_start_failure_rolls_back_run(pool: PgPoo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_worker_fresh_start_refuses_human_or_dependency_blocked_work(pool: PgPool) {
     let (company_id, human_task) = seed_native_receipt_task(&pool, "native-admission-human").await;
     sqlx::query("UPDATE tasks SET requires_human=true WHERE id=$1")
@@ -1683,7 +1684,7 @@ async fn native_worker_fresh_start_refuses_human_or_dependency_blocked_work(pool
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_worker_admission_categorically_excludes_recovery_proposals(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-admission-recovery-proposal").await;
@@ -1732,7 +1733,7 @@ async fn native_worker_admission_categorically_excludes_recovery_proposals(pool:
     assert_eq!(projection, ("open".into(), 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_dispatch_supersedes_auto_dispatch_under_the_task_fence(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-supersedes-auto-dispatch").await;
@@ -1790,7 +1791,7 @@ async fn native_dispatch_supersedes_auto_dispatch_under_the_task_fence(pool: PgP
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_worker_required_receipt_wrong_company_propagates(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-receipt-company-owner").await;
@@ -1824,7 +1825,7 @@ async fn native_worker_required_receipt_wrong_company_propagates(pool: PgPool) {
     assert_eq!(owner_count, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_worker_required_receipt_terminal_failure_rolls_back_success(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-receipt-terminal-rollback").await;
@@ -1890,7 +1891,7 @@ async fn native_worker_required_receipt_terminal_failure_rolls_back_success(pool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_terminal_settlement_releases_matching_checkout_with_audit(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-checkout-release").await;
@@ -1943,7 +1944,7 @@ async fn native_terminal_settlement_releases_matching_checkout_with_audit(pool: 
     assert_eq!(receipts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_terminal_settlement_preserves_reassigned_checkout(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-checkout-reassigned").await;
@@ -1987,7 +1988,7 @@ async fn native_terminal_settlement_preserves_reassigned_checkout(pool: PgPool) 
     assert_eq!(checkout.as_deref(), Some("successor"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_checkout_release_audit_failure_rolls_back_terminal_settlement(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-checkout-audit-rollback").await;
@@ -2054,7 +2055,7 @@ async fn native_checkout_release_audit_failure_rolls_back_terminal_settlement(po
     assert_eq!(task.1.as_deref(), Some("worker-test"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_exact_terminal_retry_is_idempotent(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-idempotent-retry").await;
@@ -2104,17 +2105,48 @@ async fn native_exact_terminal_retry_is_idempotent(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .expect("count native completion notes");
-    let state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("load unlinked native terminal state");
+    let terminal: (String, Option<Uuid>, i64) =
+        sqlx::query_as("SELECT state,terminal_run_id,terminal_generation FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load unlinked native terminal state");
+    let snapshot: (Uuid, Uuid, String, bool) = sqlx::query_as(
+        "SELECT run_id,dispatch_generation,run_status,finished_at IS NOT NULL
+           FROM task_run_snapshots WHERE task_id=$1 AND company_id=$2",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("load exact successful snapshot");
+    let terminal_receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_terminal_receipts
+          WHERE company_id=$1 AND task_id=$2 AND run_id=$3 AND terminal_generation=$4",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(identity.run_id)
+    .bind(terminal.2)
+    .fetch_one(&pool)
+    .await
+    .expect("count immutable exact terminal receipts");
     assert_eq!(receipts, 1);
     assert_eq!(notes, 1);
-    assert_eq!(state, "done");
+    assert_eq!(terminal, ("done".to_owned(), Some(identity.run_id), 1));
+    assert_eq!(
+        snapshot,
+        (
+            identity.run_id,
+            identity.dispatch_generation,
+            "success".to_owned(),
+            true
+        )
+    );
+    assert_eq!(terminal_receipts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn linked_native_success_is_idempotently_staged_close_pending(pool: PgPool) {
     let (company_id, task_id, identity) =
         seed_linked_native_terminal_run(&pool, "native-linked-terminal-idempotent").await;
@@ -2211,7 +2243,7 @@ async fn linked_native_success_is_idempotently_staged_close_pending(pool: PgPool
     assert_eq!(completion_stamps, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn should_reject_terminal_replay_with_mismatched_content(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-mismatch-retry").await;
@@ -2250,7 +2282,7 @@ async fn should_reject_terminal_replay_with_mismatched_content(pool: PgPool) {
     assert!(replay.is_err());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn should_settle_cancelled_worker_exactly_once(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-cancelled-terminal-idempotent").await;
@@ -2300,7 +2332,7 @@ async fn should_settle_cancelled_worker_exactly_once(pool: PgPool) {
     assert_eq!(task_state, "open");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_terminal_retry_cannot_omit_original_completion_note(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-note-omission-retry").await;
@@ -2344,7 +2376,7 @@ async fn native_terminal_retry_cannot_omit_original_completion_note(pool: PgPool
     assert!(replay.is_err());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_concurrent_dispatch_admission_starts_exactly_one_run(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-dispatch-concurrent-admission").await;
@@ -2407,7 +2439,7 @@ async fn native_concurrent_dispatch_admission_starts_exactly_one_run(pool: PgPoo
     assert_eq!(starts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_active_dispatch_is_reused_without_second_receipt(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-dispatch-active-reuse").await;
@@ -2461,7 +2493,7 @@ async fn native_active_dispatch_is_reused_without_second_receipt(pool: PgPool) {
     assert_eq!(starts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_expired_lease_reclaim_preserves_run_and_session_rotates_generation(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-dispatch-expired-reclaim").await;
@@ -2570,7 +2602,7 @@ async fn native_expired_lease_reclaim_preserves_run_and_session_rotates_generati
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn keyed_stale_reclaim_uses_a_fresh_dispatch_event_key(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "keyed-dispatch-event-key-reclaim").await;
@@ -2653,7 +2685,7 @@ async fn keyed_stale_reclaim_uses_a_fresh_dispatch_event_key(pool: PgPool) {
     assert_eq!(event_keys, expected);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn one_company_operation_key_cannot_start_two_task_targets_concurrently(pool: PgPool) {
     let (company_id, first_task_id) =
         seed_native_receipt_task(&pool, "company-wide-intent-reservation").await;
@@ -2750,7 +2782,7 @@ async fn one_company_operation_key_cannot_start_two_task_targets_concurrently(po
     assert_eq!(runs, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn keyed_replay_with_changed_semantic_request_returns_conflict(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "keyed-semantic-replay-conflict").await;
@@ -2817,7 +2849,7 @@ async fn keyed_replay_with_changed_semantic_request_returns_conflict(pool: PgPoo
     assert_eq!(runs, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exact_terminal_intent_retry_returns_the_original_run(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "keyed-exact-terminal-intent-retry").await;
@@ -2864,8 +2896,8 @@ async fn exact_terminal_intent_retry_returns_the_original_run(pool: PgPool) {
 
     sqlx::query(
         "INSERT INTO company_retention_policies
-         (company_id,policy_key,subject_type,retention_days)
-         VALUES($1,'intent-replay-retention','runs',1)",
+         (company_id,policy_key,subject_type,retention_days,action)
+         VALUES($1,'intent-replay-retention','runs',1,'archive')",
     )
     .bind(company_id)
     .execute(&pool)
@@ -2930,18 +2962,26 @@ async fn exact_terminal_intent_retry_returns_the_original_run(pool: PgPool) {
         "the replayed evidence must be the original envelope's projection"
     );
 
-    let runs: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
+    let (visible_runs, stored_runs): (i64, i64) = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*) FROM agent_runs
+               WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'),
+             (SELECT count(*) FROM agent_runs_stored
+               WHERE company_id=$1 AND task_id=$2 AND external_system='hsm')"#,
     )
     .bind(company_id)
     .bind(task_id)
     .fetch_one(&pool)
     .await
     .expect("count exact terminal replay runs");
-    assert_eq!(runs, 1);
+    assert_eq!(
+        visible_runs, 0,
+        "retention must keep the terminal run hidden"
+    );
+    assert_eq!(stored_runs, 1, "exact replay must not create a second run");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn credential_rotation_preserves_exact_terminal_replay(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "keyed-credential-rotation-replay").await;
@@ -3014,7 +3054,7 @@ async fn credential_rotation_preserves_exact_terminal_replay(pool: PgPool) {
     assert_eq!(replay.0["run_id"], identity.run_id.to_string());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn terminal_intent_replay_rejects_execution_envelope_projection_drift(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "keyed-terminal-envelope-drift").await;
@@ -3101,12 +3141,21 @@ async fn terminal_intent_replay_rejects_execution_envelope_projection_drift(pool
     assert_eq!(body.0["code"], "execution_intent_replay_evidence_invalid");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corruption(
     pool: PgPool,
 ) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-dispatch-envelope-reclaim").await;
+    let budget_agent_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_agents(company_id,name,role,status)
+           VALUES($1,'envelope-worker','recovery-specialist','active')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed custom-envelope accountable agent");
     let context_prefix = "custom persisted context".to_string();
     let prompt_raw = "custom persisted recovery prompt".to_string();
     let envelope = NativeWorkerExecutionEnvelope {
@@ -3115,7 +3164,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         execution_intent: None,
         actor: "envelope-worker".into(),
         base_task: "custom base task".into(),
-        skill_slug: "custom-recovery-skill".into(),
+        skill_slug: "operator-chat".into(),
         shared_package: None,
         ralph_iterations: 7,
         risk_level: Some("critical".into()),
@@ -3125,13 +3174,13 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         high_risk: true,
         context_digest: format!("sha256:{:x}", Sha256::digest(context_prefix.as_bytes())),
         context_prefix: context_prefix.clone(),
-        skill_instruction_block: "custom skill evidence".into(),
+        skill_instruction_block: String::new(),
         prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
         prompt_raw: prompt_raw.clone(),
         capability_resolution: json!({"admission":"eligible","tool":"custom-tool"}),
         workflow_definition_refs: Vec::new(),
         approval_snapshot: json!({"requires_human":false,"risk":"critical"}),
-        budget_agent_id: Uuid::new_v4(),
+        budget_agent_id,
         budget_agent_name: "envelope-worker".into(),
         budget_agent_role: "recovery-specialist".into(),
         budget_monthly_cents: Some(12_345),
@@ -3227,8 +3276,10 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
     assert_eq!(reclaimed.execution_envelope().prompt_raw, prompt_raw);
     assert_eq!(
         reclaimed.execution_envelope().skill_slug,
-        "custom-recovery-skill"
+        envelope.skill_slug,
+        "reclaim must preserve the exact admitted skill snapshot",
     );
+    assert_eq!(reclaimed.execution_envelope().skill_slug, "operator-chat");
     assert_eq!(reclaimed.execution_envelope().ralph_iterations, 7);
     assert_eq!(
         reclaimed.execution_envelope().risk_level.as_deref(),
@@ -3331,7 +3382,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
     assert_eq!(native_runs, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-dispatch-zombie-fence").await;
@@ -3453,7 +3504,7 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
     .expect("current owner can settle");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn credential_boundary_tool_refusal_writes_dispatch_refused_receipt(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-credential-boundary-refusal").await;
@@ -3512,7 +3563,7 @@ async fn credential_boundary_tool_refusal_writes_dispatch_refused_receipt(pool: 
     assert_eq!(payload["runtime_surface"], "native_worker");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_lease_heartbeat_does_not_invert_task_and_run_locks(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-heartbeat-lock-order").await;
@@ -3613,7 +3664,7 @@ async fn native_lease_heartbeat_does_not_invert_task_and_run_locks(pool: PgPool)
         .expect("current owner heartbeat commits");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_result(
     pool: PgPool,
 ) {
@@ -3773,7 +3824,7 @@ async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_r
     assert!(!public_provider_text.contains("native-provider-key"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_terminal_predecessor_allows_new_generation_when_task_is_open(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-dispatch-terminal-generation").await;
@@ -3814,7 +3865,7 @@ async fn native_terminal_predecessor_allows_new_generation_when_task_is_open(poo
     assert_ne!(first.identity(), next.identity());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_error_settlement_atomically_restores_task_open(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "native-error-restores-open").await;
     let admission = begin_native_worker_dispatch(
@@ -3848,7 +3899,7 @@ async fn native_error_settlement_atomically_restores_task_open(pool: PgPool) {
     assert_eq!(state, "open");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_success_rejects_task_already_marked_done(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-success-rejects-done").await;
@@ -3897,11 +3948,34 @@ async fn native_success_rejects_task_already_marked_done(pool: PgPool) {
 /// lineage functions.  The operator-capability prompt takes the local reply
 /// path, so the proof does not spend on or depend on an external provider.
 #[cfg(unix)]
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn prepared_branch_worker_route_clones_settles_and_binds_successor_lineage(pool: PgPool) {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+    let _credentials = personal_recovery_tests::RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    );
+    let _credentials_id = personal_recovery_tests::RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY_ID",
+        "prepared-branch-worker-test",
+    );
+    let browser = crate::tools::browser_tools::test_fixture::BrowserbaseFixture::start().await;
+    let _browser_provider =
+        personal_recovery_tests::RestoredEnvVar::set("HSM_BROWSER_PROVIDER", "browserbase");
+    let _browser_key = personal_recovery_tests::RestoredEnvVar::set(
+        "BROWSERBASE_API_KEY",
+        "fixture-browserbase-key",
+    );
+    let _browser_api = personal_recovery_tests::RestoredEnvVar::set(
+        "HSM_BROWSERBASE_API_BASE",
+        browser.api_base(),
+    );
+    let _llm_output_price = personal_recovery_tests::RestoredEnvVar::set(
+        crate::company_os::spend::OUTPUT_PRICE_ENV,
+        "0",
+    );
     let previous_publication_root = std::env::var_os("HSM_CODING_WORKER_PUBLICATION_ROOT");
     struct PublicationRootRestore(Option<std::ffi::OsString>);
     impl Drop for PublicationRootRestore {
@@ -3921,6 +3995,13 @@ async fn prepared_branch_worker_route_clones_settles_and_binds_successor_lineage
     .fetch_one(&pool)
     .await
     .expect("integration company");
+    sqlx::query(
+        "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,2,100)",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     // Fresh unattended native dispatch fail-closes when the company has no
     // adopted model: `resolve_native_worker_host_model_binding` refuses with
     // `host_model_authority_invalid` before the prepared-branch route under
@@ -4250,26 +4331,42 @@ version: 1
         worker_lane: Some("full".to_string()),
         ..ExecuteTaskWorkerBody::default()
     };
-    let (first_result, second_result) = tokio::join!(
-        post_execute_prepared_branch(
+    let (first_response, captured_first_run_id, first_worker_task) =
+        capture_native_worker_for_test(post_execute_prepared_branch(
             State(state.clone()),
             Path((company_id, branch_ids[0])),
             owner_headers.clone(),
             Extension(owner_admission.clone()),
             Json(worker_body.clone()),
-        ),
-        post_execute_prepared_branch(
+        ))
+        .await;
+    let first_response = first_response
+        .expect("first canonical prepared-branch worker route")
+        .0;
+    let first_run_id = first_response["run_id"]
+        .as_str()
+        .expect("first branch run id")
+        .parse::<Uuid>()
+        .expect("first branch run UUID");
+    assert_eq!(captured_first_run_id, first_run_id);
+    first_worker_task
+        .await
+        .expect("join first prepared-branch worker");
+    assert_successful_run_and_released_environment(&pool, company_id, first_run_id).await;
+
+    // One bot may own only one live computer lease. Run the second prepared
+    // branch after the first branch has reached terminal cleanup; the fork
+    // isolation assertions below still cross both real worker lifecycles.
+    let (second_response, captured_second_run_id, second_worker_task) =
+        capture_native_worker_for_test(post_execute_prepared_branch(
             State(state),
             Path((company_id, branch_ids[1])),
             owner_headers,
             Extension(owner_admission),
             Json(worker_body),
-        ),
-    );
-    let first_response = first_result
-        .expect("first canonical prepared-branch worker route")
-        .0;
-    let second_response = second_result
+        ))
+        .await;
+    let second_response = second_response
         .expect("second canonical prepared-branch worker route")
         .0;
     let responses = [first_response, second_response];
@@ -4294,27 +4391,15 @@ version: 1
             .expect("second branch run UUID"),
     ];
 
-    for branch_run_id in branch_run_ids {
-        let mut settled = false;
-        for _ in 0..100 {
-            let status: String =
-                sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2")
-                    .bind(company_id)
-                    .bind(branch_run_id)
-                    .fetch_one(&pool)
-                    .await
-                    .expect("branch run status");
-            if status == "success" {
-                settled = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        assert!(
-            settled,
-            "prepared branch worker did not reach terminal success: {branch_run_id}"
-        );
-    }
+    assert_eq!(captured_second_run_id, branch_run_ids[1]);
+    second_worker_task
+        .await
+        .expect("join second prepared-branch worker");
+    assert_successful_run_and_released_environment(&pool, company_id, branch_run_ids[1]).await;
+    assert_eq!(browser.created_count(), 2);
+    assert_eq!(browser.closed_count(), 2);
+    assert_eq!(browser.active_count(), 0);
+    browser.shutdown().await;
 
     let mut branch_task_ids = Vec::with_capacity(branch_ids.len());
     let mut branch_workspace_slugs = Vec::with_capacity(branch_ids.len());
@@ -4617,6 +4702,32 @@ async fn branch_workspace_slug(pool: &PgPool, company_id: Uuid, branch_id: Uuid)
     .expect("branch workspace slug")
 }
 
+// Worker completion includes terminal reconciliation and environment cleanup.
+// Assert after joining it instead of racing those operations with a polling deadline.
+async fn assert_successful_run_and_released_environment(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+) {
+    let state: Option<(String, String)> = sqlx::query_as(
+        "SELECT run.status, lease.state
+           FROM agent_runs run
+           JOIN company_worker_environment_leases lease
+             ON lease.company_id=run.company_id AND lease.run_id=run.id
+          WHERE run.company_id=$1 AND run.id=$2",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .expect("final branch run and worker environment status");
+    assert_eq!(
+        state,
+        Some(("success".to_owned(), "released".to_owned())),
+        "joined prepared branch worker must settle and release its environment: {run_id}"
+    );
+}
+
 /// A parked run is live work. If `deferred` ever starts stamping `finished_at`
 /// it would be recorded as finished and could reach terminal settlement — the
 /// exact failure that made reusing `waiting` unsafe and forced a new status.
@@ -4648,7 +4759,7 @@ fn the_snapshot_normalizer_admits_deferred() {
 /// worker admission transaction (bead hsm-subagent-dispatch-route-k00s):
 /// prepare -> claim-for-worker -> real admission -> in-tx bind, against the
 /// real admission SQL rather than a mocked seam.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn subagent_dispatch_binds_spawn_in_the_canonical_admission_transaction(pool: PgPool) {
     let (company_id, parent_task_id) = seed_native_receipt_task(&pool, "subagent-dispatch").await;
     let parent_run: Uuid = sqlx::query_scalar(
@@ -4747,7 +4858,7 @@ fn dispatch_refusal_reason_reads_code_then_error_key() {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn dispatch_refusal_is_ledgered_as_task_event(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "dispatch-refusal-receipt").await;
     sqlx::query("UPDATE tasks SET requires_human=true WHERE id=$1")
@@ -4788,7 +4899,7 @@ async fn dispatch_refusal_is_ledgered_as_task_event(pool: PgPool) {
     assert_eq!(payload["detail"]["error"], "human_approval_required");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_preflight_refusal_creates_no_run_and_is_ledgered(pool: PgPool) {
     let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     let env_keys = ["HSM_VENDOR_CLI_SHIM_CMD", "HSM_VENDOR_CLI_EXEC_ALLOWLIST"];
@@ -4881,7 +4992,7 @@ async fn native_preflight_refusal_creates_no_run_and_is_ledgered(pool: PgPool) {
 
 /// hsm-refusal-receipts-g3ki: a 4xx from the subagent spawn surface must land
 /// a `subagent_spawn_refused` governance event anchored on the parent run.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn ungranted_subagent_spawn_is_refused_and_receipted(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "subagent-spawn-refusal").await;
     let parent_run_id: Uuid = sqlx::query_scalar(
@@ -4936,7 +5047,7 @@ async fn ungranted_subagent_spawn_is_refused_and_receipted(pool: PgPool) {
 
 /// hsm-refusal-receipts-g3ki: the execute half of the subagent surface has its
 /// own receipt boundary — a 4xx must land `subagent_execute_refused`.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unknown_subagent_execution_is_refused_and_receipted(pool: PgPool) {
     let (company_id, _task_id) = seed_native_receipt_task(&pool, "subagent-execute-refusal").await;
     let spawn_id = Uuid::new_v4();
@@ -4974,7 +5085,7 @@ async fn unknown_subagent_execution_is_refused_and_receipted(pool: PgPool) {
     assert_eq!(payload.0["http_status"], 404);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn dispatch_refusal_receipt_records_machine_code_for_code_shaped_bodies(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "dispatch-refusal-receipt-code-shape").await;

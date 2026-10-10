@@ -1523,7 +1523,7 @@ mod tests {
         assert!(!health.is_healthy(now));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn frame_and_snapshot_evidence_is_immutable_except_for_supersession(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('desktop-immutable','Desktop immutable') RETURNING id",

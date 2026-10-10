@@ -310,7 +310,7 @@ mod tests {
         (company_id, task_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unevidenced_claims_land_in_assumptions_not_facts(pool: PgPool) {
         // The fabricated claim says it verified everything; the ledger stamp
         // says otherwise, and the stamp decides.
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(brief["next_pending_decision"], "human_approval_required");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn brief_is_bounded_and_newest_first(pool: PgPool) {
         let mut notes = Vec::new();
         for i in 0..(MAX_ASSUMPTIONS + 5) {

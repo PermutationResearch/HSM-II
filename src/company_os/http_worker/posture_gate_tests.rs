@@ -20,7 +20,7 @@ async fn set_posture(pool: &PgPool, company_id: Uuid, level: &str) {
     .expect("set company risk posture");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn lockdown_refuses_dispatch_and_receipts_it(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "posture-lockdown-gate").await;
     set_posture(&pool, company_id, "lockdown").await;
@@ -54,7 +54,7 @@ async fn lockdown_refuses_dispatch_and_receipts_it(pool: PgPool) {
     assert_eq!(receipts[0].0["requested_actor"], "posture-requester");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn normal_posture_admits_past_the_gate(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "posture-normal-gate").await;
     // Without an owner the oversight gate refuses 423 too, which this
@@ -79,7 +79,7 @@ async fn normal_posture_admits_past_the_gate(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unknown_posture_level_fails_closed(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "posture-unknown-gate").await;
     set_posture(&pool, company_id, "definitely-not-a-level").await;

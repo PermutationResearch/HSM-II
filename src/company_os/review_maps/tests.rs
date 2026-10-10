@@ -46,7 +46,7 @@ fn focus_progress_requires_bounded_status_and_explicit_ignore_reason() {
     .contains("todo"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn persisted_map_is_exact_idempotent_scoped_and_non_authoritative(pool: PgPool) {
     let artifact = seed_artifact(&pool).await;
     let projection_id: Uuid = sqlx::query_scalar(

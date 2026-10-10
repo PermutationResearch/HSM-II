@@ -848,7 +848,7 @@ mod tests {
         (company_id, task_id, run_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn leased_checkpoint_uses_task_before_run_lock_order(pool: PgPool) {
         let _env = credential_env_lock().await;
         std::env::set_var(
@@ -945,7 +945,7 @@ mod tests {
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn encrypted_journal_is_idempotent_ordered_and_never_exposes_arguments(pool: PgPool) {
         let _env = credential_env_lock().await;
         std::env::set_var(
@@ -1000,7 +1000,7 @@ mod tests {
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn encrypted_journal_rejects_tampered_digest_and_metadata(pool: PgPool) {
         let _env = credential_env_lock().await;
         std::env::set_var(
@@ -1055,7 +1055,7 @@ mod tests {
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn provider_recovery_records_keep_operation_key_and_response_private(pool: PgPool) {
         let _env = credential_env_lock().await;
         std::env::set_var(
@@ -1179,7 +1179,7 @@ mod tests {
             .expect("redacted recording is still replayable JSONL");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn recording_from_run_takes_the_last_accepted_response_per_cycle_in_turn_order(
         pool: PgPool,
     ) {

@@ -2449,7 +2449,7 @@ mod tests {
     /// through the controlled-execute route must answer HTTP 410 AND leave a
     /// durable reason-coded `dispatch_refused` receipt — not just hide the
     /// backend from the registry.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn retired_remote_daemon_dispatch_returns_gone_with_a_durable_refusal_receipt(
         pool: PgPool,
     ) {
@@ -2540,7 +2540,7 @@ mod tests {
             .expect("install controller receipt failure trigger");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_start_receipt_failure_rolls_back_run_creation(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-start-rollback").await;
         install_receipt_failure(&pool, "execution_start").await;
@@ -2587,7 +2587,7 @@ mod tests {
         assert_eq!((runs, receipts, next_event_seq), (0, 0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_stream_receipt_failure_propagates_and_stops_consumption(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-stream-failure").await;
         install_receipt_failure(&pool, "tool_failure").await;
@@ -2613,7 +2613,7 @@ mod tests {
         assert_eq!(events, vec!["tool_start"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_completion_receipt_failure_cannot_mark_run_success(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-complete-rollback").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -2664,7 +2664,7 @@ mod tests {
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_error_receipt_failure_is_returned_and_preserves_non_success(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-error-rollback").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -2709,7 +2709,7 @@ mod tests {
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_rejects_malformed_nonblank_middle_frame(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-malformed-middle").await;
         let ndjson = br#"{"event_type":"first"}
@@ -2733,7 +2733,7 @@ not-json
         assert_eq!(events, vec!["first"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_rejects_truncated_final_frame(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-truncated-tail").await;
         let ndjson = br#"{"event_type":"first"}
@@ -2755,7 +2755,7 @@ not-json
         assert_eq!(events, vec!["first"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_rejects_entirely_malformed_body(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-entirely-malformed").await;
 
@@ -2780,7 +2780,7 @@ not-json
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_rejects_empty_success_body(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-empty-body").await;
 
@@ -2800,7 +2800,7 @@ not-json
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_accepts_valid_final_frame_without_newline(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-no-final-newline").await;
 
@@ -2824,7 +2824,7 @@ not-json
         assert_eq!(events, vec!["final_without_newline"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_invalid_or_empty_response_records_error_never_completion(pool: PgPool) {
         for (case, body) in [
             ("malformed", b"not-json".as_slice()),
@@ -2867,7 +2867,7 @@ not-json
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_success_commits_terminal_state_and_completion_receipt(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-success-ordering").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -2921,7 +2921,7 @@ not-json
         assert_eq!(events, vec!["background_completion", "execution_complete"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_update_rejects_wrong_tenant_without_receipt(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-owner").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -2962,7 +2962,7 @@ not-json
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_update_rejects_already_terminal_without_duplicate(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-already-terminal").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3241,7 +3241,7 @@ not-json
         assert!(body.contains("tx.commit().await"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_start_records_owner_and_future_lease(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-start-lease").await;
 
@@ -3527,7 +3527,7 @@ not-json
         assert_eq!(events, vec!["execution_start"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_expired_orphan_is_reconciled_with_error_receipt(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-expired-orphan").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3561,7 +3561,7 @@ not-json
         assert_eq!(payload.0["error"], HARNESS_OWNER_LEASE_EXPIRED_ERROR_CODE);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_active_future_lease_is_not_reaped(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-active-lease").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3585,7 +3585,7 @@ not-json
         assert_eq!(status, "running");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_renewed_lease_is_not_reaped(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-renewed-lease").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3624,7 +3624,7 @@ not-json
         assert!(expires_at > chrono::Utc::now().timestamp_millis());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_reaper_rejects_stale_candidate_renewed_before_guarded_update(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-reaper-stale-candidate").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3673,7 +3673,7 @@ not-json
         assert_eq!(error_receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_renewal_rejects_wrong_owner(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-wrong-owner").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3738,7 +3738,7 @@ not-json
         .expect("run status must converge");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_start_is_idempotent_and_reaps_expired_orphan(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-startup-reap").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3770,7 +3770,7 @@ not-json
         first.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_heartbeats_registered_run_before_reaping(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-heartbeat").await;
         let run_id = start_harness_run(
@@ -3814,7 +3814,7 @@ not-json
         owner.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_aborts_matching_child_after_definitive_renewal_loss(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-renewal-loss").await;
         let run_id = start_harness_run(
@@ -3866,7 +3866,7 @@ not-json
         owner.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_reconciles_panic_after_worker_handle_is_dropped(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-panic").await;
         let run_id = start_harness_run(
@@ -3903,7 +3903,7 @@ not-json
         owner.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_reconciles_explicit_abort(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-abort").await;
         let run_id = start_harness_run(
@@ -3940,7 +3940,7 @@ not-json
         owner.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_registration_failure_marks_run_error(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-register-fail").await;
         let run_id = start_harness_run(
@@ -3976,7 +3976,7 @@ not-json
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_initial_task_lookup_db_error_is_sanitized_and_logged(pool: PgPool) {
         sqlx::query("ALTER TABLE tasks RENAME TO forced_lookup_failure_tasks")
             .execute(&pool)
@@ -4139,7 +4139,7 @@ not-json
         assert!(error.to_string().contains("frame after terminal"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_rejects_lone_tool_start(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-lone-tool").await;
         let error = persist_harness_ndjson_bytes_for_backend(
@@ -4162,7 +4162,7 @@ not-json
         assert_eq!(events, vec!["tool_start"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_accepts_run_terminal_without_newline(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-run-ok").await;
         persist_harness_ndjson_bytes_for_backend(
@@ -4177,7 +4177,7 @@ not-json
         .expect("valid /run terminal without newline completes");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_accepts_ax_terminal(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-ax-ok").await;
         persist_harness_ndjson_bytes_for_backend(
@@ -4194,7 +4194,7 @@ not-json
         .expect("valid /run-ax terminal completes");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_rejects_failed_terminal_without_persisting_it(
         pool: PgPool,
     ) {
@@ -4220,7 +4220,7 @@ not-json
         assert_eq!(stored, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_rejects_post_terminal_frame(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-post-data").await;
         let error = persist_harness_ndjson_bytes_for_backend(
@@ -4245,7 +4245,7 @@ not-json
         assert!(events.is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_live_event_is_rejected_after_lease_expiry_without_a_late_row(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-live-event-expired").await;
         let run_id = start_harness_run(
@@ -4289,7 +4289,7 @@ not-json
         assert_eq!(late_rows, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_live_event_is_rejected_after_reap_without_a_late_row(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-live-event-reaped").await;
         let run_id = start_harness_run(
@@ -4333,7 +4333,7 @@ not-json
         assert_eq!(events, vec!["execution_start", "execution_error"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_live_append_rechecks_expiry_after_waiting_on_identity_lock(pool: PgPool) {
         assert_blocked_harness_operation_rechecks_expiry_after_lock(
             pool,
@@ -4344,7 +4344,7 @@ not-json
         .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_renewal_rechecks_expiry_after_waiting_on_identity_lock(pool: PgPool) {
         assert_blocked_harness_operation_rechecks_expiry_after_lock(
             pool,
@@ -4355,7 +4355,7 @@ not-json
         .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_success_rechecks_expiry_after_waiting_on_identity_lock(pool: PgPool) {
         assert_blocked_harness_operation_rechecks_expiry_after_lock(
             pool,
@@ -4366,7 +4366,7 @@ not-json
         .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_error_rechecks_expiry_after_waiting_on_identity_lock(pool: PgPool) {
         assert_blocked_harness_operation_rechecks_expiry_after_lock(
             pool,
@@ -4377,7 +4377,7 @@ not-json
         .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_expiry_after_terminal_eof_rejects_success_and_terminal_proof(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-expiry-gap").await;
         let run_id = start_harness_run(
@@ -4434,7 +4434,7 @@ not-json
         assert_eq!(success_rows, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_rejects_stale_owner_success_after_expiry(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-stale-success").await;
         let run_id = start_harness_run(
@@ -4476,7 +4476,7 @@ not-json
         assert_eq!(status, "running");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_rejects_stale_renewal(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-stale-renew").await;
         let run_id = start_harness_run(
@@ -4510,7 +4510,7 @@ not-json
         assert!(matches!(error, sqlx::Error::RowNotFound));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_active_renewal_beats_concurrent_reaper(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-renew-race").await;
         let run_id = start_harness_run(
@@ -4561,7 +4561,7 @@ not-json
         assert_eq!(status, "running");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_reaper_then_rejects_old_terminal(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-reaper-wins").await;
         let run_id = start_harness_run(
@@ -4606,7 +4606,7 @@ not-json
         assert_eq!(completion_receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_rejects_wrong_backend_and_owner(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-wrong-identity").await;
         let run_id = start_harness_run(

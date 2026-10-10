@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn auto_outcome_meta_stage_does_not_invert_native_task_run_lock_order(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "auto-stage-native-lock-order").await;
@@ -93,7 +93,7 @@ async fn auto_outcome_meta_stage_does_not_invert_native_task_run_lock_order(pool
     assert_eq!(superseded, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unregistered_running_lane_must_explicitly_disclaim_task_authority(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "unregistered-running-lane-authority").await;
@@ -129,7 +129,7 @@ async fn unregistered_running_lane_must_explicitly_disclaim_task_authority(pool:
     .expect("an unregistered observational lane may explicitly disclaim authority");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_registered_inserts_have_one_database_authority_winner(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "concurrent-database-authority-winner").await;

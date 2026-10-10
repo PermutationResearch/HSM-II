@@ -2748,7 +2748,7 @@ mod immutable_spend_identity_tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn immutable_identity_survives_rename_and_does_not_charge_case_collision_or_name_reuse(
         pool: PgPool,
     ) {
@@ -2859,7 +2859,7 @@ mod immutable_spend_identity_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unresolved_historical_agent_spend_fails_closed_without_guessing(pool: PgPool) {
         let company_id = company(&pool, "spend-identity-unresolved").await;
         agent(&pool, company_id, "new-owner").await;

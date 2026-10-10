@@ -1213,7 +1213,7 @@ mod tests {
 
     // ---- database -------------------------------------------------------
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn upsert_creates_then_updates_and_replays_are_unchanged(pool: PgPool) {
         let h = Harness::new(pool, "extrec-upsert").await;
         let created = h
@@ -1287,7 +1287,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_stale_version_with_different_content_is_refused_with_a_receipt(pool: PgPool) {
         let h = Harness::new(pool, "extrec-stale").await;
         h.put("invoice", "inv-7", 5, json!({"amount": "10.00"}), false)
@@ -1332,7 +1332,7 @@ mod tests {
         assert_eq!(refusals, 2, "each refusal leaves a receipt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_tombstone_hides_the_record_unless_deleted_rows_are_requested(pool: PgPool) {
         let h = Harness::new(pool, "extrec-tombstone").await;
         h.put("deal", "deal-1", 1, json!({"name": "Big deal"}), false)
@@ -1374,7 +1374,7 @@ mod tests {
         assert_eq!(stale_resurrection.0, StatusCode::CONFLICT);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn keyset_paging_walks_every_live_record_once(pool: PgPool) {
         let h = Harness::new(pool, "extrec-paging").await;
         for index in 0..5 {
@@ -1409,7 +1409,7 @@ mod tests {
         assert_eq!(seen, vec!["case-0", "case-1", "case-2", "case-3", "case-4"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn event_stream_versions_follow_writes_and_replay_matches_projection(pool: PgPool) {
         let h = Harness::new(pool, "extrec-events").await;
         let created = h
@@ -1518,7 +1518,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn at_risk_lists_open_obligations_overdue_or_due_soon(pool: PgPool) {
         let h = Harness::new(pool, "extrec-at-risk").await;
         let now = Utc::now();
@@ -1592,7 +1592,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reads_without_a_principal_are_refused_with_a_receipt(pool: PgPool) {
         let h = Harness::new(pool, "extrec-read-refused").await;
         let (status, _) = list_external_records(

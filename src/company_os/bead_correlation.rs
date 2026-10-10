@@ -1259,7 +1259,7 @@ mod tests {
 
     /// The route is company-scoped in its path but used to discard that company and sweep every
     /// tenant, so one company's caller reconciled all of them.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn http_reconcile_settles_only_the_path_company(pool: PgPool) {
         let mine = seed_reconcilable(&pool, "hsm-test-mine").await;
         let other = seed_reconcilable(&pool, "hsm-test-other").await;
@@ -1284,7 +1284,7 @@ mod tests {
         assert_eq!(completed_count(&pool, other).await, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn http_reconcile_rejects_admission_bound_to_another_company(pool: PgPool) {
         let target = seed_reconcilable(&pool, "hsm-test-target").await;
         let intruder = seed_reconcilable(&pool, "hsm-test-intruder").await;
@@ -1319,7 +1319,7 @@ mod tests {
         .expect("count")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn correlation_list_paginates_without_dropping_links(pool: PgPool) {
         let company_id = company(&pool).await;
         for bead_id in ["hsm-page-a", "hsm-page-b", "hsm-page-c"] {
@@ -1353,7 +1353,7 @@ mod tests {
         assert_eq!(second.0["offset"], 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn link_is_idempotent_and_receipt_backed(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1401,7 +1401,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn link_replay_survives_active_task_but_new_link_is_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1460,7 +1460,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn link_waits_for_admission_task_lock_and_observes_active_state(pool: PgPool) {
         use std::time::Duration;
 
@@ -1515,7 +1515,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cross_tenant_task_link_is_rejected(pool: PgPool) {
         let company_a = company(&pool).await;
         let company_b = company(&pool).await;
@@ -1535,7 +1535,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stamp_requires_finished_run_and_prior_link(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1566,7 +1566,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stamp_is_atomic_receipt_backed_and_idempotent(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1605,7 +1605,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_duplicate_stamps_yield_one_completion_and_one_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1638,7 +1638,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn correlations_are_append_only(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1661,7 +1661,7 @@ mod tests {
         assert!(delete.is_err(), "direct evidence deletion must be refused");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn close_readiness_requires_a_successful_completion(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1697,7 +1697,7 @@ mod tests {
         assert_eq!(after_success.successful_runs, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reconciler_auto_stamps_finished_runs_and_is_idempotent(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1745,7 +1745,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn orphan_report_covers_both_directions(pool: PgPool) {
         let company_id = company(&pool).await;
 
@@ -1820,7 +1820,7 @@ mod tests {
         assert!(decode_projection_proof_cursor("not-a-cursor").is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn projection_proofs_are_tenant_scoped_and_snapshot_paginated(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_a = task(&pool, company_id).await;
@@ -1997,7 +1997,7 @@ mod tests {
             .all(|proof| proof["bead_id"] != "hsm-proof-foreign"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reconciler_can_stamp_one_completion_without_broader_runtime_completion_authority(
         pool: PgPool,
     ) {

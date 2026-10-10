@@ -621,7 +621,7 @@ mod tests {
     /// on a view, which nothing in-process could see. It also pins the two
     /// properties that matter most: a match past the old 100-row page ceiling is
     /// found, and no query crosses a company boundary.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn search_finds_matches_past_the_old_page_ceiling_and_never_crosses_companies(
         pool: PgPool,
     ) {
@@ -714,9 +714,8 @@ mod tests {
         // appended. That later migration is the one whose index is actually
         // live, so it — not the superseded original — is what Memory's
         // expression has to match.
-        let memory_migration = include_str!(
-            "../../migrations/20260411100000__memory_graph_versioning_provenance.sql"
-        );
+        let memory_migration =
+            include_str!("../../migrations/20260411100000__memory_graph_versioning_provenance.sql");
         let normalise = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let haystack = format!("{} {}", normalise(migration), normalise(memory_migration));
         for kind in SearchKind::ALL {

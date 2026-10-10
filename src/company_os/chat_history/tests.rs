@@ -121,7 +121,7 @@ fn header_ranges(context: &str) -> Vec<(i64, i64)> {
     ranges
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn zoom_recovers_exact_messages_from_a_leaf_summary(pool: PgPool) {
     let ids = seed(&pool).await;
     turn(&pool, ids, 1, "what is due Friday?", "the Dupont invoice").await;
@@ -143,7 +143,7 @@ async fn zoom_recovers_exact_messages_from_a_leaf_summary(pool: PgPool) {
         .any(|m| m.role == "assistant" && m.content == "finance"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn zoom_returns_children_for_a_higher_level_node(pool: PgPool) {
     let ids = seed(&pool).await;
     for n in 1..=4_i64 {
@@ -186,7 +186,7 @@ async fn zoom_returns_children_for_a_higher_level_node(pool: PgPool) {
     assert_eq!(leaf.messages.len(), 4);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn zoom_falls_back_to_raw_transcript_when_no_node_exists(pool: PgPool) {
     let (company_id, agent_id, companion_user_id, thread_id) = seed(&pool).await;
 
@@ -226,7 +226,7 @@ async fn zoom_falls_back_to_raw_transcript_when_no_node_exists(pool: PgPool) {
 /// A deep node must represent its whole span. extractive-pairwise-v1 kept a
 /// byte prefix of each child, so an 8-turn node carried nested range headers
 /// and the earliest turns while the latest turns were cut first.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn every_summary_level_represents_its_whole_span(pool: PgPool) {
     let ids = seed(&pool).await;
     for n in 1..=8_i64 {
@@ -256,7 +256,7 @@ async fn every_summary_level_represents_its_whole_span(pool: PgPool) {
 /// Context assembly never silently drops an old range: 63 old turns
 /// decompose into five nodes plus a raw turn, whose v1 text overflowed the
 /// 3 KiB tree budget, and the walk used to `break`, losing turns 1-32.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn context_covers_every_old_turn_within_its_budget(pool: PgPool) {
     let ids = seed(&pool).await;
     for n in 1..=71_i64 {
@@ -304,7 +304,7 @@ async fn context_covers_every_old_turn_within_its_budget(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn recall_accepts_one_word_and_honors_a_bounded_limit(pool: PgPool) {
     let ids = seed(&pool).await;
     for n in 1..=20_i64 {
@@ -363,7 +363,7 @@ async fn recall_accepts_one_word_and_honors_a_bounded_limit(pool: PgPool) {
 
 /// Retention keys on the age of the SOURCE turns, not the node's own
 /// created_at: a leaf written now over expired turns must stay hidden.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn retention_hides_summaries_whose_source_turns_expired(pool: PgPool) {
     let ids = seed(&pool).await;
     let (company_id, agent_id, companion_user_id, thread_id) = ids;
@@ -454,7 +454,7 @@ async fn retention_hides_summaries_whose_source_turns_expired(pool: PgPool) {
 /// The thread row lock serializes appends, so a retry racing its original
 /// with the same idempotency key reports `duplicate: true` rather than a
 /// unique-violation error.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_retry_with_one_idempotency_key_is_a_duplicate(pool: PgPool) {
     let (company_id, agent_id, companion_user_id, thread_id) = seed(&pool).await;
     let turn_id = Uuid::new_v4();
@@ -497,7 +497,7 @@ async fn concurrent_retry_with_one_idempotency_key_is_a_duplicate(pool: PgPool) 
 
 /// The read surface is principal-scoped: an agent reads only threads it is
 /// the companion in, a person only their own; anything else is NotFound.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn zoom_readers_are_scoped_to_their_own_threads(pool: PgPool) {
     let ids = seed(&pool).await;
     let (company_id, agent_id, companion_user_id, thread_id) = ids;
@@ -586,7 +586,7 @@ async fn zoom_readers_are_scoped_to_their_own_threads(pool: PgPool) {
 
 /// The summary trees FORCE row security, so even the table owner reads
 /// nothing without a signed tenant context and only its tenant with one.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn summary_nodes_force_tenant_rls_on_the_table_owner(pool: PgPool) {
     let ids = seed(&pool).await;
     for n in 1..=4_i64 {

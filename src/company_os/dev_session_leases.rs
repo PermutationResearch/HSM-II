@@ -345,7 +345,7 @@ mod tests {
 
     const PATH: &str = "checkouts/0a1b2c3d4e5f/src/lib.rs";
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn second_session_gets_a_conflict_naming_the_holder(pool: PgPool) {
         let company_id = company(&pool).await;
         let first = ensure_path(&pool, company_id, "op/dev:claude:a", PATH, 900)
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(second["holder_mode"], "exclusive");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn same_session_renews_instead_of_conflicting_with_itself(pool: PgPool) {
         let company_id = company(&pool).await;
         for expected in ["acquired", "renewed", "renewed"] {
@@ -371,7 +371,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn disjoint_paths_both_proceed(pool: PgPool) {
         let company_id = company(&pool).await;
         let a = ensure_path(&pool, company_id, "op/dev:claude:a", PATH, 900)
@@ -387,7 +387,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn released_session_frees_its_paths_and_spares_others(pool: PgPool) {
         let company_id = company(&pool).await;
         let other = "checkouts/0a1b2c3d4e5f/src/main.rs";
@@ -429,7 +429,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn crashed_session_lease_expires_and_frees_the_path(pool: PgPool) {
         let company_id = company(&pool).await;
         ensure_path(&pool, company_id, "op/dev:claude:crashed", PATH, 900)

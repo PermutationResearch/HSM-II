@@ -43,7 +43,7 @@ async fn seed_active_test_agent(pool: &PgPool, company_id: Uuid, name: &str) {
     .unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn list_tasks_honors_state_agent_and_limit_query_filters(pool: PgPool) {
     let company_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO companies (slug, display_name) VALUES ('task-list-filters', 'task-list-filters') RETURNING id",
@@ -172,7 +172,7 @@ async fn list_tasks_honors_state_agent_and_limit_query_filters(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn checkout_release_never_promotes_a_dispatch_bound_snapshot(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "release-bound-snapshot").await;
     let run_id: Uuid = sqlx::query_scalar(
@@ -276,8 +276,33 @@ async fn delegate_task_scope(pool: &PgPool, company_id: Uuid, grantee: &str, gra
     .unwrap();
 }
 
+async fn human_owner_authority(
+    pool: &PgPool,
+    company_id: Uuid,
+    display_alias: &str,
+) -> (HeaderMap, String, Uuid) {
+    let authority = crate::company_os::tool_call_approvals::seed_test_human_decision_authority(
+        pool,
+        company_id,
+        display_alias,
+        "owner",
+    )
+    .await;
+    let principal = format!("human-membership:{}", authority.membership_id);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        authority.principal_token.parse().unwrap(),
+    );
+    (headers, principal, authority.membership_id)
+}
+
 /// Grant the deliberately separate work-assignment authority. Tests use this
 /// to prove that `company_os:tasks` alone cannot direct work to another agent.
+async fn human_owner_headers(pool: &PgPool, company_id: Uuid, actor: &str) -> HeaderMap {
+    human_owner_authority(pool, company_id, actor).await.0
+}
+
 async fn delegate_assignment_scope(
     pool: &PgPool,
     company_id: Uuid,
@@ -369,7 +394,7 @@ fn promoted_overlay(
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgPool) {
     let (company_id, task_id) =
         test_company_and_task(&pool, "promoted-overlay-verifier-auth").await;
@@ -378,6 +403,10 @@ async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgP
         Some(pool.clone()),
     );
     let headers = principal_headers(&pool, company_id, "candidate-a", "worker").await;
+    let (candidate_human_headers, candidate_principal, candidate_membership_id) =
+        human_owner_authority(&pool, company_id, "candidate-a").await;
+    let (reviewer_headers, reviewer_principal, _) =
+        human_owner_authority(&pool, company_id, "reviewer-b").await;
     let source_run_id = Uuid::new_v4();
     let mut fake_meta = json!({
         "artifact_kind":"harness_overlay",
@@ -407,7 +436,7 @@ async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgP
     let forged_note = post_task_harness_overlay(
         State(state.clone()),
         Path(task_id),
-        headers.clone(),
+        reviewer_headers.clone(),
         Json(fake_promotion),
     )
     .await
@@ -417,8 +446,13 @@ async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgP
     let _ = post_task_harness_overlay(
         State(state.clone()),
         Path(task_id),
-        headers.clone(),
-        Json(promoted_overlay(source_run_id, "candidate-a", None, false)),
+        candidate_human_headers.clone(),
+        Json(promoted_overlay(
+            source_run_id,
+            &candidate_principal,
+            None,
+            false,
+        )),
     )
     .await
     .expect("authenticated proposer records the exact overlay first");
@@ -429,7 +463,7 @@ async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgP
         HeaderMap::new(),
         Json(promoted_overlay(
             source_run_id,
-            "candidate-a",
+            &candidate_principal,
             Some("operator"),
             true,
         )),
@@ -441,10 +475,10 @@ async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgP
     let forged = post_task_harness_overlay(
         State(state.clone()),
         Path(task_id),
-        headers.clone(),
+        candidate_human_headers.clone(),
         Json(promoted_overlay(
             source_run_id,
-            "candidate-a",
+            &candidate_principal,
             Some("operator"),
             true,
         )),
@@ -456,36 +490,52 @@ async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgP
     let self_review = post_task_harness_overlay(
         State(state.clone()),
         Path(task_id),
-        headers.clone(),
-        Json(promoted_overlay(source_run_id, "candidate-a", None, true)),
+        candidate_human_headers.clone(),
+        Json(promoted_overlay(
+            source_run_id,
+            &candidate_principal,
+            None,
+            true,
+        )),
     )
     .await
     .expect_err("the authenticated proposer cannot promote its own artifact");
     assert_eq!(self_review.0, StatusCode::FORBIDDEN);
-    let proposer_principal_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM company_agents WHERE company_id=$1 AND name='candidate-a'",
+    let proposer_human_identity_id: Uuid = sqlx::query_scalar(
+        r#"SELECT human_identity_id
+             FROM company_human_memberships
+            WHERE company_id=$1 AND id=$2"#,
     )
     .bind(company_id)
+    .bind(candidate_membership_id)
     .fetch_one(&pool)
     .await
-    .expect("proposal principal id");
-    sqlx::query("UPDATE company_agents SET name='candidate-renamed' WHERE id=$1")
-        .bind(proposer_principal_id)
+    .expect("proposal human identity");
+    sqlx::query("UPDATE human_identities SET display_name='Candidate renamed' WHERE id=$1")
+        .bind(proposer_human_identity_id)
         .execute(&pool)
         .await
-        .expect("rename proposer");
+        .expect("rename proposer human identity");
     let renamed_self_review = post_task_harness_overlay(
         State(state),
         Path(task_id),
-        headers,
-        Json(promoted_overlay(source_run_id, "candidate-a", None, true)),
+        candidate_human_headers,
+        Json(promoted_overlay(
+            source_run_id,
+            &candidate_principal,
+            None,
+            true,
+        )),
     )
     .await
     .expect_err("renaming the proposer cannot bypass immutable distinctness");
     assert_eq!(renamed_self_review.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        renamed_self_review.1 .0["error"],
+        "separate_verifier_required"
+    );
 
-    let reviewer_headers = principal_headers(&pool, company_id, "reviewer-b", "reviewer").await;
-    let mut tampered = promoted_overlay(source_run_id, "candidate-a", None, true);
+    let mut tampered = promoted_overlay(source_run_id, &candidate_principal, None, true);
     tampered.apply.as_mut().expect("overlay apply").text = "different instruction".to_string();
     let payload_forgery = post_task_harness_overlay(
         State(ConsoleState::new(
@@ -520,7 +570,12 @@ async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgP
         )),
         Path(task_id),
         reviewer_headers,
-        Json(promoted_overlay(source_run_id, "candidate-a", None, true)),
+        Json(promoted_overlay(
+            source_run_id,
+            &candidate_principal,
+            None,
+            true,
+        )),
     )
     .await
     .expect("distinct authenticated reviewer succeeds");
@@ -536,11 +591,11 @@ async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgP
             .and_then(|items| items.last())
             .and_then(|item| item.pointer("/meta/verified_by"))
             .and_then(Value::as_str),
-        Some("reviewer-b")
+        Some(reviewer_principal.as_str())
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_mutations_require_principal_token_when_policy_requires_it(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-mutation-auth").await;
     seed_active_test_agent(&pool, company_id, "attacker").await;
@@ -786,7 +841,7 @@ async fn task_mutations_require_principal_token_when_policy_requires_it(pool: Pg
     assert_eq!(internal_origin, "system");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_create_context_and_spawn_require_tasks_delegation(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-delegation-scope").await;
     sqlx::query("UPDATE companies SET metadata=jsonb_set(metadata,'{work_package_policy}',COALESCE(metadata->'work_package_policy','{}'::jsonb) || jsonb_build_object('enforce_delegation',true),true) WHERE id=$1")
@@ -849,7 +904,61 @@ async fn task_create_context_and_spawn_require_tasks_delegation(pool: PgPool) {
     }
     sqlx::query("INSERT INTO company_delegations (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES ($1,'owner','worker',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)")
         .bind(company_id).bind(TASK_MUTATION_SCOPE).bind(owner_id).bind(worker_id).execute(&pool).await.unwrap();
+    // Task authority permits context edits; directed work still needs assignments.
+    for (method, uri, body) in &cases {
+        let mut body = body.clone();
+        if uri.ends_with("/tasks") {
+            body["actor"] = json!("worker");
+            body["checked_out_by"] = json!("worker");
+        }
+        let request = Request::builder()
+            .method(method.clone())
+            .uri(uri.as_str())
+            .header("content-type", "application/json")
+            .header(
+                super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                token,
+            )
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let status = router()
+            .with_state(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status();
+        if uri.ends_with("/context") {
+            assert!(
+                status.is_success(),
+                "tasks scope permits context edits: {uri}"
+            );
+        } else {
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "tasks scope must not assign work: {uri}"
+            );
+        }
+    }
+    let create_refusals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='task_create_refused' AND payload#>>'{detail,scope}'=$2",
+    ).bind(company_id).bind(TASK_ASSIGNMENT_SCOPE).fetch_one(&pool).await.unwrap();
+    assert_eq!(create_refusals, 1, "directed creation refusal is receipted");
+    let spawn_refusals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type='dispatch_refused' AND payload#>>'{detail,route}'='spawn_subagents'",
+    ).bind(company_id).bind(task_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(spawn_refusals, 1, "assignment refusal survives rollback");
+    let children: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE parent_task_id=$1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(children, 0, "refused spawn creates no children");
+    delegate_assignment_scope(&pool, company_id, "worker", worker_id).await;
     for (method, uri, mut body) in cases {
+        if uri.ends_with("/context") {
+            continue;
+        }
         if uri.ends_with("/tasks") {
             body["actor"] = json!("worker");
             body["checked_out_by"] = json!("sk_live_task_assignment_secret_123456789");
@@ -872,6 +981,12 @@ async fn task_create_context_and_spawn_require_tasks_delegation(pool: PgPool) {
             .status();
         assert!(status.is_success(), "delegated {uri}: {status}");
     }
+    let children: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE parent_task_id=$1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(children, 1, "authorized spawn creates exactly one child");
     let leaked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND checked_out_by LIKE '%sk_live_task_assignment_secret%')")
         .bind(company_id).fetch_one(&pool).await.unwrap();
     assert!(!leaked);
@@ -899,7 +1014,7 @@ async fn task_create_context_and_spawn_require_tasks_delegation(pool: PgPool) {
     assert_eq!(governed_receipts, 3);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_context_metadata_version_is_an_optimistic_concurrency_fence(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-context-metadata-cas").await;
     let state = ConsoleState::new(
@@ -972,7 +1087,7 @@ async fn task_context_metadata_version_is_an_optimistic_concurrency_fence(pool: 
     assert_eq!(event_count, 2);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_metadata_read_endpoint_returns_replayed_snapshot_and_version(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-metadata-read").await;
     sqlx::query("UPDATE tasks SET title='replayed title', specification='replayed specification' WHERE id=$1")
@@ -1008,7 +1123,7 @@ async fn task_metadata_read_endpoint_returns_replayed_snapshot_and_version(pool:
     assert_eq!(body["metadata"]["specification"], "replayed specification");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn harness_constitution_spawned_subagent_cannot_delegate(pool: PgPool) {
     let (company_id, root_task_id) =
         test_company_and_task(&pool, "nested-subagent-spawn-forbidden").await;
@@ -1082,7 +1197,7 @@ async fn harness_constitution_spawned_subagent_cannot_delegate(pool: PgPool) {
     assert_eq!(create_status, StatusCode::CONFLICT);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn keyed_task_create_handoff_and_requires_human_do_not_repeat_mutations(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-retry-idempotency").await;
     let state = ConsoleState::new(
@@ -1117,6 +1232,12 @@ async fn keyed_task_create_handoff_and_requires_human_do_not_repeat_mutations(po
             Method::POST,
             format!("/api/company/companies/{company_id}/tasks/{task_id}/handoffs"),
             json!({"from_agent":"sender","to_agent":"recipient"}),
+        ),
+        (
+            "checkout",
+            Method::POST,
+            format!("/api/company/tasks/{task_id}/checkout"),
+            json!({"agent_ref":"operator","ttl_sec":3600}),
         ),
         (
             "requires-human",
@@ -1174,6 +1295,13 @@ async fn keyed_task_create_handoff_and_requires_human_do_not_repeat_mutations(po
         .fetch_one(&pool)
         .await
         .unwrap();
+    let checkout_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE subject_id=$1 AND subject_type='task' AND action='task_checkout_agent_profile'",
+    ).bind(task_id.to_string()).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        checkout_events, 1,
+        "keyed checkout claims the task exactly once"
+    );
     assert_eq!(created, 1);
     assert_eq!(handoffs, 1);
     assert_eq!(
@@ -1189,7 +1317,7 @@ async fn keyed_task_create_handoff_and_requires_human_do_not_repeat_mutations(po
 /// authority. This admin-titled agent is wired to a model adapter and is
 /// deliberately NOT the handoff sender, so success can only come from the
 /// owner/admin clause — which the guard must refuse.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_model_backed_admin_cannot_create_a_handoff_for_another_sender(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "model-admin-handoff-authority").await;
     let headers = governed_task_headers(&pool, company_id, "model-admin").await;
@@ -1274,7 +1402,7 @@ async fn a_model_backed_admin_cannot_create_a_handoff_for_another_sender(pool: P
     assert_eq!(created.1["handoff"]["to_agent"], "bob");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn checkout_snapshot_failure_rolls_back_checkout(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "checkout-snapshot-atomic").await;
     seed_active_test_agent(&pool, company_id, "worker").await;
@@ -1307,7 +1435,7 @@ async fn checkout_snapshot_failure_rolls_back_checkout(pool: PgPool) {
     assert!(checkout.is_none());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn checkout_refuses_unfinished_dependency_and_records_reason(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "checkout-dependency-gate").await;
     seed_active_test_agent(&pool, company_id, "worker").await;
@@ -1384,7 +1512,7 @@ async fn checkout_refuses_unfinished_dependency_and_records_reason(pool: PgPool)
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_creation_redacts_input_and_stamps_governance_context(pool: PgPool) {
     let company_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO companies (slug, display_name) VALUES ('task-governance', 'Task Governance') RETURNING id",
@@ -1397,6 +1525,13 @@ async fn task_creation_redacts_input_and_stamps_governance_context(pool: PgPool)
         Some(pool.clone()),
     );
     let governed = governed_task_headers(&pool, company_id, "operator").await;
+    let operator_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='operator'")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    delegate_assignment_scope(&pool, company_id, "operator", operator_id).await;
     // A real credential shape (known prefix): scrubbed from functional fields
     // and receipts by deterministic redaction. Legitimate high-entropy
     // identifiers (addresses, hashes) are intentionally preserved — see the
@@ -1457,14 +1592,14 @@ async fn task_creation_redacts_input_and_stamps_governance_context(pool: PgPool)
     assert!(payload["governance"]["auth_mode"].is_string());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn duplicate_task_decision_does_not_mutate_task(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-idempotency").await;
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-task-idempotency"),
         Some(pool.clone()),
     );
-    let mut headers = owner_headers(&pool, company_id, "operator").await;
+    let mut headers = human_owner_headers(&pool, company_id, "operator").await;
     headers.insert("Idempotency-Key", "same-decision".parse().unwrap());
 
     let _ = post_task_decision(
@@ -1513,15 +1648,36 @@ async fn duplicate_task_decision_does_not_mutate_task(pool: PgPool) {
     assert_eq!(stored.1.as_deref(), Some("policy:auto:first"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool) {
     let (company_id, failed_task_id) =
         test_company_and_task(&pool, "recovery-decision-events").await;
+    sqlx::query(
+        r#"UPDATE tasks
+              SET state='in_progress', checked_out_by='failed-worker',
+                  checked_out_until=now()+interval '1 hour',
+                  updated_at=now()-interval '10 minutes'
+            WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(failed_task_id)
+    .execute(&pool)
+    .await
+    .expect("seed retryable failed task state");
+    sqlx::query(
+        r#"INSERT INTO agent_runs(company_id,task_id,external_system,status,summary,finished_at)
+           VALUES($1,$2,'hsm_auto','error','fixture failure',clock_timestamp())"#,
+    )
+    .bind(company_id)
+    .bind(failed_task_id)
+    .execute(&pool)
+    .await
+    .expect("seed failed run evidence");
     let approved_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO tasks(company_id,title,state,display_number,parent_task_id,
                               requires_human,capability_refs)
            VALUES($1,'Approve recovery','waiting_admin',2,$2,true,
-                  '[{"kind":"replanner","ref":"replan_proposal"}]')
+                  '[{"kind":"replanner","ref":"replan_proposal","role":"advisory"}]')
            RETURNING id"#,
     )
     .bind(company_id)
@@ -1533,7 +1689,7 @@ async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool
         r#"INSERT INTO tasks(company_id,title,state,display_number,parent_task_id,
                               requires_human,capability_refs)
            VALUES($1,'Refuse recovery','waiting_admin',3,$2,true,
-                  '[{"kind":"replanner","ref":"replan_proposal"}]')
+                  '[{"kind":"replanner","ref":"replan_proposal","role":"advisory"}]')
            RETURNING id"#,
     )
     .bind(company_id)
@@ -1545,7 +1701,7 @@ async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool
         std::path::PathBuf::from("/tmp/hsm-recovery-decision-events"),
         Some(pool.clone()),
     );
-    let headers = owner_headers(&pool, company_id, "owner").await;
+    let headers = human_owner_headers(&pool, company_id, "owner").await;
 
     let approved = post_task_decision(
         State(state.clone()),
@@ -1623,6 +1779,19 @@ async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool
     .await
     .expect("settled recovery");
     assert_eq!(settled, ("done".into(), "applied".into(), 1, None));
+    let recovered_parent: (
+        String,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT state,checked_out_by,checked_out_until FROM tasks WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(failed_task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("recovered parent state");
+    assert_eq!(recovered_parent, ("open".into(), None, None));
     let applied_events: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='recovery_proposal_applied'",
     )
@@ -1631,9 +1800,18 @@ async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool
     .await
     .unwrap();
     assert_eq!(applied_events, 1);
+    let applied_receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_replan_retry_applied' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(failed_task_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("retry application receipt");
+    assert_eq!(applied_receipts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn human_decision_auto_release_uses_readiness_before_claim_settlement(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "decision-linked-readiness").await;
     crate::company_os::bead_correlation::link_bead_to_task(
@@ -1651,7 +1829,7 @@ async fn human_decision_auto_release_uses_readiness_before_claim_settlement(pool
         .execute(&pool)
         .await
         .unwrap();
-    let headers = owner_headers(&pool, company_id, "owner").await;
+    let headers = human_owner_headers(&pool, company_id, "owner").await;
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-decision-linked-readiness"),
         Some(pool.clone()),
@@ -1688,7 +1866,7 @@ async fn human_decision_auto_release_uses_readiness_before_claim_settlement(pool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn human_decision_cannot_release_a_dependency_blocked_task(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "decision-dependency-gate").await;
     let predecessor: Uuid = sqlx::query_scalar(
@@ -1712,7 +1890,7 @@ async fn human_decision_cannot_release_a_dependency_blocked_task(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let headers = owner_headers(&pool, company_id, "owner").await;
+    let headers = human_owner_headers(&pool, company_id, "owner").await;
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-decision-dependency-gate"),
         Some(pool.clone()),
@@ -1750,7 +1928,7 @@ async fn human_decision_cannot_release_a_dependency_blocked_task(pool: PgPool) {
     assert_eq!(refusals, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn direct_in_progress_and_unauthenticated_human_release_are_refused(pool: PgPool) {
     let (_, task_id) = test_company_and_task(&pool, "task-transition-authority").await;
     let state = ConsoleState::new(
@@ -1796,7 +1974,7 @@ async fn direct_in_progress_and_unauthenticated_human_release_are_refused(pool: 
     assert!(still_gated);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn direct_authoritative_state_requires_an_authenticated_owner_or_admin(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-direct-state-role").await;
     let state = ConsoleState::new(
@@ -1837,7 +2015,7 @@ async fn direct_authoritative_state_requires_an_authenticated_owner_or_admin(poo
 /// authority. An admin-titled agent wired to a model adapter is refused a
 /// direct authoritative state transition exactly like the plain worker
 /// above.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_model_backed_admin_cannot_direct_authoritative_state(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "model-admin-direct-state-role").await;
     let state = ConsoleState::new(
@@ -1914,7 +2092,7 @@ async fn a_model_backed_admin_cannot_direct_authoritative_state(pool: PgPool) {
     assert_eq!(closed.0["task"]["state"], "done");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn terminal_state_patch_commits_event_before_the_terminal_authority_fence(pool: PgPool) {
     let (company_id, task_id) =
         test_company_and_task(&pool, "task-terminal-event-authority-order").await;
@@ -1957,7 +2135,7 @@ async fn terminal_state_patch_commits_event_before_the_terminal_authority_fence(
     assert_eq!(persisted, ("done".into(), 1, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "projection-state-cas").await;
     let state = ConsoleState::new(
@@ -2104,7 +2282,7 @@ async fn projection_state_patch_is_snapshot_cas_revisioned_and_atomic(pool: PgPo
     assert_eq!(receipt_count, 1, "failed transition receipt must roll back");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exact_terminal_state_patch_replays_without_duplicate_evidence(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-terminal-replay").await;
     let state = ConsoleState::new(
@@ -2169,7 +2347,7 @@ async fn exact_terminal_state_patch_replays_without_duplicate_evidence(pool: PgP
     assert_eq!(conflict.1 .0["current_state"], "done");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn linked_direct_terminal_refuses_and_named_break_glass_is_receipted(pool: PgPool) {
     let (company_id, task_id) =
         test_company_and_task(&pool, "task-linked-terminal-break-glass").await;
@@ -2258,7 +2436,7 @@ async fn linked_direct_terminal_refuses_and_named_break_glass_is_receipted(pool:
     assert_eq!(receipts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_creation_rejects_cross_company_parent(pool: PgPool) {
     let (company_id, _) = test_company_and_task(&pool, "task-parent-local").await;
     let (_, foreign_task_id) = test_company_and_task(&pool, "task-parent-foreign").await;
@@ -2302,7 +2480,7 @@ async fn task_creation_rejects_cross_company_parent(pool: PgPool) {
     assert_eq!(result.unwrap_err().0, StatusCode::BAD_REQUEST);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn free_text_reviewer_cannot_review_handoff(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "handoff-auth").await;
     let handoff_id = sqlx::query_scalar::<_, Uuid>(
@@ -2333,7 +2511,7 @@ async fn free_text_reviewer_cannot_review_handoff(pool: PgPool) {
     assert_eq!(result.unwrap_err().0, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn authenticated_non_recipient_cannot_review_handoff(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "handoff-recipient-authority").await;
     let principal_id = sqlx::query_scalar::<_, Uuid>("INSERT INTO agent_bindings (company_id,label,runtime_kind) VALUES ($1,'stranger','test') RETURNING id")
@@ -2370,7 +2548,7 @@ async fn authenticated_non_recipient_cannot_review_handoff(pool: PgPool) {
     assert_eq!(result.unwrap_err().0, StatusCode::FORBIDDEN);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn handoff_review_obeys_tasks_delegation_policy(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "handoff-review-delegation").await;
     sqlx::query("UPDATE companies SET metadata=jsonb_set(metadata,'{work_package_policy}',COALESCE(metadata->'work_package_policy','{}'::jsonb) || jsonb_build_object('enforce_delegation',true),true) WHERE id=$1")
@@ -2422,7 +2600,7 @@ async fn handoff_review_obeys_tasks_delegation_policy(pool: PgPool) {
     assert_eq!(payload.0["governance"]["delegation"]["mode"], "delegated");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn spawn_rule_redacts_contracts_before_storage_and_projection(pool: PgPool) {
     let company_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO companies (slug, display_name) VALUES ('spawn-redaction','Spawn Redaction') RETURNING id",
@@ -2432,6 +2610,13 @@ async fn spawn_rule_redacts_contracts_before_storage_and_projection(pool: PgPool
         Some(pool.clone()),
     );
     let governed = governed_task_headers(&pool, company_id, "operator").await;
+    let operator_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='operator'")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    delegate_assignment_scope(&pool, company_id, "operator", operator_id).await;
     let secret = "sk_live_spawn_rule_secret_123456789";
     let created = create_spawn_rule(
         State(state.clone()),
@@ -2485,7 +2670,7 @@ async fn install_slow_task_update_trigger(pool: &PgPool) {
     .expect("install slow task update trigger");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_stigmergic_notes_preserve_both_accepted_writes(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-note-concurrency").await;
     install_slow_task_update_trigger(&pool).await;
@@ -2528,7 +2713,7 @@ async fn concurrent_stigmergic_notes_preserve_both_accepted_writes(pool: PgPool)
     assert!(rendered.contains("second concurrent note"), "{rendered}");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_blocker_updates_cannot_jointly_create_a_cycle(pool: PgPool) {
     let (company_id, task_a) = test_company_and_task(&pool, "task-blocker-concurrency").await;
     let task_b: Uuid = sqlx::query_scalar(
@@ -2581,7 +2766,7 @@ async fn concurrent_blocker_updates_cannot_jointly_create_a_cycle(pool: PgPool) 
     assert!(!creates_cycle);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn stigmergic_event_never_persists_an_unknown_prefix_secret(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-note-event-redaction").await;
     let state = ConsoleState::new(
@@ -2624,7 +2809,7 @@ async fn seed_pending_recovery_execution(pool: &PgPool, slug: &str) -> (Uuid, Uu
                company_id,title,state,display_number,parent_task_id,requires_human,capability_refs
            ) VALUES(
                $1,'Recovery proposal','in_progress',2,$2,false,
-               '[{"kind":"replanner","ref":"replan_proposal"}]'::jsonb
+               '[{"kind":"replanner","ref":"replan_proposal","role":"advisory"}]'::jsonb
            ) RETURNING id"#,
     )
     .bind(company_id)
@@ -2661,7 +2846,7 @@ async fn seed_pending_recovery_execution(pool: &PgPool, slug: &str) -> (Uuid, Uu
     (company_id, proposal_task_id, execution_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn recovery_execution_reads_are_bounded_stable_and_tenant_scoped(pool: PgPool) {
     let (company_id, proposal_task_id, execution_id) =
         seed_pending_recovery_execution(&pool, "recovery-read-owner").await;
@@ -2771,7 +2956,7 @@ async fn may_direct(pool: &PgPool, company_id: Uuid, actor: &str, target: &str) 
     verdict
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn work_travels_down_the_chart_but_never_up_or_sideways(pool: PgPool) {
     let company_id = assignment_chart(&pool, "assign-direction").await;
 
@@ -2798,7 +2983,7 @@ async fn work_travels_down_the_chart_but_never_up_or_sideways(pool: PgPool) {
     assert!(may_direct(&pool, company_id, "mgr", "not-an-agent").await);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn create_task_refuses_an_owner_persona_above_the_caller(pool: PgPool) {
     // Proves the guard is actually wired into the handler, not merely present.
     let company_id = assignment_chart(&pool, "assign-create-task").await;
@@ -2896,7 +3081,7 @@ async fn create_task_refuses_an_owner_persona_above_the_caller(pool: PgPool) {
         .expect("but it may still own its own work");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn create_task_refuses_a_checked_out_by_above_the_caller(pool: PgPool) {
     // Same setup as the owner_persona case: the builder holds real task and
     // assignment authority, so only the org-chart fence can refuse the request.

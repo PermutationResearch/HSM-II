@@ -725,7 +725,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn create_records_the_job_state_and_one_creation_receipt(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-create").await;
         let immediate = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -748,7 +748,7 @@ mod tests {
             .is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_terminal_job_never_transitions_again(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-terminal").await;
         let job = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -792,7 +792,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_run_holds_at_most_the_active_job_limit(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-limit").await;
         for _ in 0..MAX_ACTIVE_JOBS_PER_RUN {
@@ -821,7 +821,7 @@ mod tests {
         create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cancelling_the_run_settles_every_active_job_with_a_receipt(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-cancel-run").await;
         let running = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -871,7 +871,7 @@ mod tests {
         assert_eq!(untouched.state, BackgroundJobState::Landed);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn only_expired_owned_jobs_are_marked_lost_not_rerun(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-orphans").await;
         let live = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(live_row.state, BackgroundJobState::Running);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_or_foreign_owners_cannot_renew_or_finish_jobs(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-owner-fence").await;
         let job = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -936,7 +936,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn completion_survives_restart_with_its_delivery_receipt(pool: PgPool) {
         use hsm_agent_transport::DetachedWorkHost;
         let (company_id, run_id) = seed_run(&pool, "bg-completion-atomic").await;

@@ -1,0 +1,28 @@
+import { createLibrary, defineComponent } from "@openuidev/lang-core";
+import { z } from "zod/v4";
+import { formSchema } from "./form-values.mjs";
+import { pricingSchema, groundedRecordSchema } from "./schemas.mjs";
+const text = z.string().max(8000);
+const children = z.array(z.any()).max(80).describe("Nested visual components");
+export const components = [
+defineComponent({ name: "Stack", description: "Vertical layout; use as the root", props: z.object({ children }) }),
+defineComponent({ name: "Row", description: "Responsive row of related components", props: z.object({ children }) }),
+defineComponent({ name: "Text", description: "Plain explanatory text; never HTML or Markdown", props: z.object({ text }) }),
+defineComponent({ name: "Card", description: "Titled section with nested components", props: z.object({ title: text, children }) }),
+defineComponent({ name: "Metric", description: "A measured value, label, and explanatory detail", props: z.object({ label: text, value: text, detail: text }) }),
+defineComponent({ name: "Table", description: "Table with matching columns and row cells", props: z.object({
+  columns: z.array(text).min(1).max(12), rows: z.array(z.array(text).max(12)).max(100),
+}) }),
+defineComponent({ name: "Chart", description: "Bar or line chart of measured values; include units and the data source in caption", props: z.object({
+  title: text,
+  kind: z.enum(["bar", "line"]),
+  points: z.array(z.object({ label: text, value: z.number().finite().min(-1e15).max(1e15) })).min(1).max(60),
+  caption: text,
+}) }),
+defineComponent({name:"PricingCalculator",description:"Local seat slider and price estimate. No model call or purchase. Always identify the source and billing period in caption.",props:pricingSchema}),
+defineComponent({name:"Form",description:"Local validated form; submitting sends values for governed host review.",props:formSchema}),
+defineComponent({name:"GroundedRecord",description:"Display a trusted server record by an authorized binding identifier. Never supply record values.",props:groundedRecordSchema}),
+];
+export const catalogByName = new Map(components.map(component => [component.name, component]));
+export const library = createLibrary({components,root:"Stack"});
+export const libraryVersion = "company-os-openui.v2";

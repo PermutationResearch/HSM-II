@@ -248,7 +248,7 @@ fn refresh_request(token: &str) -> Request<Body> {
     )
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn consented_agent_app_exchanges_code_introspects_for_its_resource_and_rotates_refresh(
     pool: sqlx::PgPool,
 ) {
@@ -377,7 +377,7 @@ async fn runtime_role_pool(pool: &sqlx::PgPool) -> sqlx::PgPool {
         .expect("runtime-role pool")
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn consent_works_as_the_runtime_role(pool: sqlx::PgPool) {
     let _lock = super::super::super::credential_env_lock().await;
     let _env = CredentialEnvironment::set();
@@ -402,7 +402,7 @@ async fn consent_works_as_the_runtime_role(pool: sqlx::PgPool) {
     assert!(granted["authorization_code"].is_string(), "{granted}");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn consent_refuses_members_unregistered_redirects_and_unavailable_scopes(pool: sqlx::PgPool) {
     let _lock = super::super::super::credential_env_lock().await;
     let _env = CredentialEnvironment::set();

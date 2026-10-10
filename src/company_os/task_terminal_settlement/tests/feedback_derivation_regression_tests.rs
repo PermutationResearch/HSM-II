@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn settlement_derives_the_original_pending_blocker_exactly_once(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-pending-feedback").await;
     let run_id = successful_run(&pool, company_id, task_id).await;

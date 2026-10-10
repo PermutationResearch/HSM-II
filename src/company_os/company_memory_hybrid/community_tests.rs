@@ -49,7 +49,7 @@ async fn expected_singleton(pool: &PgPool, company_id: Uuid, memory_id: Uuid) ->
     .remove(0)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn lazy_community_summary_ignores_matching_foreign_tenant_artifact(pool: PgPool) {
     let target_company = company(&pool, "community-summary-target").await;
     let foreign_company = company(&pool, "community-summary-foreign").await;
@@ -187,7 +187,7 @@ async fn lazy_community_summary_ignores_matching_foreign_tenant_artifact(pool: P
     assert!(target_summary.contains(&target_memory.to_string()));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn lazy_community_summary_reuses_current_and_appends_on_source_change(pool: PgPool) {
     let company_id = company(&pool, "community-summary-refresh").await;
     let memory_id = shared_memory(
@@ -260,7 +260,7 @@ async fn lazy_community_summary_reuses_current_and_appends_on_source_change(pool
 /// Every member edit mints a new summary version; retention must prune
 /// superseded versions past the newest four while the current one survives,
 /// and the trigger must refuse deleting the current version directly.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn summary_retention_prunes_superseded_versions_only(pool: PgPool) {
     let company_id = company(&pool, "community-summary-retention").await;
     let memory_id = shared_memory(&pool, company_id, "Renewal status", "revision zero").await;
@@ -329,7 +329,7 @@ async fn summary_retention_prunes_superseded_versions_only(pool: PgPool) {
 /// route scores the aggregated community summary (all three facets), so the
 /// theme community outranks the decoy singleton and its full membership fills
 /// the same budget.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn global_query_fixture_beats_local_lexical_top_k(pool: PgPool) {
     let company_id = company(&pool, "community-global-vs-local-topk").await;
 

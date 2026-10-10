@@ -750,7 +750,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_exclusive_acquisition_has_exactly_one_winner(pool: PgPool) {
         let company_id = company(&pool).await;
         let mut handles = Vec::new();
@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(log.iter().filter(|e| *e == "conflict").count(), 7);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn conflict_matrix_and_case_insensitive_identity(pool: PgPool) {
         let company_id = company(&pool).await;
         let AcquireOutcome::Acquired(shared) = acquire(
@@ -832,7 +832,7 @@ mod tests {
         release(&pool, company_id, &shared.fence).await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_fence_cannot_release_or_renew_a_successor(pool: PgPool) {
         let company_id = company(&pool).await;
         let AcquireOutcome::Acquired(first) = acquire(
@@ -862,7 +862,7 @@ mod tests {
         release(&pool, company_id, &second.fence).await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_leases_are_reaped_with_receipts(pool: PgPool) {
         let company_id = company(&pool).await;
         let AcquireOutcome::Acquired(lease) = acquire(
@@ -898,7 +898,7 @@ mod tests {
         assert!(renew(&pool, company_id, &lease.fence, 60).await.is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rename_cannot_evade_a_lease_on_either_side(pool: PgPool) {
         let company_id = company(&pool).await;
         // A holds the rename SOURCE — B's rename must be refused.
@@ -958,7 +958,7 @@ mod tests {
             .is_some());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn opposing_concurrent_renames_do_not_deadlock(pool: PgPool) {
         let company_id = company(&pool).await;
         // a->b and b->a race. Sorted lock ordering means both transactions
@@ -997,7 +997,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rename_validates_paths_and_rejects_self_rename(pool: PgPool) {
         let company_id = company(&pool).await;
         assert!(
@@ -1017,7 +1017,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn transitions_project_into_the_canonical_governance_store(pool: PgPool) {
         let company_id = company(&pool).await;
         // Acquire (info) then a blocked exclusive (warning) on the same path.
@@ -1050,7 +1050,7 @@ mod tests {
             .any(|(action, _, severity)| action == "file_lease_conflict" && severity == "warning"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn invalid_paths_are_refused_fail_closed(pool: PgPool) {
         let company_id = company(&pool).await;
         for bad in ["../escape.rs", "/abs.rs", "a\\b.rs", ""] {

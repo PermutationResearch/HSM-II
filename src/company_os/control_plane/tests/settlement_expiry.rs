@@ -1,7 +1,7 @@
 use super::*;
 use chrono::DateTime;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn complete_deadline_crossing_is_replayable_without_effect_or_completion(pool: PgPool) {
     let slug = "control-v2-settle-expiry";
     let fixture = seed_claimable_work(&pool, slug).await;

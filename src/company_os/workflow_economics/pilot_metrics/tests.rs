@@ -396,7 +396,7 @@ fn live_window() -> (DateTime<Utc>, DateTime<Utc>) {
     (now - Duration::days(1), now + Duration::hours(1))
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn collects_both_arms_and_computes_an_effect(pool: PgPool) {
     let company_id = seed_company(&pool, "pilot-both-arms").await;
     for seq in 0..MIN_RUNS_PER_ARM as i32 {
@@ -462,7 +462,7 @@ async fn collects_both_arms_and_computes_an_effect(pool: PgPool) {
     assert!((cost.treatment_value - 0.05).abs() < 1e-9);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runs_without_an_arm_are_excluded_and_counted(pool: PgPool) {
     let company_id = seed_company(&pool, "pilot-unassigned").await;
     for seq in 0..3 {
@@ -486,7 +486,7 @@ async fn runs_without_an_arm_are_excluded_and_counted(pool: PgPool) {
 
 /// Runs with no gateway rows must leave cost unknown. Averaging them in as $0
 /// would manufacture a cost saving out of missing billing data.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn absent_gateway_rows_leave_cost_unknown_not_zero(pool: PgPool) {
     let company_id = seed_company(&pool, "pilot-no-cost").await;
     for seq in 0..MIN_RUNS_PER_ARM as i32 {
@@ -539,7 +539,7 @@ async fn absent_gateway_rows_leave_cost_unknown_not_zero(pool: PgPool) {
         .any(|g| g.metric == PilotMetric::EstimatedCostPerRun));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn snapshot_persists_with_a_digest_matching_its_report(pool: PgPool) {
     let company_id = seed_company(&pool, "pilot-snapshot").await;
     for seq in 0..MIN_RUNS_PER_ARM as i32 {
@@ -591,7 +591,7 @@ async fn snapshot_persists_with_a_digest_matching_its_report(pool: PgPool) {
 
 /// The database, not just the collector, refuses a claim of effect on an
 /// insufficient report.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn database_rejects_an_effect_claim_on_an_insufficient_report(pool: PgPool) {
     let company_id = seed_company(&pool, "pilot-constraint").await;
     let now = Utc::now();
@@ -619,7 +619,7 @@ async fn database_rejects_an_effect_claim_on_an_insufficient_report(pool: PgPool
 }
 
 /// An operator baseline is testimony and must be attributable to a supplier.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn manual_baseline_feeds_the_report_and_requires_attribution(pool: PgPool) {
     let company_id = seed_company(&pool, "pilot-baseline").await;
     let now = Utc::now();

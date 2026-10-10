@@ -68,22 +68,23 @@ impl WorkerEnvironmentLeaseContext {
                 })?;
         let active: bool = sqlx::query_scalar(
             r#"SELECT EXISTS(
-                   SELECT 1
-                     FROM public.company_worker_environment_leases lease
-                     JOIN public.agent_runs_stored run
-                       ON run.company_id=lease.company_id AND run.id=lease.run_id
-                    WHERE lease.lease_id=$1
-                      AND lease.company_id=$2
-                      AND lease.company_agent_id=$3
-                      AND lease.task_id=$4
-                      AND lease.run_id=$5
-                      AND lease.dispatch_generation=$6
-                      AND lease.state='active'
-                      AND run.company_agent_id=lease.company_agent_id
-                      AND run.task_id=lease.task_id
-                      AND run.status='running'
-                      AND run.meta->>'dispatch_generation'=lease.dispatch_generation::text
-               )"#,
+    SELECT 1
+      FROM public.company_worker_environment_leases AS lease
+     WHERE lease.lease_id = $1
+       AND lease.company_id = $2
+       AND lease.company_agent_id = $3
+       AND lease.task_id = $4
+       AND lease.run_id = $5
+       AND lease.dispatch_generation = $6
+       AND lease.state = 'active'
+       AND public.company_worker_environment_run_fence_active(
+           lease.company_id,
+           lease.company_agent_id,
+           lease.task_id,
+           lease.run_id,
+           lease.dispatch_generation
+       )
+)"#,
         )
         .bind(lease_id)
         .bind(self.owner.company_id)
@@ -720,21 +721,24 @@ pub(crate) async fn reconcile_pending_for_company(
         .map_err(|error| format!("worker lease cleanup sweep transaction failed: {error}"))?;
     let rows = sqlx::query_as::<_, PendingLeaseOwnerRow>(
         r#"SELECT lease.lease_id, lease.company_agent_id, lease.task_id, lease.run_id,
-                  lease.dispatch_generation, lease.state
-             FROM public.company_worker_environment_leases lease
-             JOIN public.agent_runs_stored run
-               ON run.company_id=lease.company_id AND run.id=lease.run_id
-             JOIN public.tasks task
-               ON task.company_id=lease.company_id AND task.id=lease.task_id
-            WHERE lease.company_id=$1
-              AND (lease.state='cleanup_pending'
-                   OR (lease.state IN ('active','provisioning')
-                       AND (run.status <> 'running'
-                            OR run.meta->>'dispatch_generation' IS DISTINCT FROM lease.dispatch_generation::text
-                            OR (run.worker_lease_expires_at IS NOT NULL
-                                AND run.worker_lease_expires_at <= clock_timestamp()))))
-            ORDER BY lease.updated_at ASC, lease.lease_id ASC
-            LIMIT $2"#,
+       lease.dispatch_generation, lease.state
+  FROM public.company_worker_environment_leases AS lease
+ WHERE lease.company_id = $1
+   AND (
+       lease.state = 'cleanup_pending'
+       OR (
+           lease.state IN ('active', 'provisioning')
+           AND public.company_worker_environment_run_cleanup_required(
+               lease.company_id,
+               lease.company_agent_id,
+               lease.task_id,
+               lease.run_id,
+               lease.dispatch_generation
+           )
+       )
+   )
+ ORDER BY lease.updated_at ASC, lease.lease_id ASC
+ LIMIT $2"#,
     )
     .bind(company_id)
     .bind(limit.clamp(1, 100))
@@ -824,34 +828,4 @@ pub(crate) async fn status(pool: &PgPool, owner: &LeaseOwner) -> Result<Option<V
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{canonical_tool_allowlist_digest, cleanup_entry_for_state, CleanupEntry};
-
-    #[test]
-    fn tool_allowlist_digest_is_order_independent_and_deduplicated() {
-        assert_eq!(
-            canonical_tool_allowlist_digest(&["calendar.create".into(), "crm.read".into()]),
-            canonical_tool_allowlist_digest(&["crm.read".into(), "calendar.create".into()]),
-        );
-        assert_eq!(
-            canonical_tool_allowlist_digest(&["crm.read".into(), "crm.read".into()]),
-            canonical_tool_allowlist_digest(&["crm.read".into()]),
-        );
-    }
-
-    #[test]
-    fn cleanup_pending_reconciliation_resumes_without_rebeginning_or_releasing_twice() {
-        assert_eq!(
-            cleanup_entry_for_state("cleanup_pending").expect("resume cleanup"),
-            CleanupEntry::Resume
-        );
-        assert_eq!(
-            cleanup_entry_for_state("released").expect("idempotent release"),
-            CleanupEntry::Complete
-        );
-        assert_eq!(
-            cleanup_entry_for_state("active").expect("fence active lease"),
-            CleanupEntry::Begin
-        );
-    }
-}
+mod tests;

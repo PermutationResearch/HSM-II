@@ -546,7 +546,7 @@ mod tests {
         assert!(spec.contains("SUP-42"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn customer_mutations_require_verified_principal(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug,display_name,metadata)

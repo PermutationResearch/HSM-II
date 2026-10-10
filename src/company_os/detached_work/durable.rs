@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use super::super::run_execution_events::{self, AppendRunEventBody};
+use super::super::run_execution_events::{self, TrustedDetachedEvent};
 
 pub const LANDING_EVENT: &str = "tool_result_landed";
 pub const DELIVERY_CLAIM_EVENT: &str = "tool_result_delivery_claimed";
@@ -44,21 +44,6 @@ fn digest(value: &Value) -> String {
     hsm_api_contract::canonical_input_digest(value)
 }
 
-fn event_body(event_type: &str, tool: Option<String>, payload: Value) -> AppendRunEventBody {
-    AppendRunEventBody {
-        event_type: event_type.into(),
-        phase: Some("completed".into()),
-        lane: Some("detached_tool".into()),
-        backend: Some("company_os".into()),
-        model: None,
-        tool_name: tool,
-        duration_ms: None,
-        error_code: None,
-        fallback_reason: None,
-        payload: Some(payload),
-    }
-}
-
 pub(crate) async fn persist_landing_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -68,26 +53,21 @@ pub(crate) async fn persist_landing_tx(
 ) -> Result<Uuid, sqlx::Error> {
     let result = serde_json::to_value(&landed.result)
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
-    let mut body = event_body(
-        LANDING_EVENT,
-        Some(landed.tool_name.clone()),
-        json!({
-            "idempotency_key": landing_idempotency_key(&landed.session_id, &landed.call_id),
-            "result_digest": digest(&result),
-            "session_id": landed.session_id,
-            "call_id": landed.call_id,
-            "turn": landed.turn,
-            "status": if landed.result.success() { "succeeded" } else { "failed" },
-            "detached": true,
-            "result": result,
-        }),
-    );
-    if !landed.result.success() {
-        body.error_code = Some("detached_tool_failed".into());
-    }
-    let (row, _) =
-        run_execution_events::append_guarded_idempotent_tx(tx, run_id, company_id, task_id, &body)
-            .await?;
+    let event = TrustedDetachedEvent::landing(
+        company_id,
+        run_id,
+        landed.tool_name.clone(),
+        landed.session_id.clone(),
+        landed.call_id.clone(),
+        landed.turn,
+        result,
+        landed.result.success(),
+    )
+    .map_err(|error| error)?;
+    let (row, _) = run_execution_events::append_trusted_detached_idempotent_tx(
+        tx, run_id, company_id, task_id, &event,
+    )
+    .await?;
     super::super::work_wake::wake_in_tx(tx, super::super::work_wake::AGENT_CHAT).await?;
     Ok(row.id)
 }
@@ -115,8 +95,6 @@ pub(crate) async fn claim_provider_inputs_tx(
         ));
     }
     run_execution_events::ensure_append_allowed_tx(tx, run_id, company_id, task_id).await?;
-    let request_digest = digest(&json!(request));
-    let key_digest = digest(&json!(provider_key));
     for call_id in call_ids {
         let landing_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM run_execution_events WHERE company_id=$1 AND run_id=$2
@@ -145,8 +123,8 @@ pub(crate) async fn claim_provider_inputs_tx(
                 || owned["owner_turn"] != json!(turn)
                 || owned["session_id"] != session_id
                 || owned["call_id"] != *call_id
-                || owned["request_digest"] != request_digest
-                || owned["provider_idempotency_key_digest"] != key_digest
+                || owned["request_digest"] != digest(&json!(request))
+                || owned["provider_idempotency_key_digest"] != digest(&json!(provider_key))
             {
                 return Err(sqlx::Error::Protocol(
                     "detached landing already has a different delivery owner".into(),
@@ -156,24 +134,20 @@ pub(crate) async fn claim_provider_inputs_tx(
             // journal retains each attempt; ownership never moves to a new turn.
             continue;
         }
-        let body = event_body(
-            DELIVERY_CLAIM_EVENT,
-            None,
-            json!({
-                "idempotency_key": format!("detached-claim:{landing_id}"),
-                "landing_event_id": landing_id,
-                "delivery": "provider_dispatch",
-                "session_id": session_id,
-                "call_id": call_id,
-                "owner_run_id": run_id,
-                "owner_turn": turn,
-                "request_digest": request_digest,
-                "provider_idempotency_key_digest": key_digest,
-                "operation_id_digest": digest(&json!(operation_id)),
-            }),
+        let event = TrustedDetachedEvent::provider_claim(
+            landing_id,
+            session_id,
+            call_id,
+            run_id,
+            turn,
+            request,
+            provider_key,
+            operation_id,
         );
-        run_execution_events::append_guarded_idempotent_tx(tx, run_id, company_id, task_id, &body)
-            .await?;
+        run_execution_events::append_trusted_detached_idempotent_tx(
+            tx, run_id, company_id, task_id, &event,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -390,22 +364,13 @@ impl DetachedWorkHost for DurableDetachHost {
             .fetch_one(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
-            let body = event_body(
-                DELIVERY_ACK_EVENT,
-                None,
-                json!({
-                    "idempotency_key": format!("detached-ack:{landing_id}"),
-                    "landing_event_id": landing_id,
-                    "session_id": session_id,
-                    "call_id": call_id,
-                }),
-            );
-            run_execution_events::append_guarded_idempotent_tx(
+            let event = TrustedDetachedEvent::acknowledgement(landing_id, session_id, call_id);
+            run_execution_events::append_trusted_detached_idempotent_tx(
                 &mut tx,
                 self.run_id,
                 self.company_id,
                 self.task_id,
-                &body,
+                &event,
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -445,7 +410,7 @@ mod tests {
         (company, run, landed)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn completed_result_survives_reconstruction_without_reexecution(pool: PgPool) {
         let (company, run, landed) = fixture(&pool).await;
         let host = DurableDetachHost::with_memory(
@@ -474,7 +439,7 @@ mod tests {
         assert!(recovered.pending_landed("foreign-session").await.is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn dispatch_owns_landing_only_with_exact_encrypted_intent(pool: PgPool) {
         let _env = credential_env_lock().await;
         let (company, run, landed) = fixture(&pool).await;

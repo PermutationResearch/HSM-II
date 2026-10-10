@@ -18,12 +18,7 @@ struct Fixture {
     customer_b: Uuid,
 }
 
-async fn principal_token(
-    pool: &PgPool,
-    company_id: Uuid,
-    name: &str,
-    role: &str,
-) -> String {
+async fn principal_token(pool: &PgPool, company_id: Uuid, name: &str, role: &str) -> String {
     let agent_id: Uuid = sqlx::query_scalar(
         "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,$3,'active') RETURNING id",
     )
@@ -82,8 +77,18 @@ async fn fixture(pool: PgPool) -> Fixture {
     .await
     .unwrap();
     for (customer, title, task, body) in [
-        (customer_a, "Leaking tap in unit 4", Some(task_id), "internal triage note"),
-        (customer_a, "Hallway light out", None, "internal triage note"),
+        (
+            customer_a,
+            "Leaking tap in unit 4",
+            Some(task_id),
+            "internal triage note",
+        ),
+        (
+            customer_a,
+            "Hallway light out",
+            None,
+            "internal triage note",
+        ),
         (customer_b, "Bob's broken heater", None, "bob private"),
     ] {
         sqlx::query(
@@ -205,7 +210,12 @@ fn code_from(redirect_to: &str) -> String {
         .into_owned()
 }
 
-async fn exchange(fx: &Fixture, client_id: &str, code: &str, verifier: &str) -> (StatusCode, Value) {
+async fn exchange(
+    fx: &Fixture,
+    client_id: &str,
+    code: &str,
+    verifier: &str,
+) -> (StatusCode, Value) {
     call(
         &fx.state,
         Method::POST,
@@ -266,7 +276,7 @@ async fn connected(fx: &Fixture) -> (String, String, String) {
     )
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn consenting_customer_agent_reads_only_that_customers_requests(pool: PgPool) {
     let fx = fixture(pool).await;
     let (_, access, _) = connected(&fx).await;
@@ -277,7 +287,10 @@ async fn consenting_customer_agent_reads_only_that_customers_requests(pool: PgPo
     let requests = body["requests"].as_array().unwrap();
     assert_eq!(requests.len(), 2, "only Alice's two requests: {body}");
     let rendered = body.to_string();
-    assert!(!rendered.contains("Bob"), "another customer's request leaked: {rendered}");
+    assert!(
+        !rendered.contains("Bob"),
+        "another customer's request leaked: {rendered}"
+    );
     assert!(
         !rendered.contains("internal triage note"),
         "internal request body leaked: {rendered}"
@@ -299,7 +312,7 @@ async fn consenting_customer_agent_reads_only_that_customers_requests(pool: PgPo
     assert_eq!(bob_requests, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn customer_agent_token_is_not_a_company_principal(pool: PgPool) {
     let fx = fixture(pool).await;
     let (_, access, _) = connected(&fx).await;
@@ -310,7 +323,10 @@ async fn customer_agent_token_is_not_a_company_principal(pool: PgPool) {
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri(format!("/api/company/companies/{}/customers", fx.company_id))
+                .uri(format!(
+                    "/api/company/companies/{}/customers",
+                    fx.company_id
+                ))
                 .header("content-type", "application/json")
                 .header(PRINCIPAL_TOKEN_HEADER, &access)
                 .body(Body::from(json!({ "name": "forged" }).to_string()))
@@ -324,7 +340,7 @@ async fn customer_agent_token_is_not_a_company_principal(pool: PgPool) {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn token_is_bound_to_its_company(pool: PgPool) {
     let fx = fixture(pool).await;
     let (_, access, _) = connected(&fx).await;
@@ -333,7 +349,7 @@ async fn token_is_bound_to_its_company(pool: PgPool) {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn admin_routes_require_an_owner_or_admin(pool: PgPool) {
     let fx = fixture(pool).await;
     let uri = format!("{}/admin/clients", base(fx.company_id));
@@ -360,7 +376,7 @@ async fn admin_routes_require_an_owner_or_admin(pool: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn registration_refuses_unsafe_redirects(pool: PgPool) {
     let fx = fixture(pool).await;
     for uri in [
@@ -390,11 +406,16 @@ async fn registration_refuses_unsafe_redirects(pool: PgPool) {
     assert_eq!(status, StatusCode::CREATED);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn authorization_requests_must_match_the_registration(pool: PgPool) {
     let fx = fixture(pool).await;
     let client_id = register_client(&fx).await;
-    async fn preview(fx: &Fixture, client: &str, redirect: &str, scope: &str) -> (StatusCode, Value) {
+    async fn preview(
+        fx: &Fixture,
+        client: &str,
+        redirect: &str,
+        scope: &str,
+    ) -> (StatusCode, Value) {
         call(
             &fx.state,
             Method::POST,
@@ -410,13 +431,19 @@ async fn authorization_requests_must_match_the_registration(pool: PgPool) {
     let unknown = "pa_00000000000000000000000000000000";
     let (_, body) = preview(&fx, unknown, REDIRECT, SCOPE_REQUESTS_READ).await;
     assert_eq!(body["error"], "invalid_client");
-    let (_, body) = preview(&fx, &client_id, "https://evil.example/callback", SCOPE_REQUESTS_READ).await;
+    let (_, body) = preview(
+        &fx,
+        &client_id,
+        "https://evil.example/callback",
+        SCOPE_REQUESTS_READ,
+    )
+    .await;
     assert_eq!(body["error"], "invalid_request");
     let (_, body) = preview(&fx, &client_id, REDIRECT, "customer:requests.write").await;
     assert_eq!(body["error"], "invalid_scope");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn invites_are_single_use(pool: PgPool) {
     let fx = fixture(pool).await;
     let client_id = register_client(&fx).await;
@@ -428,7 +455,7 @@ async fn invites_are_single_use(pool: PgPool) {
     assert_eq!(body["code"], "invite_invalid_or_expired");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn code_exchange_requires_the_pkce_verifier_and_is_single_use(pool: PgPool) {
     let fx = fixture(pool).await;
     let client_id = register_client(&fx).await;
@@ -453,7 +480,7 @@ async fn code_exchange_requires_the_pkce_verifier_and_is_single_use(pool: PgPool
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn refresh_rotates_and_reuse_ends_the_consent(pool: PgPool) {
     let fx = fixture(pool).await;
     let (client_id, _, first_refresh) = connected(&fx).await;
@@ -480,14 +507,18 @@ async fn refresh_rotates_and_reuse_ends_the_consent(pool: PgPool) {
     assert_eq!(consent_status, "revoked");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn company_revocation_cuts_the_agent_off(pool: PgPool) {
     let fx = fixture(pool).await;
     let (_, access, refresh_token) = connected(&fx).await;
     let (status, body) = call(
         &fx.state,
         Method::GET,
-        &format!("{}/admin/consents?customerId={}", base(fx.company_id), fx.customer_a),
+        &format!(
+            "{}/admin/consents?customerId={}",
+            base(fx.company_id),
+            fx.customer_a
+        ),
         &[(PRINCIPAL_TOKEN_HEADER, fx.owner_token.as_str())],
         None,
     )
@@ -511,7 +542,7 @@ async fn company_revocation_cuts_the_agent_off(pool: PgPool) {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn agent_disconnect_revokes_the_consent(pool: PgPool) {
     let fx = fixture(pool).await;
     let (client_id, access, refresh_token) = connected(&fx).await;

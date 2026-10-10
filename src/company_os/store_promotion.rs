@@ -715,7 +715,7 @@ mod tests {
     use super::*;
     use sqlx::PgPool;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn imported_batches_retain_every_claim_without_publishing_memory(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('store-candidates','Store candidates') RETURNING id",
@@ -861,7 +861,7 @@ mod tests {
     /// Promoted memory ids, promoting actors, and source snapshots are company
     /// data: the shared transport bearer alone must not list them, only a
     /// principal of this company may.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn promotion_listing_requires_a_principal_of_this_company(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('promotion-read','Promotion read') RETURNING id",

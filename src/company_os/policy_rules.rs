@@ -112,7 +112,7 @@ mod tests {
         .unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn no_matching_rule_requires_an_administrator(pool: PgPool) {
         let company_id = seed_company(&pool).await;
         let missing = evaluate(&pool, company_id, "spend", "high", Some(50.0))
@@ -128,7 +128,7 @@ mod tests {
         assert!(signal.allowed && signal.requires_human);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_missing_amount_cannot_satisfy_an_auto_band(pool: PgPool) {
         let company_id = seed_company(&pool).await;
         rule(&pool, company_id, Some(0.0), Some(100.0), "auto").await;
@@ -151,7 +151,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_restrictive_band_still_applies_when_the_amount_is_missing(pool: PgPool) {
         let company_id = seed_company(&pool).await;
         rule(&pool, company_id, Some(100.0), Some(200.0), "blocked").await;

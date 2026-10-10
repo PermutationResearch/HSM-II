@@ -7,8 +7,9 @@ use super::*;
 use crate::company_os::vcs_broker::tests::broker_vault_fixture;
 use sqlx::PgPool;
 
-fn effective_broker_identity() -> (u32, u32) {
-    (unsafe { libc::geteuid() }, unsafe { libc::getegid() })
+fn test_broker_identity(root: &std::path::Path) -> (u32, u32) {
+    let metadata = std::fs::metadata(root).expect("test broker root metadata");
+    (metadata.uid(), metadata.gid())
 }
 
 #[test]
@@ -156,7 +157,7 @@ fn atomic_reconciliation_exchange_swaps_both_children() {
 #[test]
 fn linux_reflink_probe_falls_back_and_leaves_no_partial_tree_on_this_host() {
     let root = tempfile::tempdir().unwrap();
-    let (uid, gid) = effective_broker_identity();
+    let (uid, gid) = test_broker_identity(root.path());
     let source = broker_private_source_tree(root.path(), uid, gid);
     let destination = root.path().join("linux-probe");
     // A foreign host answers the Linux FICLONE ioctl with ENOTTY, which
@@ -195,7 +196,7 @@ fn broker_private_source_tree(root: &Path, uid: u32, gid: u32) -> PathBuf {
 #[test]
 fn workspace_clone_empty_tree_records_the_recursive_fallback() {
     let root = tempfile::tempdir().unwrap();
-    let (uid, gid) = effective_broker_identity();
+    let (uid, gid) = test_broker_identity(root.path());
     let source = root.path().join("empty-source");
     super::create_private_broker_directory(&source, uid, gid, "empty source").unwrap();
     let clone = root.path().join("empty-clone");
@@ -209,7 +210,7 @@ fn workspace_clone_empty_tree_records_the_recursive_fallback() {
 #[test]
 fn workspace_clone_native_probe_inherits_content_validation() {
     let root = tempfile::tempdir().unwrap();
-    let (uid, gid) = effective_broker_identity();
+    let (uid, gid) = test_broker_identity(root.path());
     let source = broker_private_source_tree(root.path(), uid, gid);
     super::create_private_broker_directory(&source.join(".git"), uid, gid, "test forbidden")
         .unwrap();
@@ -223,7 +224,7 @@ fn workspace_clone_native_probe_inherits_content_validation() {
 #[test]
 fn workspace_clone_breaks_source_hard_link_aliases_for_write_isolation() {
     let root = tempfile::tempdir().unwrap();
-    let (uid, gid) = effective_broker_identity();
+    let (uid, gid) = test_broker_identity(root.path());
     let source = broker_private_source_tree(root.path(), uid, gid);
     std::fs::hard_link(source.join("a.txt"), source.join("alias.txt")).unwrap();
     let clone = root.path().join("clone-hard-links");
@@ -252,7 +253,7 @@ fn workspace_clone_breaks_source_hard_link_aliases_for_write_isolation() {
 #[test]
 fn workspace_clone_uses_native_clonefile_and_isolates_writes() {
     let root = tempfile::tempdir().unwrap();
-    let (uid, gid) = effective_broker_identity();
+    let (uid, gid) = test_broker_identity(root.path());
     let source = broker_private_source_tree(root.path(), uid, gid);
 
     let clone = root.path().join("clone");
@@ -283,7 +284,7 @@ fn workspace_clone_uses_native_clonefile_and_isolates_writes() {
 #[test]
 fn workspace_clone_forced_fallback_is_faithful_and_isolated() {
     let root = tempfile::tempdir().unwrap();
-    let (uid, gid) = effective_broker_identity();
+    let (uid, gid) = test_broker_identity(root.path());
     let source = broker_private_source_tree(root.path(), uid, gid);
 
     let clone = root.path().join("clone-fallback");
@@ -310,7 +311,7 @@ fn workspace_clone_forced_fallback_is_faithful_and_isolated() {
 #[test]
 fn workspace_clone_fallback_inherits_content_validation() {
     let root = tempfile::tempdir().unwrap();
-    let (uid, gid) = effective_broker_identity();
+    let (uid, gid) = test_broker_identity(root.path());
     let source = broker_private_source_tree(root.path(), uid, gid);
     // Forbidden VCS metadata the recursive copy must reject, proving the
     // fallback inherits the same containment rules as initial provisioning.
@@ -330,7 +331,7 @@ fn workspace_clone_fallback_inherits_content_validation() {
 #[test]
 fn workspace_clone_refuses_an_existing_destination() {
     let root = tempfile::tempdir().unwrap();
-    let (uid, gid) = effective_broker_identity();
+    let (uid, gid) = test_broker_identity(root.path());
     let source = broker_private_source_tree(root.path(), uid, gid);
     let clone = root.path().join("clone-existing");
     super::create_private_broker_directory(&clone, uid, gid, "pre-existing").unwrap();
@@ -617,7 +618,7 @@ async fn register_clone(
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn register_workspace_clone_records_row_and_created_event(pool: PgPool) {
     let scope = clone_ledger_scope(&pool, "clone-ledger-ok").await;
     issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
@@ -654,7 +655,7 @@ async fn register_workspace_clone_records_row_and_created_event(pool: PgPool) {
     assert_eq!(event_backend, "apple_clonefile");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn register_workspace_clone_without_capability_is_refused(pool: PgPool) {
     let scope = clone_ledger_scope(&pool, "clone-ledger-nocap").await;
     // No capability issued for the clone scope -> assert_capability refuses.
@@ -675,7 +676,7 @@ async fn register_workspace_clone_without_capability_is_refused(pool: PgPool) {
     assert_eq!(count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn register_workspace_clone_is_idempotent(pool: PgPool) {
     let scope = clone_ledger_scope(&pool, "clone-ledger-idem").await;
     issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
@@ -705,7 +706,7 @@ async fn register_workspace_clone_is_idempotent(pool: PgPool) {
     assert_eq!(events, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn register_workspace_clone_direct_dml_is_blocked(pool: PgPool) {
     let scope = clone_ledger_scope(&pool, "clone-ledger-dml").await;
     let mut tx = pool.begin().await.unwrap();
@@ -744,7 +745,7 @@ async fn register_workspace_clone_direct_dml_is_blocked(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn provision_governed_workspace_clone_materializes_and_registers(pool: PgPool) {
     let scope = clone_ledger_scope(&pool, "clone-wire-ok").await;
     issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
@@ -806,7 +807,7 @@ async fn provision_governed_workspace_clone_materializes_and_registers(pool: PgP
     assert_eq!(events, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn provision_governed_workspace_clone_tears_down_on_ledger_refusal(pool: PgPool) {
     let scope = clone_ledger_scope(&pool, "clone-wire-noreg").await;
     // Deliberately DO NOT issue the clone capability: registration is refused
@@ -885,7 +886,7 @@ async fn provisioned_clone(
     (root, vault, scope, request)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn deprovision_governed_workspace_clone_transitions_and_removes(pool: PgPool) {
     let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-teardown-ok").await;
     let clone_root = vault.published_root().join(&scope.clone_slug);
@@ -934,7 +935,7 @@ async fn deprovision_governed_workspace_clone_transitions_and_removes(pool: PgPo
 /// against the committed state, matches zero rows, and returns the idempotent no-op without
 /// ever appending an event. This test pins that ordering property, so a future refactor that
 /// moves the receipt append outside the row-locked path fails here rather than in production.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_teardowns_settle_transactionally(pool: PgPool) {
     let (_root, vault, scope, request) =
         provisioned_clone(&pool, "clone-teardown-concurrent").await;
@@ -991,7 +992,7 @@ async fn concurrent_teardowns_settle_transactionally(pool: PgPool) {
 /// proof against the source snapshot)". A freshly provisioned clone is byte-identical to its
 /// parent, and the proof must say so from the tree digests rather than from an empty list —
 /// an enumeration bug that silently walked nothing would otherwise read as "no changes".
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn diff_of_a_fresh_clone_reports_no_change(pool: PgPool) {
     let (_root, vault, scope, _request) = provisioned_clone(&pool, "clone-diff-fresh").await;
 
@@ -1014,7 +1015,7 @@ async fn diff_of_a_fresh_clone_reports_no_change(pool: PgPool) {
 /// change auditable rather than merely asserted. `Removed` is produced by advancing the
 /// PARENT rather than deleting from the clone, which is the realistic shape — the snapshot
 /// moved on while the subagent held its isolated copy.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn diff_proves_added_modified_and_removed_paths(pool: PgPool) {
     let (_root, vault, scope, _request) = provisioned_clone(&pool, "clone-diff-changes").await;
     let parent_root = vault.published_root().join(&scope.parent_slug);
@@ -1073,7 +1074,7 @@ async fn diff_proves_added_modified_and_removed_paths(pool: PgPool) {
 
 /// A same-length edit is the case an mtime or size comparison misses. The proof compares
 /// content digests, so it must still report the modification.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn diff_detects_a_same_length_edit(pool: PgPool) {
     let (_root, vault, scope, _request) = provisioned_clone(&pool, "clone-diff-samelen").await;
     let clone_root = vault.published_root().join(&scope.clone_slug);
@@ -1092,7 +1093,7 @@ async fn diff_detects_a_same_length_edit(pool: PgPool) {
 
 /// The diff inherits the clone lifecycle's containment rules: an ungoverned slug never
 /// reaches the filesystem, so the proof cannot be pointed at an arbitrary `published/` child.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn diff_refuses_ungoverned_or_identical_slugs(pool: PgPool) {
     let (_root, vault, scope, _request) = provisioned_clone(&pool, "clone-diff-guard").await;
 
@@ -1115,7 +1116,7 @@ async fn diff_refuses_ungoverned_or_identical_slugs(pool: PgPool) {
 /// Reconciliation records a divergence and binds it to the changed-file proof. The ledger
 /// has carried the `reconciliation_required` state since 20260724020000 and the transition
 /// since 20260724030000, but until now nothing could set it.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn reconcile_records_the_divergence_and_its_proof(pool: PgPool) {
     let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-reconcile-ok").await;
     let clone_root = vault.published_root().join(&scope.clone_slug);
@@ -1167,7 +1168,7 @@ async fn reconcile_records_the_divergence_and_its_proof(pool: PgPool) {
 
 /// An unchanged clone has nothing to reconcile. Moving the state machine anyway would
 /// advance it on no evidence, so this is a no-op rather than an error or a transition.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn reconcile_of_an_unchanged_clone_is_a_no_op(pool: PgPool) {
     let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-reconcile-noop").await;
 
@@ -1201,7 +1202,7 @@ async fn reconcile_of_an_unchanged_clone_is_a_no_op(pool: PgPool) {
 /// A retried reconciliation of the SAME divergence is idempotent — one receipt, not two.
 /// Keyed on the digest pair rather than on the row state, because the row carries only the
 /// state and cannot tell one divergence from another.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn reconcile_is_idempotent_for_the_same_divergence(pool: PgPool) {
     let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-reconcile-idem").await;
     let clone_root = vault.published_root().join(&scope.clone_slug);
@@ -1230,7 +1231,7 @@ async fn reconcile_is_idempotent_for_the_same_divergence(pool: PgPool) {
 /// A SECOND, different divergence on an already-reconciling clone fails closed. The state
 /// machine has one `reconciliation_required` state, so appending another proof would leave
 /// two receipts disagreeing about which divergence the state refers to.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_second_distinct_divergence_is_refused(pool: PgPool) {
     let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-reconcile-second").await;
     let clone_root = vault.published_root().join(&scope.clone_slug);
@@ -1264,7 +1265,7 @@ async fn a_second_distinct_divergence_is_refused(pool: PgPool) {
 
 /// Reconciliation reasserts the clone's own scoped capability, like every other mutation in
 /// this lifecycle. An unissued capability is refused before the ledger moves.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn reconcile_without_capability_is_refused(pool: PgPool) {
     let (_root, vault, scope, mut request) =
         provisioned_clone(&pool, "clone-reconcile-nocap").await;
@@ -1316,7 +1317,7 @@ async fn diverged_and_reconciled(
 /// The apply half: the parent snapshot is fast-forwarded to the clone's content atomically,
 /// and the ledger records `reconciled` — distinct from `torn_down`, where the clone was
 /// discarded and the parent never moved.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn apply_fast_forwards_the_parent_and_records_reconciled(pool: PgPool) {
     let (_root, vault, scope, request, parent_digest, clone_digest) =
         diverged_and_reconciled(&pool, "clone-apply-ok").await;
@@ -1390,7 +1391,7 @@ async fn apply_fast_forwards_the_parent_and_records_reconciled(pool: PgPool) {
 /// The recorded divergence describes one exact pair of trees. If the parent moved after the
 /// proof was taken, applying it would silently discard whatever arrived in between, so the
 /// digest precondition refuses and the parent keeps the newer content.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn apply_refuses_when_the_parent_moved_since_the_proof(pool: PgPool) {
     let (_root, vault, scope, request, parent_digest, clone_digest) =
         diverged_and_reconciled(&pool, "clone-apply-moved").await;
@@ -1436,7 +1437,7 @@ async fn apply_refuses_when_the_parent_moved_since_the_proof(pool: PgPool) {
 /// Crash recovery. The swap lands before the ledger write, so a crash in between leaves the
 /// parent already holding the clone's content. A retry must detect that by digest and
 /// complete the receipt rather than refusing or swapping twice.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn apply_retry_after_the_swap_is_idempotent(pool: PgPool) {
     let (_root, vault, scope, request, parent_digest, clone_digest) =
         diverged_and_reconciled(&pool, "clone-apply-retry").await;
@@ -1477,7 +1478,7 @@ async fn apply_retry_after_the_swap_is_idempotent(pool: PgPool) {
 /// That ordering is only safe because authorization happens BEFORE the swap: without the
 /// pre-check, an apply for a divergence nobody recorded would swap the parent and only then
 /// be refused, leaving the parent changed with no receipt.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn apply_without_a_recorded_divergence_never_touches_the_filesystem(pool: PgPool) {
     let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-apply-unproven").await;
     let parent_root = vault.published_root().join(&scope.parent_slug);
@@ -1523,7 +1524,7 @@ async fn apply_without_a_recorded_divergence_never_touches_the_filesystem(pool: 
     assert_eq!(state, "created");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn deprovision_without_capability_is_refused(pool: PgPool) {
     let (_root, vault, scope, mut request) = provisioned_clone(&pool, "clone-teardown-nocap").await;
     // A capability hash that was never issued -> teardown refused, before any
@@ -1547,7 +1548,7 @@ async fn deprovision_without_capability_is_refused(pool: PgPool) {
     assert_eq!(state, "created");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn deprovision_is_idempotent(pool: PgPool) {
     let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-teardown-idem").await;
     super::deprovision_governed_workspace_clone(&vault, &pool, &request)

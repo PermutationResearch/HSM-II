@@ -1139,7 +1139,7 @@ mod tests {
     /// Installed manifests and the resolved addon (which can carry internal
     /// pack file text) are company data: the shared transport bearer alone
     /// must not read them, only a principal of this company may.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn pack_reads_require_a_principal_of_this_company(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('pack-read','Pack read') RETURNING id",

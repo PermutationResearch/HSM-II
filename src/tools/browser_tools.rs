@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
@@ -23,12 +23,13 @@ use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
-    tungstenite::{Message, client::IntoClientRequest, http::header::AUTHORIZATION},
+    connect_async,
+    tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message},
+    MaybeTlsStream, WebSocketStream,
 };
 use tracing::{error, info};
 
-use super::{Tool, ToolOutput, object_schema};
+use super::{object_schema, Tool, ToolOutput};
 use crate::tools::security::validate_outbound_url;
 
 // ── Last session (reuse when models omit session_id) ───────────────────────
@@ -2259,15 +2260,150 @@ impl Default for BrowserWebMcpCallTool {
 }
 
 #[cfg(test)]
+pub(crate) mod test_fixture {
+    use std::{
+        collections::HashSet,
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc, Mutex,
+        },
+    };
+
+    use axum::{
+        extract::{Path, State},
+        http::StatusCode,
+        routing::{delete, post},
+        Json, Router,
+    };
+    use serde_json::json;
+    use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+
+    #[derive(Default)]
+    struct FixtureState {
+        next_session: AtomicU64,
+        created: AtomicU64,
+        closed: AtomicU64,
+        active: Mutex<HashSet<String>>,
+    }
+
+    async fn create_session(State(state): State<Arc<FixtureState>>) -> Json<serde_json::Value> {
+        let sequence = state.next_session.fetch_add(1, Ordering::Relaxed) + 1;
+        let session_id = format!("fixture-session-{sequence}");
+        state.created.fetch_add(1, Ordering::Relaxed);
+        state
+            .active
+            .lock()
+            .expect("browser fixture active sessions")
+            .insert(session_id.clone());
+        Json(json!({ "id": session_id, "ws_url": "ws://fixture" }))
+    }
+
+    async fn close_session(
+        State(state): State<Arc<FixtureState>>,
+        Path(session_id): Path<String>,
+    ) -> StatusCode {
+        let removed = state
+            .active
+            .lock()
+            .expect("browser fixture active sessions")
+            .remove(&session_id);
+        if removed {
+            state.closed.fetch_add(1, Ordering::Relaxed);
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    }
+
+    /// Loopback Browserbase boundary for tests that exercise worker leases.
+    ///
+    /// Callers must hold `credential_env_lock_for_tests` while pointing the
+    /// Browserbase environment variables at `api_base`. `shutdown` owns and
+    /// joins the server task; `Drop` is only a panic-path fallback.
+    pub(crate) struct BrowserbaseFixture {
+        api_base: String,
+        state: Arc<FixtureState>,
+        shutdown: Option<oneshot::Sender<()>>,
+        server: Option<JoinHandle<()>>,
+    }
+
+    impl BrowserbaseFixture {
+        pub(crate) async fn start() -> Self {
+            let state = Arc::new(FixtureState::default());
+            let app = Router::new()
+                .route("/v1/sessions", post(create_session))
+                .route("/v1/sessions/:session_id", delete(close_session))
+                .with_state(Arc::clone(&state));
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("Browserbase fixture listener");
+            let address = listener.local_addr().expect("Browserbase fixture address");
+            let (shutdown, stopped) = oneshot::channel();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(async {
+                        let _ = stopped.await;
+                    })
+                    .await
+                    .expect("Browserbase fixture server");
+            });
+            Self {
+                api_base: format!("http://{address}/v1"),
+                state,
+                shutdown: Some(shutdown),
+                server: Some(server),
+            }
+        }
+
+        pub(crate) fn api_base(&self) -> &str {
+            &self.api_base
+        }
+
+        pub(crate) fn created_count(&self) -> u64 {
+            self.state.created.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn closed_count(&self) -> u64 {
+            self.state.closed.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn active_count(&self) -> usize {
+            self.state
+                .active
+                .lock()
+                .expect("browser fixture active sessions")
+                .len()
+        }
+
+        pub(crate) async fn shutdown(mut self) {
+            if let Some(shutdown) = self.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            if let Some(server) = self.server.take() {
+                server.await.expect("join Browserbase fixture server");
+            }
+        }
+    }
+
+    impl Drop for BrowserbaseFixture {
+        fn drop(&mut self) {
+            if let Some(server) = self.server.take() {
+                server.abort();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::{
-        Json, Router,
-        body::{Body, to_bytes},
+        body::{to_bytes, Body},
         extract::State,
         http::{Request, StatusCode},
         response::{IntoResponse, Response},
         routing::{any, post},
+        Json, Router,
     };
     use serde_json::json;
     use std::sync::{Arc, Mutex};
@@ -2495,12 +2631,10 @@ mod tests {
             .execute(json!({ "session_id": session_id }))
             .await;
         assert!(!close_failure.success);
-        assert!(
-            close_failure
-                .error
-                .unwrap_or_default()
-                .contains("fixture close failure")
-        );
+        assert!(close_failure
+            .error
+            .unwrap_or_default()
+            .contains("fixture close failure"));
 
         server.abort();
     }
@@ -2581,12 +2715,10 @@ mod tests {
             .close_session(&session.id)
             .await
             .expect("repeat Kitesurf close is idempotent");
-        assert!(
-            client
-                .execute_cdp(&session.id, "Runtime.enable", json!({}))
-                .await
-                .is_err()
-        );
+        assert!(client
+            .execute_cdp(&session.id, "Runtime.enable", json!({}))
+            .await
+            .is_err());
         server.await.expect("fixture server");
     }
 }

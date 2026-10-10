@@ -1607,11 +1607,8 @@ impl PredictionStore {
         })
     }
 
-    /// Generate synthetic backtesting data to bootstrap calibration.
-    /// Creates N synthetic prediction records with realistic confidence distributions,
-    /// then resolves them with a baseline accuracy model.
-    /// This is the "synthetic everything" escape hatch — calibration works
-    /// even before any real outcomes are recorded.
+    /// Generate explicit demo/backtesting records. Synthetic outcomes are excluded
+    /// from calibration and never count as observed production evidence.
     pub fn bootstrap_synthetic(&mut self, count: usize) {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
@@ -1741,12 +1738,7 @@ pub struct MiroFishEngine {
 impl MiroFishEngine {
     /// Create engine from an OllamaClient (backward-compatible)
     pub fn new(llm: OllamaClient, hsmii_home: &std::path::Path) -> Self {
-        let mut store = PredictionStore::load(hsmii_home);
-        // Bootstrap synthetic calibration data if store is empty
-        if store.records.is_empty() {
-            store.bootstrap_synthetic(20);
-            tracing::info!("Bootstrapped 20 synthetic calibration records");
-        }
+        let store = PredictionStore::load(hsmii_home);
         Self {
             llm: Box::new(llm),
             store,
@@ -1758,10 +1750,7 @@ impl MiroFishEngine {
         llm: crate::llm::client::LlmClient,
         hsmii_home: &std::path::Path,
     ) -> Self {
-        let mut store = PredictionStore::load(hsmii_home);
-        if store.records.is_empty() {
-            store.bootstrap_synthetic(20);
-        }
+        let store = PredictionStore::load(hsmii_home);
         Self {
             llm: Box::new(llm),
             store,
@@ -1770,10 +1759,7 @@ impl MiroFishEngine {
 
     /// Create from any LlmBackend
     pub fn from_backend(llm: Box<dyn LlmBackend>, hsmii_home: &std::path::Path) -> Self {
-        let mut store = PredictionStore::load(hsmii_home);
-        if store.records.is_empty() {
-            store.bootstrap_synthetic(20);
-        }
+        let store = PredictionStore::load(hsmii_home);
         Self { llm, store }
     }
 
@@ -2923,7 +2909,21 @@ RISKS: Low response rate";
     // ── New tests for prediction store ───────────────────────────────────
 
     #[test]
-    fn test_prediction_store_synthetic_bootstrap() {
+    fn new_engine_preserves_empty_observed_history() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = MiroFishEngine::new(
+            OllamaClient::new(crate::ollama_client::OllamaConfig::default()),
+            home.path(),
+        );
+        assert!(engine.store.records.is_empty());
+        assert_eq!(
+            engine.store.calibration_stats().direction,
+            "insufficient data"
+        );
+    }
+
+    #[test]
+    fn synthetic_records_are_excluded_from_calibration() {
         let mut store = PredictionStore {
             records: Vec::new(),
             analyses: Vec::new(),
@@ -2937,11 +2937,15 @@ RISKS: Low response rate";
         assert!(store.records.iter().all(|r| r.was_correct.is_some()));
         assert!(store.records.iter().all(|r| r.actual_outcome.is_some()));
 
-        // Calibration should now work
         let stats = store.calibration_stats();
-        assert_eq!(stats.total_evaluated, 20);
-        assert!(stats.actual_accuracy > 0.0);
-        assert!(stats.actual_accuracy < 1.0);
+        assert_eq!(stats.total_evaluated, 0);
+        assert_eq!(stats.actual_accuracy, 0.0);
+        assert_eq!(stats.direction, "insufficient data");
+        assert_eq!(stats.adjustment_factor, 1.0);
+        let mut real = store.records[0].clone();
+        real.id = "observed_customer_outcome".into();
+        store.records.push(real);
+        assert_eq!(store.calibration_stats().total_evaluated, 1);
     }
 
     #[test]

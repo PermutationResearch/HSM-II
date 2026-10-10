@@ -1292,7 +1292,11 @@ async fn post_trash_workspace_file(
         let flat = if flat.is_empty() {
             "unnamed".to_string()
         } else if flat.len() > 180 {
-            format!("{}…{}", crate::text_boundary::prefix(&flat, 120), flat.len())
+            format!(
+                "{}…{}",
+                crate::text_boundary::prefix(&flat, 120),
+                flat.len()
+            )
         } else {
             flat
         };
@@ -2026,7 +2030,7 @@ mod governance_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn enforced_workspace_put_requires_an_authenticated_principal(pool: PgPool) {
         let root =
             std::env::temp_dir().join(format!("hsm-workspace-governance-{}", Uuid::new_v4()));
@@ -2067,7 +2071,7 @@ mod governance_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn scoped_workspace_put_writes_system_governance_receipt(pool: PgPool) {
         assert!(
             known_scopes().contains(&"company_os:workspace_files"),
@@ -2166,7 +2170,7 @@ mod governance_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admitted_workspace_delete_transports_release_leases_and_receipt_verified_actor(
         pool: PgPool,
     ) {
@@ -2303,7 +2307,7 @@ mod governance_tests {
         assert_eq!((acquired, released, active), (3, 3, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admitted_workspace_mutation_family_releases_every_path_lease(pool: PgPool) {
         let home = tempfile::tempdir().expect("workspace root");
         let company_id: Uuid = sqlx::query_scalar(

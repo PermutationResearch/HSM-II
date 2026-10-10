@@ -800,7 +800,11 @@ mod tests {
         )
         .expect_err("symlink auth source must be refused");
 
-        assert!(error.contains("regular non-symlink"), "{error}");
+        assert!(
+            error.contains("unavailable or could not be read"),
+            "{error}"
+        );
+        assert!(!root.join("run-home/.codex/auth.json").exists());
         std::fs::remove_dir_all(&root).expect("remove auth test root");
     }
 

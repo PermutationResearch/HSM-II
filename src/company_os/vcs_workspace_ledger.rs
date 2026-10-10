@@ -1072,7 +1072,7 @@ mod tests {
         assert!(parse_jj_workspace_registry("workspace-a\t/owned/a\0").is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_binds_intent_to_company_task_run_and_appends_evidence(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_company_task_run(&pool, "vcs-intent-ledger").await;
         let request = request(company_id, task_id, run_id);
@@ -1129,7 +1129,7 @@ mod tests {
         assert_eq!(events, 3);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rewind_restore_after_failed_execute_emits_exact_governance_receipt(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-rewind-failed-execute").await;
@@ -1170,7 +1170,7 @@ mod tests {
         assert_eq!(receipt["artifact_key"], recorded.artifact_key);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rewind_restore_fails_closed_on_generation_drift(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-rewind-generation-drift").await;
@@ -1206,7 +1206,7 @@ mod tests {
         assert_eq!(receipts, 0, "drift refusal must not claim a restore");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rewind_restore_reports_active_shared_workspace_leases(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-rewind-active-lease").await;
@@ -1250,7 +1250,7 @@ mod tests {
         assert_eq!(refusal.1["active_lease_count"], 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn completed_workspace_drift_preserves_completion_evidence(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-completed-drift").await;
@@ -1300,7 +1300,7 @@ mod tests {
         assert_eq!(events, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_cross_company_task_and_run_identity(pool: PgPool) {
         let (company_a, _, _) = seed_company_task_run(&pool, "vcs-intent-a").await;
         let (_, foreign_task, foreign_run) = seed_company_task_run(&pool, "vcs-intent-b").await;
@@ -1310,7 +1310,7 @@ mod tests {
         assert!(issue_request_capability(&pool, &request).await.is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_run_owned_by_another_task_in_same_company(pool: PgPool) {
         let (company_id, _, run_id) =
             seed_company_task_run(&pool, "vcs-intent-same-company-run").await;
@@ -1327,7 +1327,7 @@ mod tests {
         assert!(issue_request_capability(&pool, &request).await.is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_serializes_the_complete_workspace_transaction(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_company_task_run(&pool, "vcs-intent-lock").await;
         let request = request(company_id, task_id, run_id);
@@ -1349,7 +1349,7 @@ mod tests {
         second.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_intent_survives_operation_transaction_rollback(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_company_task_run(&pool, "vcs-intent-crash").await;
         let request = request(company_id, task_id, run_id);
@@ -1369,7 +1369,7 @@ mod tests {
         assert_eq!(state.as_deref(), Some("pending"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_mutation_of_intent_identity_and_nonce(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-intent-immutable").await;
@@ -1396,7 +1396,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_illegal_state_transition(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-intent-transition").await;
@@ -1423,7 +1423,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_created_state_without_registry_evidence(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-created-without-evidence").await;
@@ -1450,7 +1450,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_registry_evidence_rewrite_after_observation(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-registry-evidence-immutable").await;
@@ -1481,7 +1481,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_event_nonce_not_bound_to_parent_intent(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-intent-event-nonce").await;
@@ -1510,7 +1510,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_direct_well_formed_event_insertion(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-direct-event-forgery").await;
@@ -1549,7 +1549,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_definer_api_cannot_replace_observed_registry_after_reconciliation(
         pool: PgPool,
     ) {
@@ -1601,7 +1601,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn repository_authority_rejects_direct_runtime_registration(pool: PgPool) {
         let (company_id, _, _) =
             seed_company_task_run(&pool, "vcs-direct-repository-forgery").await;
@@ -1622,7 +1622,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_unissued_mutation_capability(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-unissued-capability").await;
@@ -1636,7 +1636,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ledger_rejects_foreign_capability_after_intent_creation(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-foreign-capability").await;
@@ -1663,7 +1663,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoked_capability_cannot_continue_an_existing_intent(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "vcs-revoked-capability").await;

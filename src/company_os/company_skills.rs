@@ -2041,7 +2041,7 @@ mod tests {
             })
         }
 
-        #[sqlx::test(migrations = "./migrations")]
+        #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
         async fn owner_restore_yields_a_disabled_candidate_attributed_to_the_actor(pool: PgPool) {
             let company_id = seed_company(&pool, "skill-restore-owner").await;
             let skill_id = seed_promoted_skill(&pool, company_id, "restorable").await;
@@ -2111,7 +2111,7 @@ mod tests {
             assert_eq!(receipt.0["body_sha256"].as_str().map(str::len), Some(64));
         }
 
-        #[sqlx::test(migrations = "./migrations")]
+        #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
         async fn adapter_backed_admin_is_refused_and_receipted(pool: PgPool) {
             let company_id = seed_company(&pool, "skill-restore-admin").await;
             let skill_id = seed_promoted_skill(&pool, company_id, "guarded").await;
@@ -2160,7 +2160,7 @@ mod tests {
             assert_eq!(receipts, 1, "the refusal must be ledgered");
         }
 
-        #[sqlx::test(migrations = "./migrations")]
+        #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
         async fn version_without_a_retained_body_is_a_409_and_receipted(pool: PgPool) {
             let company_id = seed_company(&pool, "skill-restore-no-body").await;
             let skill_id = seed_promoted_skill(&pool, company_id, "unretained").await;

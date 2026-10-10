@@ -215,7 +215,7 @@ fn admission(company_id: Uuid, actor: &str) -> super::super::http_api::VerifiedM
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_company_without_a_human_owner_suspends_its_agents(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     let agent_id = seed_agent(&pool, company_id, "model", "worker", Some("claude")).await;
@@ -238,7 +238,7 @@ async fn a_company_without_a_human_owner_suspends_its_agents(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_owner_membership_needs_a_live_identity_and_authorized_device(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     let model_id = seed_agent(&pool, company_id, "model", "worker", Some("claude")).await;
@@ -338,7 +338,7 @@ async fn an_owner_membership_needs_a_live_identity_and_authorized_device(pool: P
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_malfunction_flag_suspends_only_its_agent_until_lifted(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     seed_agent(&pool, company_id, "owner", "owner", None).await;
@@ -375,7 +375,7 @@ async fn a_malfunction_flag_suspends_only_its_agent_until_lifted(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn human_principals_are_never_suspended(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     seed_agent(&pool, company_id, "ops", "admin", None).await;
@@ -396,7 +396,7 @@ async fn human_principals_are_never_suspended(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_admin_flags_but_only_an_owner_lifts(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     let owner_id = seed_agent(&pool, company_id, "owner", "owner", None).await;
@@ -497,7 +497,7 @@ async fn an_admin_flags_but_only_an_owner_lifts(pool: PgPool) {
     assert_eq!(lift_receipts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn only_model_backed_agents_can_be_flagged(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     let owner_id = seed_agent(&pool, company_id, "owner", "owner", None).await;
@@ -533,7 +533,7 @@ async fn only_model_backed_agents_can_be_flagged(pool: PgPool) {
     assert_eq!(flags, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_worker_without_a_runtime_is_a_model_principal(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     seed_agent(&pool, company_id, "owner", "owner", None).await;
@@ -554,7 +554,10 @@ async fn a_worker_without_a_runtime_is_a_model_principal(pool: PgPool) {
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-    assert!(sql_twin, "the SQL twin must agree with the Rust classification");
+    assert!(
+        sql_twin,
+        "the SQL twin must agree with the Rust classification"
+    );
     sqlx::query(
         "INSERT INTO company_agent_malfunction_flags(company_id,agent_id,reason,flagged_by) VALUES($1,$2,'loops','owner')",
     )

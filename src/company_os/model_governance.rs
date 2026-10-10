@@ -993,7 +993,7 @@ mod tests {
         .expect("seed run");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn host_chosen_models_cannot_become_eval_evidence(pool: PgPool) {
         let company_id = seed_company(&pool, "mg-model-provenance").await;
 
@@ -1043,7 +1043,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn parity_gate_blocks_regression_and_admits_parity(pool: PgPool) {
         let company_id = seed_company(&pool, "mg-parity").await;
         seed_run(&pool, company_id, "openai/gpt-4o", 0.90).await; // incumbent
@@ -1102,7 +1102,7 @@ mod tests {
     /// tolerance and so passes the parity gate; the adopted model then becomes
     /// the baseline for the next one. Left to itself the sequence walks the
     /// company from 0.90 to 0.66 without a single blocked verdict.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_sequence_of_within_tolerance_swaps_cannot_walk_the_bar_down(pool: PgPool) {
         let company_id = seed_company(&pool, "mg-ratchet-drift").await;
         let tolerance = 0.05;
@@ -1176,7 +1176,7 @@ mod tests {
         assert!(refusals >= 1, "the ratchet refusal must leave a receipt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn parity_gate_ignores_evidence_from_a_stale_dataset(pool: PgPool) {
         let company_id = seed_company(&pool, "mg-dataset-scope").await;
         seed_run(&pool, company_id, "openai/gpt-4o-mini", 0.92).await;
@@ -1214,7 +1214,7 @@ mod tests {
         assert!(!refreshed.blocked, "re-measured evidence must be admitted");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cost_selector_picks_cheapest_above_floor(pool: PgPool) {
         let company_id = seed_company(&pool, "mg-cost").await;
         // Three priced models with eval evidence: an expensive strong one, a
@@ -1253,7 +1253,7 @@ mod tests {
     /// would refuse before this test ever reached the force-adoption check),
     /// but `force` adoption is a stricter, owner/admin-only decision that a
     /// delegation does not satisfy.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_force_adopt(pool: PgPool) {
         let company_id = seed_company(&pool, "mg-force-model-admin").await;
 
@@ -1391,7 +1391,7 @@ mod tests {
         assert_eq!(active.as_deref(), Some("anthropic/claude-3.5-haiku"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn adopt_records_active_model_after_gate(pool: PgPool) {
         let company_id = seed_company(&pool, "mg-adopt").await;
         seed_run(&pool, company_id, "openai/gpt-4o-mini", 0.88).await;

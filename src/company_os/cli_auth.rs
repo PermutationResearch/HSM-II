@@ -936,7 +936,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn host_device_exchange_persists_pending_state_and_bounds_polling(pool: sqlx::PgPool) {
         let seeded = seed_cli_session(&pool, "cli-device-exchange").await;
         let started = create_device_authorization(
@@ -1009,7 +1009,7 @@ mod tests {
         assert_eq!(stored.1, hash_principal_token(&device_code));
         assert_eq!(stored.2, 1);
 
-        sqlx::query("UPDATE host_cli_auth_exchanges SET expires_at=clock_timestamp()-INTERVAL '1 second' WHERE user_code_hash=$1")
+        sqlx::query("UPDATE host_cli_auth_exchanges SET created_at=clock_timestamp()-INTERVAL '2 minutes', expires_at=clock_timestamp()-INTERVAL '1 second' WHERE user_code_hash=$1")
             .bind(hash_principal_token(&user_code))
             .execute(&pool)
             .await
@@ -1020,10 +1020,10 @@ mod tests {
         )
         .await
         .expect_err("expired device codes are no longer reviewable");
-        assert_eq!(expired.0, StatusCode::NOT_FOUND);
+        assert_eq!(expired.0, StatusCode::GONE);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn encrypted_cli_exchange_survives_host_recreation_and_retries_after_response_loss(
         pool: sqlx::PgPool,
     ) {
@@ -1031,7 +1031,7 @@ mod tests {
         let _credential_environment = SavedCredentialEnvironment::set(&[
             (
                 "HSM_COMPANY_CREDENTIALS_KEY",
-                "4444444444444444444444444444444444444444444444444444444444444444",
+                "base64:REREREREREREREREREREREREREREREREREREREREREQ=",
             ),
             ("HSM_COMPANY_CREDENTIALS_KEY_ID", "cli-exchange-test"),
         ]);
@@ -1150,7 +1150,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refresh_purpose_registry_and_actor_binding_helper_are_not_runtime_capabilities(
         pool: sqlx::PgPool,
     ) {
@@ -1180,7 +1180,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refresh_waits_for_session_authority_before_locking_access_tokens(pool: sqlx::PgPool) {
         let seeded = seed_cli_session(&pool, "cli-lock-order").await;
         let mut authority_holder =
@@ -1260,7 +1260,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refresh_rotates_once_and_preserves_company_scope(pool: sqlx::PgPool) {
         let seeded = seed_cli_session(&pool, "cli-refresh").await;
         let access_as_refresh = status(
@@ -1382,7 +1382,7 @@ mod tests {
         assert_eq!(rotated_from, Some(seeded.refresh_id));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn logout_revokes_only_the_isolated_cli_session(pool: sqlx::PgPool) {
         let seeded = seed_cli_session(&pool, "cli-logout").await;
         let revoked = revoke(

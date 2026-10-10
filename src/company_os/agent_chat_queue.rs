@@ -692,7 +692,7 @@ mod tests {
         (company, thread)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_company_kill_switch_stops_chat_turns(pool: PgPool) {
         let (company, thread) = seed(&pool).await;
         sqlx::query(
@@ -745,7 +745,7 @@ mod tests {
         .expect("chat resumes when the kill switch is off");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_direct_inputs_publish_only_the_obtained_message(pool: PgPool) {
         let (company, thread) = seed(&pool).await;
         let first_run = Uuid::new_v4();
@@ -794,7 +794,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn consumed_direct_retry_cannot_obtain_an_unrelated_pending_input(pool: PgPool) {
         let (company, thread) = seed(&pool).await;
         let run = Uuid::new_v4();
@@ -860,7 +860,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_predispatch_claim_can_be_obtained_once(pool: PgPool) {
         let (company, thread) = seed(&pool).await;
         let old = Uuid::new_v4();
@@ -891,7 +891,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn automatic_continuation_cannot_obtain_unowned_messages(pool: PgPool) {
         let (company, thread) = seed(&pool).await;
         enqueue(
@@ -998,7 +998,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_dispatched_release_allows_fresh_input_without_replaying_old_input(
         pool: PgPool,
     ) {
@@ -1027,7 +1027,7 @@ mod tests {
         assert_original_retained_and_receipted(&pool, company, run, input).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_terminal_dispatched_claim_releases_only_thread_ownership(pool: PgPool) {
         let (company, thread) = seed(&pool).await;
         let (run, input) = seed_dispatched_turn(&pool, company, thread).await;
@@ -1064,7 +1064,7 @@ mod tests {
         assert!(validate_kind("assistant").is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_reply_publication_rolls_back_run_and_input_settlement(pool: PgPool) {
         let (company, thread) = seed(&pool).await;
         let run = Uuid::new_v4();

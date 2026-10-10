@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_two_task_claim_offers_reserve_one_company_slot(pool: PgPool) {
     use crate::company_os::bead_correlation::link_bead_to_task;
     use crate::company_os::work_package_governance::hash_principal_token;
@@ -164,7 +164,7 @@ async fn concurrent_two_task_claim_offers_reserve_one_company_slot(pool: PgPool)
     assert_eq!(after_commit["reason"], "company_capacity_unavailable");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn eligibility_evaluation_has_no_outbox_or_refusal_effects(pool: PgPool) {
     use crate::company_os::bead_correlation::link_bead_to_task;
     use crate::company_os::claim_preparation::{
@@ -375,7 +375,7 @@ async fn ready_claim_fence_fixture(
     (state, company_id, task_id, principal_token_id, agent_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn sequential_different_claim_keys_leave_exactly_one_live_operation(pool: PgPool) {
     let token = "hsmp_sequential_claim_fence";
     let bead_id = "hsm-sequential-claim-fence";
@@ -428,7 +428,7 @@ async fn sequential_different_claim_keys_leave_exactly_one_live_operation(pool: 
     assert_eq!(counts, (1, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_role_can_prepare_and_replay_claim_without_raw_outbox_update(pool: PgPool) {
     let token = "hsmp_runtime_role_claim";
     let bead_id = "hsm-runtime-role-claim";
@@ -477,7 +477,7 @@ async fn runtime_role_can_prepare_and_replay_claim_without_raw_outbox_update(poo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_different_claim_keys_leave_exactly_one_live_operation(pool: PgPool) {
     let token = "hsmp_concurrent_claim_fence";
     let bead_id = "hsm-concurrent-claim-fence";
@@ -522,7 +522,7 @@ async fn concurrent_different_claim_keys_leave_exactly_one_live_operation(pool: 
     assert_eq!(counts, (1, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn token_expiring_after_eligibility_cannot_create_outbox_effect(pool: PgPool) {
     let token = "hsmp_expiring_claim_fence";
     let bead_id = "hsm-expiring-claim-fence";
@@ -609,7 +609,7 @@ async fn token_expiring_after_eligibility_cannot_create_outbox_effect(pool: PgPo
     assert_eq!(operation_count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn expired_offer_deadline_cannot_create_outbox_effect(pool: PgPool) {
     use crate::company_os::claim_preparation::{
         prepare_claim_tx, ClaimPreparationError, ClaimPreparationRequest,
@@ -657,7 +657,7 @@ async fn expired_offer_deadline_cannot_create_outbox_effect(pool: PgPool) {
     assert_eq!(counts, (0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn deadline_crossing_at_database_insert_is_refused_without_orphan_receipt(pool: PgPool) {
     use crate::company_os::claim_preparation::{
         prepare_claim_tx, ClaimPreparationError, ClaimPreparationRequest,
@@ -756,7 +756,7 @@ async fn deadline_crossing_at_database_insert_is_refused_without_orphan_receipt(
     assert_eq!(counts, (0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn successful_offer_effect_uses_wall_clock_creation_time(pool: PgPool) {
     use crate::company_os::claim_preparation::{prepare_claim_tx, ClaimPreparationRequest};
 

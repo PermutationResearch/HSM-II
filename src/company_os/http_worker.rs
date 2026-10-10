@@ -64,6 +64,50 @@ const NATIVE_WORKER_TASK_LOCK_SQL: &str = r#"SELECT state, requires_human, capab
 const NATIVE_WORKER_LEASE_HEARTBEAT_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(60);
 
+#[cfg(test)]
+tokio::task_local! {
+    static NATIVE_WORKER_TEST_TASK_SINK:
+        tokio::sync::mpsc::UnboundedSender<(Uuid, tokio::task::JoinHandle<()>)>;
+}
+
+#[cfg(test)]
+pub(crate) async fn capture_native_worker_for_test<F, T>(
+    future: F,
+) -> (T, Uuid, tokio::task::JoinHandle<()>)
+where
+    F: std::future::Future<Output = T>,
+{
+    let (sink, mut tasks) = tokio::sync::mpsc::unbounded_channel();
+    let output = NATIVE_WORKER_TEST_TASK_SINK.scope(sink, future).await;
+    let (run_id, handle) = tasks
+        .recv()
+        .await
+        .expect("captured native-worker call did not spawn its worker task");
+    if let Ok((extra_run_id, extra_handle)) = tasks.try_recv() {
+        extra_handle.abort();
+        panic!("captured native-worker call spawned more than one task: {run_id}, {extra_run_id}");
+    }
+    (output, run_id, handle)
+}
+
+#[cfg(test)]
+fn detach_or_capture_native_worker_task(run_id: Uuid, handle: tokio::task::JoinHandle<()>) {
+    match NATIVE_WORKER_TEST_TASK_SINK.try_with(Clone::clone) {
+        Ok(sink) => {
+            if let Err(error) = sink.send((run_id, handle)) {
+                let (_failed_run_id, failed_handle) = error.0;
+                failed_handle.abort();
+            }
+        }
+        Err(_) => drop(handle),
+    }
+}
+
+#[cfg(not(test))]
+fn detach_or_capture_native_worker_task(_run_id: Uuid, handle: tokio::task::JoinHandle<()>) {
+    drop(handle);
+}
+
 fn native_worker_admission_row_not_found(
     stage: &'static str,
     company_id: Uuid,
@@ -1461,11 +1505,61 @@ pub(crate) async fn begin_native_worker_dispatch_for_test(
     company_id: Uuid,
     actor: &str,
 ) -> Result<(), sqlx::Error> {
+    let envelope = test_native_worker_execution_envelope(
+        actor,
+        "hsm_native_worker",
+        super::worker_lane::WorkerLane::Full,
+    );
+    begin_native_worker_dispatch_with_test_envelope(pool, task_id, company_id, actor, envelope)
+        .await
+}
+
+#[cfg(test)]
+pub(crate) async fn begin_native_worker_dispatch_with_hosted_model_for_test(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    actor: &str,
+    model: &str,
+) -> Result<(), sqlx::Error> {
+    let adopted_model: Option<String> =
+        sqlx::query_scalar("SELECT model_id FROM company_active_model WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await?;
+    if adopted_model.as_deref() != Some(model) {
+        return Err(sqlx::Error::Protocol(
+            "test hosted model must match the adopted company model".into(),
+        ));
+    }
+    let binding =
+        HostModelBinding::company_adopted_fallback(model).map_err(sqlx::Error::Protocol)?;
+    if binding.provider != "openrouter" {
+        return Err(sqlx::Error::Protocol(format!(
+            "test hosted model must resolve to OpenRouter, got {}",
+            binding.provider
+        )));
+    }
     let mut envelope = test_native_worker_execution_envelope(
         actor,
         "hsm_native_worker",
         super::worker_lane::WorkerLane::Full,
     );
+    envelope.host_model_binding = Some(
+        serde_json::to_value(binding).map_err(|error| sqlx::Error::Protocol(error.to_string()))?,
+    );
+    begin_native_worker_dispatch_with_test_envelope(pool, task_id, company_id, actor, envelope)
+        .await
+}
+
+#[cfg(test)]
+async fn begin_native_worker_dispatch_with_test_envelope(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    actor: &str,
+    mut envelope: NativeWorkerExecutionEnvelope,
+) -> Result<(), sqlx::Error> {
     if let Some(identity) =
         super::spend_identity::resolve_active_spend_agent(pool, company_id, actor).await?
     {
@@ -2516,7 +2610,7 @@ struct NativeWorkerLeaseHeartbeat {
     /// The heartbeat keeps renewing after this so the cancelled settlement
     /// still holds a valid lease.
     cancel_requested_rx: tokio::sync::watch::Receiver<bool>,
-    handle: tokio::task::JoinHandle<()>,
+    handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl NativeWorkerLeaseHeartbeat {
@@ -2573,7 +2667,7 @@ impl NativeWorkerLeaseHeartbeat {
             lost_tx,
             lost_rx,
             cancel_requested_rx,
-            handle,
+            handle: Some(handle),
         }
     }
 
@@ -2606,11 +2700,26 @@ impl NativeWorkerLeaseHeartbeat {
         self.lost.store(true, std::sync::atomic::Ordering::Release);
         let _ = self.lost_tx.send(true);
     }
+
+    async fn shutdown(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+            match handle.await {
+                Ok(()) => {}
+                Err(error) if error.is_cancelled() => {}
+                Err(error) => {
+                    tracing::warn!(%error, "native worker lease heartbeat join failed");
+                }
+            }
+        }
+    }
 }
 
 impl Drop for NativeWorkerLeaseHeartbeat {
     fn drop(&mut self) {
-        self.handle.abort();
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
     }
 }
 
@@ -2706,8 +2815,8 @@ async fn settle_native_worker_run(
     } else {
         "open"
     };
-    let staged_task_state = if successful_completion && !has_linked_bead {
-        "in_progress"
+    let staged_task_state = if successful_completion {
+        "close_pending"
     } else {
         next_task_state
     };
@@ -2727,6 +2836,15 @@ async fn settle_native_worker_run(
         "unknown projected run status: {projected_run_status}"
     );
     let projected_finished = projected_status.is_some_and(RunStatus::is_finished);
+    // Preserve the exact completion run through canonical terminal staging.
+    // Unlinked work is promoted to success later in this same transaction;
+    // its public receipt and exact-replay contract still use the final status.
+    let staged_run_status = if successful_completion {
+        "settlement_pending"
+    } else {
+        projected_run_status
+    };
+    let staged_finished = RunStatus::parse(staged_run_status).is_some_and(RunStatus::is_finished);
     let existing: Option<(String, Option<String>, bool, SqlxJson<Value>)> =
         sqlx::query_as(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL)
             .bind(identity.run_id)
@@ -2986,15 +3104,15 @@ async fn settle_native_worker_run(
         .bind(task_id)
         .bind(company_id)
         .bind(identity.dispatch_generation.to_string())
-        .bind(projected_run_status)
+        .bind(staged_run_status)
         .bind(terminal.summary.as_deref())
-        .bind(projected_finished)
+        .bind(staged_finished)
         .fetch_optional(&mut *tx)
         .await?;
     if updated != Some(identity.run_id) {
         return Err(sqlx::Error::RowNotFound);
     }
-    if successful_completion && has_linked_bead {
+    if successful_completion {
         super::task_terminal_settlement::stage_settlement_pending_snapshot_tx(
             &mut tx,
             company_id,
@@ -3003,6 +3121,8 @@ async fn settle_native_worker_run(
             Some(identity.dispatch_generation),
         )
         .await?;
+    }
+    if successful_completion && has_linked_bead {
         super::bead_correlation::stamp_linked_successes_tx(
             &mut tx,
             company_id,
@@ -5708,9 +5828,9 @@ async fn execute_worker_inner_for_surface_timed(
     let child_native_tools_bg = child_run_capability_grant
         .as_ref()
         .map(|grant| grant.claims.native_tools.clone());
-    tokio::spawn(async move {
+    let native_worker_task = tokio::spawn(async move {
         let pool_settlement = pool_bg.clone();
-        let lease_heartbeat = NativeWorkerLeaseHeartbeat::spawn(
+        let mut lease_heartbeat = NativeWorkerLeaseHeartbeat::spawn(
             pool_bg.clone(),
             task_id,
             task_company_id,
@@ -8017,6 +8137,7 @@ async fn execute_worker_inner_for_surface_timed(
                 .await;
             }
         }
+        lease_heartbeat.shutdown().await;
         if let Some((spawn_id, workspace_actor, role, lease)) = subagent_workspace_finalize_bg {
             if let Err(error) = super::workspace_lease::finalize_subagent_workspace(
                 &pool_settlement,
@@ -8038,6 +8159,7 @@ async fn execute_worker_inner_for_surface_timed(
             }
         }
     });
+    detach_or_capture_native_worker_task(run_id, native_worker_task);
 
     Ok(Json(json!({
         "started": true,

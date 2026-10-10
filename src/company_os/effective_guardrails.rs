@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(advertised, vec!["read", "list_directory"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn non_http_run_admission_seals_the_same_effective_contract(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('guardrail-non-http','Guardrail Non HTTP') RETURNING id",

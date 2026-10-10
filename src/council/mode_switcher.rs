@@ -227,13 +227,20 @@ impl ModeSwitcher {
     fn score_ralph_suitability(&self, proposal: &Proposal) -> f64 {
         let description = proposal.description.to_ascii_lowercase();
         let task_keywords = [
-            "implement", "build", "code", "refactor", "debug", "fix", "ship",
+            "implement",
+            "build",
+            "code",
+            "refactor",
+            "debug",
+            "fix",
+            "ship",
         ];
         if task_keywords
             .iter()
             .any(|keyword| description.contains(keyword))
         {
-            (0.35 + proposal.complexity.max(0.0) * 0.35
+            (0.35
+                + proposal.complexity.max(0.0) * 0.35
                 + (1.0 - proposal.urgency.clamp(0.0, 1.0)) * 0.1)
                 .clamp(0.0, 1.0)
         } else {
@@ -492,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn test_debate_mode_for_high_complexity() {
+    fn unavailable_debate_reports_score_and_selects_llm_deliberation() {
         let config = ModeConfig::default();
         let switcher = ModeSwitcher::new(config);
 
@@ -516,12 +523,14 @@ mod tests {
             stigmergic_context: None,
         };
 
-        let mode = switcher.select_mode(&proposal, &agents);
-        assert_eq!(mode, CouncilMode::Debate);
+        let report = switcher.select_mode_with_report(&proposal, &agents);
+        assert!(report.debate.raw > 0.0);
+        assert_eq!(report.debate.adjusted, 0.0);
+        assert_eq!(report.selected_mode, CouncilMode::LLMDeliberation);
     }
 
     #[test]
-    fn test_orchestrate_mode_for_high_urgency() {
+    fn unavailable_orchestration_reports_score_and_selects_simple() {
         let config = ModeConfig::default();
         let switcher = ModeSwitcher::new(config);
 
@@ -544,8 +553,10 @@ mod tests {
             stigmergic_context: None,
         };
 
-        let mode = switcher.select_mode(&proposal, &agents);
-        assert_eq!(mode, CouncilMode::Orchestrate);
+        let report = switcher.select_mode_with_report(&proposal, &agents);
+        assert!(report.orchestrate.raw > 0.0);
+        assert_eq!(report.orchestrate.adjusted, 0.0);
+        assert_eq!(report.selected_mode, CouncilMode::Simple);
     }
 
     #[test]

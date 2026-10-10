@@ -976,7 +976,7 @@ tool(
     source: z.string().refine(value => Buffer.byteLength(value, "utf8") <= 256 * 1024, "source exceeds 256 KiB").optional(),
     is_streaming: z.boolean().optional(),
     surface_id: z.string().uuid().optional(),
-    title: z.string().min(1).max(256).optional(),
+    title: z.string().min(1).max(160).refine(value => Buffer.byteLength(value, "utf8") <= 160, "title exceeds 160 UTF-8 bytes").optional(),
     run_id: z.string().uuid().optional(),
     task_id: z.string().uuid().optional(),
     idempotency_key: z.string().min(1).max(128).optional(),

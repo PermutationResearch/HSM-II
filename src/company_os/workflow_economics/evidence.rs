@@ -1064,7 +1064,7 @@ mod tests {
         assert_ne!(canonical_digest(&first), canonical_digest(&other_company));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn postgres_snapshot_is_tenant_safe_immutable_and_reports_spend_exclusions(pool: PgPool) {
         let company_a = insert_company(&pool, "a").await;
         let company_b = insert_company(&pool, "b").await;
@@ -1223,7 +1223,7 @@ mod tests {
     /// re-aggregating. The measured timings are printed so the bead can record
     /// the observed capacity; the asserted bounds are deliberately loose upper
     /// limits that only fail on a pathological regression.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_capacity_holds_at_realistic_event_volume(pool: PgPool) {
         let company = insert_company(&pool, "capacity").await;
         let base = Utc::now() - Duration::days(3);
@@ -1322,7 +1322,7 @@ mod tests {
     /// lineage carries hundreds of real terminal receipts must persist, pass
     /// the grounding trigger, reload from the persisted row, and re-verify
     /// its digests exactly.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_capacity_holds_with_outcome_shaped_volume(pool: PgPool) {
         let company = insert_company(&pool, "outcome-capacity").await;
         let base = Utc::now() - Duration::days(3);
@@ -1396,7 +1396,7 @@ mod tests {
     /// Negative proofs for the 6jr.10 database-layer guards: a fabricated
     /// snapshot is refused even when internally digest-consistent, and the
     /// runtime role can neither supply recorded_at nor future-date it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn forged_snapshots_and_backdated_recording_are_refused(pool: PgPool) {
         let company = insert_company(&pool, "forgery").await;
         let base = Utc::now() - Duration::days(3);

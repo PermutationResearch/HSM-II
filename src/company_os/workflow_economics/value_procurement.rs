@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(timeline.superseded_event_ids, vec![original.id]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn postgres_commercial_ledgers_enforce_tenancy_idempotency_and_evidence_authority(
         pool: sqlx::PgPool,
     ) {

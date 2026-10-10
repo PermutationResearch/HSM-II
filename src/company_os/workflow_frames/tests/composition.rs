@@ -169,7 +169,7 @@ async fn settle_child_as(
     run_id
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn reviewer_loop_stops_on_typed_approval_and_skips_repair(pool: PgPool) {
     let source = r#"---
 name: Reviewer loop proof
@@ -242,7 +242,7 @@ fn task_ids(response: &Value) -> Vec<Uuid> {
         .collect()
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn parallel_is_restart_safe_capacity_bounded_isolated_and_exactly_joined(pool: PgPool) {
     let source = r#"---
 name: Bounded parallel proof
@@ -331,7 +331,7 @@ budgets:
     assert_eq!(isolation_refs, 3);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn loop_uses_iteration_frames_and_returns_a_human_gate_on_exhaustion(pool: PgPool) {
     let source = r#"---
 name: Loop exhaustion proof
@@ -384,7 +384,7 @@ version: 1
     assert_eq!(iterations, [1, 2]);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn cancellation_and_exact_budget_exhaustion_admit_no_new_children(pool: PgPool) {
     let cancellation_source = r#"---
 name: Cancellation proof

@@ -596,44 +596,6 @@ mod governed_agent_chat_prompt_tests {
     }
 
     #[test]
-    fn canonical_agent_chat_route_uses_the_governed_provider_executor_lane() {
-        let source = include_str!("http_companies.rs");
-        let start = source
-            .rfind("async fn post_agent_chat(")
-            .expect("canonical AgentChat handler");
-        let end = source[start..]
-            .find("// ── AI news digest")
-            .map(|offset| start + offset)
-            .expect("AgentChat handler boundary");
-        let route = &source[start..end];
-
-        assert!(route.contains("ProviderTurnExecutor::new("));
-        assert!(route.contains("RuntimeSession::new("));
-        assert!(route.contains("RunScopeDispatchJournal::new(run_scope.clone())"));
-        assert!(route.contains("RunScopeToolExecutionJournal::new(run_scope)"));
-        assert!(route.contains("start_agent_chat_run("));
-        assert!(route.contains("settle_agent_chat_run("));
-        assert!(!route.contains("EnhancedPersonalAgent"));
-        assert!(!route.contains("run_native_worker_turn"));
-        assert!(!route.contains("/agent "));
-
-        let admission = route.find("agent_chat_admitted").unwrap();
-        let enqueue = route.find("if operation == \"enqueue\"").unwrap();
-        let selector = route
-            .find("agent_chat_skill_routing::prepare(")
-            .expect("responding turns prepare optional skill routing");
-        let start_receipt = route.find("start_agent_chat_run(").unwrap();
-        let runtime = route.find("ProviderTurnExecutor::new(").unwrap();
-        let episode = route
-            .find(".open_decision_episode(")
-            .expect("record a decision after the run receipt");
-        assert!(admission < enqueue && enqueue < selector);
-        assert!(selector < start_receipt && start_receipt < episode && episode < runtime);
-        assert!(route.contains("skill_routing.prompt_markdown()"));
-        assert!(route.contains(".record_terminal_outcome("));
-    }
-
-    #[test]
     fn agent_chat_surface_is_bounded_and_excludes_nested_effect_meta_tools() {
         let mut registry = crate::tools::ToolRegistry::new_with_permissions(
             crate::tools::ToolPermissionContext::permissive(),
@@ -649,24 +611,108 @@ mod governed_agent_chat_prompt_tests {
         }
     }
 
-    #[test]
-    fn agent_chat_exposes_separate_enqueue_and_obtain_operations() {
-        let source = include_str!("http_companies.rs");
-        assert!(source.contains("operation=enqueue"));
-        assert!(source.contains("operation=obtain"));
-        assert!(source.contains("operation=respond"));
-        assert!(source.contains("agent_chat_queue::enqueue"));
-        assert!(source.contains("agent_chat_queue::claim"));
-        assert!(source.contains("agent_chat_queue::settle"));
-        let enqueue = source
-            .find("if operation == \"enqueue\"")
-            .expect("enqueue operation");
-        let runtime = source
-            .find("RuntimeSession::new(")
-            .expect("runtime session");
-        assert!(
-            enqueue < runtime,
-            "enqueue must return before the model runtime is constructed"
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn enqueue_retries_publish_one_input_without_starting_a_model_run(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('agent-chat-enqueue-handler','AgentChat enqueue handler') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'enqueue-owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsmp_agent_chat_enqueue_handler_fixture";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'enqueue-owner',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let thread_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_threads(company_id,actor) VALUES($1,'enqueue-owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/private/tmp/hsm-agent-chat-enqueue-handler"),
+            Some(pool.clone()),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "enqueue-owner".into(),
+            platform_authority: false,
+        };
+        let mut first_input = Value::Null;
+        for (expected_status, expected_retry) in
+            [(StatusCode::CREATED, false), (StatusCode::OK, true)]
+        {
+            let response = tokio::time::timeout(std::time::Duration::from_secs(10), post_agent_chat(
+                Path(company_id), State(state.clone()), headers.clone(), Extension(admission.clone()),
+                Json(serde_json::from_value(json!({
+                    "operation":"enqueue","thread_id":thread_id,"message":"Inspect the lease renewal",
+                    "idempotency_key":"enqueue-handler-retry","actor":"forged-owner",
+                })).unwrap()),
+            ))
+            .await
+            .expect("enqueue must complete without a model provider")
+            .into_response();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, expected_status, "{value}");
+            assert_eq!(value["operation"], "enqueue");
+            assert_eq!(value["thread_id"], json!(thread_id));
+            assert_eq!(value["idempotent_noop"], expected_retry);
+            if expected_retry {
+                assert_eq!(value["input_id"], first_input);
+            } else {
+                first_input = value["input_id"].clone();
+            }
+        }
+        let queued: (String, String, String) = sqlx::query_as(
+            "SELECT actor,content,state FROM agent_chat_inputs WHERE company_id=$1 AND thread_id=$2",
+        )
+        .bind(company_id)
+        .bind(thread_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            queued,
+            (
+                "enqueue-owner".into(),
+                "Inspect the lease renewal".into(),
+                "pending".into()
+            )
+        );
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM agent_chat_inputs WHERE company_id=$1), (SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='agent_chat_input_queued'), (SELECT count(*) FROM agent_runs WHERE company_id=$1)",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            counts,
+            (1, 1, 0),
+            "retry must preserve one queued input/receipt and invoke no model run"
         );
     }
 }
@@ -3922,7 +3968,7 @@ async fn first_completed_task_hours(
 ) -> Result<Option<f64>, sqlx::Error> {
     sqlx::query_scalar(
         r#"SELECT (
-               SELECT EXTRACT(EPOCH FROM (updated_at - created_at)) / 3600.0
+               SELECT (EXTRACT(EPOCH FROM (updated_at - created_at)) / 3600.0)::float8
                FROM tasks
                WHERE company_id = $1
                  AND state IN ('done','closed')
@@ -3939,7 +3985,7 @@ async fn first_completed_task_hours(
 mod first_completed_task_hours_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn uses_the_earliest_completed_tasks_own_duration_not_two_different_tasks(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('ttfv-two-tasks','TTFV Test') RETURNING id",
@@ -3986,7 +4032,7 @@ mod first_completed_task_hours_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn returns_none_when_no_task_has_completed(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('ttfv-none-closed','TTFV None') RETURNING id",
@@ -4046,7 +4092,7 @@ mod bot_persona_tests {
         .expect("thread")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_bot_thread_speaks_as_its_roster_bot(pool: PgPool) {
         let (company_id, agent_id) = company_with_bot(&pool, "active").await;
         let bot_thread = thread(&pool, company_id, Some(agent_id)).await;
@@ -4069,7 +4115,7 @@ mod bot_persona_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_bot_thread_whose_bot_left_the_roster_is_refused(pool: PgPool) {
         let (company_id, agent_id) = company_with_bot(&pool, "terminated").await;
         let bot_thread = thread(&pool, company_id, Some(agent_id)).await;

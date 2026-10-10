@@ -2150,10 +2150,11 @@ mod tests {
                 "gpt-4o-mini",
             )
             .unwrap();
+        assert_eq!(bare_cloud.provider, "openrouter");
         assert!(client
             .validate_host_model_binding(&bare_cloud)
             .expect_err("bare cloud ids must not fall through to local Ollama")
-            .contains("cannot execute provider"));
+            .contains("requires a cloud/namespaced model"));
 
         let vendor = crate::company_os::host_model_binding::HostModelBinding::host_selected(
             crate::company_os::host_model_binding::SOURCE_ZERON_SELECTED,

@@ -74,7 +74,7 @@ async fn evidence_refusal_events(pool: &PgPool, task_id: Uuid) -> Vec<Value> {
     .collect()
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn untracked_citation_is_refused_and_receipted(pool: PgPool) {
     let (company_id, task_id, _dir) = company_with_workspace(&pool, "evidence-untracked").await;
     let state = ConsoleState::new(
@@ -111,7 +111,7 @@ async fn untracked_citation_is_refused_and_receipted(pool: PgPool) {
     assert_eq!(notes.0, json!([]));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn tracked_citation_is_accepted_and_stamped(pool: PgPool) {
     let (company_id, task_id, _dir) = company_with_workspace(&pool, "evidence-tracked").await;
     let state = ConsoleState::new(
@@ -143,7 +143,7 @@ async fn tracked_citation_is_accepted_and_stamped(pool: PgPool) {
     assert!(evidence_refusal_events(&pool, task_id).await.is_empty());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn untagged_verification_is_recorded_unclassified(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "evidence-untagged").await;
     let state = ConsoleState::new(
@@ -167,7 +167,7 @@ async fn untagged_verification_is_recorded_unclassified(pool: PgPool) {
     assert_eq!(verification["class"], "unclassified");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn close_gate_refuses_until_validated_evidence_exists(pool: PgPool) {
     let (company_id, task_id, _dir) = company_with_workspace(&pool, "evidence-close-gate").await;
     sqlx::query(
@@ -236,7 +236,7 @@ async fn close_gate_refuses_until_validated_evidence_exists(pool: PgPool) {
     assert_eq!(closed.0["task"]["state"], "done");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn malformed_close_policy_fails_closed(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "evidence-bad-policy").await;
     sqlx::query(

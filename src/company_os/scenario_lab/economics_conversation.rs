@@ -858,7 +858,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authenticated_draft_resolves_then_runs_without_new_execution_authority(pool: PgPool) {
         let company_a = insert_company(&pool, "a").await;
         let company_b = insert_company(&pool, "b").await;

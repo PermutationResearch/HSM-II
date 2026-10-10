@@ -2387,15 +2387,19 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cli_grant_replay_recovers_encrypted_code_without_issuing_another_session(
         pool: sqlx::PgPool,
     ) {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_test_writer()
+            .try_init();
         let _credential_lock = super::super::credential_env_lock().await;
         let _credential_environment = SavedCredentialEnvironment::set(&[
             (
                 "HSM_COMPANY_CREDENTIALS_KEY",
-                "4444444444444444444444444444444444444444444444444444444444444444",
+                "base64:REREREREREREREREREREREREREREREREREREREREREQ=",
             ),
             ("HSM_COMPANY_CREDENTIALS_KEY_ID", "cli-grant-exchange-test"),
         ]);
@@ -2601,7 +2605,7 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn access_request_for_unknown_company_reports_the_truthful_status(pool: sqlx::PgPool) {
         let device = seed_test_device(&pool, None, false).await;
         let app = router().with_state(ConsoleState::new(
@@ -2640,7 +2644,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn email_targeted_invitation_rejects_a_different_verified_identity(pool: sqlx::PgPool) {
         let device = seed_test_device(&pool, Some("other@example.com"), true).await;
         let (company_id, invitation_id, code) =
@@ -2690,7 +2694,7 @@ mod tests {
         assert_eq!(accepted_receipt_count, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn email_targeted_invitation_rejects_an_unverified_matching_email(pool: sqlx::PgPool) {
         let device = seed_test_device(&pool, Some("invited@example.com"), false).await;
         let (company_id, invitation_id, code) =
@@ -2729,7 +2733,7 @@ mod tests {
         assert_eq!(membership_count, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn email_targeted_invitation_accepts_the_verified_matching_identity(pool: sqlx::PgPool) {
         let device = seed_test_device(&pool, Some("invited@example.com"), true).await;
         let (company_id, invitation_id, code) =
@@ -2809,7 +2813,7 @@ mod tests {
     /// not authority. A company_agent wired to an adapter whose role reads
     /// `admin` must not be able to approve a device into the owner
     /// membership, even with a fully valid device signature and token.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_adopt_an_owner_device(pool: sqlx::PgPool) {
         let device = seed_test_device(&pool, None, false).await;
         let company_id: Uuid = sqlx::query_scalar(
@@ -2971,7 +2975,7 @@ mod tests {
     /// not authority. The company_agent branch of `authenticated_company_admin`
     /// — shared by every human-access admin endpoint — must exclude an agent
     /// wired to a model adapter.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_list_access_requests(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
@@ -3123,7 +3127,7 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn console_proxy_refusal_becomes_a_reason_coded_ledger_receipt(pool: sqlx::PgPool) {
         let device = seed_test_device(&pool, None, false).await;
         let company_id: Uuid = sqlx::query_scalar(

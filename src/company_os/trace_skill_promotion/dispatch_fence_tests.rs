@@ -117,7 +117,7 @@ async fn seed_company_trace_task(
     (company_id, task_id, trace_id, promotion_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn pending_source_trace_cannot_be_claimed_for_rerun(pool: sqlx::PgPool) {
     let (company_id, task_id, _, promotion_id) =
         seed_company_trace_task(&pool, "rerun-pending-source", "settlement_pending").await;
@@ -139,7 +139,7 @@ async fn pending_source_trace_cannot_be_claimed_for_rerun(pool: sqlx::PgPool) {
     assert_eq!(stored, (None, None, None));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn rejected_dispatch_releases_unbound_claim_with_receipt(pool: sqlx::PgPool) {
     let (company_id, task_id, _, promotion_id) =
         seed_company_trace_task(&pool, "rerun-rejected-release", "success").await;
@@ -202,7 +202,7 @@ async fn rejected_dispatch_releases_unbound_claim_with_receipt(pool: sqlx::PgPoo
     assert_eq!(receipt.1["dispatch_reused"], true);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn promotion_list_hides_pending_and_cross_company_sources(pool: sqlx::PgPool) {
     let (company_id, _, pending_trace_id, pending_promotion_id) =
         seed_company_trace_task(&pool, "promotion-list-fence", "settlement_pending").await;
@@ -291,44 +291,15 @@ async fn promotion_list_hides_pending_and_cross_company_sources(pool: sqlx::PgPo
         .any(|row| row["id"] == cross_company_promotion_id.to_string()));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn pending_source_trace_cannot_be_verified_or_promoted(pool: sqlx::PgPool) {
     let (company_id, _, _, promotion_id) =
         seed_company_trace_task(&pool, "verify-pending-source", "settlement_pending").await;
-    let principal_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+    let authority = crate::company_os::tool_call_approvals::seed_test_human_decision_authority(
+        &pool, company_id, "owner", "owner",
     )
-    .bind(company_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let token = "hsm_principal_verify_pending_source";
-    sqlx::query(
-        r#"INSERT INTO company_principal_tokens(
-               company_id,principal,token_hash,created_by,principal_kind,principal_id
-           ) VALUES($1,'owner',$2,'test','company_agent',$3)"#,
-    )
-    .bind(company_id)
-    .bind(crate::company_os::work_package_governance::hash_principal_token(token))
-    .bind(principal_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    // tbh.1 fail-closed default: delegate the promotion scope so the domain
-    // fence below (409) is what fires, not the authorization gate (403).
-    sqlx::query(
-        r#"INSERT INTO company_delegations
-           (company_id,grantor,grantee,action_scope,expires_at,
-            grantor_kind,grantor_id,grantee_kind,grantee_id)
-           VALUES ($1,'owner','owner',$2,now()+interval '1 hour',
-                   'company_agent',$3,'company_agent',$3)"#,
-    )
-    .bind(company_id)
-    .bind(crate::company_os::work_package_governance::SCOPE_TRACE_PROMOTION)
-    .bind(principal_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
+    let token = authority.principal_token;
     let mut headers = HeaderMap::new();
     headers.insert(
         crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
@@ -361,44 +332,15 @@ async fn pending_source_trace_cannot_be_verified_or_promoted(pool: sqlx::PgPool)
     assert_eq!(promoted, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx::PgPool) {
     let (company_id, task_id, _, promotion_id) =
         seed_company_trace_task(&pool, "verify-exact-rerun-binding", "success").await;
-    let principal_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+    let authority = crate::company_os::tool_call_approvals::seed_test_human_decision_authority(
+        &pool, company_id, "owner", "owner",
     )
-    .bind(company_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let token = "hsm_principal_verify_exact_rerun";
-    sqlx::query(
-        r#"INSERT INTO company_principal_tokens(
-               company_id,principal,token_hash,created_by,principal_kind,principal_id
-           ) VALUES($1,'owner',$2,'test','company_agent',$3)"#,
-    )
-    .bind(company_id)
-    .bind(crate::company_os::work_package_governance::hash_principal_token(token))
-    .bind(principal_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    // tbh.1 fail-closed default: delegate the promotion scope so the domain
-    // fence below (409) is what fires, not the authorization gate (403).
-    sqlx::query(
-        r#"INSERT INTO company_delegations
-           (company_id,grantor,grantee,action_scope,expires_at,
-            grantor_kind,grantor_id,grantee_kind,grantee_id)
-           VALUES ($1,'owner','owner',$2,now()+interval '1 hour',
-                   'company_agent',$3,'company_agent',$3)"#,
-    )
-    .bind(company_id)
-    .bind(crate::company_os::work_package_governance::SCOPE_TRACE_PROMOTION)
-    .bind(principal_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
+    let token = authority.principal_token;
     let expected_run_id: Uuid = sqlx::query_scalar(
         "INSERT INTO agent_runs(company_id,task_id,status,finished_at) VALUES($1,$2,'success',now()) RETURNING id",
     )
@@ -417,12 +359,13 @@ async fn task_only_rerun_success_cannot_verify_a_different_exact_run(pool: sqlx:
     .unwrap();
     let other_trace_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO agent_run_traces(
-               company_id,run_id,task_id,actor,prompt_hash,outcome
-           ) VALUES($1,$2,$3,'worker','other-rerun','success') RETURNING id"#,
+               company_id,run_id,task_id,actor,prompt_hash,outcome,skill_snapshot_slug,skill_snapshot_body_hash
+           ) SELECT $1,$2,$3,'worker','other-rerun','success',proposed_skill_slug,skill_content_digest FROM trace_skill_promotions WHERE id=$4 RETURNING id"#,
     )
     .bind(company_id)
     .bind(other_run_id)
     .bind(task_id)
+    .bind(promotion_id)
     .fetch_one(&pool)
     .await
     .unwrap();

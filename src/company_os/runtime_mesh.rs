@@ -695,7 +695,7 @@ mod tests {
         .expect("seed applied claim event");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mesh_dispatch_is_atomic_and_governed_when_checkout_is_disabled(pool: PgPool) {
         let (company_id, task_id) = seed_mesh_task(&pool, "mesh-dispatch-external-claim").await;
         let bead_id = "hsm-mesh-dispatch-external-claim";
@@ -782,7 +782,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mesh_dispatch_renews_same_executor_and_refuses_a_different_executor(pool: PgPool) {
         let (company_id, task_id) = seed_mesh_task(&pool, "mesh-dispatch-renewal").await;
         dispatch_task_inner(
@@ -864,7 +864,7 @@ mod tests {
         assert_eq!(backend_b.as_deref(), Some("backend-b"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mesh_dispatch_receipt_failure_rolls_back_every_mutation(pool: PgPool) {
         let (company_id, task_id) = seed_mesh_task(&pool, "mesh-dispatch-receipt-rollback").await;
         sqlx::query(
@@ -922,7 +922,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mesh_dispatch_receipt_uses_authenticated_dispatcher_not_executor(pool: PgPool) {
         let (company_id, task_id) = seed_mesh_task(&pool, "mesh-dispatch-principal").await;
         let principal_id: Uuid = sqlx::query_scalar(

@@ -811,7 +811,8 @@ mod tests {
         registry.register(Arc::new(CountedCompanyMutation { executions }));
         registry.register(Arc::new(BudgetRefusalProbe));
         let registry = Arc::new(tokio::sync::Mutex::new(registry));
-        let session_id = format!("background-facade-{run_id}");
+        let session_id =
+            crate::company_os::detached_work::agent_chat_session_id(company_id, run_id);
         register_for_run(
             &registry,
             pool.clone(),
@@ -881,7 +882,7 @@ mod tests {
             .to_owned()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn live_facade_background_start_completes_without_registry_deadlock(pool: PgPool) {
         let executions = Arc::new(AtomicUsize::new(0));
         let (facade, session_id, company_id, _, _evidence_dir) = live_facade(
@@ -908,7 +909,7 @@ mod tests {
         assert_eq!(executions.load(Ordering::SeqCst), 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn live_facade_background_inner_tool_reenters_registry_policy(pool: PgPool) {
         let executions = Arc::new(AtomicUsize::new(0));
         let (facade, session_id, company_id, run_id, _evidence_dir) = live_facade(
@@ -988,7 +989,7 @@ mod tests {
         .expect("refusal receipts")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn recursive_start_is_refused_and_receipted(pool: PgPool) {
         let executions = Arc::new(AtomicUsize::new(0));
         let (facade, _, company_id, _, _evidence_dir) = live_facade(
@@ -1011,7 +1012,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn invisible_tool_start_is_refused_and_receipted(pool: PgPool) {
         let executions = Arc::new(AtomicUsize::new(0));
         let (facade, _, company_id, _, _evidence_dir) = live_facade(
@@ -1034,7 +1035,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sealed_policy_start_is_refused_and_receipted(pool: PgPool) {
         let executions = Arc::new(AtomicUsize::new(0));
         let (facade, _, company_id, _, _evidence_dir) = live_facade(
@@ -1057,7 +1058,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_job_limit_is_refused_and_receipted_after_capacity_rollback(pool: PgPool) {
         let executions = Arc::new(AtomicUsize::new(0));
         let (facade, _, company_id, run_id, _evidence_dir) = live_facade(
@@ -1068,13 +1069,18 @@ mod tests {
             Arc::new(|_| Ok(())),
         )
         .await;
+        let task_id: Uuid = sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         for index in 0..MAX_ACTIVE_JOBS_PER_RUN {
             background_jobs::create(
                 &pool,
                 NewBackgroundJob {
                     company_id,
                     run_id,
-                    task_id: None,
+                    task_id: Some(task_id),
                     session_id: format!("capacity-{index}"),
                     tool_name: "company_update_task".into(),
                     arguments: json!({}),
@@ -1098,7 +1104,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn inner_tool_budget_refusal_lands_a_reason_coded_receipt(pool: PgPool) {
         let executions = Arc::new(AtomicUsize::new(0));
         let (facade, session_id, company_id, run_id, _evidence_dir) = live_facade(

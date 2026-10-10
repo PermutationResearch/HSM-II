@@ -1368,7 +1368,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_replay_round_trip_is_byte_equivalent_after_restart(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let run_id = Uuid::new_v4();
@@ -1398,7 +1398,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_replay_prefix_cannot_rewind_or_replace_events(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut full = TestDurableRuntime::new("coding-worker");
@@ -1420,7 +1420,7 @@ mod tests {
         assert_eq!(loaded, full.replay());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn conflicting_event_or_terminal_outcome_fails_closed(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut original = TestDurableRuntime::new("coding-worker");
@@ -1455,7 +1455,7 @@ mod tests {
         .is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn replay_readback_rejects_gap_digest_corruption_and_cross_company_access(
         pool: sqlx::PgPool,
     ) {
@@ -1528,7 +1528,7 @@ mod tests {
             .is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn replay_events_are_append_only_but_company_cascade_is_supported(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut runtime = TestDurableRuntime::new("coding-worker");
@@ -1573,7 +1573,7 @@ mod tests {
         assert_eq!(remaining, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_identity_persists_advances_and_records_outcome(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut runtime = InMemoryRegionRuntime::new("dispatch");
@@ -1618,7 +1618,7 @@ mod tests {
         assert_eq!(final_outcome.as_deref(), Some("cancelled"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_stale_writer_cannot_rewind_the_journaled_cursor(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut runtime = InMemoryRegionRuntime::new("r");

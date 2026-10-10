@@ -151,9 +151,7 @@ impl DeonticEngine {
                 .iter()
                 .max_by_key(|r| (Self::specificity(r, subject, action), r.priority))
                 .unwrap(),
-            ConflictResolution::HighestPriority => {
-                rules.iter().max_by_key(|r| r.priority).unwrap()
-            }
+            ConflictResolution::HighestPriority => rules.iter().max_by_key(|r| r.priority).unwrap(),
             ConflictResolution::MostRecent => rules.last().unwrap(),
         }
     }
@@ -178,9 +176,7 @@ impl DeonticEngine {
             }
             ConflictResolution::HighestPriority => waiver.priority > prohibition.priority,
             ConflictResolution::MostRecent => {
-                let waiver_position = matching_rules
-                    .iter()
-                    .rposition(|rule| rule.id == waiver.id);
+                let waiver_position = matching_rules.iter().rposition(|rule| rule.id == waiver.id);
                 let prohibition_position = matching_rules
                     .iter()
                     .rposition(|rule| rule.id == prohibition.id);
@@ -217,13 +213,7 @@ impl DeonticEngine {
             let waiver_winner = self.resolve_winner(waivers, subject, action);
             let overrides = prohibition_winner
                 .map(|rule| {
-                    self.waiver_overrides(
-                        waiver_winner,
-                        rule,
-                        subject,
-                        action,
-                        matching_rules,
-                    )
+                    self.waiver_overrides(waiver_winner, rule, subject, action, matching_rules)
                 })
                 .unwrap_or(true);
             if overrides {
@@ -329,8 +319,8 @@ mod tests {
     }
 
     #[test]
-    fn waiver_overrides_prohibition() {
-        let mut engine = DeonticEngine::new(ConflictResolution::Strictest);
+    fn higher_priority_waiver_overrides_only_under_highest_priority() {
+        let mut engine = DeonticEngine::new(ConflictResolution::HighestPriority);
         engine.register_policy(DeonticRule {
             id: "p1".into(),
             name: "Deny bash".into(),
@@ -356,6 +346,8 @@ mod tests {
 
         let decision = engine.evaluate("admin", "bash");
         assert!(decision.permitted);
+        engine.conflict_resolution = ConflictResolution::Strictest;
+        assert!(!engine.evaluate("admin", "bash").permitted);
     }
 
     #[test]

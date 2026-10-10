@@ -28,6 +28,7 @@ use serde_json::Value;
 /// unsorted or duplicated table.
 pub const REGISTERED_EVENT_SCHEMAS: &[&str] = &[
     "company_os.agent_run_created.v1",
+    "company_os.agent_run_resume.v1",
     "company_os.agent_run_updated.v1",
     "company_os.auto_dispatch_spill_governance.v1",
     "company_os.canonical_skill_context_exposed.v1",
@@ -44,6 +45,7 @@ pub const REGISTERED_EVENT_SCHEMAS: &[&str] = &[
     "company_os.run_fork_branch_execution_bound.v1",
     "company_os.run_fork_branch_execution_terminal.v1",
     "company_os.subagent_run_bound.v1",
+    "company_os.subagent_settlement_refused.v1",
     "company_os.subagent_spawn.v1",
     "company_os.subagent_spawn_dispatch.v1",
     "company_os.subagent_spawn_failed.v1",
@@ -62,6 +64,7 @@ pub const REGISTERED_EVENT_SCHEMAS: &[&str] = &[
     "hsm.company_os.handoff_brief.v1",
     "hsm.company_os.host_model_binding.v1",
     "hsm.company_os.human_decision_envelope.v1",
+    "hsm.company_os.outcome_quality_verdict.v1",
     "hsm.company_os.run_capability_grant_issued.v1",
     "hsm.company_os.run_fork_gate_selection.v1",
     "hsm.company_os.run_story.decision_card.v1",
@@ -86,11 +89,16 @@ pub const REGISTERED_EVENT_SCHEMAS: &[&str] = &[
     "hsm.company_os.work_package_api.principal_token.v1",
     "hsm.company_os.work_package_api.principal_token_list.v1",
     "hsm.company_os.work_package_api.workflow_trigger.v1",
+    "hsm.company_os.worker_usage.v1",
+    "hsm.company_os.workflow_approval_governance_receipt.v1",
     "hsm.company_os.workflow_approvals.v1",
     "hsm.company_os.workflow_decision_receipt.v1",
     "hsm.company_os.workflow_definition.v2",
+    "hsm.company_os.workflow_frame_admit_next.v1",
     "hsm.company_os.workflow_frame_successor_preparation.v1",
     "hsm.company_os.workflow_frames.v1",
+    "hsm.executor_execution_evidence.v1",
+    "hsm.executor_execution_evidence.v2",
 ];
 
 /// Whether a schema string is part of the registered vocabulary.

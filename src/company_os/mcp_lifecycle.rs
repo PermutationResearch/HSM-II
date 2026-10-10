@@ -1185,7 +1185,7 @@ mod tests {
         assert!(live_mcp_executor(company_id, "fixture").is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn lifecycle_replay_is_shape_stable_and_conflicts_on_reuse(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "mcp-lifecycle-replay").await;
         let first = lifecycle_call(
@@ -1239,7 +1239,7 @@ mod tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn elicitation_replay_preserves_only_the_redacted_response_payload(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "mcp-elicitation-replay").await;
         let body = LifecycleBody {

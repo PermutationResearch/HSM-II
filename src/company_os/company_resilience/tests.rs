@@ -191,7 +191,7 @@ fn collapsed_and_recovering_require_confirmed_durable_episode_evidence() {
     assert_eq!(resilience_state(&observed), "recovering");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn migrated_database_supports_the_complete_read_model(pool: PgPool) {
     let company_id = Uuid::new_v4();
     sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES ($1,$2,$3)")

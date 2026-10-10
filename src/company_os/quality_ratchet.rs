@@ -787,7 +787,7 @@ mod tests {
         .map(|_| ())
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_loop_can_raise_its_own_bar_but_never_lower_it(pool: PgPool) {
         let company_id = seed_company(&pool, "ratchet-monotonic").await;
 
@@ -920,7 +920,7 @@ mod tests {
         tx.commit().await.expect("commit");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_pack_edit_cannot_retire_a_bound_the_packs_never_measured(pool: PgPool) {
         let company_id = seed_company(&pool, "ratchet-independent").await;
         // Failure-class counts come from run_failure_events, not from evals.
@@ -965,7 +965,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_release_needs_a_reason_and_the_history_cannot_be_rewritten(pool: PgPool) {
         let company_id = seed_company(&pool, "ratchet-audit").await;
         observe(
@@ -1028,7 +1028,7 @@ mod tests {
         assert_eq!(remaining, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn editing_the_eval_pack_is_recorded_and_does_not_silently_clear_the_bar(pool: PgPool) {
         let company_id = seed_company(&pool, "ratchet-instrument").await;
         observe(

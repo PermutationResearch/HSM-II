@@ -425,7 +425,7 @@ mod tests {
             .expect("connect runtime-role pool")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn canaries_run_under_the_production_runtime_role(pool: PgPool) {
         let company_id = fixture_company(&pool, "control-liveness-runtime-role").await;
         let runtime = runtime_role_pool(&pool).await;
@@ -471,7 +471,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn never_fired_registered_control_reports_stale(pool: PgPool) {
         let health = health_json(&pool).await;
         assert_eq!(health["ok"], json!(false));
@@ -498,7 +498,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stamped_control_is_fresh_and_counts_firings(pool: PgPool) {
         let company_id = fixture_company(&pool, "control-liveness-stamp").await;
         stamp_control_heartbeat(&pool, company_id, CONTROL_CANARY_EXPIRED_DELEGATION)
@@ -526,7 +526,7 @@ mod tests {
         assert!(!stale.contains(&CONTROL_CANARY_EXPIRED_DELEGATION));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn negative_path_canaries_observe_refusals_and_ledger_receipts(pool: PgPool) {
         let company_id = fixture_company(&pool, "control-liveness-canary").await;
         let report = run_negative_path_canaries(&pool, company_id, "operator-test")

@@ -279,7 +279,51 @@ async fn insert_llm_spend(
     cached: bool,
     run_identity_source: &str,
 ) -> Result<(), String> {
-    let amount_usd = estimate_cost_usd(tokens_generated).ok_or_else(unpriced_refusal)?;
+    let price_per_1k_usd = configured_output_price_per_1k_usd().ok_or_else(unpriced_refusal)?;
+    insert_llm_spend_with_price(
+        url,
+        company_id,
+        task_id,
+        run_id,
+        run_fork_branch_id,
+        budget_scope,
+        company_agent_id,
+        agent_ref,
+        model,
+        tokens_generated,
+        latency_ms,
+        cached,
+        run_identity_source,
+        price_per_1k_usd,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "arguments mirror the append-only spend ledger identity and measurement columns"
+)]
+async fn insert_llm_spend_with_price(
+    url: &str,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    run_fork_branch_id: Option<Uuid>,
+    budget_scope: Option<&str>,
+    company_agent_id: Option<Uuid>,
+    agent_ref: Option<&str>,
+    model: &str,
+    tokens_generated: usize,
+    latency_ms: u64,
+    cached: bool,
+    run_identity_source: &str,
+    price_per_1k_usd: f64,
+) -> Result<(), String> {
+    if !price_per_1k_usd.is_finite() || price_per_1k_usd < 0.0 {
+        return Err("resolved LLM output price must be finite and non-negative".to_string());
+    }
+    let amount_usd = (tokens_generated as f64 / 1000.0) * price_per_1k_usd;
+
     let meta = json!({
         "model": model,
         "latency_ms": latency_ms,
@@ -382,7 +426,7 @@ mod tests {
         assert_eq!(output_price_from(|_| Some(" 0 ".into())), Some(0.0));
     }
 
-    use super::insert_llm_spend;
+    use super::insert_llm_spend_with_price;
     use sqlx::{ConnectOptions, Connection, Executor, PgConnection, PgPool};
     use uuid::Uuid;
 
@@ -424,7 +468,7 @@ mod tests {
         .await
         .expect("create test company");
 
-        insert_llm_spend(
+        insert_llm_spend_with_price(
             &runtime_url,
             company_id,
             None,
@@ -438,6 +482,7 @@ mod tests {
             1,
             false,
             "test",
+            0.0,
         )
         .await
         .expect("runtime login should assume hsm_company_runtime before tenant setup");

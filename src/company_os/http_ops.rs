@@ -733,7 +733,6 @@ async fn revalidate_mutation_principal_tx(
             admission.company_id,
             headers,
             &admission.actor,
-            "",
         )
         .await;
     }
@@ -778,14 +777,13 @@ pub(crate) async fn require_human_approval_principal_tx(
     company_id: Uuid,
     headers: &HeaderMap,
     claimed_actor: &str,
-    default_actor: &str,
 ) -> Result<(String, Value), (StatusCode, Json<Value>)> {
     let (actor, auth) = super::work_package_governance::resolve_principal_read_only_tx(
         tx,
         company_id,
         headers,
         claimed_actor,
-        default_actor,
+        "",
     )
     .await?;
     let token_id = auth
@@ -1192,6 +1190,8 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/scenarios", SCOPE_SCENARIO),
     MutationScopeRule::contains("/workspace/", SCOPE_WORKSPACE_FILES),
     MutationScopeRule::contains("/context-repo/", SCOPE_WORKSPACE_FILES),
+    // Enterprise snapshots use the handler's validation authority.
+    MutationScopeRule::contains("/intelligence/enterprise-context/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/snapshots", SCOPE_WORKSPACE_FILES),
     MutationScopeRule::contains("/rewind-points", SCOPE_WORKSPACE_FILES),
     MutationScopeRule::contains("/thread-sessions", SCOPE_WORKSPACE_FILES),
@@ -7386,7 +7386,7 @@ mod company_health_supervision_tests {
         assert!(health["worker_supervision"]["workers"].is_object());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn native_reclaimer_selects_only_expired_leased_native_runs(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('native-reclaimer-selection','Native reclaimer') RETURNING id",
@@ -7499,7 +7499,7 @@ mod verified_turn_context_tests {
     /// AG-3 through the real projection: the identity `governance_context_tx`
     /// stamps for a model-backed admin yields no scopes, and the same agent
     /// with its adapter cleared receives the owner/admin catalog.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn model_backed_admin_turn_context_gets_no_owner_admin_scopes(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('ag3-turn-context','AG-3 turn context') RETURNING id",
@@ -7582,7 +7582,7 @@ mod goal_coverage_tests {
 
     /// Repeated KPI ticks refresh ONE row per company instead of appending or
     /// warning on the unique constraint.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn kpi_tick_refreshes_a_single_snapshot_row(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
@@ -7621,7 +7621,7 @@ mod centralized_mutation_admission_tests {
         hash_principal_token, PRINCIPAL_TOKEN_HEADER, SCOPE_MEMORY,
     };
     use super::*;
-    use axum::body::Body;
+    use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use tower::ServiceExt;
 
@@ -7660,7 +7660,7 @@ mod centralized_mutation_admission_tests {
         headers
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sensitive_reads_require_company_identity_or_verified_platform(pool: PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let bearer = "market-review-transport-bearer";
@@ -7701,7 +7701,7 @@ mod centralized_mutation_admission_tests {
         std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn companion_history_admits_tools_only_delegation(pool: PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "companion-test-transport");
@@ -7746,7 +7746,7 @@ mod centralized_mutation_admission_tests {
         std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn centralized_admission_binds_token_company_and_scope_without_preflight_receipt(
         pool: PgPool,
     ) {
@@ -7902,7 +7902,7 @@ mod centralized_mutation_admission_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn global_control_plane_requires_configured_platform_principal(pool: PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
@@ -8075,7 +8075,7 @@ mod centralized_mutation_admission_tests {
     /// routes resolve principals the same way `post_channel` used to. This test now guards the
     /// migrated route against regression rather than documenting the gap; the ratchet in
     /// `config/company-os-mutation-auth-classifications.json` tracks the rest.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_self_resolving_principal_routes_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8134,7 +8134,7 @@ mod centralized_mutation_admission_tests {
     /// so the central guard hands its connection back before the handler runs.
     /// Two concurrent preference writes on a two-connection pool must both
     /// finish instead of starving each other.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_hitl_preference_routes_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8197,7 +8197,7 @@ mod centralized_mutation_admission_tests {
     /// NON_MUTATING_ADMISSION_ROUTES has no mutation for the guard's lock to serialize, so the
     /// guard hands its connection back first; without that, these two requests starve exactly the
     /// way two mutations did, because `evaluate_policy` reads the database itself.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_non_mutating_routes_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8250,9 +8250,10 @@ mod centralized_mutation_admission_tests {
 
     /// The memory mutation family (company_memory.rs) releases the central guard early and
     /// revalidates through `memory_mutation_guard_tx` on its own transaction, so two concurrent
-    /// same-company memory writes on a two-connection pool must both complete and commit:
-    /// neither request's guard may hold a connection the handler transaction still needs.
-    #[sqlx::test(migrations = "./migrations")]
+    /// same-company memory writes on a two-connection pool must both complete and commit their
+    /// admitted DML. Agent-authored assertions remain quarantined until human review; neither
+    /// request's guard may hold a connection the handler transaction still needs.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_memory_mutations_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8264,7 +8265,14 @@ mod centralized_mutation_admission_tests {
             .await
             .expect("bounded pool");
         let _transport = pinned_transport_env().await;
-        let (company_id, owner_token, _) = seed_company(&pool, "memory-starvation").await;
+        let (company_id, _, owner_id) = seed_company(&pool, "memory-starvation").await;
+        let worker_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'memory-starvation-worker','worker','active') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let owner_token = "hsmp_memory_starvation_worker_token";
+        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'memory-starvation-worker',$2,'owner','company_agent',$3)")
+            .bind(company_id).bind(hash_principal_token(owner_token)).bind(worker_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO company_delegations(company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES($1,'owner','memory-starvation-worker',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)")
+            .bind(company_id).bind(SCOPE_MEMORY).bind(owner_id).bind(worker_id).execute(&pool).await.unwrap();
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/memory-starvation"),
             Some(pool.clone()),
@@ -8274,7 +8282,7 @@ mod centralized_mutation_admission_tests {
                 .method("POST")
                 .uri(format!("/api/company/companies/{company_id}/memory"))
                 .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
-                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                .header(PRINCIPAL_TOKEN_HEADER, owner_token)
                 .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
                 .header("content-type", "application/json")
                 .body(Body::from(
@@ -8299,22 +8307,49 @@ mod centralized_mutation_admission_tests {
         })
         .await
         .expect("both bounded-pool memory writes must finish instead of deadlocking the pool");
+        let mut candidate_ids = Vec::new();
         for response in [first, second] {
-            assert!(
-                response.status().is_success(),
-                "a bounded pool must not turn a valid memory write into {}",
+            assert_eq!(
                 response.status(),
+                StatusCode::ACCEPTED,
+                "delegated agent memory must be retained for review",
+            );
+            let body: Value = serde_json::from_slice(
+                &to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .expect("read candidate response"),
+            )
+            .expect("candidate response JSON");
+            assert_eq!(body["evidence_state"], "candidate");
+            candidate_ids.push(
+                Uuid::parse_str(body["candidate_id"].as_str().expect("candidate id"))
+                    .expect("candidate UUID"),
             );
         }
-        let created: i64 =
+        candidate_ids.sort_unstable();
+        candidate_ids.dedup();
+        assert_eq!(candidate_ids.len(), 2, "both writes commit distinct DML");
+
+        let retained: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_quarantine \
+             WHERE company_id=$1 AND candidate_id=ANY($2) AND review_state='pending'",
+        )
+        .bind(company_id)
+        .bind(&candidate_ids)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, 2, "both candidates must be durably reviewable");
+
+        let published: i64 =
             sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
                 .bind(company_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert!(
-            created >= 2,
-            "both memory writes must actually commit their DML"
+        assert_eq!(
+            published, 0,
+            "agent assertions stay unpublished before review"
         );
     }
 
@@ -8322,7 +8357,7 @@ mod centralized_mutation_admission_tests {
     /// `authorize_validation_tx` on its own transaction, so two concurrent same-company claim
     /// acquisitions (distinct proof keys) on a two-connection pool must both complete and
     /// commit their claims.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_validation_claim_routes_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8414,7 +8449,7 @@ mod centralized_mutation_admission_tests {
     /// credential and then does a keyed `UPDATE runtime_daemons` on `company_db` — the same pool
     /// the guard would hold. Two concurrent calls on a two-connection pool are exactly the shape
     /// that starves if the guard is reinstated.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_specialized_auth_routes_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8486,7 +8521,7 @@ mod centralized_mutation_admission_tests {
     /// guard could take. `create_company` is the representative — it writes the company itself on
     /// `company_db`, so if the bypass were lost it would starve the same way, while the guard sat
     /// on a lock for a company that does not exist yet.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_transport_bootstrap_routes_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8538,7 +8573,7 @@ mod centralized_mutation_admission_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_same_company_mutations_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8597,7 +8632,7 @@ mod centralized_mutation_admission_tests {
 
     /// The same capacity property across tenants: two companies mutate concurrently on a bounded
     /// pool, so neither guard may hold a connection its own handler still needs.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bounded_pool_cross_company_mutations_do_not_starve(
         pool_options: sqlx::postgres::PgPoolOptions,
         connect_options: sqlx::postgres::PgConnectOptions,
@@ -8662,7 +8697,7 @@ mod centralized_mutation_admission_tests {
     /// when the handler takes no lock at all, which makes it worthless as a security assertion.
     /// The route-to-lock binding is instead enforced mechanically by the mutation-auth inventory,
     /// which requires every handler-owned route's handler to call this function.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn canonical_authority_lock_serializes_company_and_global_scope(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('authority-lock','authority-lock') RETURNING id",
@@ -8726,7 +8761,7 @@ mod centralized_mutation_admission_tests {
 
     /// Global scope additionally takes the single platform lock, so two different companies
     /// performing global mutations still serialize against each other.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn canonical_authority_lock_serializes_global_scope_across_companies(pool: PgPool) {
         let first: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('global-lock-a','a') RETURNING id",
@@ -9149,7 +9184,7 @@ mod centralized_mutation_admission_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mutation_guard_serializes_same_company_until_handler_finishes(pool: PgPool) {
         let (company_id, owner_token, _) = seed_company(&pool, "central-admission-lease").await;
         let state = ConsoleState::new(
@@ -9181,7 +9216,7 @@ mod centralized_mutation_admission_tests {
         second_guard.commit().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn transport_rejection_precedes_principal_dml(pool: PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "expected-transport-bearer");
@@ -9237,7 +9272,7 @@ mod centralized_mutation_admission_tests {
         std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_handler_does_not_leave_success_admission_receipt(pool: PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "valid-transport-bearer");
@@ -9298,7 +9333,7 @@ mod centralized_mutation_admission_tests {
     /// The companion the suite lacked: without it, "a failure writes no receipt" is satisfied just
     /// as well by a runtime that never writes one. This proves the count can reach 1, so the
     /// assertion above is discriminating rather than vacuous.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn successful_handler_commits_its_receipt_with_its_dml(pool: PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "valid-transport-bearer");
@@ -9343,7 +9378,7 @@ mod centralized_mutation_admission_tests {
         std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn checklist_seed_receipt_uses_verified_actor(pool: PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "valid-transport-bearer");
@@ -9383,7 +9418,7 @@ mod centralized_mutation_admission_tests {
         std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn centralized_admission_rejects_expired_and_revoked_tokens_but_preserves_specialized_lanes(
         pool: PgPool,
     ) {
@@ -9436,9 +9471,14 @@ mod centralized_mutation_admission_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn object_id_handlers_reject_cross_tenant_targets_and_ignore_forged_actor(pool: PgPool) {
-        let (company_id, owner_token, _) = seed_company(&pool, "object-admission").await;
+        let (company_id, _, _) = seed_company(&pool, "object-admission").await;
+        let human = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool, company_id, "owner", "owner",
+        )
+        .await;
+        let owner_token = human.principal_token;
         let (foreign_id, _, _) = seed_company(&pool, "object-admission-foreign").await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/object-admission"),
@@ -9598,7 +9638,7 @@ mod centralized_mutation_admission_tests {
     /// fails — and prove the receipt did not survive. If someone later moves a
     /// receipt write onto its own connection or an autocommit path, the DML
     /// and its evidence stop sharing a fate and this test fails.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_rolled_back_handler_leaves_no_authorization_receipt(pool: PgPool) {
         let (company_id, owner_token, _owner_id) = seed_company(&pool, "receipt-atomicity").await;
         let headers = principal_headers(&owner_token, Some(company_id));
@@ -9661,7 +9701,7 @@ mod centralized_mutation_admission_tests {
     /// Auto-suspension at the principal-token boundary: a model-backed
     /// principal takes no mutation while its company has no human owner, the
     /// refusal is receipted, and restoring an owner restores the principal.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_suspended_model_principal_is_refused_before_its_handler(pool: PgPool) {
         let _transport = pinned_transport_env().await;
         let company_id: Uuid = sqlx::query_scalar(
@@ -9670,6 +9710,12 @@ mod centralized_mutation_admission_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        // Isolate the oversight gate from the earlier delegation boundary.
+        sqlx::query("UPDATE companies SET metadata=jsonb_build_object('work_package_policy',jsonb_build_object('enforce_delegation',false)) WHERE id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
         let agent_id: Uuid = sqlx::query_scalar(
             "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'model-worker','worker','active','claude_code') RETURNING id",
         )
@@ -9756,7 +9802,7 @@ mod agent_chat_authorization_tests {
     use sqlx::PgPool;
     use tower::ServiceExt;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_chat_requires_verified_principal_before_thread_or_tool_access(pool: PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         const TRANSPORT_BEARER: &str = "agent-chat-auth-transport-bearer";

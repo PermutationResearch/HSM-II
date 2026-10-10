@@ -1,6 +1,13 @@
 use super::*;
-use axum::{body::Body, http::Request};
+use axum::{
+    body::Body,
+    extract::State,
+    http::{Request, StatusCode},
+    routing::post,
+    Json, Router,
+};
 use serde_json::json;
+use std::ffi::OsString;
 use tower::ServiceExt;
 
 #[path = "tests/mixed_dependency_deadlock.rs"]
@@ -19,6 +26,129 @@ mod mixed_dependency_deadlock;
 /// layer, so the transport check never runs on this sub-router and no
 /// `Authorization` header is needed.
 const TEST_SELECTION_PRINCIPAL_TOKEN: &str = "hsmp_auto_dispatch_selection_author";
+
+struct RestoredEnvVar {
+    key: &'static str,
+    previous: Option<OsString>,
+}
+
+impl RestoredEnvVar {
+    fn set(key: &'static str, value: &str) -> Self {
+        let previous = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self { key, previous }
+    }
+}
+
+impl Drop for RestoredEnvVar {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct HeldOpenRouterState {
+    started: tokio::sync::watch::Sender<bool>,
+    release: tokio::sync::watch::Receiver<bool>,
+}
+
+async fn held_openrouter_chat(
+    State(mut state): State<HeldOpenRouterState>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let _ = state.started.send(true);
+    while !*state.release.borrow_and_update() {
+        if state.release.changed().await.is_err() {
+            break;
+        }
+    }
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"fixture model response released"})),
+    )
+}
+
+struct HeldOpenRouterFixture {
+    base_url: String,
+    started: tokio::sync::watch::Receiver<bool>,
+    release: tokio::sync::watch::Sender<bool>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    server: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl HeldOpenRouterFixture {
+    async fn start() -> Self {
+        let (started_tx, started) = tokio::sync::watch::channel(false);
+        let (release, release_rx) = tokio::sync::watch::channel(false);
+        let app = Router::new()
+            .route("/chat/completions", post(held_openrouter_chat))
+            .with_state(HeldOpenRouterState {
+                started: started_tx,
+                release: release_rx,
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("OpenRouter fixture listener");
+        let address = listener.local_addr().expect("OpenRouter fixture address");
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .expect("OpenRouter fixture server");
+        });
+        Self {
+            base_url: format!("http://{address}"),
+            started,
+            release,
+            shutdown: Some(shutdown),
+            server: Some(server),
+        }
+    }
+
+    fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    async fn wait_until_requested(&self) {
+        let mut started = self.started.clone();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+            while !*started.borrow_and_update() {
+                started
+                    .changed()
+                    .await
+                    .expect("OpenRouter fixture request sender");
+            }
+        })
+        .await
+        .expect("native worker did not reach the OpenRouter fixture");
+    }
+
+    fn release_response(&self) {
+        let _ = self.release.send(true);
+    }
+
+    async fn shutdown(mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        if let Some(server) = self.server.take() {
+            server.await.expect("join OpenRouter fixture server");
+        }
+    }
+}
+
+impl Drop for HeldOpenRouterFixture {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.abort();
+        }
+    }
+}
 
 async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     let company_id: Uuid =
@@ -46,6 +176,13 @@ async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     .execute(pool)
     .await
     .expect("seed active scheduler agent and human owner");
+    sqlx::query(
+        "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,8,100)",
+    )
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .expect("seed bounded enabled capacity for dispatch fixture");
     (company_id, task_id)
 }
 
@@ -61,6 +198,17 @@ async fn adopt_company_model(pool: &PgPool, company_id: Uuid) {
     .execute(pool)
     .await
     .expect("adopt company model for unattended dispatch");
+}
+
+async fn adopt_hosted_company_model(pool: &PgPool, company_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO company_active_model(company_id,model_id,adopted_by) \
+         VALUES($1,'openai/gpt-5','test')",
+    )
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .expect("adopt hosted company model for unattended dispatch");
 }
 
 async fn runtime_role_pool(pool: &PgPool) -> PgPool {
@@ -232,7 +380,7 @@ async fn prepare_guided_claim(
 /// The SCOPE_VALIDATION guard on `record_selection` must keep firing for a
 /// principal without a delegation — and per hsm-refusal-receipts-g3ki the
 /// refusal must land a `delegation_refused` governance event, not just a 403.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn undelegated_selection_author_is_refused_and_receipted(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "selection-undelegated-refusal").await;
     let operator_id: Uuid =
@@ -357,7 +505,7 @@ async fn settle_guided_claim(pool: &PgPool, company_id: Uuid, operation_id: Uuid
     .unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn auto_dispatch_refuses_unresolved_required_capability_with_evidence(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-capability-refusal").await;
     sqlx::query(
@@ -393,7 +541,7 @@ async fn auto_dispatch_refuses_unresolved_required_capability_with_evidence(pool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn auto_dispatch_categorically_excludes_recovery_proposals(pool: PgPool) {
     let (company_id, parent_id) =
         seed_scheduler_task(&pool, "dispatch-recovery-proposal-exclusion").await;
@@ -428,7 +576,7 @@ async fn auto_dispatch_categorically_excludes_recovery_proposals(pool: PgPool) {
     assert_eq!(projection, ("open".into(), 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unattended_scheduler_waits_for_model_adoption_without_repeated_refusals(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "scheduler-awaits-model").await;
     let runtime_pool = runtime_role_pool(&pool).await;
@@ -457,7 +605,7 @@ async fn unattended_scheduler_waits_for_model_adoption_without_repeated_refusals
     assert_eq!(projection, ("open".into(), 0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unattended_scheduler_does_not_execute_governed_session_anchors(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "scheduler-session-anchor").await;
     adopt_company_model(&pool, company_id).await;
@@ -500,7 +648,7 @@ async fn unattended_scheduler_does_not_execute_governed_session_anchors(pool: Pg
     assert_eq!(projection, ("open".into(), 0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "canonical-unattended-native-dispatch").await;
@@ -572,7 +720,7 @@ async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(po
     assert_eq!(starts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unresolved_agent_assignments_do_not_starve_dispatchable_work(pool: PgPool) {
     let (company_id, dispatchable_task_id) =
         seed_scheduler_task(&pool, "dispatch-skips-unresolved-agent-assignments").await;
@@ -628,8 +776,30 @@ async fn unresolved_agent_assignments_do_not_starve_dispatchable_work(pool: PgPo
     assert_eq!(unresolved_runs, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: PgPool) {
+    let _credential_env =
+        crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+    let _credential_key = RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    );
+    let _credential_key_id = RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY_ID",
+        "auto-dispatch-native-worker-test",
+    );
+    let browser = crate::tools::browser_tools::test_fixture::BrowserbaseFixture::start().await;
+    let llm = HeldOpenRouterFixture::start().await;
+    let _browser_provider = RestoredEnvVar::set("HSM_BROWSER_PROVIDER", "browserbase");
+    let _browser_key = RestoredEnvVar::set("BROWSERBASE_API_KEY", "fixture-browserbase-key");
+    let _browser_api = RestoredEnvVar::set("HSM_BROWSERBASE_API_BASE", browser.api_base());
+    let _llm_provider_order = RestoredEnvVar::set("HSM_LLM_PROVIDER_ORDER", "openrouter");
+    let _openrouter_key = RestoredEnvVar::set("OPENROUTER_API_KEY", "fixture-openrouter-key");
+    let _openrouter_api_base = RestoredEnvVar::set("OPENROUTER_API_BASE", llm.base_url());
+    let _openrouter_base_url = RestoredEnvVar::set("OPENROUTER_BASE_URL", llm.base_url());
+    let _private_egress = RestoredEnvVar::set("HSM_ALLOW_PRIVATE_EGRESS", "1");
+    let _llm_retries = RestoredEnvVar::set("HSM_LLM_MAX_RETRIES", "0");
+    let _llm_output_price = RestoredEnvVar::set(crate::company_os::spend::OUTPUT_PRICE_ENV, "0");
     let mut unsettled = Vec::new();
     for index in 0..3 {
         let (company_id, task_id) =
@@ -652,7 +822,7 @@ async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: P
         unsettled.push((company_id, task_id));
     }
     let (company_id, task_id) = seed_scheduler_task(&pool, "claimed-frontier-after-three").await;
-    adopt_company_model(&pool, company_id).await;
+    adopt_hosted_company_model(&pool, company_id).await;
     let operation =
         prepare_guided_claim(&pool, company_id, task_id, "claimed-frontier-after-three").await;
     settle_guided_claim(&pool, company_id, operation.id).await;
@@ -680,7 +850,12 @@ async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: P
             .expect("runtime raw outbox read remains RLS-filtered");
     assert_eq!(raw_operation_rows, 0);
 
-    super::super::canonical_auto_dispatch_eligible_tasks(&runtime_pool, &state).await;
+    let ((), worker_run_id, worker_task) =
+        crate::company_os::http_worker::capture_native_worker_for_test(
+            super::super::canonical_auto_dispatch_eligible_tasks(&runtime_pool, &state),
+        )
+        .await;
+    llm.wait_until_requested().await;
 
     let claimed_runs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm' AND status='running'",
@@ -696,6 +871,15 @@ async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: P
         "no run for the settled claim; receipts:\n{}",
         dispatch_refusal_evidence(&pool, company_id, task_id).await
     );
+    let claimed_run_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("load claimed native run");
+    assert_eq!(worker_run_id, claimed_run_id);
     for (unsettled_company, unsettled_task) in unsettled {
         let runs: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2",
@@ -707,13 +891,48 @@ async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: P
         .unwrap();
         assert_eq!(runs, 0);
     }
+    llm.release_response();
+    worker_task.await.expect("join claimed native worker");
+    assert_worker_environment_released(&pool, company_id, claimed_run_id).await;
+    assert_eq!(browser.created_count(), 1);
+    assert_eq!(browser.closed_count(), 1);
+    assert_eq!(browser.active_count(), 0);
+    llm.shutdown().await;
+    browser.shutdown().await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn periodic_reclaimer_reenters_expired_native_run_with_same_session(pool: PgPool) {
+    let _credential_env =
+        crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+    let _credential_key = RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    );
+    let _credential_key_id = RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY_ID",
+        "auto-dispatch-native-worker-test",
+    );
+    let browser = crate::tools::browser_tools::test_fixture::BrowserbaseFixture::start().await;
+    let llm = HeldOpenRouterFixture::start().await;
+    let _browser_provider = RestoredEnvVar::set("HSM_BROWSER_PROVIDER", "browserbase");
+    let _browser_key = RestoredEnvVar::set("BROWSERBASE_API_KEY", "fixture-browserbase-key");
+    let _browser_api = RestoredEnvVar::set("HSM_BROWSERBASE_API_BASE", browser.api_base());
+    let _llm_provider_order = RestoredEnvVar::set("HSM_LLM_PROVIDER_ORDER", "openrouter");
+    let _openrouter_key = RestoredEnvVar::set("OPENROUTER_API_KEY", "fixture-openrouter-key");
+    let _openrouter_api_base = RestoredEnvVar::set("OPENROUTER_API_BASE", llm.base_url());
+    let _openrouter_base_url = RestoredEnvVar::set("OPENROUTER_BASE_URL", llm.base_url());
+    let _private_egress = RestoredEnvVar::set("HSM_ALLOW_PRIVATE_EGRESS", "1");
+    let _llm_retries = RestoredEnvVar::set("HSM_LLM_MAX_RETRIES", "0");
+    let _llm_output_price = RestoredEnvVar::set(crate::company_os::spend::OUTPUT_PRICE_ENV, "0");
     let (company_id, task_id) = seed_scheduler_task(&pool, "periodic-native-reclaimer").await;
-    crate::company_os::http_worker::begin_native_worker_dispatch_for_test(
-        &pool, task_id, company_id, "operator",
+    adopt_hosted_company_model(&pool, company_id).await;
+    crate::company_os::http_worker::begin_native_worker_dispatch_with_hosted_model_for_test(
+        &pool,
+        task_id,
+        company_id,
+        "operator",
+        "openai/gpt-5",
     )
     .await
     .expect("start original leased worker");
@@ -737,10 +956,19 @@ async fn periodic_reclaimer_reenters_expired_native_run_with_same_session(pool: 
 
     let home = tempfile::tempdir().expect("isolated recovery home");
     let state = crate::console::ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
-    let recovered = super::super::reclaim_expired_native_worker_runs(&pool, &state)
-        .await
-        .expect("run periodic native reclaimer");
-    assert_eq!(recovered, 1);
+    let (recovered, worker_run_id, worker_task) =
+        crate::company_os::http_worker::capture_native_worker_for_test(
+            super::super::reclaim_expired_native_worker_runs(&pool, &state),
+        )
+        .await;
+    llm.wait_until_requested().await;
+    let recovered = recovered.expect("run periodic native reclaimer");
+    assert_eq!(
+        recovered,
+        1,
+        "periodic native reclaim was refused; receipts:\n{}",
+        dispatch_refusal_evidence(&pool, company_id, task_id).await
+    );
 
     let current: (Uuid, String, Uuid) = sqlx::query_as(
         "SELECT id,native_session_id,worker_lease_generation FROM agent_runs WHERE id=$1",
@@ -766,9 +994,18 @@ async fn periodic_reclaimer_reenters_expired_native_run_with_same_session(pool: 
     .await
     .expect("count recovery receipt");
     assert_eq!(recoveries, 1);
+    assert_eq!(worker_run_id, original.0);
+    llm.release_response();
+    worker_task.await.expect("join reclaimed native worker");
+    assert_worker_environment_released(&pool, company_id, original.0).await;
+    assert_eq!(browser.created_count(), 1);
+    assert_eq!(browser.closed_count(), 1);
+    assert_eq!(browser.active_count(), 0);
+    llm.shutdown().await;
+    browser.shutdown().await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn analytical_binding_failure_cannot_block_live_auto_dispatch(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-lineage-fault").await;
     let operation =
@@ -801,7 +1038,7 @@ async fn analytical_binding_failure_cannot_block_live_auto_dispatch(pool: PgPool
     assert!(persisted);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn claim_settlement_then_waiting_dispatch_binds_by_task_lock_not_transaction_clock(
     pool: PgPool,
 ) {
@@ -868,7 +1105,7 @@ async fn claim_settlement_then_waiting_dispatch_binds_by_task_lock_not_transacti
     assert!(bound, "task-lock causal order must bind the later run");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn settlement_crossing_claim_deadline_uses_insert_clock_not_transaction_start(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-lineage-deadline-race").await;
     let operation =
@@ -946,7 +1183,7 @@ async fn settlement_crossing_claim_deadline_uses_insert_clock_not_transaction_st
     assert_eq!(lineage, 0, "late definitive effect must be censored");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn external_claim_must_settle_before_auto_dispatch_mutates(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-external-claim-gate").await;
     let bead_id = "hsm-dispatch-external-claim-gate";
@@ -1030,7 +1267,7 @@ async fn external_claim_must_settle_before_auto_dispatch_mutates(pool: PgPool) {
     assert!(admitted.is_some(), "settled claim must admit dispatch");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn claim_returns_snapshot_written_before_it_acquired_the_task_lock(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-locked-snapshot").await;
     let mut writer = pool.begin().await.expect("begin concurrent writer");
@@ -1069,7 +1306,7 @@ async fn claim_returns_snapshot_written_before_it_acquired_the_task_lock(pool: P
     assert_eq!(claim.task.owner_persona.as_deref(), Some("locked-agent"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn dispatch_serializes_with_a_concurrent_company_capacity_writer(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-capacity-serialization").await;
     let occupied_task: Uuid = sqlx::query_scalar(
@@ -1081,7 +1318,7 @@ async fn dispatch_serializes_with_a_concurrent_company_capacity_writer(pool: PgP
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO company_autonomy_policies(company_id,max_concurrent_runs,daily_budget_usd) VALUES($1,1,100)",
+        "UPDATE company_autonomy_policies SET max_concurrent_runs=1,daily_budget_usd=100 WHERE company_id=$1",
     )
     .bind(company_id)
     .execute(&pool)
@@ -1120,7 +1357,7 @@ async fn dispatch_serializes_with_a_concurrent_company_capacity_writer(pool: PgP
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn refused_claim_ledgers_a_reason_coded_event(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-refusal-receipt").await;
     sqlx::query("UPDATE tasks SET state='in_progress' WHERE id=$1 AND company_id=$2")
@@ -1148,7 +1385,7 @@ async fn refused_claim_ledgers_a_reason_coded_event(pool: PgPool) {
     assert_eq!(payload["source"], "auto_dispatch");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_run_refusal_is_reason_coded(pool: PgPool) {
     let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-refusal-running").await;
     sqlx::query(
@@ -1183,15 +1420,42 @@ async fn concurrent_run_refusal_is_reason_coded(pool: PgPool) {
 /// generation), zeroed by a successful reclaim, and dead-lettered at the
 /// bound: run settled as `error`, dead-letter row written, task handed to a
 /// human via the task-state authority.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn repeated_reclaim_refusals_dead_letter_the_run_and_hand_the_task_to_a_human(pool: PgPool) {
     use super::super::{
         note_native_worker_reclaim_refusal, ExpiredNativeWorkerCandidate, ReclaimRefusalOutcome,
     };
 
+    let _credential_env =
+        crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+    let _credential_key = RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    );
+    let _credential_key_id = RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY_ID",
+        "auto-dispatch-native-worker-test",
+    );
+    let browser = crate::tools::browser_tools::test_fixture::BrowserbaseFixture::start().await;
+    let llm = HeldOpenRouterFixture::start().await;
+    let _browser_provider = RestoredEnvVar::set("HSM_BROWSER_PROVIDER", "browserbase");
+    let _browser_key = RestoredEnvVar::set("BROWSERBASE_API_KEY", "fixture-browserbase-key");
+    let _browser_api = RestoredEnvVar::set("HSM_BROWSERBASE_API_BASE", browser.api_base());
+    let _llm_provider_order = RestoredEnvVar::set("HSM_LLM_PROVIDER_ORDER", "openrouter");
+    let _openrouter_key = RestoredEnvVar::set("OPENROUTER_API_KEY", "fixture-openrouter-key");
+    let _openrouter_api_base = RestoredEnvVar::set("OPENROUTER_API_BASE", llm.base_url());
+    let _openrouter_base_url = RestoredEnvVar::set("OPENROUTER_BASE_URL", llm.base_url());
+    let _private_egress = RestoredEnvVar::set("HSM_ALLOW_PRIVATE_EGRESS", "1");
+    let _llm_retries = RestoredEnvVar::set("HSM_LLM_MAX_RETRIES", "0");
+    let _llm_output_price = RestoredEnvVar::set(crate::company_os::spend::OUTPUT_PRICE_ENV, "0");
     let (company_id, task_id) = seed_scheduler_task(&pool, "reclaim-dead-letter").await;
-    crate::company_os::http_worker::begin_native_worker_dispatch_for_test(
-        &pool, task_id, company_id, "operator",
+    adopt_hosted_company_model(&pool, company_id).await;
+    crate::company_os::http_worker::begin_native_worker_dispatch_with_hosted_model_for_test(
+        &pool,
+        task_id,
+        company_id,
+        "operator",
+        "openai/gpt-5",
     )
     .await
     .expect("start leased worker");
@@ -1240,11 +1504,21 @@ async fn repeated_reclaim_refusals_dead_letter_the_run_and_hand_the_task_to_a_hu
     }
     let home = tempfile::tempdir().expect("isolated recovery home");
     let state = crate::console::ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
-    let recovered = super::super::reclaim_expired_native_worker_runs(&pool, &state)
-        .await
-        .expect("reclaim");
-    assert_eq!(recovered, 1);
+    let (recovered, worker_run_id, worker_task) =
+        crate::company_os::http_worker::capture_native_worker_for_test(
+            super::super::reclaim_expired_native_worker_runs(&pool, &state),
+        )
+        .await;
+    llm.wait_until_requested().await;
+    let recovered = recovered.expect("reclaim");
+    assert_eq!(
+        recovered,
+        1,
+        "native reclaim was refused; receipts:\n{}",
+        dispatch_refusal_evidence(&pool, company_id, task_id).await
+    );
     let (_, rotated, refusals, status) = load_run(pool.clone()).await;
+    assert_eq!(worker_run_id, run_id);
     assert_ne!(rotated, generation, "reclaim rotates the generation");
     assert_eq!(refusals, 0, "a successful reclaim zeroes the refusal count");
     assert_eq!(status, "running");
@@ -1345,6 +1619,20 @@ async fn repeated_reclaim_refusals_dead_letter_the_run_and_hand_the_task_to_a_hu
         assert!(snapshot_finished);
     }
 
+    crate::company_os::worker_environment_lease::reconcile_after_terminal(
+        &pool,
+        company_id,
+        task_id,
+        run_id,
+        rotated,
+        "dead_letter_test_cleanup",
+    )
+    .await
+    .expect("release dead-lettered worker environment");
+    llm.release_response();
+    worker_task.await.expect("join dead-lettered native worker");
+    assert_worker_environment_released(&pool, company_id, run_id).await;
+
     // Terminal now: the reclaimer no longer sees it, and a repeat refusal is fenced.
     let recovered = super::super::reclaim_expired_native_worker_runs(&pool, &state)
         .await
@@ -1356,4 +1644,29 @@ async fn repeated_reclaim_refusals_dead_letter_the_run_and_hand_the_task_to_a_hu
             .expect("post-terminal refusal"),
         ReclaimRefusalOutcome::Fenced
     );
+    assert_eq!(browser.created_count(), 1);
+    assert_eq!(browser.closed_count(), 1);
+    assert_eq!(browser.active_count(), 0);
+    llm.shutdown().await;
+    browser.shutdown().await;
+}
+
+async fn assert_worker_environment_released(pool: &PgPool, company_id: Uuid, run_id: Uuid) {
+    let (run_status, lease_state): (String, String) = sqlx::query_as(
+        "SELECT run.status, lease.state
+           FROM agent_runs run
+           JOIN company_worker_environment_leases lease
+             ON lease.company_id=run.company_id AND lease.run_id=run.id
+          WHERE run.company_id=$1 AND run.id=$2",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_one(pool)
+    .await
+    .expect("load terminal run and released worker environment");
+    assert_ne!(
+        run_status, "running",
+        "worker task remained live after join"
+    );
+    assert_eq!(lease_state, "released");
 }

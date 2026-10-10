@@ -62,14 +62,13 @@ async fn verified_worker_lease_assertion(
     let active: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1 FROM public.company_worker_environment_leases lease
-               JOIN public.agent_runs_stored run
-                 ON run.company_id=lease.company_id AND run.id=lease.run_id
               WHERE lease.company_id=$1 AND lease.company_agent_id=$2
                 AND lease.task_id=$3 AND lease.run_id=$4
                 AND lease.dispatch_generation=$5 AND lease.lease_id=$6
-                AND lease.state='active' AND run.company_agent_id=$2
-                AND run.task_id=$3 AND run.status='running'
-                AND run.meta->>'dispatch_generation'=$5::text
+                AND lease.state='active'
+                AND public.company_worker_environment_run_fence_active(
+                    lease.company_id,lease.company_agent_id,lease.task_id,
+                    lease.run_id,lease.dispatch_generation)
            )"#,
     )
     .bind(claims.company_id)
@@ -109,14 +108,13 @@ async fn worker_lease_tool_granted(
                  FROM public.company_worker_environment_leases lease
                  JOIN public.company_worker_environment_lease_tool_grants grant_row
                    ON grant_row.company_id=lease.company_id AND grant_row.lease_id=lease.lease_id
-                 JOIN public.agent_runs_stored run
-                   ON run.company_id=lease.company_id AND run.id=lease.run_id
                 WHERE lease.company_id=$1 AND lease.company_agent_id=$2
                   AND lease.task_id=$3 AND lease.run_id=$4
                   AND lease.dispatch_generation=$5 AND lease.lease_id=$6
                   AND lease.state='active' AND grant_row.tool_key=$7
-                  AND run.company_agent_id=$2 AND run.task_id=$3 AND run.status='running'
-                  AND run.meta->>'dispatch_generation'=$5::text
+                  AND public.company_worker_environment_run_fence_active(
+                      lease.company_id,lease.company_agent_id,lease.task_id,
+                      lease.run_id,lease.dispatch_generation)
            )"#,
     )
     .bind(claims.company_id)
@@ -2563,9 +2561,7 @@ async fn seed_builtin_tools(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    let seeded = do_seed_builtin_tx(&mut tx, company_id)
-    .await
-    .map_err(|e| {
+    let seeded = do_seed_builtin_tx(&mut tx, company_id).await.map_err(|e| {
         let status = if e.starts_with("a tool source named 'hsm_native' already exists") {
             StatusCode::CONFLICT
         } else {
@@ -2607,6 +2603,8 @@ mod tests {
             "company_accounts.outlook_list_messages",
             "Search Outlook messages",
             Some("Search the selected Microsoft mailbox"),
+            &json!({}),
+            &json!({}),
         );
         assert!(
             score > 0,
@@ -2618,6 +2616,8 @@ mod tests {
                 "stripe.create_refund",
                 "Create refund",
                 Some("Refund a payment"),
+                &json!({}),
+                &json!({}),
             ),
             0,
         );
@@ -2727,7 +2727,7 @@ mod tests {
     /// then refused here — and since the delegation-grant route revalidates
     /// through this same helper, a company with enforcement on and no policy
     /// delegation could never mint one again (authority deadlock).
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_owner_without_delegation_passes_but_worker_is_refused(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('tool-owner-exempt','Tool owner exempt') RETURNING id",
@@ -2783,7 +2783,7 @@ mod tests {
     /// authority. The rank exemption above must exclude an agent wired to a
     /// model adapter even when its `role` reads `admin`; only a human
     /// owner/admin operator is exempt from the delegation requirement.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_is_not_exempt_from_delegation(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('tool-model-admin-not-exempt','Tool model admin not exempt') RETURNING id",
@@ -2847,7 +2847,7 @@ mod tests {
     /// hsm-refusal-receipts-g3ki: a FORBIDDEN from the tool surface must land
     /// a `tool_admission_refused` governance event carrying the tool identity,
     /// not just an HTTP refusal the ledger never sees.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn undelegated_tool_call_is_refused_and_receipted(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('tool-refusal-receipt','Tool refusal receipt') RETURNING id",
@@ -2901,7 +2901,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn executable_tool_route_rejects_missing_principal(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('tool-auth-required','Tool auth required') RETURNING id",
@@ -2913,7 +2913,7 @@ mod tests {
         assert_eq!(error.0, StatusCode::UNAUTHORIZED);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn effect_preparation_rechecks_authority_after_earlier_admission(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('tool-effect-recheck','Tool effect recheck') RETURNING id",
@@ -2974,7 +2974,7 @@ mod tests {
         assert_eq!(executions, 0, "denied effect must not acquire a claim");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn external_mutation_needs_a_consumed_human_approval(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('tool-effect-approval','Tool effect approval') RETURNING id",
@@ -3130,7 +3130,7 @@ mod tests {
         })));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn creating_a_tool_source_rejects_inline_credentials_and_accepts_vault_reference(
         pool: sqlx::PgPool,
     ) {
@@ -3187,7 +3187,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn creating_graphql_source_is_refused_and_receipted_after_admission(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('graphql-source-refusal', 'GraphQL Source Refusal') RETURNING id",
@@ -3250,7 +3250,7 @@ mod tests {
         assert_eq!(payload.0["http_status"], 422);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn native_execution_persists_and_returns_redacted_args(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('tool-execution-governance', 'Tool Execution Governance') RETURNING id",
@@ -3310,7 +3310,7 @@ mod tests {
         assert_eq!(stored["customer"], "acme");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn non_dry_native_call_does_not_claim_success_without_execution(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('no-fictitious-tool-success', 'No fictitious tool success') RETURNING id",
@@ -3350,7 +3350,7 @@ mod tests {
         assert!(matches!(result, Err((StatusCode::NOT_IMPLEMENTED, _))));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn source_refresh_deactivates_operations_removed_from_source(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('stale-tool-refresh', 'Stale tool refresh') RETURNING id",
@@ -3396,7 +3396,7 @@ mod tests {
     /// delegated for `company_os:tools` so admission's own owner/admin
     /// exemption (already adapter-excluded elsewhere) is not what refuses this
     /// request — only the approval-resume check below is.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_resume_a_paused_approval(pool: sqlx::PgPool) {
         let _env = super::super::workspace_catalog::credential_env_lock().await;
         std::env::set_var(
@@ -3557,7 +3557,7 @@ mod tests {
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn resume_requires_both_principal_and_one_shot_capability(pool: sqlx::PgPool) {
         let _env = super::super::workspace_catalog::credential_env_lock().await;
         std::env::set_var(

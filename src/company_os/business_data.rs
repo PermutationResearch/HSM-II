@@ -2184,7 +2184,7 @@ mod sync_auto_refresh_tests {
         )
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn successful_sync_refreshes_quality_and_analytics_automatically(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('sync-auto-refresh', 'Sync Auto Refresh') RETURNING id",
@@ -2245,13 +2245,24 @@ mod sync_auto_refresh_tests {
         .fetch_one(&pool)
         .await
         .expect("signal rows");
-        assert!(
-            signal_rows >= 3,
-            "analytics signals persist without a manual run"
+        assert_eq!(signal_rows, 2, "both measured analytics signals persist");
+        let metric_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT metric_key FROM company_analytics_signals WHERE company_id=$1 ORDER BY metric_key",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .expect("persisted metric keys");
+        assert_eq!(
+            metric_keys,
+            [
+                "high_priority_support_load",
+                "inventory_attention_candidates"
+            ]
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_sync_skips_the_auto_refresh(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('sync-failed-skip', 'Sync Failed Skip') RETURNING id",
@@ -2340,6 +2351,10 @@ mod customer_identity_tests {
     async fn sync(
         pool: &PgPool,
         company_id: Uuid,
+        auth: (
+            HeaderMap,
+            Extension<super::super::http_api::VerifiedMutationAdmission>,
+        ),
         source_kind: Option<&str>,
         records: Value,
     ) -> StatusCode {
@@ -2347,7 +2362,7 @@ mod customer_identity_tests {
             std::path::PathBuf::from("/tmp/hsm-customer-identity-test"),
             Some(pool.clone()),
         );
-        let (headers, admission) = mutation_auth(pool, company_id).await;
+        let (headers, admission) = auth;
         let (status, Json(_)) = record_sync_run(
             State(state),
             headers,
@@ -2382,7 +2397,7 @@ mod customer_identity_tests {
     /// The defect this guards: `company_customers` once carried two disjoint
     /// identities, so the same customer arriving through the governed path and
     /// through a connector became two canonical rows that nothing reconciled.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn connector_ingest_binds_to_the_existing_governed_customer(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('customer-identity', 'Customer Identity') RETURNING id",
@@ -2406,6 +2421,7 @@ mod customer_identity_tests {
         let status = sync(
             &pool,
             company_id,
+            mutation_auth(&pool, company_id).await,
             Some("crm"),
             json!({"customers": [{
                 "external_id": "crm-77",
@@ -2476,7 +2492,7 @@ mod customer_identity_tests {
     /// deterministically upserted default source before `ingest_records` runs. So the
     /// dedup this proves goes through the `(company_id, source_id, external_id)` mirror
     /// bind in `resolve_canonical_customer`, not through a literal NULL `source_id`.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn repeated_sync_without_explicit_source_does_not_multiply_customers(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('customer-replay', 'Customer Replay') RETURNING id",
@@ -2485,10 +2501,11 @@ mod customer_identity_tests {
         .await
         .expect("seed company");
 
+        let auth = mutation_auth(&pool, company_id).await;
         let records = json!({"customers": [{"external_id": "erp-9", "name": "Acme Ltd"}]});
         for _ in 0..3 {
             assert_eq!(
-                sync(&pool, company_id, None, records.clone()).await,
+                sync(&pool, company_id, auth.clone(), None, records.clone()).await,
                 StatusCode::CREATED
             );
         }

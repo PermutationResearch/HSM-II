@@ -532,7 +532,7 @@ async fn fire_subscription_if_due(pool: &PgPool, sub: &ScheduledSubRow, now: Dat
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn tick_fires_due_schedule_subscription_exactly_once(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('daemon-scheduler-tick', 'Daemon Scheduler Tick') RETURNING id",
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(due_occurrence(&schedule, advanced, after), None);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn watermark_database_failure_is_not_reported_as_success(pool: PgPool) {
         sqlx::query("DROP TABLE company_trigger_subscriptions CASCADE")
             .execute(&pool)
@@ -673,7 +673,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn malformed_schedule_advances_watermark_and_records_error(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('daemon-malformed', 'Daemon Malformed') RETURNING id",
@@ -711,7 +711,7 @@ mod tests {
         assert!(last_error.as_deref().unwrap_or("").contains("cron"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn malformed_schedule_is_not_rewritten_on_immediate_second_tick(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('daemon-malformed-stable', 'Daemon Malformed Stable') RETURNING id",
@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(second, first, "unchanged malformed rows must not churn");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn due_schedule_without_daemon_content_advances_with_error(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('daemon-missing-content', 'Daemon Missing Content') RETURNING id",
@@ -799,7 +799,7 @@ mod tests {
             .contains("daemon_content"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn tick_does_not_starve_candidates_after_first_two_hundred(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('daemon-no-starvation', 'Daemon No Starvation') RETURNING id",
@@ -902,15 +902,23 @@ mod proactive_check_tests {
             .expect("task count")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn quiet_occurrence_advances_watermark_without_a_wake(pool: PgPool) {
-        let (company_id, sub) =
-            seed_daemon_sub(&pool, "daemon-check-quiet", check("trigger_errors", "gt", 0)).await;
+        let (company_id, sub) = seed_daemon_sub(
+            &pool,
+            "daemon-check-quiet",
+            check("trigger_errors", "gt", 0),
+        )
+        .await;
 
         daemon_scheduler_tick(&pool).await.expect("first tick");
         daemon_scheduler_tick(&pool).await.expect("second tick");
 
-        assert_eq!(task_count(&pool, company_id).await, 0, "quiet must not wake");
+        assert_eq!(
+            task_count(&pool, company_id).await,
+            0,
+            "quiet must not wake"
+        );
         let receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id = $1 AND actor = $2",
         )
@@ -927,7 +935,10 @@ mod proactive_check_tests {
         .fetch_one(&pool)
         .await
         .expect("subscription");
-        assert!(fired.is_some(), "a quiet occurrence is a handled occurrence");
+        assert!(
+            fired.is_some(),
+            "a quiet occurrence is a handled occurrence"
+        );
         let quiet_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM company_trigger_delivery_log WHERE subscription_id = $1 AND outcome = 'quiet'",
         )
@@ -938,7 +949,7 @@ mod proactive_check_tests {
         assert_eq!(quiet_rows, 1, "the consumed occurrence is checked once");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn escalating_check_wakes_and_records_state(pool: PgPool) {
         // `gte 0` always holds, so the check escalates.
         let (company_id, sub) = seed_daemon_sub(
@@ -950,7 +961,10 @@ mod proactive_check_tests {
 
         daemon_scheduler_tick(&pool).await.expect("tick");
 
-        assert!(task_count(&pool, company_id).await >= 1, "escalation wakes the daemon");
+        assert!(
+            task_count(&pool, company_id).await >= 1,
+            "escalation wakes the daemon"
+        );
         let (attempt, outcome): (String, Option<String>) = sqlx::query_as(
             "SELECT last_attempt_outcome, check_last_outcome FROM company_trigger_delivery_state WHERE subscription_id = $1",
         )
@@ -962,7 +976,7 @@ mod proactive_check_tests {
         assert_eq!(outcome.as_deref(), Some("escalate"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn invalid_check_advances_watermark_and_never_wakes(pool: PgPool) {
         let (company_id, sub) =
             seed_daemon_sub(&pool, "daemon-check-invalid", json!({ "schema": "nope" })).await;
@@ -985,8 +999,14 @@ mod proactive_check_tests {
 
     #[test]
     fn daemon_headline_skips_frontmatter_fences() {
-        assert_eq!(daemon_headline("---\nid: x\n---\n# Docs drift\nbody"), "Docs drift");
-        assert_eq!(daemon_headline("---\nid: x\n---\n"), "Scheduled daemon check");
+        assert_eq!(
+            daemon_headline("---\nid: x\n---\n# Docs drift\nbody"),
+            "Docs drift"
+        );
+        assert_eq!(
+            daemon_headline("---\nid: x\n---\n"),
+            "Scheduled daemon check"
+        );
         assert_eq!(daemon_headline("\n\n## Weekly review\n"), "Weekly review");
         assert_eq!(daemon_headline(""), "Scheduled daemon check");
     }

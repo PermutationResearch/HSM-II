@@ -1540,7 +1540,7 @@ mod tests {
         assert!(forged.verify_integrity().is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refused_task_scoped_effect_has_governance_and_task_ledger_receipts(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("workspace-effect-{}", Uuid::new_v4())).await;
@@ -1587,7 +1587,7 @@ mod tests {
         assert_eq!(origin, "system");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn persisted_receipt_recovers_a_workspace_effect_without_republishing(pool: PgPool) {
         let (company_id, task_id) = seed_task(
             &pool,

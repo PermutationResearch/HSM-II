@@ -67,6 +67,8 @@ pub mod compaction_evidence;
 pub mod compaction_guidelines;
 pub(crate) mod company_capacity;
 mod company_memory;
+#[cfg(test)]
+pub(crate) use company_memory::attest_memory_human_for_tests;
 pub(crate) mod company_navigator;
 mod company_resilience;
 mod customer_agent_access;

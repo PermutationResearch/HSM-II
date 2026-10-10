@@ -8,49 +8,13 @@ async fn seed_admission(
     HeaderMap,
     crate::company_os::http_api::VerifiedMutationAdmission,
 ) {
-    let principal_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
-    )
-    .bind(company_id)
-    .bind(name)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    let raw = format!("hsmp_admission_{name}_{company_id}");
-    sqlx::query(
-        "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4) ON CONFLICT (token_hash) DO NOTHING",
-    )
-    .bind(company_id)
-    .bind(name)
-    .bind(crate::company_os::work_package_governance::hash_principal_token(&raw))
-    .bind(principal_id)
-    .execute(pool)
-    .await
-    .unwrap();
-    // tbh.1 fail-closed default: grant the context-canvas scope.
-    let grantor_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
-    )
-    .bind(company_id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        r#"INSERT INTO company_delegations
-           (company_id,grantor,grantee,action_scope,expires_at,
-            grantor_kind,grantor_id,grantee_kind,grantee_id)
-           VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
-                   'company_agent',$4,'company_agent',$5)
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(company_id)
-    .bind(name)
-    .bind(crate::company_os::work_package_governance::SCOPE_CONTEXT)
-    .bind(grantor_id)
-    .bind(principal_id)
-    .execute(pool)
-    .await
-    .unwrap();
+    let raw = seed_human(pool, company_id, name, "owner").await;
+    let actor: String =
+        sqlx::query_scalar("SELECT principal FROM company_principal_tokens WHERE token_hash=$1")
+            .bind(crate::company_os::work_package_governance::hash_principal_token(&raw))
+            .fetch_one(pool)
+            .await
+            .unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(
         crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
@@ -60,10 +24,76 @@ async fn seed_admission(
         headers,
         crate::company_os::http_api::VerifiedMutationAdmission {
             company_id,
-            actor: name.to_string(),
+            actor,
             platform_authority: false,
         },
     )
+}
+
+async fn seed_human(pool: &sqlx::PgPool, company_id: Uuid, actor: &str, role: &str) -> String {
+    let identity_id = Uuid::new_v4();
+    let membership_id = Uuid::new_v4();
+    let device_id = Uuid::new_v4();
+    let authorization_id = Uuid::new_v4();
+    let token_id = Uuid::new_v4();
+    let token = format!("hsmp_test_human_{}", Uuid::new_v4().simple());
+    let token_hash = crate::company_os::work_package_governance::hash_principal_token(&token);
+    let thumbprint = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+
+    sqlx::query("INSERT INTO human_identities(id,display_name) VALUES($1,$2)")
+        .bind(identity_id)
+        .bind(format!("Test {actor}"))
+        .execute(pool)
+        .await
+        .expect("seed human identity");
+    sqlx::query(
+        "INSERT INTO company_human_memberships(id,company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id) VALUES($1,$2,$3,$4,'company_agent',$5)",
+    )
+    .bind(membership_id)
+    .bind(company_id)
+    .bind(identity_id)
+    .bind(role)
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await
+    .expect("seed human membership");
+    sqlx::query(
+        "INSERT INTO human_devices(id,human_identity_id,display_name,public_key_base64,key_thumbprint) VALUES($1,$2,'test device','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$3)",
+    )
+    .bind(device_id)
+    .bind(identity_id)
+    .bind(thumbprint)
+    .execute(pool)
+    .await
+    .expect("seed human device");
+    sqlx::query(
+        "INSERT INTO company_device_authorizations(id,company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source) VALUES($1,$2,$3,$4,'company_agent',$5,'owner_approval')",
+    )
+    .bind(authorization_id)
+    .bind(company_id)
+    .bind(membership_id)
+    .bind(device_id)
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await
+    .expect("seed device authorization");
+    sqlx::query(
+        r#"INSERT INTO company_principal_tokens
+             (id,company_id,principal,token_hash,created_by,principal_kind,principal_id,
+              device_authorization_id,authorization_version,expires_at)
+           VALUES($1,$2,$3,$4,'test','human_membership',$5,$6,1,clock_timestamp()+interval '1 hour')"#,
+    )
+    .bind(token_id)
+    .bind(company_id)
+    .bind(format!("human-membership:{membership_id}"))
+    .bind(token_hash)
+    .bind(membership_id)
+    .bind(authorization_id)
+    .execute(pool)
+    .await
+    .expect("seed human principal token");
+
+    token
 }
 
 async fn seed_proposal(pool: &sqlx::PgPool, slug: &str) -> (Uuid, Uuid, Uuid) {
@@ -111,7 +141,7 @@ fn state(pool: sqlx::PgPool) -> ConsoleState {
     )
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn list_omits_proposal_after_source_trace_becomes_pending(pool: sqlx::PgPool) {
     let (company_id, trace_id, proposal_id) =
         seed_proposal(&pool, "context-map-list-pending").await;
@@ -127,7 +157,7 @@ async fn list_omits_proposal_after_source_trace_becomes_pending(pool: sqlx::PgPo
         .any(|proposal| proposal["id"] == proposal_id.to_string()));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approve_rejects_pending_source_without_promotion_mutation(pool: sqlx::PgPool) {
     let (company_id, trace_id, proposal_id) =
         seed_proposal(&pool, "context-map-approve-pending").await;
@@ -142,7 +172,7 @@ async fn approve_rejects_pending_source_without_promotion_mutation(pool: sqlx::P
         Extension(error_admission),
         Json(VerifyContextMapProposalBody {
             decision: "approve".into(),
-            verifier: Some("pending-fence-test".into()),
+            verifier: None,
             notes: None,
         }),
     )
@@ -172,7 +202,7 @@ async fn approve_rejects_pending_source_without_promotion_mutation(pool: sqlx::P
     assert_eq!(promoted_memory_count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn reject_remains_allowed_for_pending_source(pool: sqlx::PgPool) {
     let (company_id, trace_id, proposal_id) =
         seed_proposal(&pool, "context-map-reject-pending").await;
@@ -180,6 +210,7 @@ async fn reject_remains_allowed_for_pending_source(pool: sqlx::PgPool) {
 
     let (response_headers, response_admission) =
         seed_admission(&pool, company_id, "context-map-verifier").await;
+    let expected_verifier = response_admission.actor.clone();
     let response = verify_context_map_proposal(
         State(state(pool.clone())),
         Path((company_id, proposal_id)),
@@ -187,7 +218,7 @@ async fn reject_remains_allowed_for_pending_source(pool: sqlx::PgPool) {
         Extension(response_admission),
         Json(VerifyContextMapProposalBody {
             decision: "reject".into(),
-            verifier: Some("pending-fence-test".into()),
+            verifier: None,
             notes: Some("source result was withheld".into()),
         }),
     )
@@ -207,13 +238,13 @@ async fn reject_remains_allowed_for_pending_source(pool: sqlx::PgPool) {
         stored,
         (
             "rejected".into(),
-            Some("pending-fence-test".into()),
+            Some(expected_verifier),
             Some("source result was withheld".into())
         )
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approve_rejects_foreign_superseded_memory_without_read_or_mutation(pool: sqlx::PgPool) {
     let (company_id, _trace_id, proposal_id) =
         seed_proposal(&pool, "context-map-foreign-memory-owner").await;
@@ -261,7 +292,7 @@ async fn approve_rejects_foreign_superseded_memory_without_read_or_mutation(pool
         Extension(error_admission),
         Json(VerifyContextMapProposalBody {
             decision: "approve".into(),
-            verifier: Some("tenant-fence-test".into()),
+            verifier: None,
             notes: None,
         }),
     )

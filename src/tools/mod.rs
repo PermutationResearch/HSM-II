@@ -1403,8 +1403,23 @@ mod descriptor_tests {
     }
 }
 
-/// Register all 60+ tools in a registry
+/// Register all 60+ tools with the standard workspace implementations.
 pub fn register_all_tools(registry: &mut ToolRegistry) {
+    register_all_tools_with_file_tools(
+        registry,
+        std::sync::Arc::new(ReadTool),
+        std::sync::Arc::new(WriteTool),
+        std::sync::Arc::new(EditTool),
+    );
+}
+
+/// Register all 60+ tools in a registry using the supplied workspace tools.
+pub(crate) fn register_all_tools_with_file_tools(
+    registry: &mut ToolRegistry,
+    read: std::sync::Arc<dyn Tool>,
+    write: std::sync::Arc<dyn Tool>,
+    edit: std::sync::Arc<dyn Tool>,
+) {
     use std::sync::Arc;
 
     // Core tools
@@ -1412,9 +1427,9 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(FirecrawlScrapeTool::new()));
     registry.register(Arc::new(CompanyWebExtractTool::new()));
     registry.register(Arc::new(WebFetchTool::new()));
-    registry.register(Arc::new(ReadTool));
-    registry.register(Arc::new(WriteTool));
-    registry.register(Arc::new(EditTool));
+    registry.register(read);
+    registry.register(write);
+    registry.register(edit);
     registry.register(Arc::new(BashTool));
     registry.register(Arc::new(AppleContainerSandboxExecTool::new()));
     #[cfg(feature = "agent-substrate")]

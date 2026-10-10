@@ -164,7 +164,7 @@ async fn assert_exact_derivations(
     assert_eq!(rerun, (Some(trace_id), Some("success".into())));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn trace_first_promotion_enqueues_transactionally_and_derives_once(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "trace-derivation-trace-first").await;
     let run_id = successful_run(&pool, company_id, task_id).await;
@@ -244,7 +244,7 @@ async fn trace_first_promotion_enqueues_transactionally_and_derives_once(pool: P
     assert_exact_derivations(&pool, company_id, trace_id, rerun_promotion_id).await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn settlement_first_trace_flush_and_dual_reconcilers_derive_once(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "trace-derivation-settlement-first").await;
     let run_id = successful_run(&pool, company_id, task_id).await;
@@ -290,7 +290,7 @@ async fn settlement_first_trace_flush_and_dual_reconcilers_derive_once(pool: PgP
     assert_exact_derivations(&pool, company_id, trace_id, rerun_promotion_id).await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn failed_derivation_rolls_back_every_projection_then_retries(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "trace-derivation-retry").await;
     let run_id = successful_run(&pool, company_id, task_id).await;

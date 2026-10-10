@@ -3576,6 +3576,13 @@ mod tests {
         .execute(pool)
         .await
         .expect("seed active external company agent");
+        sqlx::query(
+            "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,8,100)",
+        )
+        .bind(company_id)
+        .execute(pool)
+        .await
+        .expect("seed bounded enabled capacity for dispatch fixture");
         (company_id, task_id)
     }
 
@@ -3953,7 +3960,7 @@ mod tests {
         assert_eq!(decision.limit_ms, 5_000);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_external_adapter_run_does_not_suppress_rerun(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-terminal-rerun").await;
         let first = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -3989,7 +3996,7 @@ mod tests {
         assert_ne!(rerun_external_id, first_external_run_id);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_external_adapter_run_remains_idempotent(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-active-idempotency").await;
         let first = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -4027,7 +4034,7 @@ mod tests {
         assert_eq!(meta_digest, contract.digest);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn task_bound_wake_actor_is_canonicalized_before_persistence_and_replay(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-canonical-task-actor").await;
         let external_run_id = "external-canonical-task-actor-key";
@@ -4071,7 +4078,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn taskless_wake_validates_references_before_explicit_replay(pool: PgPool) {
         let (company_id, company_agent_id) =
             seed_wake_task(&pool, "external-taskless-reference-order").await;
@@ -4111,7 +4118,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fresh_task_bound_wake_requires_active_company_agent(pool: PgPool) {
         let (missing_company_id, missing_task_id) =
             seed_wake_task(&pool, "external-missing-company-agent").await;
@@ -4161,7 +4168,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn linked_task_bound_wake_requires_settled_external_claim(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-linked-claim-admission").await;
         let bead_id = "hsm-external-linked-claim-admission";
@@ -4192,7 +4199,7 @@ mod tests {
         assert_eq!(admitted["run"]["company_agent_id"], json!(task_id));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn analytical_binding_failure_cannot_block_live_external_dispatch(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-lineage-binding-fault").await;
         let bead_id = "bead-external-lineage-binding-fault";
@@ -4225,7 +4232,7 @@ mod tests {
         assert!(persisted);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_identical_task_bound_wakes_replay_one_run(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-concurrent-identical-admission").await;
@@ -4279,7 +4286,7 @@ mod tests {
         assert_eq!(run_count, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_idempotency_rejects_changed_wake_identity(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-active-identity").await;
         let explicit_key = "external-active-identity-key";
@@ -4335,7 +4342,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn wake_created_receipt_failure_rolls_back_run_creation(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-created-receipt-rollback").await;
@@ -4360,7 +4367,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn malformed_wake_headers_do_not_create_a_run(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-malformed-wake-headers").await;
         let result = dispatch_external_wake(
@@ -4395,7 +4402,7 @@ mod tests {
         assert_eq!(run_count, 0, "invalid request must not strand a run");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn malformed_typed_wake_config_does_not_create_a_run(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-malformed-typed-wake-config").await;
@@ -4428,7 +4435,7 @@ mod tests {
         assert_eq!(run_count, 0, "malformed config must not strand a run");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn progress_receipt_failure_rolls_back_run_mutation(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-progress-receipt-rollback").await;
@@ -4470,7 +4477,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn claim_receipt_failure_rolls_back_run_mutation_and_sequence(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-claim-receipt-rollback").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -4511,7 +4518,7 @@ mod tests {
         assert_eq!(after, before, "claim state and sequence must roll back");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cancelled_external_run_refuses_new_claim_with_task_receipt(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-cancelled-claim").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -4584,7 +4591,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stop_settlement_leaves_a_claimed_run_to_its_runner(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-cancelled-owned").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -4641,7 +4648,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stopped_external_run_tells_the_runner_and_still_settles(pool: PgPool) {
         use axum::body::{to_bytes, Body};
         use axum::http::Request;
@@ -4757,7 +4764,7 @@ mod tests {
         assert_eq!(run_status, "cancelled", "the stop must not strand the run");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn simultaneous_runner_claims_choose_one_owner_and_fence_duplicate_completion(
         pool: PgPool,
     ) {
@@ -4868,7 +4875,7 @@ mod tests {
         assert_eq!(completion_count, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn completion_receipt_failure_rolls_back_terminal_state(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-complete-receipt-rollback").await;
@@ -4908,7 +4915,7 @@ mod tests {
         assert_eq!(state, ("running".to_string(), None, before.0, before.1));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn task_failure_receipt_failure_rolls_back_run_event_and_checkout(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-task-failure-receipt-rollback").await;
@@ -4965,7 +4972,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn wake_failure_receipt_failure_rolls_back_terminal_state(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-wake-failure-receipt-rollback").await;
@@ -5042,7 +5049,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn missing_wake_sent_receipt_is_not_hidden_by_idempotent_retry(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-sent-receipt-pending").await;
         let external_run_id = "wake-sent-receipt-pending";
@@ -5104,7 +5111,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn wake_sent_receipt_preserves_fast_runner_terminal_state(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-sent-after-complete").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -5164,7 +5171,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_pending_delivery_proof_blocks_explicit_and_implicit_replay(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-terminal-pending-proof").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -5268,7 +5275,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn wake_failure_receipt_preserves_independent_terminal_state(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-failure-after-complete").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -5334,7 +5341,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn wake_failure_receipt_preserves_claimed_running_work(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-failure-after-claim").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -5403,7 +5410,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ambiguous_delivery_failure_keeps_run_open_for_delayed_callback(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-ambiguous-delayed-claim").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -5498,7 +5505,7 @@ mod tests {
         assert_ne!(rerun["run"]["id"], dispatched["run"]["id"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proven_wake_failure_allows_implicit_rerun(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-proven-failure-rerun").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -5567,7 +5574,7 @@ mod tests {
         assert_eq!(rerun["idempotent"], false);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn successful_completion_marks_authoritative_and_adapter_verification(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-complete-verified").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -5599,7 +5606,7 @@ mod tests {
         assert_eq!(verification, (true, true));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runner_error_and_cancelled_reopen_task_with_exact_receipts(pool: PgPool) {
         for (index, terminal_status) in ["error", "cancelled"].into_iter().enumerate() {
             let slug = format!("external-runner-{terminal_status}-settlement");
@@ -5653,7 +5660,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn linked_success_stages_exact_close_pending_instead_of_terminal_task(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-linked-close-pending").await;
         let bead_id = "hsm-external-linked-close-pending";
@@ -5729,7 +5736,7 @@ mod tests {
         assert_eq!(completion_count, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reconciliation_receipt_failure_rolls_back_timeout_state(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-reconcile-receipt-rollback").await;
@@ -5780,7 +5787,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reconciliation_resolves_unknown_delivery_for_implicit_rerun(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-reconcile-unknown-rerun").await;
         let run_id = seed_overdue_bridged_run(&pool, company_id, task_id).await;
@@ -5805,7 +5812,7 @@ mod tests {
         assert_ne!(rerun["run"]["id"], json!(run_id));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn scheduled_reconciliation_scans_tenants_without_operator_post(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-scheduled-reconciliation").await;
@@ -5855,7 +5862,7 @@ mod tests {
         assert_eq!(task, ("open".to_string(), None, None, 1));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reconciliation_rechecks_receipts_after_waiting_for_run_lock(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-reconcile-post-lock-recheck").await;
@@ -5928,7 +5935,7 @@ mod tests {
         assert_eq!(state, ("running".to_string(), 1, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fresh_progress_without_claim_prevents_claim_timeout(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-reconcile-progress-only").await;
         let run_id = seed_overdue_bridged_run(&pool, company_id, task_id).await;
@@ -5973,7 +5980,7 @@ mod tests {
         assert_eq!(state, ("running".to_string(), 1, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runner_terminalization_is_single_shot(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-terminal-single-shot").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -6034,7 +6041,7 @@ mod tests {
         assert_eq!(receipt_count, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn progress_after_terminal_does_not_resurrect_run(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-progress-after-terminal").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
@@ -6077,7 +6084,7 @@ mod tests {
         assert_eq!(stored, ("success".to_string(), 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn settlement_pending_rejects_external_event_without_event_or_sequence_side_effect(
         pool: PgPool,
     ) {

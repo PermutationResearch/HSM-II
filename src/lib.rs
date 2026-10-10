@@ -1,5 +1,8 @@
 #![recursion_limit = "512"]
 
+#[cfg(test)]
+pub(crate) static SQLX_TEST_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
 pub mod action;
 pub mod agent;
 pub mod analysis;

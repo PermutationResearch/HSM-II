@@ -58,7 +58,7 @@ async fn principal_headers(pool: &PgPool, company_id: Uuid) -> HeaderMap {
     headers
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unified_receipts_mask_every_pending_run_payload(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('receipt-pending-mask','Receipt pending mask') RETURNING id",
@@ -178,6 +178,27 @@ async fn insert_terminal_receipt(
     previous_hash: &str,
     force_hash: Option<&str>,
 ) -> Uuid {
+    insert_terminal_receipt_at(
+        pool,
+        company_id,
+        task_id,
+        sequence,
+        previous_hash,
+        force_hash,
+        chrono::Utc::now(),
+    )
+    .await
+}
+
+async fn insert_terminal_receipt_at(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    sequence: i64,
+    previous_hash: &str,
+    force_hash: Option<&str>,
+    created_at: chrono::DateTime<chrono::Utc>,
+) -> Uuid {
     let id = Uuid::new_v4();
     let payload = json!({"schema":"company_os.terminal_receipt.v2","test":sequence});
     let computed: String = sqlx::query_scalar(
@@ -196,8 +217,8 @@ async fn insert_terminal_receipt(
     sqlx::query(
         r#"INSERT INTO company_terminal_receipts(
                id,company_id,sequence,task_id,run_id,terminal_generation,
-               terminal_state,receipt_kind,previous_hash,receipt_hash,payload
-           ) VALUES($1,$2,$3,$4,NULL,0,'done','terminal_settled',$5,$6,$7)"#,
+               terminal_state,receipt_kind,previous_hash,receipt_hash,payload,created_at
+           ) VALUES($1,$2,$3,$4,NULL,0,'done','terminal_settled',$5,$6,$7,$8)"#,
     )
     .bind(id)
     .bind(company_id)
@@ -206,6 +227,7 @@ async fn insert_terminal_receipt(
     .bind(previous_hash)
     .bind(receipt_hash)
     .bind(sqlx::types::Json(payload))
+    .bind(created_at)
     .execute(pool)
     .await
     .expect("insert terminal receipt");
@@ -224,7 +246,7 @@ async fn insert_terminal_receipt(
     id
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn receipt_show_and_verify_use_company_scoped_authoritative_terminal_evidence(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('receipt-verify-a','Receipt verify A') RETURNING id",
@@ -299,7 +321,7 @@ async fn receipt_show_and_verify_use_company_scoped_authoritative_terminal_evide
     assert_eq!(cross_company.0, StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn receipt_verify_reports_unsupported_families_and_detects_bad_terminal_hashes(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('receipt-verify-contract','Receipt verify contract') RETURNING id",
@@ -371,7 +393,7 @@ async fn receipt_verify_reports_unsupported_families_and_detects_bad_terminal_ha
 /// actually more recent. This seeds a governance event late in the day and a terminal receipt
 /// early the same day -- the governance event is the more recent of the two -- and asserts the
 /// unified timeline (most-recent-first) puts it first.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unified_receipts_order_survives_mixed_ts_string_formats_on_the_same_day(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('receipt-ts-format-order','Receipt ts format order') RETURNING id",
@@ -408,14 +430,16 @@ async fn unified_receipts_order_survives_mixed_ts_string_formats_on_the_same_day
 
     // Same calendar day, but early in the day -- the earlier of the two.
     let terminal_ts = day_start + chrono::Duration::minutes(5);
-    let terminal_id =
-        insert_terminal_receipt(&pool, company_id, task_id, 1, &"0".repeat(64), None).await;
-    sqlx::query("UPDATE company_terminal_receipts SET created_at = $1 WHERE id = $2")
-        .bind(terminal_ts)
-        .bind(terminal_id)
-        .execute(&pool)
-        .await
-        .expect("pin terminal receipt to an earlier time the same day");
+    let terminal_id = insert_terminal_receipt_at(
+        &pool,
+        company_id,
+        task_id,
+        1,
+        &"0".repeat(64),
+        None,
+        terminal_ts,
+    )
+    .await;
 
     let headers = principal_headers(&pool, company_id).await;
     let state = ConsoleState::new("/tmp/hsm-receipt-ts-format-order".into(), Some(pool));

@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn native_dispatch_refuses_existing_external_task_authority(pool: PgPool) {
     let (company_id, task_id) = seed_wake_task(&pool, "native-refuses-external-authority").await;
     let external_run_id: Uuid = sqlx::query_scalar(
@@ -48,7 +48,7 @@ async fn native_dispatch_refuses_existing_external_task_authority(pool: PgPool) 
     assert_eq!(native_runs, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn external_wake_refuses_existing_native_task_authority(pool: PgPool) {
     let (company_id, task_id) = seed_wake_task(&pool, "external-refuses-native-authority").await;
     sqlx::query(
@@ -87,7 +87,7 @@ async fn external_wake_refuses_existing_native_task_authority(pool: PgPool) {
     assert_eq!(external_runs, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_native_and_external_admission_create_one_authoritative_run(pool: PgPool) {
     let (company_id, task_id) = seed_wake_task(&pool, "native-external-one-authority").await;
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
@@ -131,7 +131,7 @@ async fn concurrent_native_and_external_admission_create_one_authoritative_run(p
     assert_eq!(authoritative_runs, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn database_trigger_enforces_one_canonical_running_authority_per_task(pool: PgPool) {
     let (company_id, task_id) = seed_wake_task(&pool, "database-one-task-authority").await;
     let canonical_run_id: Uuid = sqlx::query_scalar(

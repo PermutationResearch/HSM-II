@@ -2557,6 +2557,24 @@ mod tests {
         APPROVAL_ENV_MUTEX.get_or_init(|| Mutex::new(()))
     }
 
+    // These fixtures exercise mutation behavior after healthy runtime admission.
+    // Signals stay in the context; only explicitly injected keys reach bash.
+    fn healthy_mutation_context(cwd: &std::path::Path) -> ToolContext {
+        let mut context = ToolContext {
+            cwd: cwd.to_path_buf(),
+            ..ToolContext::default()
+        };
+        for key in [
+            "HSM_COHERENCE",
+            "HSM_STABILITY",
+            "HSM_MEAN_TRUST",
+            "HSM_COUNCIL_CONFIDENCE",
+        ] {
+            context.env_vars.insert(key.into(), "0.95".into());
+        }
+        context
+    }
+
     #[test]
     fn policy_decision_allows_execution_only_for_allow() {
         assert!(policy_decision_allows_execution(&PolicyDecision::Allow));
@@ -2683,10 +2701,7 @@ mod tests {
         let _env = approval_env_lock().lock().await;
         let _appr = approval_allow_keys(&["tool:bash@builtin"]);
         let workspace = tempfile::tempdir().expect("workspace");
-        let mut context = ToolContext {
-            cwd: workspace.path().to_path_buf(),
-            ..ToolContext::default()
-        };
+        let mut context = healthy_mutation_context(workspace.path());
         context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context
             .execution_policy
@@ -3172,10 +3187,7 @@ mod tests {
         link(outside.path(), "linked_dir");
         link(&outside.path().join("new.txt"), "dangling");
         link(&workspace.path().join("real.txt"), "alias");
-        let executor = ToolExecutor::with_context(ToolContext {
-            cwd: workspace.path().to_path_buf(),
-            ..ToolContext::default()
-        });
+        let executor = ToolExecutor::with_context(healthy_mutation_context(workspace.path()));
         executor
             .execute("read", &json!({ "path": "README.md" }))
             .await
@@ -3209,10 +3221,7 @@ mod tests {
         let _appr = approval_allow_keys(&["tool:write@builtin"]);
         let workspace = tempfile::tempdir().expect("workspace");
         std::fs::write(workspace.path().join("README.md"), "readme").expect("readme");
-        let executor = ToolExecutor::with_context(ToolContext {
-            cwd: workspace.path().to_path_buf(),
-            ..ToolContext::default()
-        });
+        let executor = ToolExecutor::with_context(healthy_mutation_context(workspace.path()));
         let args = json!({ "path": "out.txt", "content": "x" });
 
         let uninvestigated = executor.execute("write", &args).await;
@@ -3241,10 +3250,7 @@ mod tests {
         let _env = approval_env_lock().lock().await;
         let _appr = approval_allow_keys(&["tool:bash@builtin"]);
         let workspace = tempfile::tempdir().expect("workspace");
-        let mut context = ToolContext {
-            cwd: workspace.path().to_path_buf(),
-            ..ToolContext::default()
-        };
+        let mut context = healthy_mutation_context(workspace.path());
         context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context.execution_policy.secret_boundary.deny_secret_echo = false;
         context

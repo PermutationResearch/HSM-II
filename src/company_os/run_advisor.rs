@@ -829,7 +829,7 @@ mod tests {
         channel.id
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_advisor_note_is_a_receipted_run_scoped_channel_message(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel_id = advisor_channel(&pool, company_id).await;
@@ -864,7 +864,7 @@ mod tests {
         assert!(reference.contains("advisor%3Awatcher-1"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_per_run_budget_is_ledger_authoritative_and_exhausts(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel_id = advisor_channel(&pool, company_id).await;
@@ -914,7 +914,7 @@ mod tests {
         .expect("independent per-run budget");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn non_advisor_principals_empty_and_oversized_notes_are_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel_id = advisor_channel(&pool, company_id).await;
@@ -955,7 +955,7 @@ mod tests {
         assert!(error.contains("bound"), "{error}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_non_member_advisor_is_refused_by_the_channel_not_privileged(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel_id = advisor_channel(&pool, company_id).await;
@@ -983,7 +983,7 @@ mod tests {
     /// channel name produces a refusal too. So this also proves nothing landed
     /// in the channel: an advisor that is refused but still writes is exactly
     /// the failure an operator turning the switch off is trying to prevent.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_advisor_is_disabled_by_default_and_posts_nothing(pool: PgPool) {
         let company_id = company_advisor_disabled(&pool).await;
         let channel_id = advisor_channel(&pool, company_id).await;
@@ -1028,7 +1028,7 @@ mod tests {
     /// The switch is a switch in both directions: the same call that was
     /// refused above succeeds once an operator enables it, so the refusal is
     /// attributable to the policy and not to some unrelated precondition.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn enabling_the_switch_admits_the_same_note(pool: PgPool) {
         let company_id = company_advisor_disabled(&pool).await;
         let channel_id = advisor_channel(&pool, company_id).await;
@@ -1071,7 +1071,7 @@ mod tests {
     /// One company's switch does not reach another's. The advisor is a
     /// per-company capability, and a global read of the key would hand every
     /// tenant whatever the first one chose.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_switch_does_not_leak_across_companies(pool: PgPool) {
         let enabled = company(&pool).await;
         let disabled = company_advisor_disabled(&pool).await;

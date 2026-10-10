@@ -625,7 +625,7 @@ mod tests {
         assert_ne!(a.to_bytes(), c.to_bytes(), "companies must separate");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_registered_key_verifies_and_attributes_the_principal(pool: PgPool) {
         let company = seed_company(&pool, "sig-verify").await;
         let (signing, public) = keypair(11);
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(signer.principal_id, Some(principal_id));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_tampered_payload_is_refused(pool: PgPool) {
         let company = seed_company(&pool, "sig-tamper").await;
         let (signing, public) = keypair(12);
@@ -706,7 +706,7 @@ mod tests {
         assert!(matches!(err, SignatureError::BadSignature), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_signature_from_another_company_does_not_verify(pool: PgPool) {
         let company = seed_company(&pool, "sig-tenant-a").await;
         let other = seed_company(&pool, "sig-tenant-b").await;
@@ -746,7 +746,7 @@ mod tests {
         assert!(matches!(err, SignatureError::UnknownKey), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_signature_for_another_domain_does_not_verify(pool: PgPool) {
         let company = seed_company(&pool, "sig-domain").await;
         let (signing, public) = keypair(14);
@@ -783,7 +783,7 @@ mod tests {
         assert!(matches!(err, SignatureError::BadSignature), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revocation_is_not_retroactive_but_compromise_is(pool: PgPool) {
         let company = seed_company(&pool, "sig-revocation").await;
         let (signing, public) = keypair(15);
@@ -851,7 +851,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_compromised_key_repudiates_its_history(pool: PgPool) {
         let company = seed_company(&pool, "sig-compromise").await;
         let (signing, public) = keypair(16);
@@ -894,7 +894,7 @@ mod tests {
         assert!(matches!(err, SignatureError::Repudiated), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_expired_key_stays_verifiable_for_events_it_covered(pool: PgPool) {
         // The property that makes short-lived per-run keys usable: expiry must
         // not retroactively invalidate the archive.
@@ -942,7 +942,7 @@ mod tests {
         assert!(matches!(err, SignatureError::Expired), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_key_registry_is_itself_a_ledger(pool: PgPool) {
         let company = seed_company(&pool, "sig-registry-ledger").await;
         let (_, public) = keypair(18);
@@ -999,7 +999,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_same_public_key_cannot_be_registered_twice(pool: PgPool) {
         let company = seed_company(&pool, "sig-dup-a").await;
         let other = seed_company(&pool, "sig-dup-b").await;
@@ -1036,7 +1036,7 @@ mod tests {
         assert!(matches!(err, SignatureError::Db(_)), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn malformed_key_material_is_refused_at_registration(pool: PgPool) {
         let company = seed_company(&pool, "sig-malformed").await;
         let err = register_signing_key(

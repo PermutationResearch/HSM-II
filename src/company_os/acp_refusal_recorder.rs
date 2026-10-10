@@ -97,7 +97,7 @@ mod tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn acp_authority_refusal_is_recorded_in_the_canonical_ledger(pool: PgPool) {
         let company_id = Uuid::new_v4();
         sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,$3)")

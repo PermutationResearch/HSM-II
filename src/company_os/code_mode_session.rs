@@ -341,7 +341,7 @@ mod tests {
         .expect("company")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_non_pilot_company_is_refused_before_any_executor_io(pool: PgPool) {
         // The refusal must be the pilot's, not a transport error: if the gate
         // ran after `HttpCodeModeTransport::open`, a reachable executor would
@@ -390,7 +390,7 @@ mod tests {
     /// The composed session over a real executor and a real database: the
     /// prompt stays compact, a cell's nested tool call runs, and the dispatch
     /// leaves durable governance evidence.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     #[ignore = "requires HSM_CODE_MODE_LIVE_E2E=1 and a running executor"]
     async fn the_pilot_session_composes_over_a_live_executor_and_persists_receipts(pool: PgPool) {
         assert_eq!(

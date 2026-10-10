@@ -272,7 +272,7 @@ mod tests {
             .expect("read cancel flag")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn run_tree_cancel_cascades_to_a_bound_subagent_child(pool: PgPool) {
         let company_id = seed_company(&pool, "run-cancel-tree").await;
         let parent_task = seed_task(&pool, company_id, 1).await;
@@ -322,7 +322,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn company_cancel_stamps_live_runs_and_leaves_terminal_runs(pool: PgPool) {
         let company_id = seed_company(&pool, "run-cancel-company").await;
         let task_id = seed_task(&pool, company_id, 1).await;

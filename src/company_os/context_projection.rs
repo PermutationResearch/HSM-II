@@ -405,7 +405,11 @@ mod tests {
 
         let rendered = quoted_text(&source, 40);
 
-        assert!(rendered.contains("[redacted]"));
+        assert!(quoted_text(&source, 128).contains("[redacted]"));
+        let bounded = rendered.lines().next().unwrap().strip_prefix("> ").unwrap();
+        assert_eq!(bounded.len(), 40);
+        assert!(bounded.ends_with("[redact"));
+        assert!(rendered.contains("Truncated to this projection's byte budget"));
         assert!(!rendered.contains(secret));
         assert!(
             !rendered.contains("sk_live_a"),
@@ -424,7 +428,7 @@ mod tests {
         .expect("seed company")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn projection_reads_canonical_rows_without_creating_a_second_authority(pool: PgPool) {
         let company_id = company(&pool, "context-projection-read-only").await;
         let task_id: Uuid = sqlx::query_scalar(
@@ -511,7 +515,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn projection_never_crosses_the_company_tenant(pool: PgPool) {
         let owner = company(&pool, "context-projection-owner").await;
         let other = company(&pool, "context-projection-other").await;

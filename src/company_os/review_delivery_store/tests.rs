@@ -318,7 +318,7 @@ async fn attest_human(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
     token_id
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explicitly(pool: PgPool) {
     let (artifact, manifest, review_map, preview, finding_outcome_id, owner_token) =
         exact_fixture(&pool).await;
@@ -953,7 +953,9 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .execute(&pool)
     .await
     .unwrap_err();
-    assert!(stale_sync_event.to_string().contains("live actor-matched"));
+    assert!(stale_sync_event
+        .to_string()
+        .contains("review delivery sync event requires its claim, batch and finding"));
     let resolution = synchronize_claimed_delivery(
         &pool,
         artifact.company_id,
@@ -984,7 +986,10 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
         sync_ledger.3 .0["finding_outcome_id"],
         json!(finding_outcome_id)
     );
-    assert_eq!(sync_ledger.3 .0["sync_claim_generation"], json!(live_sync_claim.1));
+    assert_eq!(
+        sync_ledger.3 .0["sync_claim_generation"],
+        json!(live_sync_claim.1)
+    );
     let projected_sync: (Uuid, i64, bool, bool, String) = sqlx::query_as(
         "SELECT finding_outcome_id,sync_claim_generation,acknowledged,resolved,synchronized_by \
          FROM company_review_delivery_sync_events WHERE company_id=$1 AND delivery_batch_id=$2",
@@ -996,7 +1001,13 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
     .unwrap();
     assert_eq!(
         projected_sync,
-        (finding_outcome_id, live_sync_claim.1, true, false, "reviewer".to_string())
+        (
+            finding_outcome_id,
+            live_sync_claim.1,
+            true,
+            false,
+            "reviewer".to_string()
+        )
     );
     let task_count_after_sync: i64 =
         sqlx::query_scalar("SELECT count(*) FROM tasks WHERE company_id=$1")
@@ -1178,7 +1189,7 @@ async fn approved_delivery_is_idempotent_synced_scoped_and_promoted_only_explici
 /// and both connectors (idempotent on the batch key) report the same remote
 /// receipt. The second writer must return the durable receipt, not fail on
 /// uq_review_delivery_governance_batch and strand its attempt as `started`.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn duplicate_receipt_settlement_returns_the_durable_receipt(pool: PgPool) {
     let (artifact, _manifest, _map, preview, finding_outcome_id, owner_token) =
         exact_fixture(&pool).await;
@@ -1272,5 +1283,8 @@ async fn duplicate_receipt_settlement_returns_the_durable_receipt(pool: PgPool) 
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(status, "delivered", "the settled attempt is not stranded as started");
+    assert_eq!(
+        status, "delivered",
+        "the settled attempt is not stranded as started"
+    );
 }

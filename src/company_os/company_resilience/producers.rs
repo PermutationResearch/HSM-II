@@ -384,7 +384,7 @@ pub(super) fn router() -> Router<ConsoleState> {
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn canonical_policy_thresholds_emit_only_initial_and_side_change_events(pool: PgPool) {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
@@ -449,7 +449,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn broker_readiness_is_bound_to_the_immutable_run_grant(pool: PgPool) {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();

@@ -1663,7 +1663,7 @@ mod governance_adoption_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn scenario_run_redacts_caller_input_before_persistence(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('scenario-governance', 'Scenario Governance') RETURNING id",
@@ -1762,7 +1762,7 @@ mod governance_adoption_tests {
 mod workflow_economics_report_integrity_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn economics_report_rows_are_append_only(pool: sqlx::PgPool) {
         async fn insert_scenario_run(
             pool: &sqlx::PgPool,

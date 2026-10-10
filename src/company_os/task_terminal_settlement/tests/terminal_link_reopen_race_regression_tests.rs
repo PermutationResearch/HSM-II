@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use sqlx::postgres::PgPoolOptions;
 use std::time::Duration;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn terminal_settlement_promotes_exact_run_and_snapshot_atomically(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-pending-promotion").await;
     let run_id = successful_run(&pool, company_id, task_id).await;
@@ -32,8 +32,8 @@ async fn terminal_settlement_promotes_exact_run_and_snapshot_atomically(pool: Pg
     .unwrap();
     let trace_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO agent_run_traces(
-               company_id,run_id,task_id,actor,prompt_hash,context_snapshot,outcome
-           ) VALUES($1,$2,$3,'test','pending-trace','{}','settlement_pending')
+               company_id,run_id,task_id,actor,prompt_hash,context_snapshot,outcome,trace_complete
+           ) VALUES($1,$2,$3,'test','pending-trace','{}','settlement_pending',true)
            RETURNING id"#,
     )
     .bind(company_id)
@@ -152,7 +152,7 @@ async fn terminal_settlement_promotes_exact_run_and_snapshot_atomically(pool: Pg
     assert_eq!(committed_trace, "success");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn terminal_settlement_refuses_a_mismatched_snapshot_identity(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-snapshot-identity").await;
     let run_id = successful_run(&pool, company_id, task_id).await;
@@ -226,7 +226,7 @@ async fn terminal_settlement_refuses_a_mismatched_snapshot_identity(pool: PgPool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn terminal_link_reopen_race_cannot_reuse_stale_generation(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-link-reopen-race").await;
     let existing_bead = "hsm-terminal-link-reopen-existing";

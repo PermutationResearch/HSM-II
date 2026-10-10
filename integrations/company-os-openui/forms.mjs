@@ -1,7 +1,8 @@
 import React from 'react';
 import { defineComponent } from '@openuidev/react-lang';
-import { z } from 'zod/v4';
-import { formSchema, identifier, initialFormValues, validateFormValues } from './form-values.mjs';
+import { catalogByName } from './catalog.mjs';
+export { bindingSchema } from './schemas.mjs';
+import { initialFormValues, validateFormValues } from './form-values.mjs';
 const h = React.createElement;
 export const VisualContext = React.createContext(null);
 function FormComponent({props}) {
@@ -26,9 +27,8 @@ function FormComponent({props}) {
     return h('div',{key:field.name},h('label',{htmlFor:id},field.label),input);
   }),error&&h('p',{role:'alert'},error),h('button',{type:'button',onClick:submit,disabled:!host?.onSubmit},props.submitLabel));
 }
-export const Form = defineComponent({name:'Form',description:'Local validated form; submitting sends values for governed host review.',props:formSchema,component:FormComponent});
-export const bindingSchema = z.object({title:z.string().max(8000),fields:z.array(z.object({label:z.string().max(500),value:z.string().max(8000)}).strict()).max(80)}).strict();
-export const GroundedRecord = defineComponent({name:'GroundedRecord',description:'Display a trusted server record by an authorized binding identifier. Never supply record values.',props:z.object({bindingId:z.string().max(100).regex(/^(?:[A-Za-z][A-Za-z0-9_-]{0,63}|(?:task|memory):[0-9a-fA-F-]{36})$/)}).strict(),component:({props})=>{
+export const Form = defineComponent({...catalogByName.get('Form'),component:FormComponent});
+export const GroundedRecord = defineComponent({...catalogByName.get('GroundedRecord'),component:({props})=>{
   const record=React.useContext(VisualContext)?.bindings?.[props.bindingId];
   return record?h('section',{className:'oui-card'},h('h3',null,record.title),record.fields.map((field,i)=>h('dl',{key:i},h('dt',null,field.label),h('dd',null,field.value)))):h('p',{role:'status'},'Record unavailable');
 }});

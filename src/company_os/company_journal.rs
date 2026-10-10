@@ -442,7 +442,7 @@ mod tests {
             .expect("seed company")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sealing_chains_ledger_rows_and_signs_a_verifiable_checkpoint(pool: PgPool) {
         let company_id = seed_company(&pool, "journal-seal").await;
         for n in 0..3 {
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(broken, None, "every link verifies");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_rewritten_ledger_row_is_detected(pool: PgPool) {
         let company_id = seed_company(&pool, "journal-tamper").await;
         sqlx::query(

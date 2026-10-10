@@ -555,7 +555,7 @@ mod tests {
         .expect("set retention policy");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn artifact_reads_respect_the_company_retention_boundary(pool: PgPool) {
         let company_id = seed_company(&pool, "artifact-retention").await;
         seed_artifact(&pool, company_id, "fresh", 5).await;
@@ -585,7 +585,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn retention_boundary_is_scoped_to_its_own_company_and_subject(pool: PgPool) {
         let held = seed_company(&pool, "retention-held").await;
         let other = seed_company(&pool, "retention-other").await;

@@ -920,7 +920,7 @@ mod tests {
     }
 
     // Not run in the session that wrote it (no build/test allowed there).
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn null_budget_agent_over_company_default_is_refused(pool: sqlx::PgPool) {
         // The company default (not the environment) is set so the result does
         // not depend on HSM_AGENT_DEFAULT_MONTHLY_BUDGET_CENTS.
@@ -934,7 +934,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn zero_budget_agent_inherits_company_default_instead_of_being_unbounded(
         pool: sqlx::PgPool,
     ) {
@@ -952,7 +952,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn explicit_agent_budget_wins_over_company_default(pool: sqlx::PgPool) {
         let company_id = seed_budget_scenario(
             &pool,

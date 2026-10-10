@@ -447,7 +447,7 @@ mod tests {
     use crate::lcm::DagNode;
     use chrono::Utc;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn trace_recall_refuses_a_foreign_company_trace_id(pool: sqlx::PgPool) {
         let company_a: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-recall-tenant-a','Trace recall tenant A') RETURNING id",
@@ -491,6 +491,12 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+
+        sqlx::query("UPDATE agent_run_traces SET trace_complete=true WHERE id=ANY($1)")
+            .bind(vec![trace_a, trace_b])
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let tool = TraceRecallTool {
             pool,

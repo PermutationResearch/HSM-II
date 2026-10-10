@@ -90,7 +90,7 @@ async fn run_delivery_fixture(
     (outcome, kinds)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn invalid_handshake_never_creates_a_delivery_receipt(pool: PgPool) {
     let (outcome, kinds) = run_delivery_fixture(&pool, "bad_handshake", true).await;
     assert!(
@@ -103,7 +103,7 @@ async fn invalid_handshake_never_creates_a_delivery_receipt(pool: PgPool) {
     assert!(kinds.is_empty());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn stale_dispatch_cannot_process_queued_tools_without_delivery_evidence(pool: PgPool) {
     let (outcome, kinds) = run_delivery_fixture(&pool, "success_read", false).await;
     assert!(

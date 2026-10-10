@@ -12,7 +12,8 @@
     "@openuidev/react-lang": "0.3.1",
     "react": "19.2.0",
     "react-dom": "19.2.0",
-    "zod": "3.25.76"
+    "zod": "3.25.76",
+    "@openuidev/lang-core": "0.3.1"
   },
   "devDependencies": {
     "esbuild": "0.25.10"

@@ -475,7 +475,7 @@ mod tests {
         assert!(!migration.contains("decided_at-created_at"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn postgres_review_effort_is_tenant_safe_append_only_and_separate_from_queue(
         pool: PgPool,
     ) {

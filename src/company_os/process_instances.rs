@@ -1797,7 +1797,7 @@ mod tests {
         assert!(validate_definition("close", "Close", &[step("a", "dri:finance", false)]).is_ok());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn definitions_are_versioned_and_immutable(pool: PgPool) {
         let company_id = seed_company(&pool, "process-definitions").await;
         assert_eq!(
@@ -1848,7 +1848,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn starting_a_process_records_a_running_instance(pool: PgPool) {
         let company_id = seed_company(&pool, "process-start").await;
         define(
@@ -1899,7 +1899,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_tick_creates_the_first_step_task_once(pool: PgPool) {
         let company_id = seed_company(&pool, "process-step-one").await;
         define(
@@ -1943,7 +1943,7 @@ mod tests {
         assert_no_drift(&pool, company_id, instance_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn finishing_each_step_advances_and_the_last_completes(pool: PgPool) {
         let company_id = seed_company(&pool, "process-advance").await;
         define(
@@ -2014,7 +2014,7 @@ mod tests {
             .is_some_and(|history| history.len() >= 5));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cancelling_stops_the_process(pool: PgPool) {
         let company_id = seed_company(&pool, "process-cancel").await;
         define(
@@ -2068,7 +2068,7 @@ mod tests {
         assert_no_drift(&pool, company_id, instance_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_ticks_create_one_step_task(pool: PgPool) {
         let company_id = seed_company(&pool, "process-concurrent").await;
         define(
@@ -2137,7 +2137,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_overdue_step_alerts_once(pool: PgPool) {
         let company_id = seed_company(&pool, "process-overdue").await;
         define(
@@ -2175,7 +2175,7 @@ mod tests {
         assert_no_drift(&pool, company_id, instance_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_person_step_waits_and_an_unassigned_dri_goes_to_a_person(pool: PgPool) {
         let company_id = seed_company(&pool, "process-waiting").await;
         define(
@@ -2211,7 +2211,7 @@ mod tests {
         assert!(requires_human);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_dri_step_is_owned_by_the_assigned_agent(pool: PgPool) {
         let company_id = seed_company(&pool, "process-dri").await;
         sqlx::query(

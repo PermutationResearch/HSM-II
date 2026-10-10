@@ -1438,7 +1438,7 @@ mod proactive_check_tests {
         .expect("log count")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn tick_never_touches_daemon_wake_rows(pool: PgPool) {
         let company_id = seed_company(&pool, "trigger-tick-daemon-rows").await;
         sqlx::query(
@@ -1468,7 +1468,7 @@ mod proactive_check_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn quiet_check_creates_nothing_and_logs_only_on_entry(pool: PgPool) {
         let company_id = seed_company(&pool, "trigger-check-quiet").await;
         let sub = seed_create_task_sub(&pool, company_id, trigger_errors_check()).await;
@@ -1478,7 +1478,12 @@ mod proactive_check_tests {
         trigger_subscription_tick(&pool).await.expect("second tick");
 
         assert_eq!(
-            count_for(&pool, "SELECT count(*) FROM tasks WHERE company_id = $1", company_id).await,
+            count_for(
+                &pool,
+                "SELECT count(*) FROM tasks WHERE company_id = $1",
+                company_id
+            )
+            .await,
             0,
             "a quiet check must not create a task"
         );
@@ -1518,7 +1523,7 @@ mod proactive_check_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn quiet_quiet_escalate_quiet_writes_two_quiet_rows_and_one_task(pool: PgPool) {
         let company_id = seed_company(&pool, "trigger-check-sequence").await;
         let sub = seed_create_task_sub(&pool, company_id, trigger_errors_check()).await;
@@ -1539,7 +1544,12 @@ mod proactive_check_tests {
         backdate_attempt(&pool, sub).await;
         trigger_subscription_tick(&pool).await.expect("escalate");
         assert_eq!(
-            count_for(&pool, "SELECT count(*) FROM tasks WHERE company_id = $1", company_id).await,
+            count_for(
+                &pool,
+                "SELECT count(*) FROM tasks WHERE company_id = $1",
+                company_id
+            )
+            .await,
             1,
             "a matching check escalates through the existing create_task action"
         );
@@ -1560,7 +1570,7 @@ mod proactive_check_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn invalid_check_is_logged_once_and_never_creates_tasks(pool: PgPool) {
         let company_id = seed_company(&pool, "trigger-check-invalid").await;
         let sub = seed_create_task_sub(
@@ -1575,7 +1585,12 @@ mod proactive_check_tests {
         trigger_subscription_tick(&pool).await.expect("second tick");
 
         assert_eq!(
-            count_for(&pool, "SELECT count(*) FROM tasks WHERE company_id = $1", company_id).await,
+            count_for(
+                &pool,
+                "SELECT count(*) FROM tasks WHERE company_id = $1",
+                company_id
+            )
+            .await,
             0
         );
         assert_eq!(
@@ -1585,7 +1600,7 @@ mod proactive_check_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn attempt_watermark_holds_the_interval(pool: PgPool) {
         let company_id = seed_company(&pool, "trigger-check-interval").await;
         let sub = seed_create_task_sub(&pool, company_id, trigger_errors_check()).await;
@@ -1598,7 +1613,9 @@ mod proactive_check_tests {
         .fetch_one(&pool)
         .await
         .expect("state");
-        trigger_subscription_tick(&pool).await.expect("immediate second tick");
+        trigger_subscription_tick(&pool)
+            .await
+            .expect("immediate second tick");
         let second: DateTime<Utc> = sqlx::query_scalar(
             "SELECT check_last_checked_at FROM company_trigger_delivery_state WHERE subscription_id = $1",
         )

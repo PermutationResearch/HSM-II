@@ -1207,13 +1207,34 @@ async fn decide_native_action_approval(
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+    let revalidated = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
-    .await?;
+    .await;
+    let (actor, governance) = match revalidated {
+        Ok(value) => value,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                let refusal_actor = admission.actor.clone();
+                drop(tx);
+                super::http_worker::record_governance_refusal(
+                    &state,
+                    company_id,
+                    &refusal_actor,
+                    "native_action_approval_decision_refused",
+                    "native_action_approval",
+                    approval_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     let receipt = match decide_native_action_approval_tx(
         &mut tx,
         company_id,
@@ -2405,7 +2426,7 @@ mod tests {
     /// A signed grant outlives its run's admission, so `authorize` re-reads
     /// the principal's oversight: a flagged model-backed principal is refused
     /// with a receipt even though its grant is otherwise valid.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_suspended_grant_principal_is_refused_new_actions(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -2628,7 +2649,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authorization_receipts_bind_approval_replay_and_monotonic_sequence(
         pool: sqlx::PgPool,
     ) {
@@ -2854,9 +2875,22 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(receipts.len(), 2);
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM governance_events WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3 ORDER BY created_at,id",
+        ).bind(fixture.company_id).bind(RECEIPT_SUBJECT).bind(action_id.to_string())
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            actions,
+            [
+                "run_capability_action_authorization_requested",
+                "native_action_grant_issued",
+                "run_capability_action_allowed",
+            ]
+        );
+        assert_eq!(receipts.len(), 3);
         assert_eq!(receipts[0].0["receipt_sequence"], 1);
         assert_eq!(receipts[1].0["receipt_sequence"], 2);
+        assert_eq!(receipts[2].0["receipt_sequence"], 3);
 
         match previous {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
@@ -2880,7 +2914,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn doorbell_mints_one_shot_grant_consumed_only_by_exact_retry(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3042,7 +3076,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn doorbell_grant_is_digest_bound_and_expires_unconsumed(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3180,7 +3214,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn live_grant_validation_refuses_cross_tenant_missing_mismatched_and_expired_grants(
         pool: sqlx::PgPool,
     ) {
@@ -3334,7 +3368,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_grant_can_only_settle_an_exact_previously_allowed_action(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3438,7 +3472,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn denial_status_returns_the_exact_signed_receipt_without_mutating_it(
         pool: sqlx::PgPool,
     ) {
@@ -3645,7 +3679,7 @@ mod tests {
     /// A run that read untrusted content cannot have a mutating action
     /// auto-allowed by the role/risk default; it goes to the human doorbell,
     /// whose request shows the taint.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_tainted_run_cannot_auto_allow_a_mutating_native_action(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3713,7 +3747,7 @@ mod tests {
     /// A doorbell grant a person decided before the run read untrusted
     /// content is not consumed by the run afterwards: it is expired and the
     /// action returns to a fresh doorbell that shows the taint.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_doorbell_grant_decided_before_taint_is_not_consumed(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3831,7 +3865,7 @@ mod tests {
     /// token bound to a model-backed agent under another name, and a token
     /// bound to a runtime agent binding are refused; a human membership
     /// principal decides it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn only_human_principals_decide_a_native_action_doorbell(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3925,8 +3959,7 @@ mod tests {
             drop(tx);
             assert_eq!(refused.0, StatusCode::FORBIDDEN, "{actor}");
             assert_eq!(
-                refused.1 .0["code"],
-                super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN,
+                refused.1 .0["code"], "approval_human_membership_required",
                 "{actor}"
             );
             assert!(
@@ -3991,7 +4024,7 @@ mod tests {
 
     /// Through the operator route, a model-backed decider is refused with a
     /// governance receipt rather than reaching the human-only trigger (500).
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_doorbell_route_receipts_a_model_driven_decider(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -4106,10 +4139,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
-        assert_eq!(
-            refused.1 .0["code"],
-            super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
-        );
+        assert_eq!(refused.1 .0["code"], "approval_human_membership_required");
         let receipt: SqlxJson<Value> = sqlx::query_scalar(
             "SELECT payload FROM governance_events WHERE company_id=$1 AND action='native_action_approval_decision_refused' AND subject_id=$2",
         )
@@ -4118,10 +4148,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("decider refusal receipt");
-        assert_eq!(
-            receipt.0["reason"],
-            super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
-        );
+        assert_eq!(receipt.0["reason"], "approval_human_membership_required");
         let status: String = sqlx::query_scalar(
             "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
         )

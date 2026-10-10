@@ -287,7 +287,7 @@ fn provision(root: &Path, company_id: Uuid, script: &str, body: &str) {
     write_script(&dir, script, body);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn due_script_delivers_stdout_to_channel_without_creating_a_task(pool: PgPool) {
     let root = tempfile::tempdir().expect("root");
     let company_id = seed_company(&pool, "script-run-deliver").await;
@@ -328,7 +328,7 @@ async fn due_script_delivers_stdout_to_channel_without_creating_a_task(pool: PgP
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn script_environment_does_not_inherit_console_secrets(pool: PgPool) {
     let root = tempfile::tempdir().expect("root");
     let company_id = seed_company(&pool, "script-run-env").await;
@@ -350,7 +350,7 @@ async fn script_environment_does_not_inherit_console_secrets(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn opted_out_script_posts_nothing(pool: PgPool) {
     let root = tempfile::tempdir().expect("root");
     let company_id = seed_company(&pool, "script-run-silent").await;
@@ -379,7 +379,7 @@ async fn opted_out_script_posts_nothing(pool: PgPool) {
     assert_eq!(silent.as_deref(), Some("script_opted_out"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn failing_script_posts_alert_and_records_error(pool: PgPool) {
     let root = tempfile::tempdir().expect("root");
     let company_id = seed_company(&pool, "script-run-fail").await;
@@ -420,7 +420,7 @@ async fn failing_script_posts_alert_and_records_error(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn disabled_host_refuses_manual_run_with_receipt_and_schedules_nothing(pool: PgPool) {
     let company_id = seed_company(&pool, "script-run-disabled").await;
     let sub = seed_due_script_subscription(&pool, company_id, "report.sh").await;
@@ -459,7 +459,7 @@ async fn disabled_host_refuses_manual_run_with_receipt_and_schedules_nothing(poo
     assert_eq!(reason.as_deref(), Some("script_runs_disabled"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unchanged_scheduled_refusal_is_receipted_once(pool: PgPool) {
     let root = tempfile::tempdir().expect("root");
     let company_id = seed_company(&pool, "script-run-missing").await;

@@ -161,6 +161,28 @@ async fn seed_task_scope_admission(
     )
 }
 
+async fn seed_human_approval_admission(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+) -> (HeaderMap, super::super::http_api::VerifiedMutationAdmission) {
+    let authority = super::super::tool_call_approvals::seed_test_human_decision_authority(
+        pool, company_id, actor, "owner",
+    )
+    .await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        authority.principal_token.parse().unwrap(),
+    );
+    let admission = super::super::http_api::VerifiedMutationAdmission {
+        company_id,
+        actor: authority.actor,
+        platform_authority: false,
+    };
+    (headers, admission)
+}
+
 async fn seed_service_fixture(pool: &PgPool) -> WorkflowServiceFixture {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('workflow-service-restart','Workflow service restart') RETURNING id",
@@ -175,10 +197,10 @@ async fn seed_service_fixture(pool: &PgPool) -> WorkflowServiceFixture {
     .fetch_one(pool)
     .await
     .unwrap();
-    let (operator_headers, operator_admission, _) =
-        seed_task_scope_admission(pool, company_id, "operator-a", "worker").await;
-    let (approver_headers, approver_admission, _) =
-        seed_task_scope_admission(pool, company_id, "approver-a", "owner").await;
+    let (operator_headers, operator_admission) =
+        seed_human_approval_admission(pool, company_id, "operator-a").await;
+    let (approver_headers, approver_admission) =
+        seed_human_approval_admission(pool, company_id, "approver-a").await;
     let producer_id: Uuid = sqlx::query_scalar(
         "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'producer-a','worker','active') RETURNING id",
     )
@@ -366,13 +388,19 @@ async fn satisfy_condition(pool: &PgPool, fixture: &WorkflowServiceFixture, cond
         verdict,
         company_os_core::wait_condition::PredicateVerdict::Satisfied
     );
-    super::super::wait_poller::apply_verdict_tx(&mut tx, &due, &verdict, chrono::Utc::now())
-        .await
-        .unwrap();
+    let decision =
+        super::super::wait_poller::apply_verdict_tx(&mut tx, &due, &verdict, chrono::Utc::now())
+            .await
+            .unwrap();
+    assert_eq!(
+        decision,
+        company_os_core::wait_condition::WaitDecision::Resume,
+        "a satisfied workflow condition must re-admit its exact run generation"
+    );
     tx.commit().await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_worker_lane(
     pool: PgPool,
 ) {
@@ -609,7 +637,7 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
     assert_eq!(root, ("running".into(), "in_progress".into()));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approval_inbox_is_company_scoped_bounded_and_never_exposes_raw_request_payload(
     pool: PgPool,
 ) {
@@ -885,7 +913,7 @@ async fn install_workflow_receipt_failure(pool: &PgPool) {
     .expect("install workflow receipt failure trigger function");
     sqlx::query(
         r#"CREATE TRIGGER workflow_success_receipt_test_abort
-           BEFORE INSERT ON governance_events
+           BEFORE INSERT ON governance_events_stored
            FOR EACH ROW EXECUTE FUNCTION public.workflow_success_receipt_test_abort()"#,
     )
     .execute(pool)
@@ -894,7 +922,7 @@ async fn install_workflow_receipt_failure(pool: &PgPool) {
 }
 
 async fn remove_workflow_receipt_failure(pool: &PgPool) {
-    sqlx::query("DROP TRIGGER workflow_success_receipt_test_abort ON governance_events")
+    sqlx::query("DROP TRIGGER workflow_success_receipt_test_abort ON governance_events_stored")
         .execute(pool)
         .await
         .expect("remove workflow receipt failure trigger");
@@ -904,7 +932,7 @@ async fn remove_workflow_receipt_failure(pool: &PgPool) {
         .expect("remove workflow receipt failure trigger function");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn admit_next_rejects_a_token_revoked_after_admission(pool: PgPool) {
     let fixture = seed_service_fixture(&pool).await;
     let revoked = sqlx::query(
@@ -949,7 +977,7 @@ async fn admit_next_rejects_a_token_revoked_after_admission(pool: PgPool) {
     assert_eq!((frame_count, receipt_count), (0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn failed_admit_next_success_receipt_rolls_back_frame_and_lowered_task(pool: PgPool) {
     let fixture = seed_service_fixture(&pool).await;
     let task_count_before: i64 =
@@ -1011,7 +1039,7 @@ async fn failed_admit_next_success_receipt_rolls_back_frame_and_lowered_task(poo
     assert_eq!(receipt_count, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approval_decision_rejects_a_token_revoked_after_admission(pool: PgPool) {
     let fixture = seed_service_fixture(&pool).await;
     let (approval_id, envelope) = advance_to_ship_approval(&pool, &fixture).await;
@@ -1063,7 +1091,7 @@ async fn approval_decision_rejects_a_token_revoked_after_admission(pool: PgPool)
     assert_eq!((decision_event_count, receipt_count), (0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn failed_approval_success_receipt_rolls_back_decision_and_event(pool: PgPool) {
     let fixture = seed_service_fixture(&pool).await;
     let (approval_id, envelope) = advance_to_ship_approval(&pool, &fixture).await;
@@ -1207,7 +1235,7 @@ async fn seed_human_membership_token(
 /// Only people decide a workflow approval: a token bound to a runtime agent
 /// binding is refused (403, receipted) even as the task's named DRI, and a
 /// human membership principal named as DRI decides it.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn only_human_principals_decide_a_workflow_approval(pool: PgPool) {
     let fixture = seed_service_fixture(&pool).await;
     let (approval_id, envelope) = advance_to_ship_approval(&pool, &fixture).await;
@@ -1288,10 +1316,7 @@ async fn only_human_principals_decide_a_workflow_approval(pool: PgPool) {
     .await
     .unwrap_err();
     assert_eq!(refused.0, StatusCode::FORBIDDEN);
-    assert_eq!(
-        refused.1 .0["code"],
-        super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
-    );
+    assert_eq!(refused.1 .0["code"], "approval_human_membership_required");
     let receipt: Value = sqlx::query_scalar(
         "SELECT payload FROM task_events WHERE company_id=$1 AND event_type='dispatch_refused' AND payload->>'approval_request_id'=$2 ORDER BY created_at DESC LIMIT 1",
     )
@@ -1300,10 +1325,7 @@ async fn only_human_principals_decide_a_workflow_approval(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .expect("binding decider refusal receipt");
-    assert_eq!(
-        receipt["reason"],
-        super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
-    );
+    assert_eq!(receipt["reason"], "approval_human_membership_required");
     let status: String =
         sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
             .bind(approval_id)
@@ -1343,9 +1365,8 @@ async fn only_human_principals_decide_a_workflow_approval(pool: PgPool) {
 }
 
 /// AG-3 through the handler: a model-backed admin that is not the DRI cannot
-/// decide a DRI approval on owner/admin standing; with its adapter cleared the
-/// same agent and the same request are admitted.
-#[sqlx::test(migrations = "./migrations")]
+/// decide a DRI approval on owner/admin standing. A distinct human can decide.
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn model_backed_admin_cannot_decide_dri_approval_as_owner_admin(pool: PgPool) {
     let fixture = seed_service_fixture(&pool).await;
     let (approval_id, envelope) = advance_to_ship_approval(&pool, &fixture).await;
@@ -1376,10 +1397,7 @@ async fn model_backed_admin_cannot_decide_dri_approval_as_owner_admin(pool: PgPo
     .await
     .unwrap_err();
     assert_eq!(refused.0, StatusCode::FORBIDDEN);
-    assert_eq!(
-        refused.1 .0["code"],
-        super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
-    );
+    assert_eq!(refused.1 .0["code"], "approval_human_membership_required");
     let receipt: Value = sqlx::query_scalar(
         "SELECT payload FROM task_events WHERE company_id=$1 AND event_type='dispatch_refused' AND payload->>'approval_request_id'=$2 ORDER BY created_at DESC LIMIT 1",
     )
@@ -1388,10 +1406,7 @@ async fn model_backed_admin_cannot_decide_dri_approval_as_owner_admin(pool: PgPo
     .fetch_one(&pool)
     .await
     .expect("workflow approval refusal receipt");
-    assert_eq!(
-        receipt["reason"],
-        super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
-    );
+    assert_eq!(receipt["reason"], "approval_human_membership_required");
     let status: String =
         sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
             .bind(approval_id)
@@ -1403,22 +1418,15 @@ async fn model_backed_admin_cannot_decide_dri_approval_as_owner_admin(pool: PgPo
         "a refused decision must not settle the approval"
     );
 
-    // Positive control: the same agent, human-backed, passes the authority gate.
-    sqlx::query(
-        "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
-    )
-    .bind(fixture.company_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    // A distinct device-authorized human decides the approval.
     let approved = decide_approval(
         State(ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-workflow-ag3-human-admin"),
             Some(pool.clone()),
         )),
         Path((fixture.company_id, approval_id)),
-        model_headers,
-        Extension(model_admission),
+        fixture.approver_headers.clone(),
+        Extension(fixture.approver_admission.clone()),
         Json(bound_approval_body(
             &envelope,
             "approved",

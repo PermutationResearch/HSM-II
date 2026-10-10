@@ -3018,7 +3018,7 @@ mod tests {
     mod verification_tests;
     mod worker_dispatch_lifecycle_tests;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn resume_claims_are_task_bound_and_reconcile_before_replay(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('resume-recovery-fixture','Resume recovery fixture') RETURNING id",
@@ -3038,7 +3038,7 @@ mod tests {
         )
         .bind(company_id)
         .bind(task_id)
-        .bind(SqlxJson(json!({"skill":"operator-chat","loop_state":"waiting_elicitation"})))
+        .bind(SqlxJson(json!({"skill":"operator-chat","loop_state":"waiting_elicitation","execution_mode":"llm_simulated","task_lifecycle_authority":"none","result_classification":"observational_nonterminal"})))
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -3049,7 +3049,7 @@ mod tests {
         )
         .bind(company_id)
         .bind(task_id)
-        .bind(SqlxJson(json!({"skill":"operator-chat"})))
+        .bind(SqlxJson(json!({"skill":"operator-chat","execution_mode":"llm_simulated","task_lifecycle_authority":"none","result_classification":"observational_nonterminal"})))
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -3485,7 +3485,7 @@ mod tests {
         assert!(production.contains("agent run status changed"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn generic_patch_cannot_mutate_a_task_bound_run_lifecycle(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('generic-run-terminal','Generic run terminal') RETURNING id",
@@ -3625,7 +3625,7 @@ mod tests {
         assert!(terminal_state.1.is_some());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn created_observational_task_run_can_finalize_once_without_lifecycle_authority(
         pool: sqlx::PgPool,
     ) {
@@ -3762,7 +3762,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_idempotent_retry_renews_only_a_live_runs_exact_grant(pool: sqlx::PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous_bearer = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3892,7 +3892,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_runtime_policy_selects_a_non_delegable_subagent_run_grant(pool: sqlx::PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous_bearer = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -4023,7 +4023,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn desktop_orphan_reconciliation_uses_the_latest_grant_and_is_idempotent(
         pool: sqlx::PgPool,
     ) {
@@ -4123,7 +4123,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_orphans_settle_on_grant_expiry_not_the_leaseless_window(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('terminal-orphans','Terminal orphans') RETURNING id",
@@ -4135,7 +4135,7 @@ mod tests {
             let pool = pool.clone();
             async move {
                 sqlx::query_scalar::<_, Uuid>(&format!(
-                    "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,started_at,meta) VALUES($1,$2,'companyos-terminal','running',{started},'{{}}') RETURNING id"
+                    "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,started_at,meta) VALUES($1,$2,'companyos-terminal','running',{started},'{{\"execution_mode\":\"worker\"}}') RETURNING id"
                 ))
                 .bind(company_id)
                 .bind(external_run_id)
@@ -4228,7 +4228,7 @@ mod tests {
         assert_eq!(receipts, 2, "one governance receipt per reconciled run");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_run_list_paginates_in_stable_order(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('agent-run-pagination','Agent run pagination') RETURNING id",
@@ -4279,7 +4279,7 @@ mod tests {
         assert_eq!(second.0["offset"], 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn settlement_pending_is_masked_on_every_public_agent_run_response(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('pending-public-projection','Pending public projection') RETURNING id",
@@ -4414,7 +4414,7 @@ mod tests {
         assert!(stored.1 .0.get("pending_completion_note").is_some());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_run_reads_expose_lease_recovery_and_enforce_tenant_scope(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('agent-run-proof','Agent run proof') RETURNING id",

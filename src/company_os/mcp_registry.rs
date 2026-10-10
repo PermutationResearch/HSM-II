@@ -3321,7 +3321,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn untrusted_server_is_refused_before_transport_configuration(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('mcp-untrusted', 'Untrusted') RETURNING id",
@@ -3377,7 +3377,7 @@ mod tests {
     /// Executor namespace, `auth_state = 'external'`, and no `credential_ref`
     /// — is answered with the typed OAuth refusal, not a malformed-request
     /// complaint about a credential reference the flow never writes.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn executor_authenticated_oauth_connector_gets_the_typed_oauth_refusal(
         pool: sqlx::PgPool,
     ) {
@@ -3515,7 +3515,7 @@ mod tests {
         assert!(validate_env_ref_name("COMPANY_OPENAI_KEY").is_ok());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn credential_reference_resolves_from_vault_and_never_host_env(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('mcp-vault', 'Vault Co') RETURNING id",
@@ -3574,7 +3574,7 @@ mod tests {
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_row_cannot_claim_two_ways_to_be_reached(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('mcp-transport', 'MCP transport') RETURNING id",
@@ -3640,7 +3640,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn catalog_rows_carry_builtins_and_company_registered_servers(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('mcp-registry', 'MCP registry') RETURNING id",
@@ -3719,7 +3719,7 @@ mod tests {
         assert_eq!(other_rows.len(), 9);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn discovered_tools_are_refused_until_an_operator_promotes_them(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('mcp-promote', 'MCP promote') RETURNING id",
@@ -3839,7 +3839,7 @@ mod tests {
         headers
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn self_trust_is_refused_and_ledgered(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('mcp-self-trust', 'MCP self trust') RETURNING id",
@@ -3914,7 +3914,7 @@ mod tests {
         assert_eq!(trusted.0["connector"]["trust_state"], "trusted");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unvetted_rows_cannot_be_widened_without_promotion(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('mcp-constraint', 'MCP constraint') RETURNING id",
@@ -4003,7 +4003,7 @@ mod tests {
     /// The registry listing carries endpoints, credential reference names, and
     /// discovered tools, so the shared transport bearer alone must not read it:
     /// only a principal of this company may.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn registry_listing_requires_a_principal_of_this_company(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('mcp-registry-read', 'MCP registry read') RETURNING id",
@@ -4027,6 +4027,11 @@ mod tests {
         .await
         .unwrap();
         let own = read_principal_headers(&pool, company_id, "registry-reader").await;
+        let grantor: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'registry-delegation-root','owner','active') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO company_delegations(company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) SELECT $1,'registry-delegation-root','registry-reader',$2,now()+interval '1 hour','company_agent',$3,'company_agent',id FROM company_agents WHERE company_id=$1 AND name='registry-reader'")
+            .bind(company_id).bind(super::super::work_package_governance::SCOPE_CONNECTORS)
+            .bind(grantor).execute(&pool).await.unwrap();
         let foreign = read_principal_headers(&pool, other_company_id, "foreign-reader").await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-mcp-registry-read"),

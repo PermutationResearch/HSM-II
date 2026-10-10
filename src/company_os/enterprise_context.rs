@@ -866,7 +866,7 @@ mod tests {
         (company_id, snapshot_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshots_are_immutable_and_tenant_bound(pool: PgPool) {
         let (company_id, snapshot_id) = seed_snapshot(&pool, "enterprise-context-snapshot").await;
         let mutation = sqlx::query(
@@ -900,7 +900,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_deny_policy_blocks_the_business_data_read_surface(pool: PgPool) {
         let (company_id, _) = seed_snapshot(&pool, "enterprise-context-policy").await;
         let policy_id = sqlx::query_scalar::<_, Uuid>(

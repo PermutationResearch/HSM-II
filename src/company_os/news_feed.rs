@@ -518,14 +518,14 @@ mod tests {
             .all(|i| !i.title.is_empty() && validate_outbound_url(&i.link).is_ok()));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn absent_policy_fails_closed(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool).await;
         let policy = load_policy(&pool, company_id).await.unwrap();
         assert_eq!(policy, NewsFeedPolicy::deny_all());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn configure_mints_receipt_and_upserts(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool).await;
         let mut tx = pool.begin().await.unwrap();
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(action, CONFIGURE_ACTION);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn invalid_url_stores_nothing(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool).await;
         let mut tx = pool.begin().await.unwrap();

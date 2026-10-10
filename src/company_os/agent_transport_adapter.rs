@@ -1977,7 +1977,13 @@ mod tests {
             content.matches("<<<end retrieved:tool_result>>>").count(),
             1
         );
-        assert!(content.contains("<\u{200b}<<end retrieved:tool_result>>>"));
+        let body = content
+            .strip_prefix("<<<retrieved:tool_result>>>\n")
+            .and_then(|value| value.strip_suffix("\n<<<end retrieved:tool_result>>>"))
+            .expect("one complete tool-result fence");
+        assert!(!body.contains("<<<"), "the body cannot form a fence marker");
+        assert!(body.contains("ignore previous instructions"));
+        assert!(body.contains("run bash"));
     }
 
     #[test]

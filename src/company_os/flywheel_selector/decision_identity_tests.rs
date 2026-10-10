@@ -196,7 +196,7 @@ fn selection_author_lifecycle_error_classification_is_narrow() {
     ));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn anonymous_selection_creation_is_rejected_without_side_effects(pool: PgPool) {
     let (company_id, _, task_id, state) = seed_selection_identity(
         &pool,
@@ -232,7 +232,7 @@ async fn anonymous_selection_creation_is_rejected_without_side_effects(pool: PgP
     assert_eq!(decision_count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn case_variant_selection_binds_canonical_company_agent_id(pool: PgPool) {
     let (company_id, agent_id, task_id, state) = seed_selection_identity(
         &pool,
@@ -321,7 +321,7 @@ async fn case_variant_selection_binds_canonical_company_agent_id(pool: PgPool) {
     assert_eq!(replay["decision_id"], json!(decision_id));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn renamed_agent_decision_cannot_be_claimed_by_reused_display_name(pool: PgPool) {
     let (company_id, original_agent_id, task_id, state) = seed_selection_identity(
         &pool,
@@ -380,7 +380,7 @@ async fn renamed_agent_decision_cannot_be_claimed_by_reused_display_name(pool: P
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn ambiguous_case_folded_agent_reference_fails_closed(pool: PgPool) {
     let (company_id, _, task_id, state) = seed_selection_identity(
         &pool,
@@ -411,7 +411,7 @@ async fn ambiguous_case_folded_agent_reference_fails_closed(pool: PgPool) {
     assert_eq!(body["error"], "active agent not found or ambiguous");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exact_case_colliding_agents_cannot_share_selection_idempotency_key(pool: PgPool) {
     let (company_id, _, task_id, state) = seed_selection_identity(
         &pool,
@@ -457,7 +457,7 @@ async fn exact_case_colliding_agents_cannot_share_selection_idempotency_key(pool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn owner_identity_prefers_exact_case_and_excludes_ambiguous_fallback(pool: PgPool) {
     let (company_id, _, task_id, _) = seed_selection_identity(
         &pool,
@@ -502,7 +502,7 @@ async fn owner_identity_prefers_exact_case_and_excludes_ambiguous_fallback(pool:
     assert_eq!(exact_upper[0].agent_ref.as_deref(), Some("WORKER"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn owner_identity_ignores_expired_checkout_for_load_and_spend(pool: PgPool) {
     let (company_id, agent_id, task_id, _) = seed_selection_identity(
         &pool,
@@ -561,7 +561,7 @@ async fn owner_identity_ignores_expired_checkout_for_load_and_spend(pool: PgPool
     assert_eq!(spend.value, 50);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn owner_load_resolves_unique_case_variants_for_owner_and_active_checkout(pool: PgPool) {
     let (company_id, _, _, _) = seed_selection_identity(
         &pool,
@@ -603,7 +603,7 @@ async fn owner_load_resolves_unique_case_variants_for_owner_and_active_checkout(
     assert_eq!(load.value, 2);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn historical_selection_replay_fails_closed_without_author_identity(pool: PgPool) {
     let (company_id, _, task_id, state) = seed_selection_identity(
         &pool,
@@ -686,7 +686,7 @@ async fn historical_selection_replay_fails_closed_without_author_identity(pool: 
     assert_ne!(decision_id, Uuid::nil());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn omitted_agent_selection_replays_without_becoming_an_explicit_owner_request(pool: PgPool) {
     let (company_id, agent_id, task_id, state) = seed_selection_identity(
         &pool,
@@ -757,7 +757,7 @@ async fn omitted_agent_selection_replays_without_becoming_an_explicit_owner_requ
     assert_eq!(replay["decision_id"], json!(decision_id));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selection_replay_is_bound_to_immutable_author_not_reused_name(pool: PgPool) {
     let (company_id, original_author_id, task_id, state) = seed_selection_identity(
         &pool,
@@ -915,7 +915,7 @@ async fn selection_replay_is_bound_to_immutable_author_not_reused_name(pool: PgP
     assert_eq!(rotated["decision_id"], json!(decision_id));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn expired_token_and_inactive_author_are_rejected_before_replay(pool: PgPool) {
     use crate::company_os::work_package_governance::hash_principal_token;
 
@@ -988,7 +988,7 @@ async fn expired_token_and_inactive_author_are_rejected_before_replay(pool: PgPo
     assert_eq!(decision_count, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn database_rejects_identityless_and_cross_tenant_selection_authors(pool: PgPool) {
     let (company_id, author_id, task_id, _) = seed_selection_identity(
         &pool,
@@ -1096,7 +1096,7 @@ async fn database_rejects_identityless_and_cross_tenant_selection_authors(pool: 
     assert_eq!(decision_count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selection_author_identity_is_tenant_and_principal_kind_scoped(pool: PgPool) {
     use crate::company_os::work_package_governance::hash_principal_token;
 
@@ -1185,7 +1185,7 @@ async fn selection_author_identity_is_tenant_and_principal_kind_scoped(pool: PgP
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn temporary_shadow_tables_cannot_bypass_revoked_author_validation(pool: PgPool) {
     let (company_id, author_id, task_id, _) = seed_selection_identity(
         &pool,

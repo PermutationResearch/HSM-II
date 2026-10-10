@@ -1914,7 +1914,7 @@ mod tests {
         .is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn create_is_scope_bound_and_receipt_ready(pool: sqlx::PgPool) {
         let transport = Arc::new(RecordingTransport::default());
         let tool = CompanyAgentSubstrateTool::with_transport(transport.clone());
@@ -1963,7 +1963,7 @@ mod tests {
         assert_eq!(state, "applied");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn suspend_refuses_when_a_tracked_process_is_running(pool: sqlx::PgPool) {
         let transport = Arc::new(RecordingTransport {
             process_status: ProcessStatus::Running,
@@ -2010,7 +2010,7 @@ mod tests {
         assert_eq!(refusal["reason"], "agent_substrate_active_process");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn foreground_shell_marks_an_unknown_remote_outcome_for_reconciliation(
         pool: sqlx::PgPool,
     ) {
@@ -2089,7 +2089,7 @@ mod tests {
         assert_eq!(state, "reconciled");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn foreground_shell_requires_a_terminal_remote_process(pool: sqlx::PgPool) {
         let transport = Arc::new(RecordingTransport {
             process_status: ProcessStatus::Running,
@@ -2128,7 +2128,7 @@ mod tests {
             .any(|call| call.starts_with("process:")));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn write_preserves_empty_and_whitespace_content(pool: sqlx::PgPool) {
         let transport = Arc::new(RecordingTransport::default());
         let tool = CompanyAgentSubstrateTool::with_transport(transport.clone());
@@ -2193,7 +2193,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn live_registry_supplies_authoritative_scope(pool: sqlx::PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var(

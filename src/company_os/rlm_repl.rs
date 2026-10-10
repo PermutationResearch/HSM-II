@@ -2496,7 +2496,7 @@ mod answer_extraction_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_terminal_receipt_failure_rolls_back_success(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('rlm-terminal-receipt','RLM terminal receipt') RETURNING id",
@@ -2670,7 +2670,7 @@ mod answer_extraction_tests {
         (company_id, task_id, run_id, generation)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_error_settlement_restores_task_open(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-error-restores-open").await;
@@ -2695,7 +2695,7 @@ mod answer_extraction_tests {
         assert_eq!(state, "open");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_success_settlement_completes_task(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-success-completes-task").await;
@@ -2720,7 +2720,7 @@ mod answer_extraction_tests {
         assert_eq!(state, "done");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn linked_rlm_success_is_idempotently_staged_close_pending(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_linked_rlm_settlement(&pool, "rlm-linked-terminal-idempotent").await;
@@ -2790,7 +2790,7 @@ mod answer_extraction_tests {
         assert_eq!(completion_stamps, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_waiting_settlement_is_durable_and_blocks_task(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-waiting-durable").await;
@@ -2826,7 +2826,7 @@ mod answer_extraction_tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_exact_terminal_retry_is_idempotent(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-terminal-idempotent-retry").await;
@@ -2856,7 +2856,7 @@ mod answer_extraction_tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_mismatched_terminal_retry_is_rejected(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-terminal-mismatch-retry").await;

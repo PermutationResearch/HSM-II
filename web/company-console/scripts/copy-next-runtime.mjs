@@ -8,12 +8,16 @@ import { createRequire } from "node:module";
 export function copyNextRuntime(appRoot, standaloneRoot) {
   const require = createRequire(path.join(appRoot, "package.json"));
   const source = fs.realpathSync(path.dirname(require.resolve("next/package.json")));
+  const deployment = canonicalDestination(standaloneRoot);
+  const packages = appPackages(appRoot, standaloneRoot);
+  for (const installed of packages.keys()) assertDisjoint(installed, deployment);
+  prepareRuntimeDirectory(standaloneRoot);
   const destination = path.join(standaloneRoot, "node_modules", "next");
   fs.rmSync(destination, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.cpSync(source, destination, { recursive: true, dereference: true, mode: fs.constants.COPYFILE_FICLONE });
-  copyNextRuntimeDependencies(appRoot, standaloneRoot);
-  copyAppRuntimeDependencies(appRoot, standaloneRoot);
+  copyNextRuntimeDependencies(appRoot, standaloneRoot, packages);
+  copyAppRuntimeDependencies(appRoot, standaloneRoot, packages);
 }
 
 function installedPackage(require, name) {
@@ -35,17 +39,19 @@ function installedPackage(require, name) {
 
 // Keep dependencies nested under their owner: flattening can replace another
 // traced package's dependency with a different locked version.
-export function copyNextRuntimeDependencies(appRoot, standaloneRoot) {
+function copyNextRuntimeDependencies(appRoot, standaloneRoot, packages) {
   const require = createRequire(path.join(appRoot, "package.json"));
   const source = installedPackage(require, "next");
   const destination = path.join(standaloneRoot, "node_modules", "next");
-  copyDependencies(source, destination, appPackages(appRoot, standaloneRoot));
+  prepareRuntimeDirectory(standaloneRoot);
+  copyDependencies(source, destination, packages, new Set(), standaloneRoot);
 }
 
-export function copyAppRuntimeDependencies(appRoot, standaloneRoot) {
+function copyAppRuntimeDependencies(appRoot, standaloneRoot, packages) {
   // Next tracing can omit all dependencies when the entire node_modules tree
   // lives outside the app. Retain the installed production dependency graph.
-  copyDependencies(appRoot, standaloneRoot, appPackages(appRoot, standaloneRoot), new Set(["next"]));
+  prepareRuntimeDirectory(standaloneRoot);
+  copyDependencies(appRoot, standaloneRoot, packages, new Set(["next"]));
 }
 
 function appPackages(appRoot, standaloneRoot) {
@@ -63,7 +69,7 @@ function appPackages(appRoot, standaloneRoot) {
   return packages;
 }
 
-function copyDependencies(source, destination, ancestors, omitted = new Set()) {
+function copyDependencies(source, destination, ancestors, omitted = new Set(), deploymentRoot = destination) {
   const manifest = JSON.parse(fs.readFileSync(path.join(source, "package.json"), "utf8"));
   const require = createRequire(path.join(source, "package.json"));
   const optional = manifest.optionalDependencies ?? {};
@@ -79,7 +85,9 @@ function copyDependencies(source, destination, ancestors, omitted = new Set()) {
       if (Object.hasOwn(optional, name) && error.code === "MODULE_NOT_FOUND") continue;
       throw error;
     }
+    assertDisjoint(installed, canonicalDestination(deploymentRoot));
     const target = path.join(destination, "node_modules", name);
+    assertLocalParents(deploymentRoot, path.dirname(target));
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.rmSync(target, { recursive: true, force: true });
     const ancestor = ancestors.get(installed);
@@ -89,6 +97,48 @@ function copyDependencies(source, destination, ancestors, omitted = new Set()) {
     }
     fs.cpSync(installed, target, { recursive: true, dereference: true, mode: fs.constants.COPYFILE_FICLONE });
     ancestors.set(installed, target);
-    copyDependencies(installed, target, ancestors);
+    copyDependencies(installed, target, ancestors, new Set(), deploymentRoot);
+  }
+}
+
+// Tracing may preserve the build machine's entire node_modules symlink. Remove
+// only that link; package copying below reconstructs production dependencies.
+function prepareRuntimeDirectory(standaloneRoot) {
+  fs.mkdirSync(standaloneRoot, { recursive: true });
+  assertLocalParents(standaloneRoot, standaloneRoot);
+  const modules = path.join(standaloneRoot, "node_modules");
+  if (fs.existsSync(modules) && fs.lstatSync(modules).isSymbolicLink()) fs.unlinkSync(modules);
+  fs.mkdirSync(modules, { recursive: true });
+}
+
+function assertLocalParents(root, directory) {
+  const absoluteRoot = path.resolve(root);
+  const absoluteDirectory = path.resolve(directory);
+  if (absoluteDirectory !== absoluteRoot && !absoluteDirectory.startsWith(`${absoluteRoot}${path.sep}`)) {
+    throw new Error("Runtime destination escapes the deployment directory");
+  }
+  for (let current = absoluteDirectory; ; current = path.dirname(current)) {
+    if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink()) {
+      throw new Error(`Runtime destination has a symlinked parent: ${current}`);
+    }
+    if (current === absoluteRoot) break;
+  }
+}
+
+function canonicalDestination(destination) {
+  let current = path.resolve(destination);
+  const suffix = [];
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) throw new Error("Runtime destination has no existing ancestor");
+    suffix.unshift(path.basename(current));
+    current = parent;
+  }
+  return path.join(fs.realpathSync(current), ...suffix);
+}
+
+function assertDisjoint(source, deployment) {
+  if (source === deployment || source.startsWith(`${deployment}${path.sep}`) || deployment.startsWith(`${source}${path.sep}`)) {
+    throw new Error("Runtime source overlaps the deployment directory");
   }
 }

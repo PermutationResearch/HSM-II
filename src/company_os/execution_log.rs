@@ -665,17 +665,21 @@ async fn fork_task_tx(
         .filter(|s| !s.is_empty())
         .unwrap_or("(fork)");
     let new_title = format!("{} {}", src.title, suffix);
+    let display_number = super::http_tasks::next_task_display_number_tx(tx, src.company_id)
+        .await
+        .map_err(ForkError::Db)?;
 
     let new_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO tasks (
-               company_id, title, specification, state, owner_persona,
+               company_id, display_number, title, specification, state, owner_persona,
                context_notes, capability_refs, primary_goal_id,
                parent_task_id, forked_from_task_id, forked_from_seq
            )
-           VALUES ($1, $2, $3, 'open', $4, $5, $6, $7, $8, $9, $10)
+           VALUES ($1, $2, $3, $4, 'open', $5, $6, $7, $8, $9, $10, $11)
            RETURNING id"#,
     )
     .bind(src.company_id)
+    .bind(display_number)
     .bind(&new_title)
     .bind(&src.specification)
     .bind(src.owner_persona.as_deref().unwrap_or(actor))
@@ -1172,7 +1176,7 @@ mod tests {
         (company_id, task_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fork_inherits_delivery_history_without_claiming_new_delivery(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "forked-delivery").await;
         let source = append(
@@ -1207,9 +1211,53 @@ mod tests {
         assert_eq!(inherited.1 .0["source_task_id"], task_id.to_string());
         assert_eq!(inherited.1 .0["source_event_id"], source.id.to_string());
         assert_eq!(inherited.1 .0["source_payload"], source.payload.0);
+        let lineage: (i32, Option<Uuid>, Option<Uuid>, Option<i64>) = sqlx::query_as(
+            "SELECT display_number,parent_task_id,forked_from_task_id,forked_from_seq FROM tasks WHERE id=$1",
+        )
+        .bind(forked)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(lineage.0 > 0);
+        assert_eq!(lineage.1, Some(task_id));
+        assert_eq!(lineage.2, Some(task_id));
+        assert_eq!(lineage.3, Some(source.seq));
+        assert!(events.iter().any(|(kind, _)| kind == "fork"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn concurrent_public_forks_receive_unique_display_numbers(pool: PgPool) {
+        let (company_id, task_id) = seed_task(&pool, "concurrent-forks").await;
+        let source = append(
+            &pool,
+            task_id,
+            company_id,
+            "operator_note",
+            "owner",
+            json!({"ok":true}),
+        )
+        .await
+        .unwrap();
+        let (left, right) = tokio::join!(
+            fork_task(&pool, task_id, source.seq, Some("left"), "forker-left"),
+            fork_task(&pool, task_id, source.seq, Some("right"), "forker-right"),
+        );
+        let left = left.unwrap().0;
+        let right = right.unwrap().0;
+        let numbers: Vec<(Uuid, i32)> = sqlx::query_as(
+            "SELECT id,display_number FROM tasks WHERE id IN ($1,$2) ORDER BY display_number",
+        )
+        .bind(left)
+        .bind(right)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(numbers.len(), 2);
+        assert!(numbers[0].1 > 1);
+        assert_ne!(numbers[0].1, numbers[1].1);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn generic_event_append_cannot_forge_worker_prompt_delivery(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "forged-worker-delivery").await;
         let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
@@ -1245,7 +1293,7 @@ mod tests {
                 && payload.0["reason"] == "host_only_execution_event"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn generic_event_append_cannot_forge_a_scheduler_checkpoint(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "forged-scheduler-checkpoint").await;
         let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
@@ -1286,7 +1334,7 @@ mod tests {
         }));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn dispatch_receipt_uses_task_before_run_lock_order(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "dispatch-receipt-task-first").await;
         let run_id = Uuid::new_v4();
@@ -1393,7 +1441,7 @@ mod tests {
         .expect("restore the physical agent_runs table used by the historical migration");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn parent_event_sequence_migration_backfills_and_verifies_exact_definitions(
         pool: PgPool,
     ) {
@@ -1575,7 +1623,7 @@ mod tests {
         assert!(triggers[1].3.contains("GREATEST"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn parent_event_sequence_migration_rejects_same_named_wrong_constraints(pool: PgPool) {
         restore_pre_retention_agent_runs_table(&pool).await;
         sqlx::raw_sql(
@@ -1601,7 +1649,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn parent_event_sequence_migration_rejects_same_named_wrong_compatibility_triggers(
         pool: PgPool,
     ) {
@@ -1645,7 +1693,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn old_task_event_writer_advances_parent_before_new_append(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "task-seq-old-writer").await;
 
@@ -1694,7 +1742,7 @@ mod tests {
         assert_eq!(sequences, vec![1, 2]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mixed_version_task_writers_use_parent_first_order_and_retry_unique_race(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "task-seq-mixed-lock-order").await;
         let trigger_type: i16 = sqlx::query_scalar(
@@ -1791,7 +1839,7 @@ mod tests {
         assert_eq!(retried_seq, 2);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_task_event_sequence_is_unique_and_gap_free(pool: PgPool) {
         const WRITERS: usize = 24;
         let (company_id, task_id) = seed_task(&pool, "task-seq-concurrent").await;
@@ -1849,7 +1897,7 @@ mod tests {
         assert_eq!(parent_counter, WRITERS as i64);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn task_event_sequence_rejects_wrong_tenant_without_consuming_sequence(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "task-seq-owner").await;
         let other_company_id: Uuid = sqlx::query_scalar(
@@ -1890,7 +1938,7 @@ mod tests {
         assert_eq!(parent_counter, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn company_event_read_is_tenant_scoped_and_monotonically_paginated(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "event-read-owner").await;
         let (other_company_id, other_task_id) = seed_task(&pool, "event-read-other").await;
@@ -1967,7 +2015,7 @@ mod tests {
         assert_eq!(cross_tenant.0, StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn append_tx_failure_rolls_back_the_callers_primary_mutation(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "append-tx-rollback").await;
         sqlx::raw_sql(

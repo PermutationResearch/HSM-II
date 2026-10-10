@@ -1202,7 +1202,7 @@ mod tests {
         assert_eq!(git.len(), 64);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_fork_records_lineage_isolation_scopes_and_a_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1234,7 +1234,7 @@ mod tests {
         assert_ne!(scopes[0].1, scopes[1].1, "distinct budget scopes");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn branches_cannot_share_a_workspace_and_forks_need_two_branches(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1261,7 +1261,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn gate_selection_archives_losers_with_rationale_and_is_at_most_once(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1326,7 +1326,7 @@ mod tests {
         assert_eq!(receipts, 1, "exactly one selection receipt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_foreign_branch_cannot_win_and_empty_rationale_is_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1377,7 +1377,7 @@ mod tests {
         .expect("receipt count")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn binding_a_run_to_a_branch_records_it_with_a_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1402,7 +1402,7 @@ mod tests {
         assert_eq!(branch_run_bound_receipts(&pool, company_id).await, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rebinding_is_idempotent_and_a_different_run_is_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1434,7 +1434,7 @@ mod tests {
         assert_eq!(branch_run_bound_receipts(&pool, company_id).await, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn only_an_executing_same_company_branch_can_bind(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1497,7 +1497,7 @@ mod tests {
         assert!(error.contains("different company"), "{error}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_binds_to_one_branch_yield_exactly_one_run(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1609,7 +1609,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn provision_branch_workspace_requires_a_matching_slug(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1636,7 +1636,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn provision_branch_workspace_requires_an_executing_branch(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
@@ -1675,7 +1675,7 @@ mod tests {
         assert!(error.contains("executing branch"), "{error}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn provisioning_a_branch_workspace_clones_and_links(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;

@@ -1374,7 +1374,7 @@ mod db_tests {
         resolved
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_resolution_treats_absent_optional_schema_as_no_package(pool: PgPool) {
         let company_id = seed_company(&pool, "shared-package-schema-absent").await;
         sqlx::query(
@@ -1403,7 +1403,7 @@ mod db_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_role_resolves_active_package_and_refuses_member_drift(pool: PgPool) {
         let company_id = seed_company(&pool, "shared-package-runtime").await;
         let skill_id = seed_promoted_skill(&pool, company_id, "release-audit").await;
@@ -1508,7 +1508,7 @@ mod db_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn package_catalog_is_append_only_tenant_scoped_and_single_enabled(pool: PgPool) {
         let company_id = seed_company(&pool, "shared-package-catalog").await;
         let other_company = seed_company(&pool, "shared-package-other").await;

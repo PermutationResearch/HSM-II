@@ -1019,7 +1019,7 @@ mod tests {
         body(specification, source_task_id, nonce)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn completed_run_replays_persisted_receipts_and_numeric_markdown_exactly(pool: PgPool) {
         let company_id = insert_company(&pool, "replay").await;
         let workflow_id = insert_workflow(&pool, company_id, "invoice_reconciliation").await;
@@ -1152,7 +1152,7 @@ mod tests {
         assert_eq!(approvals, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn missing_and_mismatched_inputs_persist_typed_non_numeric_outcomes(pool: PgPool) {
         let company_a = insert_company(&pool, "refusal-a").await;
         let company_b = insert_company(&pool, "refusal-b").await;
@@ -1288,7 +1288,7 @@ mod tests {
         runtime.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_role_persist_requires_signed_tenant_context(pool: PgPool) {
         let company_id = insert_company(&pool, "runtime-role-persist").await;
         let workflow_id = insert_workflow(&pool, company_id, "invoice_reconciliation").await;
@@ -1364,7 +1364,7 @@ mod tests {
         tenant_tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stolen_snapshot_citation_and_future_evidence_are_refused(pool: PgPool) {
         let company_a = insert_company(&pool, "lineage-a").await;
         let company_b = insert_company(&pool, "lineage-b").await;

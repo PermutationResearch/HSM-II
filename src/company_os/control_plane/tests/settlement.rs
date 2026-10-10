@@ -44,7 +44,7 @@ pub(super) async fn stage_close_pending(
     (run_id, bead_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn complete_settlement_prepares_close_and_terminalizes_only_after_trusted_observation(
     pool: PgPool,
 ) {

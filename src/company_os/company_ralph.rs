@@ -573,13 +573,13 @@ mod tests {
 
     #[test]
     fn parse_labels_match_case_insensitively() {
-        match parse_verdict("blocked reason: no gmail_api connector") {
+        match parse_verdict("BLOCKED reason: no gmail_api connector") {
             CompanyRalphVerdict::Blocked { reason } => {
                 assert_eq!(reason, "no gmail_api connector");
             }
             other => panic!("expected Blocked, got {other:?}"),
         }
-        match parse_verdict("revise\nFeedback: run the missing test") {
+        match parse_verdict("REVISE\nFeedback: run the missing test") {
             CompanyRalphVerdict::Revise { feedback } => {
                 assert_eq!(feedback, "run the missing test");
             }

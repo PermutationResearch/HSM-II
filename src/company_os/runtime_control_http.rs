@@ -1411,7 +1411,7 @@ mod tests {
         request
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unsupported_control_is_refused_receipted_and_idempotent(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-refusal").await;
         let state = ConsoleState::new(
@@ -1482,7 +1482,7 @@ mod tests {
         assert_eq!(idempotency_count, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn interrupt_control_requests_live_cancellation_and_receipts_it(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-interrupt").await;
         let state = ConsoleState::new(
@@ -1545,7 +1545,7 @@ mod tests {
         assert_eq!(governance_count, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn interrupt_live_delivery_failure_keeps_durable_cancel_intent(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-live-failure").await;
         let state = ConsoleState::new(
@@ -1588,7 +1588,7 @@ mod tests {
         assert_eq!(requested_by.as_deref(), Some("control-operator"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governance_receipt_failure_rolls_back_runtime_control(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-receipt-rollback").await;
         sqlx::raw_sql(
@@ -1662,7 +1662,7 @@ mod tests {
     /// The bead this closes: an interrupt that reaches a host without the live
     /// session used to be refused. Now it is recorded on the run row and
     /// reported as `durable`, and a repeat is idempotent.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn interrupt_without_a_live_session_is_recorded_durably_it(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-durable-interrupt").await;
         let state = ConsoleState::new(
@@ -1732,7 +1732,7 @@ mod tests {
 
     /// Review finding X1: cancelling a parent run must reach its bound
     /// subagent child in the same transaction, and the receipt names it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn interrupt_cascades_to_a_bound_subagent_child_run(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-cascade").await;
         let child_task: Uuid = sqlx::query_scalar(
@@ -1810,7 +1810,7 @@ mod tests {
         assert_eq!(receipt.0, json!([child_run]));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn interrupt_on_a_finished_run_is_refused_without_stamping_intent_it(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-finished-interrupt").await;
         sqlx::query("UPDATE agent_runs SET status='success', finished_at=now() WHERE id=$1")
@@ -1847,7 +1847,7 @@ mod tests {
         assert!(requested_at.is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn inspect_context_returns_only_bounded_server_owned_context(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-context").await;
         let state = ConsoleState::new(
@@ -1880,7 +1880,7 @@ mod tests {
         assert!(response.receipt_event_id.is_some());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn embedded_principal_must_match_verified_transport_principal(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-principal-binding").await;
         let state = ConsoleState::new(

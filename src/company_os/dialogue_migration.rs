@@ -531,6 +531,8 @@ mod tests {
             "verified store must restore the legacy turns exactly"
         );
 
+        // Release this inspection owner before the independent dual-read opens the store.
+        drop(store);
         // And that reconstruction is what dual-read actually serves.
         assert!(matches!(
             load_verified_for_session(&session, &dir),

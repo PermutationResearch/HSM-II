@@ -276,13 +276,9 @@ async fn begin_write_with_scope<'a>(
         .await
         .map_err(internal)?;
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, scope).await?;
-    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
-        headers,
-        admission,
-        scope,
-    )
-    .await?;
+    let (actor, governance) =
+        super::http_api::revalidate_mutation_admission_tx(&mut tx, headers, admission, scope)
+            .await?;
     Ok((tx, actor, governance))
 }
 
@@ -731,6 +727,66 @@ fn workflow_approval_authority_allowed(
     }
 }
 
+async fn record_workflow_approval_admission_refusal(
+    state: &ConsoleState,
+    company_id: Uuid,
+    approval_id: Uuid,
+    actor: &str,
+    refusal: &ApiError,
+) {
+    let mut read_tx = match begin_read(state, company_id).await {
+        Ok(tx) => tx,
+        Err(error) => {
+            tracing::warn!(%company_id, %approval_id, error=?error, "workflow refusal task lookup failed");
+            return;
+        }
+    };
+    let task_id: Option<Uuid> = match sqlx::query_scalar(
+        r#"SELECT frame.workflow_task_id FROM company_workflow_frames frame
+             JOIN company_approval_requests approval
+               ON approval.company_id=frame.company_id AND approval.id=frame.approval_request_id
+            WHERE frame.company_id=$1 AND frame.approval_request_id=$2
+              AND approval.request_payload ? 'workflow_frame_id'"#,
+    )
+    .bind(company_id)
+    .bind(approval_id)
+    .fetch_optional(&mut *read_tx)
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%company_id, %approval_id, %error, "workflow refusal task lookup failed");
+            return;
+        }
+    };
+    if let Err(error) = read_tx.rollback().await {
+        tracing::warn!(%company_id, %approval_id, %error, "workflow refusal read rollback failed");
+    }
+    let Some(task_id) = task_id else {
+        return;
+    };
+    let reason = refusal
+        .1
+         .0
+        .get("code")
+        .or_else(|| refusal.1 .0.get("error"))
+        .and_then(Value::as_str)
+        .unwrap_or("refused");
+    super::execution_log::append_fire_and_forget(
+        state
+            .company_db
+            .as_ref()
+            .expect("begin_read requires a database"),
+        task_id,
+        company_id,
+        "dispatch_refused",
+        actor,
+        json!({"reason":reason,"approval_request_id":approval_id,
+            "http_status":refusal.0.as_u16(),"detail":refusal.1 .0.clone()}),
+    )
+    .await;
+}
+
 async fn decide_approval(
     State(state): State<ConsoleState>,
     Path((company_id, approval_id)): Path<(Uuid, Uuid)>,
@@ -757,14 +813,30 @@ async fn decide_approval(
             Json(json!({"error": "approval reason exceeds 4000 characters"})),
         ));
     }
-    let (mut tx, actor, governance) = begin_write_with_scope(
+    let admission_result = begin_write_with_scope(
         &state,
         &headers,
         &admission,
         company_id,
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
-    .await?;
+    .await;
+    let (mut tx, actor, governance) = match admission_result {
+        Ok(value) => value,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                record_workflow_approval_admission_refusal(
+                    &state,
+                    company_id,
+                    approval_id,
+                    &admission.actor,
+                    &refusal,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     let row: Option<ApprovalDecisionRow> = sqlx::query_as(
         r#"SELECT approval.status,approval.requested_by,approval.expires_at,
                   approval.request_payload->>'authority' AS authority,
@@ -955,6 +1027,32 @@ async fn decide_approval(
         .await;
         return Err(refusal);
     }
+    let active_wait: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT wait.id
+             FROM run_wait_conditions wait
+             JOIN company_workflow_frames frame
+               ON frame.company_id=wait.company_id
+              AND frame.wait_condition_id=wait.id
+              AND frame.workflow_run_id=wait.run_id
+            WHERE frame.company_id=$1
+              AND frame.id=$2
+              AND frame.approval_request_id=$3
+              AND frame.workflow_run_id=$4
+            FOR UPDATE OF wait"#,
+    )
+    .bind(company_id)
+    .bind(row.frame_id)
+    .bind(approval_id)
+    .bind(row.workflow_run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if active_wait.is_none() {
+        return Err(conflict(json!({
+            "error": "workflow approval wait is no longer active",
+            "code": "workflow_approval_wait_not_active",
+        })));
+    }
     let decided_at = chrono::Utc::now();
     let event = super::run_execution_events::append_workflow_tx(
         &mut tx,
@@ -1033,20 +1131,33 @@ async fn decide_approval(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
-    if decision == "rejected" {
-        sqlx::query(
-            r#"UPDATE run_wait_conditions wait
-               SET deadline_at=clock_timestamp(),next_evaluation_at=clock_timestamp(),updated_at=clock_timestamp()
-               FROM company_workflow_frames frame
-               WHERE frame.company_id=$1 AND frame.approval_request_id=$2
-                 AND wait.company_id=frame.company_id
-                 AND wait.id=frame.wait_condition_id"#,
-        )
-        .bind(company_id)
-        .bind(approval_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+    let updated_wait = sqlx::query(
+        r#"UPDATE run_wait_conditions wait
+              SET run_generation=$3,
+                  next_evaluation_at=clock_timestamp(),
+                  deadline_at=CASE WHEN $4='rejected'
+                                   THEN clock_timestamp()
+                                   ELSE wait.deadline_at END,
+                  updated_at=clock_timestamp()
+             FROM company_workflow_frames frame
+            WHERE frame.company_id=$1
+              AND frame.approval_request_id=$2
+              AND frame.workflow_run_id=wait.run_id
+              AND wait.company_id=frame.company_id
+              AND wait.id=frame.wait_condition_id"#,
+    )
+    .bind(company_id)
+    .bind(approval_id)
+    .bind(event.event_seq)
+    .bind(&decision)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if updated_wait.rows_affected() != 1 {
+        return Err(conflict(json!({
+            "error": "workflow approval wait is no longer active",
+            "code": "workflow_approval_wait_not_active",
+        })));
     }
     if let Err(error) = super::work_wake::wake_in_tx(&mut tx, super::work_wake::WAIT_POLLER).await {
         tracing::warn!(
@@ -1347,7 +1458,9 @@ fn frame_database_error(error: sqlx::Error) -> ApiError {
             Json(json!({"error": error.to_string()})),
         ),
         Some("P0002") => not_found("workflow frame not found"),
-        Some("23503" | "23505" | "23514" | "40001") => conflict(json!({"error": error.to_string()})),
+        Some("23503" | "23505" | "23514" | "40001") => {
+            conflict(json!({"error": error.to_string()}))
+        }
         _ => internal(error),
     }
 }

@@ -76,7 +76,7 @@ fn recovered_envelope_rejects_rehashed_false_knowledge_evidence() {
     assert!(envelope.validate(&envelope.digest().unwrap()).is_err());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn malformed_knowledge_refuses_dispatch_with_a_task_receipt(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "malformed-knowledge").await;
     let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
@@ -110,7 +110,7 @@ async fn malformed_knowledge_refuses_dispatch_with_a_task_receipt(pool: PgPool) 
     assert_eq!(runs, 0, "refused knowledge must never dispatch");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unavailable_handbook_revision_refuses_dispatch_with_a_task_receipt(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "unavailable-handbook-revision").await;
@@ -155,11 +155,19 @@ async fn unavailable_handbook_revision_refuses_dispatch_with_a_task_receipt(pool
     assert_eq!(runs, 0, "unavailable knowledge must never dispatch");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn workflow_required_handbook_refuses_run_admission_without_approved_revision(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "required-handbook-knowledge").await;
     seed_human_owner(&pool, company_id).await;
+    sqlx::query(
+        "INSERT INTO company_active_model(company_id,model_id,adopted_by) \
+         VALUES($1,'qwen2.5:1.5b','test')",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("adopt company model for handbook admission fixture");
     sqlx::query(
         "UPDATE tasks SET step_policy=jsonb_build_object('handbookKnowledge','required_current') \
          WHERE company_id=$1 AND id=$2",
@@ -174,7 +182,7 @@ async fn workflow_required_handbook_refuses_run_admission_without_approved_revis
         company_id,
         task_id,
         ExecuteTaskWorkerBody {
-            actor: Some("knowledge-worker".into()),
+            actor: Some("owner".into()),
             backend: Some("coding_worker".into()),
             ..Default::default()
         },
@@ -205,7 +213,7 @@ async fn workflow_required_handbook_refuses_run_admission_without_approved_revis
     assert_eq!(runs, 0, "required knowledge must fail before run creation");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn lease_recovery_preserves_captured_knowledge_in_canonical_run(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "knowledge-recovery").await;
     let envelope = knowledge_envelope();

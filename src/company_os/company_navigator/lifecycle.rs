@@ -1392,13 +1392,30 @@ pub(crate) async fn approve_action(
         return Ok(Json(envelope));
     }
     if action.planned.actor.eq_ignore_ascii_case(&admitted.actor) {
-        return Err((
+        let refusal = (
             StatusCode::FORBIDDEN,
             Json(json!({
                 "error": "navigator_action_approval_separation_required",
+                "code": "navigator_action_approval_separation_required",
+                "reason_code": "navigator_action_approval_separation_required",
                 "detail": "the planning principal cannot decide its own action",
             })),
-        ));
+        );
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %action_id, %error, "navigator separation refusal rollback failed");
+        }
+        crate::company_os::http_worker::record_governance_refusal(
+            &state,
+            company_id,
+            &admitted.actor,
+            "navigator_action_approval_refused",
+            SUBJECT_ACTION,
+            action_id.clone(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
     }
     let Some(human_authority) =
         crate::company_os::tool_call_approvals::active_human_decider_authority_tx(

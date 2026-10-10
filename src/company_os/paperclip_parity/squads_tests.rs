@@ -2,17 +2,17 @@
 //! through the HTTP handlers with a real owner principal token.
 
 use axum::{
-    Json,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
+    Json,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-    SquadMemberBody, SquadUpdateBody, add_squad_member, list_squads, remove_squad_member,
-    update_squad,
+    add_squad_member, list_squads, remove_squad_member, update_squad, SquadMemberBody,
+    SquadUpdateBody,
 };
 use crate::company_os::http_api::VerifiedMutationAdmission;
 use crate::console::ConsoleState;
@@ -112,7 +112,7 @@ fn update_body(value: Value) -> Json<SquadUpdateBody> {
     Json(serde_json::from_value(value).expect("squad update body"))
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn squad_patch_updates_fields_keeps_slug_and_is_receipted(pool: PgPool) {
     let fx = fixture(pool.clone(), "squad-patch").await;
 
@@ -224,7 +224,7 @@ async fn squad_patch_updates_fields_keeps_slug_and_is_receipted(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn squad_member_removal_is_soft_receipted_and_hidden_from_listing(pool: PgPool) {
     let fx = fixture(pool.clone(), "squad-member-remove").await;
     add_squad_member(

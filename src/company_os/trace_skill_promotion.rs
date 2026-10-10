@@ -74,7 +74,6 @@ async fn trace_human_approval_guard_tx(
     company_id: Uuid,
     headers: &HeaderMap,
     claimed_actor: &str,
-    default_actor: &str,
 ) -> Result<(String, Option<Value>, Value), (StatusCode, Json<Value>)> {
     super::http_api::lock_mutation_authority_tx(
         tx,
@@ -87,7 +86,6 @@ async fn trace_human_approval_guard_tx(
         company_id,
         headers,
         claimed_actor,
-        default_actor,
     )
     .await?;
     Ok((actor, Some(governance.clone()), governance))
@@ -957,7 +955,7 @@ async fn verify_trace_skill_promotion_inner(
         return Err(no_db());
     };
 
-    let claimed_verifier = clean_actor(body.verifier.as_deref(), "operator");
+    let claimed_verifier = body.verifier.as_deref().unwrap_or("").trim().to_owned();
     let decision = body.decision.trim();
     if !matches!(decision, "approve" | "reject") {
         return Err((
@@ -990,8 +988,7 @@ async fn verify_trace_skill_promotion_inner(
 
     let mut tx = pool.begin().await.map_err(db_err)?;
     let (verifier, auth, governance) =
-        trace_human_approval_guard_tx(&mut tx, company_id, &headers, &claimed_verifier, "operator")
-            .await?;
+        trace_human_approval_guard_tx(&mut tx, company_id, &headers, &claimed_verifier).await?;
     if auth.is_none() {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -1739,7 +1736,7 @@ mod deletion_regression_tests;
 mod rerun_execution_lease_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_launch_claim_does_not_supersede_a_long_running_agent_run(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('trace-long-run','Trace long run') RETURNING id",
@@ -1834,7 +1831,7 @@ mod rerun_execution_lease_tests {
 mod governance_adoption_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rerun_admission_revalidates_token_scope_and_actor_claim(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-rerun-admission','Trace rerun admission') RETURNING id",
@@ -1936,7 +1933,7 @@ mod governance_adoption_tests {
         forged_admission_tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rerun_claim_is_idempotent_and_rejects_a_concurrent_different_task(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('trace-rerun-claim','Trace rerun claim') RETURNING id",
@@ -2072,7 +2069,7 @@ mod governance_adoption_tests {
         completed_reclaim_tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn clean_install_validates_tenant_constraints_and_exposes_violation_audit(
         pool: sqlx::PgPool,
     ) {
@@ -2144,7 +2141,7 @@ mod governance_adoption_tests {
         .expect("read governance integrity migration")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn invalid_legacy_edges_keep_a_committed_audit_surface_before_validation(
         pool: sqlx::PgPool,
     ) {
@@ -2222,7 +2219,7 @@ mod governance_adoption_tests {
         assert_eq!(still_visible, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn same_named_wrong_constraints_are_rejected_instead_of_certified(pool: sqlx::PgPool) {
         remove_dependency_integrity_objects(&pool).await;
         sqlx::raw_sql(
@@ -2244,7 +2241,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn same_named_wrong_supporting_index_is_rejected(pool: sqlx::PgPool) {
         remove_dependency_integrity_objects(&pool).await;
         // Current tenant-scoped task FKs depend on this index; detach every
@@ -2291,7 +2288,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn same_named_wrong_idempotency_index_is_rejected(pool: sqlx::PgPool) {
         sqlx::raw_sql(
             r#"DROP INDEX uq_openapi_execution_idempotency;
@@ -2311,7 +2308,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governance_integrity_upgrade_backfills_live_rerun_claims(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('upgrade-claim','Upgrade Claim') RETURNING id",
@@ -2375,7 +2372,7 @@ mod governance_adoption_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proposal_trace_lookup_database_failure_is_not_reported_as_not_found(
         pool: sqlx::PgPool,
     ) {
@@ -2406,7 +2403,7 @@ mod governance_adoption_tests {
         assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn trace_mutations_require_the_public_trace_promotion_delegation_when_enforced(
         pool: sqlx::PgPool,
     ) {
@@ -2505,7 +2502,7 @@ mod governance_adoption_tests {
         assert_eq!(allowed["governance"]["delegation"]["mode"], "delegated");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proposal_redacts_free_text_before_persistence(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('trace-governance', 'Trace Governance') RETURNING id",
@@ -2618,7 +2615,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn one_successful_task_cannot_promote_a_skill(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-evidence-one','Trace evidence one') RETURNING id",
@@ -2649,23 +2646,11 @@ mod governance_adoption_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let principal_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'operator','owner','active') RETURNING id",
+        let authority = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool, company_id, "operator", "owner",
         )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let token = "hsm_trace_evidence_one_token";
-        sqlx::query(
-            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'operator',$2,'test','company_agent',$3)",
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(token))
-        .bind(principal_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
+        let token = authority.principal_token;
         // The proposer must be a *different* principal from the verifier:
         // activation enforces four-eyes with
         // `trace_skill_separate_verifier_required`, comparing the receipt's
@@ -2708,19 +2693,6 @@ mod governance_adoption_tests {
         .bind(company_id)
         .bind(promotion_id.to_string())
         .bind(proposer_token_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            r#"INSERT INTO company_delegations
-               (company_id,grantor,grantee,action_scope,expires_at,
-                grantor_kind,grantor_id,grantee_kind,grantee_id)
-               VALUES($1,'operator','operator',$2,now()+interval '1 hour',
-                      'company_agent',$3,'company_agent',$3)"#,
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::SCOPE_TRACE_PROMOTION)
-        .bind(principal_id)
         .execute(&pool)
         .await
         .unwrap();
@@ -2981,7 +2953,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_trace_cannot_bypass_rerun_or_overwrite_existing_skill(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('trace-guard', 'Trace Guard') RETURNING id",
@@ -2997,42 +2969,11 @@ mod governance_adoption_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let principal_id = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'operator','owner') RETURNING id",
+        let authority = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool, company_id, "operator", "owner",
         )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let principal_token = "hsm_principal_trace_guard_test";
-        sqlx::query(
-            r#"INSERT INTO company_principal_tokens
-               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
-               VALUES ($1,'operator',$2,'test','company_agent',$3)"#,
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(
-            principal_token,
-        ))
-        .bind(principal_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        // tbh.1 fail-closed default: delegate the promotion scope so the 409
-        // domain fence below is what fires, not the 403 authorization gate.
-        sqlx::query(
-            r#"INSERT INTO company_delegations
-               (company_id,grantor,grantee,action_scope,expires_at,
-                grantor_kind,grantor_id,grantee_kind,grantee_id)
-               VALUES ($1,'operator','operator',$2,now()+interval '1 hour',
-                       'company_agent',$3,'company_agent',$3)"#,
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::SCOPE_TRACE_PROMOTION)
-        .bind(principal_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
+        let principal_token = authority.principal_token;
         let mut headers = HeaderMap::new();
         headers.insert(
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
@@ -3050,6 +2991,15 @@ mod governance_adoption_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let proposer_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'worker','worker','active') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let proposer_token_id: Uuid = sqlx::query_scalar("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'worker',$2,'test','company_agent',$3) RETURNING id")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token("hsm_failed_trace_proposer"))
+            .bind(proposer_id).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,'worker','trace_skill_proposed','trace_skill_promotion',$2,jsonb_build_object('governance',jsonb_build_object('principal_token_id',$3::text)),'medium','system')")
+            .bind(company_id).bind(promotion_id.to_string()).bind(proposer_token_id)
+            .execute(&pool).await.unwrap();
         sqlx::query(
             r#"INSERT INTO company_skills (company_id, slug, name, body, skill_path, source)
                VALUES ($1,'trusted-skill','trusted','trusted body','manual://trusted','manual')"#,
@@ -3075,7 +3025,9 @@ mod governance_adoption_tests {
             }),
         )
         .await;
-        assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+        let refusal = result.unwrap_err();
+        assert_eq!(refusal.0, StatusCode::CONFLICT);
+        assert_eq!(refusal.1 .0["error"], "re-run required before approve");
         let stored: (String, String) = sqlx::query_as(
             "SELECT body, source FROM company_skills WHERE company_id=$1 AND slug='trusted-skill'",
         )
@@ -3094,7 +3046,7 @@ mod governance_adoption_tests {
     /// holds no delegation for `company_os:trace_promotion`, so
     /// `delegated_approval` stays false and only `administrative_verifier`
     /// decides the outcome.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_verify_a_trace_promotion(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies(slug,display_name,metadata)
@@ -3169,10 +3121,7 @@ mod governance_adoption_tests {
         .await
         .expect_err("a model-backed admin carries no trace-promotion approval authority");
         assert_eq!(error.0, StatusCode::FORBIDDEN);
-        assert_eq!(
-            error.1.0["error"],
-            "trace promotion approval requires an owner/admin or an explicit delegated approval scope"
-        );
+        assert_eq!(error.1 .0["code"], "approval_human_membership_required");
 
         let status: String =
             sqlx::query_scalar("SELECT status FROM trace_skill_promotions WHERE id=$1")
@@ -3185,7 +3134,7 @@ mod governance_adoption_tests {
             "the refused decision must not mutate the promotion"
         );
         let refusal_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='trace_skill_promotion_refused' AND payload->'detail'->>'error'='trace promotion approval requires an owner/admin or an explicit delegated approval scope'",
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='trace_skill_promotion_refused' AND payload->'detail'->>'code'='approval_human_membership_required'",
         )
         .bind(company_id)
         .bind(promotion_id.to_string())
@@ -3197,22 +3146,25 @@ mod governance_adoption_tests {
             "the model-backed admin's refusal must be receipted"
         );
 
-        // Positive control: strip the adapter wiring from the identical
-        // admin-titled principal and the same decision now clears the gate.
-        sqlx::query(
-            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        let authority = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "human-admin",
+            "admin",
         )
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
+        let mut human_headers = HeaderMap::new();
+        human_headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            authority.principal_token.parse().unwrap(),
+        );
         let Json(rejected) = verify_trace_skill_promotion(
             State(state),
             Path((company_id, promotion_id)),
-            headers,
+            human_headers,
             Json(VerifyTraceSkillPromotionBody {
                 decision: "reject".into(),
-                verifier: Some("model-admin".into()),
+                verifier: Some("human-admin".into()),
                 notes: None,
                 require_re_run_success: Some(false),
                 regression_eval_run_id: None,
@@ -3223,7 +3175,7 @@ mod governance_adoption_tests {
         assert_eq!(rejected["status"], "rejected");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authenticated_worker_cannot_approve_trace_promotion(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug,display_name) VALUES ('trace-worker-denied','Trace Worker Denied') RETURNING id",

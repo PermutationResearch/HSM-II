@@ -810,7 +810,7 @@ pub(crate) mod tests {
         token
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn projection_ledger_is_idempotent_scoped_stale_and_non_authoritative(pool: PgPool) {
         let artifact = seed_artifact(&pool).await;
         let owner_token = seed_owner(&pool, artifact.company_id).await;

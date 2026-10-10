@@ -1865,7 +1865,7 @@ mod tests {
     /// fallback) and as seeded rows (the source of truth). Drift between them
     /// would show a different catalog depending on migration state, so this
     /// pins them together.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn seeded_builtin_rows_match_the_compile_time_fallback(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('builtin-drift', 'Builtin drift') RETURNING id",
@@ -1878,11 +1878,48 @@ mod tests {
             .await
             .unwrap();
         let statics = connector_templates();
+        let mut expected_keys: Vec<&str> = statics.iter().map(|row| row.key).collect();
+        expected_keys.push("chrome_devtools");
+        expected_keys.sort_unstable();
+        let mut actual_keys: Vec<&str> =
+            rows.iter().map(|row| row.connector_key.as_str()).collect();
+        actual_keys.sort_unstable();
         assert_eq!(
-            rows.len(),
-            statics.len(),
-            "seeded built-in count drifted from the compile-time list"
+            actual_keys, expected_keys,
+            "the base and governed Chrome catalog are complete"
         );
+        let chrome = rows
+            .iter()
+            .find(|row| row.connector_key == "chrome_devtools")
+            .unwrap();
+        assert!(chrome.builtin);
+        assert_eq!(chrome.label, "Chrome DevTools for agents");
+        assert_eq!(chrome.category, "browser");
+        assert_eq!(chrome.provider_key, "chrome_devtools");
+        assert_eq!(chrome.auth_mode, "none");
+        assert_eq!(chrome.native_runtime, "mcp");
+        assert_eq!(chrome.transport, "stdio");
+        assert_eq!(chrome.command.as_deref(), Some("npx"));
+        assert_eq!(chrome.source_version.as_deref(), Some("1.9.0"));
+        assert_eq!(
+            chrome.source_digest.as_deref(),
+            Some("sha256:ad8225630685cf4fe77d81398632059764b6eb6b0adba27cb8bd8255f8bc2c66")
+        );
+        assert_eq!(chrome.trust_state, "trusted");
+        assert_eq!(chrome.auth_state, "not_required");
+        assert_eq!(
+            chrome.args,
+            [
+                "-y",
+                "chrome-devtools-mcp@1.9.0",
+                "--headless",
+                "--isolated",
+                "--no-performance-crux",
+                "--no-usage-statistics",
+                "--redact-network-headers"
+            ]
+        );
+        assert!(chrome.env_refs.is_empty());
         for template in statics {
             let row = rows
                 .iter()
@@ -1961,7 +1998,7 @@ mod tests {
         headers
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn notification_draft_requires_configured_connector_and_stays_disabled(
         pool: sqlx::PgPool,
     ) {
@@ -2144,7 +2181,7 @@ mod tests {
             .contains("ghp_"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn omitted_auth_state_preserves_existing_vault_material(pool: sqlx::PgPool) {
         let _env = credential_env_lock().await;
         std::env::set_var(

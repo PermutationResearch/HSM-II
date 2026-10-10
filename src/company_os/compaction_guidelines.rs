@@ -164,7 +164,7 @@ pub fn replay_rule(pair: &CompactionFailurePair, rule: &GuidelineRule) -> Guidel
         .filter(|line| line.to_lowercase().contains(&pattern))
         .map(|line| Marker {
             kind: rule.kind,
-        evidence: line.chars().take(MAX_EVIDENCE_CHARS).collect(),
+            evidence: line.chars().take(MAX_EVIDENCE_CHARS).collect(),
         })
         .collect();
     let span_inventoried = !markers.is_empty();
@@ -323,10 +323,8 @@ fn bounded_pair_for_patch(
     };
     let mut value = serde_json::to_value(pair)?;
     value["task_id"] = serde_json::json!(bounded_task_id(&pair.task_id));
-    value["expected_keywords"] =
-        serde_json::json!(bounded_keyword_list(&pair.expected_keywords));
-    value["missed_keywords"] =
-        serde_json::json!(bounded_keyword_list(&pair.missed_keywords));
+    value["expected_keywords"] = serde_json::json!(bounded_keyword_list(&pair.expected_keywords));
+    value["missed_keywords"] = serde_json::json!(bounded_keyword_list(&pair.missed_keywords));
     value["failing_step"] = serde_json::json!(bound_text(&pair.failing_step));
     value["compacted_response"] = serde_json::json!(bound_text(&pair.compacted_response));
     value["dropped_spans"] = serde_json::json!(bound_spans(&pair.dropped_spans));
@@ -880,7 +878,7 @@ mod tests {
         assert!(!replay.passed);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn guideline_lifecycle_ingest_replay_apply_rollback(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug, display_name, metadata)
@@ -922,7 +920,7 @@ mod tests {
         assert_eq!(status, "rolled_back");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn serialized_artifact_to_applied_snapshot_changes_admission(pool: PgPool) {
         let company_id = company(&pool, "cg-e2e").await;
         let failure_pair = pair(
@@ -990,7 +988,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn replay_cannot_regress_a_proposal_that_left_proposed(pool: PgPool) {
         let company_id = company(&pool, "cg-regress").await;
         let proposals = ingest_failure_pairs(
@@ -1020,7 +1018,7 @@ mod tests {
         assert_eq!(status, "applied", "status must survive the refused replay");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_duplicate_derived_rule_applies_idempotently_instead_of_stranding(pool: PgPool) {
         let company_id = company(&pool, "cg-dupe").await;
         // Two different failure pairs deriving the SAME (kind, pattern).
@@ -1063,7 +1061,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn applying_records_an_applies_row_so_the_sweep_can_see_it(pool: PgPool) {
         let company_id = company(&pool, "cg-applies").await;
         let proposals = ingest_failure_pairs(
@@ -1094,7 +1092,7 @@ mod tests {
         assert_eq!(evidence["rule_pattern"].as_str().unwrap(), "postgres");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_active_guideline_cannot_be_deleted_out_from_under_its_proposal(pool: PgPool) {
         let company_id = company(&pool, "cg-fk").await;
         let proposals = ingest_failure_pairs(
@@ -1121,7 +1119,7 @@ mod tests {
         assert_eq!(load_active_rules(&pool, company_id).await.unwrap().len(), 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rule_kind_is_constrained_at_the_database(pool: PgPool) {
         let company_id = company(&pool, "cg-kind").await;
         let proposals = ingest_failure_pairs(

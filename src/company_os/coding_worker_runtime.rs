@@ -1736,12 +1736,15 @@ pub(super) fn clone_workspace_for_vendor_run(
             // lineage or content digest. Fail closed instead of binding
             // governed writes to an unattested pre-existing tree.
             return Err(
-                "existing vendor CLI clone cannot be attested; operator cleanup is required"
-                    .into(),
+                "existing vendor CLI clone cannot be attested; operator cleanup is required".into(),
             );
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("vendor CLI clone target cannot be inspected: {error}")),
+        Err(error) => {
+            return Err(format!(
+                "vendor CLI clone target cannot be inspected: {error}"
+            ))
+        }
     }
 
     let canonical_parent_slug = canonical_workspace
@@ -2135,8 +2138,7 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     let mut scratch_cleanup = VendorScratchCleanup::new(scratch_root.clone());
     // The run's own deadline plus a minute for the post-run revoke; within the
     // executor's 65-minute ceiling because the lane TTL is clamped to an hour.
-    let run_capability_ttl_ms =
-        resolve_ttl_ms(|key| std::env::var(key).ok(), VENDOR_VARS) + 60_000;
+    let run_capability_ttl_ms = resolve_ttl_ms(|key| std::env::var(key).ok(), VENDOR_VARS) + 60_000;
     let executor_run_token = match executor
         .register_run(company_id, run_id, &clone_root, run_capability_ttl_ms)
         .await
@@ -3146,9 +3148,9 @@ async fn execute_coding_worker_in_workspace(
 
     // Durable-nudge drain: first tick fires immediately, so guidance parked
     // while the task had no live run is injected at run start, then the seam
-    // is re-checked on a slow cadence. Only steer-capable workers drain —
-    // a nudge to a worker that cannot take a mid-run turn stays pending for
-    // a future attempt instead of being claimed and discarded.
+    // is re-checked on a slow cadence. Only persistence-enabled, steer-capable
+    // workers drain. A nudge to a worker that cannot take a mid-run turn stays
+    // pending for a future attempt instead of being claimed and discarded.
     let mut nudge_poll = tokio::time::interval(std::time::Duration::from_secs(
         super::run_steer::NUDGE_POLL_SECS,
     ));
@@ -3187,8 +3189,27 @@ async fn execute_coding_worker_in_workspace(
                         }
                     }
                 }
-                _ = nudge_poll.tick(), if accepts_steer => {
-                    match super::run_steer::claim_pending_nudges(pool, company_id, task_id, run_id).await {
+                _ = nudge_poll.tick(), if accepts_steer && persist_prompt_delivery => {
+                    let claim = tokio::select! {
+                        biased;
+                        () = cancellation.cancelled() => {
+                            stream_failure = Some("coding_worker: runtime cancellation requested".to_string());
+                            break;
+                        }
+                        result = tokio::time::timeout_at(
+                            deadline,
+                            super::run_steer::claim_pending_nudges(
+                                pool, company_id, task_id, run_id,
+                            ),
+                        ) => match result {
+                            Ok(claim) => claim,
+                            Err(_) => {
+                                stream_failure = Some("coding_worker: run deadline exceeded".to_string());
+                                break;
+                            }
+                        },
+                    };
+                    match claim {
                         Ok(nudges) => {
                             let mut write_failed = false;
                             for nudge in nudges {
@@ -4916,6 +4937,9 @@ esac
         let attempt_id = Uuid::from_u128(0x17);
         let observed_events = Arc::new(Mutex::new(Vec::new()));
         let observed_for_runtime = Arc::clone(&observed_events);
+        // This transport-only fixture deliberately has no database. Its
+        // cancellation bound still lets the runtime own and join cleanup if a
+        // regression tries to cross a durable-storage boundary.
         let result = run_execute_worker_coding_in_workspace_with_runtime(
             &pool,
             task_id,
@@ -4935,7 +4959,7 @@ esac
                     .push(event.kind);
                 Ok(())
             },
-            std::future::pending(),
+            tokio::time::sleep(std::time::Duration::from_secs(5)),
             false,
             false,
         )
@@ -4980,7 +5004,7 @@ esac
                 WorkerLane::Lite,
                 LaneConfig::hardened().with_host_model_binding(Some(test_host_model_binding())),
                 |_| Ok(()),
-                std::future::pending(),
+                tokio::time::sleep(std::time::Duration::from_secs(5)),
                 false,
                 false,
             )
@@ -4995,7 +5019,7 @@ esac
     }
 
     #[cfg(target_os = "macos")]
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn full_process_governed_tool_success_matches_runtime_and_receipt(pool: PgPool) {
         let _env_lock =
             crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
@@ -5093,7 +5117,7 @@ esac
         let channel_principal =
             AttestedAgentPrincipal::from_active_assignment("fixture-agent".to_string())
                 .expect("attested fixture principal");
-        let policy = json!({"tool_policy":{"agent_channel":"allow"}});
+        let policy = json!({"guardrails":{"tool_policy":{"agent_channel":"allow"}}});
         let contract = super::super::effective_guardrails::resolve_admission_contract(
             super::super::effective_guardrails::AdmissionGuardrailEvidence {
                 runtime_composition_digest: "sha256:worker-runtime-fixture",
@@ -5293,7 +5317,7 @@ esac
     }
 
     #[cfg(unix)]
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn production_workspace_resolution_requires_exact_completed_broker_evidence(
         pool: PgPool,
     ) {

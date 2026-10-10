@@ -244,7 +244,7 @@ mod tests {
     use super::*;
     use sqlx::{types::Json as SqlxJson, PgPool};
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn operating_definitions_survive_configuration_replay_without_drift(pool: PgPool) {
         let company_id = Uuid::new_v4();
         sqlx::query(

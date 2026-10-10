@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn external_admission_clears_stale_native_snapshot_before_linked_success(pool: PgPool) {
     let (company_id, task_id) = seed_wake_task(&pool, "external-cross-lane-snapshot-reset").await;
     let bead_id = "hsm-external-cross-lane-snapshot-reset";

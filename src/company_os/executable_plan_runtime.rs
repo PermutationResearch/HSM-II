@@ -2532,17 +2532,17 @@ mod tests {
         assert_eq!(done.output, json!(["first approval", "second approval"]));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_loop_gates_consume_separate_occurrence_approvals(pool: PgPool) {
         assert_each_loop_occurrence_requires_approval(pool, false).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_child_gates_receive_only_the_target_occurrence_approval(pool: PgPool) {
         assert_each_loop_occurrence_requires_approval(pool, true).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn legacy_unscoped_suspension_requires_reconciliation_without_checkpoint(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("legacy-suspend-{}", Uuid::new_v4())).await;
@@ -2598,7 +2598,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn child_suspension_projects_to_the_parent_and_consumes_one_bound_approval(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("child-suspend-{}", Uuid::new_v4())).await;
@@ -2696,7 +2696,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn postgres_executor_resolves_a_registered_child_plan(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("registered-child-{}", Uuid::new_v4())).await;
@@ -2755,7 +2755,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_contract_failure_records_a_terminal_partial_frontier(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("runtime-contract-{}", Uuid::new_v4())).await;
@@ -2854,7 +2854,7 @@ mod tests {
         assert!(checkpoint.completed_node_ids.contains(&settled_key));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn journaled_workspace_plan_records_partial_publish_for_reconciliation(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("journaled-plan-{}", Uuid::new_v4())).await;
@@ -2932,7 +2932,10 @@ mod tests {
         .await
         .expect("plan terminal");
         assert_eq!(terminal.0["workspacePublish"]["mode"], "journaled");
-        assert_eq!(terminal.0["workspacePublish"]["journalKey"], "write-config");
+        assert_eq!(
+            terminal.0["workspacePublish"]["journal_key"],
+            "write-config"
+        );
         assert_eq!(
             terminal.0["workspaceJournalId"],
             journal_identity.journal_id.as_str()
@@ -2953,7 +2956,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn scheduler_recovers_a_published_workspace_receipt_after_task_event_failure(
         pool: PgPool,
     ) {
@@ -3066,7 +3069,7 @@ mod tests {
 
     struct LostEffectOutcome(std::sync::atomic::AtomicUsize);
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn running_plan_restores_settled_steps_after_checkpoint_deletion(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("partial-plan-{}", Uuid::new_v4())).await;
@@ -3157,7 +3160,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn running_plan_never_replays_a_started_effect_without_a_receipt(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("uncertain-plan-{}", Uuid::new_v4())).await;

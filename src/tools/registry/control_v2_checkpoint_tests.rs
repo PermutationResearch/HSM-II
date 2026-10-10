@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn operating_context_rejects_unknown_fields_before_private_checkpoint(pool: sqlx::PgPool) {
     let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     std::env::set_var(

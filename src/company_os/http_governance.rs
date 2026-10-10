@@ -576,7 +576,7 @@ mod governance_boundary_tests {
     }
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn direct_governance_event_redacts_caller_payload_before_persistence(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('gov-boundary-redaction', 'Governance Boundary') RETURNING id",
@@ -650,7 +650,7 @@ mod governance_boundary_tests {
         assert_eq!(stored.0, response["event"]["payload"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn caller_posted_events_are_marked_external_not_system(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('gov-forgery', 'Governance Forgery') RETURNING id",
@@ -721,7 +721,7 @@ mod authority_hardening_tests {
     use super::*;
     use axum::extract::{Path, State};
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn caller_posts_cannot_use_the_receipt_namespace(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('gov-reserved-ns', 'Gov Reserved NS') RETURNING id",
@@ -755,7 +755,7 @@ mod authority_hardening_tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn policy_rules_require_admin_authority_and_leave_receipts(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('policy-rule-auth', 'Policy Rule Auth') RETURNING id",
@@ -859,7 +859,7 @@ mod authority_hardening_tests {
     /// Review finding AG-3: a model-backed agent's `role` is a job title. An
     /// authenticated agent wired to an adapter whose role reads `admin` must not
     /// pass `require_policy_admin_tx`, the gate every policy-rule write uses.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn model_backed_admin_cannot_create_policy_rules(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('policy-rule-model-admin', 'Policy Rule Model Admin') RETURNING id",

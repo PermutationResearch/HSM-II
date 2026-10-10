@@ -1137,14 +1137,13 @@ async fn executor_tool_grant_is_active_for_owner(
                  FROM public.company_worker_environment_leases lease
                  JOIN public.company_worker_environment_lease_tool_grants grant_row
                    ON grant_row.company_id=lease.company_id AND grant_row.lease_id=lease.lease_id
-                 JOIN public.agent_runs_stored run
-                   ON run.company_id=lease.company_id AND run.id=lease.run_id
                 WHERE lease.company_id=$1 AND lease.company_agent_id=$2
                   AND lease.task_id=$3 AND lease.run_id=$4
                   AND lease.dispatch_generation=$5 AND lease.lease_id=$6
                   AND lease.state='active' AND grant_row.tool_key=$7
-                  AND run.company_agent_id=$2 AND run.task_id=$3 AND run.status='running'
-                  AND run.meta->>'dispatch_generation'=$5::text
+                  AND public.company_worker_environment_run_fence_active(
+                      lease.company_id,lease.company_agent_id,lease.task_id,
+                      lease.run_id,lease.dispatch_generation)
            )"#,
     )
     .bind(owner.company_id)

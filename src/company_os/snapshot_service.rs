@@ -548,7 +548,7 @@ mod tests {
 
     /// Frozen state and golden labels are company data: the shared transport
     /// bearer alone must not read them, only a principal of this company may.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_reads_require_a_principal_of_this_company(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool, "snapshot-read").await;
         let other_company_id = seed_company(&pool, "snapshot-read-other").await;
@@ -620,7 +620,7 @@ mod tests {
 
     /// A replay of a snapshot whose run failed must say so; one with no run
     /// has no known outcome. Neither may be reported as a success.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn replay_reports_the_outcome_its_run_reached(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool, "snapshot-replay-outcome").await;
         let failed_run: Uuid = sqlx::query_scalar(

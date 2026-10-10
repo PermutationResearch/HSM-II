@@ -518,7 +518,7 @@ mod security_tests {
         .is_ok());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_access_token_without_refresh_token_fails_closed(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('expired-no-refresh','Expired') RETURNING id",

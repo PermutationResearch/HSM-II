@@ -753,7 +753,7 @@ mod tests {
     use sqlx::PgPool;
     use std::collections::HashSet;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn threshold_history_is_completely_retrievable_without_overlap(pool: PgPool) {
         let company_id = Uuid::new_v4();
         sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'Threshold pages')")
@@ -806,13 +806,9 @@ mod tests {
             .expect("load resilience records");
         tx.commit().await.expect("commit latest crossing read");
         assert_eq!(records.threshold_crossings.len(), 200);
-        let old_active = latest_threshold_crossing(
-            &records,
-            "test-owner",
-            "old-but-active",
-            "v-current",
-        )
-            .expect("registry lookup must not be truncated by the recent history page");
+        let old_active =
+            latest_threshold_crossing(&records, "test-owner", "old-but-active", "v-current")
+                .expect("registry lookup must not be truncated by the recent history page");
         assert_eq!(old_active["distance"], 1.0);
 
         let mut cursor = None;

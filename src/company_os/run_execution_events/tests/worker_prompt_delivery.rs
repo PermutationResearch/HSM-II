@@ -40,7 +40,7 @@ async fn assert_refusal_recorded(pool: &PgPool, company_id: Uuid, task_id: Uuid,
     assert_eq!(count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn legacy_run_event_ingress_refuses_forged_delivery(pool: PgPool) {
     let (company_id, task_id, run_id) = seed_run(&pool, "forged-delivery-v1").await;
     let (headers, admission) = seed_event_admission(&pool, company_id, "caller").await;
@@ -61,7 +61,7 @@ async fn legacy_run_event_ingress_refuses_forged_delivery(pool: PgPool) {
     assert_refusal_recorded(&pool, company_id, task_id, run_id).await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_v2_ingress_refuses_forged_delivery(pool: PgPool) {
     let (company_id, task_id, run_id) = seed_run(&pool, "forged-delivery-v2").await;
     let (headers, admission) = seed_event_admission(&pool, company_id, "caller").await;
@@ -80,7 +80,7 @@ async fn runtime_v2_ingress_refuses_forged_delivery(pool: PgPool) {
     assert_refusal_recorded(&pool, company_id, task_id, run_id).await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn run_event_store_cannot_insert_reserved_delivery_names(pool: PgPool) {
     let (company_id, task_id, run_id) = seed_run(&pool, "forged-delivery-store").await;
     let mut body = test_body(0);

@@ -793,10 +793,10 @@ pub fn plan_operator_turn(signals: &TurnSignals, inputs: PlanInputs<'_>) -> Turn
     } else if signals.repo_or_tech || signals.actionable {
         (
             TurnLane::WorkerLite,
-            if signals.repo_or_tech {
-                "repo_or_system_inspect"
-            } else {
+            if signals.actionable {
                 "actionable_ambiguous"
+            } else {
+                "repo_or_system_inspect"
             },
         )
     } else if inputs.worker_first

@@ -111,7 +111,7 @@ fn approve(verification: ReplayVerificationV1, parent: String) -> ReviewBody {
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn memory_review_replays_evidence_and_rejects_missing_foreign_or_false_proofs(pool: PgPool) {
     let company_id = company(&pool, "memory-review-proof").await;
     let foreign = company(&pool, "memory-review-foreign").await;
@@ -156,7 +156,7 @@ async fn memory_review_replays_evidence_and_rejects_missing_foreign_or_false_pro
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn candidate_commit_is_authenticated_parent_bound_immutable_and_archived(pool: PgPool) {
     let company_id = company(&pool, "memory-review-lifecycle").await;
     let headers = super::super::delegation_posture_tests::delegated_headers(
@@ -310,7 +310,7 @@ async fn candidate_commit_is_authenticated_parent_bound_immutable_and_archived(p
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn forged_human_source_and_agent_patch_remain_candidates(pool: PgPool) {
     let company_id = company(&pool, "memory-forged-human-source").await;
     let headers = super::super::delegation_posture_tests::delegated_headers(
@@ -332,7 +332,7 @@ async fn forged_human_source_and_agent_patch_remain_candidates(pool: PgPool) {
             body: "The model says this is verified".into(),
             scope: "shared".into(),
             source: Some("human".into()),
-            actor: Some("human-owner".into()),
+            actor: Some("memory-worker".into()),
             company_agent_id: None,
             project_id: None,
             tags: vec![],
@@ -397,7 +397,7 @@ async fn forged_human_source_and_agent_patch_remain_candidates(pool: PgPool) {
     assert_eq!(receipts, 2);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn agent_owner_without_human_attestation_cannot_commit_memory(pool: PgPool) {
     let company_id = company(&pool, "memory-review-model-owner").await;
     let headers = super::super::delegation_posture_tests::delegated_headers(
@@ -440,7 +440,7 @@ async fn agent_owner_without_human_attestation_cannot_commit_memory(pool: PgPool
     assert_eq!(published, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn candidate_author_cannot_review_their_own_memory(pool: PgPool) {
     let company_id = company(&pool, "memory-review-self").await;
     let headers = super::super::delegation_posture_tests::delegated_headers(
@@ -476,8 +476,7 @@ async fn candidate_author_cannot_review_their_own_memory(pool: PgPool) {
     );
 }
 
-pub(crate) async fn attest_human(pool: &PgPool, company_id: Uuid) -> Uuid {
-    let actor = "memory-worker";
+pub(crate) async fn attest_human_actor(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
     sqlx::query("UPDATE company_agents SET role='owner' WHERE company_id=$1 AND name=$2")
         .bind(company_id)
         .bind(actor)
@@ -549,4 +548,8 @@ pub(crate) async fn attest_human(pool: &PgPool, company_id: Uuid) -> Uuid {
     .unwrap();
     tx.commit().await.unwrap();
     token_id
+}
+
+pub(crate) async fn attest_human(pool: &PgPool, company_id: Uuid) -> Uuid {
+    attest_human_actor(pool, company_id, "memory-worker").await
 }

@@ -117,11 +117,7 @@ pub(crate) async fn consolidation_tick(pool: &PgPool) -> Result<(), sqlx::Error>
     first_error.map_or(Ok(()), Err)
 }
 
-async fn record_run_error(
-    pool: &PgPool,
-    company_id: Uuid,
-    error: &str,
-) -> Result<(), sqlx::Error> {
+async fn record_run_error(pool: &PgPool, company_id: Uuid, error: &str) -> Result<(), sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     sqlx::query(
         "UPDATE company_memory_consolidation_state SET last_error = $2, updated_at = now() WHERE company_id = $1",
@@ -167,8 +163,8 @@ async fn run_company(pool: &PgPool, company_id: Uuid) -> Result<usize, sqlx::Err
     let Some(last_run_at) = claimed else {
         return Ok(0);
     };
-    let since = last_run_at
-        .unwrap_or_else(|| Utc::now() - chrono::Duration::days(FIRST_RUN_LOOKBACK_DAYS));
+    let since =
+        last_run_at.unwrap_or_else(|| Utc::now() - chrono::Duration::days(FIRST_RUN_LOOKBACK_DAYS));
 
     let rows: Vec<MemoryRow> = sqlx::query_as(
         r#"SELECT m.id, m.scope, m.company_agent_id, m.project_id, m.entity_type, m.entity_id,
@@ -365,7 +361,9 @@ fn task_specification(
         let body: String = body.chars().take(MAX_PARENT_CHARS).collect();
         let entry = format!("\n### {title}\nmemory_id: {id}\n{body}\n");
         if spec.chars().count() + entry.chars().count() > MAX_SPEC_CHARS {
-            spec.push_str("\n(Remaining memories omitted for length; consolidate what is shown.)\n");
+            spec.push_str(
+                "\n(Remaining memories omitted for length; consolidate what is shown.)\n",
+            );
             break;
         }
         spec.push_str(&entry);
@@ -411,7 +409,7 @@ mod tests {
             .expect("count")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn run_records_each_group_once_with_one_task(pool: PgPool) {
         let company_id = seed_company(&pool, "consolidation-run").await;
         seed_memory(&pool, company_id, "Billing owner is Dana", "billing").await;
@@ -431,7 +429,9 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("task");
-        assert!(spec.contains("Billing owner is Dana") && spec.contains("company_memory_consolidate"));
+        assert!(
+            spec.contains("Billing owner is Dana") && spec.contains("company_memory_consolidate")
+        );
 
         // Not due again today.
         assert_eq!(run_company(&pool, company_id).await.expect("second run"), 0);
@@ -443,12 +443,17 @@ mod tests {
             .expect("make due");
         assert_eq!(run_company(&pool, company_id).await.expect("third run"), 0);
         assert_eq!(
-            count(&pool, "SELECT count(*) FROM tasks WHERE company_id = $1", company_id).await,
+            count(
+                &pool,
+                "SELECT count(*) FROM tasks WHERE company_id = $1",
+                company_id
+            )
+            .await,
             1
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn quarantined_consolidation_regains_lineage_on_approval(pool: PgPool) {
         use crate::company_os::memory_arbitrator::{
             consolidate_memory, restore_consolidation_lineage_tx, ConsolidationWriteRequest,

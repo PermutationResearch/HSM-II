@@ -982,8 +982,8 @@ async fn apply_redecompose_tx(
     .bind(parent_task_id)
     .bind(blocked_by_task_id)
     .bind(SqlxJson(json!([
-        { "kind": "replanner", "ref": REDECOMPOSE_REPLACEMENT_MARKER },
-        { "kind": "replaces_task", "ref": failed_task_id.to_string() }
+        { "kind": "replanner", "ref": REDECOMPOSE_REPLACEMENT_MARKER, "role": "advisory" },
+        { "kind": "replaces_task", "ref": failed_task_id.to_string(), "role": "advisory" }
     ])))
     .fetch_one(&mut **tx)
     .await?;
@@ -1183,7 +1183,7 @@ async fn propose_recovery(pool: &PgPool, failed: &FailedTaskRow) -> Result<(), s
     .bind(display_number)
     .bind(failed.task_id)
     .bind(SqlxJson(
-        json!([{ "kind": "replanner", "ref": PROPOSAL_MARKER }]),
+        json!([{ "kind": "replanner", "ref": PROPOSAL_MARKER, "role": "advisory" }]),
     ))
     .fetch_one(&mut *tx)
     .await?;
@@ -1252,7 +1252,7 @@ async fn propose_recovery(pool: &PgPool, failed: &FailedTaskRow) -> Result<(), s
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_run_yields_exactly_one_approval_gated_proposal(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('replanner', 'Replanner') RETURNING id",
@@ -1408,7 +1408,7 @@ mod tests {
         proposal_id
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_proposal_creation_is_deduplicated(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-concurrent").await;
         let (left, right) = tokio::join!(
@@ -1429,7 +1429,7 @@ mod tests {
         assert_eq!(proposals, 1, "concurrent ticks must create one proposal");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approved_recovery_proposal_executes_retry(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-approved-retry").await;
         propose_recovery(&pool, &failed).await.expect("propose");
@@ -1481,7 +1481,7 @@ mod tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approved_redecompose_replaces_atom_and_rewires_graph(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-approved-redecompose").await;
         let prerequisite_id: Uuid = sqlx::query_scalar(
@@ -1550,7 +1550,7 @@ mod tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approved_cancel_downstream_cancels_transitive_branch_only(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-approved-cancel-downstream").await;
         let child_id: Uuid = sqlx::query_scalar(
@@ -1621,7 +1621,7 @@ mod tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn recovery_proposal_events_are_append_only_and_gap_free(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-event-tamper").await;
         propose_recovery(&pool, &failed).await.expect("propose");
@@ -1720,7 +1720,7 @@ mod tests {
         assert_eq!(surviving_events, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_drainers_apply_one_approved_recovery_exactly_once(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-concurrent-drain").await;
         propose_recovery(&pool, &failed).await.expect("propose");
@@ -1751,7 +1751,7 @@ mod tests {
         assert_eq!(evidence, (1, 1));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_execution_lease_is_reclaimed_after_restart(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-restart-reclaim").await;
         propose_recovery(&pool, &failed).await.expect("propose");
@@ -1781,7 +1781,7 @@ mod tests {
         assert_eq!(outbox, ("applied".into(), 2, None));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn transient_execution_error_retries_but_lost_fence_cannot_settle(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-transient-retry").await;
         propose_recovery(&pool, &failed).await.expect("propose");
@@ -1838,7 +1838,7 @@ mod tests {
         assert_eq!(fenced, ("executing".into(), replacement_generation, 2));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_outbox_status_requires_atomic_system_receipt(pool: sqlx::PgPool) {
         let failed = seed_failed_task(&pool, "replanner-terminal-receipt-guard").await;
         propose_recovery(&pool, &failed).await.expect("propose");
@@ -1862,7 +1862,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn historical_proposal_is_backfilled_and_obsoleted_when_parent_is_terminal(
         pool: sqlx::PgPool,
     ) {
@@ -1889,7 +1889,7 @@ mod tests {
         .bind(company_id)
         .bind(parent_id)
         .bind(SqlxJson(
-            json!([{"kind":"replanner","ref":PROPOSAL_MARKER}]),
+            json!([{"kind":"replanner","ref":PROPOSAL_MARKER,"role":"advisory"}]),
         ))
         .fetch_one(&pool)
         .await

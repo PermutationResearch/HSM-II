@@ -210,7 +210,7 @@ async fn settled_outbox_fixture(
     operation_id
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn effective_hold_excludes_live_selection_and_frontier_but_preserves_prior_slate(
     pool: PgPool,
 ) {
@@ -298,7 +298,7 @@ async fn effective_hold_excludes_live_selection_and_frontier_but_preserves_prior
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn admission_flow_counts_direct_and_reconciled_claim_application(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('dynamics-claim-flow','Dynamics Claim Flow') RETURNING id",
@@ -352,7 +352,7 @@ async fn admission_flow_counts_direct_and_reconciled_claim_application(pool: PgP
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn slate_seal_rejects_sparse_candidate_ranks(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('dynamics-sparse-ranks','Dynamics Sparse Ranks') RETURNING id",
@@ -444,7 +444,7 @@ async fn slate_seal_rejects_sparse_candidate_ranks(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn recorded_slates_include_unselected_candidates_replay_once_and_remain_inert(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('dynamics-source','Dynamics Source') RETURNING id",

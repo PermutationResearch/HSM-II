@@ -80,3 +80,69 @@ test("missing required runtime dependencies fail packaging", () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("packaging detaches a traced node_modules alias without changing installed dependencies", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-next-alias-"));
+  try {
+    const app = path.join(root, "app");
+    const standalone = path.join(root, "deployment");
+    const installed = path.join(app, "node_modules");
+    fs.mkdirSync(path.join(installed, "next"), { recursive: true });
+    fs.mkdirSync(standalone);
+    fs.writeFileSync(path.join(app, "package.json"), "{}");
+    fs.writeFileSync(path.join(installed, "next/package.json"), '{"name":"next"}');
+    fs.writeFileSync(path.join(installed, "next/index.js"), "module.exports = 'preserved';");
+    fs.symlinkSync(installed, path.join(standalone, "node_modules"));
+    copyNextRuntime(app, standalone);
+    assert.equal(fs.readFileSync(path.join(installed, "next/index.js"), "utf8"), "module.exports = 'preserved';");
+    assert.equal(fs.lstatSync(path.join(standalone, "node_modules")).isSymbolicLink(), false);
+    fs.rmSync(app, { recursive: true });
+    assert.equal(createRequire(path.join(standalone, "server.js"))("next"), "preserved");
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("packaging refuses to overwrite its installed source", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-next-overlap-"));
+  try {
+    fs.mkdirSync(path.join(root, "node_modules/next"), { recursive: true });
+    fs.writeFileSync(path.join(root, "package.json"), "{}");
+    fs.writeFileSync(path.join(root, "node_modules/next/package.json"), '{"name":"next"}');
+    assert.throws(() => copyNextRuntime(root, root), /overlaps/);
+    assert.ok(fs.existsSync(path.join(root, "node_modules/next/package.json")));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("packaging refuses a deployment inside its installed runtime before creating it", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-next-inside-source-"));
+  try {
+    const installed = path.join(root, "node_modules/next");
+    fs.mkdirSync(installed, { recursive: true });
+    fs.writeFileSync(path.join(root, "package.json"), "{}");
+    fs.writeFileSync(path.join(installed, "package.json"), '{"name":"next"}');
+    const deployment = path.join(installed, "deployment");
+    assert.throws(() => copyNextRuntime(root, deployment), /overlaps/);
+    assert.equal(fs.existsSync(deployment), false);
+    assert.equal(fs.readFileSync(path.join(installed, "package.json"), "utf8"), '{"name":"next"}');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("packaging rejects overlap with another installed application dependency", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-app-dependency-overlap-"));
+  try {
+    const app = path.join(root, "app");
+    const externalNext = path.join(root, "external-next");
+    fs.mkdirSync(path.join(app, "node_modules/helper"), { recursive: true });
+    fs.mkdirSync(externalNext);
+    fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({dependencies:{next:"1",helper:"1"}}));
+    fs.writeFileSync(path.join(externalNext, "package.json"), '{"name":"next"}');
+    fs.symlinkSync(externalNext, path.join(app, "node_modules/next"));
+    const marker = path.join(app, "node_modules/helper/package.json");
+    fs.writeFileSync(marker, '{"name":"helper"}');
+    assert.throws(() => copyNextRuntime(app, app), /overlap/);
+    const nested = path.join(app, "node_modules/helper/deployment");
+    assert.throws(() => copyNextRuntime(app, nested), /overlap/);
+    assert.equal(fs.existsSync(nested), false);
+    assert.equal(fs.readFileSync(marker, "utf8"), '{"name":"helper"}');
+    assert.equal(fs.lstatSync(path.join(app, "node_modules/next")).isSymbolicLink(), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

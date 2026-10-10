@@ -1532,7 +1532,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn live_postgres_gateway_round_trip_is_idempotent_and_receipted(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -1796,7 +1796,7 @@ mod tests {
         assert_eq!(key("t1", "x").len(), "approval:v1:".len() + 64);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn outbound_send_waits_for_a_separate_human_and_consumes_the_grant_once(
         pool: sqlx::PgPool,
     ) {
@@ -1952,7 +1952,7 @@ mod tests {
 
     /// A connector that sends without approval still routes a send to a
     /// person once a running run on the task has read untrusted content.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn outbound_send_on_a_tainted_runs_task_requires_approval(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -2040,7 +2040,7 @@ mod tests {
 
         let run_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta)
-               VALUES($1,$2,'running','claude','{}'::jsonb)
+               VALUES($1,$2,'running','claude','{"task_lifecycle_authority":"none","result_classification":"observational_nonterminal"}'::jsonb)
                RETURNING id"#,
         )
         .bind(company_id)

@@ -724,7 +724,7 @@ async fn activate_runtime_policy_delta(
         ));
     };
     let review_receipt: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT id, (payload->>'reviewer_principal_id')::uuid FROM governance_events
+        r#"SELECT id, (payload->>'reviewer_membership_id')::uuid FROM governance_events
             WHERE company_id=$1 AND action='runtime_policy_delta_reviewed'
               AND subject_type='runtime_policy_delta' AND subject_id=$2
               AND origin='system' AND payload->>'decision'='approve'
@@ -759,31 +759,21 @@ async fn activate_runtime_policy_delta(
     {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"runtime policy reviewer must be distinct from proposer and verifier"})),
+            Json(
+                json!({"error":"runtime policy reviewer must be distinct from proposer and verifier"}),
+            ),
         ));
     }
-    let activator_principal_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
-    )
-    .bind(company_id)
-    .bind(&actor)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    let activator_principal_id = activator_principal_id.ok_or_else(|| {
-        super::promotion_gates::gate_error(
-            "runtime_policy_activator_principal_required",
-            "Activation requires an active authenticated activator principal",
-            json!({}),
-        )
-    })?;
+    let activator_principal_id = human_authority.membership_id;
     if activator_principal_id == proposer_principal_id
         || activator_principal_id == verifier_principal_id
         || activator_principal_id == reviewer_principal_id
     {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"runtime policy activator must be distinct from proposer, verifier, and reviewer"})),
+            Json(
+                json!({"error":"runtime policy activator must be distinct from proposer, verifier, and reviewer"}),
+            ),
         ));
     }
     let baseline = sqlx::query_as::<_, RuntimePolicyBaselineRow>(
@@ -1197,7 +1187,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn best_config_import_is_review_only_and_does_not_replace_live_policy(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('runtime-mapping','Runtime Mapping') RETURNING id",
@@ -1249,7 +1239,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn activation_requires_bound_eval_and_canary_then_rollback_restores_baseline(
         pool: PgPool,
     ) {
@@ -1260,9 +1250,37 @@ mod tests {
         .await
         .unwrap();
         let _ = seed_policy_principal(&pool, company_id, "policy-proposer").await;
-        let _ = seed_policy_principal(&pool, company_id, "policy-verifier").await;
-        let (headers, admission) =
-            seed_policy_principal(&pool, company_id, "policy-activator").await;
+        let verifier = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "policy-verifier",
+            "owner",
+        )
+        .await;
+        let reviewer = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "policy-reviewer",
+            "owner",
+        )
+        .await;
+        let activator = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "policy-activator",
+            "owner",
+        )
+        .await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            activator.principal_token.parse().unwrap(),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: activator.actor,
+            platform_authority: false,
+        };
         let proposer_principal_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM company_agents WHERE company_id=$1 AND name='policy-proposer'",
         )
@@ -1270,13 +1288,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let verifier_principal_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM company_agents WHERE company_id=$1 AND name='policy-verifier'",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let verifier_principal_id = verifier.membership_id;
         let baseline_policy = json!({"prompt_addendum":"baseline"});
         let candidate_policy = json!({"prompt_addendum":"candidate"});
         let baseline_version_id: Uuid = sqlx::query_scalar(
@@ -1318,7 +1330,7 @@ mod tests {
             (
                 "policy-reviewer",
                 "runtime_policy_delta_reviewed",
-                json!({"decision":"approve"}),
+                json!({"decision":"approve","reviewer_membership_id":reviewer.membership_id}),
             ),
         ] {
             sqlx::query(

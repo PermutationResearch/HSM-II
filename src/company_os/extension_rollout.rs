@@ -1439,7 +1439,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admission_canary_promotion_and_exact_rollback_are_atomic(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-lifecycle").await;
         let v1 = seed_trusted_version(&pool, company_id, "1.0.0").await;
@@ -1542,7 +1542,7 @@ mod tests {
         assert_eq!(mismatches, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_promotions_have_exactly_one_cas_winner(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-concurrency").await;
         let v1 = seed_trusted_version(&pool, company_id, "1.0.0").await;
@@ -1706,7 +1706,7 @@ mod tests {
         assert_event_agreement(pool, company_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_double_rollback_has_exactly_one_cas_winner(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-double-rollback").await;
         let (active, predecessor) = seed_promoted_pair(&pool, company_id).await;
@@ -1757,7 +1757,7 @@ mod tests {
         assert_single_active_and_event_agreement(&pool, company_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_rollback_and_promotion_serialize_without_partial_state(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-rollback-promotion").await;
         let (active, predecessor) = seed_promoted_pair(&pool, company_id).await;
@@ -1819,7 +1819,7 @@ mod tests {
         assert_single_active_and_event_agreement(&pool, company_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_readmission_has_one_cas_winner_and_exact_evidence(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-readmission-race").await;
         let provider = seed_trusted_version(&pool, company_id, "1.0.0").await;
@@ -1915,7 +1915,7 @@ mod tests {
         (provider, admitted)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn projection_fails_closed_after_trust_drift_and_global_kill_switch(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-authority-drift").await;
         let (provider, admitted) = seed_projectable_provider(&pool, company_id, evidence()).await;
@@ -1986,7 +1986,7 @@ mod tests {
         assert_event_agreement(&pool, company_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn canary_projection_obeys_exact_window_cohort_and_conformance_boundaries(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-canary-boundaries").await;
         let now = Utc::now();
@@ -2069,7 +2069,7 @@ mod tests {
         assert_event_agreement(&pool, company_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn resolution_receipt_is_bound_to_live_rollout_before_token_mint(pool: PgPool) {
         let company_id = seed_company(&pool, "rollout-routing-token").await;
         let provider = seed_universal_provider(&pool, company_id).await;

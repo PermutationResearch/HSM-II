@@ -554,7 +554,338 @@ pub(crate) async fn append_guarded_tx(
     if body.lane.as_deref() == Some("runtime_event_v2") {
         validate_runtime_event_binding_tx(tx, run_id, company_id, task_id, body).await?;
     }
-    append_insert_tx(tx, run_id, company_id, task_id, body, None).await
+    append_insert_tx(
+        tx,
+        run_id,
+        company_id,
+        task_id,
+        body,
+        None,
+        InsertAuthority::Generic,
+    )
+    .await
+}
+
+/// Opaque host-authored detached delivery observation. Callers can only obtain
+/// one through semantic constructors below; labels, lane, backend, keys, and
+/// digests are never caller supplied.
+pub(crate) struct TrustedDetachedEvent {
+    body: AppendRunEventBody,
+    kind: TrustedDetachedEventKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TrustedDetachedEventKind {
+    Landing,
+    ProviderClaim,
+    QueuedClaim,
+    Acknowledgement,
+}
+
+fn detached_digest(value: &Value) -> String {
+    hsm_api_contract::canonical_input_digest(value)
+}
+
+fn detached_body(
+    kind: TrustedDetachedEventKind,
+    tool_name: Option<String>,
+    payload: Value,
+) -> TrustedDetachedEvent {
+    let (event_type, error_code) = match kind {
+        TrustedDetachedEventKind::Landing => (
+            "tool_result_landed",
+            (payload["status"] == "failed").then_some("detached_tool_failed"),
+        ),
+        TrustedDetachedEventKind::ProviderClaim | TrustedDetachedEventKind::QueuedClaim => {
+            ("tool_result_delivery_claimed", None)
+        }
+        TrustedDetachedEventKind::Acknowledgement => ("tool_result_delivery_acknowledged", None),
+    };
+    TrustedDetachedEvent {
+        kind,
+        body: AppendRunEventBody {
+            event_type: event_type.into(),
+            phase: Some("completed".into()),
+            lane: Some("detached_tool".into()),
+            backend: Some("company_os".into()),
+            model: None,
+            tool_name,
+            duration_ms: None,
+            error_code: error_code.map(str::to_owned),
+            fallback_reason: None,
+            payload: Some(payload),
+        },
+    }
+}
+
+impl TrustedDetachedEvent {
+    pub(crate) fn landing(
+        company_id: Uuid,
+        run_id: Uuid,
+        tool_name: String,
+        session_id: String,
+        call_id: String,
+        turn: u64,
+        result: Value,
+        succeeded: bool,
+    ) -> Result<Self, sqlx::Error> {
+        if tool_name.trim().is_empty() || call_id.trim().is_empty() {
+            return Err(sqlx::Error::Protocol(
+                "detached landing identity is empty".into(),
+            ));
+        }
+        let canonical_session = super::detached_work::agent_chat_session_id(company_id, run_id);
+        if session_id != canonical_session {
+            return Err(sqlx::Error::Protocol(
+                "detached landing session mismatch".into(),
+            ));
+        }
+        let key = format!(
+            "detached-result:{}",
+            detached_digest(&serde_json::json!([session_id, call_id]))
+                .trim_start_matches("sha256:")
+        );
+        Ok(detached_body(
+            TrustedDetachedEventKind::Landing,
+            Some(tool_name),
+            serde_json::json!({
+                "idempotency_key": key,
+                "result_digest": detached_digest(&result),
+                "session_id": session_id,
+                "call_id": call_id,
+                "turn": turn,
+                "status": if succeeded { "succeeded" } else { "failed" },
+                "detached": true,
+                "result": result,
+            }),
+        ))
+    }
+
+    pub(crate) fn provider_claim(
+        landing_event_id: Uuid,
+        session_id: &str,
+        call_id: &str,
+        owner_run_id: Uuid,
+        owner_turn: u64,
+        request: &str,
+        provider_key: &str,
+        operation_id: &str,
+    ) -> Self {
+        detached_body(
+            TrustedDetachedEventKind::ProviderClaim,
+            None,
+            serde_json::json!({
+                "idempotency_key": format!("detached-claim:{landing_event_id}"),
+                "landing_event_id": landing_event_id,
+                "delivery": "provider_dispatch",
+                "session_id": session_id,
+                "call_id": call_id,
+                "owner_run_id": owner_run_id,
+                "owner_turn": owner_turn,
+                "request_digest": detached_digest(&serde_json::json!(request)),
+                "provider_idempotency_key_digest": detached_digest(&serde_json::json!(provider_key)),
+                "operation_id_digest": detached_digest(&serde_json::json!(operation_id)),
+            }),
+        )
+    }
+
+    pub(crate) fn queued_claim(
+        landing_event_id: Uuid,
+        input_id: Uuid,
+        tool_name: Option<String>,
+    ) -> Self {
+        detached_body(
+            TrustedDetachedEventKind::QueuedClaim,
+            tool_name,
+            serde_json::json!({
+                "idempotency_key": format!("detached-claim:{landing_event_id}"),
+                "landing_event_id": landing_event_id,
+                "delivery": "queued_input",
+                "input_id": input_id,
+            }),
+        )
+    }
+
+    pub(crate) fn acknowledgement(landing_event_id: Uuid, session_id: &str, call_id: &str) -> Self {
+        detached_body(
+            TrustedDetachedEventKind::Acknowledgement,
+            None,
+            serde_json::json!({
+                "idempotency_key": format!("detached-ack:{landing_event_id}"),
+                "landing_event_id": landing_event_id,
+                "session_id": session_id,
+                "call_id": call_id,
+            }),
+        )
+    }
+}
+
+async fn validate_trusted_detached_references_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    event: &TrustedDetachedEvent,
+) -> Result<(), sqlx::Error> {
+    let payload = event.body.payload.as_ref().expect("semantic event payload");
+    match event.kind {
+        TrustedDetachedEventKind::Landing => {
+            let expected = super::detached_work::agent_chat_session_id(company_id, run_id);
+            if payload["session_id"].as_str() != Some(expected.as_str()) {
+                return Err(sqlx::Error::Protocol(
+                    "detached landing authority mismatch".into(),
+                ));
+            }
+            Ok(())
+        }
+        TrustedDetachedEventKind::ProviderClaim => {
+            let landing_id = payload["landing_event_id"]
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .ok_or_else(|| {
+                    sqlx::Error::Protocol("provider claim landing reference is invalid".into())
+                })?;
+            let landing: Option<(String, String)> = sqlx::query_as(
+                "SELECT payload->>'session_id',payload->>'call_id' FROM run_execution_events
+                 WHERE company_id=$1 AND run_id=$2 AND id=$3 AND event_type='tool_result_landed'",
+            )
+            .bind(company_id)
+            .bind(run_id)
+            .bind(landing_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if landing.as_ref().is_none_or(|(session, call)| {
+                payload["session_id"].as_str() != Some(session)
+                    || payload["call_id"].as_str() != Some(call)
+            }) {
+                return Err(sqlx::Error::Protocol(
+                    "provider claim landing reference is invalid".into(),
+                ));
+            }
+            if payload["owner_run_id"]
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                != Some(run_id)
+                || payload["request_digest"].as_str().is_none()
+                || payload["provider_idempotency_key_digest"]
+                    .as_str()
+                    .is_none()
+                || payload["operation_id_digest"].as_str().is_none()
+            {
+                return Err(sqlx::Error::Protocol(
+                    "provider claim authority is invalid".into(),
+                ));
+            }
+            Ok(())
+        }
+        TrustedDetachedEventKind::QueuedClaim => {
+            let landing_id = payload["landing_event_id"]
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .ok_or_else(|| {
+                    sqlx::Error::Protocol("queued claim landing reference is invalid".into())
+                })?;
+            let landing_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM run_execution_events WHERE company_id=$1 AND run_id=$2 AND id=$3 AND event_type='tool_result_landed')",
+            ).bind(company_id).bind(run_id).bind(landing_id).fetch_one(&mut **tx).await?;
+            let input_id = payload["input_id"]
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok());
+            let input_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent_chat_inputs
+                 WHERE company_id=$1 AND id=$2 AND actor='agent_chat_completion'
+                   AND kind='tool' AND idempotency_key=$3)",
+            )
+            .bind(company_id)
+            .bind(input_id)
+            .bind(format!("detached-landing:{landing_id}"))
+            .fetch_one(&mut **tx)
+            .await?;
+            if !landing_exists || !input_exists {
+                return Err(sqlx::Error::Protocol(
+                    "queued claim reference is invalid".into(),
+                ));
+            }
+            Ok(())
+        }
+        TrustedDetachedEventKind::Acknowledgement => {
+            let landing_id = payload["landing_event_id"]
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .ok_or_else(|| {
+                    sqlx::Error::Protocol("acknowledgement landing reference is invalid".into())
+                })?;
+            let session = payload["session_id"].as_str().ok_or_else(|| {
+                sqlx::Error::Protocol("acknowledgement session is invalid".into())
+            })?;
+            let call = payload["call_id"]
+                .as_str()
+                .ok_or_else(|| sqlx::Error::Protocol("acknowledgement call is invalid".into()))?;
+            let valid: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM run_execution_events landing JOIN run_execution_events claim
+                 ON claim.company_id=landing.company_id AND claim.run_id=landing.run_id
+                 AND claim.event_type='tool_result_delivery_claimed' AND claim.payload->>'landing_event_id'=landing.id::text
+                 AND claim.payload->>'delivery'='provider_dispatch'
+                 WHERE landing.company_id=$1 AND landing.run_id=$2 AND landing.id=$3
+                   AND landing.event_type='tool_result_landed' AND landing.payload->>'session_id'=$4 AND landing.payload->>'call_id'=$5)",
+            ).bind(company_id).bind(run_id).bind(landing_id).bind(session).bind(call).fetch_one(&mut **tx).await?;
+            if !valid {
+                return Err(sqlx::Error::Protocol(
+                    "acknowledgement claim reference is invalid".into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InsertAuthority {
+    Generic,
+    TrustedDetached,
+}
+
+pub(crate) async fn append_trusted_detached_idempotent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    event: &TrustedDetachedEvent,
+) -> Result<(RunExecutionEventRow, bool), sqlx::Error> {
+    ensure_append_allowed_tx(tx, run_id, company_id, task_id).await?;
+    let body = &event.body;
+    validate_trusted_detached_references_tx(tx, run_id, company_id, event).await?;
+    if let Some(key) = event_idempotency_key(body)? {
+        let existing_id: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT id FROM run_execution_events
+                WHERE company_id=$1 AND run_id=$2
+                  AND payload->>'idempotency_key'=$3"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(existing_id) = existing_id {
+            let row = fetch_run_event_by_id_tx(tx, existing_id).await?;
+            if !run_event_matches_body(&row, body) {
+                return Err(sqlx::Error::Protocol(
+                    RUN_EVENT_IDEMPOTENCY_CONFLICT_CODE.into(),
+                ));
+            }
+            return Ok((row, false));
+        }
+    }
+    let row = append_insert_tx(
+        tx,
+        run_id,
+        company_id,
+        task_id,
+        body,
+        None,
+        InsertAuthority::TrustedDetached,
+    )
+    .await?;
+    Ok((row, true))
 }
 
 fn event_idempotency_key(body: &AppendRunEventBody) -> Result<Option<&str>, sqlx::Error> {
@@ -643,6 +974,9 @@ pub(crate) async fn append_guarded_idempotent_tx(
     body: &AppendRunEventBody,
 ) -> Result<(RunExecutionEventRow, bool), sqlx::Error> {
     ensure_append_allowed_tx(tx, run_id, company_id, task_id).await?;
+    if company_os_api::worker_events::is_host_only_execution_event(&body.event_type) {
+        return Err(sqlx::Error::Protocol("host_only_execution_event".into()));
+    }
     if let Some(key) = event_idempotency_key(body)? {
         let existing_id: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT id FROM run_execution_events
@@ -664,7 +998,16 @@ pub(crate) async fn append_guarded_idempotent_tx(
             return Ok((row, false));
         }
     }
-    let row = append_insert_tx(tx, run_id, company_id, task_id, body, None).await?;
+    let row = append_insert_tx(
+        tx,
+        run_id,
+        company_id,
+        task_id,
+        body,
+        None,
+        InsertAuthority::Generic,
+    )
+    .await?;
     Ok((row, true))
 }
 
@@ -1047,7 +1390,16 @@ pub(crate) async fn append_workflow_tx(
     workflow: &WorkflowEventIdentity,
 ) -> Result<RunExecutionEventRow, sqlx::Error> {
     ensure_append_allowed_tx(tx, run_id, company_id, task_id).await?;
-    append_insert_tx(tx, run_id, company_id, task_id, body, Some(workflow)).await
+    append_insert_tx(
+        tx,
+        run_id,
+        company_id,
+        task_id,
+        body,
+        Some(workflow),
+        InsertAuthority::Generic,
+    )
+    .await
 }
 
 /// Raw sequence allocation and insert. This deliberately has no public or
@@ -1060,10 +1412,13 @@ async fn append_insert_tx(
     task_id: Option<Uuid>,
     body: &AppendRunEventBody,
     workflow: Option<&WorkflowEventIdentity>,
+    authority: InsertAuthority,
 ) -> Result<RunExecutionEventRow, sqlx::Error> {
     // This host observation belongs to task_events at the transport boundary;
     // no generic or runtime-v2 run-event producer may impersonate it.
-    if company_os_api::worker_events::is_host_only_execution_event(&body.event_type) {
+    if !matches!(authority, InsertAuthority::TrustedDetached)
+        && company_os_api::worker_events::is_host_only_execution_event(&body.event_type)
+    {
         return Err(sqlx::Error::Protocol("host_only_execution_event".into()));
     }
     let seq = next_run_seq_for_parent_tx(tx, run_id, company_id, task_id).await?;
@@ -1984,7 +2339,271 @@ mod tests {
         (company_id, task_id, run_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    async fn seed_detached_claim_ref_runs(
+        pool: &PgPool,
+        slug: &str,
+    ) -> (Uuid, Uuid, Uuid, Uuid, Uuid) {
+        let (company_id, task_id, run_id) = seed_run(pool, slug).await;
+        let foreign_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Other run task',2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let foreign_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(foreign_task)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (company_id, task_id, run_id, foreign_task, foreign_run)
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn generic_host_only_exact_replay_is_refused_after_trusted_seed(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "detached-generic-replay").await;
+        let event = TrustedDetachedEvent::landing(
+            company_id,
+            run_id,
+            "read".into(),
+            super::super::detached_work::agent_chat_session_id(company_id, run_id),
+            "call-1".into(),
+            1,
+            json!({"output":"exact"}),
+            true,
+        )
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let (seeded, inserted) = append_trusted_detached_idempotent_tx(
+            &mut tx,
+            run_id,
+            company_id,
+            Some(task_id),
+            &event,
+        )
+        .await
+        .unwrap();
+        assert!(inserted);
+        let replay =
+            append_guarded_idempotent_tx(&mut tx, run_id, company_id, Some(task_id), &event.body)
+                .await;
+        assert!(
+            matches!(replay, Err(sqlx::Error::Protocol(ref message)) if message == "host_only_execution_event")
+        );
+        assert_eq!(seeded.event_type, "tool_result_landed");
+        tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn trusted_detached_landing_append_rejects_target_mismatch(pool: PgPool) {
+        let (company_id, task_id, run_id, _foreign_task, foreign_run) =
+            seed_detached_claim_ref_runs(&pool, "detached-landing-target-mismatch").await;
+        let mut tx = pool.begin().await.unwrap();
+        let landing_b = TrustedDetachedEvent::landing(
+            company_id,
+            foreign_run,
+            "read".into(),
+            super::super::detached_work::agent_chat_session_id(company_id, foreign_run),
+            "call-b".into(),
+            1,
+            json!({"output":"b"}),
+            true,
+        )
+        .unwrap();
+        let landing_b_result = append_trusted_detached_idempotent_tx(
+            &mut tx,
+            run_id,
+            company_id,
+            Some(task_id),
+            &landing_b,
+        )
+        .await;
+        assert!(
+            matches!(landing_b_result, Err(sqlx::Error::Protocol(ref message)) if message == "detached landing authority mismatch")
+        );
+        let inserted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(inserted, 0);
+        tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn trusted_detached_provider_claim_rejects_cross_run_landing(pool: PgPool) {
+        let (company_id, task_id, run_id, foreign_task, foreign_run) =
+            seed_detached_claim_ref_runs(&pool, "detached-provider-cross-run").await;
+        let landing = TrustedDetachedEvent::landing(
+            company_id,
+            run_id,
+            "read".into(),
+            super::super::detached_work::agent_chat_session_id(company_id, run_id),
+            "call-refs".into(),
+            1,
+            json!({"output":"x"}),
+            true,
+        )
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let (landing_row, _) = append_trusted_detached_idempotent_tx(
+            &mut tx,
+            run_id,
+            company_id,
+            Some(task_id),
+            &landing,
+        )
+        .await
+        .unwrap();
+        let foreign_claim = TrustedDetachedEvent::provider_claim(
+            landing_row.id,
+            &super::super::detached_work::agent_chat_session_id(company_id, run_id),
+            "call-refs",
+            foreign_run,
+            1,
+            "request",
+            "provider",
+            "operation",
+        );
+        let result = append_trusted_detached_idempotent_tx(
+            &mut tx,
+            foreign_run,
+            company_id,
+            Some(foreign_task),
+            &foreign_claim,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(sqlx::Error::Protocol(ref message)) if message == "provider claim landing reference is invalid")
+        );
+        let inserted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(foreign_run)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(inserted, 0);
+        tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn trusted_detached_provider_claim_rejects_missing_landing(pool: PgPool) {
+        let (company_id, task_id, run_id, _foreign_task, _foreign_run) =
+            seed_detached_claim_ref_runs(&pool, "detached-provider-missing-landing").await;
+        let mut tx = pool.begin().await.unwrap();
+        let missing_claim = TrustedDetachedEvent::provider_claim(
+            Uuid::new_v4(),
+            &super::super::detached_work::agent_chat_session_id(company_id, run_id),
+            "call-refs",
+            run_id,
+            1,
+            "request",
+            "provider",
+            "operation",
+        );
+        let missing = append_trusted_detached_idempotent_tx(
+            &mut tx,
+            run_id,
+            company_id,
+            Some(task_id),
+            &missing_claim,
+        )
+        .await;
+        assert!(
+            matches!(missing, Err(sqlx::Error::Protocol(ref message)) if message == "provider claim landing reference is invalid")
+        );
+        let inserted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(inserted, 0);
+        tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn trusted_detached_queued_claim_rejects_unrelated_input(pool: PgPool) {
+        let (company_id, task_id, run_id, _foreign_task, _foreign_run) =
+            seed_detached_claim_ref_runs(&pool, "detached-queued-unrelated-input").await;
+        let landing = TrustedDetachedEvent::landing(
+            company_id,
+            run_id,
+            "read".into(),
+            super::super::detached_work::agent_chat_session_id(company_id, run_id),
+            "call-refs".into(),
+            1,
+            json!({"output":"x"}),
+            true,
+        )
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let (landing_row, _) = append_trusted_detached_idempotent_tx(
+            &mut tx,
+            run_id,
+            company_id,
+            Some(task_id),
+            &landing,
+        )
+        .await
+        .unwrap();
+        let thread_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_threads(company_id,actor) VALUES($1,'owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let unrelated = super::super::agent_chat_queue::enqueue_tx(
+            &mut tx,
+            company_id,
+            thread_id,
+            "other_actor",
+            "tool",
+            "unrelated",
+            "other-input",
+        )
+        .await
+        .unwrap();
+        let queued = TrustedDetachedEvent::queued_claim(
+            landing_row.id,
+            unrelated.input_id,
+            Some("read".into()),
+        );
+        let queued_result = append_trusted_detached_idempotent_tx(
+            &mut tx,
+            run_id,
+            company_id,
+            Some(task_id),
+            &queued,
+        )
+        .await;
+        assert!(
+            matches!(queued_result, Err(sqlx::Error::Protocol(ref message)) if message == "queued claim reference is invalid")
+        );
+        let inserted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(inserted, 1);
+        tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn public_turn_event_retries_are_idempotent_and_conflicts_fail_closed(pool: PgPool) {
         let (company_id, _task_id, run_id) = seed_run(&pool, "turn-idempotency").await;
         let state = ConsoleState::new(
@@ -2069,7 +2688,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_role_can_idempotently_append_without_update_privilege(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "runtime-turn-idempotency").await;
         let key = format!("zeron-desktop-turn:{run_id}:0");
@@ -2126,7 +2745,7 @@ mod tests {
         tx.commit().await.expect("commit runtime receipt proof");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn desktop_turn_event_accepts_taskless_run_with_exact_model_receipt(pool: PgPool) {
         let (company_id, _task_id, _seed_run_id) = seed_run(&pool, "desktop-turn-taskless").await;
         let binding = HostModelBinding::host_selected(
@@ -2199,7 +2818,7 @@ mod tests {
         assert_eq!(event.0["effective_model"], "openrouter/stealth/ox-alpha");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn pending_run_events_withhold_payload_and_refuse_new_appends(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "pending-run-events").await;
         append(
@@ -2277,7 +2896,7 @@ mod tests {
         assert_eq!(refused.1 .0["code"], "run_events_settlement_pending");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn run_event_reads_stop_at_the_inclusive_report_boundary(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "run-event-report-range").await;
         for event_type in ["child_step_one", "child_step_two"] {
@@ -2338,7 +2957,7 @@ mod tests {
         assert!(boundary_only.0["events"].as_array().unwrap().is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn transaction_append_helper_rejects_settlement_pending_without_side_effect(
         pool: PgPool,
     ) {
@@ -2375,7 +2994,7 @@ mod tests {
         assert_eq!((event_count, next_seq), (0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn transaction_workflow_append_rejects_settlement_pending_without_side_effect(
         pool: PgPool,
     ) {
@@ -2425,7 +3044,7 @@ mod tests {
         assert_eq!((event_count, next_seq), (0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn settlement_wins_over_a_concurrent_public_event_append(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "pending-run-event-race").await;
         let mut settlement = pool.begin().await.unwrap();
@@ -2490,7 +3109,7 @@ mod tests {
         assert_eq!((events, next_seq), (0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn event_listing_uses_one_snapshot_across_terminal_settlement(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "pending-run-event-read-race").await;
         append(
@@ -2544,6 +3163,7 @@ mod tests {
                 payload: Some(json!({"text":"terminal secret"})),
             },
             None,
+            InsertAuthority::Generic,
         )
         .await
         .unwrap();
@@ -2845,7 +3465,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_run_event_sequence_is_unique_and_gap_free(pool: PgPool) {
         const WRITERS: usize = 24;
         let (company_id, task_id, run_id) = seed_run(&pool, "run-seq-concurrent").await;
@@ -2898,7 +3518,7 @@ mod tests {
         assert_eq!(parent_counter, WRITERS as i64);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn old_run_event_writer_advances_parent_before_new_append(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "run-seq-old-writer").await;
 
@@ -2944,7 +3564,7 @@ mod tests {
         assert_eq!(sequences, vec![1, 2]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn nullable_run_task_binding_distinguishes_present_run_from_missing_run(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('run-seq-unbound','Unbound') RETURNING id",
@@ -2986,7 +3606,7 @@ mod tests {
         assert_eq!(stored_task_id, None);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn run_event_sequence_rejects_wrong_tenant_without_consuming_sequence(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "run-seq-owner").await;
         let other_company_id: Uuid = sqlx::query_scalar(
@@ -3028,7 +3648,7 @@ mod tests {
         assert_eq!(parent_counter, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn caller_owned_transaction_rolls_back_event_and_parent_sequence(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_run(&pool, "run-seq-caller-transaction-rollback").await;
@@ -3060,7 +3680,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mixed_version_run_writers_use_parent_first_order_and_retry_unique_race(pool: PgPool) {
         let (company_id, task_id, run_id) = seed_run(&pool, "run-seq-mixed-lock-order").await;
         let trigger_type: i16 = sqlx::query_scalar(
@@ -3208,12 +3828,33 @@ mod tests {
     /// chained append after the first failed with "runtime event parent_event_id is not an
     /// event in the target run". This proves a second call now succeeds and chains onto the
     /// first event's real `event_id`.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn append_next_runtime_event_chains_onto_the_prior_events_logical_id(pool: PgPool) {
-        let (company_id, task_id, run_id) = seed_run(&pool, "run-next-event-chain").await;
-
+        let (company_id, task_id, _unbound_fixture_run) =
+            seed_run(&pool, "run-next-event-chain").await;
+        let binding = HostModelBinding::host_selected(
+            super::super::host_model_binding::SOURCE_ZERON_SELECTED,
+            "omp",
+            "openrouter/stealth/ox-alpha",
+            "zeron-desktop:test-run-next-event-chain",
+        )
+        .expect("valid immutable test binding");
+        // This desktop event stream is observational and owns no task lifecycle.
+        let mut run_meta = json!({"execution_mode":"worker","task_lifecycle_authority":"none"});
+        binding.attach_to_meta(&mut run_meta);
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,external_system,status,meta) \
+             VALUES($1,$2,'zeron-desktop','running',$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(SqlxJson(run_meta))
+        .fetch_one(&pool)
+        .await
+        .expect("admit immutable model binding for lineage test");
         let first_event_id = Uuid::new_v4();
-        let first_event = minimal_runtime_event(run_id, task_id, first_event_id);
+        let mut first_event = minimal_runtime_event(run_id, task_id, first_event_id);
+        first_event.model_binding = Some(binding.clone());
         let first_row =
             append_next_runtime_event(&pool, run_id, company_id, Some(task_id), &first_event)
                 .await
@@ -3225,7 +3866,8 @@ mod tests {
         );
 
         let second_event_id = Uuid::new_v4();
-        let second_event = minimal_runtime_event(run_id, task_id, second_event_id);
+        let mut second_event = minimal_runtime_event(run_id, task_id, second_event_id);
+        second_event.model_binding = Some(binding);
         let second_row =
             append_next_runtime_event(&pool, run_id, company_id, Some(task_id), &second_event)
                 .await
