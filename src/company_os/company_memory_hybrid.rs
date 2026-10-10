@@ -576,7 +576,7 @@ impl HybridSearchOptions {
         Self {
             mode_key: mode_key.to_string(),
             scope_target,
-            latest_only: false,
+            latest_only: true,
             entity_type: None,
             entity_id: None,
             context_key: None,
@@ -593,6 +593,13 @@ impl HybridSearchOptions {
             hydrate_evidence: true,
             limit: 200,
         }
+    }
+
+    /// Filter current claims by default without treating that implicit safety
+    /// boundary as a caller's request for temporal retrieval. An explicit
+    /// historical timestamp remains both a validity anchor and a routing cue.
+    pub fn effective_valid_at(&self) -> DateTime<Utc> {
+        self.valid_at.unwrap_or_else(Utc::now)
     }
 
     pub fn adaptive_plan(&self, query: &str) -> AdaptiveRetrievalPlan {
@@ -845,6 +852,13 @@ fn bm25_query_index(
 struct Bm25CorpusFingerprint {
     document_count: i64,
     latest_update: Option<DateTime<Utc>>,
+    /// Digest of the ordered eligible member IDs. `document_count` and
+    /// `latest_update` alone cannot distinguish a validity-window turnover
+    /// (entry A expires, entry B activates) that happens without a write
+    /// touching `updated_at`: count stays equal and `max(updated_at)` stays
+    /// identical, so the stale corpus index would be reused and the newly
+    /// valid entry omitted. Hashing the eligible membership closes that hole.
+    membership_digest: Option<String>,
 }
 
 struct Bm25CorpusCacheEntry {
@@ -893,9 +907,14 @@ async fn bm25_corpus_fingerprint(
     company_id: Uuid,
     options: &HybridSearchOptions,
 ) -> Result<Bm25CorpusFingerprint, sqlx::Error> {
-    let (document_count, latest_update): (i64, Option<DateTime<Utc>>) = sqlx::query_as(
+    let (document_count, latest_update, membership_digest): (
+        i64,
+        Option<DateTime<Utc>>,
+        Option<String>,
+    ) = sqlx::query_as(
         r#"SELECT count(*)::bigint,
-                  max(GREATEST(e.updated_at, COALESCE(a.updated_at, e.updated_at)))
+                  max(GREATEST(e.updated_at, COALESCE(a.updated_at, e.updated_at))),
+                  md5(string_agg(e.id::text, ',' ORDER BY e.id))
            FROM company_memory_entries e
            LEFT JOIN memory_artifacts a
                   ON a.id = e.primary_artifact_id AND a.company_id = e.company_id
@@ -928,7 +947,7 @@ async fn bm25_corpus_fingerprint(
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())
     .bind(options.artifact_type.as_deref())
-    .bind(options.valid_at)
+    .bind(options.effective_valid_at())
     .bind(options.document_date_from)
     .bind(options.document_date_to)
     .bind(options.event_date_from)
@@ -938,6 +957,7 @@ async fn bm25_corpus_fingerprint(
     Ok(Bm25CorpusFingerprint {
         document_count,
         latest_update,
+        membership_digest,
     })
 }
 
@@ -994,7 +1014,7 @@ async fn load_bm25_corpus(
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())
     .bind(options.artifact_type.as_deref())
-    .bind(options.valid_at)
+    .bind(options.effective_valid_at())
     .bind(options.document_date_from)
     .bind(options.document_date_to)
     .bind(options.event_date_from)
@@ -1197,7 +1217,7 @@ async fn load_dense_corpus(
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())
     .bind(options.artifact_type.as_deref())
-    .bind(options.valid_at)
+    .bind(options.effective_valid_at())
     .bind(options.document_date_from)
     .bind(options.document_date_to)
     .bind(options.event_date_from)
@@ -1571,7 +1591,7 @@ async fn fts_scored_ids(
         .bind(options.entity_id.as_deref())
         .bind(options.context_key.as_deref())
         .bind(options.artifact_type.as_deref())
-        .bind(options.valid_at)
+        .bind(options.effective_valid_at())
         .bind(options.document_date_from)
         .bind(options.document_date_to)
         .bind(options.event_date_from)
@@ -1641,7 +1661,7 @@ async fn recency_ranked_ids(
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())
     .bind(options.artifact_type.as_deref())
-    .bind(options.valid_at)
+    .bind(options.effective_valid_at())
     .bind(options.document_date_from)
     .bind(options.document_date_to)
     .bind(options.event_date_from)
@@ -1700,7 +1720,7 @@ async fn temporal_ranked_ids(
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())
     .bind(options.artifact_type.as_deref())
-    .bind(options.valid_at)
+    .bind(options.effective_valid_at())
     .bind(options.document_date_from)
     .bind(options.document_date_to)
     .bind(options.event_date_from)
@@ -1761,7 +1781,7 @@ async fn vector_scored_ids(
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())
     .bind(options.artifact_type.as_deref())
-    .bind(options.valid_at)
+    .bind(options.effective_valid_at())
     .bind(options.document_date_from)
     .bind(options.document_date_to)
     .bind(options.event_date_from)
@@ -1824,7 +1844,7 @@ async fn entry_vector_scored_ids(
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())
     .bind(options.artifact_type.as_deref())
-    .bind(options.valid_at)
+    .bind(options.effective_valid_at())
     .bind(options.document_date_from)
     .bind(options.document_date_to)
     .bind(options.event_date_from)
@@ -1905,7 +1925,7 @@ async fn ppr_ranked_ids(
         .bind(options.entity_id.as_deref())
         .bind(options.context_key.as_deref())
         .bind(options.artifact_type.as_deref())
-        .bind(options.valid_at)
+        .bind(options.effective_valid_at())
         .bind(options.document_date_from)
         .bind(options.document_date_to)
         .bind(options.event_date_from)
@@ -2018,6 +2038,8 @@ async fn lazy_community_ranked_ids(
                   is_latest
            FROM company_memory_entries
            WHERE company_id = $1 AND is_latest = true
+             AND (valid_from IS NULL OR valid_from <= COALESCE($10::timestamptz, NOW()))
+             AND (valid_to IS NULL OR valid_to >= COALESCE($10::timestamptz, NOW()))
              AND CASE $2::text
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
@@ -2046,6 +2068,7 @@ async fn lazy_community_ranked_ids(
     .bind(options.artifact_type.as_deref())
     .bind(query)
     .bind(budgets.max_nodes as i64)
+    .bind(options.effective_valid_at())
     .fetch_all(pool)
     .await?;
     if node_rows.is_empty() {
@@ -3504,6 +3527,93 @@ mod tests {
         assert!(!meta.route_plan.channel_enabled(RetrievalChannel::Temporal));
         assert!(!meta.route_plan.channel_enabled(RetrievalChannel::GraphPpr));
         assert!(!meta.route_plan.channel_enabled(RetrievalChannel::Rerank));
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn current_retrieval_refreshes_equal_count_and_update_validity_turnover(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug, display_name) VALUES('corpus-turnover', 'Corpus Turnover') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let turn: DateTime<Utc> =
+            sqlx::query_scalar("SELECT clock_timestamp() + interval '8 seconds'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let old_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_memory_entries(company_id, scope, title, body, is_latest, valid_to)
+               VALUES($1, 'shared', 'Turnover claim A', 'turnover evidence', true, $2) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(turn)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let new_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_memory_entries(company_id, scope, title, body, is_latest, valid_from)
+               VALUES($1, 'shared', 'Turnover claim B', 'turnover evidence', true, $2) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(turn)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let updates: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT updated_at) FROM company_memory_entries WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(updates, 1, "fixture must preserve equal update timestamps");
+
+        // The exact-factual public route uses Full/websearch_or, warming the
+        // BM25 cache. Keep valid_at implicit so both reads share a cache key.
+        let mut options = HybridSearchOptions::for_scope("shared", Uuid::nil());
+        options.intent_override = Some(RetrievalIntent::ExactFactual);
+        options.surface = RetrievalSurface::Full;
+        options.hydrate_evidence = false;
+        options.limit = 10;
+        let (before, _) = hybrid_search_memory_debug(&pool, company_id, "turnover", &options)
+            .await
+            .unwrap();
+        assert_eq!(
+            before.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![old_id]
+        );
+        assert!(
+            Utc::now() < turn,
+            "first retrieval must finish before turnover"
+        );
+
+        // Advance through the real validity boundary without updating either
+        // row. Own and await the wait; fail rather than hanging on a clock skew.
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                if now > turn {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("database clock must cross the validity boundary");
+        let (after, _) = hybrid_search_memory_debug(&pool, company_id, "turnover", &options)
+            .await
+            .unwrap();
+        assert_eq!(
+            after.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![new_id],
+            "current retrieval must replace the expired cached claim with the newly valid claim",
+        );
     }
 
     #[test]

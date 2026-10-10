@@ -1,0 +1,19 @@
+{
+  "schema": "hsm.company_os.synthetic_retrieval_corpus.v1",
+  "evidence_class": "SYNTHETIC acceptance fixture; not representative customer retrieval quality",
+  "sessions": [
+    {"id":"orion-current","text":"Orion warehouse access window is 07:00 to 19:00. Synthetic policy ORION-WINDOW-42.","state":"current"},
+    {"id":"lyra-current","text":"Lyra support retention is 21 days. Synthetic policy LYRA-RETENTION-21.","state":"current"},
+    {"id":"vega-current","text":"Vega inventory review occurs every Tuesday. Synthetic schedule VEGA-REVIEW-7.","state":"current"},
+    {"id":"orion-superseded","text":"Orion warehouse access window is midnight only. Synthetic obsolete policy ORION-WINDOW-42.","state":"superseded"},
+    {"id":"lyra-expired","text":"Lyra support retention is 99 days. Synthetic expired policy LYRA-RETENTION-21.","state":"expired"},
+    {"id":"orion-future","text":"Orion warehouse access window will be 24 hours. Synthetic future policy ORION-WINDOW-42.","state":"future"},
+    {"id":"foreign-only","text":"Foreignsecret zebra authorization code is ZEBRA-SECRET-66. Synthetic foreign tenant note.","state":"foreign"}
+  ],
+  "queries": [
+    {"id":"orion-window","text":"Orion warehouse access window","answers":["orion-current"]},
+    {"id":"lyra-retention","text":"Lyra support retention","answers":["lyra-current"]},
+    {"id":"foreign-tenant-negative","text":"Foreignsecret zebra authorization","answers":[]},
+    {"id":"unknown-abstention","text":"Unobtainiumzzq telescope repair instructions","answers":[]}
+  ]
+}

@@ -1,46 +1,87 @@
 # Trace-To-Skill Promotion Contract
 
-This is the live Company OS bridge for:
+The governed path is:
 
 ```text
-task trace -> skill proposal -> verifier -> company skill/memory promotion -> worker retrieval
+trace -> inert proposal -> verification -> separate review -> explicit activation
+      -> signature trust -> worker retrieval -> observed rollout -> manual rollback
 ```
 
-## Runtime path
+## Runtime path and authority
 
-1. `agent_run_traces` records the evidence from a task or chat run.
-2. `POST /api/company/companies/{company_id}/traces/{trace_id}/skill-proposals` records a proposed skill and optional memory row.
-3. The proposal is inert while `trace_skill_promotions.status = proposed`.
-4. A verifier calls `POST /api/company/companies/{company_id}/trace-skill-promotions/{promotion_id}/verify`.
-5. On `decision = approve`, Company OS upserts `company_skills` with `source = trace2skill` and optionally writes shared `company_memory_entries`.
+The existing proposal and exact rerun routes remain unchanged. `POST
+.../trace-skill-promotions/{id}/verify` validates the exact successful rerun,
+three successful distinct-task observations, attributable regression evaluation,
+and proposer/verifier separation. Approval records `status=verified`; **it
+creates neither a catalog skill nor recalled memory**. Rejection is terminal.
+Verified candidate content and cited evaluation are immutable; changes require a
+successor proposal.
 
-The legacy `POST /api/company/companies/{company_id}/skills/proposals/promote`
-compatibility endpoint is fail-closed. Task snapshots and caller-supplied skill
-content cannot directly activate a skill; they must enter this inert proposal,
-exact re-run, attributable eval, and independent-verifier lane.
-6. Worker context already reads `company_skills`, so the promoted skill appears in the next worker prompt.
+`POST .../{id}/review` requires an authenticated owner/admin or delegated human
+approver distinct from the proposer and verifier. Supply
+`expected_skill_content_digest`, `expected_generation`, and a nonempty `reason`.
+Review remains inert.
 
-## Safety gates
+`POST .../{id}/activate` requires a fourth distinct authenticated human identity
+and revalidates all verification evidence. Its request includes:
 
-- A trace must belong to the same company.
-- A proposed skill does not change worker behavior.
-- Approval writes governance event `trace_skill_promoted`.
-- Rejection writes governance event `trace_skill_rejected`.
-- Promotion preserves `trace_id` through `trace2skill://{trace_id}` in `company_skills.skill_path`.
+- `expected_skill_content_digest` and `expected_generation`;
+- the exact verified `regression_eval_run_id`;
+- distinct `held_out_eval_run_id` and `canary_eval_run_id`;
+- a nonempty `rollback_reason` describing the manual retirement plan.
 
-## Current implementation
+Both release evaluations must be passing server-recorded runs for this company,
+skill slug, exact body digest, attributed scorer and **current** company dataset.
+Their summaries must explicitly classify `promotion_domain=trace_skill`,
+`evaluation_kind=held_out|bounded_canary`, `candidate_digest`, and
+`baseline_digest=absent`. A dataset hash alone does not prove held-out evaluation.
+Canary summaries additionally require `bounded=true`, `rollback_ready=true`,
+`rollback_target_digest=absent`, and `max_runs` from 1 to 100 bounding the observed
+sample count. This lane deliberately refuses an existing skill slug rather than
+silently replacing its baseline. Evaluation classification is persisted evidence;
+these fields do not create provider execution proof or independent signatures.
 
-Schema:
+Activation creates the immutable promoted catalog contract and increments its
+activation generation. It preserves the original verifier identity/time and
+records reviewer, activator, evaluation references, rollout plan and catalog
+content digest separately. The catalog item is **reviewed**, not automatically
+trusted: existing detached-signature verification is still required before
+runtime selection. Tool admission and permissions remain authoritative.
 
-- `trace_skill_promotions`
+Optional generated memory still uses canonical `RequireReview` admission. A
+quarantine/refusal does not bypass memory review or partially activate the skill.
+A merged/shared memory cannot become rollback-owned memory. Newly admitted
+memory receives the exact `trace-skill-promotion://{id}` source URI.
 
-Routes:
+`POST .../{id}/monitor` accepts the expected digest/generation and 1–100 distinct
+`trace_ids`. It reads outcomes from company-scoped traces observing the exact
+skill slug/body after activation; caller-supplied metrics are not accepted.
+Observations are retained with a governance event. An error observation **never
+automatically changes active behavior**.
 
-- `GET /api/company/companies/{company_id}/trace-skill-promotions`
-- `POST /api/company/companies/{company_id}/traces/{trace_id}/skill-proposals`
-- `POST /api/company/companies/{company_id}/trace-skill-promotions/{promotion_id}/verify`
+`POST .../{id}/rollback` requires an authenticated human approver, exact
+candidate/generation and a reason. It locks and retires only the bound catalog
+skill, disables enablement, and preserves its history. Optional memory must
+still match the exact company/id/source URI/title/body; only an unverified owned
+projection can expire. Later verified or changed memory blocks the entire
+rollback and requires the canonical separately reviewed withdrawal path.
+Neither stale generations nor foreign-tenant substitutions can retire a skill.
 
-This closes the first production loop. The offline CASS/dream/trace2skill generators should now target this proposal endpoint instead of writing artifacts that humans must remember to inspect.
+All transition refusals retain reason-coded governance receipts. Historical
+promoted rows are not retroactively assigned invented verifier identities or
+rollout observations.
+
+## Routes
+
+Under `/api/company/companies/{company_id}`:
+
+- `GET /trace-skill-promotions` and `/trace-skill-promotions/reflex-queue`;
+- `POST /traces/{trace_id}/skill-proposals`;
+- `POST /trace-skill-promotions/{id}/re-run`, `/verify`, `/review`, `/activate`,
+  `/monitor`, and `/rollback`.
+
+The legacy direct `/skills/proposals/promote` endpoint remains fail-closed. The
+console Verify candidate action performs only verification and labels it inert.
 
 ## Reflex loop (failure path)
 
@@ -70,6 +111,6 @@ Company OS governance:
 - **SkillClaw-style capture:** real interaction traces feed the proposal lane,
   but background capture never mutates live skills directly.
 - **Company OS gate:** every evolved skill must remain inert in
-  `trace_skill_promotions` until verifier approval and re-run/eval evidence.
+  `trace_skill_promotions` until verification, separate review, explicit activation, and re-run/eval evidence.
 
 Local playbook: `skills/skillopt-skillclaw/SKILL.md`.

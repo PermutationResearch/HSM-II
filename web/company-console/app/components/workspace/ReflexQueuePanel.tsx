@@ -71,8 +71,8 @@ export function ReflexQueuePanel({ apiBase, companyId }: Props) {
         <div>
           <CardTitle className="text-base">Reflex queue</CardTitle>
           <CardDescription>
-            Failed run → trace + skill snapshot → proposed patch → re-run → approve promotes to{" "}
-            <code className="text-xs">company_skills</code>.
+            Failed run → trace + skill snapshot → proposed patch → re-run → verify.
+            Verification leaves the proposal inactive; separate review and activation are required.
           </CardDescription>
         </div>
         <Button type="button" variant="outline" size="sm" disabled={isFetching} onClick={() => void refetch()}>
@@ -152,7 +152,7 @@ export function ReflexQueuePanel({ apiBase, companyId }: Props) {
                   onClick={() => void approve(item).catch(() => undefined)}
                 >
                   {verifyMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                  Approve
+                  Verify candidate
                 </Button>
                 <Button
                   type="button"

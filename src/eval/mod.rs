@@ -155,3 +155,6 @@ pub use tasks::{
     load_eval_suite, suite_council_vs_single, suite_memory_retrieval, suite_tool_routing, EvalTask,
 };
 pub use trace::{BeliefRankEntry, HsmTurnTrace, RankedContextResult};
+
+#[cfg(test)]
+mod company_os_retrieval_acceptance;

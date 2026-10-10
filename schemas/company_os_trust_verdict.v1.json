@@ -10,9 +10,68 @@
     "schema": { "const": "hsm.company_os.trust_verdict.v1" },
     "execution_integrity": { "$ref": "#/$defs/executionAxis" },
     "outcome_quality": { "$ref": "#/$defs/qualityAxis" },
-    "recommendation": { "type": "string", "minLength": 1 }
+    "recommendation": { "type": "string", "minLength": 1 },
+    "quality_evidence": { "$ref": "#/$defs/qualityEvidenceBinding" }
   },
   "$defs": {
+    "qualityEvidenceBinding": {
+      "type": "object",
+      "description": "Recorded quality evidence binding. Null or an absent binding means unknown; clients must not infer freshness.",
+      "required": [
+        "evaluated_at",
+        "expires_at",
+        "eval_run_id",
+        "scorer_version",
+        "dataset_content_hash",
+        "instrument_verified",
+        "freshness_verified"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "evaluated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eval_run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scorer_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dataset_content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instrument_verified": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "freshness_verified": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
     "evidenceRef": {
       "type": "object",
       "required": ["kind", "id"],

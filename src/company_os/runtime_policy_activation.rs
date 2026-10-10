@@ -22,6 +22,8 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 
+mod monitor;
+
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct ActiveRuntimePolicy {
     pub(crate) id: Uuid,
@@ -32,6 +34,10 @@ pub struct ActiveRuntimePolicy {
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        .route(
+            "/api/company/companies/:company_id/runtime-policy/versions/:version_id/monitor",
+            post(monitor::monitor_runtime_policy_version),
+        )
         .route(
             "/api/company/companies/:company_id/runtime-policy/active",
             get(get_active_runtime_policy),
@@ -490,6 +496,10 @@ struct RollbackPolicyBody {
     _actor: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    expected_candidate_digest: String,
+    #[serde(default)]
+    expected_baseline_digest: String,
 }
 
 pub(crate) async fn active_runtime_policy(
@@ -570,7 +580,11 @@ async fn get_active_runtime_policy(
         .and_then(|row| row.get("policy"))
         .map(runtime_policy_digest)
         .unwrap_or_else(no_active_policy_digest);
+    let rollback_binding = active_runtime_policy.as_ref().and_then(|row| {
+        Some(json!({"version_id":row.get("id")?, "expected_candidate_digest":active_runtime_policy_digest, "expected_baseline_digest":row.pointer("/evidence/rollback/target_digest")?}))
+    });
     Ok(Json(json!({
+        "rollback_binding":rollback_binding,
         "active_runtime_policy":active_runtime_policy,
         "active_runtime_policy_digest":active_runtime_policy_digest,
         "worker_context": "active policy metadata is injected into execute-worker prompts",
@@ -867,7 +881,9 @@ async fn activate_runtime_policy_delta(
             rollback_plan_present: rollback_plan_present(&body.rollback_plan),
         },
     )?;
+    let rollout_plan = monitor::freeze_criteria_tx(&mut tx, company_id).await?;
     let activation_evidence = json!({
+        "rollout":rollout_plan,
         "schema":"hsm.company_os.runtime_policy_activation.v1",
         "effect_class":effect_class,
         "required_authority":required_authority,
@@ -955,6 +971,40 @@ async fn rollback_runtime_policy_version(
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RollbackPolicyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let refusal_actor = admission.actor.clone();
+    let result = rollback_runtime_policy_version_inner(
+        State(st.clone()),
+        headers,
+        Path((company_id, version_id)),
+        Extension(admission),
+        Json(body),
+    )
+    .await;
+    if let Err((status, Json(error))) = &result {
+        if status.is_client_error() {
+            super::http_worker::record_governance_refusal(
+                &st,
+                company_id,
+                &refusal_actor,
+                "runtime_policy_rollback_refused",
+                "runtime_policy_version",
+                version_id.to_string(),
+                *status,
+                error,
+            )
+            .await;
+        }
+    }
+    result
+}
+
+async fn rollback_runtime_policy_version_inner(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Path((company_id, version_id)): Path<(Uuid, Uuid)>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<RollbackPolicyBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -964,25 +1014,47 @@ async fn rollback_runtime_policy_version(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("operator rollback");
+        .ok_or_else(|| {
+            super::promotion_gates::gate_error(
+                "runtime_policy_rollback_reason_required",
+                "An attributable human rollback reason is required",
+                json!({}),
+            )
+        })?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
     admission.require_company(company_id)?;
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_POLICY,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
-        super::work_package_governance::SCOPE_POLICY,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let target: Option<(SqlxJson<Value>,)> = sqlx::query_as(
-        r#"SELECT evidence FROM runtime_policy_versions
+    let human = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(db_err)?
+    .ok_or_else(super::tool_call_approvals::human_membership_required)?;
+    if let Some(refusal) = super::agent_oversight::effect_authority_refusal(
+        "identity_or_permission_change",
+        &human.role,
+        "rolling back an active runtime policy",
+    ) {
+        return Err(refusal);
+    }
+    let target: Option<(SqlxJson<Value>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT evidence,policy FROM runtime_policy_versions
             WHERE id=$1 AND company_id=$2 AND is_active=true
             FOR UPDATE"#,
     )
@@ -991,17 +1063,57 @@ async fn rollback_runtime_policy_version(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
-    let Some((target_evidence,)) = target else {
+    let Some((target_evidence, target_policy)) = target else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error": "active runtime policy version not found"})),
         ));
     };
+    let candidate_digest = runtime_policy_digest(&target_policy.0);
+    let baseline_digest = target_evidence
+        .0
+        .pointer("/rollback/target_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            super::promotion_gates::gate_error(
+                "runtime_policy_rollback_baseline_unbound",
+                "Activation lacks an exact baseline digest",
+                json!({}),
+            )
+        })?;
+    if candidate_digest != body.expected_candidate_digest
+        || baseline_digest != body.expected_baseline_digest
+    {
+        return Err(super::promotion_gates::gate_error(
+            "runtime_policy_rollback_generation_changed",
+            "Expected candidate/baseline must match this active immutable generation",
+            json!({}),
+        ));
+    }
     let rollback_target_version_id = target_evidence
         .0
         .pointer("/rollback/target_version_id")
         .and_then(Value::as_str)
         .and_then(|value| Uuid::parse_str(value).ok());
+    let recomputed_baseline = if let Some(id) = rollback_target_version_id {
+        let policy: Option<SqlxJson<Value>> = sqlx::query_scalar("SELECT policy FROM runtime_policy_versions WHERE company_id=$1 AND id=$2 AND is_active=false AND rolled_back_at IS NULL FOR UPDATE").bind(company_id).bind(id).fetch_optional(&mut *tx).await.map_err(db_err)?;
+        policy.map(|p| runtime_policy_digest(&p.0)).ok_or_else(|| {
+            super::promotion_gates::gate_error(
+                "runtime_policy_rollback_target_unavailable",
+                "The exact original baseline is not restorable",
+                json!({}),
+            )
+        })?
+    } else {
+        no_active_policy_digest()
+    };
+    if recomputed_baseline != baseline_digest {
+        return Err(super::promotion_gates::gate_error(
+            "runtime_policy_rollback_baseline_changed",
+            "Original baseline content no longer matches activation",
+            json!({}),
+        ));
+    }
     let affected = sqlx::query(
         r#"UPDATE runtime_policy_versions
            SET is_active = false, rolled_back_at = now(), rollback_reason = $1
@@ -1050,6 +1162,9 @@ async fn rollback_runtime_policy_version(
     .bind(SqlxJson(super::work_package_governance::with_governance(
         json!({
             "reason":reason,
+            "human_identity_id":human.human_identity_id,
+            "candidate_digest":candidate_digest,
+            "baseline_digest":baseline_digest,
             "restored_runtime_policy_version_id":restored_version_id,
             "restored_bootstrap_no_policy":restored_version_id.is_none(),
         }),
@@ -1184,6 +1299,56 @@ mod tests {
         assert_eq!(
             mapped.receipt["unmapped_eval_only_fields"],
             json!(["context_top_k", "inject_memory_context"])
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn stale_rollout_window_is_unknown_even_when_scores_pass(pool: PgPool) {
+        let company: Uuid = sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES('stale-rollout','Stale Rollout') RETURNING id").fetch_one(&pool).await.unwrap();
+        let human = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool, company, "observer", "owner",
+        )
+        .await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            human.principal_token.parse().unwrap(),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id: company,
+            actor: human.actor,
+            platform_authority: false,
+        };
+        sqlx::query("INSERT INTO company_eval_kill_criteria(company_id,label,metric,comparator,threshold,window_n,scorer_version) VALUES($1,'score floor','mean_score','lt',0.7,1,'frozen-scorer')").bind(company).execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let plan = monitor::freeze_criteria_tx(&mut tx, company).await.unwrap();
+        tx.commit().await.unwrap();
+        let policy = json!({"prompt_addendum":"stable candidate"});
+        let candidate = runtime_policy_digest(&policy);
+        let baseline = no_active_policy_digest();
+        let version:Uuid=sqlx::query_scalar("INSERT INTO runtime_policy_versions(company_id,version,title,policy,evidence,activated_by,is_active,activated_at) VALUES($1,'old','Old',$2,$3,'observer',true,now()-interval '48 hours') RETURNING id")
+            .bind(company).bind(SqlxJson(policy)).bind(SqlxJson(json!({"rollout":plan,"rollback":{"target_version_id":null,"target_digest":baseline}}))).fetch_one(&pool).await.unwrap();
+        let dataset: String = sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+            .bind(company)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO company_eval_runs(company_id,candidate,scorer_version,n_tasks,mean_score,passed,summary,dataset_content_hash,finished_at) VALUES($1,$2,'frozen-scorer',1,0.9,true,$3,$4,now()-interval '25 hours')")
+            .bind(company).bind(&candidate).bind(SqlxJson(json!({"promotion_domain":"runtime_policy","evaluation_kind":"rollout","candidate_digest":candidate,"baseline_digest":baseline,"runtime_policy_version_id":version}))).bind(dataset).execute(&pool).await.unwrap();
+        let result=monitor::monitor_runtime_policy_version(State(ConsoleState::new(std::path::PathBuf::from("/tmp/stale-rollout"),Some(pool.clone()))),headers,Path((company,version)),Extension(admission),Json(serde_json::from_value(json!({"expected_candidate_digest":candidate,"expected_baseline_digest":baseline})).unwrap())).await.unwrap().0;
+        assert_eq!(result["state"], "unknown");
+        let observation: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT observations FROM runtime_policy_rollout_observations WHERE id=$1",
+        )
+        .bind(Uuid::parse_str(result["observation_id"].as_str().unwrap()).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(observation.0["criteria"][0]["window_fresh"], false);
+        assert_eq!(
+            observation.0["criteria"][0]["observed_values"],
+            json!([0.9]),
+            "a passing but stale actual evaluation must not clear the rollout"
         );
     }
 
@@ -1412,6 +1577,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO company_eval_kill_criteria(company_id,label,metric,comparator,threshold,window_n,scorer_version) VALUES($1,'candidate quality floor','mean_score','lt',0.7,1,'test-scorer-v1')").bind(company_id).execute(&pool).await.unwrap();
         let activated = activate_runtime_policy_delta(
             State(state.clone()),
             Path((company_id, delta_id)),
@@ -1443,6 +1609,101 @@ mod tests {
             stored_gate.0["rollback"]["target_version_id"],
             baseline_version_id.to_string()
         );
+        let observed = monitor::monitor_runtime_policy_version(
+            State(state.clone()), headers.clone(), Path((company_id,candidate_version_id)), Extension(admission.clone()),
+            Json(serde_json::from_value(json!({"expected_candidate_digest":candidate_digest,"expected_baseline_digest":baseline_digest})).unwrap()),
+        ).await.expect("missing rollout outcomes are recorded as unknown").0;
+        assert_eq!(observed["state"], "unknown");
+        let rollout_run: Uuid = sqlx::query_scalar("INSERT INTO company_eval_runs(company_id,candidate,scorer_version,n_tasks,mean_score,passed,summary,dataset_content_hash) VALUES($1,$2,'test-scorer-v1',1,0.1,false,$3,$4) RETURNING id")
+            .bind(company_id).bind(&candidate_digest).bind(SqlxJson(json!({"promotion_domain":"runtime_policy","evaluation_kind":"rollout","candidate_digest":candidate_digest,"baseline_digest":baseline_digest,"runtime_policy_version_id":candidate_version_id}))).bind(&dataset_hash).fetch_one(&pool).await.unwrap();
+        let firing = monitor::monitor_runtime_policy_version(
+            State(state.clone()),headers.clone(),Path((company_id,candidate_version_id)),Extension(admission.clone()),
+            Json(serde_json::from_value(json!({"expected_candidate_digest":candidate_digest,"expected_baseline_digest":baseline_digest})).unwrap()),
+        ).await.expect("actual persisted rollout regression flags the generation").0;
+        assert_eq!(firing["state"], "firing");
+        let observed_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT evaluation_run_ids FROM runtime_policy_rollout_observations WHERE id=$1",
+        )
+        .bind(Uuid::parse_str(firing["observation_id"].as_str().unwrap()).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(observed_ids, vec![rollout_run]);
+        let still_active: bool =
+            sqlx::query_scalar("SELECT is_active FROM runtime_policy_versions WHERE id=$1")
+                .bind(candidate_version_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            still_active,
+            "firing criteria cannot automatically revert live policy"
+        );
+        sqlx::query("UPDATE company_eval_kill_criteria SET threshold=0.01 WHERE company_id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let frozen_firing = monitor::monitor_runtime_policy_version(State(state.clone()),headers.clone(),Path((company_id,candidate_version_id)),Extension(admission.clone()),Json(serde_json::from_value(json!({"expected_candidate_digest":candidate_digest,"expected_baseline_digest":baseline_digest})).unwrap())).await.unwrap().0;
+        assert_eq!(
+            frozen_firing["state"], "firing",
+            "editing current criteria must not rewrite activation's frozen revision"
+        );
+        let changed_content =
+            sqlx::query("UPDATE runtime_policy_versions SET policy='{}'::jsonb WHERE id=$1")
+                .bind(baseline_version_id)
+                .execute(&pool)
+                .await;
+        assert!(
+            changed_content.is_err(),
+            "recorded baseline content is immutable"
+        );
+        let (agent_headers, agent_admission) =
+            seed_policy_principal(&pool, company_id, "model-owner").await;
+        let denied_agent = rollback_runtime_policy_version(
+            State(state.clone()),
+            agent_headers,
+            Path((company_id, candidate_version_id)),
+            Extension(agent_admission),
+            Json(RollbackPolicyBody {
+                _actor: None,
+                reason: Some("model asks to revert".into()),
+                expected_candidate_digest: candidate_digest.clone(),
+                expected_baseline_digest: baseline_digest.clone(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied_agent.0, StatusCode::FORBIDDEN);
+        let agent_receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='runtime_policy_rollback_refused' AND subject_id=$2").bind(company_id).bind(candidate_version_id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            agent_receipts, 1,
+            "agent refusal must retain a durable receipt"
+        );
+        let stale = rollback_runtime_policy_version(
+            State(state.clone()),
+            headers.clone(),
+            Path((company_id, candidate_version_id)),
+            Extension(admission.clone()),
+            Json(RollbackPolicyBody {
+                _actor: None,
+                reason: Some("human saw regression".into()),
+                expected_candidate_digest: candidate_digest.clone(),
+                expected_baseline_digest: no_active_policy_digest(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(stale.0.is_client_error());
+        assert_eq!(
+            stale.1 .0["error"],
+            "runtime_policy_rollback_generation_changed"
+        );
+        let stale_receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='runtime_policy_rollback_refused' AND subject_id=$2").bind(company_id).bind(candidate_version_id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            stale_receipts, 2,
+            "stale baseline refusal must retain a durable receipt"
+        );
         let rolled_back = rollback_runtime_policy_version(
             State(state),
             headers,
@@ -1451,6 +1712,8 @@ mod tests {
             Json(RollbackPolicyBody {
                 _actor: None,
                 reason: Some("canary regression".into()),
+                expected_candidate_digest: candidate_digest.clone(),
+                expected_baseline_digest: baseline_digest.clone(),
             }),
         )
         .await

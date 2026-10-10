@@ -1067,6 +1067,8 @@ export type HsmCompanyConnector = {
 };
 
 export type HsmConnectorTemplate = {
+  support_class?: "core" | "supported_optional" | "preview" | "unavailable";
+  support_reason?: string;
   key: string;
   label: string;
   category: string;
