@@ -9,7 +9,7 @@
 
 **Tech stack:** Rust/Axum/sqlx/PostgreSQL; `company-os-world` Lisp evaluator; Node scripts; Beads `br` and `bv`; Pi Durable/SQLite/Cloudflare local workerd; Company Console and Zeron.
 
-**Status:** Backend implementation and PostgreSQL acceptance passed on 2026-10-10 (6 repair tests, 24 existing HTTP tests, fault probes and claim recovery proof). Console browser acceptance passed. Full native build/UI smoke is in progress. Unattended Pi wake authorization and production enrollment/deployment remain pending.
+**Status:** Backend implementation and PostgreSQL acceptance passed on 2026-10-10 (6 repair tests, 24 existing HTTP tests, fault probes and claim recovery proof). Console browser acceptance passed. Full native build and isolated native UI smoke passed (synthetic API, no production review). Unattended Pi wake authorization and production enrollment/deployment remain pending.
 
 ---
 
@@ -643,4 +643,4 @@ candidate; a dependency-only disappearance is not repair success. Each retained
 occurrence is checked, up to the explicit resource limits; exceeding the limits
 pauses with a visible refusal rather than silently dropping examples.
 
-Verification evidence is recorded in `artifacts/world-repair/VERIFICATION.md`; the full native build/UI and destination-authorized Pi/production rollout remain pending.
+Backend, Console, and native build/UI evidence is recorded in `artifacts/world-repair/VERIFICATION.md`. Episode-specific destination-authorized Pi dispatch and production rollout remain on HOLD.

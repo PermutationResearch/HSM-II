@@ -2,7 +2,8 @@
 
 Backend acceptance is passing. Unattended Pi dispatch is still blocked on the
 reviewed wake prompt and exact destination/context authorization. Production has
-not been deployed or enabled. The full native application build is in progress.
+not been deployed or enabled. The full native application build and isolated
+native UI smoke passed.
 
 | Scope | Result and limits |
 | --- | --- |
@@ -17,7 +18,7 @@ not been deployed or enabled. The full native application build is in progress.
 | Console | Model/enrollment **10 tests** and TypeScript check passed. Actual headless Chrome acceptance **1/1 passed** against isolated Next and controlled API fixtures. Removing the panel made that browser test fail; restoration passed. No live company mutations occurred. |
 | World evaluator | **24/24 passed**; no evaluator source change. |
 | Signed world grant | Task-bound alias regression failed with the old comparison, then passed with the canonical alias. Actual signed HTTP proposals passed in the final PostgreSQL cycle with the world-only `company_os:tools` scope. Human acceptance/rejection stays outside the builder tool ceiling. |
-| Native desktop | Local source commit `255df05e`, four files, durable patch adjacent. DTO/projection **4 tests** and validated request seam **1 test** passed; mapper removal failed the lineage assertion. Formatting/diff passed. Full pinned Rust 1.97.0 application build is running; actual native UI smoke remains pending. |
+| Native desktop | Local source commit `255df05e`, four files, durable patch adjacent. DTO/projection **4 tests** and validated request seam **1 test** passed; mapper removal failed the lineage assertion. Formatting/diff passed. Full pinned Rust 1.97.0 application build passed (exit 0, 21m 36s; 43 warnings). Actual native UI smoke passed against a fresh isolated profile and synthetic API: visible accepted status/lineage, empty-reason retry blocked locally, correct verification route and visible 403 refusal. This was not a successful live verification or production review. |
 | Integration review | Independent spec/quality reviews covered admission fences, lock ordering, immutable identities, policy snapshots, stale closure, claim refusal receipts/recovery, handoff/acceptance, and the narrowly constrained retry claim trigger. No definite static blocker remains in that reviewed scope. |
 
 The final PostgreSQL smoke exited 0. It used a disposable PostgreSQL 16 server,
@@ -68,7 +69,10 @@ TypeScript checks passed separately; the broad scan is not a full safety pass.
 The runtime Pi wake prompt edit was rejected by automatic approval review because
 future private repair-context retrieval requires exact payload/destination
 authorization. See `PENDING_PI_WAKE.md`. No prompt edit or external wake occurred.
-The local binding identifies a company, but builder UUID/Pi URL, deployment target,
+The owner explicitly affirmed HOLD until one company, builder, registered Pi URL,
+and repair episode are named and the exact fields are authorized, without
+standing access or future-episode permission. The local binding identifies a
+company, but builder UUID/Pi URL, deployment target,
 workspace and ledger remain unresolved; configured credentials returned 401 for a
 read-only agent lookup. No production enrollment or supervised worker enablement
 occurred.
@@ -78,7 +82,8 @@ Primary session logs: `/private/tmp/world-repair-pg-seventeenth.log`,
 `/private/tmp/world-repair-claim-red.log`, `/private/tmp/world-repair-claim-green.log`,
 `/private/tmp/world-repair-node-complete.log`, `/private/tmp/world-repair-pi-final.log`,
 `/private/tmp/world-repair-browser-red.log`, `/private/tmp/world-repair-browser-green.log`,
-and `/private/tmp/world-repair-native-build-final.log`.
+`/private/tmp/world-repair-native-build-final.log`, and native fixture logs in
+`/private/tmp/world-repair-native-smoke-run.CHCYXY`.
 
 Re-run backend acceptance: `bash scripts/company-os-world-repair-smoke.sh`.
 Operations and opt-in rollout: `docs/company-os/WORLD_REPAIR_FLYWHEEL_OPERATIONS.md`.

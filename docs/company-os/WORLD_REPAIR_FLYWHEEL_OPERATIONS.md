@@ -199,5 +199,8 @@ no occurrence is silently excluded to make a repair pass.
 Implementation rollout gate: unattended Pi dispatch still requires its wake
 prompt. The exact proposal and private-context scope are recorded in
 `artifacts/world-repair/PENDING_PI_WAKE.md`; the runtime prompt edit awaits
-authorization for the selected registered Pi destination. Keep the supervised
-worker disabled until that binding and the remaining acceptance gates pass.
+owner authorization for one named company, builder, registered Pi URL, and
+repair episode, including the exact permitted fields. A general rollout request
+is not that authorization. Require host-mediated episode/task/run scope checks;
+the prompt alone is not an access boundary. Keep the supervised worker disabled
+until that binding and the remaining acceptance gates pass.

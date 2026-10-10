@@ -22,12 +22,37 @@ Verification in this session:
   company-relative routes, UUIDs, dispositions, and required reasons.
 - Removing the repair mapper in the isolated harness made the lineage regression
   fail (zero rows versus one); restoring production code passed.
-- Full native application compilation: running with pinned Rust 1.97.0 and a
-  dedicated target through the repository build queue and unchanged disk guard.
-- Running native UI smoke: pending successful application build. The prepared
-  launcher uses a fresh profile, isolated auth/code/target directories, explicit
-  environment, `ZERON_OPEN_ROUTE=world`, and a loopback-only synthetic API that
-  rejects all mutations. Existing profiles and credentials are preserved.
+- Full native application compilation: **passed**, exit 0, pinned Rust 1.97.0,
+  `build --locked --offline -p company-os-desktop`, 21m 36s. Used the repository
+  machine build queue, dedicated target, and unchanged 1.5 GiB disk guard.
+  Warnings: engine 1, UI 39, desktop binary 3 (unused/dead code and deprecated
+  update API); these warnings were not suppressed.
+- **Actual native UI smoke passed** against a synthetic loopback API:
+  - World rendered `invoice-total`, `Accepted; verification required`, and two
+    occurrences, with Bead/task/candidate/verification/run lineage visible.
+  - Review, verify, retry, and intended-rejection controls were visible.
+  - Clicking retry with an empty reason displayed
+    `Enter a reason before reviewing or retrying a repair`; no request was sent.
+  - Clicking verify sent exactly one POST to the selected episode's canonical
+    `/world/repairs/{episode_id}/verification` route. The fixture refused it with
+    403; the UI visibly displayed the refusal and retained accepted status.
+  - The owned app quit normally (exit 0); its fixture was stopped and joined.
+    Fixture and IPC ports had no remaining listeners. No production mutation,
+    real verification, provider call, or successful human review was performed.
+
+The launcher used fresh profile/auth/code/target directories, explicit environment,
+`ZERON_OPEN_ROUTE=world`, loopback port 3069, and synthetic company/episode IDs.
+Existing profiles and credentials were preserved. The standalone executable
+launched and fetched fixture data, but CUA could not select its process separately
+from the installed app. Only that test process was stopped. A clone of the same
+binary was placed in `/private/tmp/World Repair Smoke.app`, with a unique bundle
+identifier, and relaunched with a second fresh profile and IPC port 27871.
+The CUA accessibility tree and screenshots established the visible outcomes above.
+
+Smoke logs/profile: `/private/tmp/world-repair-native-smoke-run.CHCYXY`.
+Fixture/launcher: `/private/tmp/world-repair-native-smoke-recipe`.
+An initial log assertion incorrectly expected `/verify`; it failed, was corrected
+to the canonical `/verification` route, and passed without any application change.
 
 The seam harness used stable Rust 1.99.0 and excludes/stubs transport/sanitizer;
 those checks do not substitute for the full native build. The full build uses
@@ -39,5 +64,5 @@ Earlier offline metadata lacked `accesskit_atspi_common v0.18.1`. Locked macOS
 (aarch64-apple-darwin) dependencies were subsequently fetched successfully with
 Rust 1.97.0. Two owned queued full builds were stopped before compilation to
 prioritize backend proof and release its generated cache; neither was a passing
-build. The final build is compiling; log:
+build. The final build passed; log:
 `/private/tmp/world-repair-native-build-final.log`.
