@@ -45,6 +45,9 @@ export default defineConfig({
     "lib/pdf-themes/professional.ts",
     "types/pdf-components.ts",
     "types/pdf-themes.ts",
+    // Generated OpenUI runtime bundle; source and generated-asset checks cover
+    // it, while application lint rules do not apply to minified vendor output.
+    "public/vendor/openui/**",
   ],
   jsPlugins: [
     { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },

@@ -8,7 +8,7 @@ import { companyOsUrl } from "@/app/lib/company-api-url";
 import { AgentWorkspaceTaskHistory } from "@/app/components/console/AgentWorkspaceTaskHistory";
 import { WorkspaceDocumentUpload } from "@/app/components/console/WorkspaceDocumentUpload";
 import { WorkspaceNewIssueDialog } from "@/app/components/console/WorkspaceNewIssueDialog";
-import { UNTRUSTED_MARKDOWN_COMPONENTS } from "@/app/components/console/untrusted-markdown-components";
+import { VISUAL_MARKDOWN_COMPONENTS } from "@/app/components/console/visual-markdown-components";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { ScrollArea } from "@/app/components/ui/scroll-area";
@@ -715,7 +715,7 @@ export function AgentWorkspacePanel({
                     <div className="px-5 py-5 text-[#211d17]">
                       {isMarkdownPath(openFilePath) ? (
                         <article className="prose prose-sm max-w-none prose-headings:text-[#1f1a14] prose-p:text-[#3c352c] prose-strong:text-[#1f1a14] prose-code:text-[#6f3f15] prose-pre:bg-[#ece4d7] prose-pre:text-[#2c241b] prose-li:text-[#3c352c]">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]} components={UNTRUSTED_MARKDOWN_COMPONENTS}>
+                          <ReactMarkdown remarkPlugins={[remarkGfm]} components={VISUAL_MARKDOWN_COMPONENTS}>
                             {editorContent}
                           </ReactMarkdown>
                         </article>

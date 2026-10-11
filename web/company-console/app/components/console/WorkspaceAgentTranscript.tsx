@@ -118,9 +118,9 @@ export function WorkspaceAgentTranscript({
                     <div className="nd-stream-assistant__body">
                       <div className="min-w-0 flex-1">
                         {useNotebookFootnotes ? (
-                          <MarkdownWithSourceFootnotes text={typingText} sources={notebookSources} onSourceClick={onSourceClick} />
+                          <MarkdownWithSourceFootnotes text={typingText} sources={notebookSources} onSourceClick={onSourceClick} isStreaming={typeoutIndex < typeoutNote.text.length} />
                         ) : (
-                          <WorkspaceMarkdownBody text={typingText} />
+                          <WorkspaceMarkdownBody text={typingText} isStreaming={typeoutIndex < typeoutNote.text.length} allowVisuals={!isUser} />
                         )}
                       </div>
                       {typeoutIndex < typeoutNote.text.length ? (
@@ -130,7 +130,7 @@ export function WorkspaceAgentTranscript({
                   ) : useNotebookFootnotes ? (
                     <MarkdownWithSourceFootnotes text={renderedText} sources={notebookSources} onSourceClick={onSourceClick} />
                   ) : (
-                    <WorkspaceMarkdownBody text={renderedText} />
+                    <WorkspaceMarkdownBody text={renderedText} allowVisuals={!isUser} />
                   )}
                 </div>
               )}

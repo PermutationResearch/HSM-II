@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:openui": "npm --prefix ../../integrations/company-os-openui test && node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsx.mjs --test scripts/openui-markdown.test.mjs scripts/untrusted-markdown-rendered.test.mjs",
+    "test:openui:browser": "node --test scripts/openui-browser.test.mjs",
+    "test:openui:assets": "node ../../integrations/company-os-openui/build.mjs --check",
     "lint": "NODE_OPTIONS='--experimental-strip-types --disable-warning=ExperimentalWarning' oxlint --config oxlint.config.mjs .",
     "dev": "bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p 3050",
     "dev:3051": "bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p 3051",

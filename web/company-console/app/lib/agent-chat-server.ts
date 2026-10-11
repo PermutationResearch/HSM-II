@@ -1,3 +1,4 @@
+import { OPENUI_PROMPT } from "@/app/lib/generated/openui-prompt";
 /** Shared server-only helpers for Company OS operator chat and skill execution. */
 
 import { readFile, stat } from "node:fs/promises";
@@ -2317,6 +2318,7 @@ function buildUnscopedSystemPrompt(params: {
   appendPromptSection(sink, "identity", "Identity", `You are ${params.persona}, a Company OS agent.`);
   appendPromptSection(sink, "date", "Date", `Today is ${params.now}.`);
   appendPromptSection(sink, "policy", "Harness policy", stance);
+  if (params.audience === "operator_chat" && !params.thin && process.env.NEXT_PUBLIC_COMPANY_OPENUI !== "0") appendPromptSection(sink, "visuals", "Inline visuals", OPENUI_PROMPT);
   appendPromptSection(sink, "security", "Retrieved content policy", RETRIEVED_CONTENT_POLICY);
   if (strictSecurityEnabled()) {
     appendPromptSection(sink, "security", "Security guardrails", strictUntrustedContentInstruction());
@@ -2594,6 +2596,7 @@ async function buildSystemPromptParts(
   appendCompanyIdentity(sink, material, { persona, now, thin, limits });
 
   await appendHarnessPolicy(sink, companyId, audience, thin);
+  if (audience === "operator_chat" && !thin && process.env.NEXT_PUBLIC_COMPANY_OPENUI !== "0") appendPromptSection(sink, "visuals", "Inline visuals", OPENUI_PROMPT);
 
   if (selectedQualityContext) {
     appendPromptSection(

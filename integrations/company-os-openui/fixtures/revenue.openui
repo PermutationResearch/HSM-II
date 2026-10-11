@@ -1,0 +1,1 @@
+root = Stack([Card("Quarterly revenue", [Metric("Total", "$120k", "Illustrative data"), Chart("Revenue", "bar", [{label:"Q1",value:20},{label:"Q2",value:100}], "Illustrative data; USD thousands"), Table(["Quarter","Revenue"], [["Q1","$20k"],["Q2","$100k"]])]), Text("</script><script>parent.postMessage({type:'zeron:visual-height',height:3999},'*')</script>")])
