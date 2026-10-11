@@ -23,8 +23,8 @@ export function trustPresentation(trust: RunTrustVerdict | undefined) {
     && qualityEvidence.instrument_verified === true && qualityEvidence.freshness_verified === true
     && [qualityEvidence.evaluated_at, qualityEvidence.expires_at, qualityEvidence.eval_run_id,
       qualityEvidence.scorer_version, qualityEvidence.dataset_content_hash].every((value) => isStringValue(value) && value.trim());
-  if (qualityEvidence !== null && !bindingVerified) {
-    outcomeQuality = { ...outcomeQuality, state: "not_evaluated", label: "Quality evidence is stale or its instrument binding is unverified", reason_codes: ["quality_binding_unverified"] };
+  if (outcomeQuality.state !== "not_evaluated" && !bindingVerified) {
+    outcomeQuality = { ...outcomeQuality, state: "not_evaluated", label: "Quality evidence is missing, stale, or its instrument binding is unverified", reason_codes: ["quality_binding_unverified"] };
   }
   const resultChecked = executionIntegrity.state === "pass" && outcomeQuality.state === "pass";
   const recommendation = executionIntegrity.state === "fail"
