@@ -704,80 +704,42 @@ struct ProbeBody {
     model_id: String,
 }
 
-/// Score a model against the company's `answer_keywords` eval packs by running
-/// each pack prompt as a raw completion and measuring keyword coverage — the one
-/// scorer faithfully computable from raw model output. Writes a
-/// `company_eval_runs` row attributed to `model_id` so the parity gate and cost
-/// selector have real evidence. Fail-soft: returns None if the model provider is
-/// unconfigured or there are no such packs. `HSM_MODEL_PARITY_PROBE` gates it.
-/// This is an authenticated, non-run evaluation probe: it deliberately measures
-/// the candidate named by the operator and does not emit an agent-run receipt or
-/// route unattended Company work. Runtime work must enter through an explicit
-/// HostModelBinding instead.
+#[path = "model_governance_probe.rs"]
+mod probe_measurement;
+
+/// Measure every enabled pack against the explicit candidate. Subscription
+/// transports remain unsupported here; host-run receipts are not model evals.
 async fn score_model_answer_keyword_packs(
-    pool: &PgPool,
-    company_id: Uuid,
     model_id: &str,
-) -> Option<f64> {
+    dataset_hash: String,
+    packs: Vec<probe_measurement::Pack>,
+) -> Result<probe_measurement::Measurement, &'static str> {
     if !std::env::var("HSM_MODEL_PARITY_PROBE")
         .map(|v| v.trim() != "0")
         .unwrap_or(true)
     {
-        return None;
+        return Err("probe_disabled");
     }
-    #[derive(sqlx::FromRow)]
-    struct PackRow {
-        prompt: String,
-        kpis: SqlxJson<Value>,
-    }
-    let packs: Vec<PackRow> = sqlx::query_as(
-        r#"SELECT prompt, kpis FROM company_eval_packs
-           WHERE company_id = $1 AND enabled = true AND scorer = 'answer_keywords'
-           LIMIT 20"#,
+    let client = crate::llm::LlmClient::new().map_err(|_| "probe_provider_unavailable")?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        probe_measurement::measure(model_id, dataset_hash, packs, |prompt| {
+            let client = &client;
+            async move {
+                let completion = client
+                    .complete_parity(model_id, &prompt)
+                    .await
+                    .map_err(|_| "probe_provider_failed")?;
+                Ok(probe_measurement::Response {
+                    model: completion.response.model,
+                    provider: completion.provider_label,
+                    answer: completion.response.content,
+                })
+            }
+        }),
     )
-    .bind(company_id)
-    .fetch_all(pool)
     .await
-    .ok()?;
-    if packs.is_empty() {
-        return None;
-    }
-    let client = crate::llm::LlmClient::new().ok()?;
-    let mut total = 0.0f64;
-    let mut n = 0u32;
-    for pack in packs {
-        let keywords: Vec<String> = pack
-            .kpis
-            .get("answer_keywords")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_lowercase()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if keywords.is_empty() {
-            continue;
-        }
-        let req = crate::llm::LlmRequest {
-            model: model_id.to_string(),
-            messages: vec![crate::llm::Message::user(pack.prompt.clone())],
-            temperature: 0.0,
-            max_tokens: Some(400),
-            ..Default::default()
-        };
-        let Ok(resp) = client.chat(req).await else {
-            continue;
-        };
-        let answer = resp.content.to_lowercase();
-        let hit = keywords.iter().filter(|k| answer.contains(*k)).count();
-        total += hit as f64 / keywords.len() as f64;
-        n += 1;
-    }
-    if n == 0 {
-        return None;
-    }
-    Some(total / n as f64)
+    .map_err(|_| "probe_deadline_exceeded")?
 }
 
 async fn parity_probe(
@@ -787,31 +749,114 @@ async fn parity_probe(
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ProbeBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let actor = admission.actor.clone();
+    let admitted_company = admission.company_id;
+    let subject: String = body.model_id.trim().chars().take(256).collect();
+    let result = parity_probe_inner(&st, company_id, headers, admission, body).await;
+    if let Err((status, body)) = &result {
+        // Inner transactions have ended before this choke-boundary append.
+        // In particular, authority revocation during inference must be ledgered.
+        // Receipt failures cannot replace the original refusal (src/AGENTS.md).
+        if admitted_company == company_id {
+            super::http_worker::record_governance_refusal(
+                &st,
+                company_id,
+                &actor,
+                "model_parity_probe_refused",
+                "company_model",
+                subject,
+                *status,
+                &body.0,
+            )
+            .await;
+        }
+    }
+    result
+}
+
+async fn parity_probe_inner(
+    st: &ConsoleState,
+    company_id: Uuid,
+    headers: HeaderMap,
+    admission: super::http_api::VerifiedMutationAdmission,
+    body: ProbeBody,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
     let model_id = body.model_id.trim();
-    if model_id.is_empty() {
-        return Err(bad_request("model_id required"));
-    }
-    let Some(score) = score_model_answer_keyword_packs(pool, company_id, model_id).await else {
+    if model_id.is_empty() || model_id.len() > 256 {
         return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "probe produced no score",
-                "hint": "needs enabled answer_keywords eval packs and a configured model provider",
-            })),
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"error":"model_id must contain 1–256 bytes", "code":"probe_model_invalid"}),
+            ),
         ));
-    };
-    let threshold: f64 = 0.75;
-    let mut tx = pool.begin().await.map_err(|error| {
+    }
+    // Nonblocking admission bounds concurrent probe work in this API process.
+    // This is not a claim of a cross-process tenant billing-budget lease.
+    static PROBE_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _slot = PROBE_SLOT.try_acquire().map_err(|_| {
         (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": error.to_string() })),
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"another parity probe is active", "code":"probe_busy"})),
         )
     })?;
+    // Revalidate before spending provider work; one SQL statement freezes both
+    // the complete enabled instrument and its canonical dataset hash.
+    let mut snapshot_tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("model_governance.probe_snapshot", e))?;
     admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut snapshot_tx,
+        company_id,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut snapshot_tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let (dataset_hash, packs): (String, SqlxJson<Vec<probe_measurement::Pack>>) = sqlx::query_as(
+        r#"SELECT company_eval_dataset_content_hash($1),
+                  COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                      'label',label,'prompt',prompt,'scorer',scorer,'kpis',kpis) ORDER BY label)
+                    FROM company_eval_packs WHERE company_id=$1 AND enabled=true), '[]'::jsonb)"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut *snapshot_tx)
+    .await
+    .map_err(|e| db_err("model_governance.probe_snapshot", e))?;
+    snapshot_tx
+        .commit()
+        .await
+        .map_err(|e| db_err("model_governance.probe_snapshot", e))?;
+    let measurement = match score_model_answer_keyword_packs(model_id, dataset_hash, packs.0).await
+    {
+        Ok(measurement) => measurement,
+        Err(code) => {
+            let refusal = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error":"probe produced no complete score", "code":code,
+                    "hint":"requires a complete answer_keywords instrument and matching provider responses",
+                })),
+            );
+            return Err(refusal);
+        }
+    };
+    let score = measurement.mean_score;
+    let threshold: f64 = 0.75;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("model_governance.probe_insert", e))?;
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
@@ -825,23 +870,40 @@ async fn parity_probe(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
+    // A short SHARE lock fences all CRUD writers, including inserts. It is
+    // deliberately acquired after network I/O, and held only until recording.
+    sqlx::query("LOCK TABLE company_eval_packs IN SHARE MODE")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("model_governance.probe_instrument", e))?;
+    let current_hash: String = sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| db_err("model_governance.probe_instrument", e))?;
+    if let Err(code) = probe_measurement::require_current_instrument(
+        &measurement.dataset_content_hash,
+        &current_hash,
+    ) {
+        let refusal = (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"eval instrument changed during probe", "code":code})),
+        );
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %error, "parity probe drift rollback failed");
+        }
+        return Err(refusal);
+    }
     let run_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_eval_runs
-           (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash, model_source)
-           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, now(), company_eval_dataset_content_hash($1), 'parity_probe') RETURNING id"#,
+           (company_id, candidate, model_id, n_tasks, mean_score, pass_threshold, passed, summary, finished_at, dataset_content_hash, model_source, scorer_version)
+           VALUES ($1, $2, $2, $3, $4, $5, $6, $7, now(), $8, 'parity_probe', $9) RETURNING id"#,
     )
-    .bind(company_id)
-    .bind(model_id)
-    .bind(score)
-    .bind(threshold)
-    .bind(score >= threshold)
-    .bind(SqlxJson(json!({
-        "probe": "answer_keywords",
-        "mean_score": score,
-    })))
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| db_err("model_governance.probe_insert", e))?;
+    .bind(company_id).bind(model_id).bind(measurement.n_tasks).bind(score)
+    .bind(threshold).bind(score >= threshold)
+    .bind(SqlxJson(json!({"probe":"answer_keywords", "measurement":measurement})))
+    .bind(&measurement.dataset_content_hash).bind(probe_measurement::SCORER_VERSION)
+    .fetch_one(&mut *tx).await.map_err(|e| db_err("model_governance.probe_insert", e))?;
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         company_id,
@@ -849,28 +911,20 @@ async fn parity_probe(
         "model_parity_probe_recorded",
         "eval_run",
         &run_id.to_string(),
-        json!({
-            "model_id": model_id,
-            "mean_score": score,
-            "passed": score >= threshold,
-            "probe": "answer_keywords",
-        }),
+        json!({"model_id":model_id,"mean_score":score,"passed":score>=threshold,
+               "probe":"answer_keywords","n_tasks":measurement.n_tasks,
+               "dataset_content_hash":measurement.dataset_content_hash,
+               "scorer_version":probe_measurement::SCORER_VERSION}),
         &governance,
     )
     .await?;
-    tx.commit().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": error.to_string() })),
-        )
-    })?;
-    Ok(Json(json!({
-        "ok": true,
-        "model_id": model_id,
-        "mean_score": score,
-        "passed": score >= threshold,
-        "eval_run_id": run_id,
-    })))
+    tx.commit()
+        .await
+        .map_err(|e| db_err("model_governance.probe_insert", e))?;
+    Ok(Json(
+        json!({"ok":true,"model_id":model_id,"mean_score":score,"passed":score>=threshold,
+        "eval_run_id":run_id,"n_tasks":measurement.n_tasks,"dataset_content_hash":measurement.dataset_content_hash}),
+    ))
 }
 
 // ── Cost-aware selection (Cost) ───────────────────────────────────────────────
