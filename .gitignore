@@ -225,6 +225,9 @@ web/**/.next/
 .agents/
 !.agents/
 .agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/anatomy
 !.agents/daemons/
 !.agents/daemons/**
 # Local experiment / metrics trees
