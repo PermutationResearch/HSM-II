@@ -19,23 +19,21 @@ import { AlertCircle, CircleDot, Radio, SendHorizonal, Square } from "lucide-rea
 import { getConsoleApiBase } from "@/app/lib/console-api-base";
 import { isNumberValue, isStringValue } from "@/app/lib/json-value";
 import { asObject } from "@/app/lib/runtime-contract";
+import {
+  appendLiveOutput,
+  MAX_LIVE_OUTPUT_EVENT_CHARS,
+  type LiveOutputView,
+} from "@/app/lib/run-live-output";
 import { Button } from "@/app/components/ui/button";
 import { cn } from "@/app/lib/utils";
-
-const MAX_LINES = 2000;
 
 type AttachState =
   | { kind: "idle" }
   | { kind: "connecting" }
   | { kind: "live"; replayedChunks: number; evictedBeforeAttach: number }
   | { kind: "closed" }
+  | { kind: "failed"; message: string }
   | { kind: "refused"; message: string };
-
-type OutputLine = {
-  seq: number;
-  stream: string;
-  text: string;
-};
 
 type SteerRequest = {
   text?: string;
@@ -62,7 +60,7 @@ export function RunLiveAttachPane({
 }) {
   const apiBase = getConsoleApiBase();
   const [state, setState] = useState<AttachState>({ kind: "idle" });
-  const [lines, setLines] = useState<OutputLine[]>([]);
+  const [output, setOutput] = useState<LiveOutputView>({ lines: [], chars: 0, omitted: 0 });
   const [gaps, setGaps] = useState(0);
   const [steerText, setSteerText] = useState("");
   const [steerFocus, setSteerFocus] = useState("");
@@ -77,7 +75,7 @@ export function RunLiveAttachPane({
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [lines]);
+  }, [output]);
 
   const detach = useCallback(() => {
     abortRef.current?.abort();
@@ -111,17 +109,14 @@ export function RunLiveAttachPane({
       }
       seqRef.current += 1;
       const line = { seq: seqRef.current, stream, text };
-      setLines((prev) => {
-        const next = [...prev, line];
-        return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
-      });
+      setOutput((prev) => appendLiveOutput(prev, line));
       return;
     }
     if (event === "gap") {
       setGaps((prev) => prev + 1);
       seqRef.current += 1;
       const line = { seq: seqRef.current, stream: "gap", text: "— output lost (viewer lagged) —" };
-      setLines((prev) => [...prev, line]);
+      setOutput((prev) => appendLiveOutput(prev, line));
       return;
     }
     if (event === "closed") {
@@ -175,7 +170,7 @@ export function RunLiveAttachPane({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setLines([]);
+    setOutput({ lines: [], chars: 0, omitted: 0 });
     setGaps(0);
     seqRef.current = 0;
     setState({ kind: "connecting" });
@@ -204,18 +199,25 @@ export function RunLiveAttachPane({
         buffer += decoder.decode(value, { stream: true });
         let boundary = buffer.indexOf("\n\n");
         while (boundary >= 0) {
+          if (boundary > MAX_LIVE_OUTPUT_EVENT_CHARS) {
+            throw new Error("Live output event exceeded the display limit; stream stopped.");
+          }
           const block = buffer.slice(0, boundary);
           buffer = buffer.slice(boundary + 2);
           const parsed = parseSseBlock(block);
           if (parsed) handleEvent(parsed.event, parsed.data);
           boundary = buffer.indexOf("\n\n");
         }
+        if (buffer.length > MAX_LIVE_OUTPUT_EVENT_CHARS) {
+          throw new Error("Live output event exceeded the display limit; stream stopped.");
+        }
       }
       setState((prev) => (prev.kind === "live" ? { kind: "closed" } : prev));
     } catch (error) {
       if (controller.signal.aborted) return;
+      controller.abort();
       setState({
-        kind: "refused",
+        kind: "failed",
         message: error instanceof Error ? error.message : "attach stream failed",
       });
     }
@@ -252,28 +254,31 @@ export function RunLiveAttachPane({
           ) : (
             <Button size="sm" variant="outline" onClick={attach} className="h-6 px-2 text-[11px]">
               <Radio className="w-3 h-3 mr-1" />
-              {state.kind === "closed" ? "Re-attach" : "Attach live"}
+              {state.kind === "closed" || state.kind === "failed" ? "Re-attach" : "Attach live"}
             </Button>
           )}
         </div>
       </div>
 
-      {state.kind === "refused" && (
+      {(state.kind === "refused" || state.kind === "failed") && (
         <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-muted-foreground">
           <AlertCircle className="w-3.5 h-3.5 text-amber-500" />
           {state.message}
         </div>
       )}
 
-      {(state.kind === "live" || state.kind === "closed") && (
+      {(state.kind === "live" || state.kind === "closed" || state.kind === "failed") && (
         <div
           ref={scrollRef}
           className="max-h-[320px] overflow-y-auto bg-[#0d0d0d] font-mono text-[12px] leading-relaxed p-3 rounded-b-lg"
         >
-          {lines.length === 0 ? (
+          {output.omitted > 0 && (
+            <p className="mb-2 text-amber-500">{output.omitted} older output items omitted from this view</p>
+          )}
+          {output.lines.length === 0 ? (
             <p className="text-gray-600">Waiting for output…</p>
           ) : (
-            lines.map((line) => (
+            output.lines.map((line) => (
               <p
                 key={line.seq}
                 className={cn(

@@ -951,9 +951,11 @@ pub async fn claim_pending_nudges(
 const OUTPUT_SCROLLBACK_BYTES: usize = 256 * 1024;
 /// How far a viewer may lag (in chunks) before it loses output and is told so.
 const OUTPUT_FANOUT_CHUNKS: usize = 512;
-/// A partial line longer than this is force-flushed: redaction and display
-/// both want lines, but an agent that never prints a newline must still stream.
-const OUTPUT_LINE_FLUSH_BYTES: usize = 4 * 1024;
+/// Live output is a preview. Keep a complete line for redaction, then omit the
+/// whole line if it grows beyond this bound; publishing a prefix could expose
+/// a credential whose identifying suffix has not arrived yet.
+const OUTPUT_LINE_PREVIEW_BYTES: usize = 16 * 1024;
+const OUTPUT_LINE_OMITTED: &str = "[output omitted: line exceeded 16 KiB live preview limit]";
 
 /// Receipt actions for the observation ledger: who watched which run, when,
 /// and when they stopped. Attach is read-only; the receipt is the point.
@@ -988,7 +990,13 @@ pub struct OutputSession {
     /// Per-stream partial lines. Publishing whole lines is what lets
     /// [`redact_text`](super::work_package_governance::redact_text) see a
     /// credential before any viewer can — deltas are too small to match.
-    buffers: Mutex<HashMap<&'static str, String>>,
+    buffers: Mutex<HashMap<&'static str, OutputLineBuffer>>,
+}
+
+#[derive(Default)]
+struct OutputLineBuffer {
+    text: String,
+    skipping_oversized_line: bool,
 }
 
 impl OutputSession {
@@ -999,20 +1007,39 @@ impl OutputSession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let buffer = buffers.entry(stream).or_default();
-        buffer.push_str(text);
-        while let Some(newline) = buffer.find('\n') {
-            let line: String = buffer.drain(..=newline).collect();
-            self.publish_redacted(stream, line.trim_end_matches('\n'));
-        }
-        if buffer.len() > OUTPUT_LINE_FLUSH_BYTES {
-            let line = std::mem::take(buffer);
-            self.publish_redacted(stream, &line);
+        for fragment in text.split_inclusive('\n') {
+            let (content, ends_line) = match fragment.strip_suffix('\n') {
+                Some(content) => (content, true),
+                None => (fragment, false),
+            };
+            if !buffer.skipping_oversized_line {
+                if content.len() > OUTPUT_LINE_PREVIEW_BYTES.saturating_sub(buffer.text.len()) {
+                    buffer.text.clear();
+                    buffer.skipping_oversized_line = true;
+                    self.publish_redacted(stream, OUTPUT_LINE_OMITTED);
+                } else {
+                    buffer.text.push_str(content);
+                }
+            }
+            if ends_line {
+                if !buffer.skipping_oversized_line {
+                    self.publish_redacted(stream, &std::mem::take(&mut buffer.text));
+                }
+                buffer.skipping_oversized_line = false;
+            }
         }
     }
 
     /// Publish one complete line immediately (tool markers, notices).
     pub fn publish_line(&self, stream: &'static str, line: &str) {
-        self.publish_redacted(stream, line);
+        self.publish_redacted(
+            stream,
+            if line.len() > OUTPUT_LINE_PREVIEW_BYTES {
+                OUTPUT_LINE_OMITTED
+            } else {
+                line
+            },
+        );
     }
 
     fn publish_redacted(&self, stream: &'static str, line: &str) {
@@ -1025,7 +1052,7 @@ impl OutputSession {
     }
 
     fn flush_all(&self) {
-        let drained: Vec<(&'static str, String)> = {
+        let drained: Vec<(&'static str, OutputLineBuffer)> = {
             let mut buffers = self
                 .buffers
                 .lock()
@@ -1033,8 +1060,8 @@ impl OutputSession {
             buffers.drain().collect()
         };
         for (stream, buffer) in drained {
-            if !buffer.trim().is_empty() {
-                self.publish_redacted(stream, &buffer);
+            if !buffer.skipping_oversized_line && !buffer.text.trim().is_empty() {
+                self.publish_redacted(stream, &buffer.text);
             }
         }
     }
@@ -1637,6 +1664,48 @@ mod tests {
             "credential reached a viewer: {line}"
         );
         assert!(line.contains("rotating"), "prose was destroyed: {line}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn multi_megabyte_line_is_omitted_and_following_output_survives() {
+        let run = Uuid::new_v4();
+        let output = register_output(run);
+        let huge = "x".repeat(2 * 1024 * 1024);
+        let started = std::time::Instant::now();
+        output.publish_text("assistant", &huge);
+        output.publish_text("assistant", "\nnext line\n");
+        let ingest = started.elapsed();
+
+        let replay_started = std::time::Instant::now();
+        let viewer = attach_output(run).expect("run is publishing");
+        let replay = replay_started.elapsed();
+        let events: Vec<Value> = viewer
+            .replay
+            .iter()
+            .map(|chunk| serde_json::from_slice(&chunk.bytes).expect("json line"))
+            .collect();
+        let replay_bytes: usize = viewer.replay.iter().map(|chunk| chunk.bytes.len()).sum();
+        eprintln!(
+            "2 MiB newline-free output: ingest={ingest:?}, attach={replay:?}, replay_bytes={replay_bytes}"
+        );
+        assert_eq!(events.len(), 2, "oversized line should produce one marker");
+        assert_eq!(events[0]["t"], OUTPUT_LINE_OMITTED);
+        assert_eq!(events[1]["t"], "next line");
+        assert!(replay_bytes < 1024, "retained {replay_bytes} bytes");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn oversized_credential_split_across_deltas_is_never_published() {
+        let run = Uuid::new_v4();
+        let output = register_output(run);
+        output.publish_text("assistant", "ghp_");
+        output.publish_text("assistant", &"A".repeat(OUTPUT_LINE_PREVIEW_BYTES));
+        output.publish_text("assistant", "\n");
+
+        let viewer = attach_output(run).expect("run is publishing");
+        assert_eq!(viewer.replay.len(), 1, "one omission marker per line");
+        let event: Value = serde_json::from_slice(&viewer.replay[0].bytes).expect("json line");
+        assert_eq!(event["t"], OUTPUT_LINE_OMITTED);
     }
 
     /// Dropping the producer flushes buffered partial lines first: the tail of
