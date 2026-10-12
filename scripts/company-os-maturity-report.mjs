@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { verifyAttestations } from "./company-os-maturity-attestation.mjs";
 
@@ -117,6 +117,12 @@ function validateArtifact(artifact, evidenceDir, label) {
     return `${label}: artifact path escapes the evidence directory`;
   }
   if (!existsSync(artifactPath)) return `${label}: artifact is missing: ${artifact.path}`;
+  const resolvedPath = realpathSync(artifactPath);
+  const resolvedRelative = relative(realpathSync(evidenceDir), resolvedPath);
+  if (resolvedRelative === ".." || resolvedRelative.startsWith(`..${sep}`) || isAbsolute(resolvedRelative)) {
+    return `${label}: artifact path escapes the evidence directory through a symlink`;
+  }
+  if (!statSync(resolvedPath).isFile()) return `${label}: artifact is not a regular file`;
   const actual = digest(readFileSync(artifactPath));
   if (actual !== artifact.sha256) return `${label}: artifact digest mismatch: ${artifact.path}`;
   return null;

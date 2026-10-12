@@ -1174,6 +1174,17 @@ async fn persist_memory_from_artifact(
         artifact_type_from_tags(&payload.tags).unwrap_or_else(|| "general".to_string());
 
     let mut tx = pool.begin().await?;
+    // Extraction may finish after an operator withdrew the linked capture.
+    // Own the live artifact before writing any candidate/current memory so a
+    // deleted source cannot be resurrected by a stale background job.
+    let live_artifact: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM memory_artifacts WHERE company_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(artifact.company_id)
+    .bind(artifact.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    anyhow::ensure!(live_artifact.is_some(), "memory capture was removed");
     let chunk_count = i32::try_from(chunks.len()).unwrap_or(i32::MAX);
     let mut mem_req = super::memory_arbitrator::MemoryWriteRequest {
         company_id: artifact.company_id,
@@ -2205,10 +2216,10 @@ fn build_search_options(q: &RetrievalDebugQuery) -> Result<HybridSearchOptions, 
     let scope = q.scope.as_deref().unwrap_or("shared");
     let mut opts =
         HybridSearchOptions::for_scope(scope, q.company_agent_id.unwrap_or_else(Uuid::nil));
-    opts.latest_only = q.latest_only.unwrap_or(false);
+    opts.latest_only = q.latest_only.unwrap_or(true);
     opts.entity_type = q.entity_type.clone();
     opts.entity_id = q.entity_id.clone();
-    opts.valid_at = q.valid_at;
+    opts.valid_at = q.valid_at.or(opts.valid_at);
     opts.document_date_from = q.document_date_from;
     opts.document_date_to = q.document_date_to;
     opts.event_date_from = q.event_date_from;

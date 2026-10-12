@@ -26,15 +26,30 @@ pub(super) async fn reconcile(
     h: HeaderMap,
     Json(b): Json<Body>,
 ) -> Result<Json<Value>, ApiError> {
+    let result = reconcile_inner(State(st.clone()), Path((c, id)), h, Json(b)).await;
+    if let Err(refusal) = &result {
+        super::publication::record_boundary_refusal(&st, c, id, "world_repair_reconcile", refusal)
+            .await;
+    }
+    result
+}
+
+async fn reconcile_inner(
+    State(st): State<ConsoleState>,
+    Path((c, id)): Path<(Uuid, Uuid)>,
+    h: HeaderMap,
+    Json(b): Json<Body>,
+) -> Result<Json<Value>, ApiError> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool(&st)?, c)
         .await
         .map_err(db)?;
-    super::publication::precheck_repair_executor_tx(&st, &mut tx, c, &h).await?;
+    super::super::super::bead_outbox::precheck_executor_tx(&mut tx, c, &h).await?;
     let task:Uuid=sqlx::query_scalar("SELECT task_id FROM company_world_repair_episodes WHERE company_id=$1 AND id=$2 AND task_id IS NOT NULL AND bead_id IS NOT NULL").bind(c).bind(id).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(||refuse(StatusCode::CONFLICT,"repair_publication_required","published task and Bead required"))?;
     super::super::super::task_admission::lock_task_admission_scope_tx(&mut tx, c, task)
         .await
         .map_err(db)?;
-    let executor = super::publication::authenticate_repair_executor_tx(&st, &mut tx, c, &h).await?;
+    let executor =
+        super::super::super::bead_outbox::authenticate_executor_tx(&mut tx, c, &h).await?;
     projection_lock_tx(&mut tx, c).await?;
     world_lock_tx(&mut tx, c).await?;
     let ep = episode_tx(&mut tx, c, id).await?;

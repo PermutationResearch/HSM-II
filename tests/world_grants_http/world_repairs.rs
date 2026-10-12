@@ -3,6 +3,8 @@ use super::*;
 
 #[path = "world_repairs/claim_faults.rs"]
 mod claim_faults;
+#[path = "world_repairs/refusals.rs"]
+mod refusals;
 
 const EXECUTOR: &str = "world-repair-public-http-executor";
 struct ExecutorEnvironment(Vec<(&'static str, Option<String>)>);
@@ -493,15 +495,20 @@ async fn seed_pi_builder(f: &Fixture) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn world_repair_admitted_builder_human_acceptance_and_canonical_verifier(pool: PgPool) {
-    canonical_repair_sequence(pool, false).await;
+    canonical_repair_sequence(pool, false, false).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn world_repair_stale_pending_verifier_is_cancelled_by_exact_reconciliation(pool: PgPool) {
-    canonical_repair_sequence(pool, true).await;
+    canonical_repair_sequence(pool, true, false).await;
 }
 
-async fn canonical_repair_sequence(pool: PgPool, reconcile_pending: bool) {
+#[sqlx::test(migrations = "./migrations")]
+async fn world_repair_duplicate_intake_preserves_historical_reopen_authority(pool: PgPool) {
+    canonical_repair_sequence(pool, true, true).await;
+}
+
+async fn canonical_repair_sequence(pool: PgPool, reconcile_pending: bool, duplicate_intake: bool) {
     use axum::{routing::post, Json};
     let _lock = ENV_LOCK.lock().await;
     let _environment = TransportEnvironment::new();
@@ -761,6 +768,64 @@ async fn canonical_repair_sequence(pool: PgPool, reconcile_pending: bool) {
             json!({"version_id":failed_version}),
         )
         .await;
+        if duplicate_intake {
+            // The rollback restores the exact original active source. A new
+            // public call therefore joins this still-unsettled repair episode.
+            let failure = f
+                .ok(
+                    &f.caller_token,
+                    "calls",
+                    json!({"name":"ratio","args":[10,0,"context"]}),
+                )
+                .await;
+            assert_eq!(failure["outcome"]["ok"], false);
+            let (status, intake) = executor(&f, "repairs/intake", json!({"limit":100})).await;
+            assert_eq!(status, StatusCode::OK, "duplicate intake: {intake}");
+            assert!(
+                intake["handled"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(
+                        |incident| incident["episode_id"].as_str() == Some(id.as_str())
+                            && incident["disposition"] == "eligible"
+                    ),
+                "same-source duplicate must join the original repair: {intake}"
+            );
+            let (_, detail) = get(&f, &f.owner_token, &format!("repairs/{id}")).await;
+            assert_eq!(
+                detail["repair"]["generation"].as_i64(),
+                Some(2),
+                "duplicate intake advances the original episode generation"
+            );
+            assert!(detail["repair"]["verification_id"].is_null());
+            assert!(detail["repair"]["verifier_run_id"].is_null());
+            if std::env::var("HSM_WORLD_REPAIR_FAULT_LEGACY_DUPLICATE_REOPEN_BINDING").as_deref()
+                == Ok("1")
+            {
+                // Replace only the predicate in this SQLx-owned disposable
+                // database. The fixture is verbatim from eabc167b's original
+                // reconciliation migration; CREATE OR REPLACE preserves its OID.
+                let original = include_str!("world_repairs/fixtures/legacy_reopen_binding.sql");
+                let definition =
+                    original.replacen("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1);
+                sqlx::raw_sql(&definition).execute(&f.pool).await.unwrap();
+                let installed: String = sqlx::query_scalar(
+                    "SELECT prosrc FROM pg_proc WHERE oid='public.company_world_repair_reopen_bound(uuid,uuid,bigint,uuid)'::regprocedure",
+                ).fetch_one(&f.pool).await.unwrap();
+                let expected = original
+                    .split_once("AS $$")
+                    .unwrap()
+                    .1
+                    .strip_suffix("$$;\n")
+                    .unwrap();
+                assert_eq!(
+                    installed, expected,
+                    "mutation must install the exact original predicate body"
+                );
+                eprintln!("LEGACY_DUPLICATE_REOPEN_BINDING: exact original predicate installed");
+            }
+        }
         assert_reconciliation(&f, &id, workspace, task, run, "cancelled").await;
         let finished: bool = sqlx::query_scalar(
             "SELECT finished_at IS NOT NULL FROM agent_runs WHERE company_id=$1 AND id=$2",

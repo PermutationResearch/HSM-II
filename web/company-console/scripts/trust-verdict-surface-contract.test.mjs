@@ -98,7 +98,9 @@ test("quality and native desktop surfaces preserve the two-axis distinction", ()
   assert.match(nativeContract, /outcome_quality/);
   assert.match(nativeProjection, /project_trust/);
   assert.match(nativeProjection, /not_evaluated/);
-  assert.match(nativeUi, /Two-part trust verdict/);
-  assert.match(nativeUi, /Execution integrity/);
-  assert.match(nativeUi, /Outcome quality/);
+  // Native copy is "Latest received checks". Assert each visible card is
+  // bound to its independent axis rather than freezing an older heading.
+  assert.match(nativeUi, /id\("workflow-two-part-trust-verdict"\)/);
+  assert.match(nativeUi, /trust_axis_card\(\s*"Execution checks",\s*&story\.trust\.execution_integrity/);
+  assert.match(nativeUi, /trust_axis_card\(\s*"Result quality",\s*&story\.trust\.outcome_quality/);
 });

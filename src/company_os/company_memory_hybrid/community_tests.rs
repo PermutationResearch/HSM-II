@@ -410,8 +410,14 @@ async fn global_query_fixture_beats_local_lexical_top_k(pool: PgPool) {
     )
     .await
     .unwrap();
-    let local_ids: std::collections::HashSet<Uuid> =
-        local_top.iter().map(|candidate| candidate.id).collect();
+    // Non-exact retrieval deliberately overfetches the lexical corpus for fusion.
+    // Compare its ranked output budget, not the whole candidate pool, with the
+    // three memories returned by the community route above.
+    let local_ids: std::collections::HashSet<Uuid> = local_top
+        .iter()
+        .take(3)
+        .map(|candidate| candidate.id)
+        .collect();
     assert!(
         local_ids.contains(&decoy),
         "the term-frequency decoy must win a local slot for this fixture to mean anything; got {local_top:?}"

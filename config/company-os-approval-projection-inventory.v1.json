@@ -1,7 +1,7 @@
 {
   "schema": "hsm.company_os.approval_projection_inventory.v1",
   "version": 1,
-  "asOf": "2026-09-16",
+  "asOf": "2026-10-10",
   "baselinePath": "docs/company-os/supported-capabilities.json",
   "statusSemantics": {
     "missing": "No customer-native path exists for the complete capability contract.",
@@ -20,7 +20,8 @@
       ],
       "nativeDestinations": [
         "external/company-os-desktop/apps/zeron/src/main.rs",
-        "external/company-os-desktop/apps/zeron/src/daemon.rs"
+        "external/company-os-desktop/apps/zeron/src/daemon.rs",
+        "external/company-os-desktop/apps/zeron/src/company_os_supervisor.rs"
       ],
       "tests": [
         "external/company-os-desktop/scripts/e2e-smoke-contract.test.sh"
@@ -28,61 +29,88 @@
       "blockers": [
         "No signed packaged supervisor evidence",
         "No renderer-crash recovery evidence bound to a release candidate",
-        "Loopback RPC is unauthenticated (feasibility-only)"
+        "Protected authenticated RPC must be reverified against the final packaged candidate"
       ]
     },
     {
       "id": "company-create-connect",
-      "status": "missing",
+      "status": "partial",
       "authority": [
         "src/company_os/http_companies.rs"
       ],
-      "projections": [],
-      "nativeDestinations": [],
-      "tests": [],
+      "projections": [
+        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
+      ],
+      "nativeDestinations": [
+        "external/company-os-desktop/crates/ui/src/company/first_run.rs"
+      ],
+      "tests": [
+        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
+      ],
       "blockers": [
-        "The customer-native first-run company creation and connection contract is not implemented"
+        "Native readiness reads existing company identity and offers browser setup; a complete native create/connect mutation and customer lifecycle remain unproved"
       ]
     },
     {
       "id": "principal-activation",
-      "status": "missing",
+      "status": "partial",
       "authority": [
         "src/company_os/http_onboarding.rs",
         "src/company_os/credential_service.rs"
       ],
-      "projections": [],
-      "nativeDestinations": [],
-      "tests": [],
+      "projections": [
+        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
+      ],
+      "nativeDestinations": [
+        "external/company-os-desktop/crates/ui/src/company/first_run.rs"
+      ],
+      "tests": [
+        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
+      ],
       "blockers": [
-        "The desktop consumes an existing principal binding but does not guide verified principal activation"
+        "Protected existing device/principal binding is available; clean-customer verified identity activation remains unproved"
       ]
     },
     {
       "id": "model-configuration-adoption",
-      "status": "missing",
+      "status": "partial",
       "authority": [
         "src/company_os/models_api.rs",
         "src/company_os/model_governance.rs"
       ],
-      "projections": [],
-      "nativeDestinations": [],
-      "tests": [],
+      "projections": [
+        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
+      ],
+      "nativeDestinations": [
+        "external/company-os-desktop/crates/ui/src/company/first_run.rs"
+      ],
+      "tests": [
+        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
+      ],
       "blockers": [
-        "No customer-native configure, test, parity-proof, and adopt flow"
+        "Native model readiness and agent settings exist; configure, test, parity-proof and adopt are not proved together"
       ]
     },
     {
       "id": "proof-task",
-      "status": "missing",
+      "status": "partial",
       "authority": [
         "src/company_os/http_onboarding.rs"
       ],
-      "projections": [],
-      "nativeDestinations": [],
-      "tests": [],
+      "projections": [
+        "external/company-os-desktop/crates/rpc/src/company_proof_task.rs",
+        "external/company-os-desktop/crates/engine/src/company_surfaces/proof_task.rs"
+      ],
+      "nativeDestinations": [
+        "external/company-os-desktop/crates/ui/src/company/proof_task.rs"
+      ],
+      "tests": [
+        "external/company-os-desktop/crates/engine/src/company_surfaces/proof_task.rs",
+        "external/company-os-desktop/crates/ui/src/company/proof_task.rs"
+      ],
       "blockers": [
-        "No first-run native proof-task flow binds result, evidence, and receipt"
+        "Native authenticated task creation, dispatch and real-receipt recovery are implemented; final candidate compilation and runtime proof remain pending",
+        "Real provider execution, restart recovery and full first-run identity/model adoption remain unproved"
       ]
     },
     {
@@ -171,16 +199,25 @@
     },
     {
       "id": "memory",
-      "status": "missing",
+      "status": "partial",
       "authority": [
         "src/company_os/memory_retrieval.rs",
         "src/company_os/memory_arbitrator.rs"
       ],
-      "projections": [],
-      "nativeDestinations": [],
-      "tests": [],
+      "projections": [
+        "external/company-os-desktop/crates/rpc/src/company_memory.rs",
+        "external/company-os-desktop/crates/engine/src/company_surfaces/company_memory.rs"
+      ],
+      "nativeDestinations": [
+        "external/company-os-desktop/crates/ui/src/company/memory.rs"
+      ],
+      "tests": [
+        "external/company-os-desktop/crates/engine/src/company_surfaces/company_memory_tests.rs",
+        "src/company_os/memory_capture_removal_tests.rs"
+      ],
       "blockers": [
-        "The native memory panel reports process memory health, not governed company-memory search with source provenance"
+        "Bounded native company-memory search and provenance are implemented; final candidate compilation and runtime proof remain pending",
+        "Representative retrieval quality, source-family capture and clean-customer lifecycle are not yet proved"
       ]
     },
     {

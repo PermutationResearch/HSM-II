@@ -364,9 +364,9 @@ async fn active_runtime_policy_actually_controls_worker_memory_injection(pool: P
     assert!(!suppressed.contains("runtime-memory-secret"));
 
     sqlx::query(
-        r#"UPDATE runtime_policy_versions
-           SET policy='{"memory_injection_enabled":true}'::jsonb
-           WHERE id=$1"#,
+        r#"WITH retired AS (UPDATE runtime_policy_versions SET is_active=false WHERE id=$1 RETURNING company_id)
+           INSERT INTO runtime_policy_versions(company_id,version,title,policy,evidence,activated_by,is_active)
+           SELECT company_id,'memory-on','Memory on','{"memory_injection_enabled":true}'::jsonb,'{}'::jsonb,'test',true FROM retired"#,
     )
     .bind(policy_id)
     .execute(&pool)

@@ -1047,9 +1047,14 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/email/operator-queue/*/decision",
     "api/company/companies/*/dsh-adaptations/*/promote",
     "api/company/companies/*/trace-skill-promotions/*/verify",
+    "api/company/companies/*/trace-skill-promotions/*/review",
+    "api/company/companies/*/trace-skill-promotions/*/activate",
+    "api/company/companies/*/trace-skill-promotions/*/monitor",
+    "api/company/companies/*/trace-skill-promotions/*/rollback",
     "api/company/companies/*/runtime-policy/deltas/*/review",
     "api/company/companies/*/runtime-policy/deltas/*/verify",
     "api/company/companies/*/runtime-policy/deltas/*/activate",
+    "api/company/companies/*/runtime-policy/versions/*/rollback",
     "api/company/companies/*/context-map-proposals/*/verify",
     "api/company/companies/*/extensions/effects/approval/finish",
     // Living world: accepting a definition, moving a head back, retiring one.
@@ -1863,6 +1868,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // it crosses an external worker dispatch and later reconciliation transactions.
     MutationRoutePattern::template("/api/company/companies/*/traces/*/skill-proposals"),
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/verify"),
+    // Each separated trace release transition locks and revalidates authenticated human authority in its own transaction.
+    MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/activate"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/monitor"),
+    MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/rollback"),
+
     // zwzy: Control v2 queries and commands keep principal binding, work and
     // operation/command locks, offer mutation, receipts, and commit inside
     // their handler-owned transactions. The operation-status query branch
@@ -2004,6 +2015,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/thread-sessions"),
     MutationRoutePattern::template("/api/company/companies/*/intelligence/business-data/sync-runs"),
     MutationRoutePattern::template("/api/company/companies/*/runtime-policy/versions/*/rollback"),
+    MutationRoutePattern::template("/api/company/companies/*/runtime-policy/versions/*/monitor"),
     MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas/*/activate"),
     MutationRoutePattern::template("/api/company/companies/*/runtime-policy/import-best-config"),
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*"),

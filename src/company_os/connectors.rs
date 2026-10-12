@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+mod support;
+
 use super::no_db;
 use super::{db_err, verify_company};
 
@@ -871,8 +873,17 @@ async fn get_connector_catalog(
         Err(error) if registry_table_missing(&error) => static_catalog_templates(),
         Err(error) => return Err(db_err("connectors", error)),
     };
+    // Keep disabled descriptors visible for diagnosis, without restoring them
+    // to the executable/discovery catalog.
+    let unavailable = templates
+        .iter()
+        .filter(|row| row["status"] == "disabled")
+        .cloned()
+        .collect::<Vec<_>>();
     let templates = super::account_connectors::merge_catalog(templates)
         .into_iter()
+        .chain(unavailable)
+        .map(support::classify)
         .map(|mut row| {
             let provider = row["provider_key"].as_str().unwrap_or_default().to_string();
             row["configured_connectors"] =
@@ -2764,6 +2775,10 @@ async fn discover_connectors(
             .cmp(&a.get("score").and_then(|v| v.as_i64()))
     });
     matches.truncate(limit);
+    let matches = matches
+        .into_iter()
+        .map(support::classify)
+        .collect::<Vec<_>>();
 
     tx.commit().await.map_err(|error| {
         (

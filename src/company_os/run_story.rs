@@ -206,6 +206,45 @@ struct TrustVerdict {
     execution_integrity: TrustAxis,
     outcome_quality: TrustAxis,
     recommendation: &'static str,
+    quality_evidence: QualityEvidenceBinding,
+}
+
+/// Recorded evidence provenance; verification comes from the database snapshot,
+/// never from a client clock or a newly invented evaluation timestamp.
+#[derive(Debug, Serialize)]
+struct QualityEvidenceBinding {
+    evaluated_at: Option<String>,
+    expires_at: Option<String>,
+    eval_run_id: Option<String>,
+    scorer_version: Option<String>,
+    dataset_content_hash: Option<String>,
+    instrument_verified: Option<bool>,
+    freshness_verified: Option<bool>,
+}
+
+fn quality_evidence_binding(verdict: Option<&Value>) -> QualityEvidenceBinding {
+    let payload = verdict.and_then(|value| value.get("payload"));
+    let instrument = payload.and_then(|value| value.get("instrument"));
+    let text = |value: Option<&Value>, key: &str| {
+        value
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+    };
+    QualityEvidenceBinding {
+        evaluated_at: text(payload, "evaluated_at"),
+        expires_at: text(payload, "expires_at"),
+        eval_run_id: text(instrument, "eval_run_id"),
+        scorer_version: text(instrument, "scorer_version"),
+        dataset_content_hash: text(instrument, "dataset_content_hash"),
+        instrument_verified: verdict
+            .and_then(|value| value.get("instrument_verified"))
+            .and_then(Value::as_bool),
+        freshness_verified: verdict
+            .and_then(|value| value.get("freshness_verified"))
+            .and_then(Value::as_bool),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1157,6 +1196,7 @@ fn build_trust_verdict(
         execution_integrity,
         outcome_quality,
         recommendation,
+        quality_evidence: quality_evidence_binding(quality_verdict),
     }
 }
 
@@ -2043,6 +2083,41 @@ mod tests {
         assert_eq!(
             mismatched.trust.outcome_quality.reason_codes,
             vec!["quality_instrument_revision_mismatch"]
+        );
+    }
+
+    #[test]
+    fn public_trust_binding_preserves_recorded_provenance_and_unknown_missing_evidence() {
+        let row = settled_snapshot("pass");
+        let recorded = row.quality_verdict.as_ref().unwrap().0["payload"].clone();
+        let story = serde_json::to_value(build_story(Uuid::new_v4(), row).unwrap()).unwrap();
+        let binding = &story["trust"]["quality_evidence"];
+        assert_eq!(binding["evaluated_at"], recorded["evaluated_at"]);
+        assert_eq!(binding["expires_at"], recorded["expires_at"]);
+        assert_eq!(
+            binding["eval_run_id"],
+            recorded["instrument"]["eval_run_id"]
+        );
+        assert_eq!(
+            binding["scorer_version"],
+            recorded["instrument"]["scorer_version"]
+        );
+        assert_eq!(
+            binding["dataset_content_hash"],
+            recorded["instrument"]["dataset_content_hash"]
+        );
+        assert_eq!(binding["instrument_verified"], json!(true));
+        assert_eq!(binding["freshness_verified"], json!(true));
+
+        let mut missing = settled_snapshot("pass");
+        missing.quality_verdict = None;
+        let missing = serde_json::to_value(build_story(Uuid::new_v4(), missing).unwrap()).unwrap();
+        assert!(missing["trust"]["quality_evidence"]["evaluated_at"].is_null());
+        assert!(missing["trust"]["quality_evidence"]["instrument_verified"].is_null());
+        assert!(missing["trust"]["quality_evidence"]["freshness_verified"].is_null());
+        assert_eq!(
+            missing["trust"]["outcome_quality"]["state"],
+            "not_evaluated"
         );
     }
 

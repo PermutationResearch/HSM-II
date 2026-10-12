@@ -160,6 +160,32 @@ node scripts/company-os-maturity-report.mjs \
 It stores the resulting `hsm.company_os.maturity_report.v1` artifact beside the
 other release evidence.
 
+## Collecting review evidence
+
+`scripts/company-os-maturity-evidence-bundle.mjs` copies digest-checked proof
+artifacts into a new immutable review directory. Supply a JSON receipt bundle
+with schema `hsm.company_os.maturity_receipts.v1`, the exact release `subject`,
+the four attestation `provenance` fields, and `checks`. Each check names its
+`gate_id`, requirement `id`, `status`, `summary`, `evidence_kind`, `subject`,
+`source_revision`, `completed_at`, and relative digest-bound `artifacts`.
+Artifact paths must stay inside the receipt directory, including after symlink
+resolution. The collector refuses stale, mismatched, duplicate or unknown
+checks and preserves the oldest proof timestamp; copying does not renew proof.
+
+```bash
+node scripts/company-os-maturity-evidence-bundle.mjs \
+  --manifest config/company-os-maturity-gates.v1.json \
+  --receipts runs/market-readiness/<run>/receipts.json \
+  --output runs/market-readiness/<run>/review-evidence
+```
+
+These are unsigned review drafts. Missing checks remain `unknown`, with no
+proof artifacts; the collector does not make signatures or infer results from
+source files. The strict report still fails until every requirement is proved
+and the producer and independent verifier sign the reviewed claims. A synthetic
+retrieval corpus or offline broker fixture must be labelled `offline_fixture`;
+it cannot establish customer quality or a credentialed provider canary.
+
 ## Fail-closed behavior
 
 A gate fails when:

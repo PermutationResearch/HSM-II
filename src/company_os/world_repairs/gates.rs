@@ -14,10 +14,23 @@ pub(super) async fn get(
     Path((c, id)): Path<(Uuid, Uuid)>,
     h: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
+    let result = get_inner(State(st.clone()), Path((c, id)), h).await;
+    if let Err(refusal) = &result {
+        super::publication::record_boundary_refusal(&st, c, id, "world_repair_gate_get", refusal)
+            .await;
+    }
+    result
+}
+
+async fn get_inner(
+    State(st): State<ConsoleState>,
+    Path((c, id)): Path<(Uuid, Uuid)>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool(&st)?, c)
         .await
         .map_err(db)?;
-    super::publication::authenticate_repair_executor_tx(&st, &mut tx, c, &h).await?;
+    super::super::super::bead_outbox::authenticate_executor_tx(&mut tx, c, &h).await?;
     world_lock_tx(&mut tx, c).await?;
     let ep = episode_tx(&mut tx, c, id).await?;
     let current: bool = sqlx::query_scalar("SELECT company_world_repair_policy_current($1,$2)")
@@ -69,10 +82,30 @@ pub(super) async fn observe(
     h: HeaderMap,
     Json(b): Json<Observation>,
 ) -> Result<Json<Value>, ApiError> {
+    let result = observe_inner(State(st.clone()), Path((c, id)), h, Json(b)).await;
+    if let Err(refusal) = &result {
+        super::publication::record_boundary_refusal(
+            &st,
+            c,
+            id,
+            "world_repair_gate_observe",
+            refusal,
+        )
+        .await;
+    }
+    result
+}
+
+async fn observe_inner(
+    State(st): State<ConsoleState>,
+    Path((c, id)): Path<(Uuid, Uuid)>,
+    h: HeaderMap,
+    Json(b): Json<Observation>,
+) -> Result<Json<Value>, ApiError> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool(&st)?, c)
         .await
         .map_err(db)?;
-    super::publication::authenticate_repair_executor_tx(&st, &mut tx, c, &h).await?;
+    super::super::super::bead_outbox::authenticate_executor_tx(&mut tx, c, &h).await?;
     let enrolled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_world_repair_enrollment WHERE company_id=$1 AND publish)").bind(c).fetch_one(&mut *tx).await.map_err(db)?;
     if !enrolled {
         return Err(refuse(

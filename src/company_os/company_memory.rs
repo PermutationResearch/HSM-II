@@ -349,7 +349,7 @@ async fn list_memory(
     search_options.latest_only = q.latest_only.unwrap_or(true);
     search_options.entity_type = q.entity_type.clone();
     search_options.entity_id = q.entity_id.clone();
-    search_options.valid_at = q.valid_at;
+    search_options.valid_at = q.valid_at.or(search_options.valid_at);
     search_options.document_date_from = q.document_date_from;
     search_options.document_date_to = q.document_date_to;
     search_options.event_date_from = q.event_date_from;
@@ -567,7 +567,7 @@ async fn list_memory(
         .bind(search_options.entity_id.as_deref())
         .bind(search_options.context_key.as_deref())
         .bind(search_options.artifact_type.as_deref())
-        .bind(search_options.valid_at)
+        .bind(search_options.effective_valid_at())
         .bind(search_options.document_date_from)
         .bind(search_options.document_date_to)
         .bind(search_options.event_date_from)
@@ -1309,7 +1309,7 @@ async fn delete_memory(
         ));
     }
     memory_review::archive_committed(&mut tx, company_id, memory_id, &actor).await?;
-    let deleted: Option<CompanyMemoryRow> = sqlx::query_as(
+    let deletion = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"DELETE FROM company_memory_entries WHERE id=$1 AND company_id=$2
            RETURNING id, company_id, scope, company_agent_id, title, body, tags, source,
                      summary_l0, summary_l1, kind, created_at::text, updated_at::text"#,
@@ -1317,13 +1317,38 @@ async fn delete_memory(
     .bind(memory_id)
     .bind(company_id)
     .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .await;
+    let deleted = match deletion {
+        Ok(deleted) => deleted,
+        Err(error)
+            if error.as_database_error().is_some_and(|db| {
+                db.code().as_deref() == Some("23503")
+                    && db.message() == "capture lineage still backs another memory entry"
+            }) =>
+        {
+            let _ = tx.rollback().await;
+            if let Err(receipt_error) = sqlx::query(
+                "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                 VALUES($1,$2,'memory_delete_refused','memory',$3,$4,'warning','system')",
+            )
+            .bind(company_id)
+            .bind(&actor)
+            .bind(memory_id.to_string())
+            .bind(json!({"reason_code":"memory_capture_still_shared","governance":governance}))
+            .execute(pool)
+            .await
+            {
+                tracing::warn!(target: "hsm.company_memory", %company_id, %memory_id, error = %receipt_error, "shared memory capture refusal receipt failed");
+            }
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error":"capture lineage still backs another memory entry","reason_code":"memory_capture_still_shared"}),
+                ),
+            ));
+        }
+        Err(error) => return Err(db_err_json(error)),
+    };
     let Some(deleted) = deleted else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -3020,3 +3045,7 @@ mod entity_key_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "memory_capture_removal_tests.rs"]
+mod memory_capture_removal_tests;

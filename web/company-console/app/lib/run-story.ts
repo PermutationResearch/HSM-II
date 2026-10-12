@@ -236,11 +236,22 @@ export type RunTrustAxis = {
   evidence_refs: RunStoryEvidenceRef[];
 };
 
+export type RunQualityEvidenceBinding = {
+  evaluated_at: string | null;
+  expires_at: string | null;
+  eval_run_id: string | null;
+  scorer_version: string | null;
+  dataset_content_hash: string | null;
+  instrument_verified: boolean | null;
+  freshness_verified: boolean | null;
+};
+
 export type RunTrustVerdict = {
   schema: "hsm.company_os.trust_verdict.v1";
   execution_integrity: RunTrustAxis & { state: "pass" | "fail" | "unknown" };
   outcome_quality: RunTrustAxis & { state: "pass" | "fail" | "needs_review" | "not_evaluated" };
   recommendation: string;
+  quality_evidence?: RunQualityEvidenceBinding;
 };
 
 export type RunStory = {

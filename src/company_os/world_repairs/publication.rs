@@ -62,6 +62,62 @@ pub(super) async fn precheck_repair_executor_tx(
         }
     }
 }
+/// Append only after the handler's rollback-prone transaction has left scope.
+/// Evidence is best effort and must never replace the original refusal.
+pub(super) async fn record_boundary_refusal(
+    st: &ConsoleState,
+    c: Uuid,
+    id: Uuid,
+    boundary: &str,
+    refusal: &ApiError,
+) {
+    let task = async {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool(st)?, c)
+            .await
+            .map_err(db)?;
+        let task: Option<Uuid> = sqlx::query_scalar(
+            "SELECT task_id FROM company_world_repair_episodes WHERE company_id=$1 AND id=$2",
+        )
+        .bind(c)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .flatten();
+        tx.rollback().await.map_err(db)?;
+        Ok::<_, ApiError>(task)
+    }
+    .await;
+    if let Ok(Some(task)) = task {
+        super::super::super::http_worker::record_dispatch_refusal(
+            st,
+            c,
+            task,
+            None,
+            hsm_agent_runtime::RuntimeSurface::Console,
+            refusal.0,
+            &refusal.1 .0,
+            Some(json!({"episode_id":id,"boundary":boundary})),
+        )
+        .await;
+    } else {
+        if task.is_err() {
+            tracing::warn!(%c, %id, boundary, "repair refusal task lookup failed; recording governance evidence");
+        }
+        super::super::super::http_worker::record_governance_refusal(
+            st,
+            c,
+            "world-repair-executor",
+            &format!("{boundary}_refused"),
+            "episode",
+            id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+    }
+}
+
 async fn executor_tx<'a>(
     st: &'a ConsoleState,
     c: Uuid,
@@ -70,12 +126,32 @@ async fn executor_tx<'a>(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool(st)?, c)
         .await
         .map_err(db)?;
-    let actor = authenticate_repair_executor_tx(st, &mut tx, c, h)
+    let actor = super::super::super::bead_outbox::authenticate_executor_tx(&mut tx, c, h)
         .await?
         .actor;
     Ok((tx, actor))
 }
 pub(super) async fn begin(
+    State(st): State<ConsoleState>,
+    Path((c, id)): Path<(Uuid, Uuid)>,
+    h: HeaderMap,
+    Json(b): Json<WorldRepairPublicationBegin>,
+) -> Result<Json<Value>, ApiError> {
+    let result = begin_inner(State(st.clone()), Path((c, id)), h, Json(b)).await;
+    if let Err(refusal) = &result {
+        super::publication::record_boundary_refusal(
+            &st,
+            c,
+            id,
+            "world_repair_publication_begin",
+            refusal,
+        )
+        .await;
+    }
+    result
+}
+
+async fn begin_inner(
     State(st): State<ConsoleState>,
     Path((c, id)): Path<(Uuid, Uuid)>,
     h: HeaderMap,
@@ -175,10 +251,30 @@ pub(super) async fn observe(
     h: HeaderMap,
     Json(b): Json<WorldRepairPublicationObservation>,
 ) -> Result<Json<Value>, ApiError> {
+    let result = observe_inner(State(st.clone()), Path((c, id)), h, Json(b)).await;
+    if let Err(refusal) = &result {
+        super::publication::record_boundary_refusal(
+            &st,
+            c,
+            id,
+            "world_repair_publication_observe",
+            refusal,
+        )
+        .await;
+    }
+    result
+}
+
+async fn observe_inner(
+    State(st): State<ConsoleState>,
+    Path((c, id)): Path<(Uuid, Uuid)>,
+    h: HeaderMap,
+    Json(b): Json<WorldRepairPublicationObservation>,
+) -> Result<Json<Value>, ApiError> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool(&st)?, c)
         .await
         .map_err(db)?;
-    precheck_repair_executor_tx(&st, &mut tx, c, &h).await?;
+    super::super::super::bead_outbox::precheck_executor_tx(&mut tx, c, &h).await?;
     // Resolve the child and reviewed prerequisite bindings without row locks,
     // then acquire their canonical admission scopes in one global order.
     let bindings_sql="SELECT e.id,e.task_id FROM company_world_repair_episodes e WHERE e.company_id=$1 AND (e.id=$2 OR e.id IN(SELECT depends_on_episode_id FROM company_world_repair_dependencies WHERE company_id=$1 AND episode_id=$2)) ORDER BY e.id";
@@ -192,7 +288,7 @@ pub(super) async fn observe(
     super::super::super::task_admission::lock_task_admission_scopes_tx(&mut tx, c, &roots)
         .await
         .map_err(db)?;
-    let actor = authenticate_repair_executor_tx(&st, &mut tx, c, &h)
+    let actor = super::super::super::bead_outbox::authenticate_executor_tx(&mut tx, c, &h)
         .await?
         .actor;
     projection_lock_tx(&mut tx, c).await?;

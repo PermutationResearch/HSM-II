@@ -1271,6 +1271,8 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // tenant transaction and tasks lock while proving live principal/grant/run
   // identity, then commits. Pin the complete site so discovery sees this lock.
   ['identity', ['src/company_os/run_capability_actions/identity.rs']],
+  ['runtime_policy_monitor_inner', ['src/company_os/runtime_policy_activation/monitor.rs']],
+  ['rollback_runtime_policy_version_inner', ['src/company_os/runtime_policy_activation.rs']],
   ['trace_rerun_admission_tx', ['src/company_os/trace_skill_promotion.rs']],
   ['trace_human_approval_guard_tx', ['src/company_os/trace_skill_promotion.rs']],
   // Continuation revalidates the sealed original principal/delegation under
@@ -1371,6 +1373,16 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
       /memory_mutation_guard_tx\s*\(\s*&mut\s+tx\s*,/,
       /tx\s*\.\s*commit\s*\(/,
     ],
+  }],
+  ['runtime_policy_monitor_inner', {
+    site: 'src/company_os/runtime_policy_activation/monitor.rs',
+    params: [/&ConsoleState/],
+    body: [/pool\s*\.\s*begin\s*\(/, /lock_mutation_authority_tx\s*\(/, /revalidate_mutation_admission_tx\s*\(/],
+  }],
+  ['rollback_runtime_policy_version_inner', {
+    site: 'src/company_os/runtime_policy_activation.rs',
+    params: [/State<ConsoleState>/],
+    body: [/pool\s*\.\s*begin\s*\(/, /lock_mutation_authority_tx\s*\(/, /revalidate_mutation_admission_tx\s*\(/],
   }],
   ['begin_mutation', {
     site: 'src/company_os/enterprise_context.rs',
