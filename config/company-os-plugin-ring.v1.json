@@ -205,6 +205,7 @@
       "ring": "R2b",
       "router_fn": "radar_routes",
       "modules": [
+        "operational_health",
         "paperclip_parity",
         "investor_demo",
         "dead_star",

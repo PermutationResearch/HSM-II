@@ -218,6 +218,10 @@ impl GovernanceDispatchReceipts {
             "call_id": receipt.call_id,
             "tool": receipt.tool_name,
             "outcome": outcome,
+            "dispatch_success": match &receipt.decision {
+                DispatchDecision::ToolSearch { success } | DispatchDecision::Executed { success } => Some(*success),
+                _ => None,
+            },
             "execution_outcome": receipt.execution_outcome,
             "cleanup": receipt.cleanup,
             // Stable code only: arbitrary policy strings may echo secrets.

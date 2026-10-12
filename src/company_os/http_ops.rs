@@ -317,6 +317,18 @@ pub(crate) async fn require_company_read_principal_tx(
     require_company_read_principal_kind_tx(tx, company_id, headers, false).await
 }
 
+/// Verify a company member in the same tenant snapshot as a read projection.
+pub(crate) async fn require_company_member_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if let Some(platform) = verified_platform_principal(headers) {
+        return Ok(platform);
+    }
+    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+}
+
 /// Authenticate the narrow first-run Desktop projection.
 ///
 /// A device-bound human membership is the product identity for a person using

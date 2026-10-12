@@ -2305,6 +2305,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workflow-approvals", "summary": "Authenticated approval inbox with decision envelopes and receipts" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workflow-approvals/{approval_id}/decision", "summary": "Apply an authenticated approval decision bound to the current decision envelope" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/operator/{utility}", "summary": "Read-only operator utilities: doctor, status, usage, cost, mcp, context (with run_id), and stats" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/operational-health", "summary": "Tenant-authorized tool discovery and OAuth refresh health with source coverage and explicit unavailable measurements" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors", "summary": "Redacted MCP connector lifecycle, capabilities, OAuth, resources, prompts, and elicitation status" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors/{connector_id}", "summary": "Redacted MCP connector status and capabilities" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors/{connector_id}/resources", "summary": "Governed MCP resource projection" },

@@ -83,6 +83,7 @@ pub mod mcp_discovery;
 mod mcp_lifecycle;
 mod mcp_registry;
 pub mod mcp_transport;
+mod operational_health;
 mod operator_utilities;
 mod papercuts;
 pub(crate) mod research_workflow;

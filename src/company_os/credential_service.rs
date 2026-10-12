@@ -20,7 +20,7 @@
 //! ```
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde_json::Value;
@@ -192,6 +192,64 @@ pub async fn force_refresh(pool: &PgPool, account_id: Uuid) -> Result<(), Creden
 
 // ─── Internal ────────────────────────────────────────────────────────────────
 
+async fn record_refresh_attempt(
+    pool: &PgPool,
+    company_id: Uuid,
+    account_id: Uuid,
+    attempt_id: Uuid,
+    provider: &str,
+    started_at: chrono::DateTime<Utc>,
+    elapsed: Duration,
+    outcome: &str,
+    reason_code: Option<&str>,
+) {
+    // Observability must not turn a successfully rotated credential into a
+    // failed refresh. The refresh claim is the idempotency key; losing callers
+    // never reach this function.
+    let result = async {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+        sqlx::query(
+            "INSERT INTO company_operational_refresh_attempts \
+             (attempt_id, company_id, source, provider, account_id, outcome, reason_code, duration_ms, started_at, finished_at) \
+             VALUES ($1,$2,'connector',$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (attempt_id) DO NOTHING",
+        )
+        .bind(attempt_id)
+        .bind(company_id)
+        .bind(if !provider.is_empty()
+            && provider.len() <= 100
+            && provider.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+            })
+        {
+            provider.to_owned()
+        } else {
+            "other".to_owned()
+        })
+        .bind(account_id)
+        .bind(outcome)
+        .bind(reason_code)
+        .bind(elapsed.as_millis().min(i32::MAX as u128) as i32)
+        .bind(started_at)
+        .bind(Utc::now())
+        .execute(&mut *tx)
+        .await?;
+        // Keep a bounded 90-day history. The tenant context and RLS constrain
+        // this cleanup to the company whose refresh just completed.
+        sqlx::query(
+            "DELETE FROM company_operational_refresh_attempts \
+             WHERE company_id=$1 AND finished_at < now() - interval '90 days'",
+        )
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(%company_id, %account_id, %attempt_id, %error, "connector refresh metric could not be recorded");
+    }
+}
+
 async fn refresh_token_for_account(
     pool: &PgPool,
     account_id: Uuid,
@@ -255,6 +313,8 @@ async fn refresh_token_for_account(
     let generation = generation.ok_or_else(|| {
         CredentialError::RefreshFailed("credential refresh is already in progress".to_string())
     })?;
+    let attempt_started_at = Utc::now();
+    let attempt_clock = Instant::now();
 
     let token_result = async {
         // Read both parts of the credential only after claiming this version.
@@ -364,11 +424,40 @@ async fn refresh_token_for_account(
             .await;
             if let Err(error) = outcome {
                 let safe = super::work_package_governance::redact_secret_text(&error.to_string());
-                let _ = sqlx::query(
+                let marked = sqlx::query(
                     "UPDATE connector_accounts SET token_refresh_status='failed',token_refresh_claim=NULL,last_failure_at=NOW(),last_error=$4,updated_at=NOW() WHERE id=$1 AND token_refresh_claim=$2 AND token_refresh_generation=$3",
                 ).bind(account_id).bind(claim).bind(generation).bind(safe).execute(pool).await;
+                if marked
+                    .as_ref()
+                    .is_ok_and(|result| result.rows_affected() == 1)
+                {
+                    record_refresh_attempt(
+                        pool,
+                        company_id,
+                        account_id,
+                        claim,
+                        provider,
+                        attempt_started_at,
+                        attempt_clock.elapsed(),
+                        "failure",
+                        Some("credential_commit_failed"),
+                    )
+                    .await;
+                }
                 return Err(error);
             }
+            record_refresh_attempt(
+                pool,
+                company_id,
+                account_id,
+                claim,
+                provider,
+                attempt_started_at,
+                attempt_clock.elapsed(),
+                "success",
+                None,
+            )
+            .await;
         }
         Err(e) => {
             let e = super::work_package_governance::redact_secret_text(&e);
@@ -398,6 +487,23 @@ async fn refresh_token_for_account(
                     "credential refresh claim was superseded".to_string(),
                 ));
             }
+
+            record_refresh_attempt(
+                pool,
+                company_id,
+                account_id,
+                claim,
+                provider,
+                attempt_started_at,
+                attempt_clock.elapsed(),
+                status,
+                Some(if status == "needs_reconsent" {
+                    "provider_reconsent_required"
+                } else {
+                    "provider_refresh_failed"
+                }),
+            )
+            .await;
 
             if status == "needs_reconsent" {
                 return Err(CredentialError::NeedsReconsent);
