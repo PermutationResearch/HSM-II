@@ -128,6 +128,22 @@ pub struct DispatchReceipt {
 #[async_trait::async_trait]
 pub trait DispatchReceipts: Send + Sync {
     async fn record(&self, receipt: DispatchReceipt) -> Result<(), String>;
+
+    /// A paired span from one admitted call: the underlying invocation and
+    /// the complete governed dispatch ending after its completion receipt.
+    async fn record_latency(&self, _sample: DispatchLatencySample) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DispatchLatencySample {
+    pub session_id: String,
+    pub cell_id: u64,
+    pub call_id: u64,
+    pub tool_name: String,
+    pub baseline_ns: u64,
+    pub instrumented_ns: u64,
 }
 
 /// Only explicit `store` values cross cell/process boundaries. JavaScript
@@ -686,6 +702,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         name: &str,
         input: Value,
     ) -> ToolResultMessage {
+        let dispatch_started = Instant::now();
         // Every branch, including tool_search and deferred MCP, crosses the
         // same capability boundary before it can inspect or mutate runtime
         // state.
@@ -893,6 +910,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             {
                 return admission_evidence_failure(cell_id, call_id, &error);
             }
+            let underlying_started = Instant::now();
             let (value, outcome, cleanup, decision) =
                 match caller.call_tool(&entry.remote_name, arguments).await {
                     Ok(result) => {
@@ -921,6 +939,11 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                         DispatchDecision::TransportFailed,
                     ),
                 };
+            let baseline_ns = underlying_started
+                .elapsed()
+                .as_nanos()
+                .min(u64::MAX as u128) as u64;
+            let executed = matches!(decision, DispatchDecision::Executed { .. });
             if let Err(error) = self
                 .receipt_with_evidence(
                     cell_id,
@@ -934,6 +957,10 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 .await
             {
                 return completion_evidence_failure(cell_id, call_id, &error);
+            }
+            if executed {
+                self.record_dispatch_latency(cell_id, call_id, name, baseline_ns, dispatch_started)
+                    .await;
             }
             return ToolResultMessage::with_evidence(cell_id, call_id, value, outcome, cleanup);
         }
@@ -992,6 +1019,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             return admission_evidence_failure(cell_id, call_id, &error);
         }
         let nested_call_id = format!("code-{cell_id}-{call_id}");
+        let underlying_started = Instant::now();
         let execution = tool
             .execute(
                 tool_input,
@@ -1001,6 +1029,10 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 },
             )
             .await;
+        let baseline_ns = underlying_started
+            .elapsed()
+            .as_nanos()
+            .min(u64::MAX as u128) as u64;
         if let Err(error) = self
             .receipt_with_evidence(
                 cell_id,
@@ -1017,11 +1049,34 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         {
             return completion_evidence_failure(cell_id, call_id, &error);
         }
+        self.record_dispatch_latency(cell_id, call_id, name, baseline_ns, dispatch_started)
+            .await;
         // Upstream `execution.value()`: JSON output stays JSON, otherwise the
         // raw text travels as a string.
         let value = serde_json::from_str::<Value>(&execution.output)
             .unwrap_or(Value::String(execution.output.clone()));
         ToolResultMessage::from_execution(cell_id, call_id, value, &execution)
+    }
+
+    async fn record_dispatch_latency(
+        &self,
+        cell_id: u64,
+        call_id: u64,
+        tool_name: &str,
+        baseline_ns: u64,
+        dispatch_started: Instant,
+    ) {
+        let sample = DispatchLatencySample {
+            session_id: self.session_id.clone(),
+            cell_id,
+            call_id,
+            tool_name: tool_name.to_owned(),
+            baseline_ns,
+            instrumented_ns: dispatch_started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+        };
+        if let Err(error) = self.receipts.record_latency(sample).await {
+            tracing::warn!(%error, "code-mode latency sample unavailable");
+        }
     }
 
     /// Host-level failure: terminate the transport and drop the live cell so
@@ -1289,6 +1344,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingReceipts {
         seen: std::sync::Mutex<Vec<DispatchReceipt>>,
+        latency: std::sync::Mutex<Vec<DispatchLatencySample>>,
         fail: bool,
         fail_on: Option<DispatchDecision>,
     }
@@ -1300,6 +1356,11 @@ mod tests {
                 return Err("test evidence store unavailable".to_owned());
             }
             self.seen.lock().expect("receipts mutex").push(receipt);
+            Ok(())
+        }
+
+        async fn record_latency(&self, sample: DispatchLatencySample) -> Result<(), String> {
+            self.latency.lock().expect("latency mutex").push(sample);
             Ok(())
         }
     }
@@ -2223,6 +2284,14 @@ mod tests {
             .iter()
             .all(|receipt| receipt.session_id == "session-1" && receipt.cell_id == 1));
         assert_eq!(seen[6].call_id, 5, "the denied call keeps its call id");
+        let samples = receipts.latency.lock().unwrap();
+        assert_eq!(
+            samples.len(),
+            1,
+            "only the completed tool has a paired span"
+        );
+        assert_eq!(samples[0].tool_name, "read");
+        assert!(samples[0].instrumented_ns >= samples[0].baseline_ns);
     }
 
     #[tokio::test]

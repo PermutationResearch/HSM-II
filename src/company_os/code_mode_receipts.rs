@@ -22,7 +22,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::code_mode_driver::{
-    CodeModeCheckpoint, CodeModeCheckpoints, DispatchDecision, DispatchReceipt, DispatchReceipts,
+    CodeModeCheckpoint, CodeModeCheckpoints, DispatchDecision, DispatchLatencySample,
+    DispatchReceipt, DispatchReceipts,
 };
 
 /// Task/run-bound explicit state, stored in the canonical task event journal.
@@ -241,6 +242,33 @@ impl DispatchReceipts for GovernanceDispatchReceipts {
         self.write(&receipt)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    async fn record_latency(&self, sample: DispatchLatencySample) -> Result<(), String> {
+        sqlx::query(
+            "INSERT INTO governance_events
+                 (company_id, actor, action, subject_type, subject_id, payload, severity)
+             VALUES ($1, $2, 'code_mode_latency_pair', 'code_mode_call', $3, $4, 'info')",
+        )
+        .bind(self.company_id)
+        .bind(&sample.session_id)
+        .bind(format!(
+            "{}:{}:{}",
+            sample.session_id, sample.cell_id, sample.call_id
+        ))
+        .bind(sqlx::types::Json(json!({
+            "schema": "hsm.company_os.code_mode_latency_pair.v1",
+            "tool": sample.tool_name,
+            "cell_id": sample.cell_id,
+            "call_id": sample.call_id,
+            "baseline_ns": sample.baseline_ns,
+            "instrumented_ns": sample.instrumented_ns,
+            "method": "same_call_underlying_span_vs_governed_dispatch_through_completion_receipt",
+        })))
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(())
     }
 }
 

@@ -533,6 +533,7 @@ function concurrentRotationError(): Error {
 
 export type CliAuthOptions = {
   credentialStore: CredentialStore;
+  mcpCredentialStore?: CredentialStore;
   browserAuthorization: BrowserAuthorization;
   fetchImpl?: typeof fetch;
   wait?: (milliseconds: number) => Promise<void>;
@@ -657,6 +658,7 @@ async function jsonRequest(
 
 export class CompanyOsCliAuth {
   private readonly credentialStore: CredentialStore;
+  private readonly mcpCredentialStore?: CredentialStore;
   private readonly browserAuthorization: BrowserAuthorization;
   private readonly fetchImpl: typeof fetch;
   private readonly wait: (milliseconds: number) => Promise<void>;
@@ -668,6 +670,7 @@ export class CompanyOsCliAuth {
 
   constructor(options: CliAuthOptions) {
     this.credentialStore = options.credentialStore;
+    this.mcpCredentialStore = options.mcpCredentialStore;
     this.browserAuthorization = options.browserAuthorization;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.wait = options.wait ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
@@ -1054,5 +1057,71 @@ export class CompanyOsCliAuth {
         };
       }
     });
+  }
+
+  /** The stdio MCP profile owns a separate server-issued refresh credential.
+   * Its purpose is immutable on the host and survives every rotation. */
+  async mcpAccess(options: Parameters<CompanyOsCliAuth["access"]>[0] = {}): ReturnType<CompanyOsCliAuth["access"]> {
+    const store = this.mcpCredentialStore;
+    if (!store || !options.localHost) {
+      throw new Error("Company OS MCP refresh requires a local, CLI-bound host session");
+    }
+    const storedParent = await this.credentialStore.get();
+    if (!storedParent || !isLoopbackHostname(new URL(parseRefreshEnvelope(storedParent).console_url).hostname)) {
+      throw new Error("Company OS MCP refresh requires a loopback CLI session");
+    }
+    // Validate and, if necessary, rotate the CLI parent before minting the
+    // separate MCP credential. Existing MCP credentials remain independent.
+    const parent = await this.access(options);
+    const parentRaw = await this.credentialStore.get();
+    if (!parentRaw) throw new Error("Company OS CLI session ended during MCP setup");
+    const parentCredential = parseRefreshEnvelope(parentRaw);
+    const ensureMcpCredential = async () => {
+      const currentRaw = await store.get();
+      if (currentRaw) {
+        try {
+          const current = parseRefreshEnvelope(currentRaw);
+          if (current.session_id === parentCredential.session_id
+              && current.company_id === parentCredential.company_id
+              && current.console_url === parentCredential.console_url) return;
+        } catch {
+          // A malformed child credential cannot be used as a CLI credential.
+        }
+        await store.delete();
+      }
+      const host = options.localHost!();
+      if (!isLoopbackHostname(new URL(host.apiBase).hostname)) {
+        throw new Error("Company OS MCP credential issuance requires a loopback host");
+      }
+      const issued = await jsonRequest(this.fetchImpl, `${host.apiBase}/api/company/cli-auth/mcp-credential`, {
+        company_id: parentCredential.company_id,
+        refresh_token: parentCredential.refresh_token,
+      }, { authorization: `Bearer ${host.bearerToken}` });
+      if (!isRecord(issued) || issued.session_id !== parentCredential.session_id
+          || issued.company_id !== parentCredential.company_id) {
+        throw new Error("Company OS MCP credential changed the bound CLI session");
+      }
+      const child: RefreshEnvelope = {
+        ...parentCredential,
+        refresh_token: stringField(issued, "refresh_token"),
+        refresh_expires_at: stringField(issued, "refresh_expires_at"),
+        cached_access: undefined,
+      };
+      await store.set(JSON.stringify(child));
+    };
+    if (store.exclusive) await store.exclusive(ensureMcpCredential);
+    else await ensureMcpCredential();
+    const mcpAuth = new CompanyOsCliAuth({
+      credentialStore: store,
+      browserAuthorization: this.browserAuthorization,
+      fetchImpl: this.fetchImpl,
+      wait: this.wait,
+      onDeviceCode: this.onDeviceCode,
+    });
+    const access = await mcpAuth.access(options);
+    if (access.companyId !== parent.companyId || access.principal !== parent.principal) {
+      throw new Error("Company OS MCP credential changed the parent CLI identity");
+    }
+    return access;
   }
 }

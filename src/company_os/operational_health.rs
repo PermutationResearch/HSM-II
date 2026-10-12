@@ -110,6 +110,38 @@ async fn get_operational_health(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| super::db_err("operational tool evidence", error))?;
+    let latency = sqlx::query(
+        r#"SELECT count(*)::bigint AS samples,
+                  percentile_cont(0.5) WITHIN GROUP (ORDER BY added_ms) AS median_ms,
+                  percentile_cont(0.95) WITHIN GROUP (ORDER BY added_ms) AS p95_ms,
+                  percentile_cont(0.99) WITHIN GROUP (ORDER BY added_ms) AS p99_ms
+           FROM (
+             SELECT (payload->>'instrumented_ns')::double precision / 1000000.0
+                  - (payload->>'baseline_ns')::double precision / 1000000.0 AS added_ms
+             FROM governance_events
+             WHERE company_id=$1 AND action='code_mode_latency_pair' AND created_at >= $2
+               AND payload->>'schema'='hsm.company_os.code_mode_latency_pair.v1'
+               AND (payload->>'instrumented_ns')::double precision >=
+                   (payload->>'baseline_ns')::double precision
+           ) paired"#,
+    )
+    .bind(company_id)
+    .bind(since)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("operational latency summary", error))?;
+    let latency_evidence = sqlx::query(
+        r#"SELECT id, created_at, payload->>'tool' AS tool
+           FROM governance_events
+           WHERE company_id=$1 AND action='code_mode_latency_pair' AND created_at >= $2
+             AND payload->>'schema'='hsm.company_os.code_mode_latency_pair.v1'
+           ORDER BY created_at DESC LIMIT 10"#,
+    )
+    .bind(company_id)
+    .bind(since)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("operational latency evidence", error))?;
     tx.commit()
         .await
         .map_err(|error| super::db_err("operational health commit", error))?;
@@ -184,14 +216,28 @@ async fn get_operational_health(
                    "executed_tool_calls": tool_calls,
                    "searches_per_tool_call": searches as f64 / tool_calls as f64, "evidence": tool_evidence})
         },
-        "added_latency": {"status": "unavailable", "reason": "Paired baseline and instrumented timings have not been recorded"},
+        "added_latency": if latency.get::<i64, _>("samples") == 0 {
+            json!({"status": "insufficient_data", "coverage": "code_mode_executed_tools",
+                "method": "same_call_underlying_span_vs_governed_dispatch_through_completion_receipt",
+                "samples": 0, "median_ms": null, "p95_ms": null, "p99_ms": null,
+                "reason": "No paired Code Mode tool timings were recorded in this window"})
+        } else {
+            json!({"status": "measured", "coverage": "code_mode_executed_tools",
+                "method": "same_call_underlying_span_vs_governed_dispatch_through_completion_receipt",
+                "samples": latency.get::<i64, _>("samples"),
+                "median_ms": latency.get::<Option<f64>, _>("median_ms"),
+                "p95_ms": latency.get::<Option<f64>, _>("p95_ms"),
+                "p99_ms": latency.get::<Option<f64>, _>("p99_ms"),
+                "evidence": latency_evidence.into_iter().map(|row| json!({
+                    "governance_event_id": row.get::<Uuid, _>("id"),
+                    "created_at": row.get::<chrono::DateTime<Utc>, _>("created_at"),
+                    "tool": row.get::<String, _>("tool"),
+                })).collect::<Vec<_>>()})
+        },
         "oauth": {
             "capture_policy": "best_effort_terminal_attempts",
             "third_party": rate(connector_attempts, connector_successes, "No connector refresh attempts were recorded in this window"),
-            "mcp_server": if mcp_attempts == 0 {
-                json!({"status": "unavailable", "attempts": 0, "successes": 0,
-                       "success_rate": null, "reason": "MCP session refreshes cannot yet be separated from other CLI sessions"})
-            } else { rate(mcp_attempts, mcp_successes, "No MCP refresh attempts were recorded in this window") },
+            "mcp_server": rate(mcp_attempts, mcp_successes, "No MCP-purpose session refresh attempts were recorded in this window"),
             "providers": providers,
             "recent_attempts": refresh_evidence,
         }

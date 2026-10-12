@@ -42,6 +42,53 @@ class MemoryCredentialStore implements CredentialStore {
   }
 }
 
+test("MCP access uses a separate host-issued refresh credential and rotates only the child", async () => {
+  const parent = new MemoryCredentialStore();
+  const child = new MemoryCredentialStore();
+  const origin = "http://127.0.0.1:3050";
+  const apiBase = "http://127.0.0.1:3847";
+  const envelope = {
+    schema: "hsm.company_os.cli_refresh.v1", console_url: origin,
+    session_id: "session-1", company_id: "company-1", company_slug: "company",
+    principal: "companyos-cli-test", scopes: ["company_os:tools"],
+    refresh_token: "cli-refresh", refresh_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    cached_access: { token: "cli-access", api_base: apiBase, expires_at: new Date(Date.now() + 3_600_000).toISOString() },
+  };
+  await parent.set(JSON.stringify(envelope));
+  const presented: string[] = [];
+  const auth = new CompanyOsCliAuth({
+    credentialStore: parent, mcpCredentialStore: child,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+      presented.push(`${path}:${body.refresh_token}`);
+      if (path.endsWith("/mcp-credential")) {
+        assert.equal(body.refresh_token, "cli-refresh");
+        return Response.json({ session_id: "session-1", company_id: "company-1",
+          refresh_token: "mcp-refresh-1", refresh_expires_at: envelope.refresh_expires_at });
+      }
+      assert.equal(path, "/api/company/cli-auth/refresh");
+      assert.match(body.refresh_token, /^mcp-refresh-/);
+      return Response.json({ token_type: "Bearer", access_token: "mcp-access", expires_in: 3600,
+        refresh_token: "mcp-refresh-2", refresh_expires_at: envelope.refresh_expires_at,
+        session_id: "session-1", company_id: "company-1", company_slug: "company",
+        principal: "companyos-cli-test", scopes: ["company_os:tools"] });
+    },
+  });
+  const options = { requireLocal: true, localHost: () => ({ apiBase, bearerToken: "host" }) };
+  const first = await auth.mcpAccess(options);
+  const second = await auth.mcpAccess(options);
+  assert.equal(first.accessToken, "mcp-access");
+  assert.equal(second.accessToken, "mcp-access");
+  assert.deepEqual(presented, [
+    "/api/company/cli-auth/mcp-credential:cli-refresh",
+    "/api/company/cli-auth/refresh:mcp-refresh-1",
+  ]);
+  assert.equal(JSON.parse((await parent.get())!)["refresh_token"], "cli-refresh");
+  assert.equal(JSON.parse((await child.get())!)["refresh_token"], "mcp-refresh-2");
+});
+
 test("private-file credential store creates private permissions and rotates the envelope", async () => {
   const root = mkdtempSync(join(tmpdir(), "companyos-cli-credential-"));
   const directory = join(root, "Company OS");
