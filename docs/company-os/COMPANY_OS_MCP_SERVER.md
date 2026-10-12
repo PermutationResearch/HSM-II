@@ -75,6 +75,12 @@ nested tool arguments), bounded JSON bodies, rate limits, and optional Host /
 Origin allowlists. See the package README for the full environment-variable
 reference and the xAI Remote MCP request shape.
 
+For OAuth-capable remote clients, the bridge also supports an exclusive JWT
+resource-server mode with protected-resource discovery, audience and tenant
+validation, scoped tool admission, and a hosted Zeron Client ID Metadata
+Document. Configuration and the required authorization-server contract are in
+[Remote MCP OAuth and client metadata](./REMOTE_MCP_OAUTH_CIMD.md).
+
 Every tool call also returns the transport-neutral
 `hsm.company_os.result.v1` envelope in MCP `structuredContent`, with the
 canonical redacted response under `data`, explicit outcome/governance/

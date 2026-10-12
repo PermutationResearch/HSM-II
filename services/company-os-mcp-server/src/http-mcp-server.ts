@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import {
   createServer,
@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import type { JWTVerifyGetKey } from "jose";
 
 import { loadCompanyOsAuthFiles } from "./auth-files.js";
 import { CompanyOsMcpClient, type RemoteMcpRefusalObservation } from "./client.js";
@@ -23,9 +24,16 @@ import {
 import {
   COMPANY_OS_REMOTE_MCP_READ_ONLY_TOOLS,
   hasValidRemoteMcpBearer,
+  httpsUrl,
   resolveCompanyOsRemoteMcpConfig,
   type CompanyOsRemoteMcpConfig,
 } from "./remote-mcp-config.js";
+import {
+  createRemoteMcpOAuthVerifier,
+  MCP_WRITE_SCOPE,
+  remoteMcpResourceMetadata,
+  remoteMcpZeronClientMetadata,
+} from "./remote-mcp-oauth.js";
 
 type RemoteMcpSession = {
   runtime: CompanyOsMcpServer;
@@ -33,6 +41,7 @@ type RemoteMcpSession = {
   initializedAt: string;
   lastActivityAt: number;
   sessionId?: string;
+  oauthPrincipal?: string;
 };
 
 export type RecordRemoteMcpRefusal = (
@@ -62,6 +71,8 @@ export type CompanyOsRemoteMcpHttpServerOptions = {
   recordRefusal?: RecordRemoteMcpRefusal;
   /** Observe receipt failures; refusal responses remain authoritative and fail open. */
   onRefusalReceiptFailure?: RecordRemoteMcpRefusalFailure;
+  /** Cryptographic key seam for deterministic tests; production uses the trusted HTTPS JWKS. */
+  oauthKeyResolver?: JWTVerifyGetKey;
 };
 
 class RemoteMcpHttpError extends Error {
@@ -302,8 +313,16 @@ export function createCompanyOsRemoteMcpHttpServer(
 ): CompanyOsRemoteMcpHttpServer {
   if (options.loadAuthFiles !== false && options.config === undefined) loadCompanyOsAuthFiles();
   const config = options.config ?? resolveCompanyOsRemoteMcpConfig();
-  if (!config.inboundToken.trim()) {
-    throw new Error("Company OS remote MCP configuration requires a non-empty inbound token");
+  if (Boolean(config.inboundToken?.trim()) === Boolean(config.oauth)) {
+    throw new Error("Company OS remote MCP requires exactly one inbound auth mode");
+  }
+  if (config.oauth) {
+    httpsUrl(config.oauth.issuer, "OAuth issuer");
+    httpsUrl(config.oauth.jwksUri, "OAuth JWKS URI");
+    const resource = httpsUrl(config.oauth.resource, "OAuth MCP resource");
+    if (resource.pathname !== config.path) {
+      throw new Error("OAuth MCP resource path must match the configured MCP path");
+    }
   }
   if (!config.principalToken.trim()) {
     throw new Error("Company OS remote MCP configuration requires a non-empty principal token");
@@ -324,6 +343,12 @@ export function createCompanyOsRemoteMcpHttpServer(
   const createRuntime = options.createRuntime ?? createDefaultRuntime;
   const recordRefusal = options.recordRefusal ?? createDefaultRefusalRecorder(config);
   const allowedHosts = defaultAllowedHosts(config);
+  const verifyOAuth = config.oauth ? createRemoteMcpOAuthVerifier(config, options.oauthKeyResolver) : undefined;
+  const oauthMetadata = config.oauth ? remoteMcpResourceMetadata(config) : undefined;
+  const zeronMetadata = config.oauth ? remoteMcpZeronClientMetadata(config) : undefined;
+  const resourceMetadataUrl = config.oauth
+    ? new URL(`/.well-known/oauth-protected-resource${config.path}`, config.oauth.resource).href
+    : undefined;
 
   if (config.host !== "127.0.0.1" && config.host !== "localhost" && config.host !== "::1" && allowedHosts.length === 0) {
     throw new Error(
@@ -407,13 +432,24 @@ export function createCompanyOsRemoteMcpHttpServer(
       writeJson(res, 200, { ok: true, service: "company-os-remote-mcp" });
       return;
     }
+    if (oauthMetadata && req.method === "GET" &&
+        (requestPath === "/.well-known/oauth-protected-resource" ||
+          requestPath === `/.well-known/oauth-protected-resource${config.path}`)) {
+      writeJson(res, 200, oauthMetadata);
+      return;
+    }
+    if (zeronMetadata && req.method === "GET" && requestPath === "/oauth/zeron-company-os.json") {
+      writeJson(res, 200, zeronMetadata);
+      return;
+    }
     if (requestPath !== config.path) {
       writeJson(res, 404, { error: "not_found" });
       return;
     }
 
     const authorization = headerValue(req, "authorization");
-    if (!hasValidRemoteMcpBearer(authorization, config.inboundToken)) {
+    const oauthIdentity = verifyOAuth ? await verifyOAuth(authorization) : undefined;
+    if (verifyOAuth ? !oauthIdentity : !hasValidRemoteMcpBearer(authorization, config.inboundToken!)) {
       writeJson(
         res,
         401,
@@ -422,7 +458,9 @@ export function createCompanyOsRemoteMcpHttpServer(
           error: { code: -32000, message: "Company OS remote MCP bearer authentication required" },
           id: null,
         },
-        { "WWW-Authenticate": "Bearer" },
+        { "WWW-Authenticate": resourceMetadataUrl
+          ? `Bearer resource_metadata="${resourceMetadataUrl}"`
+          : "Bearer" },
       );
       return;
     }
@@ -460,12 +498,25 @@ export function createCompanyOsRemoteMcpHttpServer(
         const body = await readJsonBody(req, config.maxBodyBytes);
         requestToolName = toolNameFromMessage(body);
         assertMessageCompanyBinding(body, config.companyId);
+        if (oauthIdentity && requestToolName &&
+            !COMPANY_OS_REMOTE_MCP_READ_ONLY_TOOLS.has(requestToolName) &&
+            !oauthIdentity.scopes.has(MCP_WRITE_SCOPE)) {
+          recordAuthenticatedRefusal("remote_mcp_insufficient_scope", 403, requestToolName);
+          writeJson(res, 403, { error: "insufficient_scope" },
+            { "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${MCP_WRITE_SCOPE}"` });
+          return;
+        }
 
         if (requestSessionId) {
           const session = sessions.get(requestSessionId);
         if (!session) {
           recordAuthenticatedRefusal("remote_mcp_session_not_found", 404, requestToolName);
           writeMcpError(res, 404, "MCP session was not found");
+          return;
+        }
+        if (session.oauthPrincipal !== oauthIdentity?.sessionPrincipal) {
+          recordAuthenticatedRefusal("remote_mcp_session_principal_mismatch", 403, requestToolName);
+          writeMcpError(res, 403, "MCP session belongs to another OAuth client or subject");
           return;
         }
         session.lastActivityAt = Date.now();
@@ -488,12 +539,16 @@ export function createCompanyOsRemoteMcpHttpServer(
         let runtime: CompanyOsMcpServer | undefined;
         let session: RemoteMcpSession | undefined;
         try {
-          runtime = createRuntime(config);
+          const runtimeConfig = oauthIdentity
+            ? { ...config, actor: `oauth-${createHash("sha256").update(oauthIdentity.sessionPrincipal).digest("hex").slice(0, 24)}` }
+            : config;
+          runtime = createRuntime(runtimeConfig);
           session = {
             runtime,
             transport: undefined as unknown as StreamableHTTPServerTransport,
             initializedAt: new Date().toISOString(),
             lastActivityAt: Date.now(),
+            oauthPrincipal: oauthIdentity?.sessionPrincipal,
           };
           session.transport = newTransport(session);
           await runtime.server.connect(session.transport);
@@ -517,6 +572,11 @@ export function createCompanyOsRemoteMcpHttpServer(
         if (!session) {
           recordAuthenticatedRefusal("remote_mcp_session_not_found", 404);
           writeMcpError(res, 404, "MCP session was not found");
+          return;
+        }
+        if (session.oauthPrincipal !== oauthIdentity?.sessionPrincipal) {
+          recordAuthenticatedRefusal("remote_mcp_session_principal_mismatch", 403);
+          writeMcpError(res, 403, "MCP session belongs to another OAuth client or subject");
           return;
         }
         session.lastActivityAt = Date.now();

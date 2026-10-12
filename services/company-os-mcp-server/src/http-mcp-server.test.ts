@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
+
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
@@ -16,6 +18,118 @@ import {
   DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS,
   type CompanyOsRemoteMcpConfig,
 } from "./remote-mcp-config.js";
+
+test("OAuth remote MCP validates audience, tenant, scopes, and session principal while publishing discovery and CIMD", async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const publicJwk = { ...await exportJWK(publicKey), kid: "mcp-test-key", alg: "RS256", use: "sig" };
+  const remoteConfig = config(["company_os_health", "company_os_create_task"]);
+  remoteConfig.allowMutations = true;
+  remoteConfig.inboundToken = undefined;
+  remoteConfig.oauth = {
+    issuer: "https://auth.example.test",
+    jwksUri: "https://auth.example.test/jwks.json",
+    resource: "https://mcp.example.test/mcp",
+    zeronRedirectUri: "http://127.0.0.1:3851/oauth/callback",
+  };
+  const server = await startCompanyOsRemoteMcpHttpServer({
+    config: remoteConfig,
+    createRuntime: runtimeFactory(remoteConfig, []),
+    loadAuthFiles: false,
+    recordRefusal: () => {},
+    oauthKeyResolver: createLocalJWKSet({ keys: [publicJwk] }),
+  });
+  const token = (claims: Record<string, unknown> = {}, subject = "operator-1") =>
+    new SignJWT({ client_id: "https://mcp.example.test/oauth/zeron-company-os.json",
+      company_id: "company-1", scope: "company_os:mcp:read", ...claims })
+      .setProtectedHeader({ alg: "RS256", kid: "mcp-test-key" })
+      .setIssuer("https://auth.example.test")
+      .setAudience("https://mcp.example.test/mcp")
+      .setSubject(subject)
+      .setExpirationTime("5m")
+      .sign(privateKey);
+  try {
+    const endpoint = await listeningAddress(server);
+    const metadata = await fetch(new URL("/.well-known/oauth-protected-resource/mcp", endpoint));
+    assert.equal(metadata.status, 200);
+    assert.deepEqual(await metadata.json(), {
+      resource: remoteConfig.oauth.resource,
+      authorization_servers: [remoteConfig.oauth.issuer],
+      bearer_methods_supported: ["header"],
+      scopes_supported: ["company_os:mcp:read", "company_os:mcp:write"],
+    });
+    const cimd = await fetch(new URL("/oauth/zeron-company-os.json", endpoint));
+    assert.equal(cimd.status, 200);
+    assert.deepEqual(await cimd.json(), {
+      client_id: "https://mcp.example.test/oauth/zeron-company-os.json",
+      client_name: "Zeron Company OS Desktop",
+      client_uri: "https://mcp.example.test",
+      redirect_uris: [remoteConfig.oauth.zeronRedirectUri],
+      grant_types: ["authorization_code"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+    const unauthorized = await fetch(endpoint, { method: "POST" });
+    assert.equal(unauthorized.status, 401);
+    assert.match(unauthorized.headers.get("www-authenticate") ?? "", /resource_metadata="https:\/\/mcp\.example\.test/);
+    for (const invalid of [
+      await token({ company_id: "company-2" }),
+      await token({ scope: "company_os:mcp:write" }),
+      await new SignJWT({ client_id: "client", company_id: "company-1", scope: "company_os:mcp:read" })
+        .setProtectedHeader({ alg: "RS256", kid: "mcp-test-key" })
+        .setIssuer("https://auth.example.test")
+        .setAudience("https://other.example.test/mcp")
+        .setSubject("operator-1").setExpirationTime("5m").sign(privateKey),
+    ]) {
+      assert.equal((await fetch(endpoint, { method: "POST", headers: { Authorization: `Bearer ${invalid}` } })).status, 401);
+    }
+    const valid = await token();
+    const init = await fetch(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${valid}`, "content-type": "application/json",
+        accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } } }),
+    });
+    assert.equal(init.status, 200);
+    const sessionId = init.headers.get("mcp-session-id");
+    assert.ok(sessionId);
+    const otherSubject = await token({}, "operator-2");
+    const stolenSession = await fetch(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${otherSubject}`, "mcp-session-id": sessionId,
+        "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    assert.equal(stolenSession.status, 403);
+    const otherClient = await token({ client_id: "https://other.example.test/client.json" });
+    const crossClient = await fetch(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${otherClient}`, "mcp-session-id": sessionId,
+        "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list" }),
+    });
+    assert.equal(crossClient.status, 403);
+    const mutation = await fetch(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${valid}`, "mcp-session-id": sessionId,
+        "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call",
+        params: { name: "company_os_create_task", arguments: { company_id: "company-1" } } }),
+    });
+    assert.equal(mutation.status, 403);
+    assert.match(mutation.headers.get("www-authenticate") ?? "", /insufficient_scope/);
+    const rotatedToken = await token({ jti: "rotated-token" });
+    const sameSubject = await fetch(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${rotatedToken}`, "mcp-session-id": sessionId,
+        "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
+    });
+    assert.equal(sameSubject.status, 200);
+  } finally {
+    await server.close();
+  }
+});
 
 function config(scope: string[]): CompanyOsRemoteMcpConfig {
   return {

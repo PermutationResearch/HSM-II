@@ -45,7 +45,13 @@ export type CompanyOsRemoteMcpConfig = {
   principalCompanyId: string;
   actor: string;
   approvalMode: "strict" | "permissive" | "bound";
-  inboundToken: string;
+  inboundToken?: string;
+  oauth?: {
+    issuer: string;
+    jwksUri: string;
+    resource: string;
+    zeronRedirectUri?: string;
+  };
   host: string;
   port: number;
   path: string;
@@ -104,12 +110,26 @@ function normalizeCompanyId(value: string): string {
   return value.trim().toLowerCase();
 }
 
+export function httpsUrl(raw: string, label: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`${label} must be an absolute HTTPS URL`);
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    throw new Error(`${label} must be an absolute HTTPS URL without credentials, query, or fragment`);
+  }
+  return url;
+}
+
 export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): CompanyOsRemoteMcpConfig {
   const base = resolveConfig(env);
-  const inboundToken = requiredEnv(
-    firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_TOKEN"]),
-    "HSM_COMPANY_OS_REMOTE_MCP_TOKEN",
-  );
+  const inboundToken = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_TOKEN"]);
+  const oauthIssuer = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER"]);
+  if (Boolean(inboundToken) === Boolean(oauthIssuer)) {
+    throw new Error("Company OS remote MCP requires exactly one of HSM_COMPANY_OS_REMOTE_MCP_TOKEN or HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER");
+  }
   const companyId = requiredEnv(base.defaultCompanyId, "HSM_COMPANY_ID");
   const principalToken = requiredEnv(base.principalToken, "HSM_COMPANY_PRINCIPAL_TOKEN");
   const principalCompanyId = requiredEnv(
@@ -147,6 +167,29 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
   if (!path.startsWith("/") || path.includes("?") || path.includes("#") || path.length > 256) {
     throw new Error("HSM_COMPANY_OS_REMOTE_MCP_PATH must be an absolute path without query or fragment");
   }
+  let oauth: CompanyOsRemoteMcpConfig["oauth"];
+  if (oauthIssuer) {
+    httpsUrl(oauthIssuer, "HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER");
+    const jwksUri = httpsUrl(requiredEnv(firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI"]),
+      "HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI"), "HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI");
+    const resource = httpsUrl(requiredEnv(firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_RESOURCE"]),
+      "HSM_COMPANY_OS_REMOTE_MCP_RESOURCE"), "HSM_COMPANY_OS_REMOTE_MCP_RESOURCE");
+    if (resource.pathname !== path) {
+      throw new Error("HSM_COMPANY_OS_REMOTE_MCP_RESOURCE path must match HSM_COMPANY_OS_REMOTE_MCP_PATH");
+    }
+    const zeronRedirectUri = firstEnv(env, ["HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI"]);
+    if (zeronRedirectUri) {
+      let redirect: URL;
+      try { redirect = new URL(zeronRedirectUri); }
+      catch { throw new Error("HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI must be an absolute URL"); }
+      if (redirect.hash || redirect.username || redirect.password ||
+          !((redirect.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(redirect.hostname)) ||
+            (redirect.protocol === "https:" && redirect.hostname === resource.hostname))) {
+        throw new Error("HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI must be a loopback HTTP or same-host HTTPS URL");
+      }
+    }
+    oauth = { issuer: oauthIssuer, jwksUri: jwksUri.href, resource: resource.href, zeronRedirectUri };
+  }
   const allowedHosts = parseList(env.HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS, "HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS");
   const allowedOrigins = parseList(
     env.HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS,
@@ -166,6 +209,7 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     // human decision, so every mutation must cite a human-decided approval.
     approvalMode: "bound",
     inboundToken,
+    oauth,
     host,
     port,
     path,

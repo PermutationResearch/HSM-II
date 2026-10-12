@@ -282,6 +282,13 @@ header and is never forwarded to Company OS; the server adds only its own API
 and company principal credentials. Every session is bound to the configured
 company, and a request containing another `company_id` is refused.
 
+OAuth-capable remote clients can instead use the exclusive JWT resource-server
+mode. It publishes protected-resource discovery, validates issuer, signature,
+audience, tenant and scopes, and can serve a Zeron Client ID Metadata Document
+from the configured public MCP origin. See
+[Remote MCP OAuth and client metadata](../../docs/company-os/REMOTE_MCP_OAUTH_CIMD.md)
+for the configuration and authorization-server requirements.
+
 The default remote allowlist is read-only:
 
 ```text
@@ -365,7 +372,11 @@ are navigation only and grant no authority.
 
 Remote Grok MCP bridge settings:
 
-- `HSM_COMPANY_OS_REMOTE_MCP_TOKEN`: required inbound bearer token issued to the Grok connector.
+- `HSM_COMPANY_OS_REMOTE_MCP_TOKEN`: inbound bearer token for the legacy shared-token mode; omit it in OAuth mode.
+- `HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER`: trusted HTTPS OAuth issuer; enables OAuth mode when the shared token is absent.
+- `HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI`: trusted HTTPS JWKS URL for validating signed access tokens.
+- `HSM_COMPANY_OS_REMOTE_MCP_RESOURCE`: public HTTPS MCP endpoint URL used as the required token audience.
+- `HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI`: exact desktop callback URI; enables the public Zeron CIMD route when set.
 - `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`: optional comma-separated remote allowlist; absent means the read-only default above.
 - `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS`: set to `1` only when intentionally adding non-read-only tools.
 - `HSM_COMPANY_OS_REMOTE_MCP_HOST`: listener host; defaults to `127.0.0.1`.
