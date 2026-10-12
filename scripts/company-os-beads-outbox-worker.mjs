@@ -135,6 +135,7 @@ function canonicalRead(config, operation, command) {
     stable: firstRead.status === 0 && secondRead.status === 0 && firstStatus != null && firstStatus === secondStatus,
     status: firstStatus === secondStatus ? firstStatus : null,
     revision: firstRevision === secondRevision ? firstRevision : null,
+    assignee: firstIssue?.assignee === secondIssue?.assignee ? firstIssue?.assignee : null,
     resultDigest: digest({
       schema: "company_os.bead_outbox_readback.v1",
       bead_id: operation.bead_id,
@@ -233,7 +234,7 @@ async function settleFromReadback(config, operation, request, command, suffix) {
     }
     return { operation_id: operation.id, outcome: "reconciliation_required" };
   }
-  const applied = expectedApplied(operation, readback.status);
+  const applied = expectedApplied(operation, readback.status) && (operation.operation !== "claim" || (readback.revision != null && readback.assignee === config.actor));
   if (!applied && suffix === "observe") {
     await observe(config, operation, {
       classification: "ambiguous",
@@ -386,6 +387,17 @@ async function executePrepared(config, operation, request, command) {
     ...(gateDigest ? { gate_evidence_digest: gateDigest } : {}),
   }, request);
   return { operation_id: operation.id, outcome: conflict ? "revision_conflict" : classification, revisions };
+}
+
+// Execute one already-authorized operation through the same guarded write and
+// durable observation boundary as the queue worker. Callers cannot prepare one.
+export async function executeObservedBoundary(config, operation, { request = apiRequest, command = runGoverned } = {}) {
+  operationPath(config, operation, "begin");
+  if (!["claim", "close"].includes(operation.operation)) throw new Error("unsupported outbox operation");
+  if (operation.status === "prepared") return executePrepared(config, operation, request, command);
+  if (["executing", "reconciliation_required"].includes(operation.status)) return settleFromReadback(config, operation, request, command, operation.status === "executing" ? "observe" : "reconcile");
+  if (["applied", "refused"].includes(operation.status)) return { operation_id: operation.id, outcome: `already_${operation.status}` };
+  throw new Error("unsupported outbox operation status");
 }
 
 async function listOperations(config, status, request) {

@@ -1198,6 +1198,10 @@ BEADS_OUTBOX_PID=""
 BEADS_OUTBOX_STARTED_AT=0
 BEADS_OUTBOX_ENABLED=0
 BEADS_OUTBOX_DESIRED=0
+WORLD_REPAIR_PID=""
+WORLD_REPAIR_STARTED_AT=0
+WORLD_REPAIR_ENABLED=0
+WORLD_REPAIR_DESIRED=0
 HSM_CONSOLE_FALLBACK_MODE="none"
 HSM_CONSOLE_START_MODE="default"
 HSM_CONSOLE_BUILD_COMPLETE=0
@@ -1238,6 +1242,14 @@ stop_console() {
   local outbox_pid_file="${HSM_BEADS_OUTBOX_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/beads-outbox-worker.pid}"
   if [[ -f "$outbox_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$outbox_pid_file")" == "${BEADS_OUTBOX_PID:-}" ]]; then
     rm -f "$outbox_pid_file"
+  fi
+  if [[ -n "${WORLD_REPAIR_PID:-}" ]] && kill -0 "$WORLD_REPAIR_PID" 2>/dev/null; then
+    kill "$WORLD_REPAIR_PID" 2>/dev/null || true
+    wait "$WORLD_REPAIR_PID" 2>/dev/null || true
+  fi
+  local repair_pid_file="${HSM_WORLD_REPAIR_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/world-repair-worker.pid}"
+  if [[ -f "$repair_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$repair_pid_file")" == "${WORLD_REPAIR_PID:-}" ]]; then
+    rm -f "$repair_pid_file"
   fi
   if [[ "${OLLAMA_STARTED_BY_SCRIPT:-0}" == "1" ]] && [[ -n "${OLLAMA_PID:-}" ]] && kill -0 "$OLLAMA_PID" 2>/dev/null; then
     kill "$OLLAMA_PID" 2>/dev/null || true
@@ -1522,6 +1534,42 @@ start_beads_outbox_worker() {
   esac
 }
 
+start_world_repair_worker() {
+  WORLD_REPAIR_PID=""
+  WORLD_REPAIR_ENABLED=0
+  if [[ "${HSM_WORLD_REPAIR_WORKER:-0}" == "0" ]]; then
+    WORLD_REPAIR_DESIRED=0
+    return 0
+  fi
+  local binding_file="${HSM_BR_BV_BINDING_FILE:-$ROOT/.env.br-bv.local}"
+  if [[ ! -f "$binding_file" ]]; then
+    WORLD_REPAIR_DESIRED=0
+    echo "   • World repair: off (no $binding_file company/executor binding)"
+    return 0
+  fi
+  # Configuration wants the executor. Record that before the config probe: the
+  # probe reads a binding that can be momentarily unreadable during a restart,
+  # and a failed probe must leave the sidecar supervised, not retired.
+  WORLD_REPAIR_DESIRED=1
+  local repair_config
+  if ! repair_config="$(node "$ROOT/scripts/company-os-world-repair-worker.mjs" --config-check)"; then
+    echo "warning: World repair worker is not configured; world failure publication is off." >&2
+    return 0
+  fi
+  local worker_home="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+  local worker_log="$worker_home/world-repair-worker.log"
+  (umask 077; mkdir -p "$worker_home")
+  node "$ROOT/scripts/company-os-world-repair-worker.mjs" --watch >>"$worker_log" 2>&1 &
+  WORLD_REPAIR_PID=$!
+  WORLD_REPAIR_STARTED_AT="$(date +%s)"
+  WORLD_REPAIR_ENABLED=1
+  local worker_pid_file="${HSM_WORLD_REPAIR_PID_FILE:-$worker_home/world-repair-worker.pid}"
+  if ! (umask 077; printf '%s\n' "$WORLD_REPAIR_PID" > "$worker_pid_file"); then
+    echo "warning: could not write World repair PID file $worker_pid_file; supervising PID $WORLD_REPAIR_PID in memory." >&2 || true
+  fi
+  echo "   • World repair: enrolled publication worker started (log: $worker_log)" || true
+}
+
 supervisor_restart_policy() {
   local current_backoff="$1"
   local started_at="$2"
@@ -1544,6 +1592,8 @@ supervise_company_os_children() {
   local foreground_pid="${1:-}"
   local console_backoff=1
   local beads_backoff=1
+  local world_repair_backoff=1
+  local world_repair_start_failures=0
   local beads_outbox_backoff=1
   local beads_sync_start_failures=0
   local beads_outbox_start_failures=0
@@ -1622,6 +1672,23 @@ supervise_company_os_children() {
         echo "warning: Beads outbox executor did not restart (consecutive failures: ${beads_outbox_start_failures}); still supervised, retrying." >&2
       fi
     fi
+    if [[ "${WORLD_REPAIR_DESIRED:-0}" == "1" ]] \
+      && { [[ -z "${WORLD_REPAIR_PID:-}" ]] || ! kill -0 "$WORLD_REPAIR_PID" 2>/dev/null; }; then
+      if [[ -n "${WORLD_REPAIR_PID:-}" ]]; then wait "$WORLD_REPAIR_PID" 2>/dev/null || true; fi
+      restart_policy="$(supervisor_restart_policy "$world_repair_backoff" "${WORLD_REPAIR_STARTED_AT:-0}")"
+      restart_delay="${restart_policy%% *}"
+      world_repair_backoff="${restart_policy##* }"
+      echo "warning: World repair publication worker exited; restarting in ${restart_delay}s." >&2
+      sleep "$restart_delay"
+      start_world_repair_worker
+      if [[ "$WORLD_REPAIR_ENABLED" == "1" ]]; then
+        world_repair_start_failures=0
+      else
+        world_repair_start_failures=$((world_repair_start_failures + 1))
+        WORLD_REPAIR_STARTED_AT=0
+        echo "warning: World repair publication worker did not restart (consecutive failures: ${world_repair_start_failures}); still supervised, retrying." >&2
+      fi
+    fi
     sleep 2
   done
 }
@@ -1640,6 +1707,7 @@ fi
 
 start_beads_projection_sync
 start_beads_outbox_worker
+start_world_repair_worker
 
 # Beads drift gate at boot: records a bv_drift gate result against the
 # committed .bv/baseline.json (scheduled invocation until a CI pipeline

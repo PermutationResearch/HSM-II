@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { WorldRepairPanel } from "@/app/components/console/WorldRepairPanel";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
@@ -15,7 +16,6 @@ import {
   parseArgsText,
   parseCallOutcome,
   parseCheckReport,
-  repairRequestText,
   requestedTaskId,
   useCallWorld,
   useDecideWorldDefinition,
@@ -296,7 +296,7 @@ function RunPanel({ apiBase, companyId, definition, onRepair }: {
           </p>
           <p className="text-xs text-muted-foreground">Nothing was saved. The failure is recorded so it can be repaired.</p>
           <Button size="sm" variant="outline" onClick={() => onRepair(outcome, lastArgs)}>
-            Ask an agent to repair it
+            Inspect repair work
           </Button>
         </div>
       ) : null}
@@ -472,7 +472,6 @@ export default function LivingWorldPage() {
     if (builders.length && !builders.some((agent) => agent.name === builderName)) setBuilderName(builders[0].name);
   }, [builders, builderName]);
   const builder = builders.find((agent) => agent.name === builderName) ?? null;
-  const repair = useStartBuilder(apiBase, companyId ?? "", builder);
 
   if (!companyId) {
     return <p className="p-6 text-sm text-muted-foreground">Select a company to see its world.</p>;
@@ -497,12 +496,7 @@ export default function LivingWorldPage() {
         builders={builders}
         onBuilder={setBuilderName}
       />
-      {repair.request.error ? <p className="text-sm text-destructive">{repair.request.error.message}</p> : null}
-      {repair.started ? (
-        <p className="text-sm text-muted-foreground">
-          {builder?.name} has the repair in chat. Send it from the chat panel to start.
-        </p>
-      ) : null}
+      <WorldRepairPanel apiBase={apiBase} companyId={companyId} />
 
       <Card>
         <CardHeader>
@@ -542,7 +536,7 @@ export default function LivingWorldPage() {
                 apiBase={apiBase}
                 companyId={companyId}
                 definition={definition}
-                onRepair={(outcome, args) => repair.start(repairRequestText(definition.name, outcome, args))}
+                onRepair={() => document.getElementById("world-repairs")?.scrollIntoView({ behavior: "smooth", block: "start" })}
               />
             ))
           ) : (

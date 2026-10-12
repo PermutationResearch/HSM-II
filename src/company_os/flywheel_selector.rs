@@ -1856,7 +1856,7 @@ async fn projection_reconciliation_health(
     })))
 }
 
-fn claim_preparation_error(
+pub(crate) fn claim_preparation_error(
     error: super::claim_preparation::ClaimPreparationError,
 ) -> (StatusCode, Json<Value>) {
     use super::claim_preparation::ClaimPreparationError;
@@ -1917,7 +1917,7 @@ async fn authenticated_claim_actor(
         .await
 }
 
-async fn finish_claim_preparation(
+pub(crate) async fn finish_claim_preparation(
     tx: sqlx::Transaction<'_, sqlx::Postgres>,
     result: Result<
         super::claim_preparation::ClaimPreparationOutcome,

@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { issueFromShow, revisionFingerprint } from "./lib/bead-fingerprint.mjs";
 import { DependencyDag } from "./lib/dependency-dag.mjs";
+import { ensureWorldRepair } from "./lib/world-repair-bead.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 // Distinct from wrapper refusals (4) and br's own codes (3 = not found / nothing to do).
@@ -140,7 +141,7 @@ function takeRevisionGuard(rawArgs) {
 function guardedTarget(args, commandIndex) {
   const command = args[commandIndex];
   const offset = ["update", "close", "reopen", "delete", "defer", "undefer"].includes(command) ? 1
-    : ["comments", "label", "dep"].includes(command) ? 2
+    : ["comments", "label", "dep", "gate"].includes(command) ? 2
     : 0;
   const target = offset ? args[commandIndex + offset] : null;
   if (!target || target.startsWith("-")) {
@@ -188,6 +189,24 @@ function rejectExplicitWorkspaceSelection(args) {
     throw new Error(
       "explicit workspace selection is not supported for governed mutations; select the workspace through the inherited environment",
     );
+  }
+}
+
+function enforceWorldRepairCloseGates(args, commandIndex) {
+  if (args[commandIndex] !== "close") return;
+  const values = new Set(["--reason", "-r", "--transition-comment", "--actor", "--lock-timeout", "--session", "--agent-name", "--harness", "--model", "--bypass-reason"]);
+  for (let index = commandIndex + 1; index < args.length; index += 1) {
+    const target = args[index];
+    if (values.has(target)) { index += 1; continue; }
+    if (target.startsWith("-")) continue;
+    const shown = runBr(["show", target, "--json", "--no-auto-import", "--no-auto-flush"]);
+    if (shown.status !== 0) continue; // Preserve ordinary br error handling.
+    const issue = issueFromShow(JSON.parse(shown.stdout));
+    if (!issue?.labels?.includes("world-repair") || issue.status === "closed") continue;
+    const gates = parseJson(runBr(["gate", "list", target, "--robot", "--no-auto-import", "--no-auto-flush"]), "world repair close gate preflight");
+    const transition = gates.gated_transitions?.find((row) => row.from === gates.current_status && row.to === "closed");
+    const required = ["world_candidate_accepted", "world_regression_verified", "world_dependencies_verified", "world_completion_bound"];
+    if (!transition || !Array.isArray(transition.gates) || required.some((name) => !transition.gates.some((gate) => gate.gate === name && gate.satisfied === true))) throw new Error("world repair close refused missing or unsatisfied required policy gates");
   }
 }
 
@@ -359,6 +378,22 @@ let releaseMutationLock = () => {};
 try {
   const guard = takeRevisionGuard(args);
   args = guard.args;
+  if (args[0] === "ensure-world-repair") {
+    rejectExplicitWorkspaceSelection(args);
+    if (guard.expected !== null || guard.unconditional || args.length !== 3 || args[1] !== "--payload") throw new Error("usage: ensure-world-repair --payload <immutable JSON>");
+    const payload = JSON.parse(args[2]);
+    releaseMutationLock = acquireGovernedMutationLock();
+    const result = ensureWorldRepair(payload, runBr, (dependencyArgs) => {
+      refreshDependencySnapshot(dependencyArgs, 0);
+      rejectClosedBlockingTarget(dependencyArgs, 0);
+      rejectDependencyCycle(dependencyArgs, 0);
+    });
+    maintainLedger();
+    releaseMutationLock();
+    releaseMutationLock = () => {};
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    process.exit(0);
+  }
   if (args[0] === "repair") {
     if (guard.expected !== null || guard.unconditional) {
       throw new Error("--if-revision and --unconditional apply only to governed mutations");
@@ -386,6 +421,7 @@ try {
   // Checked under the governed lock so no other governed mutation can land
   // between this read and the write below.
   if (guardTarget) enforceRevisionGuard(guardTarget, guard.expected);
+  enforceWorldRepairCloseGates(args, commandIndex);
   refreshDependencySnapshot(args, commandIndex);
   rejectClosedBlockingTarget(args, commandIndex);
   rejectDependencyCycle(args, commandIndex);

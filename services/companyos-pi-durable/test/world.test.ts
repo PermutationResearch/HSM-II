@@ -95,6 +95,19 @@ describe("world tools", () => {
     expect(result.text).toContain('"events"');
   });
 
+  it("world_history retrieves exact retained repair context under the signed broker", async () => {
+    const { name, stub } = await bound();
+    const episode = "44444444-4444-4444-8444-444444444444";
+    const result = await turnCalling(stub, name, "world_history", { repair_episode_id: episode });
+    expect(result.isError).toBe(false);
+    expect(routes()).toEqual([`GET /world/repairs/${episode}/context`]);
+    expect(result.text).toContain('"now_ms":123');
+    expect(result.text).toContain('"state":{"safe/a":1}');
+    expect(result.text).toContain('"heads"');
+    expect(authorization()).toMatchObject({ tool_name: "company_os_world_history", risk_score: 0 });
+    expect(fake.settled).toMatchObject([{ outcome: "success" }]);
+  });
+
   it("world_propose posts the definition, with repair fields only when given, at risk 0.5", async () => {
     const { name, stub } = await bound();
     const plain = { source: '(defn f "d" [x] x)', examples: [{ args: [1], expect: 1 }], intent: "echo" };
@@ -368,197 +381,80 @@ const failure = (name: string, ms: number, error = "division by zero", args: unk
   fake.addWorldEvent("call_failed", name, { ok: false, error: { kind: "runtime", message: error, stack: [name] }, args }, soon(ms), { version_id: "66666666-6666-4666-8666-666666666666" });
 
 describe("world steward", () => {
-  it("does nothing while disabled, or enabled without a run grant", async () => {
-    const { name, stub } = agentStub();
-    failure("f", 5_000);
-    expect(await sweep(stub)).toMatchObject({ status: "disabled", enqueued: 0 });
+  it("observes all failures without independently scheduling repair inference", async () => {
+    const { name, stub } = await bound();
     await enable(stub, name);
-    expect(await sweep(stub)).toMatchObject({ status: "unbound", enqueued: 0 });
-    expect(fake.requests).toEqual([]);
+    failure("invoice-total", 1_000);
+    fake.addWorldEvent("call_failed", "f", { error: { message: "same actor" } }, soon(2_000), { actor: `run:${RUN_ID}` });
+    expect(await sweep(stub)).toMatchObject({ status: "done", projected: 2, enqueued: 0, ownSkipped: 0 });
+    expect(await inbox(stub)).toEqual([]);
+    expect(await sweep(stub)).toMatchObject({ projected: 0, enqueued: 0 });
+    const log = await call(stub, "log", name, 0, 50);
+    expect(log.messages.filter((message) => message.kind === "world")).toHaveLength(2);
+    expect((await call(stub, "status", name)).worldSteward).toMatchObject({ mode: "observer", legacyPending: 0 });
+  });
+
+  it("catches up more than 500 events with concurrent sweeps and commit order instead of timestamps", async () => {
+    const { name, stub } = await bound();
+    await enable(stub, name);
+    for (let i = 0; i < 603; i++) fake.addWorldEvent("accepted", `f-${i}`, {}, new Date("2020-01-01T00:00:00Z"));
+    const results = await Promise.all([sweep(stub), sweep(stub)]);
+    expect(results.reduce((sum, result) => sum + result.projected, 0)).toBe(603);
+    expect((await call(stub, "status", name)).worldSteward.cursor).toBe(603);
+    fake.addWorldEvent("accepted", "late commit", {}, new Date("2010-01-01T00:00:00Z"));
+    expect(await sweep(stub)).toMatchObject({ projected: 1 });
+    const first = await call(stub, "log", name, 0, 500);
+    const second = await call(stub, "log", name, 500, 500);
+    expect([...first.messages, ...second.messages].filter((message) => message.kind === "world")).toHaveLength(604);
     expect(await inbox(stub)).toEqual([]);
   });
 
-  it("reads the ledger through the governed GET at risk 0", async () => {
+  it("keeps legacy queued repair work visible and quarantined while ordinary chat still runs", async () => {
+    const { name, stub } = await bound();
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO pi_inbox (request_id, text, created_at) VALUES (?, ?, ?)", "world-repair:legacy", "legacy failure awaiting reviewed disposition", new Date().toISOString());
+    });
+    const prompts: string[] = [];
+    await scriptModels(stub, [(context) => {
+      prompts.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage("ordinary response");
+    }]);
+    await call(stub, "chat", name, { text: "ordinary request" });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toContain("legacy failure awaiting reviewed disposition");
+    expect(await inbox(stub)).toEqual(["legacy failure awaiting reviewed disposition"]);
+    expect((await call(stub, "status", name)).worldSteward).toMatchObject({ legacyPending: 1, cutover: "review_required" });
+  });
+
+  it("alarm sweeps preserve memory without issuing a model repair proposal", async () => {
     const { name, stub } = await bound();
     await enable(stub, name);
-    expect(await sweep(stub)).toMatchObject({ status: "done", fetched: 0 });
-    expect(authorization()).toMatchObject({ tool_name: "company_os_world_history", risk_score: 0 });
-    expect(routes()).toEqual(["GET /world/events?limit=50"]);
-    expect(fake.requests.at(-1)!.path).toMatch(/\/settle$/);
-    expect(fake.settled).toMatchObject([{ outcome: "success" }]);
+    failure("invoice-total", 2_000);
+    let invocations = 0;
+    await scriptModels(stub, [() => { invocations++; return fauxAssistantMessage("unexpected repair"); }]);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(invocations).toBe(0);
+    expect(fake.requests.some((request) => request.path === `${WORLD}/definitions`)).toBe(false);
+    expect((await call(stub, "log", name, 0, 50)).messages.filter((message) => message.kind === "world")).toHaveLength(1);
   });
 
-  it("queues exactly one repair turn per new call_failed event across sweeps, and projects every event into memory", async () => {
-    const { name, stub } = await bound();
-    fake.addWorldEvent("called", "invoice-total", { ok: true }, soon(-120_000));
-    failure("invoice-total", -60_000, "old failure before the steward was on");
-    await enable(stub, name);
-    fake.addWorldEvent("accepted", "invoice-total", { version: 2 }, soon(1_000));
-    const first = failure("invoice-total", 2_000);
-
-    expect(await sweep(stub)).toMatchObject({ status: "done", fetched: 4, projected: 4, enqueued: 1, deferred: 0 });
-    const queued = await inbox(stub);
-    expect(queued).toHaveLength(1);
-    expect(queued[0]).toContain("A world definition failed: invoice-total — runtime: division by zero. Args: [10,0].");
-    expect(queued[0]).toContain(`Failed event ${first.id}, version 66666666-6666-4666-8666-666666666666.`);
-    expect(queued[0]).toContain("Inspect it with world_history and propose a repair with world_propose (pass repairs_version_id and repair_of_error {event_id, error, args})");
-    expect(queued[0]).toContain("include the failing args as an example with the correct result. You cannot accept it.");
-
-    // Overlapping fetch: nothing is queued or projected twice.
-    expect(await sweep(stub)).toMatchObject({ status: "done", fetched: 4, projected: 0, enqueued: 0 });
-    expect(await inbox(stub)).toHaveLength(1);
-
-    const second = failure("invoice-total", 3_000, "bad input", [null]);
-    fake.addWorldEvent("proposed", "invoice-total", { version: 3, checks_passed: true }, soon(3_500));
-    expect(await sweep(stub)).toMatchObject({ projected: 2, enqueued: 1 });
-    const after = await inbox(stub);
-    expect(after).toHaveLength(2);
-    expect(after[1]).toContain(`Failed event ${second.id}`);
-    expect(await sweep(stub)).toMatchObject({ projected: 0, enqueued: 0 });
-
-    const log = await call(stub, "log", name, 0, 50);
-    const world = log.messages.filter((message) => message.kind === "world").map((message) => message.text);
-    expect(world).toEqual([
-      "invoice-total called by alice",
-      "invoice-total call failed: old failure before the steward was on (args [10,0])",
-      "accepted invoice-total v2 by alice",
-      "invoice-total call failed: division by zero (args [10,0])",
-      "invoice-total call failed: bad input (args [null])",
-      "proposed invoice-total v3 by alice (checks passed)",
-    ]);
-    const status = await call(stub, "status", name);
-    expect(status.worldSteward).toMatchObject({ enabled: true, repairsQueued: 2, lastSweep: { status: "done" } });
-    expect(status.worldSteward.cursor).toMatchObject({ id: expect.any(String) });
-  });
-
-  it("queues at most three repair turns per sweep, oldest first, and the rest on later sweeps", async () => {
-    const { name, stub } = await bound();
-    await enable(stub, name);
-    const events = [1, 2, 3, 4, 5].map((n) => failure(`def-${n}`, n * 1_000));
-    expect(await sweep(stub)).toMatchObject({ enqueued: 3, deferred: 2 });
-    let queued = await inbox(stub);
-    expect(queued).toHaveLength(3);
-    expect(queued.map((text) => /failed: (def-\d)/.exec(text)![1])).toEqual(["def-1", "def-2", "def-3"]);
-
-    expect(await sweep(stub)).toMatchObject({ enqueued: 2, deferred: 0 });
-    queued = await inbox(stub);
-    expect(queued.map((text) => /failed: (def-\d)/.exec(text)![1])).toEqual(["def-1", "def-2", "def-3", "def-4", "def-5"]);
-    for (const event of events) expect(queued.filter((text) => text.includes(event.id))).toHaveLength(1);
-    expect(await sweep(stub)).toMatchObject({ enqueued: 0, deferred: 0 });
-  });
-
-  it("never queues a repair for a failure caused by its own principal, but still remembers it", async () => {
-    const { name, stub } = agentStub();
-    // A real run grant payload is base64url JSON claims; the principal is the actor of the agent's own calls.
-    const claims = btoa(JSON.stringify({ principal: "agent:pi-steward", run_id: RUN_ID })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    fake.grant = { payload: claims, signature: GRANT.signature };
-    await call(stub, "bindRun", name, { ...GRANT, payload: claims });
-    await enable(stub, name);
-    const failed = (actor: string, ms: number) =>
-      fake.addWorldEvent("call_failed", "invoice-total", { error: { kind: "runtime", message: `by ${actor}` }, args: [1, 0] }, soon(ms), { actor });
-    failed("agent:pi-steward", 1_000);
-    failed(`run:${RUN_ID}`, 2_000);
-    const others = failed("bob", 3_000);
-
-    expect(await sweep(stub)).toMatchObject({ status: "done", projected: 3, enqueued: 1, ownSkipped: 2 });
-    const queued = await inbox(stub);
-    expect(queued).toHaveLength(1);
-    expect(queued[0]).toContain(`Failed event ${others.id}`);
-    expect(queued[0]).toContain("by bob");
-    // All three are in memory, the agent's own included.
-    const log = await call(stub, "log", name, 0, 50);
-    expect(log.messages.filter((message) => message.kind === "world").map((message) => message.text)).toEqual([
-      "invoice-total call failed: by agent:pi-steward (args [1,0])",
-      `invoice-total call failed: by run:${RUN_ID} (args [1,0])`,
-      "invoice-total call failed: by bob (args [1,0])",
-    ]);
-    // Later sweeps keep skipping them and never queue them.
-    expect(await sweep(stub)).toMatchObject({ projected: 0, enqueued: 0, ownSkipped: 2 });
-    expect(await inbox(stub)).toHaveLength(1);
-  });
-
-  it("still skips the run's own actor form when the grant payload is opaque", async () => {
-    const { name, stub } = await bound();
-    await enable(stub, name);
-    fake.addWorldEvent("call_failed", "f", { error: { message: "mine" } }, soon(1_000), { actor: `run:${RUN_ID.toUpperCase()}` });
-    const other = fake.addWorldEvent("call_failed", "f", { error: { message: "theirs" } }, soon(2_000), { actor: "agent:someone-else" });
-    expect(await sweep(stub)).toMatchObject({ enqueued: 1, ownSkipped: 1 });
-    expect((await inbox(stub))[0]).toContain(other.id);
-  });
-
-  it("reports a failed read and retries it on the next sweep without losing the failure", async () => {
+  it("reports read failures and retries without losing recorded history", async () => {
     const { name, stub } = await bound();
     await enable(stub, name);
     failure("f", 2_000);
     fake.worldEventsStatus = 503;
-    expect(await sweep(stub)).toMatchObject({ status: "error", reason: expect.stringContaining("HTTP 503"), enqueued: 0 });
-    expect(fake.settled).toMatchObject([{ outcome: "error" }]);
-    expect(await inbox(stub)).toEqual([]);
+    expect(await sweep(stub)).toMatchObject({ status: "error", reason: expect.stringContaining("HTTP 503") });
     fake.worldEventsStatus = 200;
-    expect(await sweep(stub)).toMatchObject({ status: "done", enqueued: 1 });
+    expect(await sweep(stub)).toMatchObject({ status: "done", projected: 1, enqueued: 0 });
   });
 
-  it("does not queue anything when Company OS asks for an approval or refuses the read", async () => {
+  it("does no observation after disable or when Company OS refuses authority", async () => {
     const { name, stub } = await bound();
     await enable(stub, name);
-    failure("f", 2_000);
-    fake.mcpDecision = "require_approval";
-    expect(await sweep(stub)).toMatchObject({ status: "approval_required", enqueued: 0 });
     fake.mcpDecision = "deny";
-    expect(await sweep(stub)).toMatchObject({ status: "refused", reason: "outside the signed tool ceiling", enqueued: 0 });
-    expect(await inbox(stub)).toEqual([]);
-    expect(fake.requests.every((request) => request.path.endsWith("/authorize"))).toBe(true);
-  });
-
-  it("stops queueing when disabled again, and failures from while it was off stay history", async () => {
-    const { name, stub } = await bound();
-    await enable(stub, name);
+    expect(await sweep(stub)).toMatchObject({ status: "refused", enqueued: 0 });
     await call(stub, "setWorldSteward", name, false);
-    failure("f", 2_000);
     expect(await sweep(stub)).toMatchObject({ status: "disabled" });
-    expect(await inbox(stub)).toEqual([]);
-    expect((await call(stub, "status", name)).worldSteward.enabled).toBe(false);
-  });
-
-  it("runs from the alarm: one repair turn reaches the model once, a repair proposal carries the repair fields, and compaction still settles", async () => {
-    const { name, stub } = await bound();
-    await enable(stub, name);
-    const failed = failure("invoice-total", 2_000);
-
-    const prompts: string[] = [];
-    await scriptModels(stub, [
-      (context) => {
-        prompts.push(JSON.stringify(context.messages.filter((message) => message.role === "user")));
-        return fauxAssistantMessage(
-          fauxToolCall("world_propose", {
-            source: '(defn invoice-total "total" [a b] (if (= b 0) 0 (/ a b)))',
-            examples: [{ args: [10, 0], expect: 0 }],
-            repairs_version_id: "66666666-6666-4666-8666-666666666666",
-            repair_of_error: { event_id: failed.id, error: { kind: "runtime", message: "division by zero" }, args: [10, 0] },
-          }),
-          { stopReason: "toolUse" },
-        );
-      },
-      () => fauxAssistantMessage("Proposed a repair; a person has to accept it."),
-    ]);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]!.split("A world definition failed").length - 1).toBe(1);
-    const proposal = fake.requests.find((request) => request.path === `${WORLD}/definitions`);
-    expect(proposal!.body).toMatchObject({ repairs_version_id: "66666666-6666-4666-8666-666666666666", repair_of_error: { event_id: failed.id, args: [10, 0] } });
-    expect(fake.requests.filter((request) => request.path.endsWith("/authorize")).map((request) => (request.body as { tool_name: string }).tool_name)).toEqual([
-      "company_os_world_history",
-      "company_os_world_propose",
-    ]);
-
-    const status = await call(stub, "status", name);
-    expect(status.inbox).toBe(0);
-    expect(status.worldSteward).toMatchObject({ repairsQueued: 1 });
-    expect(status.memory.settled).toBe(true);
-    // The next sweep sees the same failure and does not queue it again.
-    expect(await sweep(stub)).toMatchObject({ status: "done", enqueued: 0 });
-    expect(await inbox(stub)).toEqual([]);
   });
 });
 

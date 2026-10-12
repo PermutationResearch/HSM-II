@@ -2716,11 +2716,35 @@ async fn post_wake(
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
-    Json(body): Json<ExternalWakeBody>,
+    Json(mut body): Json<ExternalWakeBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    // The repair dispatch planner provides only selected IDs. Keep registered
+    // adapter configuration and credential references inside the server; the
+    // unchanged ordinary wake admission still authorizes this execution.
+    if body.adapter_config.is_none() {
+        if let Some(agent) = body.company_agent_id {
+            let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":error.to_string()})),
+                    )
+                })?;
+            let config: Option<Value> = sqlx::query_scalar("SELECT adapter_config FROM company_agents WHERE company_id=$1 AND id=$2 AND status='active' AND adapter_type='external'")
+                .bind(company_id).bind(agent).fetch_optional(&mut *tx).await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+            body.adapter_config = Some(config.ok_or_else(|| (StatusCode::CONFLICT, Json(json!({"error":"active registered external builder configuration required"}))))?);
+            tx.commit().await.map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":error.to_string()})),
+                )
+            })?;
+        }
+    }
     let response = dispatch_external_wake_with_admission(
         Some(&st),
         pool,
@@ -2993,7 +3017,15 @@ async fn apply_runner_event_tx(
             .insert("claim_runner_id".to_string(), json!(&runner_id));
     }
 
-    let has_linked_bead: bool = if finished && status == "success" {
+    // A repair builder finishes its execution at human handoff. The later
+    // deterministic verifier owns the task's external close settlement.
+    let repair_builder: bool = if finished && status == "success" {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_world_repair_episodes WHERE company_id=$1 AND task_id=$2 AND verifier_run_id IS DISTINCT FROM $3 AND stage NOT IN ('closed','disposition'))")
+            .bind(company_id).bind(resolved_task_id).bind(run_id).fetch_one(&mut **tx).await?
+    } else {
+        false
+    };
+    let has_linked_bead: bool = if finished && status == "success" && !repair_builder {
         sqlx::query_scalar(
             r#"SELECT EXISTS(
                    SELECT 1 FROM bead_task_correlations
@@ -3316,7 +3348,9 @@ async fn stage_external_success_tx(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("external-adapter");
-    if has_linked_bead {
+    let repair_builder =
+        super::world_http::park_repair_builder_tx(tx, run.company_id, task_id, run.id).await?;
+    if has_linked_bead && !repair_builder {
         super::bead_correlation::stamp_linked_successes_tx(
             tx,
             run.company_id,
@@ -3326,7 +3360,9 @@ async fn stage_external_success_tx(
         )
         .await?;
     }
-    let staged_state = if has_linked_bead {
+    let staged_state = if repair_builder {
+        "blocked"
+    } else if has_linked_bead {
         "close_pending"
     } else {
         "in_progress"
@@ -3352,7 +3388,7 @@ async fn stage_external_success_tx(
             "external adapter task changed during terminal staging",
         ));
     }
-    if !has_linked_bead {
+    if !has_linked_bead && !repair_builder {
         let settlement = super::task_terminal_settlement::settle_task_terminal_tx(
             tx,
             run.company_id,
@@ -3377,7 +3413,7 @@ async fn stage_external_success_tx(
     )
     .bind(run.company_id)
     .bind(actor)
-    .bind(if has_linked_bead {
+    .bind(if repair_builder { "world_repair_builder_handoff" } else if has_linked_bead {
         "task_close_pending"
     } else {
         "task_completed"
@@ -3387,8 +3423,8 @@ async fn stage_external_success_tx(
         "source":"external_adapter",
         "run_id":run.id,
         "status":run.status,
-        "task_state":if has_linked_bead { "close_pending" } else { "done" },
-        "external_close_required":has_linked_bead,
+        "task_state":if repair_builder { "blocked" } else if has_linked_bead { "close_pending" } else { "done" },
+        "external_close_required":has_linked_bead && !repair_builder,
     })))
     .execute(&mut **tx)
     .await?;

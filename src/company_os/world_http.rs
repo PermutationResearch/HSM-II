@@ -13,6 +13,8 @@
 
 mod approvals;
 mod grants;
+#[path = "world_repairs/mod.rs"]
+mod repairs;
 
 use std::collections::BTreeMap;
 
@@ -90,6 +92,7 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(&format!("{base}/requests"), post(request_capability))
         .route(&format!("{base}/state"), get(list_state))
         .route(&format!("{base}/events"), get(list_events))
+        .merge(repairs::router())
         .layer(DefaultBodyLimit::max(1024 * 1024))
 }
 
@@ -135,6 +138,7 @@ async fn world_lock_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
 ) -> Result<(), ApiError> {
+    projection_lock_tx(tx, company_id).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, $2))")
         .bind(company_id.to_string())
         .bind(WORLD_LOCK_SALT)
@@ -261,10 +265,32 @@ async fn tools_mutation_tx<'a>(
     headers: &HeaderMap,
     admission: &VerifiedMutationAdmission,
 ) -> Result<(Transaction<'a, Postgres>, WorldPrincipal, Value), ApiError> {
+    tools_mutation_tx_for_task(state, company_id, headers, admission, None).await
+}
+
+async fn tools_mutation_tx_for_task<'a>(
+    state: &'a ConsoleState,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    admission: &VerifiedMutationAdmission,
+    task_id: Option<Uuid>,
+) -> Result<(Transaction<'a, Postgres>, WorldPrincipal, Value), ApiError> {
     admission.require_company(company_id)?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool(state)?, company_id)
         .await
         .map_err(db)?;
+    if let Some(task) = task_id {
+        if !super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task)
+            .await
+            .map_err(db)?
+        {
+            return Err(refuse(
+                StatusCode::NOT_FOUND,
+                "repair_task_missing",
+                "task admission scope absent",
+            ));
+        }
+    }
     lock_mutation_authority_tx(&mut tx, company_id, SCOPE).await?;
     let (actor, governance) =
         revalidate_mutation_admission_tx(&mut tx, headers, admission, SCOPE).await?;
@@ -294,10 +320,34 @@ async fn human_decision_tx<'a>(
     admission: &VerifiedMutationAdmission,
     subject: (&str, String),
 ) -> Result<(Transaction<'a, Postgres>, HumanDecider), ApiError> {
+    human_decision_tx_for_task(state, pool, company_id, headers, admission, subject, None).await
+}
+
+async fn human_decision_tx_for_task<'a>(
+    state: &ConsoleState,
+    pool: &'a PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    admission: &VerifiedMutationAdmission,
+    subject: (&str, String),
+    task_id: Option<Uuid>,
+) -> Result<(Transaction<'a, Postgres>, HumanDecider), ApiError> {
     admission.require_company(company_id)?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(db)?;
+    if let Some(task) = task_id {
+        if !super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task)
+            .await
+            .map_err(db)?
+        {
+            return Err(refuse(
+                StatusCode::NOT_FOUND,
+                "repair_task_missing",
+                "task admission scope absent",
+            ));
+        }
+    }
     lock_mutation_authority_tx(&mut tx, company_id, HUMAN_APPROVAL_SCOPE).await?;
     let (actor, governance) =
         revalidate_mutation_admission_tx(&mut tx, headers, admission, HUMAN_APPROVAL_SCOPE).await?;
@@ -573,6 +623,11 @@ async fn get_world(
         "company_id": company_id,
         "definitions": definitions,
         "snapshot": grants::snapshot(&heads),
+        "repair_capabilities": {
+            "beads_publication": cfg!(feature = "beads-bridge"),
+            "canonical_verification": cfg!(feature = "execution-lanes"),
+            "enrollment_required": true,
+        },
         "pending_review": counts.get::<i64, _>("pending"),
         "retired": counts.get::<i64, _>("retired"),
         "state": {
@@ -791,12 +846,16 @@ async fn propose_definition(
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<VerifiedMutationAdmission>,
+    bound: Option<Extension<super::run_capability_actions::VerifiedBoundMcpContext>>,
     Json(body): Json<ProposeBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let examples = parse_examples(&body.examples)?;
     let intent = bounded_text("intent", body.intent.clone())?;
+    let repair_task =
+        resolve_repair_builder_task(&state, company_id, &headers, bound.as_ref().map(|b| &b.0))
+            .await?;
     let (mut tx, principal, governance) =
-        tools_mutation_tx(&state, company_id, &headers, &admission).await?;
+        tools_mutation_tx_for_task(&state, company_id, &headers, &admission, repair_task).await?;
     world_lock_tx(&mut tx, company_id).await?;
     let heads = load_heads_tx(&mut tx, company_id).await?;
     let report = check_against(&heads, &body.source, &examples)?;
@@ -829,6 +888,16 @@ async fn propose_definition(
     .map_err(db)?;
     if let Some(existing) = duplicate {
         let row = fetch_version_tx(&mut tx, company_id, existing, false).await?;
+        if report.ok {
+            repairs::verification::bind_proposal_tx(
+                &mut tx,
+                company_id,
+                existing,
+                &principal,
+                bound.as_ref().map(|b| &b.0),
+            )
+            .await?;
+        }
         tx.commit().await.map_err(db)?;
         return Ok((
             StatusCode::OK,
@@ -879,6 +948,16 @@ async fn propose_definition(
         .await
         .map_err(db)?;
     let version_id: Uuid = row.get("id");
+    if report.ok {
+        repairs::verification::bind_proposal_tx(
+            &mut tx,
+            company_id,
+            version_id,
+            &principal,
+            bound.as_ref().map(|b| &b.0),
+        )
+        .await?;
+    }
     let payload = json!({
         "version": next_version,
         "checks_passed": report.ok,
@@ -1142,6 +1221,10 @@ async fn accept_version(
         .await
         .map_err(db)?;
     move_head_tx(&mut tx, company_id, &name, version_id, &decider.actor).await?;
+    // Acceptance is also the repair's human-review handoff. Keep this projection
+    // in the same transaction as the accepted head and its decision receipt.
+    sqlx::query("UPDATE company_world_repair_episodes SET stage='accepted',last_error=NULL,updated_at=now() WHERE company_id=$1 AND candidate_version_id=$2 AND stage NOT IN ('closed','disposition')")
+        .bind(company_id).bind(version_id).execute(&mut *tx).await.map_err(db)?;
     let payload = json!({
         "note": note,
         "effect": report.effect.as_str(),
@@ -1439,16 +1522,27 @@ fn call_target(body: &CallBody) -> Result<CallTarget, ApiError> {
     }
 }
 
+#[cfg(test)]
 fn run_call(
     heads: &[HeadRow],
     target: &CallTarget,
     args: &[Value],
     state: BTreeMap<String, Value>,
 ) -> Result<CallOutcome, ApiError> {
+    run_call_at(heads, target, args, state, now_ms())
+}
+
+fn run_call_at(
+    heads: &[HeadRow],
+    target: &CallTarget,
+    args: &[Value],
+    state: BTreeMap<String, Value>,
+    call_now_ms: i64,
+) -> Result<CallOutcome, ApiError> {
     let world = build_world(heads, None)?;
     let options = CallOptions {
         allow_writes: true,
-        now_ms: now_ms(),
+        now_ms: call_now_ms,
         ..CallOptions::default()
     };
     Ok(match target {
@@ -1553,7 +1647,14 @@ async fn call_world(
         CallTarget::Expression(_) => ("(expression)".to_string(), None),
     };
     let world_state = load_state_tx(&mut tx, company_id).await?;
-    let outcome = run_call(&heads, &target, &body.args, world_state.clone())?;
+    let call_now_ms = now_ms();
+    let outcome = run_call_at(
+        &heads,
+        &target,
+        &body.args,
+        world_state.clone(),
+        call_now_ms,
+    )?;
     if body.dry_run {
         tx.commit().await.map_err(db)?;
         return Ok(Json(
@@ -1679,6 +1780,19 @@ async fn call_world(
         payload.clone(),
     )
     .await?;
+    if !outcome.ok {
+        repairs::retain_failure_tx(
+            &mut tx,
+            company_id,
+            event_id,
+            &heads,
+            &body.args,
+            &world_state,
+            call_now_ms,
+            &outcome,
+        )
+        .await?;
+    }
     if outcome.ok && !outcome.writes.is_empty() {
         apply_writes_tx(&mut tx, company_id, &outcome, &principal.actor, event_id).await?;
         super::tool_catalog::record_governed_receipt_tx(
@@ -1915,4 +2029,126 @@ mod tests {
         assert_eq!(outcome.value, Some(json!(2)));
         assert_eq!(outcome.writes.len(), 1);
     }
+}
+
+/// Pinned verification for the canonical deterministic repair executor.
+pub(crate) async fn verify_repair_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    episode_id: Uuid,
+) -> Result<Value, ApiError> {
+    repairs::verification::verify_tx(tx, company_id, episode_id).await
+}
+
+/// Successful builders hand off to human review; they never become repair completion.
+pub(crate) async fn park_repair_builder_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let repair:Option<Uuid>=sqlx::query_scalar("SELECT id FROM company_world_repair_episodes WHERE company_id=$1 AND task_id=$2 AND verifier_run_id IS DISTINCT FROM $3 AND stage NOT IN ('closed','disposition') FOR UPDATE").bind(company_id).bind(task_id).bind(run_id).fetch_optional(&mut **tx).await?;
+    if let Some(id) = repair {
+        sqlx::query(
+            "UPDATE tasks SET requires_human=true,updated_at=now() WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("UPDATE company_world_repair_episodes SET stage=CASE WHEN candidate_version_id IS NULL THEN 'reconciliation_required' WHEN stage='accepted' THEN 'accepted' ELSE 'awaiting_human' END,last_error=CASE WHEN candidate_version_id IS NULL THEN 'Builder finished without a bound regression candidate' ELSE NULL END,updated_at=now() WHERE company_id=$1 AND id=$2").bind(company_id).bind(id).execute(&mut **tx).await?;
+        sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,'world-repair-coordinator','world_repair_builder_handoff','task',$2,$3,'info','system')").bind(company_id).bind(task_id.to_string()).bind(json!({"episode_id":id,"builder_run_id":run_id,"awaiting_human":true})).execute(&mut **tx).await?;
+    }
+    Ok(repair.is_some())
+}
+
+async fn projection_lock_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("INSERT INTO company_world_projection_counters(company_id,next_sequence) VALUES($1,0) ON CONFLICT(company_id) DO NOTHING").bind(company_id).execute(&mut **tx).await.map_err(db)?;
+    sqlx::query("SELECT next_sequence FROM company_world_projection_counters WHERE company_id=$1 FOR UPDATE").bind(company_id).fetch_one(&mut **tx).await.map_err(db)?;
+    Ok(())
+}
+
+/// Call only after the canonical task lock. Serializes closure with failure/head producers.
+pub(crate) async fn lock_repair_settlement_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let repair:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_world_repair_episodes WHERE company_id=$1 AND task_id=$2)").bind(company_id).bind(task_id).fetch_one(&mut **tx).await?;
+    if repair {
+        world_lock_tx(tx, company_id)
+            .await
+            .map_err(|e| sqlx::Error::Protocol(format!("repair settlement lock: {}", e.1 .0)))?;
+        sqlx::query("SELECT id FROM company_world_repair_episodes WHERE company_id=$1 AND task_id=$2 ORDER BY id FOR UPDATE").bind(company_id).bind(task_id).fetch_all(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+async fn resolve_repair_builder_task(
+    state: &ConsoleState,
+    c: Uuid,
+    h: &HeaderMap,
+    bound: Option<&super::run_capability_actions::VerifiedBoundMcpContext>,
+) -> Result<Option<Uuid>, ApiError> {
+    if let Some(bound) = bound {
+        if bound.company_id != c {
+            return Err(refuse(
+                StatusCode::FORBIDDEN,
+                "repair_run_mismatch",
+                "bound company differs",
+            ));
+        }
+        return Ok(bound.task_id);
+    }
+    let mut tx = read_tx(pool(state)?, c, h).await?;
+    let p = principal_tx(&mut tx, c, h).await?;
+    if p.kind != PrincipalKind::Agent {
+        return Ok(None);
+    }
+    let tasks:Vec<Uuid>=sqlx::query_scalar("SELECT r.task_id FROM agent_runs r JOIN company_world_repair_episodes e ON e.company_id=r.company_id AND e.task_id=r.task_id JOIN tasks t ON t.company_id=r.company_id AND t.id=r.task_id WHERE r.company_id=$1 AND r.company_agent_id=$2 AND r.status='running' AND r.external_system IN ('hsm','hsm_auto','external_adapter') AND COALESCE(r.meta->>'execution_backend','')<>'world_verifier' AND t.state='in_progress' AND t.checked_out_by=$3 AND t.checked_out_until>now() AND e.stage NOT IN ('closed','disposition')").bind(c).bind(p.principal_id).bind(&p.actor).fetch_all(&mut *tx).await.map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    if tasks.len() > 1 {
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            "repair_run_ambiguous",
+            "unique native repair builder required",
+        ));
+    }
+    Ok(tasks.first().copied())
+}
+
+/// Called by the human review lane after its deliberate generation change.
+pub(crate) async fn review_repair_reproduction_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    c: Uuid,
+    id: Uuid,
+    actor: &str,
+    reason: &str,
+    governance: &Value,
+) -> Result<Value, ApiError> {
+    world_lock_tx(tx, c).await?;
+    let generation:i64=sqlx::query_scalar("SELECT generation FROM company_world_repair_episodes WHERE company_id=$1 AND id=$2 FOR UPDATE").bind(c).bind(id).fetch_one(&mut **tx).await.map_err(db)?;
+    let heads = load_heads_tx(tx, c).await?;
+    let snapshot=json!(heads.iter().map(|h|json!({"name":h.name,"version_id":h.version_id,"source":h.source,"examples":h.examples})).collect::<Vec<_>>());
+    let review = Uuid::new_v4();
+    let digest = sha256_hex(&serde_json::to_vec(&snapshot).map_err(db)?);
+    let receipt = super::tool_catalog::record_governed_receipt_returning_id_tx(
+        tx,
+        c,
+        actor,
+        "authored_world_repair_reproduction_reviewed",
+        "world_repair",
+        &id.to_string(),
+        json!({"review_id":review,"generation":generation,"heads_sha256":digest,"reason":reason}),
+        governance,
+    )
+    .await?;
+    sqlx::query("INSERT INTO company_world_repair_reproduction_reviews(id,company_id,episode_id,generation,heads,reason,decided_by,receipt_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(review).bind(c).bind(id).bind(generation).bind(snapshot).bind(reason).bind(actor).bind(receipt).execute(&mut **tx).await.map_err(db)?;
+    sqlx::query("UPDATE company_world_repair_episodes SET candidate_version_id=NULL,regression_index=NULL,verification_id=NULL,verifier_run_id=NULL,updated_at=now() WHERE company_id=$1 AND id=$2").bind(c).bind(id).execute(&mut **tx).await.map_err(db)?;
+    Ok(
+        json!({"review_id":review,"receipt_id":receipt,"generation":generation,"heads_sha256":digest}),
+    )
 }

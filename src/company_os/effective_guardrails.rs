@@ -240,7 +240,11 @@ pub(crate) fn tool_decision_from_contract(
     contract: &EffectiveGuardrailContract,
     tool_name: &str,
 ) -> hsm_agent_tools::ToolPolicyDecision {
-    let disposition = contract.tool_policy.get(tool_name);
+    let disposition = company_os_run_capability::equivalent_world_tool_names(tool_name)
+        .iter()
+        .filter_map(|name| contract.tool_policy.get(*name))
+        .copied()
+        .max();
     match disposition {
         Some(ToolDisposition::Allow) => hsm_agent_tools::ToolPolicyDecision::allow(
             "company_os.effective_guardrails",
@@ -353,6 +357,50 @@ mod tests {
                 max_quote_lines: 8
             }
         ));
+    }
+
+    #[test]
+    fn world_transport_aliases_preserve_stricter_contract_restrictions() {
+        for (canonical, alias, expected) in [
+            (
+                "deny",
+                "allow",
+                hsm_agent_tools::ToolPolicyDisposition::Deny,
+            ),
+            (
+                "allow",
+                "deny",
+                hsm_agent_tools::ToolPolicyDisposition::Deny,
+            ),
+            (
+                "prompt",
+                "allow",
+                hsm_agent_tools::ToolPolicyDisposition::Prompt,
+            ),
+            (
+                "allow",
+                "prompt",
+                hsm_agent_tools::ToolPolicyDisposition::Prompt,
+            ),
+        ] {
+            let policy = json!({"guardrails":{"tool_policy":{"company_world_propose":canonical,"company_os_world_propose":alias}}});
+            let contract = resolve_admission_contract(AdmissionGuardrailEvidence {
+                runtime_composition_digest: "sha256:composition",
+                configured_providers: vec!["openai".into()],
+                active_runtime_policy: None,
+                task_id: Some(Uuid::nil()),
+                task_policy: Some(&policy),
+                requested_provider: None,
+            })
+            .unwrap();
+            for name in ["company_world_propose", "company_os_world_propose"] {
+                assert_eq!(
+                    tool_decision_from_contract(&contract, name).disposition,
+                    expected,
+                    "alias weakened {canonical}/{alias} for {name}"
+                );
+            }
+        }
     }
 
     #[test]

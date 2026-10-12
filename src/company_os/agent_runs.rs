@@ -19,7 +19,7 @@ use crate::console::ConsoleState;
 use super::next_task_display_number_tx;
 use super::no_db;
 use super::run_capability_grant::{
-    issue_desktop_capability_grant_from_environment, RunCapabilityGrantRequest,
+    issue_task_capability_grant_from_environment, RunCapabilityGrantRequest,
     SignedRunCapabilityGrant,
 };
 use super::run_status::RunStatus;
@@ -33,6 +33,7 @@ use super::work_package_governance::redact_value;
 use super::workspace_attachment_paths_json;
 use super::TaskRow;
 pub(super) mod feedback_learning;
+mod world_builder_capability;
 
 /// Terminally classify `running` rows that no liveness mechanism can reach:
 /// no worker lease was ever taken (`worker_lease_expires_at IS NULL`), no
@@ -624,7 +625,15 @@ async fn issue_attended_run_capability_tx(
         && super::desktop_control::local_adapter::local_desktop_control_authorized(
             company_id, actor,
         );
-    let grant = issue_desktop_capability_grant_from_environment(
+    let world_builder_enabled = world_builder_capability::enabled_tx(tx, company_id, row.task_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
+    let grant = issue_task_capability_grant_from_environment(
         RunCapabilityGrantRequest {
             company_id,
             run_id: row.id,
@@ -667,6 +676,7 @@ async fn issue_attended_run_capability_tx(
                 },
         },
         desktop_control_enabled,
+        world_builder_enabled,
     )
     .map_err(|error| {
         (

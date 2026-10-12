@@ -29,7 +29,8 @@ fi
 # Generated third-party bundles are artifacts; authored source remains linted.
 case "${1:-}" in
   build|dev)
-    npm --prefix "$ROOT/../../integrations/company-os-openui" ci --no-audit --no-fund
+    # esbuild is a build-time dependency even when NODE_ENV is production.
+    npm --prefix "$ROOT/../../integrations/company-os-openui" ci --include=dev --no-audit --no-fund
     npm --prefix "$ROOT/../../integrations/company-os-openui" run build
     ;;
 esac

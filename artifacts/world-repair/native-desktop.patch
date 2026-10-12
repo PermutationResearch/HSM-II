@@ -1,0 +1,703 @@
+diff --git a/crates/engine/src/company_surfaces/world.rs b/crates/engine/src/company_surfaces/world.rs
+index 8a5dd0cb..60100176 100644
+--- a/crates/engine/src/company_surfaces/world.rs
++++ b/crates/engine/src/company_surfaces/world.rs
+@@ -10,7 +10,7 @@ use serde_json::{Value, json};
+ use zeron_rpc::{
+     COMPANY_WORLD_SCHEMA, CompanyWorldCallOutcome, CompanyWorldCallParams, CompanyWorldDefinition,
+     CompanyWorldEffect, CompanyWorldEvent, CompanyWorldProjection, CompanyWorldProposal,
+-    CompanyWorldRequest, CompanyWorldRequestParams,
++    CompanyWorldRepair, CompanyWorldRequest, CompanyWorldRequestParams,
+ };
+ 
+ use super::{CompanySurfacesClient, sanitize_public_text};
+@@ -133,12 +133,34 @@ pub(super) fn world_event(value: &Value) -> Option<CompanyWorldEvent> {
+     })
+ }
+ 
++/// Explicit allowlist: never forward retained reproduction data to the renderer.
++fn world_repair(value: &Value) -> Option<CompanyWorldRepair> {
++    let optional = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
++    Some(CompanyWorldRepair {
++        id: value.get("id")?.as_str()?.to_owned(),
++        name: text(value, "name"),
++        stage: text(value, "stage"),
++        occurrence_count: value
++            .get("occurrence_count")
++            .and_then(Value::as_i64)
++            .unwrap_or(0),
++        bead_id: optional("bead_id"),
++        task_id: optional("task_id"),
++        candidate_version_id: optional("candidate_version_id"),
++        verification_id: optional("verification_id"),
++        verifier_run_id: optional("verifier_run_id"),
++        last_error: optional("last_error")
++            .map(|error| clip(sanitize_public_text(&error), MAX_TEXT)),
++    })
++}
++
+ /// Joins the overview, pending proposals and recent events into one projection.
+ pub(super) fn world_projection(
+     company_id: &str,
+     overview: &Value,
+     pending: &Value,
+     events: &Value,
++    repairs: &Value,
+ ) -> CompanyWorldProjection {
+     let list = |value: &Value, key: &str| {
+         value
+@@ -162,6 +184,14 @@ pub(super) fn world_projection(
+             .iter()
+             .filter_map(world_event)
+             .collect(),
++        repairs: list(repairs, "repairs")
++            .iter()
++            .filter_map(world_repair)
++            .collect(),
++        repair_error: repairs
++            .get("error")
++            .and_then(Value::as_str)
++            .map(sanitize_public_text),
+         state_keys: overview
+             .pointer("/state/keys")
+             .and_then(Value::as_i64)
+@@ -263,11 +293,53 @@ impl CompanySurfacesClient {
+             .get("world/definitions?status=pending_review&limit=50")
+             .await?;
+         let events = self.get("world/events?limit=25").await?;
++        let mut repairs = json!({"repairs": []});
++        let mut after = None;
++        loop {
++            let path = after
++                .as_ref()
++                .map(|id: &String| format!("world/repairs?after={id}&limit=100"))
++                .unwrap_or_else(|| "world/repairs?limit=100".into());
++            let page = match self.get(&path).await {
++                Ok(page) => page,
++                Err(error) => {
++                    repairs["error"] = json!(clip(sanitize_public_text(&error), MAX_TEXT));
++                    break;
++                }
++            };
++            let Some(rows) = page["repairs"].as_array() else {
++                repairs["error"] = json!("Company OS returned an invalid repair page");
++                break;
++            };
++            repairs["repairs"]
++                .as_array_mut()
++                .unwrap()
++                .extend(rows.iter().cloned());
++            if page["has_more"] != true {
++                break;
++            }
++            if repairs["repairs"].as_array().unwrap().len() >= 1000 {
++                repairs["error"] = json!(
++                    "Showing 1000 repair episodes; inspect the remaining history in Company OS"
++                );
++                break;
++            }
++            let cursor = page["cursor"]
++                .as_str()
++                .filter(|id| super::records::record_uuid(id).is_ok())
++                .map(str::to_owned);
++            if cursor.is_none() || cursor == after || rows.is_empty() {
++                repairs["error"] = json!("Repair pagination did not advance; refresh to retry");
++                break;
++            }
++            after = cursor;
++        }
+         Ok(world_projection(
+             &self.config.company_id,
+             &overview,
+             &pending,
+             &events,
++            &repairs,
+         ))
+     }
+ 
+@@ -336,7 +408,7 @@ mod tests {
+              "created_at": "2026-10-07T00:00:00Z", "payload": {"error": {"message": "division by zero"}}},
+             {"kind": "called"}
+         ]});
+-        let world = world_projection("c-1", &overview, &pending, &events);
++        let world = world_projection("c-1", &overview, &pending, &events, &json!({"repairs": []}));
+         assert_eq!(world.definitions.len(), 1);
+         assert_eq!(world.definitions[0].calls, vec!["line-total"]);
+         assert_eq!(world.proposals.len(), 1);
+@@ -349,6 +421,28 @@ mod tests {
+         assert_eq!(world.state_keys, 3);
+     }
+ 
++    #[test]
++    fn repairs_preserve_lineage_without_private_reproduction() {
++        let world = world_projection(
++            "c-1",
++            &json!({}),
++            &json!({}),
++            &json!({}),
++            &json!({"repairs": [
++                {"id":"repair-1", "name":"total", "stage":"awaiting_human", "occurrence_count":4,
++                 "bead_id":"hsm-42", "task_id":"task-1", "candidate_version_id":"version-2",
++                 "context":{"args":["private"], "state":{"secret":"private"}}},
++                {"name":"missing-id"}
++            ]}),
++        );
++        assert_eq!(world.repairs.len(), 1);
++        assert_eq!(world.repairs[0].bead_id.as_deref(), Some("hsm-42"));
++        assert_eq!(world.repairs[0].occurrence_count, 4);
++        let rendered = serde_json::to_string(&world).unwrap();
++        assert!(!rendered.contains("private"));
++        assert!(!rendered.contains("context"));
++    }
++
+     #[test]
+     fn call_outcomes_carry_values_failures_and_writes() {
+         let ok = world_call_outcome(&json!({
+diff --git a/crates/engine/src/company_surfaces/world_controls.rs b/crates/engine/src/company_surfaces/world_controls.rs
+index a8e7a2c8..62489680 100644
+--- a/crates/engine/src/company_surfaces/world_controls.rs
++++ b/crates/engine/src/company_surfaces/world_controls.rs
+@@ -5,6 +5,18 @@ use serde_json::json;
+ #[derive(serde::Deserialize)]
+ #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+ pub(super) enum WorldAction {
++    RepairTriage {
++        episode_id: String,
++        disposition: String,
++        note: String,
++    },
++    RepairRetry {
++        episode_id: String,
++        note: String,
++    },
++    RepairVerify {
++        episode_id: String,
++    },
+     Definition {
+         version_id: String,
+         decision: String,
+@@ -37,7 +49,41 @@ pub(super) enum WorldAction {
+ impl WorldAction {
+     fn request(self) -> Result<(String, Value), String> {
+         let id = |value: &str| records::record_uuid(value).map_err(str::to_owned);
++        let note = |note: String| {
++            let note = note.trim();
++            if note.is_empty() || note.chars().count() > 4000 {
++                return Err("Enter a review reason of at most 4000 characters".to_owned());
++            }
++            Ok(note.to_owned())
++        };
+         Ok(match self {
++            Self::RepairTriage {
++                episode_id,
++                disposition,
++                note: reason,
++            } => {
++                if !matches!(
++                    disposition.as_str(),
++                    "eligible" | "needs_triage" | "intended_rejection" | "cancelled"
++                ) {
++                    return Err("Choose a supported repair disposition".into());
++                }
++                (
++                    format!("world/repairs/{}/triage", id(&episode_id)?),
++                    json!({"disposition":disposition,"note":note(reason)?}),
++                )
++            }
++            Self::RepairRetry {
++                episode_id,
++                note: reason,
++            } => (
++                format!("world/repairs/{}/retry", id(&episode_id)?),
++                json!({"note":note(reason)?}),
++            ),
++            Self::RepairVerify { episode_id } => (
++                format!("world/repairs/{}/verification", id(&episode_id)?),
++                json!({}),
++            ),
+             Self::Definition {
+                 version_id,
+                 decision,
+@@ -240,6 +286,42 @@ impl CompanySurfacesClient {
+ mod tests {
+     use super::*;
+     use tokio::io::{AsyncReadExt, AsyncWriteExt};
++    #[test]
++    fn repair_actions_use_only_validated_company_relative_routes() {
++        let id = "11111111-1111-4111-8111-111111111111";
++        let (path, body) = WorldAction::RepairRetry {
++            episode_id: id.into(),
++            note: " Reviewed reproduction ".into(),
++        }
++        .request()
++        .unwrap();
++        assert_eq!(path, format!("world/repairs/{id}/retry"));
++        assert_eq!(body, json!({"note":"Reviewed reproduction"}));
++        assert!(
++            WorldAction::RepairVerify {
++                episode_id: "../other-company".into()
++            }
++            .request()
++            .is_err()
++        );
++        assert!(
++            WorldAction::RepairTriage {
++                episode_id: id.into(),
++                disposition: "accept".into(),
++                note: "x".into()
++            }
++            .request()
++            .is_err()
++        );
++        assert!(
++            WorldAction::RepairRetry {
++                episode_id: id.into(),
++                note: " ".into()
++            }
++            .request()
++            .is_err()
++        );
++    }
+     #[tokio::test]
+     async fn world_rpc_rejects_target_override_before_transport() {
+         let rpc = CompanySurfacesRpc::new(CompanySurfacesConfig {
+diff --git a/crates/rpc/src/company_world.rs b/crates/rpc/src/company_world.rs
+index 632ee7ba..eea01d62 100644
+--- a/crates/rpc/src/company_world.rs
++++ b/crates/rpc/src/company_world.rs
+@@ -87,6 +87,40 @@ pub struct CompanyWorldEvent {
+     pub error: Option<String>,
+ }
+ 
++/// Public repair lineage. Retained inputs/state and credentials stay on the server.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct CompanyWorldRepair {
++    pub id: String,
++    pub name: String,
++    pub stage: String,
++    pub occurrence_count: i64,
++    pub bead_id: Option<String>,
++    pub task_id: Option<String>,
++    pub candidate_version_id: Option<String>,
++    pub verification_id: Option<String>,
++    pub verifier_run_id: Option<String>,
++    pub last_error: Option<String>,
++}
++
++impl CompanyWorldRepair {
++    pub fn stage_label(&self) -> &str {
++        match self.stage.as_str() {
++            "queued" => "Queued for repair",
++            "publishing" => "Publishing work",
++            "published" => "Ready for builder",
++            "awaiting_human" => "Waiting for human review",
++            "accepted" => "Accepted; verification required",
++            "verified" => "Verified; waiting for Beads closure",
++            "verification_failed" => "Verification failed",
++            "reconciliation_required" => "Reconciliation required",
++            "closed" => "Repair complete",
++            "disposition" => "Reviewed disposition",
++            unknown => unknown,
++        }
++    }
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct CompanyWorldProjection {
+@@ -95,6 +129,10 @@ pub struct CompanyWorldProjection {
+     pub definitions: Vec<CompanyWorldDefinition>,
+     pub proposals: Vec<CompanyWorldProposal>,
+     pub events: Vec<CompanyWorldEvent>,
++    #[serde(default)]
++    pub repairs: Vec<CompanyWorldRepair>,
++    #[serde(default)]
++    pub repair_error: Option<String>,
+     pub state_keys: i64,
+ }
+ 
+diff --git a/crates/ui/src/company/world.rs b/crates/ui/src/company/world.rs
+index e066cc24..fb62d735 100644
+--- a/crates/ui/src/company/world.rs
++++ b/crates/ui/src/company/world.rs
+@@ -13,7 +13,7 @@ use gpui::{
+ };
+ use zeron_rpc::{
+     CompanyWorldCallOutcome, CompanyWorldDefinition, CompanyWorldEvent, CompanyWorldProjection,
+-    CompanyWorldProposal, CompanyWorldRequest, RpcError, methods,
++    CompanyWorldProposal, CompanyWorldRepair, CompanyWorldRequest, RpcError, methods,
+ };
+ 
+ use crate::composer::{ComposerInput, ComposerInputEvent};
+@@ -32,6 +32,8 @@ pub struct WorldPage {
+     error: Option<SharedString>,
+     loading: bool,
+     ask: Entity<ComposerInput>,
++    repair_note: Entity<ComposerInput>,
++    repair_mutating: bool,
+     args: Entity<ComposerInput>,
+     requesting: bool,
+     expanded: Option<String>,
+@@ -59,32 +61,6 @@ pub(crate) fn parse_args(text: &str) -> Result<Vec<serde_json::Value>, String> {
+     }
+ }
+ 
+-/// What the World builder is asked when a run fails.
+-pub(crate) fn repair_request(
+-    name: &str,
+-    args: &[serde_json::Value],
+-    outcome: &CompanyWorldCallOutcome,
+-) -> String {
+-    let mut request = format!(
+-        "Repair the world definition `{name}`. Calling it with args {} failed: {}",
+-        serde_json::Value::Array(args.to_vec()),
+-        outcome.error_message.as_deref().unwrap_or("unknown error")
+-    );
+-    if let Some(kind) = &outcome.error_kind {
+-        request.push_str(&format!(" ({kind} error)"));
+-    }
+-    if !outcome.error_stack.is_empty() {
+-        request.push_str(&format!(" in {}", outcome.error_stack.join(" <- ")));
+-    }
+-    request.push('.');
+-    if let Some(event) = &outcome.event_id {
+-        request.push_str(&format!(
+-            " Use company_os_world_history to read failure event {event}, then propose a fix with company_os_world_propose, passing repair_of_error with that event and keeping the failing args as an example with the correct result."
+-        ));
+-    }
+-    request
+-}
+-
+ fn signature(definition: &CompanyWorldDefinition) -> String {
+     let mut params = definition.params.clone();
+     if let Some(rest) = &definition.rest_param {
+@@ -101,6 +77,7 @@ impl WorldPage {
+                 cx,
+             )
+         });
++        let repair_note = cx.new(|cx| ComposerInput::new("Reason for repair review or retry…", cx));
+         let args = cx.new(|cx| ComposerInput::new("[ arguments as JSON ]", cx));
+         let events = vec![
+             cx.subscribe(&ask, |page: &mut Self, _, event, cx| match event {
+@@ -121,6 +98,8 @@ impl WorldPage {
+             error: None,
+             loading: false,
+             ask,
++            repair_note,
++            repair_mutating: false,
+             args,
+             requesting: false,
+             expanded: None,
+@@ -174,6 +153,65 @@ impl WorldPage {
+         cx.notify();
+     }
+ 
++    fn mutate_repair(
++        &mut self,
++        episode: String,
++        action: &'static str,
++        disposition: Option<&'static str>,
++        cx: &mut Context<Self>,
++    ) {
++        if self.repair_mutating {
++            return;
++        }
++        let note = self.repair_note.read(cx).text().to_owned();
++        if action != "repair_verify" && note.trim().is_empty() {
++            self.error = Some("Enter a reason before reviewing or retrying a repair".into());
++            cx.notify();
++            return;
++        }
++        let Some(engine) = self.engine(cx) else {
++            return;
++        };
++        self.repair_mutating = true;
++        self.error = None;
++        let mut params = serde_json::json!({"action":action,"episode_id":episode});
++        if action != "repair_verify" {
++            params["note"] = serde_json::json!(note);
++        }
++        if let Some(disposition) = disposition {
++            params["disposition"] = serde_json::json!(disposition);
++        }
++        cx.spawn(async move |this, cx| {
++            let result = engine
++                .client()
++                .call(methods::MUTATE_COMPANY_WORLD, params)
++                .await;
++            let _ = this.update(cx, |page, cx| {
++                page.repair_mutating = false;
++                match result {
++                    Ok(value) if value["ok"] == true => {
++                        page.notice = Some(
++                            "Repair decision recorded. Refreshing authoritative status…".into(),
++                        );
++                        page.load(cx);
++                    }
++                    Ok(value) => {
++                        page.error = Some(SharedString::from(format!(
++                            "Repair refused: {}",
++                            value["receipt"]["error"]
++                                .as_str()
++                                .unwrap_or("inspect Company OS for the recorded reason")
++                        )))
++                    }
++                    Err(error) => page.error = Some(SharedString::from(error.to_string())),
++                }
++                cx.notify();
++            });
++        })
++        .detach();
++        cx.notify();
++    }
++
+     /// Records a capability request and hands it to the World builder chat.
+     fn start_request(&mut self, intent: String, cx: &mut Context<Self>) {
+         if self.requesting || intent.trim().is_empty() {
+@@ -374,7 +412,7 @@ impl WorldPage {
+     }
+ 
+     fn render_outcome(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+-        let (name, args, outcome) = self.outcome.as_ref()?;
++        let (_, _, outcome) = self.outcome.as_ref()?;
+         if outcome.ok {
+             let saved = if outcome.writes.is_empty() {
+                 String::new()
+@@ -399,7 +437,6 @@ impl WorldPage {
+                     .into_any_element(),
+             );
+         }
+-        let request = repair_request(name, args, outcome);
+         let mut message = outcome
+             .error_message
+             .clone()
+@@ -425,9 +462,8 @@ impl WorldPage {
+                         .child("Nothing was saved. The failure is recorded so it can be repaired."),
+                 )
+                 .child(
+-                    button("world-repair", "Ask the builder to repair it", theme, false).on_click(
+-                        cx.listener(move |page, _, _, cx| page.start_request(request.clone(), cx)),
+-                    ),
++                    button("world-repair", "Review repair work", theme, false)
++                        .on_click(cx.listener(|_, _, _, cx| cx.open_url(&repairs_url()))),
+                 )
+                 .into_any_element(),
+         )
+@@ -563,6 +599,136 @@ impl WorldPage {
+             .into_any_element()
+     }
+ 
++    fn render_repair(
++        repair: &CompanyWorldRepair,
++        theme: &Theme,
++        cx: &mut Context<Self>,
++    ) -> AnyElement {
++        let mut links = Vec::new();
++        if let Some(bead) = &repair.bead_id {
++            links.push(format!("Bead {bead}"));
++        }
++        if let Some(task) = &repair.task_id {
++            links.push(format!("Task {task}"));
++        }
++        if let Some(version) = &repair.candidate_version_id {
++            links.push(format!("Candidate {version}"));
++        }
++        if let Some(verification) = &repair.verification_id {
++            links.push(format!("Verification {verification}"));
++        }
++        if let Some(run) = &repair.verifier_run_id {
++            links.push(format!("Run {run}"));
++        }
++        let episode = repair.id.clone();
++        let retry_episode = repair.id.clone();
++        let cancel_episode = repair.id.clone();
++        div()
++            .py(px(12.0))
++            .border_b_1()
++            .border_color(theme.border)
++            .flex()
++            .flex_col()
++            .gap(px(6.0))
++            .child(
++                div()
++                    .text_size(px(13.0))
++                    .text_color(theme.text)
++                    .child(SharedString::from(format!(
++                        "{} · {} · {} occurrences",
++                        repair.name,
++                        repair.stage_label(),
++                        repair.occurrence_count
++                    ))),
++            )
++            .child(
++                div()
++                    .text_size(px(11.0))
++                    .text_color(theme.text_muted)
++                    .child(SharedString::from(links.join(" · "))),
++            )
++            .when_some(repair.last_error.clone(), |row, error| {
++                row.child(
++                    div()
++                        .text_size(px(12.0))
++                        .text_color(theme.danger)
++                        .child(SharedString::from(error)),
++                )
++            })
++            .child(
++                button(
++                    format!("repair-{}", repair.id),
++                    "Review repair work",
++                    theme,
++                    false,
++                )
++                .on_click(cx.listener(|_, _, _, cx| cx.open_url(&repairs_url()))),
++            )
++            .when(
++                matches!(repair.stage.as_str(), "accepted" | "verification_failed"),
++                |row| {
++                    row.child(
++                        button(
++                            format!("verify-{}", repair.id),
++                            "Verify accepted repair",
++                            theme,
++                            false,
++                        )
++                        .on_click(cx.listener(move |page, _, _, cx| {
++                            page.mutate_repair(episode.clone(), "repair_verify", None, cx)
++                        })),
++                    )
++                },
++            )
++            .when(
++                !matches!(repair.stage.as_str(), "closed" | "disposition"),
++                |row| {
++                    row.child(
++                        div()
++                            .flex()
++                            .gap(px(8.0))
++                            .child(
++                                button(
++                                    format!("retry-{}", repair.id),
++                                    "Retry after review",
++                                    theme,
++                                    false,
++                                )
++                                .on_click(cx.listener(
++                                    move |page, _, _, cx| {
++                                        page.mutate_repair(
++                                            retry_episode.clone(),
++                                            "repair_retry",
++                                            None,
++                                            cx,
++                                        )
++                                    },
++                                )),
++                            )
++                            .child(
++                                button(
++                                    format!("cancel-{}", repair.id),
++                                    "Record intended rejection",
++                                    theme,
++                                    false,
++                                )
++                                .on_click(cx.listener(
++                                    move |page, _, _, cx| {
++                                        page.mutate_repair(
++                                            cancel_episode.clone(),
++                                            "repair_triage",
++                                            Some("intended_rejection"),
++                                            cx,
++                                        )
++                                    },
++                                )),
++                            ),
++                    )
++                },
++            )
++            .into_any_element()
++    }
++
+     fn render_event(event: &CompanyWorldEvent, theme: &Theme) -> AnyElement {
+         let verb = match event.kind.as_str() {
+             "requested" => "asked for a capability",
+@@ -618,6 +784,10 @@ pub(crate) fn approvals_url() -> String {
+     format!("{}/workspace/approvals", base.trim().trim_end_matches('/'))
+ }
+ 
++fn repairs_url() -> String {
++    approvals_url().replace("/workspace/approvals", "/workspace/world#world-repairs")
++}
++
+ fn code_block(source: &str, theme: &Theme) -> gpui::Div {
+     div()
+         .p(px(10.0))
+@@ -694,6 +864,16 @@ impl Render for WorldPage {
+                     .collect()
+             })
+             .unwrap_or_default();
++        let repairs: Vec<AnyElement> = world
++            .as_ref()
++            .map(|world| {
++                world
++                    .repairs
++                    .iter()
++                    .map(|repair| Self::render_repair(repair, &theme, cx))
++                    .collect()
++            })
++            .unwrap_or_default();
+         let ask_input = self.ask.clone();
+         let section = |title: &'static str, theme: &Theme| {
+             div()
+@@ -819,6 +999,13 @@ impl Render for WorldPage {
+                     } else {
+                         definitions
+                     }))
++                    .child(section("REPAIR WORK", &theme))
++                    .child(div().text_size(px(11.0)).text_color(theme.text_muted).child("Owner/admin review is enforced by Company OS. Acceptance and verification remain separate decisions."))
++                    .child(self.repair_note.clone())
++                    .when_some(world.as_ref().and_then(|world| world.repair_error.clone()), |page, error| page.child(div().text_size(px(12.0)).text_color(theme.danger).child(SharedString::from(format!("Repair status unavailable: {error}")))))
++                    .child(div().flex().flex_col().children(if repairs.is_empty() {
++                        vec![empty("No repair work recorded.", &theme)]
++                    } else { repairs }))
+                     .child(section("LEDGER", &theme))
+                     .child(div().flex().flex_col().children(events)),
+             )
+@@ -829,19 +1016,6 @@ impl Render for WorldPage {
+ mod tests {
+     use super::*;
+ 
+-    fn failed() -> CompanyWorldCallOutcome {
+-        CompanyWorldCallOutcome {
+-            ok: false,
+-            value: None,
+-            error_kind: Some("arithmetic".into()),
+-            error_message: Some("division by zero".into()),
+-            error_stack: vec!["inner".into(), "per-unit".into()],
+-            writes: Vec::new(),
+-            fuel_used: 3,
+-            event_id: Some("e-1".into()),
+-        }
+-    }
+-
+     #[test]
+     fn arguments_are_a_json_list_or_nothing() {
+         assert_eq!(parse_args("  ").unwrap(), Vec::<serde_json::Value>::new());
+@@ -849,17 +1023,4 @@ mod tests {
+         assert!(parse_args("{\"a\":1}").unwrap_err().contains("JSON list"));
+         assert!(parse_args("[2,").unwrap_err().contains("must be JSON"));
+     }
+-
+-    #[test]
+-    fn a_repair_request_names_the_failure_and_how_to_reproduce_it() {
+-        let request = repair_request(
+-            "per-unit",
+-            &[serde_json::json!(10), serde_json::json!(0)],
+-            &failed(),
+-        );
+-        assert!(request.contains("`per-unit`"));
+-        assert!(request.contains("args [10,0]"));
+-        assert!(request.contains("division by zero (arithmetic error) in inner <- per-unit"));
+-        assert!(request.contains("failure event e-1"));
+-    }
+ }

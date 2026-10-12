@@ -190,6 +190,17 @@ async fn stamp_completion_tx(
     run_id: Uuid,
     created_by: &str,
 ) -> Result<(BeadCorrelation, bool), CorrelationError> {
+    let task: Option<Uuid> =
+        sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten();
+    if let Some(task) = task {
+        super::task_admission::lock_task_admission_scope_tx(tx, company_id, task).await?;
+        super::world_http::lock_repair_settlement_tx(tx, company_id, task).await?;
+    }
     let result = sqlx::query(
         r#"SELECT correlation_id,created
              FROM company_runtime_stamp_bead_completion($1,$2,$3,$4)"#,
@@ -234,6 +245,7 @@ pub(crate) async fn stamp_linked_successes_tx(
     run_id: Uuid,
     created_by: &str,
 ) -> Result<u32, sqlx::Error> {
+    super::world_http::lock_repair_settlement_tx(tx, company_id, task_id).await?;
     let inserted: i32 =
         sqlx::query_scalar("SELECT company_runtime_stamp_linked_successes($1,$2,$3,$4)")
             .bind(company_id)

@@ -45,7 +45,7 @@
     "render:company-document": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsx.mjs scripts/render-company-document-pdf.tsx",
     "test:openvid": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/openvid-studio-model.test.mjs scripts/gss-scene-model.test.mjs scripts/openvid-studio-surface-contract.test.mjs",
     "test:crm": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/crm-model.test.mjs",
-    "test:world": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/living-world.test.mjs",
+    "test:world": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/living-world.test.mjs scripts/world-repair.test.mjs",
     "test:web-clone": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/web-clone-model.test.mjs scripts/web-clone-surface-contract.test.mjs",
     "test:cli-auth": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/cli-authorize-flow.test.mjs scripts/cli-authorization-model.test.mjs scripts/cli-auth-routes.test.mjs scripts/cli-auth-scopes.test.mjs",
     "test:quality-context": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/company-os-quality-context.test.mjs",

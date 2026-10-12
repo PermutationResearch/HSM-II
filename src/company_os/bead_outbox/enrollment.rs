@@ -315,7 +315,10 @@ mod tests {
     fn only_minted_secrets_reach_a_hash_lookup() {
         let minted = mint_principal_token();
         assert_eq!(minted_secret(&minted), Some(minted.as_str()));
-        assert_eq!(minted_secret(&format!("  {minted}\n")), Some(minted.as_str()));
+        assert_eq!(
+            minted_secret(&format!("  {minted}\n")),
+            Some(minted.as_str())
+        );
         assert_eq!(minted_secret("hsmp_short"), None);
         assert_eq!(minted_secret(&minted.replace("hsmp_", "hsmx_")), None);
         assert_eq!(minted_secret(""), None);

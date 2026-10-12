@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { companyOsUrl } from "./company-api-url";
 import { getErrorMessage, readJsonObject } from "./hsm-query-utils";
 import {
+  isBooleanValue,
   isNumberValue,
   isRecordValue,
   isStringValue,
@@ -499,4 +500,177 @@ export function useCallWorld(apiBase: string, companyId: string) {
 export function useRequestWorldCapability(apiBase: string, companyId: string) {
   return useWorldMutation(apiBase, companyId, (input: { intent: string }) =>
     postJson(worldUrl(apiBase, companyId, "/requests"), { intent: input.intent }, "request world capability"));
+}
+
+/** A repair is complete only after verified external close settlement. */
+export type WorldRepair = {
+  id: string;
+  name: string;
+  stage: string;
+  occurrenceCount: number;
+  generation: number;
+  taskId?: string;
+  beadId?: string;
+  failedVersionId?: string;
+  candidateVersionId?: string;
+  verificationId?: string;
+  verifierRunId?: string;
+  lastError?: string;
+  updatedAt: string;
+};
+
+export function parseWorldRepair(value: JsonValue): WorldRepair | null {
+  const row = asObject(value);
+  if (!row || !isStringValue(row.id) || !isStringValue(row.stage)) return null;
+  return {
+    id: row.id, name: text(row.name), stage: row.stage,
+    occurrenceCount: count(row.occurrence_count), generation: count(row.generation),
+    taskId: optionalText(row.task_id), beadId: optionalText(row.bead_id),
+    failedVersionId: optionalText(row.failed_version_id), candidateVersionId: optionalText(row.candidate_version_id),
+    verificationId: optionalText(row.verification_id), verifierRunId: optionalText(row.verifier_run_id),
+    lastError: optionalText(row.last_error), updatedAt: text(row.updated_at),
+  };
+}
+
+export function worldRepairStageLabel(stage: string): string {
+  const labels = new Map([
+    ["needs_triage", "Needs your diagnosis"],
+    ["queued", "Waiting for prioritization"],
+    ["eligible", "Ready for prioritization"],
+    ["publishing", "Publishing Beads work"],
+    ["publication_pending", "Waiting for Beads publication"],
+    ["published", "Waiting for an admitted builder"],
+    ["claimed", "Builder admitted"],
+    ["building", "Builder working"],
+    ["proposed", "Waiting for human review"],
+    ["awaiting_human", "Waiting for human review"],
+    ["waiting_review", "Waiting for human review"],
+    ["accepted", "Accepted; verification required"],
+    ["verification_failed", "Regression verification failed"],
+    ["disposition", "Reviewed disposition; not repaired"],
+    ["verifying", "Checking the original regression"],
+    ["verified", "Verified; awaiting completion receipts"],
+    ["close_pending", "Waiting for external close confirmation"],
+    ["closed", "Verified and closed"],
+    ["reopened", "Reopened; new work required"],
+    ["rejected", "Repair rejected"],
+    ["cancelled", "Cancelled by review"],
+    ["exhausted", "Attempt budget exhausted"],
+    ["resource_paused", "Paused for resources"],
+    ["authority_refused", "Permission refused"],
+    ["reconciliation_required", "External state needs reconciliation"],
+    ["intended_rejection", "Reviewed as an intended rejection"],
+  ]);
+  return labels.get(stage) ?? stage.replace(/_/g, " ");
+}
+
+export function useWorldRepairs(apiBase: string, companyId: string) {
+  return useInfiniteQuery({
+    queryKey: [...worldKey(apiBase, companyId), "repairs"],
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: "100" });
+      if (pageParam) params.set("after", pageParam);
+      const body = await getJson(worldUrl(apiBase, companyId, `/repairs?${params}`), "world repairs");
+      if (!Array.isArray(body.repairs) || !isBooleanValue(body.has_more) || (body.has_more && !optionalText(body.cursor))) throw new Error("World repairs paging capability unavailable");
+      return { repairs: body.repairs.map(parseWorldRepair).filter((row): row is WorldRepair => row !== null), cursor: optionalText(body.cursor), hasMore: body.has_more };
+    },
+    getNextPageParam: (page) => page.hasMore ? page.cursor : undefined,
+    refetchInterval: 15_000,
+  });
+}
+
+export type WorldRepairIncident = { sourceEventId: string; name: string; disposition: string; createdAt: string };
+export function parseWorldRepairIncident(value: JsonValue): WorldRepairIncident | null {
+  const row = asObject(value);
+  if (!row || !isStringValue(row.source_event_id) || !isStringValue(row.disposition)) return null;
+  return { sourceEventId: row.source_event_id, name: text(row.name), disposition: row.disposition, createdAt: text(row.created_at) };
+}
+export function useWorldRepairIncidents(apiBase: string, companyId: string) {
+  return useInfiniteQuery({
+    queryKey: [...worldKey(apiBase, companyId), "repair-incidents"],
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: "100" });
+      if (pageParam) params.set("after", pageParam);
+      const body = await getJson(worldUrl(apiBase, companyId, `/repairs/intake?${params}`), "repair incidents");
+      if (!Array.isArray(body.incidents) || !isBooleanValue(body.has_more) || (body.has_more && !optionalText(body.cursor))) throw new Error("Repair intake paging capability unavailable");
+      return { incidents: body.incidents.map(parseWorldRepairIncident).filter((row): row is WorldRepairIncident => row !== null), cursor: optionalText(body.cursor), hasMore: body.has_more };
+    },
+    getNextPageParam: (page) => page.hasMore ? page.cursor : undefined,
+    refetchInterval: 15_000,
+  });
+}
+export function useTriageWorldRepairIncident(apiBase: string, companyId: string) {
+  return useWorldMutation(apiBase, companyId, (input: { sourceEventId: string; disposition: "intended_rejection" | "cancelled" | "needs_triage"; note: string }) =>
+    postJson(worldUrl(apiBase, companyId, `/repairs/intake/${encodeURIComponent(input.sourceEventId)}/triage`), { disposition: input.disposition, note: input.note.trim() }, "review incident"));
+}
+export function useRetryWorldRepair(apiBase: string, companyId: string) {
+  return useWorldMutation(apiBase, companyId, (input: { episodeId: string; note: string; rebaseDependencies?: boolean }) =>
+    postJson(worldUrl(apiBase, companyId, `/repairs/${encodeURIComponent(input.episodeId)}/retry`), { note: input.note.trim(), rebase_dependencies: input.rebaseDependencies === true }, "review repair retry"));
+}
+
+export function useWorldRepairDetail(apiBase: string, companyId: string, episodeId: string | null) {
+  return useQuery({
+    queryKey: [...worldKey(apiBase, companyId), "repair", episodeId],
+    enabled: !!episodeId,
+    queryFn: () => getJson(worldUrl(apiBase, companyId, `/repairs/${encodeURIComponent(episodeId ?? "")}`), "repair evidence"),
+    refetchInterval: 15_000,
+  });
+}
+
+export function useTriageWorldRepair(apiBase: string, companyId: string) {
+  return useWorldMutation(apiBase, companyId, (input: {
+    episodeId: string; disposition: "eligible" | "intended_rejection" | "cancelled" | "needs_triage"; note: string;
+  }) => postJson(worldUrl(apiBase, companyId, `/repairs/${encodeURIComponent(input.episodeId)}/triage`),
+    { disposition: input.disposition, note: input.note.trim() }, "triage repair"));
+}
+
+export function useVerifyWorldRepair(apiBase: string, companyId: string) {
+  return useWorldMutation(apiBase, companyId, (input: { episodeId: string }) =>
+    postJson(worldUrl(apiBase, companyId, `/repairs/${encodeURIComponent(input.episodeId)}/verification`), {}, "verify repair"));
+}
+
+export type WorldRepairEnrollment = {
+  workspaceId: string;
+  ledgerPath: string;
+  observe: boolean;
+  publish: boolean;
+  unattended: boolean;
+  decisionReceiptId?: string;
+  builderAgentId?: string;
+};
+
+export function parseWorldRepairEnrollment(value: JsonValue): WorldRepairEnrollment | null {
+  const row = asObject(value);
+  if (!row || !isStringValue(row.workspace_id) || !isStringValue(row.ledger_path)
+    || !isBooleanValue(row.observe) || !isBooleanValue(row.publish) || !isBooleanValue(row.unattended)) return null;
+  return { workspaceId: row.workspace_id, ledgerPath: row.ledger_path, observe: row.observe,
+    publish: row.publish, unattended: row.unattended, decisionReceiptId: optionalText(row.decision_receipt_id), builderAgentId: optionalText(row.builder_agent_id) };
+}
+
+export function worldRepairEnrollmentBody(input: WorldRepairEnrollment): JsonObject {
+  if (!input.workspaceId.trim() || input.workspaceId.length > 200) throw new Error("Enter the configured workspace ID (up to 200 characters).");
+  if (!input.ledgerPath.trim() || input.ledgerPath.length > 2000) throw new Error("Enter the configured ledger path (up to 2000 characters).");
+  if (input.publish && !input.observe) throw new Error("Publication requires observation to be enabled.");
+  if (input.unattended && !input.builderAgentId) throw new Error("Choose the reviewed builder agent ID for unattended repairs.");
+  if (input.builderAgentId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.builderAgentId)) throw new Error("Builder agent ID must be a UUID.");
+  return { workspace_id: input.workspaceId, ledger_path: input.ledgerPath, observe: input.observe,
+    publish: input.publish, unattended: input.unattended, builder_agent_id: input.builderAgentId ?? null };
+}
+
+export function useWorldRepairEnrollment(apiBase: string, companyId: string) {
+  return useQuery({ queryKey: [...worldKey(apiBase, companyId), "repair-enrollment"],
+    queryFn: async () => {
+      const body = await getJson(worldUrl(apiBase, companyId, "/repair-enrollment"), "repair enrollment");
+      if (body.enrollment === null) return null;
+      const enrollment = parseWorldRepairEnrollment(body.enrollment ?? null);
+      if (!enrollment) throw new Error("Repair enrollment response unavailable");
+      return enrollment;
+    }, refetchInterval: 15_000 });
+}
+
+export function useSaveWorldRepairEnrollment(apiBase: string, companyId: string) {
+  return useWorldMutation(apiBase, companyId, (input: WorldRepairEnrollment) =>
+    postJson(worldUrl(apiBase, companyId, "/repair-enrollment"), worldRepairEnrollmentBody(input), "save repair enrollment"));
 }
