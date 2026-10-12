@@ -4,7 +4,7 @@ export { DEFAULT_LIMITS, PLACEHOLDER, byteLength, cutBytes, capText } from "./me
 
 // Node host factory; the memory algorithm has no host imports.
 export class Memory extends MemoryCore {
-  static open(path, { summarize, limits, onEvent, now, namespace } = {}) {
+  static open(path, { summarize, judge, limits, onEvent, now, namespace } = {}) {
     const db = new DatabaseSync(path);
     try {
       if (namespace !== undefined && !/^[a-zA-Z0-9_]+$/.test(namespace)) throw new Error("Invalid memory namespace.");
@@ -26,7 +26,7 @@ export class Memory extends MemoryCore {
           PRIMARY KEY (l, i));
         CREATE TABLE IF NOT EXISTS turns (entry INTEGER PRIMARY KEY, parts TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
-      return new Memory(scoped, { summarize, limits, onEvent, now });
+      return new Memory(scoped, { summarize, judge, limits, onEvent, now });
     } catch (error) { db.close(); throw error; }
   }
 

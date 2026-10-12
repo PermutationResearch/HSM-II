@@ -177,3 +177,164 @@ test("byte cuts never split a character; tool output keeps head and tail", () =>
   const capped = capText(`${"h".repeat(10)}${"m".repeat(100)}${"t".repeat(10)}`, 20);
   assert.equal(capped, `${"h".repeat(10)}\n[… 100 characters cut …]\n${"t".repeat(10)}`);
 });
+
+test("chat_search finds messages by every word, newest first, with kind/limit/before", async (t) => {
+  const { summarize } = fakeCompressor();
+  const memory = Memory.open(await tempPath(t), { summarize });
+  t.after(() => memory.close());
+  memory.append([
+    { kind: "user", text: "deploy to staging" },
+    { kind: "talk", text: "deploy failed, DATABASE_URL missing" },
+    { kind: "echo", text: "error: DATABASE_URL is not set" },
+    { kind: "tool", text: `read {"path":"src/db.ts"}` },
+  ]);
+  await memory.settle();
+  assert.deepEqual(
+    memory.search("DATABASE_URL").split("\n"),
+    ["2|echo: error: DATABASE_URL is not set", "1|talk: deploy failed, DATABASE_URL missing"],
+    "case-insensitive, newest first; no paging hint when every hit was returned",
+  );
+  assert.deepEqual(
+    memory.search("deploy staging").split("\n"),
+    ["0|user: deploy to staging"],
+    "AND semantics across whitespace-separated words",
+  );
+  assert.equal(memory.search("DATABASE_URL", "echo"), "2|echo: error: DATABASE_URL is not set", "kind filter");
+  assert.deepEqual(
+    memory.search("DATABASE_URL", undefined, 1).split("\n"),
+    ["2|echo: error: DATABASE_URL is not set", "before=2"],
+    "limit caps hits and still pages",
+  );
+  assert.equal(memory.search("db.ts", "tool"), '3|tool: read {"path":"src/db.ts"}', "tool args are searchable");
+  assert.equal(memory.search("nonexistent"), "No messages matched.");
+  assert.equal(memory.search("DATABASE_URL", "nope"), "Unknown kind nope.");
+});
+
+test("zoom depth opens several levels at once", async (t) => {
+  const { summarize } = fakeCompressor();
+  const memory = Memory.open(await tempPath(t), { summarize });
+  t.after(() => memory.close());
+  memory.append([0, 1, 2, 3, 4, 5, 6, 7].map(i => ({ kind: "user", text: `line ${i}` })));
+  await memory.settle();
+  assert.equal(memory.zoom(0, 8, 3).split("\n").length, 8, "depth 3 opens to the messages");
+  assert.equal(memory.zoom(0, 8, 2).split("\n").length, 4, "depth 2 opens to level 1");
+  assert.equal(memory.zoom(0, 8, 1), memory.zoom(0, 8), "depth 1 is the old zoom");
+  assert.equal(memory.zoom(0, 8, 4), "No line 0+8 at depth 4 (at most 3).", "depth beyond log2 n is refused");
+});
+
+test("chat_recall descends to the message that answers the question", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    if (request.systemPrompt.includes("single number")) {
+      return reply(content.includes("5432") ? "0.97" : "0.1");
+    }
+    const second = content.split("Second: ")[1] ?? "";
+    return reply(second.includes("5432") ? "second" : "first");
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, judge, limits: { view: 30 } });
+  t.after(() => memory.close());
+  memory.append(
+    [0, 1, 2, 3, 4, 5, 6, 7].map(i => ({ kind: "user", text: i === 7 ? "the staging port is 5432" : `unrelated ${i}` })),
+  );
+  await memory.settle();
+  const result = await memory.recall("what is the staging port?");
+  assert.match(result, /5432/, "recall returns the planted message text");
+  assert.match(result, /message 7:/, "recall lands on the exact message");
+  assert.match(result, /p=0\.97/, "the descent path records the relevance probability");
+});
+
+test("chat_recall reports none when no line reaches the minimum", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async () => reply("0.05");
+  const memory = Memory.open(await tempPath(t), { summarize, judge, limits: { view: 30 } });
+  t.after(() => memory.close());
+  memory.append([0, 1, 2, 3].map(i => ({ kind: "user", text: `note ${i}` })));
+  await memory.settle();
+  const result = await memory.recall("anything");
+  assert.match(result, /no view line reached recall-min 0.5/);
+  assert.doesNotMatch(result, /message \d:/, "no message is guessed below the threshold");
+});
+
+test("rules gate extracts a standing rule and renders it", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    const message = content.split("\nMessage: ")[1] ?? content;
+    return reply(request.systemPrompt.includes("standing instruction") && message.includes("always") ? "0.9" : "0.1");
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, judge });
+  t.after(() => memory.close());
+  memory.append([{ kind: "user", text: "always answer in British spelling" }]);
+  await memory.settle();
+  assert.ok(await memory.triageRule(0, "always answer in British spelling"), "a rule is added");
+  assert.match(memory.renderRules(), /<rules>\nr1 \[0\] always answer in British spelling\n<\/rules>/);
+  assert.equal(await memory.triageRule(1, "what time is it"), undefined, "a question is not a rule");
+  assert.equal(memory.activeRules().length, 1);
+});
+
+test("rules triage supersedes an existing rule instead of stacking", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    const message = content.split("\nMessage: ")[1] ?? content;
+    if (request.systemPrompt.includes("replaces one already listed")) {
+      return reply(message.includes("American") ? "0.9 r1" : "0.1 none");
+    }
+    return reply("0.9");
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, judge });
+  t.after(() => memory.close());
+  assert.ok(await memory.triageRule(0, "always answer in British spelling"));
+  const replacement = await memory.triageRule(1, "always answer in American spelling");
+  assert.ok(replacement, "the replacement is added");
+  assert.equal(memory.activeRules().length, 1, "replace keeps one rule, not two");
+  assert.match(memory.activeRules()[0].text, /American/);
+});
+
+test("prefetch returns a block of relevant zoomed lines", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    if (request.systemPrompt.includes("JSON object")) {
+      const obj = {};
+      for (const line of content.split("\n")) {
+        if (!line.includes(":")) continue;
+        const id = line.slice(0, line.indexOf(":")).trim();
+        obj[id] = line.includes("deploy") ? 0.8 : 0.1;
+      }
+      return reply(JSON.stringify(obj));
+    }
+    return reply("0.1");
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, judge, limits: { view: 30 } });
+  t.after(() => memory.close());
+  memory.append([0, 1, 2, 3].map(i => ({ kind: "user", text: i === 1 ? "deploy config" : `note ${i}` })));
+  await memory.settle();
+  const block = await memory.prefetch("tell me about the deploy");
+  assert.ok(block, "relevant history is prefetched");
+  assert.match(block, /<prefetch>/);
+  assert.match(block, /deploy/);
+});
+
+test("value-score returns a fixed-vocabulary hint", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async () => reply("decision high");
+  const memory = Memory.open(await tempPath(t), { summarize, judge });
+  t.after(() => memory.close());
+  assert.equal(
+    await memory.valueHint("user", "ship the onboarding fix today"),
+    "This record is a decision; keep the choice and its reason. Its importance is high.",
+  );
+});
+
+test("the compactor tiling coarsens under its 32K ceiling", async (t) => {
+  const summarize = async () => reply("short");
+  const memory = Memory.open(await tempPath(t), { summarize });
+  t.after(() => memory.close());
+  memory.append(Array.from({ length: 100 }, (_, i) => ({ kind: "user", text: `${i} ${"m".repeat(400)}` })));
+  await memory.settle();
+  await memory.idle();
+  assert.ok(memory.compactViewBytes() <= 32_000, `compactor tiling stays under 32K (${memory.compactViewBytes()})`);
+  assert.ok(memory.compactView.length < memory.view.length, "the compactor tiling is coarser than the main view");
+});

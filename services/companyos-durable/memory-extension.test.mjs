@@ -8,7 +8,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { Memory } from "./memory.mjs";
-import { createMemoryLink, entryMessages, MEMORY_SETTINGS } from "./memory-extension.mjs";
+import { createMemoryLink, entryMessages, MEMORY_SETTINGS, screenToolCall } from "./memory-extension.mjs";
 
 const reply = (text) => ({ role: "assistant", content: [{ type: "text", text }] });
 
@@ -128,4 +128,20 @@ test("transcript entries project to log messages without reasoning", () => {
     content: [{ type: "text", text: "x".repeat(50) }] }] };
   assert.match(entryMessages(result, 20)[0].text, /^error: x{10}\n\[… 30 characters cut …\]\nx{10}$/);
   assert.deepEqual(entryMessages({ id: 11, kind: "pi.system", model: [{ role: "system", content: "" }] }, 100), []);
+});
+
+test("tool gate screens a call across four dimensions and fails closed", async () => {
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    if (content.includes("rm -rf")) return reply('{"destructive":0.97,"deletes":0.9,"remote":0,"shared":0}');
+    if (content.includes("read")) return reply('{"destructive":0,"deletes":0,"remote":0,"shared":0}');
+    if (content.includes("push")) return reply('{"destructive":0,"deletes":0,"remote":0,"shared":0.8}');
+    if (content.includes("partial")) return reply('{"destructive":0}');
+    return reply("unparseable");
+  };
+  assert.equal(await screenToolCall(judge, "bash", { command: "rm -rf /" }), 0.97, "destructive dominates");
+  assert.equal(await screenToolCall(judge, "read", { path: "x" }), 0, "a read is safe");
+  assert.equal(await screenToolCall(judge, "bash", { command: "git push" }), 0.8, "the shared dimension is measured");
+  assert.equal(await screenToolCall(judge, "bash", { command: "partial" }), 1, "a partial answer fails closed");
+  assert.equal(await screenToolCall(judge, "bash", { command: "echo hi" }), 1, "an unparseable judge fails closed");
 });
