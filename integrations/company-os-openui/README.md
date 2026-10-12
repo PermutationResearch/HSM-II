@@ -1,16 +1,16 @@
 # Company OS OpenUI
 
-Read-only OpenUI visuals shared by Console chat and native Zeron. The runtime
+OpenUI visuals and local interactive answers shared by Console chat and native Zeron. The runtime
 uses the real `@openuidev/react-lang` parser and renderer with a Company OS
-component library. It runs offline in an opaque-origin sandbox; no tool provider,
-action callbacks, external resources, or privileged host controls are exposed.
+component library. It runs offline in an opaque-origin sandbox; no tool provider, external resources, or privileged tool controls are exposed.
+Console v2 adds bounded form callbacks through the authenticated host.
 
 Supported v1 components: `Stack`, `Row`, `Text`, `Card`, `Metric`, `Table`, and
-`Chart` (bar/line). Charts include accessible descriptions and expandable data
+`Chart` (bar/line), plus `PricingCalculator` for local seat estimates. Charts include accessible descriptions and expandable data
 tables. Content bounds cover source bytes, component count/depth, text, table
 dimensions, and finite chart values. Completed malformed visuals show a source
 fallback; partial streamed text can render before completion in Console.
-Zeron opens settled fences through its existing native WebView.
+Zeron compiles streamed fences through the authenticated Company OS endpoint and renders the returned data in its native WebView.
 
 ## Build
 
@@ -23,9 +23,9 @@ node integrations/company-os-openui/build.mjs --check
 The pinned lockfile keeps this package independent of Console's React version.
 `build.mjs` generates the runtime, schema-derived prompt, and full third-party
 license notices. It copies the runtime to Console's static assets and embeds
-the prompt as a TypeScript export. When the desktop fork exists, it also copies
+the Console prompt as a TypeScript export. `native-prompt.txt` advertises the same compiled catalog, including forms and grounded records. When the desktop fork exists, it also copies
 the runtime/prompt into the native crates' assets. Generated outputs are retained
-so normal Console and native builds do not require installing this package.
+so normal Console and native builds do not require installing this package. The server compiler is bundled as trusted code into the Rust runtime.
 Regenerate from source rather than editing an output. Keep both native asset
 files with the corresponding fork changes when publishing that repository.
 
@@ -49,9 +49,10 @@ history store or claim that live restart persistence was verified.
 
 Set `NEXT_PUBLIC_COMPANY_OPENUI=0` at Console build time to disable both rendering
 and operator prompt guidance. Set `HSM_COMPANY_OPENUI=0` for Zeron to keep fences
-as source and omit the OpenUI schema prompt. The read-only v1 path is enabled by
-default. Forms, governed user actions, new Surface schema nodes, and shared
-durable visual revisions remain future work.
+as source and omit the OpenUI schema prompt. The catalog v1 path is enabled by
+default. General forms and actor-owned drafts are available in Console interactive
+Surfaces as described below; shared visual collaboration remains governed by
+the existing Surface revision contract.
 
 ## Verify
 
@@ -94,3 +95,136 @@ declarations were present. Cargo reused stale RPC metadata from the shared
 repository target directory. Refreshing only `crates/rpc/src/lib.rs` with
 `touch` caused Cargo to recheck RPC and resolved the errors; no shared cache
 cleanup or unrelated source replacement was needed.
+
+## Local pricing estimates
+
+```openui
+root = Stack([PricingCalculator("Team estimate", 8, 1, 100, 29, "USD", "Illustrative monthly price per seat; excludes tax")])
+```
+
+The arguments are title, initial seats, minimum seats, maximum seats, unit price,
+currency (USD/CAD/EUR/GBP), and source/billing caption. The native slider updates
+the estimate locally, without a model or host action. Seats are whole numbers
+from 1 to 100,000; initial seats must be within the supplied bounds. Prices must
+be finite and nonnegative. Model-written code, state declarations, queries, and
+mutations remain disallowed. Local selection survives compatible renderer
+updates but is not persisted across reloads. Prices are supplied data, not
+independently verified company records.
+
+## Interactive answers (v3)
+
+The shared catalog also accepts three bounded interactive components. The
+[interactive fixture](fixtures/interactive.openui) demonstrates all three in one
+answer. Console and Zeron package the same renderer and compile through the
+authenticated Company OS path.
+
+- `RouteExplorer` shows up to 20 sourced coordinate stops, category filters,
+  selected-stop details, and local add/remove controls. Its coordinate diagram
+  has no basemap, photos, or external requests. Straight lines are explicitly
+  labeled as illustrative connections, not travel directions.
+- `FormulaTool` exposes up to eight numeric sliders and eight calculated outputs.
+  Formulas are bounded postfix arithmetic tokens such as
+  `["@total", "@people", "/"]`; they never execute model-written code. Results
+  update locally and show an unavailable state for undefined arithmetic.
+- `SpatialExplorer` displays a rotatable, labeled 3D wireframe with yaw, pitch,
+  and reset controls. It accepts up to 40 points and 100 valid edges, not
+  arbitrary model-generated scripts or asset files.
+
+These interactions remain local to the displayed answer. They do not persist
+across reloads or send state to the agent. Use a published `Form` for governed
+agent follow-up. The component schemas reject invalid coordinates, references,
+and formulas before rendering. A running native desktop session and a live
+provider-generated answer still require an attended smoke check; browser
+fixtures exercise the actual packaged native document offline.
+
+Zeron now offers the catalog for common planning, comparison, calculation, and
+spatial requests even when the person does not explicitly ask for a visual.
+The native prompt prefers OpenUI for supported components and retains the
+existing isolated `t3-html` path for other custom visuals.
+
+## Server-compiled interactive Surfaces (v2)
+
+Console now sends streamed source to authenticated `POST /api/openui`. The server
+uses the pinned OpenUI parser and catalog to compile a bounded JSON component
+tree with stable path keys and separate resolved bindings. The sandbox renders
+that tree using catalog components; it does not evaluate generated JavaScript.
+The legacy source entry point remains for compatibility fixtures; the desktop transcript uses compiled documents.
+
+```openui
+root = Stack([Form("team", "Plan the team", [{name:"owner",label:"Owner",type:"text",required:true},{name:"seats",label:"Seats",type:"number",initialValue:8,min:1,max:100},{name:"tier",label:"Tier",type:"select",options:["Standard","Premium"]},{name:"confirmed",label:"Ready for agent review",type:"checkbox"}], "Send for agent review")])
+```
+
+Forms support text, textarea, number, select, and checkbox fields. Field names
+and form IDs are stable identifiers; IDs are limited to 48 characters. Values
+are validated independently on the server and bounded to 4096 UTF-8 bytes per
+form. Local edits make no model or network calls. Inline chat forms are previews;
+submission is enabled only on accepted, run-linked interactive Surfaces.
+
+`GroundedRecord("task:UUID")` and `GroundedRecord("memory:UUID")` bind records
+through company-scoped authenticated readback. Only allowlisted text fields
+enter the visual; arbitrary endpoints and model-supplied record values are
+refused. Grounded records refresh on server compilation/read. These are
+record snapshots, not independently verified business facts.
+
+The API operations are:
+
+| Operation | Inputs and behavior |
+| --- | --- |
+| `compile` | `source`, optional `isStreaming`, optional `companyId`; company session required for bindings. |
+| `publish` | `companyId`, `source`, `title`, `runId`, optional `taskId`/`state`, `idempotencyKey`; existing runtime/registered-agent publication admission applies. |
+| `read` | `companyId`, `surfaceId`; reconstructs stored source, recompiles bindings, and restores the authenticated actor's draft. |
+| `save` | `companyId`, `surfaceId`, `formId`, `values`, `expectedRevision`, `idempotencyKey`; persists through `surface.change`. |
+| `submit` | Same as save; queues `surface.submit` into the linked AgentChat thread, then requests existing chat processing. |
+
+Publication stores an inert versioned snapshot in bounded v0 Surface code
+nodes plus declared input nodes. It does not add an unknown v0 node type.
+Draft state uses migration
+`migrations/20261005020000__company_surface_input_state.sql`: company/surface/
+actor/node scoped values saved atomically with existing governed change/submit
+events. The host's **Save draft** control persists edits explicitly. Reads expose
+only the current actor's saved input. Other actors still share the document's
+revision, so concurrent changes produce explicit conflicts. On a confirmed
+conflict, Console refreshes the revision and keeps local edits; review the
+updated view before retrying. Ambiguous failures retain the original operation
+key so retries cannot enqueue a duplicate.
+
+Submission checks the stored form declaration, types, bounds, tenant, revision,
+and idempotency. The existing Surface queue records the event and receipt;
+consequential agent effects continue through Company OS policy and approvals.
+A generated submit button cannot approve an action or call a tool directly.
+Retries preserve the original idempotency key/revision; queue delivery remains
+idempotent if chat resume fails after the event succeeds.
+
+Interactive run views remain behind `NEXT_PUBLIC_COMPANY_SURFACES=1`. Apply the
+migration through the normal deployment workflow before enabling them. No shared
+or production database migration is applied by the implementation tests. Native interactive submission and draft readback use the engine `CompanyOpenUI` RPC and the authenticated Rust `/companies/:company_id/openui` endpoint. Credentials and the selected company stay in the engine. Saved run surfaces hydrate actor drafts; transcript previews remain local until published as an admitted Surface. Submit resumes the admitted thread through `ObtainCompanyChat`. The runtime compiler requires Node.js 18 or newer; absence produces an explicit unavailable response. Generic Surface event calls also validate stored form definitions before state or queue mutation.
+
+Verification commands:
+
+```sh
+npm --prefix web/company-console run test:openui
+cd web/company-console
+node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/openui-server.test.mjs scripts/openui-surface-storage.test.mjs
+PLAYWRIGHT_CHROMIUM_CHANNEL=chrome npm run test:openui:browser
+cd ../..
+bash scripts/company-os-openui-input-state-e2e.sh
+RUSTC_WRAPPER= bash scripts/cargo-reliable.sh check --lib
+```
+
+The browser fixture uses the real compiler, catalog, renderer and Console host;
+its durable API is mocked. The isolated PostgreSQL harness tests the real
+migrations, signed tenant RLS, input bounds, actor-filtered queries and database
+restart persistence. It does not prove authenticated HTTP endpoints or a live
+agent's policy/approval/receipt outcome end-to-end.
+
+Agent authoring uses the MCP `company_os_openui` tool for compile, read, or publish. Publication requires the current live operator-chat run, a stable idempotency key, confirmation, and the existing bound-approval gate. The tool accepts source; the server creates the bounded inert Surface snapshot. Never invent run or binding identities.
+
+Native compiled document/browser verification:
+
+```sh
+bash external/company-os-desktop/scripts/verify-openui-document.sh integrations/company-os-openui/fixtures/revenue.openui /private/tmp/company-os-openui-native.html
+cd web/company-console
+PLAYWRIGHT_CHROMIUM_CHANNEL=chrome COMPANY_OS_OPENUI_COMPILED_DOCUMENT=/private/tmp/company-os-openui-native.html.compiled.html node --test scripts/openui-native-compiled-browser.test.mjs
+```
+
+This browser test exercises the actual generated native document and packaged renderer, with compiled fixture data supplied by the trusted test host. It does not establish a running GPUI application or a live provider effect.
