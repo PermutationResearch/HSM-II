@@ -70,6 +70,7 @@ export async function openNodeRuntime(config, ctx, env = process.env, onEvent = 
   const providerName = env.COMPANYOS_PROVIDER ?? "openrouter";
   const model = env.COMPANYOS_MODEL ?? env.DEFAULT_LLM_MODEL ?? "openai/gpt-oss-120b:free";
   const compactModel = env.COMPANYOS_COMPACT_MODEL ?? model;
+  const judgeModel = env.COMPANYOS_JUDGE_MODEL ?? compactModel;
   const providers = { openrouter: openrouterProvider, deepseek: deepseekProvider, openai: openaiProvider };
   if (!providers[providerName]) throw new Error(`Unknown COMPANYOS_PROVIDER "${providerName}" (openrouter | deepseek | openai)`);
   const models = createModels();
@@ -88,9 +89,21 @@ export async function openNodeRuntime(config, ctx, env = process.env, onEvent = 
     if (["error", "aborted"].includes(reply.stopReason)) throw new Error(reply.errorMessage ?? reply.stopReason);
     return reply;
   };
+  let judgeInstance;
+  const judge = async request => {
+    judgeInstance ??= models.getModel(providerName, judgeModel);
+    if (!judgeInstance) {
+      await models.refresh({ providers: [providerName] });
+      judgeInstance = models.getModel(providerName, judgeModel);
+    }
+    if (!judgeInstance) throw new Error(`Unknown judge model ${providerName}/${judgeModel}`);
+    const reply = await models.completeSimple(judgeInstance, request);
+    if (["error", "aborted"].includes(reply.stopReason)) throw new Error(reply.errorMessage ?? reply.stopReason);
+    return reply;
+  };
   const catalog = await loadAgentCatalog({ cwd: config.cwd,
     globalDirs: [join(homedir(), ".agents/agents"), join(homedir(), ".pi/agent/agents")] });
   const agent = { model: { provider: providerName, modelId: model } };
   return openRuntime(nodeHost(config, { agent, catalog, worldEnv: env,
-    openMemory: (path, namespace) => Memory.open(path, { summarize, onEvent, namespace }) }), { models, registry, agent }, ctx);
+    openMemory: (path, namespace) => Memory.open(path, { summarize, judge, onEvent, namespace }) }), { models, registry, agent }, ctx);
 }

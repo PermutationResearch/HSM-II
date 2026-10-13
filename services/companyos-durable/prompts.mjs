@@ -101,13 +101,20 @@ not summarized yet shows as "(not summarized yet: zoom it)". No message
 appears in full, not even the last ones.
 
 Navigating: zoom(id, n) opens line id+n into the two lines of n/2
-messages it was made from; zoom(id, 1) gives message id in full. Zoom
-whenever a summary only mentions something you need, such as what your
-last reply said, a decision, a past attempt or where a file is, before
-you act, guess or ask. date(id) gives the date and time of message id.`;
+messages it was made from; zoom(id, n, depth) opens several levels at
+once; zoom(id, 1) gives message id in full. Zoom whenever a summary only
+mentions something you need, such as what your last reply said, a
+decision, a past attempt or where a file is, before you act, guess or
+ask. chat_search(text) finds messages whose original text contains every
+word, for when no summary line still names what you need. chat_recall(question)
+asks a relevance judge to walk the tree to the message that best answers the
+question, returning the path and that message's first page. date(id) gives
+the date and time of message id.`;
 
-export const ZOOM_DESCRIPTION = "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives the message whole.";
+export const ZOOM_DESCRIPTION = "Open the line id+n of the view `depth` levels at once (default 1, up to 4): the 2^depth lines under it, each covering n/2^depth messages. depth 1 is the two halves; n = 1 gives the message whole.";
 export const DATE_DESCRIPTION = "The date and time of message id.";
+export const SEARCH_DESCRIPTION = "Find messages whose original text contains every word of `text`, case-insensitively, newest first. Optional `kind` (user, talk, tool, echo), `limit` 1-50 (default 10), and `before` = a message id to page older hits. Each hit shows id, kind and a ~240-byte snippet; the last line gives before=<id> when older hits remain. Searches the original messages, not the summaries, so it finds names, paths, numbers and errors a summary dropped.";
+export const RECALL_DESCRIPTION = "Find the stored message that best answers a question: a relevance judge picks the best view line, then opens one half per level down to a single message. Returns the descent path and that message's first page. Use chat_search for exact words.";
 
 export function compressStep(kind, text) {
   return `For scale, this line is exactly ${NODE_BYTES} bytes:\n${SCALE}\n\n`

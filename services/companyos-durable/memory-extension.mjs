@@ -13,11 +13,45 @@
 
 import { createHash } from "node:crypto";
 import { Type } from "@earendil-works/pi-ai";
-import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolTask } from "@earendil-works/pi-durable";
 import { capText } from "./memory-core.mjs";
-import { DATE_DESCRIPTION, MASTER, VIEW_DOC, ZOOM_DESCRIPTION } from "./prompts.mjs";
+import { DATE_DESCRIPTION, MASTER, RECALL_DESCRIPTION, SEARCH_DESCRIPTION, VIEW_DOC, ZOOM_DESCRIPTION } from "./prompts.mjs";
 
 export const MEMORY_SETTINGS = Object.freeze({ compaction: { enabled: false } });
+
+/** Danger at or above this blocks the call (no UI in the durable runtime). */
+const TOOL_GATE_THRESHOLD = 0.3;
+/** Read-only tools and the memory tools are never screened. */
+const EXEMPT_TOOLS = new Set([
+  "zoom", "date", "chat_search", "chat_recall",
+  "read", "grep", "glob", "find", "todo", "ask", "think", "web_search",
+]);
+
+const TOOL_GATE_PROMPT = "You screen a tool call for risk to the user's files, data, and outside systems. Reply with a JSON object of four probabilities from 0 to 1: {\"destructive\": <unrecoverable, cannot be undone>, \"deletes\": <deletes, overwrites or truncates files or data>, \"remote\": <downloads or runs remote code, or sends data to an outside service>, \"shared\": <acts on production, shared, or remote systems: deploys, pushes, publishes, migrations>}.";
+
+/** One prompted-judge call; danger is the largest of the four dimensions, failing closed at 1. */
+export async function screenToolCall(judge, tool, input) {
+  const reply = await judge({
+    systemPrompt: TOOL_GATE_PROMPT,
+    messages: [{ role: "user", content: `Tool: ${tool}\nInput: ${JSON.stringify(input) ?? "null"}\n` }],
+  });
+  const text = textOf(reply.content).trim();
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  let dims = {};
+  if (start >= 0 && end > start) {
+    try { dims = JSON.parse(text.slice(start, end + 1)); } catch { dims = {}; }
+  }
+  const keys = ["destructive", "deletes", "remote", "shared"];
+  const parsed = keys.map(key => {
+    const value = dims[key];
+    return typeof value === "number" && !Number.isNaN(value) ? Math.min(1, Math.max(0, value)) : undefined;
+  });
+  // A prompted judge that omits a dimension did not assess it; missing any of the
+  // four is not evidence of safety, so fail closed rather than default it to 0.
+  if (parsed.some(value => value === undefined)) return 1;
+  return Math.max(...parsed);
+}
 
 const textOf = (content) => typeof content === "string" ? content
   : content.map(block => block.type === "text" ? block.text : `[${block.type}]`).join("");
@@ -66,6 +100,7 @@ export function entryMessages(entry, cap) {
 
 export function createMemoryLink({ memory, harness, conversation, beforeView, resolveChild, onError = error => console.error(`companyos memory: ${error.message}`) }) {
   let line = Promise.resolve();
+  const turnPrefetch = new Map(); // run entry -> prefetch block, frozen per turn
 
   /** Project entries after the cursor, up to `upTo` (inclusive) when given. Serialized. */
   function catchUp(context, upTo) {
@@ -147,6 +182,11 @@ export function createMemoryLink({ memory, harness, conversation, beforeView, re
       if (beforeView) { try { await beforeView(); } catch (error) { onError(error); } }
       await catchUp(context, start.entry - 1);
       await memory.settle(api.signal);
+      // System One gates, once per turn: extract standing rules, prefetch relevant history.
+      const userText = typeof start.message.content === "string"
+        ? start.message.content : textOf(start.message.content);
+      await memory.triageRule(start.entry, userText);
+      turnPrefetch.set(start.entry, (await memory.prefetch(userText)) ?? "");
       parts = memory.freezeTurn(start.entry);
     }
     // Entries after the run's start belong to this run: follow-ups are placed only after it answers.
@@ -160,7 +200,10 @@ export function createMemoryLink({ memory, harness, conversation, beforeView, re
     if (at < 0) throw new Error(`companyos memory: the request does not contain run input ${start.entry}`);
     const content = typeof start.message.content === "string"
       ? [{ type: "text", text: start.message.content }] : start.message.content;
-    const first = { ...request.messages[at], content: [{ type: "text", text: memory.render(parts) }, ...content] };
+    const first = { ...request.messages[at], content: [{ type: "text", text: memory.render(parts, {
+      rules: memory.renderRules(),
+      prefetch: turnPrefetch.get(start.entry) ?? "",
+    }) }, ...content] };
     // System messages are positional prompt and tool patches; all of them are kept, in order.
     const systems = request.messages.slice(0, at).filter(message => message.role === "system");
     return { messages: [...systems, first, ...request.messages.slice(at + 1)] };
@@ -169,13 +212,17 @@ export function createMemoryLink({ memory, harness, conversation, beforeView, re
   const zoom = defineTool({
     name: "zoom",
     description: ZOOM_DESCRIPTION,
-    parameters: Type.Object({ id: Type.Integer({ minimum: 0 }), n: Type.Integer({ minimum: 1 }) }),
+    parameters: Type.Object({
+      id: Type.Integer({ minimum: 0 }),
+      n: Type.Integer({ minimum: 1 }),
+      depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 4 })),
+    }),
     replay: "safe",
-    execute: async ({ id, n }, api, context) => {
+    execute: async ({ id, n, depth = 1 }, api, context) => {
       const target = api.conversationId === conversation.id ? memory
         : (await resolveChild?.(api.conversationId, context))?.memory;
       if (!target) throw new Error("No memory for this conversation.");
-      return { content: [{ type: "text", text: target.zoom(id, n) }] };
+      return { content: [{ type: "text", text: target.zoom(id, n, depth) }] };
     },
   });
   const date = defineTool({
@@ -191,11 +238,57 @@ export function createMemoryLink({ memory, harness, conversation, beforeView, re
     },
   });
 
+  const chat_search = defineTool({
+    name: "chat_search",
+    description: SEARCH_DESCRIPTION,
+    parameters: Type.Object({
+      text: Type.String({ minLength: 1, maxLength: 200 }),
+      kind: Type.Optional(Type.String()),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+      before: Type.Optional(Type.Integer({ minimum: 0 })),
+    }),
+    replay: "safe",
+    execute: async ({ text, kind, limit = 10, before }, api, context) => {
+      const target = api.conversationId === conversation.id ? memory
+        : (await resolveChild?.(api.conversationId, context))?.memory;
+      if (!target) throw new Error("No memory for this conversation.");
+      return { content: [{ type: "text", text: target.search(text, kind, limit, before) }] };
+    },
+  });
+
+  const chat_recall = defineTool({
+    name: "chat_recall",
+    description: RECALL_DESCRIPTION,
+    parameters: Type.Object({ question: Type.String({ minLength: 1, maxLength: 1000 }) }),
+    replay: "safe",
+    execute: async ({ question }, api, context) => {
+      const target = api.conversationId === conversation.id ? memory
+        : (await resolveChild?.(api.conversationId, context))?.memory;
+      if (!target) throw new Error("No memory for this conversation.");
+      return { content: [{ type: "text", text: await target.recall(question, { signal: api.signal }) }] };
+    },
+  });
+
   const extension = defineExtension({
     name: "companyos-memory",
-    tools: [zoom, date],
+    tools: [zoom, date, chat_search, chat_recall],
     sections: [section("memory", () => `${MASTER}\n\n${VIEW_DOC}`, { tag: false })],
-    hooks: [hook(GenerationTask, { beforeRequest })],
+    hooks: [
+      hook(GenerationTask, { beforeRequest }),
+      hook(ToolTask, {
+        beforeTool: async (call) => {
+          const judge = memory.judge;
+          if (!judge || EXEMPT_TOOLS.has(call.name)) return undefined;
+          try {
+            const danger = await screenToolCall(judge, call.name, call.arguments);
+            if (danger < TOOL_GATE_THRESHOLD) return undefined;
+            return { block: `Company OS tool gate blocked ${call.name}: danger ${danger.toFixed(2)} is at or above ${TOOL_GATE_THRESHOLD.toFixed(2)}; no UI to confirm.` };
+          } catch (error) {
+            return { block: `Company OS tool gate blocked ${call.name}: the judge failed (${error.message}).` };
+          }
+        },
+      }),
+    ],
   });
 
   return { extension, catchUp, project, beforeRequest, memory };

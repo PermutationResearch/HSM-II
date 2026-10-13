@@ -1,4 +1,4 @@
-import { components, libraryVersion } from './catalog.mjs';
+import { components, libraryVersion, supportedVersions } from './catalog.mjs';
 import { bindingSchema } from './schemas.mjs';
 import { validateVisual, MAX_SOURCE_BYTES } from './validate.mjs';
 const catalog = new Map(components.map(c=>[c.name,c]));
@@ -7,7 +7,7 @@ function onlyKeys(value,keys) { if (!value || typeof value !== 'object' || Array
 export function validateCompiled(document) {
   if (new TextEncoder().encode(JSON.stringify(document)).length>MAX_SOURCE_BYTES) throw new Error('Compiled visual exceeds limit');
   onlyKeys(document,['version','root','bindings']);
-  if (document.version!==libraryVersion) throw new Error('Unsupported visual library version');
+  if (!supportedVersions.includes(document.version)) throw new Error('Unsupported visual library version');
   
   onlyKeys(document.bindings,Object.keys(document.bindings ?? {}));
   for (const value of Object.values(document.bindings)) bindingSchema.parse(value);

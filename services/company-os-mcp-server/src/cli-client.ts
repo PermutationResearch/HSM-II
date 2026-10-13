@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 import { CompanyOsMcpClient, resolveConfig, type ClientReauthorizer } from "./client.js";
 import { loadCompanyOsAuthFiles } from "./auth-files.js";
 import {
@@ -38,11 +41,18 @@ export function cliSessionReauthorizer(
   };
 }
 
-export function defaultCliAuth(openBrowser = true): CliAuthService {
+function mcpCredentialPath(): string {
+  if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "Company OS", "mcp-refresh.json");
+  if (process.platform === "win32") return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Company OS", "mcp-refresh.json");
+  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "companyos", "mcp-refresh.json");
+}
+
+export function defaultCliAuth(openBrowser = true): CompanyOsCliAuth {
   return new CompanyOsCliAuth({
     credentialStore: process.platform === "darwin"
       ? new PrivateFileCredentialStore()
       : new SystemKeychainCredentialStore(),
+    mcpCredentialStore: new PrivateFileCredentialStore(mcpCredentialPath()),
     browserAuthorization: new LoopbackBrowserAuthorization({
       openBrowser,
       onAuthorizationUrl: (url) => process.stderr.write(`Open this URL to authorize Company OS CLI:\n${url}\n`),

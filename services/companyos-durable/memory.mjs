@@ -29,7 +29,7 @@ export class Memory extends MemoryCore {
     finally { db?.close(); }
   }
 
-  static open(path, { summarize, limits, onEvent, now, namespace } = {}) {
+  static open(path, { summarize, judge, limits, onEvent, now, namespace } = {}) {
     const db = new DatabaseSync(path);
     try {
       if (namespace !== undefined && !/^[a-zA-Z0-9_]+$/.test(namespace)) throw new Error("Invalid memory namespace.");
@@ -52,7 +52,7 @@ export class Memory extends MemoryCore {
         CREATE TABLE IF NOT EXISTS turns (entry INTEGER PRIMARY KEY, parts TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS keys (key TEXT PRIMARY KEY, i INTEGER NOT NULL);`);
-      return new Memory(scoped, { summarize, limits, onEvent, now });
+      return new Memory(scoped, { summarize, judge, limits, onEvent, now });
     } catch (error) { db.close(); throw error; }
   }
 

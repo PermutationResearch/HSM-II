@@ -1,7 +1,7 @@
 import { createLibrary, defineComponent } from "@openuidev/lang-core";
 import { z } from "zod/v4";
 import { formSchema } from "./form-values.mjs";
-import { pricingSchema, groundedRecordSchema } from "./schemas.mjs";
+import { pricingSchema, groundedRecordSchema, formulaSchema, routeSchema, spatialSchema } from "./schemas.mjs";
 const text = z.string().max(8000);
 const children = z.array(z.any()).max(80).describe("Nested visual components");
 export const components = [
@@ -20,9 +20,14 @@ defineComponent({ name: "Chart", description: "Bar or line chart of measured val
   caption: text,
 }) }),
 defineComponent({name:"PricingCalculator",description:"Local seat slider and price estimate. No model call or purchase. Always identify the source and billing period in caption.",props:pricingSchema}),
+defineComponent({name:"FormulaTool",description:"Local interactive arithmetic tool. Output tokens use postfix notation: @input, numeric constants, then + - * / min max. No code, network call, or action. State data source and assumptions in caption.",props:formulaSchema}),
+defineComponent({name:"RouteExplorer",description:"Editable local itinerary with coordinate map, categories, and optional suggested stops. Provide sourced coordinates. Connections are illustrative, never travel directions. No images or network requests.",props:routeSchema}),
+defineComponent({name:"SpatialExplorer",description:"Interactive 3D wireframe diagram with yaw and pitch controls. Define labeled points and edges from known geometry; state whether coordinates are illustrative. No assets, code, or network.",props:spatialSchema}),
 defineComponent({name:"Form",description:"Local validated form; submitting sends values for governed host review.",props:formSchema}),
 defineComponent({name:"GroundedRecord",description:"Display a trusted server record by an authorized binding identifier. Never supply record values.",props:groundedRecordSchema}),
 ];
 export const catalogByName = new Map(components.map(component => [component.name, component]));
 export const library = createLibrary({components,root:"Stack"});
-export const libraryVersion = "company-os-openui.v2";
+export const libraryVersion = "company-os-openui.v3";
+/** Versions whose compiled documents this library still renders; v3 only adds components. */
+export const supportedVersions = ["company-os-openui.v2", libraryVersion];

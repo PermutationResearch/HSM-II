@@ -5,6 +5,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
+use std::time::Instant;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -70,6 +71,10 @@ pub(super) fn router() -> Router<ConsoleState> {
             post(exchange_authorization),
         )
         .route("/api/company/cli-auth/refresh", post(refresh))
+        .route(
+            "/api/company/cli-auth/mcp-credential",
+            post(issue_mcp_credential),
+        )
         .route("/api/company/cli-auth/session", post(status))
         .route("/api/company/cli-auth/revoke", post(revoke))
 }
@@ -621,11 +626,22 @@ async fn refresh(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let started_at = chrono::Utc::now();
+    let started = Instant::now();
+    let company_id = body.company_id;
     let refresh_token = body.refresh_token.trim();
     let caller_hash = hash_principal_token(refresh_token);
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, body.company_id)
         .await
         .map_err(|error| db_err("cli auth refresh", error))?;
+    let mcp_credential_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT company_cli_mcp_refresh_identity($1,$2)")
+            .bind(body.company_id)
+            .bind(&caller_hash)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| db_err("cli auth MCP credential identity", error))?;
+    let result: Result<Json<Value>, (StatusCode, Json<Value>)> = async move {
     let (refresh_id, agent_id, principal, company_slug, scopes) =
         resolve_cli_principal(&mut tx, body.company_id, refresh_token).await?;
     lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?;
@@ -634,6 +650,7 @@ async fn refresh(
         r#"SELECT id FROM company_principal_tokens
             WHERE company_id=$1 AND principal_kind='company_agent' AND principal_id=$2
               AND id<>$3 AND status='active' AND (expires_at IS NULL OR expires_at>now())
+              AND NOT company_cli_is_refresh_token($1,id)
             ORDER BY created_at,id"#,
     )
     .bind(body.company_id)
@@ -708,6 +725,116 @@ async fn refresh(
         "company_slug": company_slug,
         "principal": principal,
         "scopes": scopes,
+    })))
+    }.await;
+    if let Some(credential_id) = mcp_credential_id {
+        let outcome = if result.is_ok() { "success" } else { "failure" };
+        let reason = result.as_ref().err().map(|error| match error.0 {
+            StatusCode::UNAUTHORIZED => "credential_rejected",
+            StatusCode::FORBIDDEN => "authority_revoked",
+            StatusCode::BAD_REQUEST => "invalid_request",
+            _ => "refresh_failed",
+        });
+        if let Err(error) = record_mcp_refresh_attempt(
+            pool,
+            company_id,
+            credential_id,
+            outcome,
+            reason,
+            started_at,
+            started.elapsed(),
+        )
+        .await
+        {
+            tracing::warn!(%error, "MCP refresh outcome recording unavailable");
+        }
+    }
+    result
+}
+
+async fn record_mcp_refresh_attempt(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    credential_id: Uuid,
+    outcome: &str,
+    reason_code: Option<&str>,
+    started_at: chrono::DateTime<chrono::Utc>,
+    elapsed: std::time::Duration,
+) -> Result<(), sqlx::Error> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let rejected_credential = matches!(
+        reason_code,
+        Some("credential_rejected" | "authority_revoked")
+    );
+    // A rejected or replayed generation is recorded once; a transient server
+    // failure can be retried and each completed attempt still counts.
+    let attempt_id = if rejected_credential {
+        credential_id
+    } else {
+        Uuid::new_v4()
+    };
+    sqlx::query(
+        "INSERT INTO company_operational_refresh_attempts
+         (attempt_id,company_id,source,provider,account_id,outcome,reason_code,duration_ms,started_at)
+         SELECT $1,$2,'company_os_mcp_client','company_os',$3,$4,$5,$6,$7
+         WHERE NOT $8 OR NOT EXISTS (
+           SELECT 1 FROM company_operational_refresh_attempts
+           WHERE company_id=$2 AND source='company_os_mcp_client'
+             AND account_id=$3 AND outcome='success')
+           AND NOT EXISTS (
+             SELECT 1 FROM company_principal_tokens
+             WHERE company_id=$2 AND rotated_from=$3)
+         ON CONFLICT (attempt_id) DO NOTHING",
+    )
+    .bind(attempt_id)
+    .bind(company_id)
+    .bind(credential_id)
+    .bind(outcome)
+    .bind(reason_code)
+    .bind(elapsed.as_millis().min(i32::MAX as u128) as i32)
+    .bind(started_at)
+    .bind(rejected_credential)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM company_operational_refresh_attempts WHERE company_id=$1 AND finished_at < now()-interval '90 days'")
+        .bind(company_id).execute(&mut *tx).await?;
+    tx.commit().await
+}
+
+async fn issue_mcp_credential(
+    State(st): State<ConsoleState>,
+    Json(body): Json<RefreshBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let refresh_token = body.refresh_token.trim();
+    let caller_hash = hash_principal_token(refresh_token);
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, body.company_id)
+        .await
+        .map_err(|error| db_err("MCP credential begin", error))?;
+    let (_, agent_id, principal, company_slug, scopes) =
+        resolve_cli_principal(&mut tx, body.company_id, refresh_token).await?;
+    lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?;
+    let new_refresh_token = mint_principal_token();
+    let row = sqlx::query(
+        "SELECT id, expires_at FROM company_cli_mcp_refresh_token_issue_authenticated($1,$2,$3,$4)",
+    )
+    .bind(body.company_id)
+    .bind(&principal)
+    .bind(&caller_hash)
+    .bind(hash_principal_token(&new_refresh_token))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("MCP credential issue", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("MCP credential commit", error))?;
+    Ok(Json(json!({
+        "refresh_token": new_refresh_token,
+        "refresh_expires_at": row.get::<Option<String>, _>("expires_at"),
+        "session_id": agent_id, "company_id": body.company_id,
+        "company_slug": company_slug, "principal": principal, "scopes": scopes,
     })))
 }
 
@@ -1432,5 +1559,126 @@ mod tests {
                 .await
                 .expect("read unrelated owner token");
         assert_eq!(owner_token_status, "active");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mcp_refresh_uses_immutable_child_purpose_and_preserves_cli_sibling(
+        pool: sqlx::PgPool,
+    ) {
+        let seeded = seed_cli_session(&pool, "mcp-purpose").await;
+        let issued = issue_mcp_credential(
+            State(seeded.state.clone()),
+            Json(RefreshBody {
+                company_id: seeded.company_id,
+                refresh_token: seeded.refresh_token.clone(),
+            }),
+        )
+        .await
+        .expect("issue MCP child credential")
+        .0;
+        let child_token = issued["refresh_token"].as_str().unwrap().to_owned();
+        let cli_rotated = refresh(
+            State(seeded.state.clone()),
+            Json(RefreshBody {
+                company_id: seeded.company_id,
+                refresh_token: seeded.refresh_token,
+            }),
+        )
+        .await
+        .expect("CLI refresh leaves MCP child active")
+        .0;
+        let child_refreshed = refresh(
+            State(seeded.state.clone()),
+            Json(RefreshBody {
+                company_id: seeded.company_id,
+                refresh_token: child_token.clone(),
+            }),
+        )
+        .await
+        .expect("MCP child refresh succeeds")
+        .0;
+        assert_eq!(child_refreshed["company_id"], json!(seeded.company_id));
+        let cross_tenant = refresh(
+            State(seeded.state.clone()),
+            Json(RefreshBody {
+                company_id: seeded.other_company_id,
+                refresh_token: child_refreshed["refresh_token"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            }),
+        )
+        .await
+        .expect_err("MCP child cannot authenticate another company");
+        assert_eq!(cross_tenant.0, StatusCode::UNAUTHORIZED);
+        let child_id: Uuid = sqlx::query_scalar(
+            "SELECT token_id FROM company_cli_refresh_credentials WHERE company_id=$1 AND client_kind='company_os_mcp_client' ORDER BY created_at DESC LIMIT 1",
+        ).bind(seeded.company_id).fetch_one(&pool).await.unwrap();
+        let purpose: String = sqlx::query_scalar(
+            "SELECT client_kind FROM company_cli_refresh_credentials WHERE token_id=$1",
+        )
+        .bind(child_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(purpose, "company_os_mcp_client");
+        let attempts: (i64, i64) = sqlx::query_as(
+            "SELECT count(*)::bigint, count(*) FILTER (WHERE outcome='success')::bigint FROM company_operational_refresh_attempts WHERE company_id=$1 AND source='company_os_mcp_client'",
+        ).bind(seeded.company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(attempts, (1, 1));
+        let replay = refresh(
+            State(seeded.state.clone()),
+            Json(RefreshBody {
+                company_id: seeded.company_id,
+                refresh_token: child_token,
+            }),
+        )
+        .await
+        .expect_err("rotated MCP token is single use");
+        assert_eq!(replay.0, StatusCode::UNAUTHORIZED);
+        let attempts_after_replay: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_operational_refresh_attempts WHERE company_id=$1 AND source='company_os_mcp_client'",
+        ).bind(seeded.company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            attempts_after_replay, 1,
+            "replay must not inflate the rate denominator"
+        );
+        revoke(
+            State(seeded.state.clone()),
+            Json(RefreshBody {
+                company_id: seeded.company_id,
+                refresh_token: cli_rotated["refresh_token"].as_str().unwrap().to_owned(),
+            }),
+        )
+        .await
+        .expect("CLI logout revokes the child too");
+        let revoked_child_token = child_refreshed["refresh_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let after_logout = status(
+            State(seeded.state.clone()),
+            Json(RefreshBody {
+                company_id: seeded.company_id,
+                refresh_token: revoked_child_token.clone(),
+            }),
+        )
+        .await
+        .expect_err("MCP child is revoked with CLI parent");
+        assert_eq!(after_logout.0, StatusCode::UNAUTHORIZED);
+        let failed_refresh = refresh(
+            State(seeded.state.clone()),
+            Json(RefreshBody {
+                company_id: seeded.company_id,
+                refresh_token: revoked_child_token,
+            }),
+        )
+        .await
+        .expect_err("revoked MCP child refresh is rejected");
+        assert_eq!(failed_refresh.0, StatusCode::UNAUTHORIZED);
+        let attempts_after_failure: (i64, i64) = sqlx::query_as(
+            "SELECT count(*)::bigint, count(*) FILTER (WHERE outcome='success')::bigint FROM company_operational_refresh_attempts WHERE company_id=$1 AND source='company_os_mcp_client'",
+        ).bind(seeded.company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(attempts_after_failure, (2, 1));
     }
 }

@@ -12,7 +12,7 @@ test("web build preserves independent desktop assets; only explicit desktop mode
   try {
     const integration = path.join(root, "integrations/company-os-openui");
     fs.mkdirSync(integration, { recursive: true });
-    for (const name of ["build.mjs", "catalog.mjs", "schemas.mjs", "library.mjs", "renderer.mjs", "validate.mjs", "compiler.mjs", "forms.mjs", "form-values.mjs", "pricing.mjs", "server-entry.mjs"]) fs.copyFileSync(path.join(source, name), path.join(integration, name));
+    for (const name of ["build.mjs", "catalog.mjs", "schemas.mjs", "library.mjs", "renderer.mjs", "validate.mjs", "compiler.mjs", "forms.mjs", "form-values.mjs", "pricing.mjs", "interactive-formula.mjs", "interactive-route.mjs", "interactive-spatial.mjs", "server-entry.mjs"]) fs.copyFileSync(path.join(source, name), path.join(integration, name));
     fs.symlinkSync(path.join(source, "node_modules"), path.join(integration, "node_modules"), "dir");
     const consoleRoot = path.join(root, "web/company-console");
     fs.mkdirSync(path.join(consoleRoot, "app/lib"), { recursive: true });
@@ -39,7 +39,7 @@ test("web build preserves independent desktop assets; only explicit desktop mode
     assert.equal(published.status, 0, published.stderr);
     assert.equal(fs.statSync(webRuntime, { bigint: true }).mtimeNs, webMtime, "desktop publication must not rewrite web artifacts");
     assert.deepEqual(fs.readFileSync(nativeRenderer), fs.readFileSync(path.join(integration, "dist/renderer.js")));
-    assert.deepEqual(fs.readFileSync(nativePrompt), fs.readFileSync(path.join(integration, "dist/prompt.txt")));
+    assert.deepEqual(fs.readFileSync(nativePrompt), fs.readFileSync(path.join(integration, "dist/native-prompt.txt")));
     assert.equal(run("--desktop", "--check").status, 0);
     fs.unlinkSync(path.join(desktop, "Cargo.toml"));
     assert.notEqual(run("--desktop").status, 0, "explicit desktop publication requires a real desktop checkout");

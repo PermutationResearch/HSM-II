@@ -1,6 +1,6 @@
 # Company OS OpenUI
 
-OpenUI visuals and local pricing calculators shared by Console chat and native Zeron. The runtime
+OpenUI visuals and local interactive answers shared by Console chat and native Zeron. The runtime
 uses the real `@openuidev/react-lang` parser and renderer with a Company OS
 component library. It runs offline in an opaque-origin sandbox; no tool provider, external resources, or privileged tool controls are exposed.
 Console v2 adds bounded form callbacks through the authenticated host.
@@ -110,6 +110,39 @@ be finite and nonnegative. Model-written code, state declarations, queries, and
 mutations remain disallowed. Local selection survives compatible renderer
 updates but is not persisted across reloads. Prices are supplied data, not
 independently verified company records.
+
+## Interactive answers (v3)
+
+The shared catalog also accepts three bounded interactive components. The
+[interactive fixture](fixtures/interactive.openui) demonstrates all three in one
+answer. Console and Zeron package the same renderer and compile through the
+authenticated Company OS path. Adding them moved the library
+to `company-os-openui.v3`; compiled v2 documents, such as stored Surfaces,
+still validate and render because v3 only adds components.
+
+- `RouteExplorer` shows up to 20 sourced coordinate stops, category filters,
+  selected-stop details, and local add/remove controls. Its coordinate diagram
+  has no basemap, photos, or external requests. Straight lines are explicitly
+  labeled as illustrative connections, not travel directions.
+- `FormulaTool` exposes up to eight numeric sliders and eight calculated outputs.
+  Formulas are bounded postfix arithmetic tokens such as
+  `["@total", "@people", "/"]`; they never execute model-written code. Results
+  update locally and show an unavailable state for undefined arithmetic.
+- `SpatialExplorer` displays a rotatable, labeled 3D wireframe with yaw, pitch,
+  and reset controls. It accepts up to 40 points and 100 valid edges, not
+  arbitrary model-generated scripts or asset files.
+
+These interactions remain local to the displayed answer. They do not persist
+across reloads or send state to the agent. Use a published `Form` for governed
+agent follow-up. The component schemas reject invalid coordinates, references,
+and formulas before rendering. A running native desktop session and a live
+provider-generated answer still require an attended smoke check; browser
+fixtures exercise the actual packaged native document offline.
+
+Zeron now offers the catalog for common planning, comparison, calculation, and
+spatial requests even when the person does not explicitly ask for a visual.
+The native prompt prefers OpenUI for supported components and retains the
+existing isolated `t3-html` path for other custom visuals.
 
 ## Server-compiled interactive Surfaces (v2)
 

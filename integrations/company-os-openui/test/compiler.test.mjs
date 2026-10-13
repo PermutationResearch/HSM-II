@@ -53,3 +53,10 @@ test('server compiler runs under React Server Component resolution', () => {
   const result = spawnSync(process.execPath, ['--conditions=react-server', '--input-type=module', '--eval', script], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 });
+
+test('documents compiled by the v2 library still validate; unknown versions do not', async () => {
+  const doc = await compileVisual('root = Stack([Text("stored")]);');
+  assert.equal(doc.version, 'company-os-openui.v3');
+  assert.doesNotThrow(() => validateCompiled({ ...doc, version: 'company-os-openui.v2' }), 'a stored v2 Surface must keep rendering');
+  assert.throws(() => validateCompiled({ ...doc, version: 'company-os-openui.v9' }), /Unsupported visual library version/);
+});

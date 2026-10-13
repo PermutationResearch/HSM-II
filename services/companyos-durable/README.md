@@ -182,9 +182,14 @@ AgentChat threads in Postgres, without compaction:
   longer than about 100 seconds degrades the summaries it spans instead of blocking
   the chat; `zoom` still opens the verbatim log (itself capped as above). A summary
   over the 512-byte limit after the compressor's retries is cut to the limit.
-- **View.** A 128,000-byte list of tree lines covering the whole chat: recent messages
-  one per line, older ones coarser. It only appends and merges the most due pair, so its
-  start stays stable between turns. The selected layout persists across reopen and
+- **View.** A list of tree lines covering the whole chat: recent messages one per line,
+  older ones coarser. Its budget counts the rendered `<chat>` block (line labels,
+  newlines and wrapper). Once it passes 128,000 bytes, one batch merges the most due
+  pairs, by the age of each pair's last message, until it is at most 64,000 bytes.
+  A batch waiting on unbuilt parents stays active, also across reopen; one with no
+  sibling pair left ends. Between batches lines only append, so its start stays
+  stable between turns. The compressor's context is this view merged further
+  (16,000–32,000 bytes), re-derived whenever the view merges. The selected layout persists across reopen and
   transfer; older memory databases acquire a saved layout on their first reopen.
 - **Turns.** Each run's requests are `[system] [view + your message] [this run's steps]`.
   A run waits until every view line is a summary (it prints a notice) instead of

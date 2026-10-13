@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { byteLength, capText, cutBytes, FALLBACK_MARK, Memory, PLACEHOLDER } from "./memory.mjs";
+import { mostDuePair } from "./memory-core.mjs";
 import { NODE_BYTES, SCALE } from "./prompts.mjs";
 
 async function tempPath(t) {
@@ -233,7 +234,6 @@ test("reopening restores the log, the tree, the view and frozen turns without ne
   assert.equal(reopened.count, 12);
   assert.equal(reopened.projected, 111);
   assert.equal(reopened.render(reopened.turn(112)), rendered, "a frozen turn renders byte-identically after restart");
-  // The live view is not stored; reopening folds it again from message 0 over the stored nodes.
   assert.equal(reopened.view.reduce((total, part) => total + 2 ** part.l, 0), 12);
 });
 
@@ -242,4 +242,326 @@ test("byte cuts never split a character; tool output keeps head and tail", () =>
   assert.equal(cutBytes("abc", 5), "abc");
   const capped = capText(`${"h".repeat(10)}${"m".repeat(100)}${"t".repeat(10)}`, 20);
   assert.equal(capped, `${"h".repeat(10)}\n[… 100 characters cut …]\n${"t".repeat(10)}`);
+});
+
+test("chat_search finds messages by every word, newest first, with kind/limit/before", async (t) => {
+  const { summarize } = fakeCompressor();
+  const memory = Memory.open(await tempPath(t), { summarize });
+  t.after(() => memory.close());
+  memory.append([
+    { kind: "user", text: "deploy to staging" },
+    { kind: "talk", text: "deploy failed, DATABASE_URL missing" },
+    { kind: "echo", text: "error: DATABASE_URL is not set" },
+    { kind: "tool", text: `read {"path":"src/db.ts"}` },
+  ]);
+  await memory.settle();
+  assert.deepEqual(
+    memory.search("DATABASE_URL").split("\n"),
+    ["2|echo: error: DATABASE_URL is not set", "1|talk: deploy failed, DATABASE_URL missing"],
+    "case-insensitive, newest first; no paging hint when every hit was returned",
+  );
+  assert.deepEqual(
+    memory.search("deploy staging").split("\n"),
+    ["0|user: deploy to staging"],
+    "AND semantics across whitespace-separated words",
+  );
+  assert.equal(memory.search("DATABASE_URL", "echo"), "2|echo: error: DATABASE_URL is not set", "kind filter");
+  assert.deepEqual(
+    memory.search("DATABASE_URL", undefined, 1).split("\n"),
+    ["2|echo: error: DATABASE_URL is not set", "before=2"],
+    "limit caps hits and still pages",
+  );
+  assert.equal(memory.search("db.ts", "tool"), '3|tool: read {"path":"src/db.ts"}', "tool args are searchable");
+  assert.equal(memory.search("nonexistent"), "No messages matched.");
+  assert.equal(memory.search("DATABASE_URL", "nope"), "Unknown kind nope.");
+});
+
+test("zoom depth opens several levels at once", async (t) => {
+  const { summarize } = fakeCompressor();
+  const memory = Memory.open(await tempPath(t), { summarize });
+  t.after(() => memory.close());
+  memory.append([0, 1, 2, 3, 4, 5, 6, 7].map(i => ({ kind: "user", text: `line ${i}` })));
+  await memory.settle();
+  assert.equal(memory.zoom(0, 8, 3).split("\n").length, 8, "depth 3 opens to the messages");
+  assert.equal(memory.zoom(0, 8, 2).split("\n").length, 4, "depth 2 opens to level 1");
+  assert.equal(memory.zoom(0, 8, 1), memory.zoom(0, 8), "depth 1 is the old zoom");
+  assert.equal(memory.zoom(0, 8, 4), "No line 0+8 at depth 4 (at most 3).", "depth beyond log2 n is refused");
+});
+
+test("chat_recall descends to the message that answers the question", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    if (request.systemPrompt.includes("single number")) {
+      return reply(content.includes("5432") ? "0.97" : "0.1");
+    }
+    const second = content.split("Second: ")[1] ?? "";
+    return reply(second.includes("5432") ? "second" : "first");
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, judge, limits: { view: 30 } });
+  t.after(() => memory.close());
+  memory.append(
+    [0, 1, 2, 3, 4, 5, 6, 7].map(i => ({ kind: "user", text: i === 7 ? "the staging port is 5432" : `unrelated ${i}` })),
+  );
+  await memory.settle();
+  const result = await memory.recall("what is the staging port?");
+  assert.match(result, /5432/, "recall returns the planted message text");
+  assert.match(result, /message 7:/, "recall lands on the exact message");
+  assert.match(result, /p=0\.97/, "the descent path records the relevance probability");
+});
+
+test("chat_recall reports none when no line reaches the minimum", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async () => reply("0.05");
+  const memory = Memory.open(await tempPath(t), { summarize, judge, limits: { view: 30 } });
+  t.after(() => memory.close());
+  memory.append([0, 1, 2, 3].map(i => ({ kind: "user", text: `note ${i}` })));
+  await memory.settle();
+  const result = await memory.recall("anything");
+  assert.match(result, /no view line reached recall-min 0.5/);
+  assert.doesNotMatch(result, /message \d:/, "no message is guessed below the threshold");
+});
+
+test("rules gate extracts a standing rule and renders it", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    const message = content.split("\nMessage: ")[1] ?? content;
+    return reply(request.systemPrompt.includes("standing instruction") && message.includes("always") ? "0.9" : "0.1");
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, judge });
+  t.after(() => memory.close());
+  memory.append([{ kind: "user", text: "always answer in British spelling" }]);
+  await memory.settle();
+  assert.ok(await memory.triageRule(0, "always answer in British spelling"), "a rule is added");
+  assert.match(memory.renderRules(), /<rules>\nr1 \[0\] always answer in British spelling\n<\/rules>/);
+  assert.equal(await memory.triageRule(1, "what time is it"), undefined, "a question is not a rule");
+  assert.equal(memory.activeRules().length, 1);
+});
+
+test("rules triage supersedes an existing rule instead of stacking", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    const message = content.split("\nMessage: ")[1] ?? content;
+    if (request.systemPrompt.includes("replaces one already listed")) {
+      return reply(message.includes("American") ? "0.9 r1" : "0.1 none");
+    }
+    return reply("0.9");
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, judge });
+  t.after(() => memory.close());
+  assert.ok(await memory.triageRule(0, "always answer in British spelling"));
+  const replacement = await memory.triageRule(1, "always answer in American spelling");
+  assert.ok(replacement, "the replacement is added");
+  assert.equal(memory.activeRules().length, 1, "replace keeps one rule, not two");
+  assert.match(memory.activeRules()[0].text, /American/);
+});
+
+test("prefetch returns a block of relevant zoomed lines", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async (request) => {
+    const content = request.messages[0].content;
+    if (request.systemPrompt.includes("JSON object")) {
+      const obj = {};
+      for (const line of content.split("\n")) {
+        if (!line.includes(":")) continue;
+        const id = line.slice(0, line.indexOf(":")).trim();
+        obj[id] = line.includes("deploy") ? 0.8 : 0.1;
+      }
+      return reply(JSON.stringify(obj));
+    }
+    return reply("0.1");
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, judge, limits: { view: 30 } });
+  t.after(() => memory.close());
+  memory.append([0, 1, 2, 3].map(i => ({ kind: "user", text: i === 1 ? "deploy config" : `note ${i}` })));
+  await memory.settle();
+  const block = await memory.prefetch("tell me about the deploy");
+  assert.ok(block, "relevant history is prefetched");
+  assert.match(block, /<prefetch>/);
+  assert.match(block, /deploy/);
+});
+
+test("value-score returns a fixed-vocabulary hint", async (t) => {
+  const summarize = async () => reply("unused");
+  const judge = async () => reply("decision high");
+  const memory = Memory.open(await tempPath(t), { summarize, judge });
+  t.after(() => memory.close());
+  assert.equal(
+    await memory.valueHint("user", "ship the onboarding fix today"),
+    "This record is a decision; keep the choice and its reason. Its importance is high.",
+  );
+});
+
+test("the compactor tiling coarsens under its 32K ceiling", async (t) => {
+  const summarize = async () => reply("short");
+  const memory = Memory.open(await tempPath(t), { summarize });
+  t.after(() => memory.close());
+  memory.append(Array.from({ length: 100 }, (_, i) => ({ kind: "user", text: `${i} ${"m".repeat(400)}` })));
+  await memory.settle();
+  await memory.idle();
+  assert.ok(memory.compactViewBytes() <= 32_000, `compactor tiling stays under 32K (${memory.compactViewBytes()})`);
+  assert.ok(memory.compactView.length < memory.view.length, "the compactor tiling is coarser than the main view");
+});
+
+test("merge priority measures a pair's age from its last message (the published near-tie)", () => {
+  // T = 10, view 0+4, 4+4, 8+1, 9+1: first-message age picks 0–7; the spec merges 8–9.
+  const view = [{ l: 2, i: 0 }, { l: 2, i: 1 }, { l: 0, i: 8 }, { l: 0, i: 9 }];
+  assert.equal(mostDuePair(view, 10, () => true), 2, "8+1, 9+1 is more due than 0+4, 4+4");
+  assert.equal(mostDuePair(view, 10, (l) => l !== 1), 0, "a pair whose parent is not built is skipped");
+  const even = [{ l: 0, i: 0 }, { l: 0, i: 1 }, { l: 0, i: 2 }, { l: 0, i: 3 }];
+  assert.equal(mostDuePair(even, 4, () => true), 0, "equal pairs go to the oldest");
+});
+
+test("the view budget counts the rendered block: labels, newlines and wrapper", async (t) => {
+  const { summarize } = fakeCompressor();
+  const memory = Memory.open(await tempPath(t), { summarize, limits: { node: 64, view: 400 } });
+  t.after(() => memory.close());
+  for (let i = 0; i < 20; i++) {
+    memory.append([{ kind: "user", text: `message ${i}\r\nsecond line` }]);
+    await memory.settle();
+    await memory.idle();
+    assert.equal(memory.viewBytes(), byteLength(memory.render()), `rendered bytes at ${i + 1} messages`);
+    assert.ok(byteLength(memory.render()) <= 400, `rendered view is ${byteLength(memory.render())} bytes`);
+  }
+  assert.ok(memory.view.some(part => part.l > 0), "the budget forced merges");
+});
+
+test("between batches lines only append; a batch merges down to half the ceiling", async (t) => {
+  const { summarize } = fakeCompressor();
+  const memory = Memory.open(await tempPath(t), { summarize, limits: { node: 64, view: 1_000 } });
+  t.after(() => memory.close());
+  const lines = () => memory.render().split("\n").slice(1, -1);
+  let previous = [];
+  let batches = 0;
+  let grewPastHalf = false;
+  for (let i = 0; i < 120; i++) {
+    memory.append([{ kind: "user", text: `message ${i}` }]);
+    await memory.settle();
+    await memory.idle();
+    const current = lines();
+    const appended = current.length === previous.length + 1 && previous.every((line, k) => line === current[k]);
+    if (appended) {
+      if (memory.viewBytes() > 500) grewPastHalf = true;
+    } else {
+      batches++;
+      assert.ok(memory.viewBytes() <= 500, `a batch ends at most at half the ceiling (${memory.viewBytes()} bytes at ${i + 1})`);
+    }
+    previous = current;
+  }
+  assert.ok(batches >= 2, `the view went through repeated batches (${batches})`);
+  assert.ok(grewPastHalf, "between batches the view grows past half again");
+});
+
+test("a batch that runs out of built parents stays active until it reaches its target", async (t) => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let n = 0;
+  const summarize = async (request) => {
+    await new Promise(resolve => setImmediate(resolve));
+    const step = stepOf(request);
+    if (!step.includes("Merge these two lines")) return reply(`summary ${n++}`.padEnd(40, "."));
+    const [a, b] = step.split("\n").slice(-2);
+    if (a.startsWith("merged[")) await gate; // hold every merge above level 1
+    return reply(`merged[${a.slice(0, 20)}|${b.slice(0, 20)}]`);
+  };
+  const memory = Memory.open(await tempPath(t), { summarize, limits: { node: 64, view: 300 } });
+  t.after(() => memory.close());
+  memory.append(Array.from({ length: 8 }, (_, i) => ({ kind: "user", text: long(`m${i}`) })));
+  await memory.settle();
+  while (!memory.built(1, 3)) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(memory.viewBytes() > 150, `level-1 merges alone cannot reach the target (${memory.viewBytes()})`);
+  release();
+  await memory.idle();
+  assert.ok(memory.viewBytes() <= 150, `the batch resumed once parents were built (${memory.viewBytes()} bytes)`);
+});
+
+/** Leaves are 40-byte model summaries; merges of merged lines wait on `gate`. */
+function gatedCompressor(gate) {
+  let n = 0;
+  return async (request) => {
+    await new Promise(resolve => setImmediate(resolve));
+    const step = stepOf(request);
+    if (!step.includes("Merge these two lines")) return reply(`summary ${n++}`.padEnd(40, "."));
+    const [a, b] = step.split("\n").slice(-2);
+    if (a.startsWith("merged[")) await gate;
+    return reply(`merged[${a.slice(0, 20)}|${b.slice(0, 20)}]`);
+  };
+}
+
+test("an unfinished batch target survives reopen and resumes", async (t) => {
+  const path = await tempPath(t);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  const memory = Memory.open(path, { summarize: gatedCompressor(gate), limits: { node: 64, view: 300 } });
+  memory.append(Array.from({ length: 8 }, (_, i) => ({ kind: "user", text: long(`m${i}`) })));
+  await memory.settle();
+  while (!memory.built(1, 3)) await new Promise(resolve => setTimeout(resolve, 5));
+  const stalled = memory.viewBytes();
+  assert.ok(stalled > 150 && stalled <= 300, `the batch stalled under the ceiling, above its target (${stalled})`);
+  memory.close();
+
+  const { summarize } = fakeCompressor();
+  const reopened = Memory.open(path, { summarize, limits: { node: 64, view: 300 } });
+  t.after(() => reopened.close());
+  await reopened.idle();
+  assert.ok(reopened.viewBytes() <= 150, `the reopened batch reached its target (${reopened.viewBytes()} bytes)`);
+});
+
+test("a batch with no sibling pair left ends instead of coarsening new lines", async (t) => {
+  const { summarize } = fakeCompressor();
+  const memory = Memory.open(await tempPath(t), { summarize, limits: { node: 64, view: 400 } });
+  t.after(() => memory.close());
+  const lines = () => memory.render().split("\n").slice(1, -1);
+  let previous = [];
+  let before = memory.viewBytes();
+  let floors = 0;
+  for (let i = 0; i < 60; i++) {
+    memory.append([{ kind: "user", text: `message ${i}` }]);
+    await memory.settle();
+    await memory.idle();
+    const current = lines();
+    const appended = current.length === previous.length + 1 && previous.every((line, k) => line === current[k]);
+    if (!appended) {
+      const grown = before + byteLength(`${i}+1|user: message ${i}\n`);
+      assert.ok(grown > 400, `a merge at ${i + 1} messages without passing the ceiling (${grown} bytes)`);
+      if (memory.viewBytes() > 200) floors++;
+    }
+    previous = current;
+    before = memory.viewBytes();
+  }
+  assert.ok(floors > 0, "the budget is small enough to reach the structural floor");
+});
+
+test("the compactor view is re-derived from the chat view whenever the chat view merges", async (t) => {
+  const { summarize } = fakeCompressor();
+  const memory = Memory.open(await tempPath(t), { summarize, limits: { node: 64, view: 1_000, compact: 600 } });
+  t.after(() => memory.close());
+  let chat = [];
+  let compact = [];
+  let batches = 0;
+  for (let i = 0; i < 120; i++) {
+    memory.append([{ kind: "user", text: `message ${i}` }]);
+    await memory.settle();
+    await memory.idle();
+    const chatAppended = memory.view.length === chat.length + 1
+      && chat.every((part, k) => part.l === memory.view[k].l && part.i === memory.view[k].i);
+    if (!chatAppended) {
+      batches++;
+      for (const part of memory.view) {
+        assert.ok(memory.compactView.some(c => c.l >= part.l && memory.start(c) <= memory.start(part)
+          && memory.start(part) < memory.start(c) + 2 ** c.l), `chat line ${memory.start(part)}+${2 ** part.l} lies inside one compactor line`);
+      }
+      assert.ok(memory.compactViewBytes() <= 300, `the compactor view merged to half its budget (${memory.compactViewBytes()})`);
+    } else {
+      const compactAppended = memory.compactView.length === compact.length + 1
+        && compact.every((part, k) => part.l === memory.compactView[k].l && part.i === memory.compactView[k].i);
+      assert.ok(compactAppended || memory.compactViewBytes() <= 300, `between merges the compactor view appends or batches at ${i + 1}`);
+    }
+    chat = memory.view.map(part => ({ ...part }));
+    compact = memory.compactView.map(part => ({ ...part }));
+  }
+  assert.ok(batches >= 2, `the chat view merged repeatedly (${batches})`);
 });

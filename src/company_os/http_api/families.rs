@@ -210,6 +210,7 @@ pub(super) fn scenario_lab_routes() -> Router<ConsoleState> {
 #[cfg(feature = "radars")]
 pub(super) fn radar_routes() -> Router<ConsoleState> {
     Router::new()
+        .merge(os::operational_health::router())
         .merge(os::investor_demo::router())
         .merge(os::board::router())
         .merge(os::intelligence_operator::router())
