@@ -1295,3 +1295,30 @@ the installed empty, typing and multiline states alongside the Home reference.
   were SIGKILLed on the root crate, so it has not compiled or run there yet. The
   standalone probe showed the transport error without the layer and HTTP 500
   with it, and a request sent before `serve` started got 200 once serving began.
+
+## 2026-10-13 — ADD COLUMN on a whole-row-snapshot ledger table needs a rebase in the same change
+
+- **Evidence:** `20260927010000` added `embedding_space`, `embedding_surface`
+  and `embedding_source_digest` to `company_memory_entries_stored`, whose
+  ledger stores `to_jsonb(row)` snapshots. On the operating database all 707
+  live rows (30 companies, last events 2026-08-14..09-22) then differed from
+  their last event by exactly those three NULL keys, and in a rolled-back
+  transaction an UPDATE and a DELETE of such a row both failed with "memory
+  entry projection drift: event version 1". The Postgres log since 09-18
+  showed no runtime hit yet, so it was latent. This is the third occurrence,
+  after companies (`20260823030000` → `20260904080000`) and runs
+  (`20260901020000` → `20260905020000`). Fixed by
+  `20261013120000__memory_entry_ledger_rebase_after_embedding_identity_columns.sql`.
+- **Guardrail:** a migration that adds, drops or retypes a column on a
+  ledgered projection (`companies`, `agent_runs_stored`,
+  `company_memory_entries_stored`, `memory_edges`, or any table with a
+  `*_append_transition` trigger) must append rebase events in the same
+  migration, scoped to the drift that column caused, followed by a fail-closed
+  guard. Empty test databases never exercise this path, so the test must seed
+  rows before the column change: `tests/memory_entry_ledger_embedding_rebase.rs`
+  stages the migration chain to do that. Probe the live DB as
+  `hsm_company_migration_owner` (the read-only and app roles hit RLS), with
+  `TimeZone=UTC`.
+- **Verification:** under `SET ROLE hsm_company_migration_owner; SET
+  TimeZone='UTC'`, `SELECT count(*) FILTER (WHERE d.has_drift) FROM companies c
+  CROSS JOIN LATERAL company_memory_entry_projection_drift(c.id) d` returns 0.
