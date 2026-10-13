@@ -1027,6 +1027,9 @@ async fn delete_company(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    // The erasure plan below reads the company's rows under the tenant
+    // context the authority lock installs for `admission.company_id`.
+    admission.require_company(company_id)?;
     lock_mutation_authority_tx(
         &mut tx,
         admission.company_id,
@@ -1068,6 +1071,16 @@ async fn delete_company(
     let receipt_id = record_company_deletion_receipt_tx(&mut tx, company_id, &actor, &slug)
         .await
         .map_err(db_err_json)?;
+    // The cascade below removes the rows that name the company's stored
+    // objects and directories; record them first, in this transaction.
+    let erasure_plan = super::company_erasure::enqueue_company_erasure_tx(
+        &mut tx,
+        company_id,
+        receipt_id,
+        &super::company_erasure::configured_managed_roots(),
+    )
+    .await
+    .map_err(db_err_json)?;
     let res = sqlx::query("DELETE FROM companies WHERE id = $1")
         .bind(company_id)
         .execute(&mut *tx)
@@ -1090,6 +1103,25 @@ async fn delete_company(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    // Erase only after the deletion committed. Anything that fails now stays
+    // pending in the outbox and the retention collector retries it.
+    let erasure =
+        match super::company_erasure::drain_configured_erasure(pool, Some(company_id)).await {
+            Ok(report) => json!({
+                "queued_objects": erasure_plan.queued_objects,
+                "queued_directories": erasure_plan.queued_directories,
+                "erased": report.erased,
+                "pending": report.still_pending,
+                "errors": report.errors,
+            }),
+            Err(error) => json!({
+                "queued_objects": erasure_plan.queued_objects,
+                "queued_directories": erasure_plan.queued_directories,
+                "erased": 0,
+                "pending": erasure_plan.queued_objects + erasure_plan.queued_directories,
+                "errors": [format!("erasure drain deferred to the retention collector: {error}")],
+            }),
+        };
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -1097,6 +1129,8 @@ async fn delete_company(
             "deleted_id": company_id,
             "deleted_slug": slug,
             "receipt_id": receipt_id,
+            "erasure": erasure,
+            "retained": super::company_erasure::retained_locations(),
         })),
     ))
 }

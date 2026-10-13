@@ -66,6 +66,7 @@ pub mod colgrep_bridge;
 pub mod compaction_evidence;
 pub mod compaction_guidelines;
 pub(crate) mod company_capacity;
+pub(crate) mod company_erasure;
 mod company_memory;
 #[cfg(test)]
 pub(crate) use company_memory::attest_memory_human_for_tests;
