@@ -58,9 +58,30 @@ for file in "$@"; do
   edition=$(crate_edition "$file") || { status=1; continue; }
   # shellcheck disable=SC2094 # both sides only read the file
   if ! rustfmt --edition "$edition" --emit stdout <"$file" 2>/dev/null | cmp -s - "$file"; then
-    printf 'rustfmt: %s is unformatted or does not parse. Fix this file only:\n' "$file" >&2
-    printf '  rustfmt --edition %s --emit stdout < %s > %s.fmt && mv %s.fmt %s\n' \
-      "$edition" "$file" "$file" "$file" "$file" >&2
+    printf 'rustfmt: %s is unformatted or does not parse.\n' "$file" >&2
+    # Whether HEAD's copy was clean decides what a whole-file rewrite would
+    # touch. In this shared checkout it can also rewrite other sessions' hunks.
+    head_copy=$(mktemp "${TMPDIR:-/tmp}/rustfmt-head.XXXXXX")
+    file_dir=$(dirname "$file")
+    if ! git -C "$file_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      printf '  Format only lines you changed, or the whole file if you wrote all of it.\n' >&2
+    elif git -C "$file_dir" show "HEAD:./$(basename "$file")" >"$head_copy" 2>/dev/null; then
+      if rustfmt --edition "$edition" --emit stdout <"$head_copy" 2>/dev/null | cmp -s - "$head_copy"; then
+        printf '  HEAD'"'"'s copy is formatted, so the problem is in uncommitted edits.\n' >&2
+        printf '  If every uncommitted hunk in it is yours (git diff HEAD -- %s), format the file:\n' "$file" >&2
+        printf '    rustfmt --edition %s --emit stdout < %s > %s.fmt && mv %s.fmt %s\n' \
+          "$edition" "$file" "$file" "$file" "$file" >&2
+        printf '  Otherwise format only your own hunks by hand.\n' >&2
+      else
+        printf '  HEAD'"'"'s copy is already unformatted, so formatting the whole file would\n' >&2
+        printf '  rewrite lines this change never touched. Format only your own hunks by hand.\n' >&2
+      fi
+    else
+      printf '  The file is new, so formatting all of it is safe:\n' >&2
+      printf '    rustfmt --edition %s --emit stdout < %s > %s.fmt && mv %s.fmt %s\n' \
+        "$edition" "$file" "$file" "$file" "$file" >&2
+    fi
+    rm -f "$head_copy"
     status=1
   fi
 done
