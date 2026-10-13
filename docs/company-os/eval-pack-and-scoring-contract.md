@@ -231,6 +231,40 @@ the script by hand. The current recordings were written in the harness trace
 format, not captured from live runs; replace or extend them with captured
 traces as they become available.
 
+#### Improvement loop
+
+`scripts/meta-harness/golden_loop.py run` uses the same golden packs live:
+
+1. **Discover.** Run every `tool_trajectory` task for `--seeds` seeds through
+   `evaluate_turn.py`, or score existing rollouts passed with `--discovery`.
+2. **Propose.** Take the most frequent first deviation and write one rule from
+   its DAG edge (`Call A before calling B.`), never from the task prompt. The
+   loop skips a rule that asks for a tool no valid rollout called, or a rule
+   already in `--baseline-policy`.
+3. **Evaluate.** Run a fresh baseline arm and a candidate arm, interleaved per
+   seed. The rule is injected as a task note (`injection: task_note` in the
+   verdict), not as a RuntimePolicy layer.
+4. **Gate.** Accept only when every rollout ran, the target task passes more
+   often, no other golden task passes less often, and finalize rate does not
+   drop.
+
+An accepted candidate directory holds `golden_delta.filled.json`,
+`before_metrics.json`, `after_metrics.json`, `verdict.json`, and, with
+`--baseline-policy`, `baseline_policy.json` plus `candidate_policy.json`.
+Those files are the inputs `company_os_promote_delta.py` takes. The loop
+never posts, approves, or activates anything. Exit status is 0 when a
+candidate is accepted, 1 when it is rejected, and 2 when there is nothing
+to propose or the input is bad. `golden_loop.py score --pack P --rollouts DIR`
+scores existing rollouts and does nothing else.
+
+Provenance comes from the top-level `run_id`/`trace_id` fields of the failing
+discovery rollouts. When they carry none, pass `--source-run-id` to the
+promotion step.
+
+The loop drives the agent-chat tool surface. A golden step that names a tool
+which exists only on the external MCP server (`services/company-os-mcp-server`)
+can never be fixed by a prompt rule, so the loop reports it as skipped.
+
 
 ### Judge model contract
 
