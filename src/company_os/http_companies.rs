@@ -5368,7 +5368,7 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
              AND scope = 'shared'
              AND is_latest = true
              AND (valid_from IS NULL OR valid_from <= NOW())
-             AND (valid_to IS NULL OR valid_to >= NOW())
+             AND (valid_to IS NULL OR valid_to > NOW())
              AND artifact_type = 'context_map'
            ORDER BY CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END, updated_at DESC
            LIMIT 4"#,

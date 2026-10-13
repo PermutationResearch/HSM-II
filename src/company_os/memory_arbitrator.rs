@@ -70,6 +70,51 @@ pub struct MemoryWriteRequest {
     pub is_latest: Option<bool>,
     /// Multimodal ingest substrate columns (memory_engine path).
     pub ingest: Option<MemoryIngestExtra>,
+    /// What a supersession by this write means for the predecessor's validity.
+    /// Admission still decides whether the write supersedes anything.
+    pub supersession: Option<SupersessionIntent>,
+}
+
+/// How a superseding write relates to the fact it replaces. Recorded on the
+/// `supersedes` edge as `metadata.supersession`; an absent kind is unspecified.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SupersessionIntent {
+    /// The world changed at `effective_at`: the predecessor held until then.
+    Change {
+        effective_at: chrono::DateTime<chrono::Utc>,
+    },
+    /// The predecessor was never true.
+    Correction,
+}
+
+impl MemoryWriteRequest {
+    /// The writer's stated intent, or a change at the new fact's `valid_from`
+    /// when only the ingest payload dates it. Never a recording time: that is
+    /// system time, and using it as valid time would invent evidence.
+    fn effective_supersession(&self) -> Option<SupersessionIntent> {
+        self.supersession.clone().or_else(|| {
+            self.ingest
+                .as_ref()
+                .and_then(|ingest| ingest.valid_from)
+                .map(|effective_at| SupersessionIntent::Change { effective_at })
+        })
+    }
+}
+
+fn supersedes_edge_metadata(intent: Option<&SupersessionIntent>) -> serde_json::Value {
+    match intent {
+        Some(SupersessionIntent::Change { effective_at }) => serde_json::json!({
+            "source": "memory_admission",
+            "supersession": "change",
+            "effective_at": effective_at.to_rfc3339(),
+        }),
+        Some(SupersessionIntent::Correction) => serde_json::json!({
+            "source": "memory_admission",
+            "supersession": "correction",
+        }),
+        None => serde_json::json!({ "source": "memory_admission" }),
+    }
 }
 
 /// Extra columns for artifact ingest (memory_engine).
@@ -120,6 +165,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -158,6 +204,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: Some(true),
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -194,6 +241,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -242,6 +290,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -279,6 +328,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -325,6 +375,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -366,6 +417,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -406,6 +458,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -442,6 +495,7 @@ impl MemoryWriteRequest {
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: Some(true),
             ingest: None,
+            supersession: None,
         }
     }
 }
@@ -1373,19 +1427,36 @@ async fn admit_and_insert_memory_tx(
             .bind(predecessor)
             .fetch_one(&mut **tx)
             .await?;
+            let intent = req.effective_supersession();
+            let effective_at = match &intent {
+                Some(SupersessionIntent::Change { effective_at }) => Some(*effective_at),
+                _ => None,
+            };
+            // A change ends the predecessor's window at effective_at, only ever
+            // narrowing it, in the same statement that clears is_latest: the
+            // verified-row trigger accepts a valid_to change only together.
             sqlx::query(
                 r#"UPDATE company_memory_entries
-                   SET is_latest = false, updated_at = NOW()
+                   SET is_latest = false,
+                       valid_to = CASE
+                           WHEN $3::timestamptz IS NOT NULL
+                                AND (valid_to IS NULL OR valid_to > $3::timestamptz)
+                           THEN $3::timestamptz
+                           ELSE valid_to
+                       END,
+                       updated_at = NOW()
                    WHERE company_id = $1 AND id = ANY($2::uuid[])"#,
             )
             .bind(req.company_id)
             .bind(&targets)
+            .bind(effective_at)
             .execute(&mut **tx)
             .await?;
             let memory_id = insert_memory(&mut **tx, req).await?;
             sqlx::query(
                 r#"UPDATE company_memory_entries
                    SET supersedes_memory_id = $3, version = $4, is_latest = true,
+                       valid_from = COALESCE(valid_from, $5::timestamptz),
                        updated_at = NOW()
                    WHERE company_id = $1 AND id = $2"#,
             )
@@ -1393,18 +1464,21 @@ async fn admit_and_insert_memory_tx(
             .bind(memory_id)
             .bind(predecessor)
             .bind(predecessor_version.saturating_add(1))
+            .bind(effective_at)
             .execute(&mut **tx)
             .await?;
+            let edge_metadata = supersedes_edge_metadata(intent.as_ref());
             for target in targets {
                 sqlx::query(
                     r#"INSERT INTO memory_edges (
                            company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
-                       VALUES ($1, $2, $3, 'supersedes', 1.0, '{"source":"memory_admission"}'::jsonb)
+                       VALUES ($1, $2, $3, 'supersedes', 1.0, $4)
                        ON CONFLICT (from_memory_id, to_memory_id, relation_type) DO NOTHING"#,
                 )
                 .bind(req.company_id)
                 .bind(memory_id)
                 .bind(target)
+                .bind(sqlx::types::Json(&edge_metadata))
                 .execute(&mut **tx)
                 .await?;
             }
@@ -1962,7 +2036,7 @@ async fn fetch_worker_memory_entries(
              WHERE company_id = $1 AND (company_agent_id = $2 OR scope = 'shared')
                AND is_latest
                AND (valid_from IS NULL OR valid_from <= NOW())
-               AND (valid_to IS NULL OR valid_to >= NOW())
+               AND (valid_to IS NULL OR valid_to > NOW())
              ORDER BY updated_at DESC LIMIT 12",
         )
         .bind(company_id)
@@ -1977,7 +2051,7 @@ async fn fetch_worker_memory_entries(
              WHERE company_id = $1 AND scope = 'shared'
                AND is_latest
                AND (valid_from IS NULL OR valid_from <= NOW())
-               AND (valid_to IS NULL OR valid_to >= NOW())
+               AND (valid_to IS NULL OR valid_to > NOW())
              ORDER BY updated_at DESC LIMIT 8",
         )
         .bind(company_id)
@@ -2204,6 +2278,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
             admission: MemoryWriteAdmission::AttestedHumanAssertion,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 
@@ -2239,6 +2314,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
                 admission: MemoryWriteAdmission::AttestedHumanAssertion,
                 is_latest: None,
                 ingest: None,
+                supersession: None,
             },
             parent_memory_ids,
             method: "rolling-summary-v1".to_string(),
@@ -2569,6 +2645,188 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
         .await
         .unwrap();
         assert_eq!(last_decision, "supersede");
+    }
+
+    async fn visible_at(
+        pool: &PgPool,
+        company_id: Uuid,
+        memory_id: Uuid,
+        as_of: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        sqlx::query_scalar(
+            "SELECT company_memory_visible_at(company_id, id, is_latest, valid_from, valid_to, $3, true)
+             FROM company_memory_entries WHERE company_id = $1 AND id = $2",
+        )
+        .bind(company_id)
+        .bind(memory_id)
+        .bind(as_of)
+        .fetch_one(pool)
+        .await
+        .expect("visibility predicate")
+    }
+
+    fn at(rfc3339: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(rfc3339)
+            .expect("test timestamp")
+            .with_timezone(&chrono::Utc)
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn change_supersession_ends_predecessor_at_effective_time(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-supersession-change").await;
+        let first = write_memory(
+            &pool,
+            governed_entity_request(company_id, "Alice owns billing"),
+        )
+        .await
+        .expect("first memory admitted");
+        let effective_at = at("2026-10-01T00:00:00Z");
+        let mut change = governed_entity_request(company_id, "Bob owns billing");
+        change.supersession = Some(SupersessionIntent::Change { effective_at });
+        let second = write_memory(&pool, change)
+            .await
+            .expect("change supersedes");
+
+        let predecessor_valid_to: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT valid_to FROM company_memory_entries WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            predecessor_valid_to,
+            Some(effective_at),
+            "a change ends the predecessor's validity at its effective time"
+        );
+        let edge_kind: Option<String> = sqlx::query_scalar(
+            "SELECT metadata->>'supersession' FROM memory_edges
+             WHERE company_id=$1 AND from_memory_id=$2 AND to_memory_id=$3 AND relation_type='supersedes'",
+        )
+        .bind(company_id)
+        .bind(second)
+        .bind(first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(edge_kind.as_deref(), Some("change"));
+
+        let before = at("2026-09-15T00:00:00Z");
+        assert!(
+            visible_at(&pool, company_id, first, before).await,
+            "predecessor held before the change"
+        );
+        assert!(
+            !visible_at(&pool, company_id, second, before).await,
+            "successor did not hold before the change"
+        );
+        assert!(
+            !visible_at(&pool, company_id, first, effective_at).await,
+            "windows are half-open at the change"
+        );
+        assert!(
+            visible_at(&pool, company_id, second, effective_at).await,
+            "successor holds from the change"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn correction_hides_predecessor_from_history_but_unspecified_does_not(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-supersession-correction").await;
+        let wrong = write_memory(
+            &pool,
+            governed_entity_request(company_id, "Alice owns billing"),
+        )
+        .await
+        .expect("first memory admitted");
+        let mut correction = governed_entity_request(company_id, "Bob owns billing");
+        correction.supersession = Some(SupersessionIntent::Correction);
+        write_memory(&pool, correction)
+            .await
+            .expect("correction supersedes");
+
+        let other = admission_test_company(&pool, "memory-supersession-unspecified").await;
+        let replaced = write_memory(&pool, governed_entity_request(other, "Alice owns billing"))
+            .await
+            .expect("first memory admitted");
+        write_memory(&pool, governed_entity_request(other, "Bob owns billing"))
+            .await
+            .expect("unspecified supersedes");
+
+        let earlier = chrono::Utc::now() - chrono::Duration::hours(1);
+        assert!(
+            !visible_at(&pool, company_id, wrong, earlier).await,
+            "a corrected fact never held, so history must not return it"
+        );
+        let wrong_valid_to: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT valid_to FROM company_memory_entries WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(wrong)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            wrong_valid_to, None,
+            "a correction records no invented valid time"
+        );
+        assert!(
+            visible_at(&pool, other, replaced, earlier).await,
+            "an unspecified supersession keeps the predecessor in history until its successor was recorded"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn verified_predecessor_accepts_change_but_not_other_validity_edits(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-supersession-verified").await;
+        let first = write_memory(
+            &pool,
+            governed_entity_request(company_id, "Alice owns billing"),
+        )
+        .await
+        .expect("first memory admitted");
+        sqlx::query(
+            "INSERT INTO memory_revs(revision_id, company_id, memory_id, candidate_id, subject_key,
+                 content_digest, parent_revision_digest, evidence_ids, verification, content,
+                 reviewer_principal_id, commit_event_id)
+             VALUES (gen_random_uuid(), $1, $2, gen_random_uuid(), 'billing-owner',
+                 'sha256:' || repeat('a', 64), 'sha256:' || repeat('b', 64), ARRAY[gen_random_uuid()],
+                 '{}', '{}', gen_random_uuid(), gen_random_uuid())",
+        )
+        .bind(company_id)
+        .bind(first)
+        .execute(&pool)
+        .await
+        .expect("freeze predecessor as verified");
+
+        let unpaired = sqlx::query(
+            "UPDATE company_memory_entries SET valid_to = now() WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(first)
+        .execute(&pool)
+        .await;
+        assert!(
+            unpaired.is_err(),
+            "validity of a verified row cannot change outside supersession"
+        );
+
+        let effective_at = at("2026-10-01T00:00:00Z");
+        let mut change = governed_entity_request(company_id, "Bob owns billing");
+        change.supersession = Some(SupersessionIntent::Change { effective_at });
+        write_memory(&pool, change)
+            .await
+            .expect("a change may narrow a verified predecessor's validity");
+        let valid_to: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT valid_to FROM company_memory_entries WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(valid_to, Some(effective_at));
     }
 
     /// The structured-opposition arm must not disturb the two decisions that

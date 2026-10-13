@@ -1219,6 +1219,7 @@ async fn persist_memory_from_artifact(
             redacted_body: redacted.clone(),
             chunk_count,
         }),
+        supersession: None,
     };
     let memory_id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req).await? {
         super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
@@ -1436,6 +1437,7 @@ async fn persist_watched_source_artifact(
             },
             is_latest: None,
             ingest: None,
+            supersession: None,
         };
         match super::memory_arbitrator::write_memory_tx(&mut tx, &mut request).await? {
             super::memory_arbitrator::MemoryWriteTxOutcome::Stored { .. } => {

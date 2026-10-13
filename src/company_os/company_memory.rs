@@ -472,13 +472,11 @@ async fn list_memory(
                     AND project_id = ANY(company_project_ancestry($1, $5))
                ELSE false
              END
-             AND ($6::bool = false OR is_latest = true)
+             AND public.company_memory_visible_at(company_id, id, is_latest, valid_from, valid_to, $11::timestamptz, $6::bool)
              AND ($7::text IS NULL OR entity_type = $7)
              AND ($8::text IS NULL OR entity_id = $8)
              AND ($9::text IS NULL OR context_key = $9)
              AND ($10::text IS NULL OR artifact_type = $10)
-             AND ($11::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $11)
-             AND ($11::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $11)
              AND ($12::timestamptz IS NULL OR document_date >= $12)
              AND ($13::timestamptz IS NULL OR document_date <= $13)
              AND ($14::timestamptz IS NULL OR event_date >= $14)
@@ -521,13 +519,11 @@ async fn list_memory(
                     AND project_id = ANY(company_project_ancestry($1, $5))
                ELSE false
              END
-             AND ($6::bool = false OR is_latest = true)
+             AND public.company_memory_visible_at(company_id, id, is_latest, valid_from, valid_to, $11::timestamptz, $6::bool)
              AND ($7::text IS NULL OR entity_type = $7)
              AND ($8::text IS NULL OR entity_id = $8)
              AND ($9::text IS NULL OR context_key = $9)
              AND ($10::text IS NULL OR artifact_type = $10)
-             AND ($11::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $11)
-             AND ($11::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $11)
              AND ($12::timestamptz IS NULL OR document_date >= $12)
              AND ($13::timestamptz IS NULL OR document_date <= $13)
              AND ($14::timestamptz IS NULL OR event_date >= $14)
@@ -629,6 +625,12 @@ struct CreateMemoryBody {
     entity_type: Option<String>,
     #[serde(default)]
     entity_id: Option<String>,
+    /// What it means if admission lets this write supersede an earlier fact:
+    /// `{"kind":"change","effective_at":"<RFC 3339>"}` ends the earlier fact's
+    /// validity at that instant; `{"kind":"correction"}` says it never held.
+    /// Omitted, the supersession is unspecified.
+    #[serde(default)]
+    supersession: Option<super::memory_arbitrator::SupersessionIntent>,
 }
 
 const ENTITY_TYPE_MAX_LEN: usize = 64;
@@ -920,6 +922,7 @@ async fn create_memory(
         Some(actor.clone()),
     );
     req.project_id = body.project_id;
+    req.supersession = body.supersession.clone();
     if memory_review::attested_human_assertion(&mut tx, company_id, &actor, &governance).await? {
         req.admission = super::memory_arbitrator::MemoryWriteAdmission::AttestedHumanAssertion;
     }
@@ -1468,7 +1471,7 @@ pub async fn fetch_shared_memory_addon(
            WHERE company_id = $1 AND scope = 'shared'
              AND is_latest = true
              AND (valid_from IS NULL OR valid_from <= NOW())
-             AND (valid_to IS NULL OR valid_to >= NOW())
+             AND (valid_to IS NULL OR valid_to > NOW())
            ORDER BY CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END, updated_at DESC
            LIMIT $2"#,
     )
@@ -1972,7 +1975,7 @@ pub async fn fetch_agent_memory_addon(
            WHERE company_id = $1 AND scope = 'agent' AND company_agent_id = $2
              AND is_latest = true
              AND (valid_from IS NULL OR valid_from <= NOW())
-             AND (valid_to IS NULL OR valid_to >= NOW())
+             AND (valid_to IS NULL OR valid_to > NOW())
            ORDER BY updated_at DESC LIMIT $3"#,
     )
     .bind(company_id)

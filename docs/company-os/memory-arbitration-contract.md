@@ -39,6 +39,12 @@ Candidate, review, and commit events and the immutable `memory_revs` row commit 
 
 The predicate proves only its encoded proposition. Human review binds that proposition to the frozen claim's meaning; a content hash alone does not prove a paragraph true.
 
+## Supersession and valid time
+
+Admission decides whether a write supersedes an earlier fact; the writer says what the supersession means. `supersession: {"kind":"change","effective_at":...}` ends the predecessor's `valid_to` at that instant, in the same statement that clears its `is_latest`. This is the one change a verified row accepts besides embeddings and lineage flags, and it can only narrow the window. `{"kind":"correction"}` says the predecessor never held; its `valid_to` is untouched and as-of retrieval never returns it. Without a kind, the supersession is unspecified, and as-of retrieval ends the predecessor at its successor's recording time without writing that time back. The kind is stored on the `supersedes` edge (`metadata.supersession`, `metadata.effective_at`); no recording time is ever stored as valid time.
+
+Validity windows are half-open, `[valid_from, valid_to)`. Retrieval with `valid_at` and `latest_only=true` returns the version that held at that instant, through `company_memory_visible_at`. Design: `claudedocs/2026-10-13-memory-valid-time-design.md`.
+
 ## Read order for worker context
 
 1. Company context markdown.

@@ -927,13 +927,11 @@ async fn bm25_corpus_fingerprint(
                     AND e.project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
-             AND ($4::bool = false OR e.is_latest = true)
+             AND public.company_memory_visible_at(e.company_id, e.id, e.is_latest, e.valid_from, e.valid_to, $9::timestamptz, $4::bool)
              AND ($5::text IS NULL OR e.entity_type = $5)
              AND ($6::text IS NULL OR e.entity_id = $6)
              AND ($7::text IS NULL OR e.context_key = $7)
              AND ($8::text IS NULL OR e.artifact_type = $8)
-             AND ($9::timestamptz IS NULL OR e.valid_from IS NULL OR e.valid_from <= $9)
-             AND ($9::timestamptz IS NULL OR e.valid_to IS NULL OR e.valid_to >= $9)
              AND ($10::timestamptz IS NULL OR e.document_date >= $10)
              AND ($11::timestamptz IS NULL OR e.document_date <= $11)
              AND ($12::timestamptz IS NULL OR e.event_date >= $12)
@@ -992,13 +990,11 @@ async fn load_bm25_corpus(
                     AND e.project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
-             AND ($4::bool = false OR e.is_latest = true)
+             AND public.company_memory_visible_at(e.company_id, e.id, e.is_latest, e.valid_from, e.valid_to, $9::timestamptz, $4::bool)
              AND ($5::text IS NULL OR e.entity_type = $5)
              AND ($6::text IS NULL OR e.entity_id = $6)
              AND ($7::text IS NULL OR e.context_key = $7)
              AND ($8::text IS NULL OR e.artifact_type = $8)
-             AND ($9::timestamptz IS NULL OR e.valid_from IS NULL OR e.valid_from <= $9)
-             AND ($9::timestamptz IS NULL OR e.valid_to IS NULL OR e.valid_to >= $9)
              AND ($10::timestamptz IS NULL OR e.document_date >= $10)
              AND ($11::timestamptz IS NULL OR e.document_date <= $11)
              AND ($12::timestamptz IS NULL OR e.event_date >= $12)
@@ -1195,13 +1191,11 @@ async fn load_dense_corpus(
                     AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
-             AND ($4::bool = false OR is_latest = true)
+             AND public.company_memory_visible_at(company_id, id, is_latest, valid_from, valid_to, $9::timestamptz, $4::bool)
              AND ($5::text IS NULL OR entity_type = $5)
              AND ($6::text IS NULL OR entity_id = $6)
              AND ($7::text IS NULL OR context_key = $7)
              AND ($8::text IS NULL OR artifact_type = $8)
-             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
-             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
              AND ($10::timestamptz IS NULL OR document_date >= $10)
              AND ($11::timestamptz IS NULL OR document_date <= $11)
              AND ($12::timestamptz IS NULL OR event_date >= $12)
@@ -1484,13 +1478,11 @@ async fn fts_scored_ids(
                     AND e.project_id = ANY(company_project_ancestry($1, $5))
                ELSE false
              END
-             AND ($6::bool = false OR e.is_latest = true)
+             AND public.company_memory_visible_at(e.company_id, e.id, e.is_latest, COALESCE(c.valid_from, e.valid_from), COALESCE(c.valid_to, e.valid_to), $11::timestamptz, $6::bool)
              AND ($7::text IS NULL OR COALESCE(c.entity_type, e.entity_type) = $7)
              AND ($8::text IS NULL OR COALESCE(c.entity_id, e.entity_id) = $8)
              AND ($9::text IS NULL OR COALESCE(c.context_key, e.context_key) = $9)
              AND ($10::text IS NULL OR COALESCE(c.artifact_type, e.artifact_type) = $10)
-             AND ($11::timestamptz IS NULL OR COALESCE(c.valid_from, e.valid_from) IS NULL OR COALESCE(c.valid_from, e.valid_from) <= $11)
-             AND ($11::timestamptz IS NULL OR COALESCE(c.valid_to, e.valid_to) IS NULL OR COALESCE(c.valid_to, e.valid_to) >= $11)
              AND ($12::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) >= $12)
              AND ($13::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $13)
              AND ($14::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $14)
@@ -1546,13 +1538,11 @@ async fn fts_scored_ids(
                     AND e.project_id = ANY(company_project_ancestry($1, $5))
                ELSE false
              END
-             AND ($6::bool = false OR e.is_latest = true)
+             AND public.company_memory_visible_at(e.company_id, e.id, e.is_latest, e.valid_from, e.valid_to, $11::timestamptz, $6::bool)
              AND ($7::text IS NULL OR e.entity_type = $7)
              AND ($8::text IS NULL OR e.entity_id = $8)
              AND ($9::text IS NULL OR e.context_key = $9)
              AND ($10::text IS NULL OR e.artifact_type = $10)
-             AND ($11::timestamptz IS NULL OR e.valid_from IS NULL OR e.valid_from <= $11)
-             AND ($11::timestamptz IS NULL OR e.valid_to IS NULL OR e.valid_to >= $11)
              AND ($12::timestamptz IS NULL OR e.document_date >= $12)
              AND ($13::timestamptz IS NULL OR e.document_date <= $13)
              AND ($14::timestamptz IS NULL OR e.event_date >= $14)
@@ -1639,13 +1629,11 @@ async fn recency_ranked_ids(
                     AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
-             AND ($4::bool = false OR is_latest = true)
+             AND public.company_memory_visible_at(company_id, id, is_latest, valid_from, valid_to, $9::timestamptz, $4::bool)
              AND ($5::text IS NULL OR entity_type = $5)
              AND ($6::text IS NULL OR entity_id = $6)
              AND ($7::text IS NULL OR context_key = $7)
              AND ($8::text IS NULL OR artifact_type = $8)
-             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
-             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
              AND ($10::timestamptz IS NULL OR document_date >= $10)
              AND ($11::timestamptz IS NULL OR document_date <= $11)
              AND ($12::timestamptz IS NULL OR event_date >= $12)
@@ -1697,13 +1685,11 @@ async fn temporal_ranked_ids(
                     AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
-             AND ($4::bool = false OR is_latest = true)
+             AND public.company_memory_visible_at(company_id, id, is_latest, valid_from, valid_to, $9::timestamptz, $4::bool)
              AND ($5::text IS NULL OR entity_type = $5)
              AND ($6::text IS NULL OR entity_id = $6)
              AND ($7::text IS NULL OR context_key = $7)
              AND ($8::text IS NULL OR artifact_type = $8)
-             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
-             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
              AND ($10::timestamptz IS NULL OR document_date >= $10)
              AND ($11::timestamptz IS NULL OR document_date <= $11)
              AND ($12::timestamptz IS NULL OR event_date >= $12)
@@ -1758,13 +1744,11 @@ async fn vector_scored_ids(
                     AND e.project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
-             AND ($4::bool = false OR e.is_latest = true)
+             AND public.company_memory_visible_at(e.company_id, e.id, e.is_latest, COALESCE(c.valid_from, e.valid_from), COALESCE(c.valid_to, e.valid_to), $9::timestamptz, $4::bool)
              AND ($5::text IS NULL OR COALESCE(c.entity_type, e.entity_type) = $5)
              AND ($6::text IS NULL OR COALESCE(c.entity_id, e.entity_id) = $6)
              AND ($7::text IS NULL OR COALESCE(c.context_key, e.context_key) = $7)
              AND ($8::text IS NULL OR COALESCE(c.artifact_type, e.artifact_type) = $8)
-             AND ($9::timestamptz IS NULL OR COALESCE(c.valid_from, e.valid_from) IS NULL OR COALESCE(c.valid_from, e.valid_from) <= $9)
-             AND ($9::timestamptz IS NULL OR COALESCE(c.valid_to, e.valid_to) IS NULL OR COALESCE(c.valid_to, e.valid_to) >= $9)
              AND ($10::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) >= $10)
              AND ($11::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $11)
              AND ($12::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $12)
@@ -1822,13 +1806,11 @@ async fn entry_vector_scored_ids(
                     AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
-             AND ($4::bool = false OR is_latest = true)
+             AND public.company_memory_visible_at(company_id, id, is_latest, valid_from, valid_to, $9::timestamptz, $4::bool)
              AND ($5::text IS NULL OR entity_type = $5)
              AND ($6::text IS NULL OR entity_id = $6)
              AND ($7::text IS NULL OR context_key = $7)
              AND ($8::text IS NULL OR artifact_type = $8)
-             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
-             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
              AND ($10::timestamptz IS NULL OR document_date >= $10)
              AND ($11::timestamptz IS NULL OR document_date <= $11)
              AND ($12::timestamptz IS NULL OR event_date >= $12)
@@ -1902,13 +1884,11 @@ async fn ppr_ranked_ids(
                     AND project_id = ANY(company_project_ancestry($1, $3))
                ELSE false
              END
-             AND ($4::bool = false OR is_latest = true)
+             AND public.company_memory_visible_at(company_id, id, is_latest, valid_from, valid_to, $9::timestamptz, $4::bool)
              AND ($5::text IS NULL OR entity_type = $5)
              AND ($6::text IS NULL OR entity_id = $6)
              AND ($7::text IS NULL OR context_key = $7)
              AND ($8::text IS NULL OR artifact_type = $8)
-             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
-             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
              AND ($10::timestamptz IS NULL OR document_date >= $10)
              AND ($11::timestamptz IS NULL OR document_date <= $11)
              AND ($12::timestamptz IS NULL OR event_date >= $12)
@@ -2039,7 +2019,7 @@ async fn lazy_community_ranked_ids(
            FROM company_memory_entries
            WHERE company_id = $1 AND is_latest = true
              AND (valid_from IS NULL OR valid_from <= COALESCE($10::timestamptz, NOW()))
-             AND (valid_to IS NULL OR valid_to >= COALESCE($10::timestamptz, NOW()))
+             AND (valid_to IS NULL OR valid_to > COALESCE($10::timestamptz, NOW()))
              AND CASE $2::text
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
