@@ -134,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     failures, replayed = replay(args.golden_dir)
     elapsed = time.monotonic() - started
     if failures:
+        sys.stdout.flush()  # keep the per-recording lines above the summary when piped
         print(f"\n{len(failures)} golden trajectory failure(s) in {replayed} recording(s):", file=sys.stderr)
         for failure in failures:
             print(f"  {failure}", file=sys.stderr)
