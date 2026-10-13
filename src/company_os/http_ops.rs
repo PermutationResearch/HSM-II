@@ -333,7 +333,8 @@ pub(crate) async fn require_company_member_read_principal_tx(
     if let Some(platform) = verified_platform_principal(headers) {
         return Ok(platform);
     }
-    require_company_read_principal_kind_tx(tx, company_id, headers, true).await
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::AnyDeviceAuthorized)
+        .await
 }
 
 /// Authenticate the narrow first-run Desktop projection.
