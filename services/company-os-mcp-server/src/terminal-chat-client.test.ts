@@ -141,6 +141,80 @@ test("CLI-bound OMP ignores a stale ambient transport bearer", async () => {
   assert.equal(client.bearerToken, "current-host-bearer");
 });
 
+const GOVERNED_LOOPBACK_ERROR = /^Error: Governed terminal chat requires a loopback Company OS CLI session\. Run `companyos login` against the local Company OS host\.$/;
+
+test("governed terminal chat refuses a remote CLI session that other CLI-bound callers still accept", async () => {
+  const root = mkdtempSync(join(tmpdir(), "company-os-terminal-governed-remote-"));
+  const credentialPath = join(root, "Company OS", "cli-refresh.json");
+  mkdirSync(join(root, "Company OS"), { mode: 0o700 });
+  writeFileSync(join(root, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
+  const remoteCompany = "44444444-4444-4444-8444-444444444444";
+  writeFileSync(credentialPath, JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "https://company.example",
+    session_id: "session-1",
+    company_id: remoteCompany,
+    company_slug: "acme",
+    principal: "companyos-cli-remote",
+    scopes: ["company_os:tools", "company_os:tasks"],
+    refresh_token: "refresh-0",
+    refresh_expires_at: "2026-12-25T00:00:00Z",
+  }), { mode: 0o600 });
+  const requests: string[] = [];
+  const auth = new CompanyOsCliAuth({
+    credentialStore: new PrivateFileCredentialStore(credentialPath),
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async (input) => {
+      requests.push(input.toString());
+      return Response.json({
+        token_type: "Bearer", access_token: "remote-access", expires_in: 3600,
+        refresh_token: "refresh-1", refresh_expires_at: "2026-12-25T00:00:00Z",
+        session_id: "session-1", company_id: remoteCompany, company_slug: "acme",
+        principal: "companyos-cli-remote", scopes: ["company_os:tools", "company_os:tasks"],
+      });
+    },
+  });
+  const env = { HSM_COMPANY_OS_AUTH_HOME: root };
+  try {
+    await assert.rejects(
+      resolveTerminalChatClient(auth, env, { requireCliSession: true, requireLocal: true }),
+      GOVERNED_LOOPBACK_ERROR,
+    );
+    assert.deepEqual(requests, [], "the governed path must not rotate a remote session");
+
+    // OMP MCP and `companyos mcp` resolve with requireCliSession only.
+    const { client, companyId: selected } = await resolveTerminalChatClient(auth, env, { requireCliSession: true });
+    assert.equal(client.apiBase, "https://company.example/api/cli-proxy");
+    assert.equal(client.bearerToken, "remote-access");
+    assert.equal(selected, remoteCompany);
+    assert.deepEqual(requests, ["https://company.example/api/cli-auth/token"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("governed terminal chat refuses remote access from an auth service that ignores requireLocal", async () => {
+  const authHome = mkdtempSync(join(tmpdir(), "company-os-terminal-governed-mock-"));
+  const auth: CliAuthService = {
+    ...noSavedSession(),
+    access: async () => ({
+      accessToken: "remote-cli-access",
+      apiBase: "https://company.example/api/cli-proxy",
+      companyId,
+      principal: "companyos-cli-remote",
+      scopes: ["company_os:tools"],
+    }),
+  };
+  try {
+    await assert.rejects(
+      resolveTerminalChatClient(auth, { HSM_COMPANY_OS_AUTH_HOME: authHome }, { requireCliSession: true, requireLocal: true }),
+      GOVERNED_LOOPBACK_ERROR,
+    );
+  } finally {
+    rmSync(authHome, { recursive: true, force: true });
+  }
+});
+
 test("terminal chat confirms the selected company name before a turn", async () => {
   const client = new CompanyOsMcpClient({
     apiBase: "http://127.0.0.1:3847",

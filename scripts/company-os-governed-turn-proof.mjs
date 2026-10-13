@@ -204,7 +204,10 @@ async function hostClient() {
     ...process.env,
     HSM_COMPANY_OS_AUTH_HOME: resolve(process.env.HSM_COMPANY_OS_AUTH_HOME ?? process.env.HSMII_HOME ?? join(homedir(), ".hsmii")),
   };
-  return terminal.resolveTerminalChatClient(cli.defaultCliAuth(false), env, { requireCliSession: true });
+  return terminal.resolveTerminalChatClient(cli.defaultCliAuth(false), env, {
+    requireCliSession: true,
+    requireLocal: true,
+  });
 }
 
 async function runEvents(client, companyId, runId) {

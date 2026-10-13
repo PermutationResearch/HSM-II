@@ -434,7 +434,7 @@ test("a local CLI session refreshes against the host without using the Console p
       });
     },
   });
-  const access = await auth.access({ localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local-transport" }) });
+  const access = await auth.access({ requireLocal: true, localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local-transport" }) });
   assert.equal(access.apiBase, "http://127.0.0.1:3847");
   assert.equal(access.accessToken, "access-after");
   assert.equal(JSON.parse(store.value ?? "").refresh_token, "refresh-after");
@@ -505,6 +505,34 @@ test("terminal chat rejects loopback Company OS endpoints before refreshing cred
     await assert.rejects(auth.access({ requireRemote: true }), /non-loopback Company OS endpoint/);
   }
   assert.equal(requests, 0, "loopback endpoint must not receive a refresh request");
+});
+
+test("governed terminal chat rejects a remote CLI session before refreshing credentials", async () => {
+  const store = new MemoryCredentialStore();
+  // A live shared access token must not be handed out either.
+  storedSession(store, { access_token: "shared-access", access_expires_at: "2999-01-01T00:00:00Z" });
+  const before = store.value;
+  let requests = 0;
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => {
+      requests += 1;
+      return Response.json({});
+    },
+  });
+
+  for (const access of [
+    () => auth.access({ requireLocal: true, localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local" }) }),
+    () => auth.access({ requireLocal: true, rejectedAccessToken: "shared-access" }),
+  ]) {
+    await assert.rejects(
+      access(),
+      /^Error: Governed terminal chat requires a loopback Company OS CLI session\. Run `companyos login` against the local Company OS host\.$/,
+    );
+  }
+  assert.equal(requests, 0, "remote CLI credentials must not be rotated for a local governed run");
+  assert.equal(store.value, before, "the remote session credential is left untouched");
 });
 
 test("macOS keychain writes secrets through stdin rather than process arguments", async () => {
