@@ -13,7 +13,8 @@ test("real OpenUI parser admits the shared card, chart, metric and table fixture
   assert.equal(parsed.root.typeName, "Stack");
   const html = renderToStaticMarkup(createElement(Renderer, { response: fixture, library, toolProvider: null, publishObservability: false }));
   assert.match(html, /Quarterly revenue/);
-  assert.match(html, /<svg/);
+  assert.match(html, /oui-hbar-value">20</, "each bar shows its value");
+  assert.match(html, /oui-hbar-value">100</);
   assert.match(html, /View chart data/);
   assert.match(html, /\$120k/);
 });

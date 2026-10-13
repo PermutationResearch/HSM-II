@@ -53,7 +53,7 @@ test("real Console components stream and recover inside a network-isolated ifram
     await page.goto(`http://127.0.0.1:${server.address().port}/openui-fixture`);
     const frame = page.frameLocator('iframe[title="Agent-generated visual"]');
     await frame.getByRole("heading", { name: "Quarterly revenue" }).waitFor();
-    assert.equal(await frame.locator("svg").count(), 1);
+    assert.equal(await frame.getByRole("listitem", { name: /^Q[12]: / }).count(), 2, "each bar renders as a labeled row");
     assert.equal(await frame.getByText("$120k", { exact: true }).count(), 1);
     await frame.getByText("View chart data").click();
     assert.equal(await frame.getByRole("columnheader", { name: "Value" }).count(), 1);
@@ -148,7 +148,7 @@ test("actual Zeron host document renders the same OpenUI fixture in its nested s
     await page.setContent(document);
     const frame = page.frameLocator("iframe#visualization");
     await frame.getByRole("heading", { name: "Quarterly revenue" }).waitFor();
-    assert.equal(await frame.locator("svg").count(), 1);
+    assert.equal(await frame.getByRole("listitem", { name: /^Q[12]: / }).count(), 2, "each bar renders as a labeled row");
     assert.equal(await frame.getByText("$120k", { exact: true }).count(), 1);
     assert.equal(await frame.getByText("</script><script>parent.postMessage", { exact: false }).count(), 1);
     await page.waitForFunction(() => document.title.startsWith("zeron-visual-height:"));
