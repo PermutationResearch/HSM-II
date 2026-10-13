@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { orderPipeline } from "./pipeline-layout.mjs";
 const seats = z.number().int().min(1).max(100000);
 export const pricingSchema = z.object({
   title: z.string().max(8000),
@@ -93,4 +94,65 @@ export const spatialSchema = z.object({
   if (value.edges.some(link => !names.has(link.from) || !names.has(link.to) || link.from === link.to)) {
     context.addIssue({code: 'custom', message: 'Invalid edge'});
   }
+});
+
+// Pipeline: a read-only run view of a DAG, one row per step.
+export const pipelineStates = ["pending", "waiting", "running", "ok", "failed", "skipped"];
+const seconds = z.number().finite().min(0).max(1e7);
+const pipelineStep = z.object({
+  id: pointId,
+  label: z.string().min(1).max(120),
+  state: z.enum(pipelineStates),
+  branch: z.string().min(1).max(24).optional().describe("Condition that routes to this step, such as ok or mismatch"),
+  detail: z.string().min(1).max(40).optional().describe("Short progress text, such as 1K/1K or 0/3"),
+  progress: z.number().finite().min(0).max(1).optional().describe("Fraction complete from 0 to 1"),
+  startSeconds: seconds.optional(),
+  durationSeconds: seconds.optional(),
+}).strict();
+const pipelineEdge = z.object({from: pointId, to: pointId}).strict();
+export const pipelineSchema = z.object({
+  title: interactiveText,
+  steps: z.array(pipelineStep).min(1).max(60),
+  edges: z.array(pipelineEdge).max(120),
+  caption: interactiveText,
+}).strict().superRefine((value, context) => {
+  const names = new Set(value.steps.map(item => item.id));
+  if (names.size !== value.steps.length) context.addIssue({code: 'custom', message: 'Duplicate step'});
+  if (value.edges.some(link => !names.has(link.from) || !names.has(link.to) || link.from === link.to)) {
+    context.addIssue({code: 'custom', message: 'Invalid edge'});
+  } else if (!orderPipeline(value.steps, value.edges)) {
+    context.addIssue({code: 'custom', message: 'Pipeline edges must not form a cycle'});
+  }
+});
+
+// MemoryTree: the chat memory's view of its summary tree, one row per view line.
+export const memoryLineStates = ["built", "building", "waiting", "failed"];
+const count = z.number().int().min(0).max(1e9);
+const memoryLine = z.object({
+  first: count,
+  last: count,
+  level: z.number().int().min(0).max(52),
+  state: z.enum(memoryLineStates),
+  bytes: count.optional(),
+  summary: z.string().min(1).max(400).optional(),
+}).strict();
+export const memoryTreeSchema = z.object({
+  title: interactiveText,
+  messages: count.min(1),
+  viewBytes: count,
+  viewLimit: z.number().int().min(1).max(1e9),
+  lines: z.array(memoryLine).min(1).max(800),
+  caption: interactiveText,
+}).strict().superRefine((value, context) => {
+  // A view is a tiling of tree nodes: node (l, i) covers [i·2^l, (i+1)·2^l).
+  let next = 0;
+  for (const line of value.lines) {
+    const span = 2 ** line.level;
+    if (line.first !== next || line.last - line.first + 1 !== span || line.first % span !== 0) {
+      context.addIssue({code: 'custom', message: 'Memory lines must tile the log with aligned tree nodes'});
+      return;
+    }
+    next = line.last + 1;
+  }
+  if (next !== value.messages) context.addIssue({code: 'custom', message: 'Memory lines must cover every message'});
 });
