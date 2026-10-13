@@ -187,9 +187,14 @@ test("an elicitation answer leaves the run metadata to Company OS", () => {
     "utf8",
   );
   const admission = readFileSync(resolve(ROOT, "../../src/company_os/http_ops.rs"), "utf8");
-  const start = route.indexOf('if (kind === "elicitation") {');
-  const end = route.indexOf("const runRes = await fetch(", start);
-  assert.ok(start >= 0 && end > start, "the elicitation branch returns before the approval flow");
+  const start = route.indexOf("async function relayElicitationResponse(");
+  const end = route.indexOf("async function decideInteraction(", start);
+  assert.ok(start >= 0 && end > start, "elicitations have their own relay");
+  assert.match(
+    route.slice(end),
+    /if \(kind === "elicitation"\) \{\s*return relayElicitationResponse\(/,
+    "an elicitation returns through its relay before the approval flow",
+  );
   const elicitation = route.slice(start, end);
   // The host admits only a human owner or admin, so the signed-in session's
   // principal must ride on the upstream call.
@@ -199,8 +204,8 @@ test("an elicitation answer leaves the run metadata to Company OS", () => {
   assert.doesNotMatch(elicitation, /PATCH|pending_interactions|loop_state:/);
   assert.doesNotMatch(
     route.slice(end),
-    /\/interactions\/|kind === "elicitation"/,
-    "the PATCH-backed approval flow must not handle elicitations",
+    /\/interactions\//,
+    "the PATCH-backed approval flow must not call the elicitation route",
   );
   // The host settles the run in its own transaction and receipts it.
   assert.match(controller, /"run_elicitation_dispatch_claimed"/);

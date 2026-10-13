@@ -104,6 +104,54 @@ export async function POST(req: NextRequest) {
   );
 }
 
+async function relayElicitationResponse({
+  companyId,
+  runId,
+  interaction,
+  action,
+  responseText,
+}: InteractionRequest): Promise<NextResponse> {
+  const resumeToken = interaction.resume_token;
+  // Company OS owns the whole elicitation answer: it admits only a human
+  // owner or admin, claims the pending item once, calls the executor, and
+  // settles the run metadata with receipts. The Console only relays the
+  // decision and the host's answer; it never rewrites the run itself.
+  let res: Response;
+  try {
+    res = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}/interactions/${encodeURIComponent(resumeToken)}/respond`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: action === "reject" ? "decline" : "accept",
+          response_text: action === "respond" || responseText.trim() ? responseText.trim() : null,
+        }),
+      },
+    );
+  } catch (e) {
+    return NextResponse.json(
+      { error: warningMessage("elicitation response", e instanceof Error ? e : String(e)) },
+      { status: 502 },
+    );
+  }
+  const result = asObject(await res.json().catch(() => null));
+  if (!res.ok) {
+    return NextResponse.json(
+      result ?? { error: `elicitation response failed with ${res.status}` },
+      { status: res.status },
+    );
+  }
+  return NextResponse.json({
+    ...result,
+    ok: true,
+    action,
+    kind: "elicitation",
+    run_id: runId,
+    warnings: [],
+  });
+}
+
 async function decideInteraction({
   companyId,
   runId,
@@ -115,44 +163,7 @@ async function decideInteraction({
   const resumeToken = interaction.resume_token;
 
   if (kind === "elicitation") {
-    // Company OS owns the whole elicitation answer: it admits only a human
-    // owner or admin, claims the pending item once, calls the executor, and
-    // settles the run metadata with receipts. The Console only relays the
-    // decision and the host's answer; it never rewrites the run itself.
-    let res: Response;
-    try {
-      res = await fetch(
-        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}/interactions/${encodeURIComponent(resumeToken)}/respond`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: action === "reject" ? "decline" : "accept",
-            response_text: action === "respond" || responseText.trim() ? responseText.trim() : null,
-          }),
-        },
-      );
-    } catch (e) {
-      return NextResponse.json(
-        { error: warningMessage("elicitation response", e instanceof Error ? e : String(e)) },
-        { status: 502 },
-      );
-    }
-    const result = asObject(await res.json().catch(() => null));
-    if (!res.ok) {
-      return NextResponse.json(
-        result ?? { error: `elicitation response failed with ${res.status}` },
-        { status: res.status },
-      );
-    }
-    return NextResponse.json({
-      ...result,
-      ok: true,
-      action,
-      kind,
-      run_id: runId,
-      warnings: [],
-    });
+    return relayElicitationResponse({ companyId, runId, interaction, action, responseText });
   }
 
   const runRes = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`);
