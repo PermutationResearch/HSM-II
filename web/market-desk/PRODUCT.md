@@ -7,6 +7,24 @@ desk that remembers their mistakes. Nothing in it signs, sends or places an orde
 so they are fine for personal and internal use. Replace the design and names before any public release, and keep
 "Robinhood" out of the product name.
 
+## One command
+
+```sh
+cd web/market-desk
+./desk setup        # what is missing, and the command that fixes each item (changes nothing)
+./desk              # today: what changed, what waits for you, drafts to review, data health
+./desk research     # the research agent proposes ideas
+./desk decide       # you accept, reject or skip each proposal, one question at a time
+./desk postmortem   # the post-mortem agent drafts reviews of closed calls
+./desk review       # you confirm the mistake tags you agree with
+./desk help         # the list; anything else (show, scorecard, close, tag, ...) goes to council-cli.mjs
+```
+
+`npm run desk -- <command>` does the same. Both agents run as `claude -p` in `dontAsk` mode, so any tool not on
+their list is refused without a prompt. Each job gets only its own `council-cli.mjs` commands, writes only under
+`runtime/agent-runs/`, and may call only the exact read-only Market Desk MCP tools in `DESK_READ_TOOLS`. Set
+`DESK_MCP_URL` (and `DESK_MCP_TOKEN`) to give them that endpoint. Sign `claude` in once in a terminal first.
+
 ## The pieces
 
 | Part | Path | Runtime | Listens | Role |
@@ -78,6 +96,20 @@ The result is a proposed call at most. You decide in the CLI, and only you place
 **Running it.** Prerequisites: `npm ci` in `web/market-desk`, the harness collecting (`node harness-runner.mjs run`),
 and the Market Desk MCP connected to the Claude client that runs the brief. Then run the brief as a daily scheduled
 Claude task, for example in the Claude app. It is not scheduled yet.
+
+## The post-mortem agent
+
+When an accepted call closes, `./desk postmortem` runs `agents/post-mortem.md`. The agent reads the call as decided
+(`postmortem-context`): thesis, falsifier, debate, your pre-mortem, the result, the price excursions while held, and
+the symbol's observations. It drafts what happened, whether your pre-mortem came true, a lesson, and suggested
+mistake tags. The gate (`council-postmortem.mjs`) enforces the rules:
+
+- Each suggested tag cites observations about that symbol from the call's window, or the call's own evidence.
+- The agent cannot tag, confirm, or restate prices or the result.
+- Each call gets one post-mortem, and a dismissed draft is not redrafted.
+
+A suggestion becomes a mistake tag, and so a checklist item on your next call for that symbol or rule, only when you
+confirm it in `./desk review`.
 
 ## The owner's daily loop
 

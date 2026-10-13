@@ -15,6 +15,12 @@
 //   node council-cli.mjs symbols [--hours 24]        symbols with recent quotes in the harness store
 //   node council-cli.mjs evidence --symbol NVDA [--hours 24]   observations with the ids a claim must cite
 //   node council-cli.mjs ingest <proposals.json>      a research run's proposals, through council-intake.mjs
+// For a post-mortem agent (drafts only; the owner confirms):
+//   node council-cli.mjs postmortems-pending            accepted, closed calls with no draft yet
+//   node council-cli.mjs postmortem-context <call id>   the call as decided, its outcome, and market observations
+//   node council-cli.mjs postmortem-ingest <drafts.json>
+// Owner review of drafts:
+//   node council-cli.mjs drafts | confirm <draft id> --tags a,b [--note "<text>"] | dismiss <draft id> [--reason "<text>"]
 // Options: --store <path> (default runtime/harness.sqlite)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -22,6 +28,7 @@ import { DEFAULT_HARNESS_CONFIG } from './harness-config.mjs';
 import { openHarnessStore } from './harness-store.mjs';
 import { createCouncil, buildFacts, MISTAKE_TAGS } from './harness-council.mjs';
 import { ingestProposals } from './council-intake.mjs';
+import { createPostmortems } from './council-postmortem.mjs';
 
 const ELIGIBILITY_KEY = 'council_eligibility', LAST_BRIEF_KEY = 'council_last_brief_at';
 const EVIDENCE_KINDS = ['quote', 'pool', 'momentum', 'thelma'];
@@ -51,6 +58,7 @@ export function runCouncilCli(argv, { store, now = () => Date.now() / 1000 }) {
   const { positional, options } = parseArgs(rest);
   const council = createCouncil(store, { eligibility: store.getState(ELIGIBILITY_KEY, { jurisdiction: null, status: 'unknown' }) });
   const at = now();
+  const postmortems = createPostmortems(store, council);
   switch (command) {
     case 'brief': {
       const since = store.getState(LAST_BRIEF_KEY, 0);
@@ -118,6 +126,19 @@ export function runCouncilCli(argv, { store, now = () => Date.now() / 1000 }) {
       if (!positional[0]) throw new Error('usage: ingest <proposals.json>');
       return ingestProposals(store, council, JSON.parse(readFileSync(positional[0], 'utf8')), { at });
     }
+    case 'postmortems-pending': return postmortems.pending();
+    case 'postmortem-context': return postmortems.context(callId(positional[0]), at);
+    case 'postmortem-ingest': {
+      if (!positional[0]) throw new Error('usage: postmortem-ingest <drafts.json>');
+      return postmortems.ingest(JSON.parse(readFileSync(positional[0], 'utf8')), { at });
+    }
+    case 'drafts': return postmortems.drafts();
+    case 'confirm': {
+      const tags = options.tags === undefined ? null : options.tags.split(',').map(t => t.trim()).filter(Boolean);
+      if (tags === null) throw new Error('--tags is required: a comma list of suggested tags, or "" for none');
+      return postmortems.confirm(callId(positional[0]), { tags, note: options.note ?? '', at });
+    }
+    case 'dismiss': return postmortems.dismiss(callId(positional[0]), { at, reason: options.reason ?? '' });
     default: throw new Error(`unknown command ${command ?? '(none)'}; see the usage at the top of council-cli.mjs`);
   }
 }
