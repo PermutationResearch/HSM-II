@@ -47,6 +47,12 @@ test("Rust inventory validates version and the cleanup command contract", () => 
   assert.throws(() => parseRustSpaceReport({...storage,cleanup:{available:true}}), /cleanup.command/);
   assert.throws(() => parseRustSpaceReport({...storage,available:true}), /workspace/);
 });
+test("Rust inventory carries a capped scan's lower-bound cleanup estimate and drops unknown labels", () => {
+  const cleanup = {available:false,reason:"busy",estimated_bytes:4096};
+  assert.equal(parseRustSpaceReport({...storage,cleanup:{...cleanup,estimate:"lower_bound"}}).cleanup.estimate, "lower_bound");
+  assert.equal(parseRustSpaceReport({...storage,cleanup:{...cleanup,estimate:"exact"}}).cleanup.estimate, "exact");
+  assert.equal(parseRustSpaceReport({...storage,cleanup:{...cleanup,estimate:"guess"}}).cleanup.estimate, undefined);
+});
 test("HTTP decoding rejects malformed success and preserves server error messages", async () => {
   assert.deepEqual(await readInventoryResponse(new Response('{"executions":[]}')), {executions:[]});
   await assert.rejects(readInventoryResponse(new Response("[]")), /JSON object/);
