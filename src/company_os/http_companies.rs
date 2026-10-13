@@ -1036,13 +1036,38 @@ async fn delete_company(
         super::work_package_governance::SCOPE_ANY,
     )
     .await?;
-    let (actor, _) = revalidate_mutation_admission_tx(
+    let (actor, governance) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_ANY,
     )
     .await?;
+    // Deleting a company erases its data and stored bytes for good. Only an
+    // owner/admin may do it: an active human owner/admin membership or the
+    // operator's owner/admin principal, on the presented token. Model-driven
+    // agents, workers, members and viewers are refused (audit R2).
+    let token_id = governance
+        .get("principal_token_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    let holds_owner_authority = match token_id {
+        Some(token_id) => super::http_ops::principal_holds_owner_authority_tx(
+            &mut tx, company_id, token_id, &actor,
+        )
+        .await
+        .map_err(db_err_json)?,
+        None => false,
+    };
+    if !holds_owner_authority {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "only a company owner or admin can delete a company",
+                "code": "owner_or_admin_required",
+            })),
+        ));
+    }
     let row: Option<(String,)> = sqlx::query_as("SELECT slug FROM companies WHERE id = $1")
         .bind(company_id)
         .fetch_optional(&mut *tx)

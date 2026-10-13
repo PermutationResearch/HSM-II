@@ -121,6 +121,45 @@ async fn send(pool: &PgPool, request: Request<Body>) -> (StatusCode, Value) {
     (status, body)
 }
 
+/// A worker company agent with a principal token and a tools delegation: an
+/// admitted mutation principal that holds no owner/admin authority.
+async fn worker_agent_token(pool: &PgPool, company_id: Uuid, name: &str) -> String {
+    let agent_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+    )
+    .bind(company_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("worker agent");
+    let token = format!("hsmp_{}_agent", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+    )
+    .bind(company_id)
+    .bind(name)
+    .bind(super::work_package_governance::hash_principal_token(&token))
+    .bind(agent_id)
+    .execute(pool)
+    .await
+    .expect("worker token");
+    sqlx::query(
+        r#"INSERT INTO company_delegations
+           (company_id,grantor,grantee,action_scope,expires_at,
+            grantor_kind,grantor_id,grantee_kind,grantee_id)
+           SELECT $1,name,$2,'company_os:tools',now()+interval '1 hour',
+                  'company_agent',id,'company_agent',$3
+             FROM company_agents WHERE company_id=$1 AND role='owner' LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(name)
+    .bind(agent_id)
+    .execute(pool)
+    .await
+    .expect("tools delegation");
+    token
+}
+
 async fn delete_company(pool: &PgPool, company: &TestCompany) -> (StatusCode, Value) {
     send(
         pool,
@@ -399,6 +438,35 @@ async fn company_deletion_queues_erasure_and_drains_it_after_commit(pool: PgPool
     )
     .await;
     seed_workbench_helper(&pool, company.id).await;
+
+    // An admitted agent without owner/admin authority cannot delete the company.
+    let worker = worker_agent_token(&pool, company.id, "delete-worker").await;
+    let (status, body) = send(
+        &pool,
+        request(
+            Method::DELETE,
+            &format!(
+                "/api/company/companies/{}?confirm_slug={}",
+                company.id, company.slug
+            ),
+            Some(&worker),
+            Some(company.id),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "owner_or_admin_required", "{body}");
+    let still_there: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id=$1)")
+            .bind(company.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        still_there,
+        "a refused deletion leaves the company in place"
+    );
 
     let (status, body) = delete_company(&pool, &company).await;
     assert_eq!(status, StatusCode::OK, "{body}");
