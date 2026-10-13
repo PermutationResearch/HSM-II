@@ -25,7 +25,12 @@ elif [ -f "$branch_hook" ]; then
 fi
 
 branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo 'this commit')
+if [ -f "$branch_hook" ]; then
+  reason="predates the local check gate"
+else
+  reason="has no .githooks/$hook"
+fi
 printf '%s\n' \
-  "[$hook] $branch predates the local check gate, so its $hook checks are skipped." \
+  "[$hook] $branch $reason, so its $hook checks are skipped." \
   "[$hook] Merge origin/main into $branch to get them. Do not use --no-verify." >&2
 exit 0

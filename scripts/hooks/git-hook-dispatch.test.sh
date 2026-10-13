@@ -52,7 +52,13 @@ echo change > "$WORK/legacy-wt/file"
 g -C "$WORK/legacy-wt" add file
 g -C "$WORK/legacy-wt" commit -q -m 'legacy change' 2> "$WORK/legacy.err" || fail 'legacy branch commit was refused'
 [ ! -e "$WORK/legacy-ran" ] || fail 'the legacy advisory pre-commit still ran'
+grep -q 'legacy predates the local check gate' "$WORK/legacy.err" || fail "missing legacy reason: $(cat "$WORK/legacy.err")"
 grep -q 'Merge origin/main into legacy' "$WORK/legacy.err" || fail "missing upgrade message: $(cat "$WORK/legacy.err")"
+
+# A hook the branch does not have is skipped with that reason, not the legacy one.
+(cd "$WORK/legacy-wt" && sh "$(git rev-parse --git-common-dir)/hsm-hooks/pre-push" origin x </dev/null) 2> "$WORK/push.err" \
+  || fail 'a missing branch hook must not block'
+grep -q 'legacy has no .githooks/pre-push' "$WORK/push.err" || fail "wrong missing-hook reason: $(cat "$WORK/push.err")"
 
 # Gated main checkout: the branch's own pre-commit still runs and still blocks.
 touch "$repo/BLOCK"
