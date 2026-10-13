@@ -766,6 +766,7 @@ pub(crate) async fn execute_catalog_tool(
     tool_key: &str,
     args: Value,
     mut flow: Value,
+    run_capability_grant: Option<Uuid>,
     source_kind_hint: Option<&str>,
     required_scope: &str,
 ) -> Result<(StatusCode, Json<Value>), HttpError> {
@@ -783,6 +784,23 @@ pub(crate) async fn execute_catalog_tool(
         });
     let source_kind_hint = source_kind_hint.unwrap_or("executor_mcp");
     let requested_key = requested_idempotency_key(&flow, &args);
+    // Review R10: the effect's run comes from verified evidence, never from
+    // `flow.run_id`. An in-process worker lease (re-validated live) outranks
+    // the HTTP lease assertion, mirroring the lease owner chosen below.
+    let in_process_lease_run = match super::worker_environment_lease::current_context() {
+        Some(context)
+            if context.owner.company_id == company_id
+                && context.validate_active().await.is_ok() =>
+        {
+            Some(context.owner.run_id)
+        }
+        _ => None,
+    };
+    let run_evidence = super::governed_effect::AuthenticatedRunEvidence {
+        run_capability_grant,
+        worker_lease: in_process_lease_run
+            .or_else(|| asserted_worker_lease.as_ref().map(|claims| claims.run_id)),
+    };
     let prepared = super::governed_effect::prepare_catalog_effect(
         pool,
         headers,
@@ -791,6 +809,7 @@ pub(crate) async fn execute_catalog_tool(
         tool_key,
         &args,
         &flow,
+        run_evidence,
         required_scope,
         effect_hint_for_source(source_kind_hint),
         "integration_executor_auto",

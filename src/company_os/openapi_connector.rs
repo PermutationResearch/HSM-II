@@ -605,6 +605,7 @@ async fn execute_openapi_tool(
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    bound: Option<Extension<super::run_capability_actions::VerifiedBoundMcpContext>>,
     Json(body): Json<ExecuteBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -642,6 +643,12 @@ async fn execute_openapi_tool(
         &tk,
         args,
         json!({"idempotency_key":body.idempotency_key}),
+        super::governed_effect::AuthenticatedRunEvidence::from_request(
+            company_id,
+            bound.as_ref().map(|Extension(bound)| bound),
+            None,
+        )?
+        .run_capability_grant,
     )
     .await?;
     Ok(Json(response))
@@ -658,6 +665,7 @@ pub async fn execute_governed_http_tool(
     tool_key: &str,
     args: Value,
     flow: Value,
+    run_capability_grant: Option<Uuid>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     super::integration_executor::execute_catalog_tool(
         pool,
@@ -667,6 +675,7 @@ pub async fn execute_governed_http_tool(
         tool_key,
         args,
         flow,
+        run_capability_grant,
         Some("openapi_http"),
         super::work_package_governance::SCOPE_OPENAPI,
     )
@@ -2927,6 +2936,7 @@ mod security_tests {
                     &tool_key,
                     args.clone(),
                     json!({}),
+                    None,
                 ),
             )
             .await
