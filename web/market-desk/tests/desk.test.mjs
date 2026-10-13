@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer as netServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openHarnessStore } from '../harness-store.mjs';
 import { createCouncil } from '../harness-council.mjs';
@@ -142,5 +146,57 @@ function world() {
   const help = spawnSync(fileURLToPath(new URL('../desk', import.meta.url)), ['help'], { encoding: 'utf8', cwd: '/' });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /One command for the Market Desk/);
+}
+// Research at Level 1+: positions go to the agent as an unverified context file; a failure never blocks the run.
+{
+  const w = world();
+  w.fakeAgents.research = () => ({ status: 0, output: 'ok' });
+  const portfolio = async () => ({ source: 'robinhood:get_equity_positions', verified: false, as_of: T0, positions: [{ symbol: 'NVDA', quantity: 3, market_value: 540 }] });
+  await runDesk(['research'], { ...w.opts, portfolio });
+  const file = fileURLToPath(new URL('../runtime/agent-runs/portfolio-research-2027-01-15.json', import.meta.url));
+  assert.ok(existsSync(file));
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).positions, [{ symbol: 'NVDA', quantity: 3, market_value: 540 }]);
+  assert.match(w.calls[0].prompt, /portfolio-research-2027-01-15\.json .*Never cite it as evidence/s);
+  rmSync(file);
+  const failing = world();
+  failing.fakeAgents.research = () => ({ status: 0, output: 'ok' });
+  await runDesk(['research'], { ...failing.opts, portfolio: async () => { throw new Error('signed out'); } });
+  assert.ok(failing.lines.some(l => l.startsWith('Portfolio context unavailable (signed out)')));
+  assert.equal(failing.calls.length, 1, 'research still ran');
+  assert.doesNotMatch(failing.calls[0].prompt, /Portfolio context \(Level 1/);
+}
+
+// connections prints the state without touching Robinhood.
+{
+  const w = world();
+  const s = await runDesk(['connections'], w.opts);
+  assert.equal(s.level, 0);
+  assert.ok(w.lines.includes('Robinhood: not connected'));
+}
+
+// ./desk ui serves the Connect page on 127.0.0.1 with a launch token in the printed link.
+{
+  const port = await new Promise(resolve => { const srv = netServer(); srv.listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const dir = mkdtempSync(join(tmpdir(), 'desk-ui-'));
+  const child = spawn(fileURLToPath(new URL('../desk', import.meta.url)), ['ui', '--no-open', '--port', String(port)],
+    { env: { ...process.env, MARKET_DESK_STORE: join(dir, 'harness.sqlite'), MARKET_DESK_SECRETS: 'file' } });
+  try {
+    const link = await new Promise((resolve, reject) => {
+      let out = '';
+      child.stdout.on('data', c => { out += c; const m = /Open: (\S+)/.exec(out); if (m) resolve(m[1]); });
+      child.on('exit', code => reject(new Error(`ui exited ${code}`)));
+      setTimeout(() => reject(new Error(`no link printed: ${out}`)), 10_000);
+    });
+    assert.match(link, new RegExp(`^http://127\\.0\\.0\\.1:${port}/\\?t=[0-9a-f]{48}$`));
+    const page = await fetch(link);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Connect your AI/);
+    const state = await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { 'x-desk-token': new URL(link).searchParams.get('t') } });
+    assert.equal((await state.json()).level, 0);
+  } finally {
+    child.kill('SIGINT');
+    await new Promise(r => child.once('exit', r));
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 console.log('desk tests passed');

@@ -1,6 +1,17 @@
 # Connecting your AI to Robinhood or a wallet: flow and policy (2026-10-13)
 
-Status: design. Not built. Facts about Robinhood come from "Onboarding an external agent" and "Trading with your
+Status: **built 2026-10-13** as the web page `./desk ui` (Robinhood Levels 0-3, wallet W0-W1). W2 is not built; see below. The live Robinhood sign-in has not been completed yet: OAuth discovery against the real endpoint works, and the rest is tested against a local fake.
+
+## What changed from the first design
+
+- **The desk's own code makes every Robinhood call, never an agent.** Approval checks, previews and staging are deterministic code in `desk-connect.mjs`, with no LLM in the order path. Agents never get Robinhood tools. At Level 1 and above, the research agent gets a positions summary as an unverified context file, with no account numbers.
+- **The sign-in token lives on this Mac only**, in the macOS Keychain (`secret-store.mjs`), never on a server. This replaces "tokens stay in the user's AI client". The Claude Code permission profile in step 7 is no longer needed, because no agent holds Robinhood tools.
+- The page is a separate local server (`desk-server.mjs`). It listens on 127.0.0.1:8776 (override with `MARKET_DESK_PORT`) with a per-launch token, Host and Origin checks, a strict CSP, and an OAuth callback bound by single-use state. The public data server never sees brokerage data.
+- **W2 (unsigned wallet transactions) is not built.** No swap-router address on Robinhood Chain has been verified (the research note lists factories, quoters and Multicall, not a router). Market Desk does not guess contract addresses that users would sign against.
+
+Original design follows.
+
+Status at design time: design. Not built. Facts about Robinhood come from "Onboarding an external agent" and "Trading with your
 agent" (fetched 2026-10-13; see `ROBINHOOD_AGENT_TOOLS.md`). Items marked **verify** must be confirmed before building.
 
 ## The problem in one paragraph

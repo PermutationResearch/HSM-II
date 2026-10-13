@@ -6,6 +6,8 @@
 //   ./desk decide [id]     walk through pending proposals: accept, reject or skip, one question at a time
 //   ./desk postmortem      the post-mortem agent drafts reviews of closed calls and suggests mistake tags
 //   ./desk review [id]     walk through drafts: confirm the tags you agree with, or dismiss
+//   ./desk ui              open the Connect page: Robinhood levels, staged orders, wallet (this Mac only)
+//   ./desk connections     what is connected, at which level, and any policy alerts
 //   ./desk where           where your journal and its backups live
 //   ./desk backup          a verified snapshot now (./desk also takes one a day)
 //   ./desk migrate-store [--from <path>]   move an older journal into ~/.market-desk (stop the collector first)
@@ -23,6 +25,9 @@ import { openHarnessStore } from './harness-store.mjs';
 import { createCouncil } from './harness-council.mjs';
 import { createPostmortems } from './council-postmortem.mjs';
 import { runCouncilCli } from './council-cli.mjs';
+import { createConnections } from './desk-connect.mjs';
+import { createDeskServer, brokerFromSecrets, DEFAULT_PORT } from './desk-server.mjs';
+import { createSecretStore } from './secret-store.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const BACKUP_EVERY_S = 20 * 3600;
@@ -120,7 +125,7 @@ function showCall(c, print) {
 
 /** Runs one desk command. `ask(question)` returns the owner's answer; `print` writes a line. */
 export async function runDesk(argv, { store, now = () => Date.now() / 1000, print = console.log, ask, runAgent = defaultRunAgent, env = process.env,
-  home = null, storePath = null } = {}) {
+  home = null, storePath = null, portfolio = null } = {}) {
   const [command = 'today', ...rest] = argv;
   const at = now();
   const eligibility = store.getState(ELIGIBILITY_KEY, { jurisdiction: null, status: 'unknown' });
@@ -175,7 +180,19 @@ export async function runDesk(argv, { store, now = () => Date.now() / 1000, prin
         return { ran: false };
       }
       const runId = `research-${day(at)}`;
-      const prompt = `${readFileSync(join(ROOT, AGENT_JOBS.research.brief), 'utf8')}\n\nToday's run_id is ${runId}.`;
+      let prompt = `${readFileSync(join(ROOT, AGENT_JOBS.research.brief), 'utf8')}\n\nToday's run_id is ${runId}.`;
+      if (portfolio) {
+        try {
+          const ctx = await portfolio();
+          if (ctx) {
+            const file = `runtime/agent-runs/portfolio-${runId}.json`;
+            mkdirSync(join(ROOT, 'runtime', 'agent-runs'), { recursive: true });
+            writeFileSync(join(ROOT, file), JSON.stringify(ctx, null, 1));
+            prompt += `\n\nPortfolio context (Level 1, unverified): ${file} lists the owner's Robinhood positions. Use it to avoid doubling up and to note concentration. Never cite it as evidence.`;
+            print(`Portfolio context: ${ctx.positions.length} position(s) shared with the agent as unverified context.`);
+          }
+        } catch (failure) { print(`Portfolio context unavailable (${failure.message}); researching without it.`); }
+      }
       print(`Research agent running (${runId}). It proposes; you decide.`);
       const result = runAgent('research', { prompt, env });
       reportAgent(result, print);
@@ -272,6 +289,19 @@ export async function runDesk(argv, { store, now = () => Date.now() / 1000, prin
       return {};
     }
 
+    case 'connections': {
+      const s = createConnections(store, { now }).state();
+      const names = ['Market data', 'See my portfolio', 'Preview orders', 'Stage orders for my approval'];
+      print(`Level ${s.level}: ${names[s.level]}`);
+      print(`Robinhood: ${s.robinhood?.verified_at ? `connected, checked ${new Date(s.robinhood.verified_at * 1000).toISOString()}` : 'not connected'}`);
+      if (s.robinhood?.approvals) print(`Trade approvals: ${s.robinhood.approvals.on ? 'ON' : 'OFF or unreadable'} (checked ${new Date(s.robinhood.approvals.checked_at * 1000).toISOString()})`);
+      print(`Wallet: ${s.wallet ? `${s.wallet.address} (${s.wallet.level === 'W1' ? 'proven yours' : 'watch only'})` : 'none'}`);
+      print(`Limits: $${s.limits.max_order_usd} per order, $${s.limits.max_daily_staged_usd} per day`);
+      for (const b of s.breaches ?? []) print(`! Policy alert ${new Date(b.at * 1000).toISOString()}: ${b.note} (call #${b.call_id})`);
+      print('Change any of this with: ./desk ui');
+      return s;
+    }
+
     case 'where': {
       const info = { journal: storePath, home, backups: home ? join(home, 'backups') : null,
         external_backups: env.MARKET_DESK_BACKUP_DIR ?? null, last_backup_at: store.getState('desk_last_backup_at', null),
@@ -299,7 +329,7 @@ export async function runDesk(argv, { store, now = () => Date.now() / 1000, prin
 
 async function main(argv) {
   const option = name => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : null; };
-  const args = argv.filter((a, i) => !['--store', '--from'].includes(a) && !['--store', '--from'].includes(argv[i - 1]));
+  const args = argv.filter((a, i) => !['--store', '--from', '--port', '--no-open'].includes(a) && !['--store', '--from', '--port'].includes(argv[i - 1]));
   if (args[0] === 'help') { console.log(helpText()); return; }
   if (args[0] === 'migrate-store') {
     // Runs before any journal is opened: it is how a legacy journal reaches the per-user home.
@@ -317,9 +347,21 @@ async function main(argv) {
   catch (failure) { console.error(`desk: ${failure.message}`); process.exitCode = 2; return; }
   const store = openHarnessStore(storePath);
   const home = option('store') || process.env.MARKET_DESK_STORE ? dirname(storePath) : deskHome();
+  const secrets = createSecretStore({ home, ...(process.env.MARKET_DESK_SECRETS ? { kind: process.env.MARKET_DESK_SECRETS } : {}) });
+  if (args[0] === 'ui') {
+    const port = Number(option('port') ?? DEFAULT_PORT);
+    const ui = createDeskServer({ store, secrets, port });
+    try { await ui.listen(); } catch (failure) { console.error(`desk: could not start on port ${port} (${failure.code ?? failure.message}); try --port <n>`); store.close(); process.exitCode = 2; return; }
+    console.log(`Market Desk Connect is running on this Mac only.\nOpen: ${ui.url}\nStop with Ctrl-C.`);
+    if (process.platform === 'darwin' && !argv.includes('--no-open')) spawnSync('open', [ui.url]);
+    const stop = async () => { await ui.close(); store.close(); process.exit(0); };
+    process.on('SIGINT', stop); process.on('SIGTERM', stop);
+    return;
+  }
+  const portfolio = async () => { const broker = brokerFromSecrets({ secrets }); return broker ? createConnections(store, { broker }).portfolioContext() : null; };
   const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : null;
   try {
-    await runDesk(args, { store, ask: rl ? q => rl.question(q) : undefined, home, storePath });
+    await runDesk(args, { store, ask: rl ? q => rl.question(q) : undefined, home, storePath, portfolio });
   } catch (failure) {
     console.error(`desk: ${failure.message}`);
     process.exitCode = 2;

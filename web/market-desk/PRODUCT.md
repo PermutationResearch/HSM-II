@@ -17,6 +17,8 @@ cd web/market-desk
 ./desk decide       # you accept, reject or skip each proposal, one question at a time
 ./desk postmortem   # the post-mortem agent drafts reviews of closed calls
 ./desk review       # you confirm the mistake tags you agree with
+./desk ui           # the Connect page: link Robinhood (levels 0-3) and a wallet, stage orders for in-app approval
+./desk connections  # what is connected, at which level, and any policy alerts
 ./desk help         # the list; anything else (show, scorecard, close, tag, ...) goes to council-cli.mjs
 ```
 
