@@ -1,0 +1,3 @@
+#!/bin/sh
+# Market Desk: one command. Run ./desk help for the list.
+exec node "$(dirname "$0")/desk.mjs" "$@"

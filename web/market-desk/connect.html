@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Connect your AI · Market Desk</title>
+  <link rel="stylesheet" href="/connect.css">
+  <script src="/connect.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true">MD</span><span>Market Desk</span></div>
+    <span class="local"><span class="dot" aria-hidden="true"></span>On this Mac only</span>
+  </header>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="breach" id="breach" role="alert" hidden></div>
+
+  <main>
+    <section class="hero" id="hero">
+      <h1>Connect your AI</h1>
+      <p class="sub">Your AI does the research. You make every decision. Nothing is bought until you tap in Robinhood.</p>
+      <button class="cta" id="hero-connect" type="button">Sign in with Robinhood</button>
+    </section>
+
+    <section aria-labelledby="connections-title">
+      <h2 class="section" id="connections-title">Connections</h2>
+      <ul class="list" id="connections"></ul>
+    </section>
+
+    <section aria-labelledby="services-title">
+      <h2 class="section" id="services-title">Services</h2>
+      <div id="services"></div>
+    </section>
+
+    <section aria-labelledby="orders-title">
+      <h2 class="section" id="orders-title">Orders for your approval</h2>
+      <div id="orders"></div>
+    </section>
+
+    <section aria-labelledby="activity-title">
+      <h2 class="section" id="activity-title">Activity</h2>
+      <p class="fine">Every call the desk makes to Robinhood. Replies are not stored, only a fingerprint of each one.</p>
+      <ol class="timeline" id="activity"></ol>
+    </section>
+  </main>
+
+  <dialog class="sheet" id="sheet" aria-labelledby="sheet-title">
+    <div id="sheet-body"></div>
+  </dialog>
+
+  <noscript><p class="fine">Market Desk needs JavaScript for this page.</p></noscript>
+</body>
+</html>

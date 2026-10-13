@@ -118,3 +118,10 @@ max_per_minute = 20
 # min_stake = "<tokens>"
 # scopes = ["read", "stream", "mcp"]
 # requests_per_minute = 600
+
+# One endpoint for the Market Desk: front the Robinhood Chain / Hyperliquid data service (web/market-desk)
+# so /mcp lists its tools and /v1/chain/* proxies its /api/*, behind this server's auth. Keep that service on loopback.
+# [gateway]
+# trenches_url = "http://127.0.0.1:8123"
+# timeout_ms = 30000
+# tools_ttl_secs = 60
