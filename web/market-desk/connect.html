@@ -2,105 +2,48 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Connect your AI · Market Desk</title>
   <link rel="stylesheet" href="/connect.css">
   <script src="/connect.js" defer></script>
 </head>
 <body>
-  <header class="top">
-    <div>
-      <p class="eyebrow">Market Desk · on this Mac only</p>
-      <h1>Connect your AI</h1>
-    </div>
-    <div class="badge" id="level-badge" aria-live="polite">Level 0 · Market data</div>
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true">MD</span><span>Market Desk</span></div>
+    <span class="local"><span class="dot" aria-hidden="true"></span>On this Mac only</span>
   </header>
 
-  <p class="notice" id="notice" role="status" hidden></p>
-  <p class="alert" id="breach" role="alert" hidden></p>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="breach" id="breach" role="alert" hidden></div>
 
   <main>
-    <section class="card" aria-labelledby="rh-title">
-      <h2 id="rh-title">Robinhood</h2>
-      <div id="rh-consent">
-        <p class="lead">Read this before you connect. It takes a minute and you can undo it at any time.</p>
-        <div class="two">
-          <div>
-            <h3>Your AI will be able to <strong>see</strong></h3>
-            <ul>
-              <li>All your Robinhood accounts, including account numbers</li>
-              <li>Your positions and balances</li>
-              <li>Your past orders</li>
-            </ul>
-            <p class="small">Robinhood does not let us limit what can be seen. Market Desk limits what is <em>used</em>: agents only ever get a summary of your positions, never account numbers.</p>
-          </div>
-          <div>
-            <h3>Your AI will <strong>not</strong> be able to</h3>
-            <ul>
-              <li>Move money or change settings</li>
-              <li>Trade in any account except a separate “MCP account” that you fund yourself</li>
-              <li>Place any order unless you reach Level 3, turn on Robinhood’s trade approvals, and confirm the exact order here</li>
-            </ul>
-          </div>
-        </div>
-        <p class="small">Robinhood asks you to open the MCP account during sign-in. You need a primary account in good standing, and the MCP account counts toward Robinhood’s limit of 10 accounts.</p>
-        <button class="primary" id="rh-connect">Sign in with Robinhood</button>
-      </div>
-      <dl class="status" id="rh-status" hidden>
-        <div><dt>Connection</dt><dd id="rh-connection">–</dd></div>
-        <div><dt>Trade approvals</dt><dd id="rh-approvals">–</dd></div>
-        <div><dt>Tools</dt><dd id="rh-tools">–</dd></div>
-      </dl>
-      <div class="row" id="rh-actions" hidden>
-        <button id="rh-verify">Check connection</button>
-        <button id="rh-approvals-check">Check trade approvals</button>
-        <button class="quiet danger" id="rh-disconnect">Disconnect</button>
-      </div>
-      <details class="how" id="approvals-how">
-        <summary>How to turn on trade approvals</summary>
-        <ol>
-          <li>Open the Robinhood app and go to your <strong>MCP account</strong> tab.</li>
-          <li>Tap your connected agent to open Agent Settings.</li>
-          <li>Under <strong>Safety Controls</strong>, turn on <strong>Trade approvals</strong>.</li>
-          <li>Come back and press <em>Check trade approvals</em>.</li>
-        </ol>
-        <p class="small">With approvals on, an order from your agent waits in the app until you place it yourself. Robinhood turns them <strong>off</strong> by default for outside AI agents.</p>
-      </details>
+    <section class="hero" id="hero">
+      <h1>Connect your AI</h1>
+      <p class="sub">Your AI does the research. You make every decision. Nothing is bought until you tap in Robinhood.</p>
+      <button class="cta" id="hero-connect" type="button">Sign in with Robinhood</button>
     </section>
 
-    <section class="card" aria-labelledby="ladder-title">
-      <h2 id="ladder-title">How much your AI can do</h2>
-      <p class="lead">Go up one step at a time. Going down is always instant.</p>
-      <ol class="ladder" id="ladder"></ol>
+    <section aria-labelledby="connections-title">
+      <h2 class="section" id="connections-title">Connections</h2>
+      <ul class="list" id="connections"></ul>
     </section>
 
-    <section class="card" aria-labelledby="stage-title">
-      <h2 id="stage-title">Stage an order for your approval</h2>
-      <p class="lead">For calls you accepted in <code>./desk decide</code>. Robinhood checks the exact order first. At Level 3 the order goes to your Robinhood app as a proposal, and nothing is bought until you place it there.</p>
-      <div id="calls"></div>
-      <form class="limits" id="limits">
-        <h3>Your limits</h3>
-        <label>Per order, USD <input type="number" id="max-order" min="1" step="1" required></label>
-        <label>Per day, USD <input type="number" id="max-day" min="1" step="1" required></label>
-        <button type="submit">Save limits</button>
-      </form>
+    <section aria-labelledby="orders-title">
+      <h2 class="section" id="orders-title">Orders for your approval</h2>
+      <div id="orders"></div>
     </section>
 
-    <section class="card" aria-labelledby="wallet-title">
-      <h2 id="wallet-title">Wallet</h2>
-      <p class="warn"><strong>Market Desk will never ask for your seed phrase or private key.</strong> Anyone who asks is trying to steal from you.</p>
-      <form class="row" id="wallet-form">
-        <label class="grow">Public address <input id="wallet-address" placeholder="0x…" autocomplete="off" spellcheck="false" required></label>
-        <button type="submit">Watch this wallet</button>
-      </form>
-      <div id="wallet-status"></div>
-    </section>
-
-    <section class="card" aria-labelledby="activity-title">
-      <h2 id="activity-title">What the desk did with Robinhood</h2>
-      <p class="small">Every call the desk makes is recorded here. Robinhood’s replies are not stored, only a fingerprint of each one.</p>
-      <table class="activity"><thead><tr><th>When</th><th>Tool</th><th>Why</th><th>Result</th></tr></thead><tbody id="receipts"></tbody></table>
+    <section aria-labelledby="activity-title">
+      <h2 class="section" id="activity-title">Activity</h2>
+      <p class="fine">Every call the desk makes to Robinhood. Replies are not stored, only a fingerprint of each one.</p>
+      <ol class="timeline" id="activity"></ol>
     </section>
   </main>
+
+  <dialog class="sheet" id="sheet" aria-labelledby="sheet-title">
+    <div id="sheet-body"></div>
+  </dialog>
+
+  <noscript><p class="fine">Market Desk needs JavaScript for this page.</p></noscript>
 </body>
 </html>

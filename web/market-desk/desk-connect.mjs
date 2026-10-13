@@ -161,7 +161,7 @@ export function createConnections(store, { broker = null, now = () => Date.now()
   }
 
   async function readApprovals(level) {
-    const reply = await brokerCall('get_trade_approval_setting', {}, 'approval check', { level: Math.max(level, 1) });
+    const reply = await brokerCall('get_trade_approval_setting', {}, 'safety check before acting', { level: Math.max(level, 1) });
     const on = approvalsOn(reply) === true;
     const s = state();
     if (s.robinhood) { s.robinhood.approvals = { on, checked_at: now(), readable: approvalsOn(reply) !== null }; save(s); }
@@ -185,7 +185,7 @@ export function createConnections(store, { broker = null, now = () => Date.now()
         missing: L3.filter(t => !names.has(t)) };
       save(s);
       let positions = null, approvals = null;
-      try { positions = positionsSummary(await brokerCall('get_equity_positions', {}, 'verify: read positions', { level: 1 })).length; } catch (failure) { positions = `error: ${failure.message}`; }
+      try { positions = positionsSummary(await brokerCall('get_equity_positions', {}, 'connection check', { level: 1 })).length; } catch (failure) { positions = `error: ${failure.message}`; }
       try { approvals = await readApprovals(1); } catch (failure) { approvals = `error: ${failure.message}`; }
       return { tools: tools.length, missing: state().robinhood.missing, positions, approvals_on: approvals };
     },
@@ -224,7 +224,7 @@ export function createConnections(store, { broker = null, now = () => Date.now()
     async portfolioContext() {
       // The level guard in brokerCall alone decides: below level 1 the read is refused (and recorded), never made.
       let reply;
-      try { reply = await brokerCall('get_equity_positions', {}, 'research context'); }
+      try { reply = await brokerCall('get_equity_positions', {}, 'context for research'); }
       catch (failure) { if (failure.code === 'POLICY_REFUSED') return null; throw failure; }
       const positions = positionsSummary(reply);
       return { source: 'robinhood:get_equity_positions', verified: false, as_of: now(), positions };
@@ -247,13 +247,13 @@ export function createConnections(store, { broker = null, now = () => Date.now()
       if (!schema) throw new Error('Robinhood did not list review_equity_order; verify the connection again');
       let account = null;
       if (Object.keys(schema.properties ?? {}).some(k => /^(account|account_number|account_id)$/i.test(k))) {
-        account = agentAccount(await brokerCall('get_accounts', {}, 'find the MCP account'));
+        account = agentAccount(await brokerCall('get_accounts', {}, 'finding your MCP account'));
       }
       const mapped = mapOrderArgs(schema, { symbol: call.symbol, side: call.side, quantity, limitPrice, account });
       if (mapped.error) throw new Error(mapped.error);
       const placeSchema = s.robinhood.schemas.place_equity_order;
       const placeMapped = placeSchema ? mapOrderArgs(placeSchema, { symbol: call.symbol, side: call.side, quantity, limitPrice, account }) : { error: 'Robinhood did not list place_equity_order' };
-      const review = await brokerCall('review_equity_order', mapped.args, `preview for call ${call.id}`);
+      const review = await brokerCall('review_equity_order', mapped.args, `review for idea #${call.id}`);
       const id = randomBytes(12).toString('hex');
       previews.set(id, { id, call_id: call.id, symbol: call.symbol, side: call.side, quantity, limit_price: limitPrice, notional, args: placeMapped.args ?? null,
         place_error: placeMapped.error ?? null, created_at: now(), used: false });
@@ -276,7 +276,7 @@ export function createConnections(store, { broker = null, now = () => Date.now()
         const s = state(); s.level = 2; save(s);
         throw new Error('Robinhood trade approvals are not ON, so nothing was sent. Your level is back to 2. Turn approvals on, then check again.');
       }
-      const reply = await brokerCall('place_equity_order', p.args, `stage call ${p.call_id}`, { level: 3 });
+      const reply = await brokerCall('place_equity_order', p.args, `idea #${p.call_id}, waiting for your approval`, { level: 3 });
       const status = classifyPlaced(reply);
       const detail = { classification: status, reply_sha256: sha(reply), preview_id: previewId };
       db.prepare('INSERT INTO desk_stagings (at, call_id, symbol, side, quantity, limit_price, notional_usd, status, order_ref, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')

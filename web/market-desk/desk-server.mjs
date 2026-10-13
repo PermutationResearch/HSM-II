@@ -104,7 +104,9 @@ export function createDeskServer({ store, secrets, port = DEFAULT_PORT, mcpUrl =
     res.writeHead(status, { ...SECURITY_HEADERS, 'content-type': type });
     res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
   };
-  const page = (title, text) => `<!doctype html><meta charset="utf-8"><title>${title}</title><link rel="stylesheet" href="/connect.css"><main class="done"><h1>${title}</h1><p>${text.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))}</p></main>`;
+  const page = (title, text) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>`
+    + `<link rel="stylesheet" href="/connect.css"><main class="done"><h1>${title}</h1><p class="sub">${text.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))}</p>`
+    + '<a class="cta" href="/">Back to Market Desk</a></main>';
 
   const server = createServer(async (req, res) => {
     try {
