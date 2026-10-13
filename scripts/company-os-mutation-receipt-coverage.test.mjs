@@ -83,19 +83,22 @@ test('non-atomic external routes are explicit and carry an authenticated intent 
     readFileSync(resolve(root, 'config/company-os-mutation-receipt-baseline.json'), 'utf8'),
   )
   const external = baseline.known_non_atomic_receipt_routes_current
-  assert.equal(external.length, 4)
+  assert.equal(external.length, 5)
 
   const result = run()
-  for (const path of [
-    '/api/company/companies/:company_id/dialogue/sessions/:session_id/fork',
-    '/api/company/companies/:company_id/dialogue/sessions/:session_id/ingest',
-    '/api/company/companies/:company_id/dialogue/sessions/:session_id/rewind',
-    '/api/company/companies/:company_id/agent-runs/:run_id/workflow-frames/:frame_id/successor/prepare',
+  const intentReceipt = /record_(dialogue_intent|successor_preparation_request)_tx/
+  for (const [path, receiptVia] of [
+    ['/api/company/companies/:company_id/dialogue/sessions/:session_id/fork', intentReceipt],
+    ['/api/company/companies/:company_id/dialogue/sessions/:session_id/ingest', intentReceipt],
+    ['/api/company/companies/:company_id/dialogue/sessions/:session_id/rewind', intentReceipt],
+    ['/api/company/companies/:company_id/agent-runs/:run_id/workflow-frames/:frame_id/successor/prepare', intentReceipt],
+    // The elicitation claim receipt commits before the executor call.
+    ['/api/company/companies/:company_id/agent-runs/:run_id/interactions/:resume_token/respond', /claim_executor_elicitation_dispatch_tx/],
   ]) {
     const route = result.routes.find((row) => row.path === path)
     assert.ok(route, `route missing from receipt inventory: ${path}`)
     assert.equal(route.carries_receipt, true)
-    assert.match(route.receipt_via, /record_(dialogue_intent|successor_preparation_request)_tx/)
+    assert.match(route.receipt_via, receiptVia)
   }
 })
 

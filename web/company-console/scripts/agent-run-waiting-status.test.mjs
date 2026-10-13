@@ -176,3 +176,34 @@ test("operator elicitation responses use Company OS while Rust owns executor con
   assert.match(controller, /bearer_auth\(control_token\)/);
   assert.match(controller, /elicitation is not pending for this company run/);
 });
+
+test("an elicitation answer leaves the run metadata to Company OS", () => {
+  const route = readFileSync(
+    resolve(ROOT, "app/api/agent-runs/interaction/route.ts"),
+    "utf8",
+  );
+  const controller = readFileSync(
+    resolve(ROOT, "../../src/company_os/execution_controller.rs"),
+    "utf8",
+  );
+  const admission = readFileSync(resolve(ROOT, "../../src/company_os/http_ops.rs"), "utf8");
+  const start = route.indexOf('if (kind === "elicitation") {');
+  const end = route.indexOf("const runRes = await fetch(", start);
+  assert.ok(start >= 0 && end > start, "the elicitation branch returns before the approval flow");
+  const elicitation = route.slice(start, end);
+  // The host admits only a human owner or admin, so the signed-in session's
+  // principal must ride on the upstream call.
+  assert.match(route, /resolveCompanyPrincipalSession\(req\)/);
+  assert.match(route, /withCompanyOsPrincipal\(\s*session\?\.token,/);
+  assert.match(elicitation, /\/interactions\/\$\{encodeURIComponent\(resumeToken\)\}\/respond/);
+  assert.doesNotMatch(elicitation, /PATCH|pending_interactions|loop_state:/);
+  assert.doesNotMatch(
+    route.slice(end),
+    /\/interactions\/|kind === "elicitation"/,
+    "the PATCH-backed approval flow must not handle elicitations",
+  );
+  // The host settles the run in its own transaction and receipts it.
+  assert.match(controller, /"run_elicitation_dispatch_claimed"/);
+  assert.match(controller, /"run_elicitation_response_delivered"/);
+  assert.match(admission, /"api\/company\/companies\/\*\/agent-runs\/\*\/interactions\/\*\/respond",/);
+});

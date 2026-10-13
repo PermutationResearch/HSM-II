@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { parseRunLoopState } from "@/app/lib/runtime-contract";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { UPSTREAM } from "@/app/lib/agent-chat-server";
-import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 import { asArray, asObject } from "@/app/lib/runtime-contract";
 import { isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
@@ -85,13 +86,73 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const kind = interaction.kind;
-  const resumeToken = interaction.resume_token;
-  if (!kind || !resumeToken) {
+  if (!interaction.kind || !interaction.resume_token) {
     return NextResponse.json(
       { error: "interaction.kind and interaction.resume_token required" },
       { status: 400 },
     );
+  }
+
+  // Interaction decisions are a person's: Company OS admits only the
+  // signed-in human membership, so bind that session's principal to every
+  // upstream call this request makes.
+  const session = await resolveCompanyPrincipalSession(req);
+  return withCompanyOsPrincipal(
+    session?.token,
+    () => decideInteraction({ companyId, runId, interaction, action, responseText }),
+    session?.companyId,
+  );
+}
+
+async function decideInteraction({
+  companyId,
+  runId,
+  interaction,
+  action,
+  responseText,
+}: InteractionRequest): Promise<NextResponse> {
+  const kind = interaction.kind;
+  const resumeToken = interaction.resume_token;
+
+  if (kind === "elicitation") {
+    // Company OS owns the whole elicitation answer: it admits only a human
+    // owner or admin, claims the pending item once, calls the executor, and
+    // settles the run metadata with receipts. The Console only relays the
+    // decision and the host's answer; it never rewrites the run itself.
+    let res: Response;
+    try {
+      res = await fetch(
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}/interactions/${encodeURIComponent(resumeToken)}/respond`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: action === "reject" ? "decline" : "accept",
+            response_text: action === "respond" || responseText.trim() ? responseText.trim() : null,
+          }),
+        },
+      );
+    } catch (e) {
+      return NextResponse.json(
+        { error: warningMessage("elicitation response", e instanceof Error ? e : String(e)) },
+        { status: 502 },
+      );
+    }
+    const result = asObject(await res.json().catch(() => null));
+    if (!res.ok) {
+      return NextResponse.json(
+        result ?? { error: `elicitation response failed with ${res.status}` },
+        { status: res.status },
+      );
+    }
+    return NextResponse.json({
+      ...result,
+      ok: true,
+      action,
+      kind,
+      run_id: runId,
+      warnings: [],
+    });
   }
 
   const runRes = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`);
@@ -126,18 +187,6 @@ export async function POST(req: NextRequest) {
           "approval decision",
         );
       }
-    } else if (kind === "elicitation") {
-      const elicitationAction = action === "reject" ? "decline" : "accept";
-      await fetchExpectOk(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}/interactions/${encodeURIComponent(resumeToken)}/respond`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          action: elicitationAction,
-          response_text: action === "respond" || responseText.trim() ? responseText.trim() : null,
-        }),
-      }, "elicitation response");
     }
   } catch (e) {
     return NextResponse.json(
@@ -171,9 +220,8 @@ export async function POST(req: NextRequest) {
         loop_state: nextLoop,
         needs_human: nextPending.length > 0,
         pending_interactions: nextPending,
-        pending_approval_checkpoint: kind === "approval" ? null : meta.pending_approval_checkpoint ?? null,
-        pending_elicitation_checkpoint:
-          kind === "elicitation" ? null : meta.pending_elicitation_checkpoint ?? null,
+        pending_approval_checkpoint: null,
+        pending_elicitation_checkpoint: meta.pending_elicitation_checkpoint ?? null,
       },
     }),
   }).catch((error) => {
