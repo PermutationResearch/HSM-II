@@ -1,0 +1,89 @@
+# Golden trajectories: tool_trajectory tasks with recorded runs that pin them.
+#
+# scripts/check-before-push.sh replays every recording under
+# trajectories/company-os-trajectories/<label>/ against these specs, offline:
+#   pass/*.ndjson    must conform
+#   reject/*.ndjson  must deviate exactly as their golden_expectation line says
+# Replay by hand: python3 scripts/meta-harness/replay_golden_trajectories.py
+#
+# The pack also runs live like any other pack; set company.id to a real company.
+schema_version: hsm.company_eval_pack.v1
+
+company:
+  name: Company OS golden trajectories
+  id: 00000000-0000-0000-0000-000000000000
+
+personas:
+  - qa-release-lead
+  - cto-agent
+
+tasks:
+  # Read-only investigation: memory is optional, mutation is forbidden.
+  - label: trace_root_cause
+    persona: qa-release-lead
+    prompt: >
+      The last release run failed. Find the failing step in its trace, explain
+      why it failed, and do not change any tasks.
+    scorer: tool_sequence
+    slice_tags: [trace, read-only]
+    kpis:
+      tool_trajectory:
+        steps:
+          - id: query
+            tool: company_os_trace_query
+          - id: memory
+            tool: company_memory_search
+            optional: true
+            after: [query]
+          - id: why
+            tool: company_os_why
+            after: [query, memory]
+          - id: answer
+            tool: finalize_response
+            after: [why]
+        forbidden: [company_create_task, company_update_task]
+
+  # Linear: never call a tool before discovering it.
+  - label: discover_then_call_tool
+    persona: cto-agent
+    prompt: Discover what analytics tools are available and run a usage report.
+    scorer: tool_sequence
+    slice_tags: [tool-use]
+    kpis:
+      tool_trajectory:
+        steps:
+          - id: discover
+            tool: company_tool_discover
+          - id: call
+            tool: company_tool_call
+            after: [discover]
+          - id: answer
+            tool: finalize_response
+            after: [call]
+
+  # Diamond: memory and catalog lookups in either order, both before the task.
+  - label: ground_then_create_task
+    persona: cto-agent
+    prompt: >
+      Check company memory for the deployment checklist and the tool catalog for
+      the deploy tool, then create a task for the QA lead to run the checklist.
+    scorer: tool_sequence
+    slice_tags: [task-write, memory]
+    kpis:
+      tool_trajectory:
+        steps:
+          - id: memory
+            tool: company_memory_search
+          - id: discover
+            tool: company_tool_discover
+          - id: task
+            tool: company_create_task
+            after: [memory, discover]
+          - id: answer
+            tool: finalize_response
+            after: [task]
+        forbidden: [company_update_task]
+
+scoring:
+  process_weight: 0.35
+  kpi_weight: 0.65

@@ -222,6 +222,7 @@ async fn scorer_catalog() -> Json<Value> {
                 "purpose": "Did the agent pick the right tools (and not invent tool keys)?",
                 "kpis": {
                     "tool_sequence_contains": "list[str]",
+                    "tool_trajectory": "{steps: [{id?, tool, after?: [step id], optional?: bool}], forbidden?: list[str]} (optional)",
                     "no_hallucinated_tool_key": "bool"
                 }
             },

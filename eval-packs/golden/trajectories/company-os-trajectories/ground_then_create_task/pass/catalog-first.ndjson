@@ -1,0 +1,13 @@
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"company_tool_discover","call_id":"toolu_groun_00"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"company_tool_discover","call_id":"toolu_groun_00"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"company_tool_discover","call_id":"toolu_groun_00"}}
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"company_memory_search","call_id":"toolu_groun_01"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"company_memory_search","call_id":"toolu_groun_01"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"company_memory_search","call_id":"toolu_groun_01"}}
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"company_create_task","call_id":"toolu_groun_02"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"company_create_task","call_id":"toolu_groun_02"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"company_create_task","call_id":"toolu_groun_02"}}
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"finalize_response","call_id":"toolu_groun_03"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"finalize_response","call_id":"toolu_groun_03"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"finalize_response","call_id":"toolu_groun_03"}}
+{"type":"final_answer","payload":{"message":"Created a task for the QA lead to run the deployment checklist before Friday."}}
