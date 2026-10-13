@@ -39,6 +39,7 @@ mod manager;
 mod projection;
 mod semantic_gate;
 pub mod semantic_quality;
+mod token_count;
 mod transcript;
 
 pub use deferred::{
@@ -47,7 +48,8 @@ pub use deferred::{
     DeferredOutcome, ExtractiveSummaryProvider, SummaryProvider, ValidationMode, ValidationReport,
 };
 pub use estimate::{
-    estimate_item_tokens, estimate_items_tokens, truncate_middle_with_token_budget,
+    estimate_item_tokens, estimate_item_tokens_with, estimate_items_tokens,
+    estimate_items_tokens_with, truncate_middle_with_token_budget,
 };
 pub use manager::{
     compose_installed_text, default_pinned_sink_kinds, eviction_receipt, pinned_block_lines,
@@ -61,6 +63,13 @@ pub use projection::{
     ConsumerReferences, ProjectionDecision, ProjectionFact, TranscriptProjection,
 };
 pub use semantic_gate::LcmCompactionGate;
+#[cfg(feature = "hf-tokenizers")]
+pub use token_count::HfTokenizerCounter;
+pub use token_count::{
+    approx_text_tokens, approx_tokens, ApproxTokenCounter, CalibratedTokenCounter,
+    TokenCountSource, TokenCounter, TokenizerLoadError, APPROX_BYTES_PER_TOKEN,
+    CALIBRATION_MIN_SAMPLES,
+};
 pub use transcript::{MessageRole, OutputPart, ReasoningItem, TranscriptItem};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

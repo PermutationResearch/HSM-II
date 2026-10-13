@@ -380,10 +380,7 @@ pub fn derive_hierarchy(content: &str) -> (String, String) {
     (l0, l1)
 }
 
-/// Estimate token count (rough: ~4 chars per token for English)
-fn estimate_tokens(text: &str) -> usize {
-    text.len().div_ceil(4)
-}
+use hsm_agent_context::approx_text_tokens as estimate_tokens;
 
 fn char_boundary_at_or_before(s: &str, max_bytes: usize) -> usize {
     if max_bytes >= s.len() {

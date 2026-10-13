@@ -379,7 +379,7 @@ where
     /// defaults and can opt into its own policy explicitly.
     #[must_use]
     pub fn minimal_limits(mut self) -> Self {
-        self.context = ContextManager::new(ContextConfig::minimal());
+        self.replace_context_config(ContextConfig::minimal());
         self.max_model_calls = MINIMAL_MAX_MODEL_CALLS;
         self.max_tool_calls_per_response = MINIMAL_MAX_TOOL_CALLS_PER_RESPONSE;
         self.max_prompt_bytes = MINIMAL_MAX_PROMPT_BYTES;
@@ -389,8 +389,22 @@ where
     /// Replaces the context-management configuration (window size, caps).
     #[must_use]
     pub fn context_config(mut self, config: ContextConfig) -> Self {
-        self.context = ContextManager::new(config);
+        self.replace_context_config(config);
         self
+    }
+
+    /// Counts context tokens for this executor's model route with `counter`
+    /// (bytes ÷ 4 by default). Survives a later [`Self::context_config`].
+    #[must_use]
+    pub fn token_counter(mut self, counter: Arc<dyn hsm_agent_context::TokenCounter>) -> Self {
+        self.context.set_token_counter(counter);
+        self
+    }
+
+    fn replace_context_config(&mut self, config: ContextConfig) {
+        let counter = Arc::clone(self.context.token_counter());
+        self.context = ContextManager::new(config);
+        self.context.set_token_counter(counter);
     }
 
     /// Read access to the managed transcript and its token accounting.

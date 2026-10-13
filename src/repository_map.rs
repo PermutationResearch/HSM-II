@@ -167,7 +167,7 @@ fn rank_path(path: &str, kind: &str, terms: &BTreeSet<String>) -> i64 {
 fn settle_estimate(map: &mut RepositoryMap) -> anyhow::Result<()> {
     for _ in 0..4 {
         let bytes = serde_json::to_vec(map)?.len();
-        let estimate = bytes.div_ceil(4);
+        let estimate = hsm_agent_context::approx_tokens(bytes);
         if map.estimated_tokens == estimate {
             break;
         }

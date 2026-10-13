@@ -15,10 +15,7 @@ use crate::memory::RecallResult;
 
 // ── Token estimation ──────────────────────────────────────────────────────────
 
-/// Estimate token count from byte length (4 chars ≈ 1 token).
-pub fn estimate_tokens(text: &str) -> usize {
-    text.len().div_ceil(4)
-}
+pub use hsm_agent_context::approx_text_tokens as estimate_tokens;
 
 // ── ContextBudget ─────────────────────────────────────────────────────────────
 

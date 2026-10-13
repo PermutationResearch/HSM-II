@@ -167,6 +167,37 @@ async fn reasoning_items_survive_a_tool_continuation_without_becoming_visible_te
 }
 
 #[test]
+fn token_counter_survives_a_later_context_config() {
+    #[derive(Debug)]
+    struct Fixed;
+    impl hsm_agent_context::TokenCounter for Fixed {
+        fn count_text(&self, _text: &str) -> usize {
+            7
+        }
+        fn source(&self) -> hsm_agent_context::TokenCountSource {
+            hsm_agent_context::TokenCountSource::Tokenizer {
+                name: "fixed".into(),
+            }
+        }
+    }
+    let executor = ProviderTurnExecutor::new(
+        ScriptedProvider::new(Vec::new()),
+        RecoveryCapability::ReconcileOnly,
+        DurableTurnCursor::fresh(),
+    )
+    .token_counter(Arc::new(Fixed))
+    .context_config(hsm_agent_context::ContextConfig::default())
+    .minimal_limits();
+    assert_eq!(
+        executor.context().token_counter().source(),
+        hsm_agent_context::TokenCountSource::Tokenizer {
+            name: "fixed".into()
+        },
+        "replacing the context config must keep the route's counter"
+    );
+}
+
+#[test]
 fn overhead_fixture_measures_the_exact_initial_prompt_and_deferred_schema() {
     let empty = ProviderTurnExecutor::new(
         ScriptedProvider::new(Vec::new()),

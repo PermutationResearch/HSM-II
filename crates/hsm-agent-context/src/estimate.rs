@@ -22,15 +22,12 @@
 //! resized-image byte estimate (7 373), and the encrypted-output 9/16
 //! adjustment.
 
+pub(crate) use crate::token_count::{approx_tokens, APPROX_BYTES_PER_TOKEN};
+use crate::token_count::{ApproxTokenCounter, TokenCounter};
 use crate::transcript::{MessageRole, OutputPart, TranscriptItem};
 
-pub(crate) const APPROX_BYTES_PER_TOKEN: usize = 4;
 /// Serialized-byte estimate for an image after provider-side resizing.
 pub(crate) const RESIZED_IMAGE_BYTES_ESTIMATE: usize = 7_373;
-
-pub(crate) const fn approx_tokens(bytes: usize) -> usize {
-    bytes.saturating_add(APPROX_BYTES_PER_TOKEN - 1) / APPROX_BYTES_PER_TOKEN
-}
 
 /// Middle truncation to a token budget, preserving head and tail around an
 /// explicit truncation receipt. Never splits a UTF-8 character.
@@ -74,9 +71,53 @@ fn ceil_char_boundary(text: &str, target: usize) -> usize {
     boundary
 }
 
-/// Estimated model-visible tokens for one transcript item.
+/// Estimated model-visible tokens for one transcript item (bytes ÷ 4).
 pub fn estimate_item_tokens(item: &TranscriptItem) -> u64 {
-    u64::try_from(approx_tokens(model_visible_len(item))).unwrap_or(u64::MAX)
+    estimate_item_tokens_with(&ApproxTokenCounter, item)
+}
+
+/// Model-visible tokens for one transcript item under `counter`.
+///
+/// A length-proportional counter charges the whole serialized item by its
+/// adjusted length. A tokenizer counts the item's text fields and charges
+/// the rest (JSON envelope, escapes, image and encrypted estimates) through
+/// [`TokenCounter::count_bytes`].
+pub fn estimate_item_tokens_with(counter: &dyn TokenCounter, item: &TranscriptItem) -> u64 {
+    let visible = model_visible_len(item);
+    let tokens = if counter.is_length_proportional() {
+        counter.count_bytes(visible)
+    } else {
+        let (text_tokens, text_bytes) =
+            model_visible_texts(item).fold((0usize, 0usize), |(tokens, bytes), text| {
+                (
+                    tokens.saturating_add(counter.count_text(text)),
+                    bytes.saturating_add(text.len()),
+                )
+            });
+        text_tokens.saturating_add(counter.count_bytes(visible.saturating_sub(text_bytes)))
+    };
+    u64::try_from(tokens).unwrap_or(u64::MAX)
+}
+
+/// The text fields of an item that a tokenizer should see.
+fn model_visible_texts(item: &TranscriptItem) -> Box<dyn Iterator<Item = &str> + '_> {
+    match item {
+        TranscriptItem::Message {
+            content, reasoning, ..
+        } => Box::new(
+            std::iter::once(content.as_str()).chain(reasoning.iter().map(|r| r.content.as_str())),
+        ),
+        TranscriptItem::ToolCall {
+            name, arguments, ..
+        } => Box::new([name.as_str(), arguments.as_str()].into_iter()),
+        TranscriptItem::ToolOutput { parts, .. } => {
+            Box::new(parts.iter().filter_map(|part| match part {
+                OutputPart::Text { text } => Some(text.as_str()),
+                OutputPart::Image { .. } | OutputPart::Encrypted { .. } => None,
+            }))
+        }
+        TranscriptItem::Compaction { summary } => Box::new(std::iter::once(summary.as_str())),
+    }
 }
 
 /// Estimated model-visible serialized length, with the upstream adjustments:
@@ -131,20 +172,25 @@ fn base64_image_payload(image_url: &str) -> Option<&str> {
         .then_some(payload)
 }
 
-/// Total estimated tokens for a slice of items.
+/// Total estimated tokens for a slice of items (bytes ÷ 4).
 pub fn estimate_items_tokens(items: &[TranscriptItem]) -> u64 {
+    estimate_items_tokens_with(&ApproxTokenCounter, items)
+}
+
+/// Total tokens for a slice of items under `counter`.
+pub fn estimate_items_tokens_with(counter: &dyn TokenCounter, items: &[TranscriptItem]) -> u64 {
     items
         .iter()
-        .map(estimate_item_tokens)
+        .map(|item| estimate_item_tokens_with(counter, item))
         .fold(0, u64::saturating_add)
 }
 
 /// Text token count of a message item (images/other roles contribute zero).
-pub(crate) fn message_text_token_count(item: &TranscriptItem) -> usize {
+pub(crate) fn message_text_token_count(counter: &dyn TokenCounter, item: &TranscriptItem) -> usize {
     let TranscriptItem::Message { content, .. } = item else {
         return 0;
     };
-    approx_tokens(content.len())
+    counter.count_text(content)
 }
 
 /// True for items the model produced (assistant output, tool calls, or an
@@ -163,11 +209,65 @@ mod tests {
     use crate::transcript::{MessageRole, OutputPart, TranscriptItem};
 
     #[test]
-    fn approx_tokens_is_a_ceiling() {
-        assert_eq!(approx_tokens(0), 0);
-        assert_eq!(approx_tokens(1), 1);
-        assert_eq!(approx_tokens(4), 1);
-        assert_eq!(approx_tokens(5), 2);
+    fn default_estimate_is_bytes_over_four_of_the_serialized_item() {
+        let item = TranscriptItem::user("x".repeat(1_000));
+        let serialized = serde_json::to_vec(&item).unwrap().len();
+        assert_eq!(
+            estimate_item_tokens(&item),
+            u64::try_from(serialized.div_ceil(4)).unwrap()
+        );
+        assert_eq!(
+            estimate_item_tokens_with(&ApproxTokenCounter, &item),
+            estimate_item_tokens(&item)
+        );
+    }
+
+    /// Counts one token per whitespace-separated word, like a word-level
+    /// tokenizer; envelope bytes still go through bytes ÷ 4.
+    #[derive(Debug)]
+    struct WordCounter;
+
+    impl TokenCounter for WordCounter {
+        fn count_text(&self, text: &str) -> usize {
+            text.split_whitespace().count()
+        }
+
+        fn source(&self) -> crate::TokenCountSource {
+            crate::TokenCountSource::Tokenizer {
+                name: "words".into(),
+            }
+        }
+    }
+
+    #[test]
+    fn tokenizer_counters_count_text_fields_and_charge_the_envelope_by_bytes() {
+        let content = "alpha beta gamma ".repeat(100);
+        let item = TranscriptItem::user(content.clone());
+        let serialized = serde_json::to_vec(&item).unwrap().len();
+        let envelope = serialized - content.len();
+        assert_eq!(
+            estimate_item_tokens_with(&WordCounter, &item),
+            u64::try_from(300 + envelope.div_ceil(4)).unwrap()
+        );
+        // 17 bytes per 3 words: fewer tokens than bytes ÷ 4 would charge.
+        assert!(estimate_item_tokens_with(&WordCounter, &item) < estimate_item_tokens(&item));
+    }
+
+    #[test]
+    fn tokenizer_counters_still_use_the_resized_image_estimate() {
+        let item = TranscriptItem::ToolOutput {
+            call_id: "c".into(),
+            parts: vec![
+                OutputPart::Text {
+                    text: "one two three".into(),
+                },
+                OutputPart::Image {
+                    data_url: format!("data:image/png;base64,{}", "A".repeat(400_000)),
+                },
+            ],
+        };
+        let tokens = estimate_item_tokens_with(&WordCounter, &item);
+        assert!((1_800..3_000).contains(&tokens), "{tokens}");
     }
 
     #[test]

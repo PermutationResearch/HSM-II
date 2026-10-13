@@ -6703,6 +6703,7 @@ async fn run_admitted_agent_chat_inner(
             transport_config.clone(),
             gateway.clone(),
         )?;
+        let token_counter = crate::llm::token_counting::counter_for_model(&transport_config.model);
         let service = super::agent_transport_adapter::HttpChatService::with_company_gateway(
             transport_config,
             dispatch_journal,
@@ -6727,6 +6728,7 @@ async fn run_admitted_agent_chat_inner(
         // prompt. No compaction lane and no microcompaction either; the
         // context manager keeps only its receipted per-output truncation.
         .context_config(gateway.context_config.clone())
+        .token_counter(token_counter)
         .tools(tools)
         .deferred_tool_discovery(require_deferred_tool_discovery)
         .tool_policy(move |name: &str, _arguments: &Value| {

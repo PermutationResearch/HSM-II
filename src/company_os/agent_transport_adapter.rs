@@ -1119,6 +1119,8 @@ async fn dispatch(
         body["cache_control"] = marker;
     }
 
+    let prompt_bytes = crate::llm::token_counting::openai_chat_prompt_bytes(&body);
+
     // 1. Journal-before-dispatch. A failure here means the request never
     //    left: NotDispatched, safely retryable by any capability.
     let payload = serde_json::to_vec(&body).map_err(|error| {
@@ -1339,6 +1341,15 @@ async fn dispatch(
             &usage,
             cost,
         );
+        // Ollama reports only the prompt tokens it did not serve from its KV
+        // cache, which would skew the learned ratio.
+        if !inner.config.provider.trim().eq_ignore_ascii_case("ollama") {
+            crate::llm::token_counting::observe_prompt_usage(
+                &inner.config.model,
+                prompt_bytes,
+                prompt_tokens,
+            );
+        }
         if let Some(journal) = &inner.journal {
             let (session_id, turn) = cycle;
             let response_payload = String::from_utf8_lossy(&bytes);
