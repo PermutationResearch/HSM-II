@@ -1,0 +1,20 @@
+# robinhoodtrenches — Robinhood Chain token verification
+
+> Read-only screener and token-verification service for Robinhood Chain (chain id 4663). It answers "is this contract the real ticker?" from contract-level evidence: issuer probes, Chainlink feeds, and observed on-chain swaps. No wallet, no keys, no trading.
+
+Verdicts: verified-equity, verified-stablecoin, impersonation-risk, unverified.
+
+## Verify
+- [Verify a token (HTML)](/verify): paste a 0x address; the page explains the verdict and its evidence.
+- [Verify API](/api/verify/0x...): JSON verdict for one contract; batch with /api/verify?addresses=a,b (max 25).
+- [Badge](/api/verify/0x.../badge.svg): embeddable SVG verdict.
+- [API reference](/VERIFY_API.md): fields, trust notes, rate limits.
+
+## Live data
+- [Status](/api/status): chain head, ingestion coverage, finality watermarks, oracle state.
+- [Tape](/api/tape): recent swaps priced against a stablecoin leg.
+
+## Agents (MCP)
+- [MCP endpoint](/mcp): POST, Streamable HTTP, read-only. 25 tools: stock-token screener, quotes and candles, tape, money flow, any wallet's holdings and trading record, token verification, pools and Hyperliquid feeds.
+- [Agent API reference](/AGENT_API.md): tools, limits, and how to read the numbers.
+- Brokerage accounts and orders are not here: agents use Robinhood's own MCP for those.

@@ -1,0 +1,9 @@
+/* Verify document window: everything visual lives in the shared Win98 shell. */
+@import url("/win98.css");
+.addr { font-family: "Fira Code", monospace; font-size: 12px; }
+
+/* verify: per-pool trade distribution */
+table.pools { border-collapse: collapse; width: 100%; margin: 8px 0 4px; font-size: 12px; }
+table.pools th, table.pools td { border: 1px solid #808080; padding: 3px 6px; text-align: left; white-space: nowrap; }
+table.pools th { background: #c0c0c0; font-weight: bold; }
+table.pools td:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }

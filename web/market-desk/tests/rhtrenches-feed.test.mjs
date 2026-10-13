@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { mock } from "node:test";
+import { createRhtrenchesFeed } from "../rhtrenches-feed.mjs";
+const address = digit => `0x${digit.repeat(40)}`;
+const row = { id: 42, ts: 1000, tx: `0x${"a".repeat(64)}`, wallet: address("1"), token: address("2"), quote_token: address("3"), side: "buy", usd: 100, amount: 25, price: 4, symbol: "ACME", is_stock: 1, new_position: 1, priced: "cash_leg", flags: ["FIRST BUY"], pool_verified: true, wallet_settlement_verified: true, canonicality: "finalized" };
+let time = 1_001_000, failTape = false, failLabels = false, failTokens = false;
+let tokenSnapshot = [{ token: address('8'), symbol: 'OLDTOKEN', drained: true, honeypot: true, parked: false, usd_in: 0, usd_out: 4, net_usd: -4, liquidity: '2500', change24: -100, buyers: 3, pair_url: 'javascript:alert(1)', wallet_settlement_verified: true }, { token: address('9'), drained: false, honeypot: 'true', parked: 1 }, { token: 'invalid', drained: true }];
+const requests = [];
+const fetchImpl = async (url, options) => {
+  requests.push({ url: String(url), options });
+  const path = new URL(url).pathname;
+  if (path === "/api/tape" && failTape) throw new Error("secret provider URL");
+  if (path === "/api/tokens" && failTokens) return { ok: false, status: 503 };
+  if (path === "/api/labels" && failLabels) return { ok: false, status: 503 };
+  const value = path === "/api/tokens" ? tokenSnapshot : path === "/api/tape" ? [row, row] : path === "/api/labels" ? { 42: ["pool 2m old"] } : { ok: true, chain_id: 4663, server_ts: time / 1000, last_ts: 1000, wallets: 147 };
+  return { ok: true, headers: new Headers(), json: async () => structuredClone(value) };
+};
+const feed = createRhtrenchesFeed({ fetchImpl, now: () => time });
+assert.equal(feed.snapshot().stale, true);
+assert.equal(feed.snapshot().tape.length, 0);
+const [first, same] = await Promise.all([feed.read(), feed.read()]);
+assert.equal(requests.length, 4, "concurrent refresh shares public tape/status/labels/token requests");
+assert.ok(requests.every(({ options }) => options.credentials === "omit" && options.signal instanceof AbortSignal));
+assert.deepEqual(first.token_signals.map(entry => [entry.token, entry.flags]), [[address('8'), ['pool drained', 'potential honeypot']], [address('9'), []]], 'Token-level booleans produce sourced signals independently of tape presence; truthy strings do not');
+assert.equal(first.tokens[0].usd_in, 0, 'Explicit provider zero remains zero');
+assert.equal(first.tokens[0].net_usd, -4, 'Negative net values retain their sign');
+assert.equal(first.tokens[0].change24, -100);
+assert.equal(first.tokens[0].liquidity, null, 'Malformed metrics are unknown, not coerced');
+assert.equal(first.tokens[1].usd_in, null, 'Missing metrics are unknown');
+assert.equal(first.tokens[0].pair_url, null);
+assert.equal(first.tokens[0].wallet_settlement_verified, undefined, 'Provider token metrics cannot acquire local accounting evidence');
+assert.equal(first.token_signals_stale, false);
+assert.equal(first.token_signals[0].source, 'https://rhtrenches.com/api/tokens');
+assert.equal(first.tape.length, 1, "upstream duplicate IDs appear only once");
+assert.equal(first.tape[0].id, "rhtrenches:42");
+assert.equal(first.tape[0].upstream_id, 42);
+assert.equal(first.tape[0].origin, "rhtrenches-public");
+assert.equal(first.tape[0].pool_verified, false);
+assert.equal(first.tape[0].wallet_settlement_verified, false);
+assert.equal(first.tape[0].canonicality, "external");
+assert.deepEqual(first.tape[0].flags, ["FIRST BUY"]);
+assert.deepEqual(first.tape[0].provider_labels, ["pool 2m old"]);
+assert.equal(first.tape[0].provider_fields.priced, "cash_leg");
+assert.equal(first.tape[0].provider_fields.new_position, 1);
+assert.equal(first.stale, false);
+assert.equal(first.age_seconds, 0);
+assert.equal(first.latest_trade_age_seconds, 1);
+assert.equal(first.provider_status.chain_id, 4663);
+assert.equal(same.tape[0].id, first.tape[0].id);
+assert.equal(same.instance_id, first.instance_id, "instance identity remains stable across reports");
+assert.match(first.instance_id, /^[0-9a-f-]{36}$/);
+first.tape[0].flags.push("MUTATED");
+assert.deepEqual(feed.snapshot().tape[0].flags, ["FIRST BUY"], "callers cannot mutate cached evidence");
+time += 9999;
+await feed.read();
+assert.equal(requests.length, 4);
+time += 1;
+await feed.read();
+assert.equal(requests.length, 6, "tape/status refresh every ten seconds, labels only every sixty");
+failTape = true;
+time += 10000;
+const failed = await feed.read();
+assert.equal(failed.tape.length, 1);
+assert.equal(failed.stale, true);
+assert.equal(failed.age_seconds, 10);
+assert.match(failed.error, /unavailable/i);
+assert.ok(!failed.error.includes("secret"));
+await feed.read();
+assert.equal(requests.length, 8, "failure cache prevents a caller-driven retry storm");
+failTape = false;
+failLabels = true;
+failTokens = true;
+time += 60000;
+const recovered = await feed.read();
+assert.equal(recovered.stale, false);
+assert.equal(recovered.labels_stale, true);
+assert.equal(recovered.token_signals_stale, true);
+assert.equal(recovered.tokens[0].usd_out, 4, 'Refresh failure preserves the last provider metrics with stale status');
+assert.deepEqual(recovered.token_signals[0].flags, ['pool drained', 'potential honeypot']);
+assert.match(recovered.token_signals_error, /unavailable/);
+assert.deepEqual(recovered.tape[0].provider_labels, ["pool 2m old"]);
+assert.deepEqual(recovered.tape[0].flags, ["FIRST BUY"]);
+assert.match(recovered.labels_error, /unavailable/i);
+time += 40000;
+assert.equal(feed.snapshot().stale, true, "an unread aging cache cannot remain advertised as fresh");
+failTokens = false;
+tokenSnapshot = [{ token: address('8'), drained: false, honeypot: false, parked: true }];
+time += 60000;
+const changed = await feed.read();
+assert.equal(changed.token_signals_stale, false);
+assert.deepEqual(changed.token_signals.map(entry => entry.flags), [['parked liquidity']], 'Successful token refresh replaces removed/false signals');
+feed.close();
+assert.equal((await feed.read()).stale, true);
+
+const make = value => createRhtrenchesFeed({ now: () => time, fetchImpl: async url => ({ ok: true, headers: new Headers(), json: async () => new URL(url).pathname === "/api/tape" ? value : new URL(url).pathname === "/api/status" ? { ok: true, chain_id: 4663, server_ts: time / 1000 } : {} }) });
+const bounded = make(Array.from({ length: 700 }, (_, id) => ({ ...row, id })));
+assert.notEqual(bounded.snapshot().instance_id, feed.snapshot().instance_id, "restart/new adapter gets a new revision namespace");
+assert.equal((await bounded.read()).tape.length, 500);
+bounded.close();
+const bad = make([{ ...row, side: "transfer" }]);
+assert.equal((await bad.read()).tape.length, 0);
+assert.equal(bad.snapshot().stale, true);
+assert.match(bad.snapshot().error, /schema/i);
+bad.close();
+const malformed = make({ rows: [row] });
+assert.equal((await malformed.read()).stale, true);
+malformed.close();
+const empty = make([]);
+assert.equal((await empty.read()).stale, false, "a legitimate empty upstream tape is not an error");
+empty.close();
+const unsafe = make([{ ...row, pair_url: "javascript:alert(1)", flags: Array.from({ length: 100 }, () => "a".repeat(1000)) }]);
+const unsafeResult = await unsafe.read();
+assert.equal(unsafeResult.tape[0].pair_url, null);
+assert.equal(unsafeResult.tape[0].flags.length, 64);
+assert.equal(unsafeResult.tape[0].flags[0].length, 256);
+unsafe.close();
+for (const pair_url of [`https://dexscreener.com/robinhood/${address("4")}`, "https://evil.example/robinhood/0x1234", "https://dexscreener.com/other/0x1234"]) {
+  const links = make([{ ...row, pair_url }]);
+  const accepted = (await links.read()).tape[0].pair_url;
+  assert.equal(accepted, pair_url === `https://dexscreener.com/robinhood/${address("4")}` ? pair_url : null);
+  links.close();
+}
+let aborted = 0;
+const cancellable = createRhtrenchesFeed({ fetchImpl: async (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => { aborted++; reject(new Error("aborted")); }, { once: true })) });
+const pendingRead = cancellable.read();
+cancellable.close();
+assert.equal((await pendingRead).stale, true);
+assert.equal(aborted, 4, "closing aborts and joins all in-flight public requests");
+
+class FakeSocket extends EventTarget {
+  constructor(url) { super(); this.url = url; this.readyState = 0; this.sent = []; }
+  open() { this.readyState = 1; this.dispatchEvent(new Event("open")); }
+  emit(value) { this.dispatchEvent(new MessageEvent("message", { data: typeof value === "string" ? value : JSON.stringify(value) })); }
+  send(value) { this.sent.push(value); }
+  close() { this.readyState = 3; this.dispatchEvent(new Event("close")); }
+}
+const sockets = [], updates = [];
+let releaseHttp;
+const holdHttp = new Promise(resolve => { releaseHttp = resolve; });
+const streamed = createRhtrenchesFeed({ now: () => time,
+  webSocketFactory: url => { const socket = new FakeSocket(url); sockets.push(socket); return socket; },
+  onUpdate: report => updates.push(report),
+  fetchImpl: async url => { await holdHttp; return { ok: true, headers: new Headers(), json: async () => new URL(url).pathname === "/api/tape" ? [row] : new URL(url).pathname === "/api/status" ? { ok: true, chain_id: 4663, server_ts: time / 1000 } : { 42: ["older HTTP label"] } }; },
+});
+assert.equal(sockets.length, 0, "stream remains disconnected until requested");
+const reading = streamed.read();
+assert.equal(sockets.length, 1);
+assert.equal(sockets[0].url, "wss://rhtrenches.com/ws");
+sockets[0].open();
+sockets[0].emit({ type: "hello", data: { ok: true, chain_id: 4663, server_ts: time / 1000, wallets: 148 } });
+sockets[0].emit({ type: "fills", data: [{ ...row, usd: 200 }, { ...row, id: 43, ts: time / 1000, pool_verified: true }] });
+sockets[0].emit({ type: "labels", data: { 42: ["new WS label"] } });
+assert.equal(streamed.snapshot().transport, "websocket");
+assert.equal(updates.at(-1).tape.length, 2);
+assert.equal(updates.at(-1).tape[0].pool_verified, false);
+const liveRevision = streamed.snapshot().revision;
+releaseHttp();
+const merged = await reading;
+assert.equal(merged.tape.length, 2, "old HTTP response cannot erase new streamed fills");
+assert.equal(merged.tape.find(fill => fill.upstream_id === 42).usd, 200, "in-flight HTTP cannot overwrite a newer WS update to the same row");
+assert.deepEqual(merged.tape.find(fill => fill.upstream_id === 42).provider_labels, ["new WS label"]);
+assert.ok(merged.revision >= liveRevision);
+sockets[0].emit({ type: "fills", data: [{ ...row, side: "transfer" }] });
+assert.equal(streamed.snapshot().tape.length, 2);
+sockets[0].emit("x".repeat(4 * 1024 * 1024 + 1));
+assert.equal(streamed.snapshot().tape.length, 2);
+assert.ok(updates.every((report, index) => index === 0 || report.revision > updates[index - 1].revision), "published revisions strictly increase");
+sockets[0].close();
+assert.equal(streamed.snapshot().transport, "http");
+await new Promise(resolve => setTimeout(resolve, 2100));
+assert.equal(sockets.length, 2, "unexpected disconnect reconnects after bounded backoff");
+sockets[1].open();
+await streamed.close();
+assert.equal(sockets[1].readyState, 3);
+const afterClose = updates.length;
+sockets[1].emit({ type: "fills", data: [{ ...row, id: 44 }] });
+assert.equal(updates.length, afterClose, "closed feed ignores late socket callbacks");
+
+mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+try {
+  const timedSockets = [];
+  const timed = createRhtrenchesFeed({ now: () => time, fetchImpl, webSocketFactory: url => { const socket = new FakeSocket(url); timedSockets.push(socket); return socket; } });
+  await timed.read();
+  timedSockets[0].open();
+  timedSockets[0].emit({ type: "fills", data: [{ ...row, ts: time / 1000 }] });
+  time += 10000;
+  mock.timers.tick(10000);
+  failTape = true;
+  const recovering = await timed.read();
+  assert.equal(recovering.stale, false, "healthy recent stream remains live while HTTP recovery fails");
+  assert.match(recovering.http_error, /unavailable/i);
+  failTape = false;
+  time += 10000;
+  mock.timers.tick(10000);
+  assert.deepEqual(timedSockets[0].sent, ["p"], "keepalive uses original twenty-second text ping");
+  time += 50000;
+  mock.timers.tick(50000);
+  assert.equal(timedSockets[0].readyState, 3, "stream idles sixty seconds after the last read");
+  await timed.read();
+  assert.equal(timedSockets.length, 2, "fresh demand reconnects after idle");
+  await timed.close();
+
+  let timedOut = 0;
+  const timeoutFeed = createRhtrenchesFeed({ fetchImpl: async (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => { timedOut++; reject(new Error("timeout")); }, { once: true })) });
+  const timeoutRead = timeoutFeed.read();
+  mock.timers.tick(8000);
+  assert.equal((await timeoutRead).stale, true);
+  assert.equal(timedOut, 4, "eight-second deadline cancels every public request");
+  await timeoutFeed.close();
+} finally { mock.timers.reset(); }
+console.log("rhtrenches-feed: attributed public rows, strict identity, cache/in-flight bounds, labels and stale recovery passed");

@@ -1,0 +1,22 @@
+Self-hosted fonts (latin subset, woff2, unmodified, copied from Google Fonts' fonts.gstatic.com)
+
+All five families are licensed under the SIL Open Font License, Version 1.1
+(https://openfontlicense.org/). They may be used, embedded and redistributed
+with this software; they may not be sold on their own, and any modified version
+must not use the reserved font names. The full licence text ships with each
+upstream project (links below).
+
+- Fira Code          fira-code-latin.woff2        Copyright (c) 2014, The Fira Code Project Authors
+                     https://github.com/tonsky/FiraCode  (LICENSE)
+- Geist              geist-latin.woff2            Copyright (c) 2023 Vercel, in collaboration with basement.studio
+- Geist Mono         geist-mono-latin.woff2       https://github.com/vercel/geist-font  (LICENSE.txt, OFL 1.1)
+- JetBrains Mono     jetbrains-mono-latin.woff2   Copyright 2020 The JetBrains Mono Project Authors
+                     https://github.com/JetBrains/JetBrainsMono  (OFL.txt)
+
+Download sources (fetched 2026-09-29):
+  https://fonts.gstatic.com/s/firacode/v27/uU9NCBsR6Z2vfE9aq3bh3dSDqFGedA.woff2
+  https://fonts.gstatic.com/s/geist/v5/gyByhwUxId8gMEwcGFWNOITd.woff2
+  https://fonts.gstatic.com/s/geistmono/v6/or3nQ6H-1_WfwkMZI_qYFrcdmhHkjko.woff2
+  https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2
+- DM Sans            dm-sans-latin.woff2          Copyright (c) 2014, The DM Sans Project Authors
+                     https://github.com/googlefonts/dm-fonts  (used by hyperliquid.html)

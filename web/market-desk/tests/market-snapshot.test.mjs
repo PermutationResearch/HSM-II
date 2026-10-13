@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import { readBlockSnapshot, fetchConsistentBlock } from '../market-snapshot.mjs';
+const hash = '0x' + 'a'.repeat(64), other = '0x' + 'b'.repeat(64);
+const header = { number: '0x64', hash, timestamp: '0x123', transactions: [] };
+const calls = [];
+const rpc = async (method, params) => {
+  calls.push([method, params]);
+  if (method === 'eth_getBlockByNumber') return header;
+  if (method === 'eth_getLogs') return [];
+  if (method === 'eth_call') return '0x01';
+};
+const result = await readBlockSnapshot(rpc, async (pinned) => pinned('eth_call', [{ to: '0x01' }, 'latest']));
+assert.equal(result.snapshot.block_hash, hash);
+assert.equal(calls.find(([method]) => method === 'eth_call')[1][1], '0x64', 'contract reads pin snapshot height');
+assert.equal(result.snapshot.confirmation, 'safe');
+let reads = 0;
+await assert.rejects(readBlockSnapshot(async (method, params) => method === 'eth_getBlockByNumber' ? (++reads === 1 ? header : { ...header, hash: other }) : rpc(method, params), async pinned => pinned('eth_call', [{ to: '0x01' }, 'latest'])), /changed/, 'discard torn snapshots');
+const full = await fetchConsistentBlock(rpc, 100, { topics: ['0xtopic'] });
+assert.equal(full.logs.length, 0, 'empty full block is evidence');
+await assert.rejects(fetchConsistentBlock(async (method, params) => method === 'eth_getLogs' ? null : rpc(method, params), 100), /logs/, 'failed logs are not empty success');
+await assert.rejects(fetchConsistentBlock(async (method, params) => method === 'eth_getLogs' ? [{ blockHash: other, blockNumber: '0x64' }] : rpc(method, params), 100), /mismatch/, 'reject fork-mixed logs');
+console.log('market snapshot: pinned calls, reorg discard, full empty blocks, failed/mixed logs passed');

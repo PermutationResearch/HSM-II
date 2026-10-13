@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Screen verified tokenized stocks on Robinhood Chain by observed trading activity and reference prices.">
+  <title>Stock Screener — robinhoodtrenches</title>
+  <link rel="stylesheet" href="/win98.css?v=8">
+  <link rel="stylesheet" href="/stocks.css">
+  <link rel="stylesheet" href="/instrument.css?v=8">
+</head>
+<body>
+<div class="desktop">
+  <nav class="desktop-icons" aria-label="Desktop">
+    <a class="desktop-icon" href="/"><span class="glyph" aria-hidden="true">📟</span><span class="label">Live Tape</span></a>
+    <a class="desktop-icon" href="/hyperliquid"><span class="glyph" aria-hidden="true">⌁</span><span class="label">Hyperliquid</span></a>
+    <a class="desktop-icon selected" href="/stocks" aria-current="page"><span class="glyph" aria-hidden="true">🏦</span><span class="label">Stock Screener</span></a>
+    <a class="desktop-icon" href="/portfolio"><span class="glyph" aria-hidden="true">🧮</span><span class="label">Portfolio Lab</span></a><a class="desktop-icon" href="/verify"><span class="glyph" aria-hidden="true">🔍</span><span class="label">Verify Token</span></a>
+    <a class="desktop-icon" href="/account"><span class="glyph" aria-hidden="true">👛</span><span class="label">Wallet</span></a>
+    <a class="desktop-icon" href="/api/status" target="_blank" rel="noopener"><span class="glyph" aria-hidden="true">📈</span><span class="label">Status (JSON)</span></a>
+  </nav>
+  <main class="window" id="stocks-window">
+    <div class="title-bar"><div class="title-bar-icon">RH</div><div class="title-bar-text">Stock Screener — Robinhood Chain 4663</div><div class="title-bar-controls"><button type="button" data-win="min" aria-label="Minimize">_</button><button type="button" data-win="max" aria-label="Maximize">▢</button><span aria-hidden="true">✕</span></div></div>
+    <nav class="menu-bar" aria-label="Window"><a href="/">Live Tape</a><a href="/hyperliquid">Hyperliquid</a><a href="/verify">Verify Token</a><a href="/api/stocks" target="_blank" rel="noopener">Stock data (JSON)</a><a href="/api/status" target="_blank" rel="noopener">Status (JSON)</a></nav>
+    <div class="window-body stock-content">
+      <header class="stock-heading">
+        <h1>Stock Screener</h1>
+        <p>Money flow first, then the live dashboard, the live stock tape and the screener. Find intraday movers, compare activity and size a position within your risk budget.</p>
+      </header>
+      <div class="stock-view-tabs" role="tablist" aria-label="Stock views">
+        <button type="button" role="tab" id="stock-view-flow" aria-controls="stock-flow-view" aria-selected="true">Money flow</button>
+        <button type="button" role="tab" id="stock-view-pulse" aria-controls="stock-pulse-view" aria-selected="false" tabindex="-1">Live dashboard</button>
+        <button type="button" role="tab" id="stock-view-tape" aria-controls="stock-tape-view" aria-selected="false" tabindex="-1">Live stock tape</button>
+        <button type="button" role="tab" id="stock-view-screener" aria-controls="stock-screener-view" aria-selected="false" tabindex="-1">Screener</button>
+      </div>
+      <section id="stock-screener-view" role="tabpanel" aria-labelledby="stock-view-screener" hidden>
+      <section class="stock-momentum-board" id="stock-momentum-board" aria-labelledby="stock-momentum-title">
+        <div class="stock-momentum-head">
+          <div><p class="stock-momentum-kicker">STOCKS / PRICE ACTION</p><h2 id="stock-momentum-title">Momentum board</h2><p class="stock-momentum-intro">Fresh measured moves across verified Robinhood stock tokens.</p></div>
+          <div class="stock-momentum-windows" role="group" aria-label="Momentum time window">
+            <button type="button" data-momentum-window="momentum_5m_pct" aria-pressed="false">5m</button>
+            <button type="button" data-momentum-window="momentum_15m_pct" aria-pressed="true">15m</button>
+            <button type="button" data-momentum-window="momentum_60m_pct" aria-pressed="false">60m</button>
+          </div>
+        </div>
+        <div class="stock-momentum-insights">
+          <section class="stock-momentum-breadth-panel" aria-label="Market breadth">
+            <div class="stock-momentum-breadth-head"><span class="stock-momentum-kicker">MARKET BREADTH</span><strong id="stock-momentum-breadth-rate">—</strong></div>
+            <div class="stock-momentum-breadth-plot" id="stock-momentum-breadth-plot" role="img" aria-label="Market breadth unavailable"></div>
+            <div class="stock-momentum-breadth" id="stock-momentum-breadth" role="status"></div>
+          </section>
+          <section class="stock-momentum-map-panel" aria-labelledby="stock-momentum-map-title">
+            <div class="stock-momentum-map-head"><div><span class="stock-momentum-kicker">PRICE MOVE MAP</span><h3 id="stock-momentum-map-title">Where to look</h3></div><span id="stock-momentum-map-context"></span></div>
+            <p class="stock-momentum-map-note">Largest absolute moves in the selected window. Each cell is a measured move, not a price path.</p>
+            <div class="stock-momentum-map-scroll"><div id="stock-momentum-map" class="stock-momentum-map" role="table" aria-label="Stock moves by time window"></div></div>
+            <p class="stock-momentum-map-key">T On-chain trades &nbsp;·&nbsp; Q Robinhood quotes &nbsp;·&nbsp; shade shows relative size</p>
+          </section>
+        </div>
+        <div class="stock-momentum-columns">
+          <div class="stock-momentum-side"><div class="stock-momentum-side-head"><h3>Gaining</h3><span>Strongest rise</span></div><div id="stock-momentum-gainers" class="stock-momentum-list"></div></div>
+          <div class="stock-momentum-side"><div class="stock-momentum-side-head"><h3>Falling</h3><span>Steepest decline</span></div><div id="stock-momentum-decliners" class="stock-momentum-list"></div></div>
+        </div>
+        <p class="stock-momentum-foot">Bars use the same scale on both sides of zero. Moves are measured price changes, not forecasts. Each row names its source.</p>
+      </section>
+      <form class="stock-controls" role="search" id="stock-controls">
+        <label class="stock-search-label" for="stock-search">Find a stock<input id="stock-search" type="search" placeholder="Symbol, name or contract address" autocomplete="off"></label>
+        <label for="stock-signal">Momentum filter<select id="stock-signal"><option value="all">All verified stocks</option><option value="rising">Rising · 5m and 15m</option><option value="falling">Falling · 5m and 15m</option><option value="volume">Volume accelerating · ≥1.5×</option></select></label>
+        <label for="stock-sort">Sort by<select id="stock-sort"><option value="symbol">Stock / contract</option><option value="display_price_usd">Price</option><option value="momentum_5m_pct">5m move</option><option value="momentum_15m_pct">15m move</option><option value="momentum_60m_pct">60m move</option><option value="volume_ratio_5m">5m volume ratio</option><option value="volatility_1m_pct">1m volatility</option><option value="position_usd">Position ceiling</option><option value="oracle_usd">Oracle reference</option><option value="trade_vs_oracle_pct">Trade vs. oracle</option><option value="observed_volume_usd">Observed volume</option><option value="net_usd">Net buys</option><option value="observed_trades">Trades</option><option value="activity_events_1h">Events · 1h</option><option value="buyers">Buyers</option><option value="pools">Pools</option><option value="trade_ts">Last activity</option></select></label>
+        <label for="stock-direction">Order<select id="stock-direction"><option value="asc">A–Z</option><option value="desc">Z–A</option></select></label>
+        <label class="stock-active-label" for="stock-active"><input id="stock-active" type="checkbox"> With observed trades only</label>
+        <label class="stock-active-label" for="stock-candidates"><input id="stock-candidates" type="checkbox"> Include unverified candidates</label>
+        <button class="btn98" id="stock-refresh" type="button">Refresh</button>
+      </form>
+      <div class="stock-coverage"><p id="stock-coverage">Loading verified stock coverage…</p><p id="stock-period">Volume and activity cover retained observations, not a full market or daily session.</p></div>
+      <p id="stock-price-status" role="status"></p>
+      <p id="stock-catalog-progress" role="status"></p>
+      <p id="stock-signal-summary" role="status"></p>
+      <p id="stock-message" class="stock-message" role="status" aria-live="polite">Loading stocks…</p>
+      <div class="stock-table-scroll" role="region" aria-label="Stock screener results; scroll horizontally for more columns" tabindex="0">
+        <table class="stock-table" aria-describedby="stock-period stock-definitions">
+          <caption class="sr-only">Verified stock contracts and observed market activity</caption>
+          <thead><tr><th scope="col"><button type="button" class="stock-sort-button" data-sort="symbol">Stock / contract<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="display_price_usd">Price<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="momentum_5m_pct">5m move<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="momentum_15m_pct">15m move<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="momentum_60m_pct">60m move<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="volume_ratio_5m">5m volume ratio<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="volatility_1m_pct">1m volatility<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="position_usd">Position ceiling<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="oracle_usd">Oracle reference<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="trade_vs_oracle_pct">Trade vs. oracle<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="observed_volume_usd">Observed volume<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="net_usd">Net buys<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="observed_trades">Trades<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="activity_events_1h">Events · 1h<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="buyers">Buyers<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col" class="num"><button type="button" class="stock-sort-button" data-sort="pools">Pools<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col"><button type="button" class="stock-sort-button" data-sort="trade_ts">Last activity<span class="sort-arrow" aria-hidden="true"></span></button></th><th scope="col">Intraday coverage</th><th scope="col">Inspect</th></tr></thead>
+          <tbody id="stock-body"></tbody>
+        </table>
+      </div>
+      <p class="stock-definitions" id="stock-definitions">Price uses an available Robinhood bid/ask midpoint (labeled per token or per share), then a fresh oracle reference, then observed trades. Quotes do not require observed trades and never create trade history. Oracle reference is a separate quoted value; trade vs. oracle is not a daily return. Net buys = observed buy USD − sell USD. Moves and volatility come from observed on-chain trades when available, otherwise from Robinhood quote midpoints; each cell names its source. Events · 1h counts official-stock tape rows for the contract. A dash means unavailable.</p>
+      <section class="stock-buyers" aria-labelledby="stock-buyers-title">
+        <div><h2 id="stock-buyers-title">Observed repeat stock buyers</h2><p id="stock-buyers-summary" role="status">Loading confirmed buyer observations…</p></div>
+        <div class="stock-table-scroll" role="region" aria-label="Observed repeat stock buyers; scroll horizontally for more columns" tabindex="0">
+          <table class="stock-table stock-buyers-table" aria-describedby="stock-buyers-note">
+            <caption class="sr-only">Wallets with repeated confirmed purchases of verified equities</caption>
+            <thead><tr><th scope="col">Wallet</th><th scope="col" class="num">Stock buys</th><th scope="col" class="num">Stocks</th><th scope="col" class="num">Observed spend</th><th scope="col">Most recent buy</th><th scope="col">Verified stocks bought</th><th scope="col">Inspect</th></tr></thead>
+            <tbody id="stock-buyers-body"></tbody>
+          </table>
+        </div>
+        <p class="stock-definitions" id="stock-buyers-note">A repeat buyer made at least two direct, confirmed purchases of contract-checked equities during retained observations. This is not a holdings list, a performance ranking, or a complete view of any wallet.</p>
+      </section>
+      <details class="stock-coverage-details"><summary>How momentum and position ceilings work</summary><p>Momentum compares completed-minute trade-price medians over 5, 15 or 60 minutes. Gaps, insufficient history or an endpoint older than 3 minutes leave a dash. The 5m volume ratio compares the latest five observed minutes with the preceding five; it is not a same-time-of-day relative-volume measure. One-minute volatility is the sample deviation of consecutive log returns, not annual volatility.</p><p>Stop assumption = the larger of your minimum stop and 2 × one-minute volatility × √15, when fresh volatility is available. Position ceiling = the lowest of risk budget ÷ stop distance, your position limit, or cash available. The 15-minute volatility adjustment is a modeling assumption, not a confidence interval. Gaps and execution slippage can exceed the planned loss. These are Robinhood Chain observations, not consolidated stock-exchange prices.</p></details>
+      <details class="stock-coverage-details" id="stock-coverage-details" hidden><summary>Data coverage</summary><p id="stock-coverage-note"></p></details>
+      <details class="stock-sizing">
+        <summary>Optional · position sizing</summary>
+        <div class="stock-controls">
+          <label for="size-method">Sizing method<select id="size-method"><option value="measured">Require measured volatility</option><option value="manual">Manual what-if · my stop assumption</option></select></label>
+          <label for="size-capital">Portfolio value · USD<input id="size-capital" type="number" min="0.01" step="any" value="10000"></label>
+          <label for="size-risk">Risk per position %<input id="size-risk" type="number" min="0" max="100" step="any" value="0.5"></label>
+          <label for="size-stop">Minimum stop distance %<input id="size-stop" type="number" min="0.01" max="100" step="any" value="2"></label>
+          <label for="size-cap">Maximum position %<input id="size-cap" type="number" min="0" max="100" step="any" value="25"></label>
+          <label for="size-cash">Available cash %<input id="size-cash" type="number" min="0" max="100" step="any" value="100"></label>
+        </div>
+        <p>Measured sizing requires fresh volatility. A missing measurement produces no dollar ceiling. Choose Manual what-if to calculate from your own stop assumption; identical inputs then produce identical ceilings for every stock. These independent ceilings do not form a recommended portfolio.</p>
+        <p id="stock-sizing-error" class="stock-message error" role="alert" hidden></p>
+      </details>
+      </section>
+      <section id="stock-tape-view" role="tabpanel" aria-labelledby="stock-view-tape" hidden>
+        <div class="stock-controls">
+          <label class="stock-search-label" for="stock-tape-search">Find activity<input id="stock-tape-search" type="search" placeholder="Stock symbol or contract address"></label>
+          <label for="stock-tape-source">Source<select id="stock-tape-source"><option value="reference">Tracked traders · rhtrenches</option><option value="local">Chain observations · local</option></select></label>
+          <label for="stock-tape-side">Activity<select id="stock-tape-side"><option value="all">All activity</option><option value="buy">Verified buys</option><option value="sell">Verified sells</option><option value="received">Received</option><option value="claimed">Claimed</option><option value="airdrop">Airdrop</option><option value="distributed">Distributed</option><option value="sent">Sent</option><option value="mixed">Transfer in / out</option><option value="mint">Mint received</option><option value="burn">Burned</option><option value="unknown">Unverified</option></select></label>
+          <label class="stock-size-label" for="stock-tape-min-size">Min size · USD<input id="stock-tape-min-size" type="number" min="0" step="any" inputmode="decimal" placeholder="No minimum" aria-describedby="stock-tape-size-error"></label>
+          <label class="stock-size-label" for="stock-tape-max-size">Max size · USD<input id="stock-tape-max-size" type="number" min="0" step="any" inputmode="decimal" placeholder="No maximum" aria-describedby="stock-tape-size-error"></label>
+          <button type="button" class="btn98" id="stock-tape-pause" aria-pressed="false">Pause</button>
+        </div>
+        <p id="stock-tape-size-error" class="stock-message error" role="status" hidden></p>
+        <p id="stock-tape-status" role="status">Loading stock activity…</p>
+        <div class="stock-table-scroll stock-live-scroll" role="region" aria-label="Live stock trades" tabindex="0">
+          <table class="stock-table stock-live-table"><caption class="sr-only">Latest activity in officially listed stock tokens</caption>
+            <thead><tr><th>Time</th><th>Activity</th><th>Stock</th><th class="num">Unit value</th><th class="num">Value · USD</th><th class="num">Tokens</th><th>Trader / wallet</th><th>Evidence</th><th>Transaction</th></tr></thead>
+            <tbody id="stock-tape-body"></tbody>
+          </table>
+        </div>
+        <p id="stock-tape-note" class="stock-definitions"></p>
+      </section>
+      <section id="stock-pulse-view" role="tabpanel" aria-labelledby="stock-view-pulse" hidden>
+        <div class="pulse-head">
+          <p class="pulse-intro">What is moving official stock tokens on Robinhood Chain: claims, airdrops, transfers and verified swaps from the retained tape, beside Robinhood’s own quotes. Dollar values are estimates, never verified spending.</p>
+          <div class="pulse-range" role="group" aria-label="Time window"><span>Window</span><button type="button" class="btn98" data-hours="1" aria-pressed="false">1h</button><button type="button" class="btn98" data-hours="6" aria-pressed="true">6h</button><button type="button" class="btn98" data-hours="24" aria-pressed="false">24h</button><button type="button" class="btn98" id="stock-pulse-refresh">Refresh</button></div>
+        </div>
+        <p id="stock-pulse-status" role="status">Loading dashboard…</p>
+        <p id="stock-pulse-message" class="stock-message error" role="status" hidden></p>
+        <div class="pulse-tiles" id="stock-pulse-tiles" aria-label="Summary"></div>
+        <div class="pulse-charts">
+          <figure class="pulse-chart" id="pulse-activity"><figcaption><h2>Activity over time</h2><p>Retained tape events per interval, by evidence label.</p></figcaption><ul class="pulse-legend" id="pulse-activity-legend" aria-label="Series"></ul><div class="pulse-plot" id="pulse-activity-plot"></div><details class="pulse-table"><summary>Table view</summary><div class="stock-table-scroll"><table class="stock-table" id="pulse-activity-table"><caption class="sr-only">Events per interval by label</caption></table></div></details></figure>
+          <figure class="pulse-chart" id="pulse-stocks"><figcaption><h2>Most active stocks</h2><p>Events per official stock in the window; dollar totals are estimates.</p></figcaption><div class="pulse-plot" id="pulse-stocks-plot"></div><details class="pulse-table"><summary>Table view</summary><div class="stock-table-scroll"><table class="stock-table" id="pulse-stocks-table"><caption class="sr-only">Events, wallets and estimated USD per stock</caption></table></div></details></figure>
+          <figure class="pulse-chart pulse-wide" id="pulse-flow"><figcaption><h2>How stock tokens reach wallets</h2><p>Each ribbon links a mechanism proven by receipts to the stock it moved; width is the number of tape events.</p></figcaption><ul class="pulse-legend" id="pulse-flow-legend" aria-label="Mechanisms"></ul><div class="pulse-plot" id="pulse-flow-plot"></div><details class="pulse-table"><summary>Table view</summary><div class="stock-table-scroll"><table class="stock-table" id="pulse-flow-table"><caption class="sr-only">Events and wallets per mechanism and stock</caption></table></div></details></figure>
+          <figure class="pulse-chart" id="pulse-quotes"><figcaption><h2>Robinhood quote movers</h2><p>Underlying bid/ask midpoints collected while this server runs; not on-chain trades.</p></figcaption><div class="stock-table-scroll"><table class="stock-table pulse-quotes-table" id="pulse-quotes-table"><caption class="sr-only">Largest quote moves in the window</caption></table></div></figure>
+          <figure class="pulse-chart pulse-wide" id="pulse-batches"><figcaption><h2>Recent batches</h2><p>One row per transaction; the mechanism is the strongest receipt evidence among its rows.</p></figcaption><div class="stock-table-scroll"><table class="stock-table" id="pulse-batches-table"><caption class="sr-only">Recent transactions moving stock tokens</caption></table></div></figure>
+          <div class="pulse-tooltip" id="stock-pulse-tooltip" role="status" hidden></div>
+        </div>
+      </section>
+      <section id="stock-flow-view" role="tabpanel" aria-labelledby="stock-view-flow">
+        <div class="pulse-head">
+          <p class="pulse-intro">Live in/out flow for official stock tokens from decoded DEX swap legs. Use the chart and stock leaders to spot activity, then inspect the evidence before treating a direction as a buy or sell. USD amounts are estimates on sampled blocks, not Robinhood app order flow.</p>
+          <div class="pulse-range" role="group" aria-label="Time window"><span>Window</span><button type="button" class="btn98" data-hours="1" aria-pressed="false">1h</button><button type="button" class="btn98" data-hours="6" aria-pressed="true">6h</button><button type="button" class="btn98" data-hours="24" aria-pressed="false">24h</button><button type="button" class="btn98" id="stock-flow-refresh">Refresh</button></div>
+        </div>
+        <p id="stock-flow-status" role="status">Loading money flow…</p>
+        <p id="stock-flow-message" class="stock-message error" role="status" hidden></p>
+        <p id="stock-flow-evidence" class="flow-evidence" role="status"></p>
+        <div class="pulse-tiles" id="stock-flow-tiles" aria-label="Summary"></div>
+        <div class="pulse-charts">
+          <figure class="pulse-chart pulse-wide flow-board" id="flow-stocks"><figcaption><h2>Live flow by stock</h2><p>Estimated net USD into (+) and out of (−) each stock token over the last 5 minutes, 15 minutes and hour, from every decoded swap leg, verified or pending. Buy pressure is the inbound share of the last 15 minutes; the sparkline is net per five minutes over two hours. Verified net stays in its own column.</p></figcaption><div class="flow-board-controls"><div class="pulse-range" role="group" aria-label="Sort live flow"><span>Sort</span><button type="button" class="btn98" data-board-sort="m15" aria-pressed="true">Net 15m</button><button type="button" class="btn98" data-board-sort="m5" aria-pressed="false">Net 5m</button><button type="button" class="btn98" data-board-sort="h1" aria-pressed="false">Net 1h</button><button type="button" class="btn98" data-board-sort="accel" aria-pressed="false">Change vs prior 15m</button><button type="button" class="btn98" data-board-sort="legs" aria-pressed="false">Activity 15m</button></div><label class="flow-board-filter"><input type="checkbox" id="flow-board-active" checked> Active in the last hour only</label></div><div class="stock-table-scroll"><table class="stock-table flow-board-table" id="flow-stocks-table"><caption class="sr-only">Live estimated flow per stock over 5 minutes, 15 minutes and 1 hour, with verified net apart</caption></table></div></figure>
+          <figure class="pulse-chart pulse-wide" id="flow-observed"><figcaption><h2>Live stock flow over time</h2><p>Estimated swap legs into and out of stock tokens, including legs pending verification. The chart begins at the first retained observation in this window.</p></figcaption><ul class="pulse-legend" id="flow-observed-legend" aria-label="Live flow series"></ul><div class="pulse-plot" id="flow-observed-plot"></div><details class="pulse-table"><summary>Table view</summary><div class="stock-table-scroll"><table class="stock-table" id="flow-observed-table"><caption class="sr-only">Observed stock swap legs by interval</caption></table></div></details></figure>
+          <figure class="pulse-chart pulse-wide" id="flow-observed-stocks"><figcaption><h2>Most active stocks</h2><p>Ranked by estimated in plus out USD from observed swap legs.</p></figcaption><div class="pulse-plot" id="flow-observed-stocks-plot"></div></figure>
+          <figure class="pulse-chart" id="flow-bought"><figcaption><h2>Most observed inflow</h2><p>Estimated swap legs into each stock token.</p></figcaption><div class="pulse-plot" id="flow-bought-plot"></div></figure>
+          <figure class="pulse-chart" id="flow-sold"><figcaption><h2>Most observed outflow</h2><p>Estimated swap legs out of each stock token.</p></figcaption><div class="pulse-plot" id="flow-sold-plot"></div></figure>
+          <figure class="pulse-chart pulse-wide" id="flow-net"><figcaption><h2>Estimated imbalance by stock</h2><p>Observed in minus observed out; right leans in, left leans out. This is not confirmed wallet buying or selling.</p></figcaption><ul class="pulse-legend" id="flow-net-legend" aria-label="Series"></ul><div class="pulse-plot" id="flow-net-plot"></div></figure>
+          <figure class="pulse-chart pulse-wide" id="flow-time"><figcaption><h2>Verified bought vs sold over time</h2><p>Only swaps with pool and direct wallet settlement proof. USD bought above the line, sold below, per interval.</p></figcaption><ul class="pulse-legend" id="flow-time-legend" aria-label="Verified series"></ul><div class="pulse-plot" id="flow-time-plot"></div><details class="pulse-table"><summary>Table view</summary><div class="stock-table-scroll"><table class="stock-table" id="flow-time-table"><caption class="sr-only">Verified bought, sold and net USD per interval</caption></table></div></details></figure>
+          <figure class="pulse-chart" id="flow-buyers"><figcaption><h2>Top wallets · inflow</h2><p>Every observed swap leg, verified or pending, as estimated USD; not confirmed purchases or sales. Wallets are transaction senders or inferred counterparties, not authenticated owners.</p></figcaption><div class="stock-table-scroll"><table class="stock-table" id="flow-buyers-table"><caption class="sr-only">Wallets with the most observed inflow into stock tokens</caption></table></div></figure>
+          <figure class="pulse-chart" id="flow-sellers"><figcaption><h2>Top wallets · outflow</h2><p>Every observed swap leg, verified or pending, as estimated USD; not confirmed purchases or sales. Wallets are transaction senders or inferred counterparties, not authenticated owners.</p></figcaption><div class="stock-table-scroll"><table class="stock-table" id="flow-sellers-table"><caption class="sr-only">Wallets with the most observed outflow from stock tokens</caption></table></div></figure>
+          <div class="pulse-tooltip" id="stock-flow-tooltip" role="status" hidden></div>
+        </div>
+        <p class="stock-definitions" id="stock-flow-note"></p>
+      </section>
+      <noscript><p class="stock-message">Enable JavaScript to load and filter stocks, or <a href="/api/stocks" target="_blank" rel="noopener">view the stock data (JSON)</a>.</p></noscript>
+    </div>
+    <div class="status-bar"><span id="stock-status" role="status">Connecting…</span><span>Read-only · auto-refresh every 15 seconds</span><span id="win-status">Stock Screener</span></div>
+  </main>
+</div>
+<div class="taskbar">
+  <button type="button" class="start" id="start-button" aria-haspopup="true" aria-expanded="false" aria-controls="start-menu"><span class="flag" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Start</button>
+  <div class="tasks"><a class="task" href="/">📟 <span class="label">Live Tape</span></a><a class="task" href="/hyperliquid">⌁ <span class="label">Hyperliquid</span></a><a class="task active" href="/stocks" aria-current="page">🏦 <span class="label">Stock Screener</span></a><a class="task" href="/portfolio">🧮 <span class="label">Portfolio Lab</span></a><a class="task" href="/verify">🔍 <span class="label">Verify Token</span></a></div>
+  <div class="tray"><span id="clock">--:--:-- NYC</span></div>
+</div>
+<nav class="start-menu" id="start-menu" aria-label="Start menu" hidden><div class="band">Robinhood 98</div><ul>
+  <li><a href="/">📟 Live Tape</a></li><li><a href="/hyperliquid">⌁ Hyperliquid</a></li><li><a href="/stocks" aria-current="page">🏦 Stock Screener</a></li><li><a href="/portfolio">🧮 Portfolio Lab</a></li><li><a href="/verify">🔍 Verify Token</a></li><li><a href="/account">👛 Wallet</a></li><li><a href="/api/status" target="_blank" rel="noopener">📈 Status (JSON)</a></li>
+  <li class="sep"></li><li><a href="/api/stocks" target="_blank" rel="noopener">📄 Stocks (JSON)</a></li><li><a href="https://robinhoodchain.blockscout.com" target="_blank" rel="noopener noreferrer">🌐 Blockscout</a></li>
+</ul></nav>
+<script src="/shell.js"></script>
+<script type="module" src="/stocks.js"></script>
+<script type="module" src="/stock-tape.js"></script>
+<script type="module" src="/stock-pulse.js"></script>
+<script type="module" src="/stock-flow.js"></script>
+</body>
+</html>
