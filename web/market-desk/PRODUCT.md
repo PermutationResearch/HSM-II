@@ -58,6 +58,27 @@ cargo run --manifest-path tools/perps-arb-scanner/Cargo.toml -- --config tools/p
 # 3. agents use http://127.0.0.1:8787/mcp
 ```
 
+## The research agent (AI does the legwork)
+
+Each day, a Claude run follows `agents/daily-research.md`. It reads the market evidence (`council-cli.mjs symbols`,
+`evidence`) and the Market Desk MCP tools, then writes a proposals file: thesis, falsifier, confidence, bull and bear
+claims. It runs `council-cli.mjs ingest`. The gate (`council-intake.mjs`) decides what reaches your journal:
+
+| The agent does | The code enforces |
+|---|---|
+| Finds candidates and reads the data | Only claims citing store observation ids known at intake time count; uncited, future-dated or wrong-symbol claims are dropped |
+| Argues for and against | An agent's case counts once per side however many claims it lists, and agents never veto or lift a veto |
+| Adds context from MCP tools or pages | Kept as unverified context; it never moves a verdict |
+| Sets a confidence | Scored by the calibration table; agent rules start unvalidated |
+| — | Sizes, verdicts, owner decisions or its own facts in the file are refused outright |
+| — | Retrying a run never proposes twice; the scorecard judges each agent (`by_source`) separately |
+
+The result is a proposed call at most. You decide in the CLI, and only you place an order, with your broker.
+
+**Running it.** Prerequisites: `npm ci` in `web/market-desk`, the harness collecting (`node harness-runner.mjs run`),
+and the Market Desk MCP connected to the Claude client that runs the brief. Then run the brief as a daily scheduled
+Claude task, for example in the Claude app. It is not scheduled yet.
+
 ## The owner's daily loop
 
 ```sh

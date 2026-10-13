@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS council_calls (
   weekend INTEGER NOT NULL DEFAULT 0, verdict TEXT NOT NULL, eligibility TEXT NOT NULL,
   roles TEXT NOT NULL, checklist TEXT NOT NULL, evidence TEXT NOT NULL, digest TEXT NOT NULL,
   owner_action TEXT, owner_at REAL, pre_mortem TEXT, acked TEXT, entry_price REAL,
-  exit_price REAL, closed_at REAL, realized_pct REAL);
+  exit_price REAL, closed_at REAL, realized_pct REAL, source TEXT NOT NULL DEFAULT 'rules', run_id TEXT);
 CREATE TABLE IF NOT EXISTS council_tags (
   id INTEGER PRIMARY KEY, call_id INTEGER NOT NULL REFERENCES council_calls(id), tag TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '', at REAL NOT NULL);`;
@@ -113,6 +113,10 @@ export function buildFacts(store, symbol, at, { signalStatus = 'unvalidated', ed
 export function createCouncil(store, { eligibility = { jurisdiction: null, status: 'unknown' } } = {}) {
   const { db } = store;
   db.exec(SCHEMA);
+  // Journals created before agent proposals existed lack these columns; CREATE TABLE IF NOT EXISTS does not add them.
+  const columns = new Set(db.prepare('PRAGMA table_info(council_calls)').all().map(c => c.name));
+  if (!columns.has('source')) db.exec("ALTER TABLE council_calls ADD COLUMN source TEXT NOT NULL DEFAULT 'rules'");
+  if (!columns.has('run_id')) db.exec('ALTER TABLE council_calls ADD COLUMN run_id TEXT');
   const elig = { jurisdiction: eligibility.jurisdiction, status: eligibility.status ?? 'unknown' };
 
   const row = id => {
@@ -134,18 +138,25 @@ export function createCouncil(store, { eligibility = { jurisdiction: null, statu
       for (const field of PROPOSER_SIZING_FIELDS)
         if (idea[field] !== undefined) throw new Error(`${field} is not accepted: sizing comes from harness-risk.mjs, never from the proposer`);
       const roles = debate({ ...idea.facts, eligibility: elig.status });
-      let verdict = verdictFrom(roles);
+      const agent = idea.agent ?? null;
+      if (agent) roles.agent = { name: agent.name, run_id: agent.run_id, bull: agent.bull ?? [], bear: agent.bear ?? [], context: agent.context ?? [] };
+      let verdict = verdictFrom({
+        risk: roles.risk,
+        bull: [...roles.bull, ...(roles.agent?.bull.length ? [{ claim: 'agent case for' }] : [])],
+        bear: [...roles.bear, ...(roles.agent?.bear.length ? [{ claim: 'agent case against' }] : [])],
+      });
       if (elig.status !== 'confirmed' && verdict === 'propose') verdict = 'watch';
       const history = api.history();
       const items = checklist(idea, history);
-      const digest = sha(JSON.stringify({ symbol: idea.symbol, signal: idea.signal, side: idea.side, facts: idea.facts }));
+      const digest = sha(JSON.stringify({ symbol: idea.symbol, signal: idea.signal, side: idea.side, facts: idea.facts, agent }));
+      const evidence = [...new Set([...(idea.facts?.evidence ?? []), ...(roles.agent ? [...roles.agent.bull, ...roles.agent.bear].flatMap(c => c.evidence) : [])])];
       const id = Number(db.prepare(`INSERT INTO council_calls (at, symbol, signal, side, thesis, falsifier, confidence, weekend,
-          verdict, eligibility, roles, checklist, evidence, digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          verdict, eligibility, roles, checklist, evidence, digest, source, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(idea.at, idea.symbol, idea.signal, idea.side, idea.thesis ?? '', idea.falsifier ?? '', clamp(Math.round(idea.confidence ?? 50), 0, 100),
           idea.facts?.weekend ? 1 : 0, verdict, elig.status, JSON.stringify(roles), JSON.stringify(items),
-          JSON.stringify(idea.facts?.evidence ?? []), digest).lastInsertRowid);
+          JSON.stringify(evidence), digest, agent ? `agent:${agent.name}` : 'rules', agent?.run_id ?? null).lastInsertRowid);
       store.decide({ at: idea.at, signal: `council:${idea.signal}`, key: idea.symbol, action: idea.side, status: verdict,
-        reasons: [...roles.risk.map(r => r.claim), ...roles.bear.map(b => b.claim)], inputs: idea.facts?.evidence ?? [], detail: { call_id: id } });
+        reasons: [...roles.risk.map(r => r.claim), ...roles.bear.map(b => b.claim)], inputs: evidence, detail: { call_id: id, source: agent ? `agent:${agent.name}` : 'rules' } });
       return row(id);
     },
 
@@ -243,6 +254,7 @@ export function createCouncil(store, { eligibility = { jurisdiction: null, statu
         overrode_or_ignored_proposal: stat(overridden),
         by_signal: by(closed, c => [c.signal]),
         by_role_verdict: by(closed, c => [c.verdict]),
+        by_source: by(closed, c => [c.source]),
         by_tag: Object.fromEntries(Object.entries(tagCounts).map(([t, n]) => [t, { tagged_calls: n }])),
         calibration,
         note: closed.length < MIN_SAMPLE ? `only ${closed.length} closed calls; figures are not meaningful yet` : null,
@@ -277,10 +289,11 @@ export function createCouncil(store, { eligibility = { jurisdiction: null, statu
       for (const c of snapshot.calls) {
         if (have.has(c.digest)) { skipped++; continue; }
         const id = Number(db.prepare(`INSERT INTO council_calls (at, symbol, signal, side, thesis, falsifier, confidence, weekend, verdict,
-            eligibility, roles, checklist, evidence, digest, owner_action, owner_at, pre_mortem, acked, entry_price, exit_price, closed_at, realized_pct)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '[]', '[]', ?, ?, ?, ?, '[]', ?, ?, ?, ?)`)
+            eligibility, roles, checklist, evidence, digest, owner_action, owner_at, pre_mortem, acked, entry_price, exit_price, closed_at, realized_pct,
+            source, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '[]', '[]', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)`)
           .run(c.at, c.symbol, c.signal, c.side, c.thesis, c.falsifier, c.confidence, c.weekend ? 1 : 0, c.verdict, c.eligibility,
-            c.digest, c.owner_action, c.owner_at, c.pre_mortem, c.entry_price, c.exit_price, c.closed_at, c.realized_pct).lastInsertRowid);
+            c.digest, c.owner_action, c.owner_at, c.pre_mortem, c.entry_price, c.exit_price, c.closed_at, c.realized_pct,
+            c.source ?? 'rules', c.run_id ?? null).lastInsertRowid);
         for (const t of c.tags ?? []) db.prepare('INSERT INTO council_tags (call_id, tag, note, at) VALUES (?, ?, ?, ?)').run(id, t.tag, t.note ?? '', t.at);
         have.add(c.digest); added++;
       }

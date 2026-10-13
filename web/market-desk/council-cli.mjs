@@ -11,14 +11,20 @@
 //   node council-cli.mjs tag <id> <tag> [--note "<text>"]
 //   node council-cli.mjs close <id> --exit <price>
 //   node council-cli.mjs expire | export --team <name> [--out file] | import <file>
+// For a research agent (market data only, never the journal; it can propose, never decide):
+//   node council-cli.mjs symbols [--hours 24]        symbols with recent quotes in the harness store
+//   node council-cli.mjs evidence --symbol NVDA [--hours 24]   observations with the ids a claim must cite
+//   node council-cli.mjs ingest <proposals.json>      a research run's proposals, through council-intake.mjs
 // Options: --store <path> (default runtime/harness.sqlite)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { DEFAULT_HARNESS_CONFIG } from './harness-config.mjs';
 import { openHarnessStore } from './harness-store.mjs';
 import { createCouncil, buildFacts, MISTAKE_TAGS } from './harness-council.mjs';
+import { ingestProposals } from './council-intake.mjs';
 
 const ELIGIBILITY_KEY = 'council_eligibility', LAST_BRIEF_KEY = 'council_last_brief_at';
+const EVIDENCE_KINDS = ['quote', 'pool', 'momentum', 'thelma'];
 
 function parseArgs(argv) {
   const positional = [], options = {};
@@ -94,6 +100,23 @@ export function runCouncilCli(argv, { store, now = () => Date.now() / 1000 }) {
     case 'import': {
       if (!positional[0]) throw new Error('usage: import <file>');
       return council.importJournal(JSON.parse(readFileSync(positional[0], 'utf8')));
+    }
+    case 'symbols': {
+      const hours = options.hours ? number(options.hours, 'hours') : 24;
+      return store.keys('quote', at, at - hours * 3600).sort();
+    }
+    case 'evidence': {
+      if (!options.symbol) throw new Error('--symbol is required');
+      const hours = options.hours ? number(options.hours, 'hours') : 24;
+      const since = at - hours * 3600;
+      const rows = [...EVIDENCE_KINDS.flatMap(kind => store.history(kind, options.symbol, at, since)),
+        ...store.keys('futures', at, since).flatMap(key => store.history('futures', key, at, since))];
+      return { symbol: options.symbol, as_of: at, observations: rows.map(({ id, source, kind, key, observed_at, fetched_at, fresh, value }) =>
+        ({ id, source, kind, key, observed_at, fetched_at, fresh, value })) };
+    }
+    case 'ingest': {
+      if (!positional[0]) throw new Error('usage: ingest <proposals.json>');
+      return ingestProposals(store, council, JSON.parse(readFileSync(positional[0], 'utf8')), { at });
     }
     default: throw new Error(`unknown command ${command ?? '(none)'}; see the usage at the top of council-cli.mjs`);
   }
