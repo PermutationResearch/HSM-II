@@ -58,6 +58,15 @@ contents into source configuration. Retain existing key file paths and verify
 their presence before launch because the local auth helper initializes absent
 material. Do not move, clear or silently replace history.
 
+For an environment-cleared native ACP launch, `COMPANY_OS_BROKER_ENV_FILE` may
+reference the existing provider configuration from the frozen checkout's private
+`.env`. The broker requires both pointer and target to be owned, regular,
+non-symlink mode-600 files and the reference to be a literal absolute path.
+An explicit environment reference takes precedence. Only the existing named
+provider-setting allowlist is loaded; neither file is sourced, authority values
+are not imported, and target references are not followed recursively. The MCP
+sidecar does not resolve the provider pointer or reconstruct provider secrets.
+
 The launcher honors `HSM_COMPANY_OS_IGNORE_ENV_FILES=1`; the current API binary
 also has its own dotenv loading. Keep operating `.env` files absent during
 synthetic API checks, or verify against a separate clean candidate checkout.
@@ -67,6 +76,7 @@ real provider:
 
 ```sh
 node --test scripts/company-os-state-home.test.mjs
+node --test scripts/company-os-provider-config-reference.test.mjs
 ```
 
 The fixture owns and joins its fake API process. It checks exact startup argv,
