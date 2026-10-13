@@ -8,6 +8,7 @@
 # Env (optional):
 #   HSM_COMPANY_OS_DATABASE_URL — if already set (non-empty), Docker Postgres is NOT started.
 #   HSM_CONSOLE_PORT              — default 3847 (hsm_console)
+#   HSM_COMPANY_OS_STATE_HOME     — existing absolute owned API state directory; passes --config without changing HSMII_HOME
 #   HSM_COMPANY_CONSOLE_PORT      — default 3050 (next dev)
 #   HSM_COMPANY_OS_OUTSIDE_AGENTS=1 — start the authenticated desktop MCP bridge (Zeron engine must be running)
 #   HSM_COMPANY_OS_SKIP_DOCKER=1  — skip Docker Postgres and prefer local Postgres bootstrap
@@ -204,6 +205,17 @@ restore_caller_sidecar_flags
 if [[ "${HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME:-0}" == "1" \
   && "${HSM_COMPANY_OS_AUTO_MIGRATE:-0}" == "0" ]]; then
   export HSM_COMPANY_OS_MIGRATION_DATABASE_URL=""
+fi
+
+# A frozen desktop code root need not be the API's durable state home. Resolve
+# this explicit selection before local auth or launcher locks can create data.
+# Never create or silently replace an existing operator state directory.
+if [[ "${HSM_COMPANY_OS_STATE_HOME+x}" == "x" ]]; then
+  if [[ "$HSM_COMPANY_OS_STATE_HOME" != /* || ! -d "$HSM_COMPANY_OS_STATE_HOME" \
+    || -L "$HSM_COMPANY_OS_STATE_HOME" || ! -O "$HSM_COMPANY_OS_STATE_HOME" ]]; then
+    echo "error: HSM_COMPANY_OS_STATE_HOME must name an absolute, owned, existing directory without a symlink." >&2
+    exit 1
+  fi
 fi
 
 # Finite model-gateway ceilings for companies without a gateway policy row. The
@@ -1362,16 +1374,20 @@ prepare_hsm_console_binary() {
 start_hsm_console() {
   local sandbox_mode="$1" # "default" | "fallback_nosrt"
   prepare_hsm_console_binary || return 1
+  local -a console_args=(--port "$HSM_CONSOLE_PORT")
+  if [[ "${HSM_COMPANY_OS_STATE_HOME+x}" == "x" ]]; then
+    console_args+=(--config "$HSM_COMPANY_OS_STATE_HOME")
+  fi
   local build_mode="debug"
   if [[ "${HSM_COMPANY_OS_RELEASE:-0}" == "1" ]]; then
     build_mode="release"
   fi
   if [[ "$sandbox_mode" == "fallback_nosrt" ]]; then
     echo "Starting hsm_console (${build_mode}) on ${CONSOLE_ORIGIN} with fallback sandbox mode (HSM_SRT=0)…"
-    env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$HSM_CONSOLE_BINARY" --port "$HSM_CONSOLE_PORT" &
+    env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$HSM_CONSOLE_BINARY" "${console_args[@]}" &
   else
     echo "Starting hsm_console (${build_mode}) on ${CONSOLE_ORIGIN}…"
-    "$HSM_CONSOLE_BINARY" --port "$HSM_CONSOLE_PORT" &
+    "$HSM_CONSOLE_BINARY" "${console_args[@]}" &
   fi
   HSM_PID=$!
   HSM_STARTED_AT="$(date +%s)"
