@@ -648,8 +648,15 @@ async fn ensure_initial_members_tx(
         _ => vec![],
     };
     for principal in principals.into_iter().filter(|p| !p.is_empty()) {
-        sqlx::query("INSERT INTO agent_channel_members(company_id,channel_id,principal,added_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-            .bind(channel.company_id).bind(channel.id).bind(principal).bind(added_by.trim()).execute(&mut **tx).await?;
+        // The column defaults to `company_agent`; a person signed in with a
+        // human membership token is seated as the human they are.
+        let principal_kind = if principal.starts_with("human-membership:") {
+            PRINCIPAL_KIND_HUMAN
+        } else {
+            PRINCIPAL_KIND_AGENT
+        };
+        sqlx::query("INSERT INTO agent_channel_members(company_id,channel_id,principal,principal_kind,added_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+            .bind(channel.company_id).bind(channel.id).bind(principal).bind(principal_kind).bind(added_by.trim()).execute(&mut **tx).await?;
     }
     Ok(())
 }
@@ -2964,22 +2971,14 @@ async fn post_channel(
     if !body.initial_agent_ids.is_empty() {
         // Match the standalone member endpoint's creator/admin rule. A name
         // collision must not let a caller add agents to someone else's room.
-        let authorized: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                 SELECT 1 FROM agent_channels c
-                 WHERE c.company_id=$1 AND c.id=$2 AND c.kind='named'
-                   AND (c.created_by=$3 OR EXISTS(
-                     SELECT 1 FROM company_agents a
-                     WHERE a.company_id=$1 AND a.name=$3 AND a.status='active'
-                       AND lower(a.role) IN ('owner','admin') AND a.adapter_type IS NULL
-                   )))"#,
-        )
-        .bind(company_id)
-        .bind(channel.id)
-        .bind(&actor)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+        // The principal-token check above guarantees a token id here.
+        let authorized = match authenticated_token_id(auth.as_ref()) {
+            Some(token_id) => {
+                named_channel_authority_tx(&mut tx, company_id, channel.id, &actor, token_id)
+                    .await?
+            }
+            None => false,
+        };
         if !authorized {
             let refusal = (
                 StatusCode::FORBIDDEN,
@@ -3431,14 +3430,14 @@ async fn post_member(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
     super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
         .await?;
-    let actor = authenticated_channel_principal_tx(
+    let (actor, token_id) = authenticated_channel_principal_tx(
         &mut tx,
         company_id,
         &headers,
         "adding a channel member requires an authenticated principal token",
     )
     .await?;
-    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor).await? {
+    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor, token_id).await? {
         return Err(refuse_named_channel_authority(
             &st,
             tx,
@@ -3516,46 +3515,63 @@ async fn authenticated_channel_principal_tx(
     company_id: Uuid,
     headers: &HeaderMap,
     unauthenticated_error: &str,
-) -> Result<String, ApiError> {
+) -> Result<(String, Uuid), ApiError> {
     let (actor, auth) = resolve_principal_tx(tx, company_id, headers, "", "agent").await?;
-    if auth
+    let token_id = (auth
         .as_ref()
         .and_then(|value| value.get("auth_mode"))
         .and_then(Value::as_str)
-        != Some("principal_token")
-    {
+        == Some("principal_token"))
+    .then(|| authenticated_token_id(auth.as_ref()))
+    .flatten();
+    let Some(token_id) = token_id else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": unauthenticated_error })),
         ));
-    }
-    Ok(actor)
+    };
+    Ok((actor, token_id))
 }
 
-/// The named-channel creator, or an active owner/admin that is not wired to a
-/// model adapter (a model-backed agent's `role` is a job title, not authority).
+/// The principal token id `resolve_principal_tx` authenticated, if any.
+fn authenticated_token_id(auth: Option<&Value>) -> Option<Uuid> {
+    auth.and_then(|value| value.get("principal_token_id"))
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+}
+
+/// The named-channel creator, or an active owner/admin: an agent that is not
+/// wired to a model adapter (a model-backed agent's `role` is a job title, not
+/// authority), or the owner/admin human membership behind the presented token.
 async fn named_channel_authority_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     channel_id: Uuid,
     actor: &str,
+    principal_token_id: Uuid,
 ) -> Result<bool, ApiError> {
-    sqlx::query_scalar(
-        r#"SELECT EXISTS(
-             SELECT 1 FROM agent_channels c
-             WHERE c.company_id=$1 AND c.id=$2 AND c.kind='named'
-               AND (c.created_by=$3 OR EXISTS(
-                 SELECT 1 FROM company_agents a
-                 WHERE a.company_id=$1 AND a.name=$3 AND a.status='active'
-                   AND lower(a.role) IN ('owner','admin') AND a.adapter_type IS NULL
-               )))"#,
+    let is_creator: Option<bool> = sqlx::query_scalar(
+        "SELECT COALESCE(c.created_by=$3, false) FROM agent_channels c
+          WHERE c.company_id=$1 AND c.id=$2 AND c.kind='named'",
     )
     .bind(company_id)
     .bind(channel_id)
     .bind(actor)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(internal)
+    .map_err(internal)?;
+    match is_creator {
+        None => Ok(false),
+        Some(true) => Ok(true),
+        Some(false) => super::http_ops::principal_holds_owner_authority_tx(
+            tx,
+            company_id,
+            principal_token_id,
+            actor,
+        )
+        .await
+        .map_err(internal),
+    }
 }
 
 /// Roll back, record the reason-coded governance refusal, and return the 403.
@@ -3676,7 +3692,7 @@ async fn patch_channel(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
     super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
         .await?;
-    let actor = authenticated_channel_principal_tx(
+    let (actor, token_id) = authenticated_channel_principal_tx(
         &mut tx,
         company_id,
         &headers,
@@ -3684,7 +3700,7 @@ async fn patch_channel(
     )
     .await?;
     let current = lock_named_channel_tx(&mut tx, company_id, channel_id).await?;
-    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor).await? {
+    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor, token_id).await? {
         return Err(refuse_named_channel_authority(
             &st,
             tx,
@@ -3779,7 +3795,7 @@ async fn delete_member(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TASKS).await?;
     super::http_api::revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS)
         .await?;
-    let actor = authenticated_channel_principal_tx(
+    let (actor, token_id) = authenticated_channel_principal_tx(
         &mut tx,
         company_id,
         &headers,
@@ -3787,7 +3803,7 @@ async fn delete_member(
     )
     .await?;
     let channel = lock_named_channel_tx(&mut tx, company_id, channel_id).await?;
-    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor).await? {
+    if !named_channel_authority_tx(&mut tx, company_id, channel_id, &actor, token_id).await? {
         return Err(refuse_named_channel_authority(
             &st,
             tx,
@@ -7482,6 +7498,219 @@ mod tests {
         .await
         .expect("a human owner archives");
         assert!(archived["channel"]["archived_at"].is_string());
+    }
+
+    /// A device-authorized human membership of `role` whose token presents as
+    /// `human-membership:<id>`, the way a Console or Zeron session signs in.
+    async fn human_group_principal(
+        pool: &PgPool,
+        company_id: Uuid,
+        role: &str,
+    ) -> (String, HeaderMap) {
+        use super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER;
+        let authority = crate::company_os::tool_call_approvals::seed_test_human_decision_authority(
+            pool,
+            company_id,
+            &format!("seed-{role}"),
+            role,
+        )
+        .await;
+        let actor = format!("human-membership:{}", authority.membership_id);
+        let token_id = Uuid::parse_str(
+            authority.governance["principal_token_id"]
+                .as_str()
+                .expect("token id"),
+        )
+        .expect("token uuid");
+        sqlx::query("UPDATE company_principal_tokens SET principal=$2 WHERE id=$1")
+            .bind(token_id)
+            .bind(&actor)
+            .execute(pool)
+            .await
+            .expect("present the token as the membership");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_TOKEN_HEADER,
+            authority.principal_token.parse().expect("header"),
+        );
+        (actor, headers)
+    }
+
+    async fn post_channel_as(
+        state: &ConsoleState,
+        company_id: Uuid,
+        headers: &HeaderMap,
+        actor: &str,
+        body: Value,
+    ) -> Result<Value, ApiError> {
+        post_channel(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            group_edit_admission(company_id, actor),
+            Json(serde_json::from_value(body).expect("channel body")),
+        )
+        .await
+        .map(|(_, Json(value))| value)
+    }
+
+    async fn post_member_as(
+        state: &ConsoleState,
+        company_id: Uuid,
+        channel_id: Uuid,
+        headers: &HeaderMap,
+        actor: &str,
+        member: &str,
+    ) -> Result<StatusCode, ApiError> {
+        post_member(
+            State(state.clone()),
+            Path((company_id, channel_id)),
+            headers.clone(),
+            group_edit_admission(company_id, actor),
+            Json(MemberBody {
+                principal: member.into(),
+                principal_kind: None,
+            }),
+        )
+        .await
+        .map(|(status, _)| status)
+    }
+
+    /// Bots groups for people: an owner/admin human membership manages a
+    /// group, including one an agent created, and a human creator is seated
+    /// as a human. A member or viewer cannot, even with delegation enforcement
+    /// off, where only the writing transaction re-checks a person's standing.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn human_owner_admin_manage_groups_member_and_viewer_cannot(pool: PgPool) {
+        let company_id = company(&pool).await;
+        sqlx::query(
+            r#"UPDATE companies SET metadata='{"work_package_policy":{"enforce_delegation":"false"}}'::jsonb
+               WHERE id=$1"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("turn delegation enforcement off");
+        let (owner, owner_headers) = human_group_principal(&pool, company_id, "owner").await;
+        let (admin, admin_headers) = human_group_principal(&pool, company_id, "admin").await;
+        let (member, member_headers) = human_group_principal(&pool, company_id, "member").await;
+        let (viewer, viewer_headers) = human_group_principal(&pool, company_id, "viewer").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-human-groups"),
+            Some(pool.clone()),
+        );
+
+        // The human owner opens a group and is seated as a human.
+        let created = post_channel_as(
+            &state,
+            company_id,
+            &owner_headers,
+            &owner,
+            json!({ "kind": "named", "name": format!("zeron-group:{}:Planning", Uuid::new_v4()) }),
+        )
+        .await
+        .expect("a human owner opens a group");
+        assert_eq!(created["channel"]["created_by"], json!(owner), "{created}");
+        let seat_kind: String = sqlx::query_scalar(
+            "SELECT principal_kind FROM agent_channel_members WHERE company_id=$1 AND principal=$2",
+        )
+        .bind(company_id)
+        .bind(&owner)
+        .fetch_one(&pool)
+        .await
+        .expect("creator seat");
+        assert_eq!(
+            seat_kind, PRINCIPAL_KIND_HUMAN,
+            "a human creator sits as a human"
+        );
+
+        // An agent's group: a human admin who did not create it manages it.
+        let name = format!("zeron-group:{}:Agents", Uuid::new_v4());
+        let group = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(name.clone()),
+            "alice",
+        )
+        .await
+        .expect("agent group");
+        let renamed = patch_as(
+            &state,
+            company_id,
+            group.id,
+            &admin_headers,
+            &admin,
+            json!({ "name": format!("{name} (renamed)") }),
+        )
+        .await
+        .expect("a non-creator human admin renames the group");
+        assert_eq!(
+            renamed["channel"]["name"],
+            json!(format!("{name} (renamed)"))
+        );
+        let added = post_member_as(&state, company_id, group.id, &admin_headers, &admin, "bob")
+            .await
+            .expect("a non-creator human admin adds a member");
+        assert_eq!(added, StatusCode::CREATED);
+        delete_member(
+            State(state.clone()),
+            Path((company_id, group.id, "bob".to_string())),
+            owner_headers.clone(),
+            group_edit_admission(company_id, &owner),
+        )
+        .await
+        .expect("a non-creator human owner removes a member");
+
+        // A member or viewer is refused in the writing transaction.
+        for (actor, headers, label) in [
+            (&member, &member_headers, "member"),
+            (&viewer, &viewer_headers, "viewer"),
+        ] {
+            let create = post_channel_as(
+                &state,
+                company_id,
+                headers,
+                actor,
+                json!({ "kind": "named", "name": format!("zeron-group:{}:{label}", Uuid::new_v4()) }),
+            )
+            .await
+            .expect_err("a member or viewer cannot open a group");
+            assert_eq!(create.0, StatusCode::FORBIDDEN, "{label}: {}", create.1 .0);
+            assert_eq!(create.1["code"], "human_owner_or_admin_required", "{label}");
+            let rename = patch_as(
+                &state,
+                company_id,
+                group.id,
+                headers,
+                actor,
+                json!({ "archived": true }),
+            )
+            .await
+            .expect_err("a member or viewer cannot archive a group");
+            assert_eq!(rename.0, StatusCode::FORBIDDEN, "{label}");
+            assert_eq!(rename.1["code"], "human_owner_or_admin_required", "{label}");
+            let add = post_member_as(&state, company_id, group.id, headers, actor, "carol")
+                .await
+                .expect_err("a member or viewer cannot add a member");
+            assert_eq!(add.0, StatusCode::FORBIDDEN, "{label}");
+        }
+        let created_by_people: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_channels WHERE company_id=$1 AND created_by IN ($2,$3)",
+        )
+        .bind(company_id)
+        .bind(&member)
+        .bind(&viewer)
+        .fetch_one(&pool)
+        .await
+        .expect("channel count");
+        assert_eq!(created_by_people, 0);
+        let archived: bool =
+            sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM agent_channels WHERE id=$1")
+                .bind(group.id)
+                .fetch_one(&pool)
+                .await
+                .expect("group");
+        assert!(!archived, "a refused archive leaves the group open");
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]

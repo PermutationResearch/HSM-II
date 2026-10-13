@@ -883,6 +883,35 @@ async fn revalidate_mutation_principal_tx(
             Json(json!({"error":"principal identity changed after admission"})),
         ));
     }
+    // A person reaches this point only as an owner/admin: admission refuses
+    // members and viewers, and the approval routes returned above. The
+    // delegation gate re-checks that standing only while enforcement is on,
+    // so re-check it here, in the writing transaction, on the presented token:
+    // a membership demoted or suspended after admission must not carry the
+    // old authority into the write.
+    if actor.starts_with("human-membership:") {
+        let token_id = governance
+            .get("principal_token_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok());
+        let holds = match token_id {
+            Some(token_id) => {
+                principal_holds_owner_authority_tx(tx, admission.company_id, token_id, &actor)
+                    .await
+                    .map_err(|error| db_err("mutation revalidation", error))?
+            }
+            None => false,
+        };
+        if !holds {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "an owner or admin membership is required to change company state",
+                    "code": "human_owner_or_admin_required",
+                })),
+            ));
+        }
+    }
     Ok((actor, governance))
 }
 
