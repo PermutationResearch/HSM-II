@@ -7,16 +7,16 @@ The only Robinhood data this server reads is the public stock-token directory (`
 ## Connecting
 
 - **Endpoint:** `https://agent.robinhood.com/mcp/trading`, HTTP transport. It is already configured for this repo as the `robinhood-trading` MCP server.
-- **Auth:** OAuth 2.1. It uses PKCE S256, dynamic client registration and refresh tokens, with the single scope `internal`. An unauthenticated `initialize` returns 401 with `resource_metadata` (checked 2026-09-30). Sign in with `/mcp` → `robinhood-trading` in an interactive `claude`, or from the app's connector settings. The first sign-in opens a dedicated "Agentic" account.
+- **Auth:** OAuth 2.1. It uses PKCE S256, dynamic client registration and refresh tokens, with the single scope `internal`. An unauthenticated `initialize` returns 401 with `resource_metadata` (checked 2026-09-30). Sign in with `/mcp` → `robinhood-trading` in an interactive `claude`, or from the app's connector settings. The first sign-in prompts to open a dedicated **MCP account**. That is a self-directed individual account and counts toward Robinhood's limit of 10. It needs a primary individual investing account in good standing ("Onboarding an external agent", fetched 2026-10-13).
 - **Access:**
   - Reads cover **every** Robinhood account: numbers, positions, balances, and order and transaction history.
-  - Trades are possible only in the Agentic account.
+  - Trades are possible only in the MCP account (Robinhood also calls it the Agentic account).
   - The agent cannot transfer money, stake or lend crypto, or change account settings.
-- **Trade approvals are OFF by default for external agents.** Turn them on in the Robinhood app before using trading-capable clients. With approvals on, the agent only proposes orders.
+- **Trade approvals are OFF by default for external agents.** Robinhood says: "turned on by default for Robinhood Agents (built-in agents), and are turned off by default for MCP accounts (external agents)" ("Trading with your agent", fetched 2026-10-13). With approvals on, the agent proposes and the owner places the order in the app. Turn them on in the app: MCP account tab → tap the connected agent → Safety Controls → Trade approvals. Some trades may still need approval with the setting off.
 
 ## Tools
 
-Source: Robinhood support, "Trading with your agent" and "Agentic trading overview" (fetched 2026-09-30). The names are from the support pages and have not been checked against the live `tools/list`. Recheck after sign-in, and update this file if they differ.
+Source: Robinhood support, "Trading with your agent" (its built-in/external tool table) and "Onboarding an external agent". First fetched 2026-09-30; re-checked 2026-10-13, when all 93 tool names on the page matched this file. The names have not been checked against the live `tools/list`. Recheck after sign-in, and update this file if they differ.
 
 Each tool falls into one of three classes:
 
@@ -35,8 +35,9 @@ Each tool falls into one of three classes:
 | Scanner | `get_scans`, `get_scanner_filter_specs`, `get_scanner_datapoints`, `preview_scan` | `create_scan`, `run_scan`, `update_scan_filters`, `update_scan_config` | |
 | Alerts | `get_alerts`, `get_alert_log` | `create_alert`, `update_alert`, `delete_alert`, `mark_alerts_read` | |
 | Advanced orders | `get_advanced_orders`, `review_advanced_order` (preview only) | | `place_advanced_order`, `cancel_advanced_order` |
+| Legend charts (external agents only) | `get_legend_charts`, `get_legend_indicators`, `get_legend_indicator_catalog`, `get_legend_layouts` | `set_legend_chart_settings`, `add_legend_indicator`, `update_legend_indicator`, `remove_legend_indicator` | |
 
-Two groups are for Robinhood's built-in agent only and are not on the MCP: `get_earnings_transcript` and the `*_legend_*` chart tools.
+The two agent types differ in two places, per the page's tool table on 2026-10-13. `get_earnings_transcript` is for built-in agents only. The eight `*_legend_*` chart tools are for **external agents only**. (This file said the reverse for Legend until 2026-10-13.)
 
 Equity order types:
 
