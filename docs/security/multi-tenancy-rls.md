@@ -25,14 +25,17 @@ silently go stale the way the 2026-05 table below did.
 | Coverage class | Tables | Meaning today |
 |---|---:|---|
 | `enforced` | 214 | RLS enabled with a policy; 74 of them are also `FORCE` |
-| `structural_only` | 264 | `company_id` exists, PostgreSQL enforces nothing |
+| `structural_only` | 265 | `company_id` exists, PostgreSQL enforces nothing |
 | `derived_scope` | 3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
 | `rls_without_policy` | 0 | would be an accidental deny-all |
 | `policy_without_rls` | 0 | would be an inert policy |
 
-Total: 481 scoped tables of 505 public tables. Generated from an isolated
+Total: 482 scoped tables of 506 public tables. Generated from an isolated
 five-role release lane migrated from an empty database, not from a shared
-working database. This inventory is historical evidence from the recorded migration
+working database, except one row added by hand:
+`company_erasure_outbox` (migration 20261013010000) is `structural_only` by
+design, like `company_deletion_receipts`, because its rows must outlive the
+deleted company's cascade and are drained when no tenant context exists. This inventory is historical evidence from the recorded migration
 head; it must be regenerated for the integrated release candidate.
 
 What `enforced` means now, and how it differs from the plan below:
@@ -61,9 +64,9 @@ What `enforced` means now, and how it differs from the plan below:
 - **The historical exceptions list is wrong now.** `agent_bindings` has a
   `NOT NULL company_id` and is `structural_only`, not operator-scoped.
 
-The gap this inventory makes explicit: the 264 `structural_only` tables
+The gap this inventory makes explicit: the 265 `structural_only` tables
 (the 2026-05 baseline plus the tables added since) are isolated only by each
-handler's `WHERE` clause. 213 of them accept `INSERT`, `UPDATE`, or `DELETE`
+handler's `WHERE` clause. 214 of them accept `INSERT`, `UPDATE`, or `DELETE`
 from at least one runtime lane, and 8 have a nullable `company_id`
 (`company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `host_cli_auth_exchanges`, `human_access_events`). That, plus everything the inventory does not see, is
 what TM-03 calls unproven.
