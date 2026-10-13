@@ -57,11 +57,21 @@ export async function GET(req: NextRequest) {
     /* catalog unavailable — continue with local-only */
   }
 
-  /* ── 2. Fetch local HSM console companies ── */
+  /* ── 2. Fetch local HSM console companies ──
+   * Company OS lists every company only to the host platform principal; without it the local
+   * merge is skipped and the public directory is still returned. */
+  const platformPrincipal = (process.env.HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN ?? "").trim();
+  const transportBearer = (
+    process.env.HSM_COMPANY_API_BEARER_TOKEN ?? process.env.HSM_COMPANY_API_TOKEN ?? ""
+  ).trim();
   try {
-    const r = await fetch(`${HSM_CONSOLE}/api/company/companies`, {
-      headers: { Accept: "application/json" },
+    if (!platformPrincipal) throw new Error("platform principal not configured");
+    const headers = new Headers({
+      Accept: "application/json",
+      "x-hsm-principal-token": platformPrincipal,
     });
+    if (transportBearer) headers.set("Authorization", `Bearer ${transportBearer}`);
+    const r = await fetch(`${HSM_CONSOLE}/api/company/companies`, { headers });
     if (r.ok) {
       const data = await r.json();
       const localCompanies =

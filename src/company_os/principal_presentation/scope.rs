@@ -32,8 +32,9 @@ pub(crate) enum Refusal {
     /// A principal token was presented but the request names no company the
     /// token could be authenticated against, or names one malformed.
     CompanyUnbound,
-    /// `GET /api/company/companies` lists every tenant. A company principal
-    /// has no use for it and must not receive it.
+    /// `GET /api/company/companies` without a bound company would list every
+    /// tenant. A company principal must name its company; the handler then
+    /// lists only that company.
     TenantListing,
 }
 
@@ -88,7 +89,13 @@ pub(crate) fn classify(
 
     if first == "companies" {
         let Some(second) = second else {
-            return ReadScope::Refuse(Refusal::TenantListing);
+            // The list handler answers a bound principal with its own company
+            // only, so the token is authenticated for the company it names.
+            return match (header, query_company) {
+                (Some(h), Some(q)) if h != q => ReadScope::Refuse(Refusal::CompanyMismatch),
+                (Some(company), _) => ReadScope::Company(company),
+                _ => ReadScope::Refuse(Refusal::TenantListing),
+            };
         };
         let Some(path_company) = parse_company(second) else {
             return ReadScope::Refuse(Refusal::CompanyUnbound);
@@ -184,12 +191,37 @@ mod tests {
     #[test]
     fn a_principal_never_receives_the_tenant_listing() {
         assert_eq!(
-            read("/api/company/companies", None, Some(A)),
+            read("/api/company/companies", None, None),
             ReadScope::Refuse(Refusal::TenantListing)
         );
         assert_eq!(
+            read(
+                "/api/company/companies/",
+                Some(&format!("company_id={A}")),
+                None
+            ),
+            ReadScope::Refuse(Refusal::TenantListing),
+            "a query company alone does not bind the listing"
+        );
+    }
+
+    #[test]
+    fn a_bound_principal_lists_only_its_own_company() {
+        assert_eq!(
+            read("/api/company/companies", None, Some(A)),
+            ReadScope::Company(id(A))
+        );
+        assert_eq!(
             read("/api/company/companies/", None, Some(A)),
-            ReadScope::Refuse(Refusal::TenantListing)
+            ReadScope::Company(id(A))
+        );
+        assert_eq!(
+            read(
+                "/api/company/companies",
+                Some(&format!("company_id={B}")),
+                Some(A)
+            ),
+            ReadScope::Refuse(Refusal::CompanyMismatch)
         );
     }
 

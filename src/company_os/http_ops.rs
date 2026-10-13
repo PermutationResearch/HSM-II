@@ -10093,6 +10093,165 @@ mod centralized_mutation_admission_tests {
             "rust-space-platform-operator"
         );
     }
+
+    async fn shared_memory(pool: &PgPool, company_id: Uuid, title: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO company_memory_entries(company_id,scope,title,body) VALUES($1,'shared',$2,'tenant-private body') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(title)
+        .fetch_one(pool)
+        .await
+        .expect("seed shared memory")
+    }
+
+    fn company_read_paths(company_id: Uuid, memory_id: Uuid) -> Vec<String> {
+        let memory = format!("/api/company/companies/{company_id}/memory");
+        vec![
+            format!("/api/company/companies/{company_id}"),
+            memory.clone(),
+            format!("{memory}/export.md"),
+            format!("{memory}/{memory_id}"),
+            format!("{memory}/{memory_id}/edges"),
+            format!("{memory}/{memory_id}/lineage"),
+            format!("{memory}/{memory_id}/neighborhood"),
+            format!("{memory}/{memory_id}/export-jsonld"),
+        ]
+    }
+
+    fn listed_company_ids(body: &Value) -> Vec<String> {
+        body["companies"]
+            .as_array()
+            .expect("companies")
+            .iter()
+            .filter_map(|company| company["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Review R1: company list/get and shared-memory reads answered any holder
+    /// of the transport bearer, for any company. A principal bound to its
+    /// company must still be able to list exactly that company.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn company_and_memory_reads_are_bound_to_the_presented_principal(pool: PgPool) {
+        let _env = pinned_transport_env().await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        let (alpha, alpha_token, alpha_owner) = seed_company(&pool, "r1-alpha").await;
+        let (beta, _, _) = seed_company(&pool, "r1-beta").await;
+        let alpha_memory = shared_memory(&pool, alpha, "alpha tenant note").await;
+        let beta_memory = shared_memory(&pool, beta, "beta tenant note").await;
+
+        // The transport bearer alone reads nothing.
+        let (status, body) = routed_read(&pool, "/api/company/companies", None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "bare bearer company list: {body}"
+        );
+        for path in company_read_paths(alpha, alpha_memory) {
+            let (status, body) = routed_read(&pool, &path, None, None).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "bare bearer read of {path}: {body}"
+            );
+        }
+
+        // Alpha's principal reads alpha, never beta.
+        for path in company_read_paths(alpha, alpha_memory) {
+            let (status, body) = routed_read(&pool, &path, Some(&alpha_token), Some(alpha)).await;
+            assert!(
+                status.is_success(),
+                "alpha principal read of {path}: {status} {body}"
+            );
+        }
+        let (_, listed) = routed_read(
+            &pool,
+            &format!("/api/company/companies/{alpha}/memory"),
+            Some(&alpha_token),
+            Some(alpha),
+        )
+        .await;
+        let titles = listed["entries"]
+            .as_array()
+            .expect("memory entries")
+            .iter()
+            .filter_map(|entry| entry["title"].as_str())
+            .collect::<Vec<_>>();
+        assert!(titles.contains(&"alpha tenant note"), "{listed}");
+        assert!(!titles.contains(&"beta tenant note"), "{listed}");
+        for path in company_read_paths(beta, beta_memory) {
+            for bound in [None, Some(alpha), Some(beta)] {
+                let (status, body) = routed_read(&pool, &path, Some(&alpha_token), bound).await;
+                assert!(
+                    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+                    "alpha principal read of beta {path} (bound {bound:?}): {status} {body}"
+                );
+            }
+        }
+
+        // A bound principal lists exactly its own company; naming another
+        // company authenticates the token against that company and fails.
+        let (status, body) = routed_read(
+            &pool,
+            "/api/company/companies",
+            Some(&alpha_token),
+            Some(alpha),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "bound company list: {body}");
+        assert_eq!(listed_company_ids(&body), vec![alpha.to_string()], "{body}");
+        let (status, body) = routed_read(
+            &pool,
+            "/api/company/companies",
+            Some(&alpha_token),
+            Some(beta),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let (status, body) =
+            routed_read(&pool, "/api/company/companies", Some(&alpha_token), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "unbound company list: {body}"
+        );
+        assert_eq!(body["code"], "principal_tenant_listing_refused", "{body}");
+
+        // A device-authorized member of alpha reads alpha's record and memory
+        // and lists alpha.
+        let human = human_membership_token(&pool, alpha, alpha_owner, "member").await;
+        for path in company_read_paths(alpha, alpha_memory) {
+            let (status, body) = routed_read(&pool, &path, Some(&human), Some(alpha)).await;
+            assert!(
+                status.is_success(),
+                "member read of {path}: {status} {body}"
+            );
+        }
+        let (status, body) =
+            routed_read(&pool, "/api/company/companies", Some(&human), Some(alpha)).await;
+        assert_eq!(status, StatusCode::OK, "member company list: {body}");
+        assert_eq!(listed_company_ids(&body), vec![alpha.to_string()], "{body}");
+
+        // The host platform principal lists every company.
+        std::env::set_var(PLATFORM_PRINCIPAL_TOKEN_ENV, TEST_PLATFORM_TOKEN);
+        std::env::set_var(PLATFORM_PRINCIPAL_ENV, "r1-platform-operator");
+        let (status, body) = routed_read(
+            &pool,
+            "/api/company/companies?include_fixtures=true",
+            Some(TEST_PLATFORM_TOKEN),
+            None,
+        )
+        .await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        assert_eq!(status, StatusCode::OK, "platform company list: {body}");
+        let ids = listed_company_ids(&body);
+        assert!(
+            ids.contains(&alpha.to_string()) && ids.contains(&beta.to_string()),
+            "{body}"
+        );
+    }
 }
 
 #[cfg(test)]

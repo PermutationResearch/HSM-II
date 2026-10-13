@@ -76,16 +76,6 @@ struct HilTaskFile {
     tasks: Vec<HilTask>,
 }
 
-#[derive(Debug, Deserialize)]
-struct CompanyListResponse {
-    companies: Vec<CompanyRow>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CompanyRow {
-    id: Uuid,
-}
-
 #[derive(Debug, Serialize)]
 struct AgentChatRequest<'a> {
     message: &'a str,
@@ -437,23 +427,10 @@ fn blocker_match(reply: &str, blocker: &Blocker) -> bool {
     })
 }
 
-async fn resolve_company_id(
-    client: &Client,
-    api_base: &str,
-    explicit: Option<Uuid>,
-) -> anyhow::Result<Uuid> {
-    if let Some(id) = explicit {
-        return Ok(id);
-    }
-    let url = format!("{}/api/company/companies", api_base.trim_end_matches('/'));
-    let resp = client.get(url).send().await?;
-    let list: CompanyListResponse = read_json_response_limited(resp, MAX_AGENT_CHAT_RESPONSE_BYTES)
-        .await
-        .context("parse company list response")?;
-    list.companies
-        .first()
-        .map(|c| c.id)
-        .ok_or_else(|| anyhow!("no companies found; pass --company-id"))
+/// The run must name its company. Company OS lists companies only to a caller
+/// bound to one, and "the first listed company" was never a safe default.
+fn resolve_company_id(explicit: Option<Uuid>) -> anyhow::Result<Uuid> {
+    explicit.ok_or_else(|| anyhow!("pass --company-id: the company must be named explicitly"))
 }
 
 async fn agent_chat_call(
@@ -543,7 +520,9 @@ async fn main() -> anyhow::Result<()> {
         .filter(|value| !value.is_empty())
     {
         let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-            .context("HSM_COMPANY_API_BEARER_TOKEN/HSM_COMPANY_API_TOKEN must be a valid header value")?;
+            .context(
+                "HSM_COMPANY_API_BEARER_TOKEN/HSM_COMPANY_API_TOKEN must be a valid header value",
+            )?;
         value.set_sensitive(true);
         default_headers.insert(reqwest::header::AUTHORIZATION, value);
     }
@@ -552,7 +531,7 @@ async fn main() -> anyhow::Result<()> {
         .redirect(reqwest::redirect::Policy::none())
         .default_headers(default_headers)
         .build()?;
-    let company_id = resolve_company_id(&http, &cli.api_base, cli.company_id).await?;
+    let company_id = resolve_company_id(cli.company_id)?;
     eprintln!("using company_id={company_id}");
 
     let mut rows = Vec::new();

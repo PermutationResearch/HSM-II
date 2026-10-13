@@ -83,6 +83,22 @@ const HOP_BY_HOP = new Set([
   "upgrade",
 ]);
 
+/**
+ * `GET /api/company/companies` names no company in its path. Company OS answers it only for a
+ * principal bound to a company (review R1), so the proxy scopes it to the session's own company.
+ */
+function isCompanyListRead(method: string, pathSegments: string[]): boolean {
+  return (method === "GET" || method === "HEAD")
+    && pathSegments.length === 1
+    && pathSegments[0] === "companies";
+}
+
+/** The host platform principal, which Company OS lets list every company. Operator-only. */
+function platformPrincipalToken(): string | null {
+  const token = (process.env.HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN ?? "").trim();
+  return token.length >= 32 ? token : null;
+}
+
 function controlV2RequestCompany(pathSegments: string[], body: Uint8Array | null): string | null {
   if (!CONTROL_V2_PATHS.has(pathSegments.join("/")) || !body) return null;
   try {
@@ -164,7 +180,9 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
   const humanPathCompanyId = humanCompanyId
     ? await resolveProxyPrincipalCompany(pathSegments, humanCompanyId, resolveTaskCompanyId)
     : null;
-  const requestCompanyId = humanPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
+  const companyListRead = isCompanyListRead(req.method, pathSegments);
+  const requestCompanyId = humanPathCompanyId
+    ?? (companyListRead ? humanCompanyId : controlV2RequestCompany(pathSegments, forwardedBody));
   const safeReadRetry = canRetryCompanyPrincipalRead(req.method, pathSegments);
   let recoverHumanCredential: (() => Promise<void>) | null = null;
   const globalHealthRead = pathSegments.length === 1
@@ -183,6 +201,7 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
         const identity = await requireHumanDeviceSession(req);
         const authorization = await companyCredential(identity, humanCompanyId);
         safeHeaders.set("x-hsm-principal-token", authorization.credential);
+        if (companyListRead) safeHeaders.set("x-hsm-principal-company-id", humanCompanyId);
         let rejectedCredential = authorization.credential;
         recoverHumanCredential = async () => {
           const refreshed = await refreshCompanyCredentialAfterRejection(
@@ -209,18 +228,18 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     const legacyPathCompanyId = principalToken && boundCompanyId
       ? await resolveProxyPrincipalCompany(pathSegments, boundCompanyId, resolveTaskCompanyId)
       : null;
-    const legacyRequestCompanyId = legacyPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
+    const legacyRequestCompanyId = legacyPathCompanyId
+      ?? (companyListRead ? boundCompanyId : controlV2RequestCompany(pathSegments, forwardedBody));
     if (principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId) {
       safeHeaders.set("x-hsm-principal-token", principalToken);
-    }
-    // Listing companies has no company in its path; the host lists only the
-    // company the principal is bound to, so forward that binding with it.
-    const companyListRead = req.method === "GET"
-      && pathSegments.length === 1
-      && pathSegments[0] === "companies";
-    if (principalToken && boundCompanyId && companyListRead) {
-      safeHeaders.set("x-hsm-principal-token", principalToken);
-      safeHeaders.set("x-hsm-principal-company-id", boundCompanyId);
+      // Listing companies has no company in its path; the host lists only the
+      // company the principal is bound to, so forward that binding with it.
+      if (companyListRead) safeHeaders.set("x-hsm-principal-company-id", boundCompanyId);
+    } else if (companyListRead) {
+      // An operator without a company session lists companies only when the host exported the
+      // platform principal to the Console; otherwise Company OS refuses the bare bearer.
+      const platform = platformPrincipalToken();
+      if (platform) safeHeaders.set("x-hsm-principal-token", platform);
     }
     // Fail closed: a mutation reaching this fallback without an effective
     // principal would be forwarded with the bare transport bearer. Refuse it

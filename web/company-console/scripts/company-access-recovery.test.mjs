@@ -265,3 +265,49 @@ test("a Company OS outage during the principal exchange keeps the saved company 
   assert.equal((await proxied.json()).code, "company_session_refresh_unavailable");
   assert.ok(!clearsCompanySelection(proxied), "an outage must not drop the selection");
 });
+
+// Company OS lists companies only to a principal bound to a company (review R1). Under a
+// human session the proxy scopes the list read to the selected company and binds it
+// server-side; a browser-supplied binding header is never forwarded.
+test("a human session lists companies with its own exchanged credential bound to its company", async () => {
+  const companyId = randomUUID();
+  const otherCompanyId = randomUUID();
+  const previousFetch = globalThis.fetch;
+  const forwarded = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.endsWith("/human-access/principal-exchange")) {
+      return Response.json({
+        credential: "hsmp_company_list_member",
+        principal: "operator@example.test",
+        role: "member",
+        expires_at: new Date(Date.now() + 60 * 60 * 1_000).toISOString(),
+      });
+    }
+    forwarded.push({ url, headers: new Headers(init?.headers) });
+    return Response.json({ companies: [{ id: companyId }] });
+  };
+  try {
+    for (const method of ["GET", "HEAD"]) {
+      const request = new NextRequest("http://console.test/api/company/companies", {
+        method,
+        headers: {
+          cookie: `op_token=${OPERATOR_SECRET}; hsm_human_device=${deviceIdentity.deviceId}; hsm_human_company_id=${companyId}`,
+          "x-hsm-principal-company-id": otherCompanyId,
+        },
+      });
+      const handler = method === "GET" ? companyProxyRoute.GET : companyProxyRoute.HEAD;
+      const response = await handler(request, { params: Promise.resolve({ path: ["companies"] }) });
+      assert.equal(response.status, 200, `${method} company list is not refused as cross-company`);
+    }
+    assert.equal(forwarded.length, 2);
+    for (const { url, headers } of forwarded) {
+      assert.equal(url, "http://company-os.test/api/company/companies");
+      assert.equal(headers.get("x-hsm-principal-token"), "hsmp_company_list_member");
+      assert.equal(headers.get("x-hsm-principal-company-id"), companyId);
+    }
+  } finally {
+    broker.clearCompanyCredential(deviceIdentity, companyId);
+    globalThis.fetch = previousFetch;
+  }
+});
