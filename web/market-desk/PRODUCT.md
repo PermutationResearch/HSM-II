@@ -38,7 +38,7 @@ their list is refused without a prompt. Each job gets only its own `council-cli.
 ```
 agent / client ──TLS──> Arb Radar :8787 ──/mcp, /v1/chain/*──> data service 127.0.0.1:8123
                          (auth, API, MCP)                     (chain + Hyperliquid data, pages)
-owner ──> node council-cli.mjs ──> runtime/harness.sqlite   (never served to agents)
+owner ──> ./desk ──> ~/.market-desk/harness.sqlite   (never served to agents)
 ```
 
 ## Who owns each source
@@ -128,6 +128,11 @@ Accepting a call records your decision. To trade, use your broker; with Robinhoo
 explicit yes. Each mistake you tag becomes a checklist item on the next call for that symbol or rule. You cannot
 accept that call until you acknowledge it.
 
+## Many users
+
+`MULTI_USER.md` maps each box of a multi-user setup to what this repo already has, with the blockers. Counsel's
+answer and Company OS's open shared-hosting risk TM-03 come first, so Phase A is one dedicated instance per user.
+
 ## Invariants
 
 - No keys, no signing, no orders anywhere in Market Desk.
@@ -135,6 +140,22 @@ accept that call until you acknowledge it.
 - Sizing comes from `harness-risk.mjs`. A proposal that brings its own size is refused.
 - Missing pool state, a stale quote or unconfirmed eligibility is a veto, never an assumption.
 - Scorecard figures under 30 closed calls are labelled not meaningful.
+
+## Where your journal lives
+
+The journal is durable private history, so it lives outside every checkout and worktree, at
+`$MARKET_DESK_HOME/harness.sqlite`. `MARKET_DESK_HOME` defaults to `~/.market-desk`, with mode 0700 and the files 0600.
+`MARKET_DESK_STORE` or `--store` overrides the path. A multi-user deployment gives each user their own home.
+
+- `./desk where` shows the journal path, the backups and where the journal came from.
+- `./desk` takes a verified snapshot once a day into `~/.market-desk/backups/`, keeping 14. `./desk backup` takes one
+  now. Set `MARKET_DESK_BACKUP_DIR` (for example a folder on LaCie) to keep a second copy there. If that drive is not
+  mounted, the copy is skipped and reported.
+- **Restore:** stop the collector, then copy a snapshot over `~/.market-desk/harness.sqlite`.
+- **Path changes never fork history.** If the home has no journal but an older one exists in `runtime/`, every
+  command refuses and names `./desk migrate-store`. That command refuses while the file is open, copies with
+  `VACUUM INTO`, checks integrity and every table's row count, and renames the original `*.migrated-<time>`
+  instead of deleting it.
 
 ## Moving from the legacy copy
 

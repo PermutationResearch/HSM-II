@@ -21,10 +21,11 @@
 //   node council-cli.mjs postmortem-ingest <drafts.json>
 // Owner review of drafts:
 //   node council-cli.mjs drafts | confirm <draft id> --tags a,b [--note "<text>"] | dismiss <draft id> [--reason "<text>"]
-// Options: --store <path> (default runtime/harness.sqlite)
+// Options: --store <path> (default: MARKET_DESK_STORE, else ~/.market-desk/harness.sqlite; see desk-home.mjs)
 import { readFileSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { DEFAULT_HARNESS_CONFIG } from './harness-config.mjs';
+import { dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveStorePath } from './desk-home.mjs';
 import { openHarnessStore } from './harness-store.mjs';
 import { createCouncil, buildFacts, MISTAKE_TAGS } from './harness-council.mjs';
 import { ingestProposals } from './council-intake.mjs';
@@ -145,7 +146,9 @@ export function runCouncilCli(argv, { store, now = () => Date.now() / 1000 }) {
 
 async function main(argv) {
   const { options } = parseArgs(argv.slice(1));
-  const store = openHarnessStore(options.store ?? DEFAULT_HARNESS_CONFIG.store_path);
+  let store;
+  try { store = openHarnessStore(resolveStorePath({ explicit: options.store, root: dirname(fileURLToPath(import.meta.url)) })); }
+  catch (failure) { console.error(`council: ${failure.message}`); process.exitCode = 2; return; }
   try { console.log(JSON.stringify(runCouncilCli(argv.filter((a, i) => !(a === '--store' || argv[i - 1] === '--store')), { store }), null, 1)); }
   catch (failure) { console.error(`council: ${failure.message}`); process.exitCode = 2; }
   finally { store.close(); }

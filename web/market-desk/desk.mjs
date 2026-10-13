@@ -6,6 +6,9 @@
 //   ./desk decide [id]     walk through pending proposals: accept, reject or skip, one question at a time
 //   ./desk postmortem      the post-mortem agent drafts reviews of closed calls and suggests mistake tags
 //   ./desk review [id]     walk through drafts: confirm the tags you agree with, or dismiss
+//   ./desk where           where your journal and its backups live
+//   ./desk backup          a verified snapshot now (./desk also takes one a day)
+//   ./desk migrate-store [--from <path>]   move an older journal into ~/.market-desk (stop the collector first)
 //   ./desk help            this list; any other command goes to council-cli.mjs (show, scorecard, tag, close, ...)
 //
 // Agents run as `claude -p` with only the tools their job needs and every other tool refused without asking
@@ -15,13 +18,21 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DEFAULT_HARNESS_CONFIG } from './harness-config.mjs';
+import { deskHome, resolveStorePath, legacyStores, migrateStore, backupStore, STORE_FILE } from './desk-home.mjs';
 import { openHarnessStore } from './harness-store.mjs';
 import { createCouncil } from './harness-council.mjs';
 import { createPostmortems } from './council-postmortem.mjs';
 import { runCouncilCli } from './council-cli.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
+const BACKUP_EVERY_S = 20 * 3600;
+
+/** The usage lines at the top of this file. */
+export function helpText() {
+  const lines = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
+  const end = lines.findIndex(l => !l.startsWith('//'));
+  return lines.slice(0, end).map(l => l.slice(3)).join('\n');
+}
 const ELIGIBILITY_KEY = 'council_eligibility';
 
 // Read-only tools an agent may call on the Market Desk MCP (the Arb Radar gateway). Exact names, no wildcards:
@@ -108,7 +119,8 @@ function showCall(c, print) {
 }
 
 /** Runs one desk command. `ask(question)` returns the owner's answer; `print` writes a line. */
-export async function runDesk(argv, { store, now = () => Date.now() / 1000, print = console.log, ask, runAgent = defaultRunAgent, env = process.env } = {}) {
+export async function runDesk(argv, { store, now = () => Date.now() / 1000, print = console.log, ask, runAgent = defaultRunAgent, env = process.env,
+  home = null, storePath = null } = {}) {
   const [command = 'today', ...rest] = argv;
   const at = now();
   const eligibility = store.getState(ELIGIBILITY_KEY, { jurisdiction: null, status: 'unknown' });
@@ -133,6 +145,12 @@ export async function runDesk(argv, { store, now = () => Date.now() / 1000, prin
       const newest = quotes.length ? Math.round(Math.min(...quotes.map(q => q.age_s))) : null;
       print(newest === null ? '\nData: no quotes in the last 24 h. Start the collector: node harness-runner.mjs run'
         : `\nData: ${quotes.length} symbols quoted, newest ${newest} s old.`);
+      if (home && at - store.getState('desk_last_backup_at', 0) >= BACKUP_EVERY_S) {
+        try {
+          const b = backupStore(store, { home, env, now });
+          print(`Backup: ${b.path}${b.external?.skipped ? ` (external ${b.external.dir}: ${b.external.skipped})` : b.external ? ' + external copy' : ''}`);
+        } catch (failure) { print(`! Backup failed: ${failure.message}`); }
+      }
       return { brief, pending: pending.map(c => c.id), drafts: drafts.map(d => d.id), to_draft: toDraft };
     }
 
@@ -250,8 +268,25 @@ export async function runDesk(argv, { store, now = () => Date.now() / 1000, prin
     }
 
     case 'help': {
-      print(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter(l => l.startsWith('//')).slice(0, 12).map(l => l.slice(3)).join('\n'));
+      print(helpText());
       return {};
+    }
+
+    case 'where': {
+      const info = { journal: storePath, home, backups: home ? join(home, 'backups') : null,
+        external_backups: env.MARKET_DESK_BACKUP_DIR ?? null, last_backup_at: store.getState('desk_last_backup_at', null),
+        provenance: store.getState('desk_store_provenance', null) };
+      for (const [k, v] of Object.entries(info)) print(`${k}: ${v === null ? '-' : typeof v === 'object' ? JSON.stringify(v) : v}`);
+      return info;
+    }
+
+    case 'backup': {
+      if (!home) throw new Error('backup needs the journal home; run it through ./desk');
+      const b = backupStore(store, { home, env, now });
+      print(`Backup: ${b.path} (verified; ${Object.values(b.rows).reduce((a, n) => a + n, 0)} rows)`);
+      if (b.external) print(b.external.skipped ? `External copy skipped: ${b.external.dir} ${b.external.skipped}` : `External copy: ${b.external.written}`);
+      if (b.pruned.length) print(`Removed ${b.pruned.length} old snapshot(s).`);
+      return b;
     }
 
     default: {
@@ -263,13 +298,28 @@ export async function runDesk(argv, { store, now = () => Date.now() / 1000, prin
 }
 
 async function main(argv) {
-  const at = argv.indexOf('--store');
-  const storePath = at >= 0 ? argv[at + 1] : join(ROOT, DEFAULT_HARNESS_CONFIG.store_path);
-  const args = at >= 0 ? argv.filter((_, i) => i !== at && i !== at + 1) : argv;
+  const option = name => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : null; };
+  const args = argv.filter((a, i) => !['--store', '--from'].includes(a) && !['--store', '--from'].includes(argv[i - 1]));
+  if (args[0] === 'help') { console.log(helpText()); return; }
+  if (args[0] === 'migrate-store') {
+    // Runs before any journal is opened: it is how a legacy journal reaches the per-user home.
+    try {
+      const from = option('from') ?? legacyStores(ROOT)[0];
+      if (!from) throw new Error('no legacy journal found; pass --from <path>');
+      const to = process.env.MARKET_DESK_STORE || join(deskHome(), STORE_FILE);
+      const r = migrateStore({ from, to });
+      console.log(`Moved ${r.from}\n   -> ${r.to} (verified: ${Object.entries(r.counts).map(([t, n]) => `${t} ${n}`).join(', ')})\nOriginal kept as ${r.kept_as}`);
+    } catch (failure) { console.error(`desk: ${failure.message}`); process.exitCode = 2; }
+    return;
+  }
+  let storePath;
+  try { storePath = resolveStorePath({ explicit: option('store'), root: ROOT }); }
+  catch (failure) { console.error(`desk: ${failure.message}`); process.exitCode = 2; return; }
   const store = openHarnessStore(storePath);
+  const home = option('store') || process.env.MARKET_DESK_STORE ? dirname(storePath) : deskHome();
   const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : null;
   try {
-    await runDesk(args, { store, ask: rl ? q => rl.question(q) : undefined });
+    await runDesk(args, { store, ask: rl ? q => rl.question(q) : undefined, home, storePath });
   } catch (failure) {
     console.error(`desk: ${failure.message}`);
     process.exitCode = 2;

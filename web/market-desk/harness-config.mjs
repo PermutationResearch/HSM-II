@@ -1,7 +1,6 @@
 // Paper-trading harness defaults. Evidence for each rule: claudedocs/AGENT_STRATEGY_RESEARCH_2026-09-23.md.
 // Pools are the dominant USDG pools observed on 2026-09-23 (local indexer /api/verify pools + GeckoTerminal).
 export const DEFAULT_HARNESS_CONFIG = Object.freeze({
-  store_path: 'runtime/harness.sqlite',
   starting_cash_usd: 100_000,
   cycle_seconds: 60,
   rpc_url: 'https://robinhood-rpc.publicnode.com',

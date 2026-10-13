@@ -3,8 +3,10 @@
 //   node harness-runner.mjs tick                 one cycle
 //   node harness-runner.mjs run [--until ISO]    loop every config.cycle_seconds
 //   node harness-runner.mjs report               scorecard from the store
-// Options: --store <path> (default runtime/harness.sqlite)
-import { pathToFileURL } from 'node:url';
+// Options: --store <path> (default: MARKET_DESK_STORE, else ~/.market-desk/harness.sqlite; see desk-home.mjs)
+import { dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveStorePath } from './desk-home.mjs';
 import { DEFAULT_HARNESS_CONFIG } from './harness-config.mjs';
 import { openHarnessStore } from './harness-store.mjs';
 import { etClock, session } from './harness-market.mjs';
@@ -217,14 +219,17 @@ function printReport(r) {
 async function main(argv) {
   const [command = 'report', ...rest] = argv;
   const opt = name => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : null; };
-  const store = openHarnessStore(opt('store') ?? DEFAULT_HARNESS_CONFIG.store_path);
+  let storePath;
+  try { storePath = resolveStorePath({ explicit: opt('store'), root: dirname(fileURLToPath(import.meta.url)) }); }
+  catch (failure) { console.error(`[harness] ${failure.message}`); process.exitCode = 2; return; }
+  const store = openHarnessStore(storePath);
   const harness = createHarness({ store });
   const stop = () => { store.close(); process.exit(0); };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   if (command === 'tick') console.log(JSON.stringify(await harness.tick(), null, 1));
   else if (command === 'run') {
     const until = opt('until') ? Date.parse(opt('until')) / 1000 : Infinity;
-    console.log(`[harness] paper trading loop started; store ${opt('store') ?? DEFAULT_HARNESS_CONFIG.store_path}; no keys, no transactions`);
+    console.log(`[harness] paper trading loop started; store ${storePath}; no keys, no transactions`);
     while (Date.now() / 1000 < until) {
       const started = Date.now();
       try { const r = await harness.tick(); if (r.results.length) console.log(JSON.stringify(r.results.map(x => ({ symbol: x.symbol, side: x.side, signal: x.signal, status: x.status })))); }

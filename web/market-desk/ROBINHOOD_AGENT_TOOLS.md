@@ -51,4 +51,4 @@ Trading follows standard market hours. Robinhood publishes no rate limits.
 ## Relation to this repo's data
 
 - **Robinhood equity quotes vs. stock tokens:** `get_equity_quotes` and `/rhj/prices` both quote the underlying equity, not an on-chain stock token. Neither is an executable DEX price. The rules in `STOCK-QUOTES.md` apply to both.
-- **Nothing from the MCP enters `runtime/harness.sqlite`,** the tape, or trader accounting. An agent that wants to compare MCP data with this server's data reads both and labels each source.
+- **Nothing from the MCP enters the harness journal (`~/.market-desk/harness.sqlite`),** the tape, or trader accounting. An agent that wants to compare MCP data with this server's data reads both and labels each source.

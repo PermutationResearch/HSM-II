@@ -10,7 +10,7 @@ node harness-runner.mjs report                            # equity, P&L by signa
 
 ## Pipeline
 
-collect → `runtime/harness.sqlite` (point-in-time) → signals → entry gates → risk engine → paper broker → receipts
+collect → the journal, `~/.market-desk/harness.sqlite` by default (point-in-time; see `desk-home.mjs`) → signals → entry gates → risk engine → paper broker → receipts
 
 | Module | Role |
 |---|---|
