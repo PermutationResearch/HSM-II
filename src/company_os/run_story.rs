@@ -87,6 +87,10 @@ struct StorySnapshotRow {
     artifact_total: i64,
     bead_correlations: SqlxJson<Value>,
     bead_total: i64,
+    /// Governed tool effects bound to this run, each with its governance
+    /// receipts (review R11).
+    effects: SqlxJson<Value>,
+    effect_total: i64,
     terminal_run_receipts: SqlxJson<Value>,
     quality_verdict: Option<SqlxJson<Value>>,
 }
@@ -859,6 +863,50 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        ) bounded_beads),'[]'::jsonb) AS bead_correlations,
        (SELECT count(*) FROM bead_task_correlations correlation
          WHERE correlation.company_id=$1 AND (correlation.run_id=$2 OR correlation.task_id=run.task_id)) AS bead_total,
+       -- Governed effects bound to this run (review R11). Since R10 the run is
+       -- the server-derived governed_effect.run_id, labelled by run_binding;
+       -- only rows prepared before that derivation fall back to the caller's
+       -- flow.run_id, and they are labelled caller_claimed_legacy.
+       COALESCE((SELECT jsonb_agg(value ORDER BY created_at, id) FROM (
+           SELECT jsonb_build_object(
+                    'execution_id',execution.id,
+                    'tool_key',execution.tool_key,
+                    'status',execution.status,
+                    'effect_class',execution.flow->'governed_effect'->>'effect_class',
+                    'input_digest',execution.flow->'governed_effect'->>'input_digest',
+                    'descriptor_digest',execution.flow->'governed_effect'->>'descriptor_digest',
+                    'settlement',execution.flow->'governed_effect'->>'state',
+                    'approval_request_id',execution.flow->'governed_effect'->'human_approval'->>'approval_request_id',
+                    'approved_by',execution.flow->'governed_effect'->'human_approval'->>'decided_by',
+                    'run_binding',COALESCE(execution.flow->'governed_effect'->>'run_binding','caller_claimed_legacy'),
+                    'idempotency_key',execution.idempotency_key,
+                    'created_at',execution.created_at,
+                    'updated_at',execution.updated_at,
+                    'receipts',COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                                   'id',receipt.id,'action',receipt.action,
+                                   'actor',receipt.actor,'created_at',receipt.created_at)
+                                   ORDER BY receipt.created_at,receipt.id)
+                              FROM governance_events receipt
+                             WHERE receipt.company_id=$1
+                               AND receipt.subject_type='tool_execution'
+                               AND receipt.subject_id=execution.id::text),'[]'::jsonb)
+                  ) AS value,
+                  execution.created_at,
+                  execution.id
+             FROM company_tool_executions execution
+            WHERE execution.company_id=$1
+              AND execution.flow->'governed_effect' IS NOT NULL
+              AND CASE WHEN execution.flow->'governed_effect'->'run_binding' IS NOT NULL
+                       THEN execution.flow->'governed_effect'->>'run_id'
+                       ELSE execution.flow->>'run_id' END = $2::text
+            ORDER BY execution.created_at, execution.id LIMIT $5
+       ) bounded_effects),'[]'::jsonb) AS effects,
+       (SELECT count(*) FROM company_tool_executions execution
+          WHERE execution.company_id=$1
+              AND execution.flow->'governed_effect' IS NOT NULL
+              AND CASE WHEN execution.flow->'governed_effect'->'run_binding' IS NOT NULL
+                       THEN execution.flow->'governed_effect'->>'run_id'
+                       ELSE execution.flow->>'run_id' END = $2::text) AS effect_total,
        COALESCE((SELECT jsonb_agg(value ORDER BY seq) FROM (
            SELECT jsonb_build_object(
                     'id',event.id,
@@ -1271,6 +1319,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
     let artifacts = json_array(row.artifacts.0);
     let spend_events = json_array(row.spend_events.0);
     let bead_correlations = json_array(row.bead_correlations.0);
+    let effects = json_array(row.effects.0);
     if settlement_pending {
         mask_pending_results(&mut frames, &mut events);
     }
@@ -1375,6 +1424,10 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
             "bead_correlations",
             window(bead_correlations.len(), RECEIPT_LIMIT, row.bead_total),
         ),
+        (
+            "effects",
+            window(effects.len(), RECEIPT_LIMIT, row.effect_total),
+        ),
     ]);
 
     let completeness = windows.clone();
@@ -1435,6 +1488,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
             "subagents":subagents,
             "artifacts":artifacts,
             "bead_correlations":bead_correlations,
+            "effects":effects,
         }),
         conclusions,
         claim_checks,
@@ -1938,6 +1992,8 @@ mod tests {
             artifact_total: 0,
             bead_correlations: SqlxJson(json!([])),
             bead_total: 0,
+            effects: SqlxJson(json!([])),
+            effect_total: 0,
             terminal_run_receipts: SqlxJson(json!([])),
             quality_verdict: None,
         }
@@ -2363,6 +2419,106 @@ mod tests {
         .await
         .unwrap();
         (company_id, task_id, run_id)
+    }
+
+    /// Review R11: the run story did not join the governed effects a run
+    /// caused, so an operator could not follow a run to its external effects
+    /// and their approval/settlement receipts. The join uses the server-derived
+    /// run (R10), so a caller-chosen `flow.run_id` cannot attach an effect to
+    /// another run's story.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn run_story_joins_the_runs_governed_effects_and_their_receipts(pool: PgPool) {
+        let (company_id, _task_id, run_id) =
+            seed_company_task_run(&pool, "run-story-effects", "running").await;
+        let other_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,status) VALUES($1,'running') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let effect = |flow: Value, key: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    r#"INSERT INTO company_tool_executions(company_id,tool_key,status,args,flow,idempotency_key)
+                       VALUES($1,'gmail.send','success','{}'::jsonb,$2,$3) RETURNING id"#,
+                )
+                .bind(company_id)
+                .bind(SqlxJson(flow))
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let governed = |stored_run: Uuid, bound_run: Uuid| {
+            json!({
+                "run_id": stored_run,
+                "governed_effect": {
+                    "state": "committed",
+                    "effect_class": "external_mutation",
+                    "input_digest": "sha256:input",
+                    "descriptor_digest": "sha256:descriptor",
+                    "human_approval": {"approval_request_id": Uuid::new_v4(), "decided_by": "operator:alice"},
+                    "run_id": bound_run,
+                    "run_binding": "agent_live_run"
+                }
+            })
+        };
+        let execution_id = effect(governed(run_id, run_id), "story-effect-1").await;
+        effect(governed(other_run, other_run), "story-effect-other").await;
+        // A bound effect whose top-level flow.run_id names this run is still
+        // joined by its server-derived run, which is another one.
+        effect(governed(run_id, other_run), "story-effect-forged").await;
+        // A pre-R10 row has only the caller's flow.run_id.
+        let legacy_id = effect(
+            json!({
+                "run_id": run_id,
+                "governed_effect": {"state": "committed", "effect_class": "external_mutation"}
+            }),
+            "story-effect-legacy",
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity) VALUES($1,'mail-agent','authored_tool_effect_prepared','tool_execution',$2,'{}'::jsonb,'info')",
+        )
+        .bind(company_id)
+        .bind(execution_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let snapshot = load_story_snapshot(&mut tx, company_id, run_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let story = build_story(company_id, snapshot).unwrap();
+        let effects = story.receipts["effects"]
+            .as_array()
+            .expect("effects section");
+        assert_eq!(effects.len(), 2, "only this run's effects: {effects:?}");
+        let bound = effects
+            .iter()
+            .find(|effect| effect["execution_id"] == json!(execution_id))
+            .expect("the bound effect is joined");
+        assert_eq!(bound["effect_class"], "external_mutation");
+        assert_eq!(bound["settlement"], "committed");
+        assert_eq!(bound["approved_by"], "operator:alice");
+        assert_eq!(bound["run_binding"], "agent_live_run");
+        assert_eq!(
+            bound["receipts"][0]["action"], "authored_tool_effect_prepared",
+            "{effects:?}"
+        );
+        let legacy = effects
+            .iter()
+            .find(|effect| effect["execution_id"] == json!(legacy_id))
+            .expect("the legacy effect is joined");
+        assert_eq!(legacy["run_binding"], "caller_claimed_legacy");
+        assert_eq!(story.projection.windows["effects"].authoritative_total, 2);
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
