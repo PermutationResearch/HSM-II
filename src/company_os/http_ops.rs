@@ -307,6 +307,40 @@ pub(crate) async fn require_company_member_read_principal(
     Ok(actor)
 }
 
+/// Authenticate a reader of company working context that is shared with the
+/// company's agents and its device-authorized human owners and admins, but
+/// not with plain members or viewers (for example a task's assembled LLM
+/// context). The configured platform principal is also accepted.
+pub(crate) async fn require_company_owner_admin_read_principal(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if let Some(platform) = verified_platform_principal(headers) {
+        return Ok(platform);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("company owner read admission", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("company owner read tenant context", error))?;
+    let actor = require_company_read_principal_kind_tx(
+        &mut tx,
+        company_id,
+        headers,
+        HumanRead::OwnerOrAdmin,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("company owner read admission commit", error))?;
+    Ok(actor)
+}
+
 /// The configured host platform principal, when the request presents it.
 /// Listing every company is the only cross-company read this unlocks.
 pub(crate) fn platform_read_principal(headers: &HeaderMap) -> Option<String> {
@@ -375,6 +409,87 @@ pub(crate) async fn require_company_crm_read_principal_tx(
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
     require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::OwnerOrAdmin).await
+}
+
+/// Authenticate a read reserved to the company's human owners/admins or the
+/// host platform operator: host inventories and other projections that expose
+/// more than the company's own records.
+///
+/// Unlike [`HumanRead::OwnerOrAdmin`], company agents are refused: only an
+/// active, device-authorized human membership whose active role is owner or
+/// admin is admitted. A missing or invalid token is 401; any other
+/// authenticated principal is 403 `human_owner_or_admin_required`.
+pub(crate) async fn require_company_human_owner_admin_read(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    action: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if let Some(platform) = verified_platform_principal(headers) {
+        return Ok(platform);
+    }
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(
+                    json!({"error": format!("{action} requires an authenticated principal token")}),
+                ),
+            )
+        })?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("owner read admission", error))?;
+    let Some((token_id, actor)) =
+        super::work_package_governance::verify_principal_token_read_only_tx(
+            &mut tx, company_id, token,
+        )
+        .await
+        .map_err(|error| db_err("owner read principal verification", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
+        ));
+    };
+    let allowed: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+                 FROM company_principal_tokens candidate
+                 JOIN company_human_memberships membership
+                   ON membership.company_id=candidate.company_id
+                  AND membership.id=candidate.principal_id
+                WHERE candidate.company_id=$1
+                  AND candidate.id=$2
+                  AND candidate.status='active'
+                  AND candidate.principal_kind='human_membership'
+                  AND membership.status='active'
+                  AND membership.role IN ('owner','admin')
+           )"#,
+    )
+    .bind(company_id)
+    .bind(token_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("owner read authority", error))?;
+    tx.rollback()
+        .await
+        .map_err(|error| db_err("owner read admission close", error))?;
+    if allowed {
+        Ok(actor)
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("{action} is reserved to the company's human owners and admins and the host operator"),
+                "code": "human_owner_or_admin_required",
+            })),
+        ))
+    }
 }
 
 /// Which device-authorized human memberships a read admits besides company agents.
@@ -767,6 +882,35 @@ async fn revalidate_mutation_principal_tx(
             StatusCode::UNAUTHORIZED,
             Json(json!({"error":"principal identity changed after admission"})),
         ));
+    }
+    // A person reaches this point only as an owner/admin: admission refuses
+    // members and viewers, and the approval routes returned above. The
+    // delegation gate re-checks that standing only while enforcement is on,
+    // so re-check it here, in the writing transaction, on the presented token:
+    // a membership demoted or suspended after admission must not carry the
+    // old authority into the write.
+    if actor.starts_with("human-membership:") {
+        let token_id = governance
+            .get("principal_token_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok());
+        let holds = match token_id {
+            Some(token_id) => {
+                principal_holds_owner_authority_tx(tx, admission.company_id, token_id, &actor)
+                    .await
+                    .map_err(|error| db_err("mutation revalidation", error))?
+            }
+            None => false,
+        };
+        if !holds {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "an owner or admin membership is required to change company state",
+                    "code": "human_owner_or_admin_required",
+                })),
+            ));
+        }
     }
     Ok((actor, governance))
 }
@@ -9836,6 +9980,400 @@ mod centralized_mutation_admission_tests {
         let admitted = call().await.unwrap();
         assert_eq!(admitted.status(), StatusCode::OK);
         assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A device-authorized human membership token for `company_id` with `role`,
+    /// approved by the company's bootstrap owner agent `owner_id`.
+    async fn human_membership_token(
+        pool: &PgPool,
+        company_id: Uuid,
+        owner_id: Uuid,
+        role: &str,
+    ) -> String {
+        let tag = Uuid::new_v4().simple().to_string();
+        let human_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO human_identities(display_name) VALUES($1) RETURNING id",
+        )
+        .bind(format!("human {tag}"))
+        .fetch_one(pool)
+        .await
+        .expect("human identity");
+        let device_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint)
+               VALUES($1,$2,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$3) RETURNING id"#,
+        )
+        .bind(human_id)
+        .bind(format!("device {tag}"))
+        .bind(hash_principal_token(&format!("{tag}-device")))
+        .fetch_one(pool)
+        .await
+        .expect("human device");
+        let membership_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_human_memberships(
+                   company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id
+               ) VALUES($1,$2,$3,'company_agent',$4) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(human_id)
+        .bind(role)
+        .bind(owner_id)
+        .fetch_one(pool)
+        .await
+        .expect("human membership");
+        let authorization_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_device_authorizations(
+                   company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source
+               ) VALUES($1,$2,$3,'company_agent',$4,'owner_approval') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .bind(device_id)
+        .bind(owner_id)
+        .fetch_one(pool)
+        .await
+        .expect("device authorization");
+        let token = format!("hsmp_human_{tag}");
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens(
+                   company_id,principal,token_hash,status,expires_at,created_by,
+                   principal_kind,principal_id,device_authorization_id,authorization_version
+               ) VALUES($1,$2,$3,'active',clock_timestamp()+interval '15 minutes',
+                   'test','human_membership',$4,$5,1)"#,
+        )
+        .bind(company_id)
+        .bind(format!("human-membership:{membership_id}"))
+        .bind(hash_principal_token(&token))
+        .bind(membership_id)
+        .bind(authorization_id)
+        .execute(pool)
+        .await
+        .expect("human principal token");
+        token
+    }
+
+    /// One GET through the full console router with the pinned transport bearer.
+    async fn routed_read(
+        pool: &PgPool,
+        uri: &str,
+        token: Option<&str>,
+        bound_company: Option<Uuid>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"));
+        if let Some(token) = token {
+            request = request.header(PRINCIPAL_TOKEN_HEADER, token);
+        }
+        if let Some(company) = bound_company {
+            request = request.header(PRINCIPAL_COMPANY_HEADER, company.to_string());
+        }
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-tenant-read-boundary-tests"),
+            Some(pool.clone()),
+        );
+        let response = crate::console::console_router(state)
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }));
+        (status, body)
+    }
+
+    const TEST_PLATFORM_TOKEN: &str = "hsmp_tenant_read_boundary_platform_principal_0001";
+
+    /// Audit F (9b946c71): any company principal could make the host run
+    /// `cargo metadata`, `ps` and four filesystem walks and read host storage.
+    /// The inventory is reserved to human owners/admins and the platform
+    /// operator; company agents, even an owner-role agent, are refused.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn rust_space_inventory_is_reserved_to_human_owners_and_admins(pool: PgPool) {
+        let _env = pinned_transport_env().await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        let (company_id, agent_token, owner_id) = seed_company(&pool, "rust-space-gate").await;
+        let member = human_membership_token(&pool, company_id, owner_id, "member").await;
+        let viewer = human_membership_token(&pool, company_id, owner_id, "viewer").await;
+        let owner = human_membership_token(&pool, company_id, owner_id, "owner").await;
+        let admin = human_membership_token(&pool, company_id, owner_id, "admin").await;
+        let uri = format!("/api/company/companies/{company_id}/runtime/rust-space");
+
+        let (status, body) = routed_read(&pool, &uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "bare bearer: {body}");
+        for (label, token) in [
+            ("owner-role company agent", agent_token.as_str()),
+            ("member", member.as_str()),
+            ("viewer", viewer.as_str()),
+        ] {
+            let (status, body) = routed_read(&pool, &uri, Some(token), Some(company_id)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {body}");
+            assert_eq!(
+                body["code"], "human_owner_or_admin_required",
+                "{label}: {body}"
+            );
+        }
+
+        // Owners, admins and the platform operator pass the gate. They are
+        // checked at the gate itself so the test does not walk the host's
+        // Cargo directories.
+        for token in [owner.as_str(), admin.as_str()] {
+            require_company_human_owner_admin_read(
+                &pool,
+                company_id,
+                &principal_headers(token, Some(company_id)),
+                "test",
+            )
+            .await
+            .expect("a device-authorized human owner/admin passes");
+        }
+        let error = require_company_human_owner_admin_read(
+            &pool,
+            company_id,
+            &principal_headers("hsmp_not_a_token", Some(company_id)),
+            "test",
+        )
+        .await
+        .expect_err("an unknown token is refused");
+        assert_eq!(error.0, StatusCode::UNAUTHORIZED);
+        std::env::set_var(PLATFORM_PRINCIPAL_TOKEN_ENV, TEST_PLATFORM_TOKEN);
+        std::env::set_var(PLATFORM_PRINCIPAL_ENV, "rust-space-platform-operator");
+        let platform = require_company_human_owner_admin_read(
+            &pool,
+            company_id,
+            &principal_headers(TEST_PLATFORM_TOKEN, None),
+            "test",
+        )
+        .await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        assert_eq!(
+            platform.expect("the platform operator passes"),
+            "rust-space-platform-operator"
+        );
+    }
+
+    async fn shared_memory(pool: &PgPool, company_id: Uuid, title: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO company_memory_entries(company_id,scope,title,body) VALUES($1,'shared',$2,'tenant-private body') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(title)
+        .fetch_one(pool)
+        .await
+        .expect("seed shared memory")
+    }
+
+    fn company_read_paths(company_id: Uuid, memory_id: Uuid) -> Vec<String> {
+        let memory = format!("/api/company/companies/{company_id}/memory");
+        vec![
+            format!("/api/company/companies/{company_id}"),
+            memory.clone(),
+            format!("{memory}/export.md"),
+            format!("{memory}/{memory_id}"),
+            format!("{memory}/{memory_id}/edges"),
+            format!("{memory}/{memory_id}/lineage"),
+            format!("{memory}/{memory_id}/neighborhood"),
+            format!("{memory}/{memory_id}/export-jsonld"),
+        ]
+    }
+
+    fn listed_company_ids(body: &Value) -> Vec<String> {
+        body["companies"]
+            .as_array()
+            .expect("companies")
+            .iter()
+            .filter_map(|company| company["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Review R1: company list/get and shared-memory reads answered any holder
+    /// of the transport bearer, for any company. A principal bound to its
+    /// company must still be able to list exactly that company.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn company_and_memory_reads_are_bound_to_the_presented_principal(pool: PgPool) {
+        let _env = pinned_transport_env().await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        let (alpha, alpha_token, alpha_owner) = seed_company(&pool, "r1-alpha").await;
+        let (beta, _, _) = seed_company(&pool, "r1-beta").await;
+        let alpha_memory = shared_memory(&pool, alpha, "alpha tenant note").await;
+        let beta_memory = shared_memory(&pool, beta, "beta tenant note").await;
+
+        // The transport bearer alone reads nothing.
+        let (status, body) = routed_read(&pool, "/api/company/companies", None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "bare bearer company list: {body}"
+        );
+        for path in company_read_paths(alpha, alpha_memory) {
+            let (status, body) = routed_read(&pool, &path, None, None).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "bare bearer read of {path}: {body}"
+            );
+        }
+
+        // Alpha's principal reads alpha, never beta.
+        for path in company_read_paths(alpha, alpha_memory) {
+            let (status, body) = routed_read(&pool, &path, Some(&alpha_token), Some(alpha)).await;
+            assert!(
+                status.is_success(),
+                "alpha principal read of {path}: {status} {body}"
+            );
+        }
+        let (_, listed) = routed_read(
+            &pool,
+            &format!("/api/company/companies/{alpha}/memory"),
+            Some(&alpha_token),
+            Some(alpha),
+        )
+        .await;
+        let titles = listed["entries"]
+            .as_array()
+            .expect("memory entries")
+            .iter()
+            .filter_map(|entry| entry["title"].as_str())
+            .collect::<Vec<_>>();
+        assert!(titles.contains(&"alpha tenant note"), "{listed}");
+        assert!(!titles.contains(&"beta tenant note"), "{listed}");
+        for path in company_read_paths(beta, beta_memory) {
+            for bound in [None, Some(alpha), Some(beta)] {
+                let (status, body) = routed_read(&pool, &path, Some(&alpha_token), bound).await;
+                assert!(
+                    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+                    "alpha principal read of beta {path} (bound {bound:?}): {status} {body}"
+                );
+            }
+        }
+
+        // A bound principal lists exactly its own company; naming another
+        // company authenticates the token against that company and fails.
+        let (status, body) = routed_read(
+            &pool,
+            "/api/company/companies",
+            Some(&alpha_token),
+            Some(alpha),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "bound company list: {body}");
+        assert_eq!(listed_company_ids(&body), vec![alpha.to_string()], "{body}");
+        let (status, body) = routed_read(
+            &pool,
+            "/api/company/companies",
+            Some(&alpha_token),
+            Some(beta),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let (status, body) =
+            routed_read(&pool, "/api/company/companies", Some(&alpha_token), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "unbound company list: {body}"
+        );
+        assert_eq!(body["code"], "principal_tenant_listing_refused", "{body}");
+
+        // A device-authorized member of alpha reads alpha's record and memory
+        // and lists alpha.
+        let human = human_membership_token(&pool, alpha, alpha_owner, "member").await;
+        for path in company_read_paths(alpha, alpha_memory) {
+            let (status, body) = routed_read(&pool, &path, Some(&human), Some(alpha)).await;
+            assert!(
+                status.is_success(),
+                "member read of {path}: {status} {body}"
+            );
+        }
+        let (status, body) =
+            routed_read(&pool, "/api/company/companies", Some(&human), Some(alpha)).await;
+        assert_eq!(status, StatusCode::OK, "member company list: {body}");
+        assert_eq!(listed_company_ids(&body), vec![alpha.to_string()], "{body}");
+
+        // The host platform principal lists every company.
+        std::env::set_var(PLATFORM_PRINCIPAL_TOKEN_ENV, TEST_PLATFORM_TOKEN);
+        std::env::set_var(PLATFORM_PRINCIPAL_ENV, "r1-platform-operator");
+        let (status, body) = routed_read(
+            &pool,
+            "/api/company/companies?include_fixtures=true",
+            Some(TEST_PLATFORM_TOKEN),
+            None,
+        )
+        .await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        assert_eq!(status, StatusCode::OK, "platform company list: {body}");
+        let ids = listed_company_ids(&body);
+        assert!(
+            ids.contains(&alpha.to_string()) && ids.contains(&beta.to_string()),
+            "{body}"
+        );
+    }
+
+    /// Review R9: llm-context is addressed by task id only, so it must bind
+    /// the read to the task's company. The agent-only boundary also refused
+    /// the company's own owners and admins, whose Console task rail and
+    /// AgentChat read it under a human session; plain members and viewers
+    /// stay refused.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn task_llm_context_is_bound_to_the_tasks_company_and_open_to_its_agents_owners_and_admins(
+        pool: PgPool,
+    ) {
+        let _env = pinned_transport_env().await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        let (alpha, alpha_token, alpha_owner) = seed_company(&pool, "llm-alpha").await;
+        let (beta, beta_token, _) = seed_company(&pool, "llm-beta").await;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'alpha private task',1) RETURNING id",
+        )
+        .bind(alpha)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let uri = format!("/api/company/tasks/{task_id}/llm-context");
+
+        let (status, body) = routed_read(&pool, &uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "bare bearer: {body}");
+        for bound in [None, Some(beta)] {
+            let (status, body) = routed_read(&pool, &uri, Some(&beta_token), bound).await;
+            assert!(
+                matches!(
+                    status,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+                ),
+                "another company's principal (bound {bound:?}): {status} {body}"
+            );
+            assert!(!body.to_string().contains("alpha private task"), "{body}");
+        }
+
+        let (status, body) = routed_read(&pool, &uri, Some(&alpha_token), Some(alpha)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the company's agent principal: {body}"
+        );
+        for role in ["owner", "admin"] {
+            let human = human_membership_token(&pool, alpha, alpha_owner, role).await;
+            let (status, body) = routed_read(&pool, &uri, Some(&human), Some(alpha)).await;
+            assert_eq!(status, StatusCode::OK, "a device-authorized {role}: {body}");
+        }
+        for role in ["member", "viewer"] {
+            let human = human_membership_token(&pool, alpha, alpha_owner, role).await;
+            let (status, body) = routed_read(&pool, &uri, Some(&human), Some(alpha)).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "a device-authorized {role}: {body}"
+            );
+            assert!(!body.to_string().contains("alpha private task"), "{body}");
+        }
     }
 }
 

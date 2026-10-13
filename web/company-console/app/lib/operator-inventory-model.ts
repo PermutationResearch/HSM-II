@@ -22,7 +22,11 @@ export type RustSpaceReport = {
   schema: "hsm.company_os.rust_space.v1"; available: boolean; reason?: string; generated_at: string;
   workspace?: { label: string; path_hint: string; target_directory: string };
   entries: StorageEntry[]; running_rust_processes?: number | null;
-  cleanup: { available: boolean; reason?: string | null; command?: string | null; estimated_bytes?: number; target_directory?: string };
+  cleanup: {
+    available: boolean; reason?: string | null; command?: string | null; estimated_bytes?: number;
+    /** "lower_bound" when the scan stopped at its entry limit. */
+    estimate?: "exact" | "lower_bound"; target_directory?: string;
+  };
 };
 
 function requiredText(value: JsonValue | undefined, field: string): string {
@@ -132,6 +136,7 @@ export function parseRustSpaceReport(payload: JsonObject): RustSpaceReport {
     running_rust_processes: payload.running_rust_processes == null ? null : count(payload.running_rust_processes, "running_rust_processes"),
     cleanup: { available: cleanupAvailable, reason: optionalText(cleanup.reason), command: optionalText(cleanup.command),
       estimated_bytes: cleanup.estimated_bytes === undefined ? undefined : count(cleanup.estimated_bytes, "cleanup.estimated_bytes"),
+      estimate: cleanup.estimate === "exact" || cleanup.estimate === "lower_bound" ? cleanup.estimate : undefined,
       target_directory: optionalText(cleanup.target_directory) ?? undefined },
   };
 }

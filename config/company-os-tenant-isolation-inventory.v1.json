@@ -124,11 +124,11 @@
   ],
   "summary": {
     "enforced": 214,
-    "structural_only": 264,
+    "structural_only": 265,
     "rls_without_policy": 0,
     "policy_without_rls": 0,
     "derived_scope": 3,
-    "scoped_tables": 481,
+    "scoped_tables": 482,
     "forced": 74,
     "enforced_without_tenant_predicate": [],
     "lane_roles_with_bypass": [],
@@ -2676,6 +2676,22 @@
         "hsm_company_readonly": "",
         "hsm_company_reconciler": "",
         "hsm_company_runtime": "DELETE,INSERT,SELECT,UPDATE"
+      }
+    },
+    {
+      "table": "company_erasure_outbox",
+      "coverage": "structural_only",
+      "company_id_column": "not_null",
+      "rls_enabled": false,
+      "rls_forced": false,
+      "owner": "hsm_company_migration_owner",
+      "policies": [],
+      "grants": {
+        "hsm_company_executor": "",
+        "hsm_company_migration_owner": "DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE",
+        "hsm_company_readonly": "SELECT",
+        "hsm_company_reconciler": "",
+        "hsm_company_runtime": "INSERT,SELECT,UPDATE"
       }
     },
     {

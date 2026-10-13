@@ -80,7 +80,7 @@ fn confidence_threshold(policy: &Value) -> f64 {
         })
 }
 
-fn export_root() -> PathBuf {
+pub(crate) fn export_root() -> PathBuf {
     std::env::var("HSM_TRACE_ROUTER_EXPORT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| dirs_or_home().join(".hsm/trace-router/exports"))

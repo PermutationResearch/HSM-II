@@ -616,6 +616,16 @@
     "company_worker_environment_lease_events": {
       "consumer": "none",
       "reason": "The append-only transition timeline is written and sequenced inside SECURITY DEFINER lease routines. hsm_company_readonly and hsm_company_reconciler receive SELECT for audit/reconciliation; no production runtime Rust path reads or writes this table directly."
+    },
+    "company_erasure_outbox": {
+      "consumer": "hsm_company_runtime",
+      "requires": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "evidence": "src/company_os/company_erasure.rs inserts one row per indexed object and managed directory inside the company-deletion transaction (enqueue_company_erasure_tx, called from http_companies::delete_company before the cascade), reads pending rows and marks each attempt or erasure with UPDATE (drain_erasure_outbox, called after the deletion commits and from retention_collector_tick). DELETE is deliberately withheld: an erased row is the evidence that erasure happened.",
+      "granted_by": "20261013010000"
     }
   }
 }

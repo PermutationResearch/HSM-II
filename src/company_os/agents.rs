@@ -2642,8 +2642,12 @@ async fn get_task_llm_context(
     // The task ID is not company-addressed, so the transport bearer alone does
     // not prove the caller may read this company's assembled context. Bind the
     // read to the task row's company principal before touching any context
-    // source (review finding: cross-tenant llm-context IDOR).
-    super::http_ops::require_company_read_principal(pool, t.company_id, &headers).await?;
+    // source (review finding: cross-tenant llm-context IDOR). The company's
+    // agents and its device-authorized human owners and admins read it (the
+    // Console task rail and AgentChat fetch it under a human session); plain
+    // members and viewers do not.
+    super::http_ops::require_company_owner_admin_read_principal(pool, t.company_id, &headers)
+        .await?;
     let checkout_ref = t.checked_out_by.as_deref().unwrap_or("");
     let profile =
         resolve_run_profile_for_task(pool, t.company_id, checkout_ref, t.owner_persona.as_deref())
