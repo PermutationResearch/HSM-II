@@ -7,6 +7,7 @@ import { SpatialExplorer } from "./interactive-spatial.mjs";
 import { Pipeline, pipelineStyle } from "./pipeline.mjs";
 import { MemoryTree, memoryTreeStyle } from "./memory-tree.mjs";
 import { Chart, chartStyle } from "./chart.mjs";
+import { Figure, Checklist, figureStyle } from "./figure.mjs";
 import { createLibrary, defineComponent } from "@openuidev/react-lang";
 import { catalogByName } from "./catalog.mjs";
 
@@ -24,7 +25,7 @@ const Table = define("Table", ({ props }) => {
   return h("div", { className: "oui-table-scroll" }, h("table", null, header, body));
 });
 
-export const components = [Stack, Row, Text, Card, Metric, Table, Chart, PricingCalculator, FormulaTool, RouteExplorer, SpatialExplorer, Pipeline, MemoryTree, Form, GroundedRecord];
+export const components = [Stack, Row, Text, Card, Metric, Table, Chart, PricingCalculator, FormulaTool, RouteExplorer, SpatialExplorer, Pipeline, MemoryTree, Figure, Checklist, Form, GroundedRecord];
 export const library = createLibrary({ components, root: "Stack" });
 export { libraryVersion } from "./catalog.mjs";
 export const style = `
@@ -34,4 +35,5 @@ export const style = `
 ${pipelineStyle}
 ${memoryTreeStyle}
 ${chartStyle}
+${figureStyle}
 `;

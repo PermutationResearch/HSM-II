@@ -125,6 +125,60 @@ export const pipelineSchema = z.object({
   }
 });
 
+// Figure: one data shape (labels + named series) drawn as one of several chart kinds.
+export const figureKinds = ["columns", "lollipop", "waterfall", "treemap", "waffle", "heatmap", "gauge", "radar", "bump", "stacked", "sankey", "ridgeline", "rose", "lines"];
+const figureLabel = z.string().min(1).max(40);
+const figureNumber = z.number().finite().min(-1e12).max(1e12);
+const figureSeries = z.object({ name: z.string().min(1).max(60), values: z.array(figureNumber).max(400) }).strict();
+const SINGLE_SERIES = new Set(["waterfall", "treemap", "waffle", "gauge", "rose", "lollipop"]);
+const NON_NEGATIVE = new Set(["treemap", "waffle", "heatmap", "radar", "rose", "stacked", "ridgeline"]);
+export const figureSchema = z.object({
+  title: interactiveText,
+  kind: z.enum(figureKinds),
+  labels: z.array(figureLabel).max(400).describe("Categories, x positions, axes, or nodes, depending on kind"),
+  series: z.array(figureSeries).max(12).describe("Named series; each values array matches labels"),
+  caption: interactiveText,
+  // Optional arguments are positional: pass null for any you skip before one you use.
+  reference: z.object({ label: figureLabel, value: figureNumber }).strict().nullable().optional().describe("columns/lines: dashed reference line such as an average"),
+  links: z.array(z.object({ from: z.number().int().min(0), to: z.number().int().min(0), value: z.number().finite().gt(0).max(1e12) }).strict()).max(80).nullable().optional().describe("sankey only: flows between label indexes"),
+  min: figureNumber.nullable().optional().describe("gauge only, default 0"),
+  max: figureNumber.nullable().optional().describe("gauge only, default 100"),
+  bands: z.array(z.object({ label: figureLabel, to: figureNumber }).strict()).max(6).nullable().optional().describe("gauge only: colored ranges, ascending"),
+}).strict().superRefine((value, context) => {
+  const issue = message => context.addIssue({ code: "custom", message });
+  const { kind, labels, series } = value;
+  if (series.reduce((sum, item) => sum + item.values.length, 0) > 2000) return issue("Figure has too many values");
+  if (SINGLE_SERIES.has(kind) && series.length !== 1) return issue(`${kind} takes exactly one series`);
+  if (NON_NEGATIVE.has(kind) && series.some(item => item.values.some(v => v < 0))) return issue(`${kind} values must not be negative`);
+  if (kind === "sankey") {
+    if (!value.links?.length || labels.length < 2) return issue("sankey needs nodes in labels and at least one link");
+    if (value.links.some(link => link.from >= labels.length || link.to >= labels.length || link.from === link.to)) return issue("sankey link points at an unknown node");
+    return;
+  }
+  if (kind === "gauge") {
+    const min = value.min ?? 0, max = value.max ?? 100;
+    if (series[0].values.length !== 1 || !(min < max)) return issue("gauge takes one value and min < max");
+    if (value.bands && value.bands.some((band, i) => band.to <= (i ? value.bands[i - 1].to : min) || band.to > max)) return issue("gauge bands must ascend within min..max");
+    return;
+  }
+  if (kind === "waterfall") {
+    if (series[0].values.length < 2 || labels.length !== series[0].values.length + 1) return issue("waterfall: values are [start, ...changes]; labels add one final total label");
+    return;
+  }
+  if (!labels.length || !series.length || series.some(item => item.values.length !== labels.length)) return issue("Every series must have one value per label");
+  if (kind === "radar" && labels.length < 3) return issue("radar needs at least three axes");
+  if (kind === "bump" && series.some(item => item.values.some(v => !Number.isInteger(v) || v < 1 || v > series.length))) return issue("bump values are ranks from 1 to the number of series");
+});
+
+// Checklist: grouped tasks with done/active/todo state.
+export const checklistSchema = z.object({
+  title: interactiveText,
+  groups: z.array(z.object({
+    title: z.string().min(1).max(120),
+    items: z.array(z.object({ text: z.string().min(1).max(200), state: z.enum(["done", "active", "todo"]) }).strict()).min(1).max(40),
+  }).strict()).min(1).max(20),
+}).strict();
+
 // MemoryTree: the chat memory's view of its summary tree, one row per view line.
 export const memoryLineStates = ["built", "building", "waiting", "failed"];
 const count = z.number().int().min(0).max(1e9);

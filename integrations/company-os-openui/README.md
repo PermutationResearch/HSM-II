@@ -178,6 +178,41 @@ tells models never to write one from recollection. Admission requires the lines
 to tile the log with aligned tree nodes, so a fabricated or garbled tree is
 refused. `test/memory-tree.test.mjs` renders a real memory snapshot end to end.
 
+## Figures, checklists, and readable charts (v3)
+
+`Chart` now draws short bar series as labeled rows with printed values and
+long or line series over a labeled axis. `Figure` adds richer kinds over one
+data shape, `Figure(title, kind, labels, series, caption, reference?, links?,
+min?, max?, bands?)`. Optional arguments are positional; pass `null` for any
+skipped before one you use.
+
+| kind | use it for | data |
+|---|---|---|
+| `columns` | one measure across categories | one or more series; optional `reference` line (e.g. average) |
+| `lollipop` | a ranked list of values | one series |
+| `waterfall` | how changes move a total | values `[start, ...changes]`; labels add the end label |
+| `treemap`, `waffle` | parts of a whole | one non-negative series |
+| `heatmap` | a grid such as day by week | series are rows, labels are columns |
+| `gauge` | one value in a range | one value; `min`, `max`, ascending `bands` |
+| `radar` | profiles over 3+ axes | series over the axis labels |
+| `bump` | rank changes over rounds | ranks 1..N per round |
+| `stacked` | how each item splits 100% | labels are rows, series are segments |
+| `sankey` | flows between groups | labels are nodes, `links` are flows |
+| `ridgeline` | several distributions | series over shared x labels |
+| `rose` | cyclical values such as months | one non-negative series |
+| `lines` | series over time | series over labels |
+
+```openui
+root = Stack([Figure("Turns by change", "waterfall", ["start", "fine", "hmm", "end"], [{name: "turns", values: [132, -35, 9.7]}], "Illustrative data")])
+```
+
+Admission rejects data a kind cannot draw honestly: mismatched lengths,
+negative shares, invalid ranks, out-of-order gauge bands, sankey links to
+missing nodes. Layout math (treemap squarify, waffle apportioning, waterfall
+steps, sankey bands, smooth curves) lives in `figure-layout.mjs` and is tested
+in `test/figure.test.mjs`. `Checklist(title, groups)` draws grouped tasks with
+done, active, and todo states and per-group progress.
+
 ## Server-compiled interactive Surfaces (v2)
 
 Console now sends streamed source to authenticated `POST /api/openui`. The server
