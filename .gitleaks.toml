@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+# Public EVM contract and wallet addresses (0x + exactly 40 hex) are identifiers, not secrets. The generic-api-key
+# rule flags them when the JSON key is named "token". Exactly 40 hex keeps 64-hex private keys and hashes flagged.
+[[allowlists]]
+description = "Public EVM addresses (0x + 40 hex)"
+regexTarget = "secret"
+regexes = ['''^0x[0-9a-fA-F]{40}$''']

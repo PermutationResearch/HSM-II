@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Sign in with a wallet to take part in the platform on Robinhood Chain.">
+  <title>Wallet — robinhoodtrenches</title>
+  <link rel="stylesheet" href="/win98.css?v=8">
+  <link rel="stylesheet" href="/stocks.css">
+  <link rel="stylesheet" href="/account.css">
+  <link rel="stylesheet" href="/instrument.css?v=8">
+</head>
+<body>
+<div class="desktop">
+  <nav class="desktop-icons" aria-label="Desktop">
+    <a class="desktop-icon" href="/"><span class="glyph" aria-hidden="true">📟</span><span class="label">Live Tape</span></a>
+    <a class="desktop-icon" href="/hyperliquid"><span class="glyph" aria-hidden="true">⌁</span><span class="label">Hyperliquid</span></a>
+    <a class="desktop-icon" href="/stocks"><span class="glyph" aria-hidden="true">🏦</span><span class="label">Stock Screener</span></a>
+    <a class="desktop-icon" href="/portfolio"><span class="glyph" aria-hidden="true">🧮</span><span class="label">Portfolio Lab</span></a><a class="desktop-icon" href="/verify"><span class="glyph" aria-hidden="true">🔍</span><span class="label">Verify Token</span></a>
+    <a class="desktop-icon selected" href="/account" aria-current="page"><span class="glyph" aria-hidden="true">👛</span><span class="label">Wallet</span></a>
+    <a class="desktop-icon" href="/api/status" target="_blank" rel="noopener"><span class="glyph" aria-hidden="true">📈</span><span class="label">Status (JSON)</span></a>
+  </nav>
+  <main class="window" id="account-window">
+    <div class="title-bar"><div class="title-bar-icon">RH</div><div class="title-bar-text">Wallet — Robinhood Chain 4663</div><div class="title-bar-controls"><button type="button" data-win="min" aria-label="Minimize">_</button><button type="button" data-win="max" aria-label="Maximize">▢</button><span aria-hidden="true">✕</span></div></div>
+    <nav class="menu-bar" aria-label="Window"><a href="/">Live Tape</a><a href="/hyperliquid">Hyperliquid</a><a href="/stocks">Stocks</a><a href="/portfolio">Portfolio Lab</a><a href="/api/account/config" target="_blank" rel="noopener">Account config (JSON)</a><a href="/api/status" target="_blank" rel="noopener">Status (JSON)</a></nav>
+    <div class="window-body stock-content">
+      <header class="stock-heading">
+        <h1>Your wallet</h1>
+        <p>Sign in with a wallet to take part in the platform. Your keys stay in your wallet; this site never holds them and a sign-in can never move funds.</p>
+      </header>
+      <p id="account-status" role="status">Checking your session…</p>
+      <p id="account-message" class="stock-message error" role="alert" hidden></p>
+      <div class="account-privy" id="account-privy" hidden><p>Log in with your email, a social account or a wallet you already have. A wallet is created for you if you need one; only you control it.</p><div id="account-privy-root"><button type="button" class="btn98" id="account-privy-open">Log in or sign up</button></div></div>
+      <section id="account-signed-out" hidden aria-labelledby="account-signed-out-title">
+        <h2 id="account-signed-out-title" class="sr-only">Sign in</h2>
+        <div class="account-cards" id="account-cards">
+          <article class="account-card">
+            <h3>Use a wallet you already have</h3>
+            <p>MetaMask, Rabby or any extension that exposes an Ethereum provider. You will be asked to sign one message; that is the whole sign-in.</p>
+            <button type="button" class="btn98" id="account-connect">Connect wallet</button>
+            <p class="account-note" id="account-chain-note"></p>
+          </article>
+          <article class="account-card" id="account-email-card">
+            <h3>Create a wallet from your email</h3>
+            <p id="account-email-note">Email wallet sign-up opens when a wallet provider is configured.</p>
+          </article>
+        </div>
+        <details class="stock-coverage-details"><summary>What signing in does, and does not do</summary>
+          <ul class="account-list">
+            <li>The server writes a message naming this site, your address, the chain and a one-time code; your wallet signs it. The signature proves you control the address.</li>
+            <li>It cannot spend, approve, or transfer anything. Any wallet that asks for more than a signature at sign-in is not this site.</li>
+            <li>Signing in records your address and when you signed in. If you sign up by email later, only a hash of the address is kept, never the email itself.</li>
+          </ul>
+        </details>
+      </section>
+      <section id="account-signed-in" hidden aria-labelledby="account-signed-in-title">
+        <h2 id="account-signed-in-title">Signed in</h2>
+        <dl class="account-facts">
+          <div><dt>Wallet</dt><dd><code id="account-address"></code> <a id="account-explorer" target="_blank" rel="noopener noreferrer">Explorer ↗</a></dd></div>
+          <div><dt>Participant since</dt><dd id="account-since"></dd></div>
+          <div><dt>Sign-ins</dt><dd id="account-logins"></dd></div>
+          <div><dt>Method</dt><dd id="account-method"></dd></div>
+        </dl>
+        <div class="account-actions"><button type="button" class="btn98" id="account-refresh">Refresh balances</button><button type="button" class="btn98" id="account-signout">Sign out</button></div>
+        <h3>Holdings on Robinhood Chain</h3>
+        <p id="account-balances-note" class="stock-definitions"></p>
+        <div class="stock-table-scroll" role="region" aria-label="Wallet holdings" tabindex="0">
+          <table class="stock-table" id="account-balances"><caption class="sr-only">Token balances of the signed-in wallet</caption>
+            <thead><tr><th scope="col">Asset</th><th scope="col">Kind</th><th scope="col" class="num">Balance</th><th scope="col">Contract</th></tr></thead>
+            <tbody id="account-balances-body"></tbody>
+          </table>
+        </div>
+      </section>
+      <p class="stock-definitions" id="account-participants"></p>
+    </div>
+  </main>
+  <div class="taskbar" id="taskbar">
+    <button type="button" class="start" id="start-button" aria-haspopup="true" aria-expanded="false" aria-controls="start-menu"><span class="flag" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Start</button>
+    <div class="task-buttons"><button type="button" class="task-button active" data-window="account-window">👛 Wallet</button></div>
+    <div class="tray"><span id="clock">--:--:-- NYC</span></div>
+  </div>
+</div>
+<nav class="start-menu" id="start-menu" aria-label="Start menu" hidden><div class="band">Robinhood 98</div><ul>
+  <li><a href="/">📟 Live Tape</a></li><li><a href="/hyperliquid">⌁ Hyperliquid</a></li><li><a href="/stocks">🏦 Stock Screener</a></li><li><a href="/portfolio">🧮 Portfolio Lab</a></li><li><a href="/verify">🔍 Verify Token</a></li><li><a href="/account" aria-current="page">👛 Wallet</a></li><li><a href="/api/status" target="_blank" rel="noopener">📈 Status (JSON)</a></li>
+</ul></nav>
+<script src="/shell.js"></script>
+<script type="module" src="/account.js"></script>
+</body>
+</html>

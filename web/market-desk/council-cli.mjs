@@ -1,0 +1,110 @@
+// Owner's council desk on the command line. This is the only place a call is accepted, rejected, tagged or closed:
+// the journal is the owner's private record, so it is never served on /mcp or through Arb Radar's gateway.
+// Nothing here trades. Usage:
+//   node council-cli.mjs brief                         what changed since the last brief
+//   node council-cli.mjs scorecard | history [--limit n] | show <id> | tags
+//   node council-cli.mjs warnings --symbol NVDA [--signal momentum_6_1]
+//   node council-cli.mjs eligibility [<jurisdiction> <confirmed|unknown>]
+//   node council-cli.mjs propose <idea.json>          an idea; "facts": "store" reads them from the harness store
+//   node council-cli.mjs accept <id> --entry <price> --pre-mortem "<text>" --ack <id,id,...>
+//   node council-cli.mjs reject <id> [--reason "<text>"]
+//   node council-cli.mjs tag <id> <tag> [--note "<text>"]
+//   node council-cli.mjs close <id> --exit <price>
+//   node council-cli.mjs expire | export --team <name> [--out file] | import <file>
+// Options: --store <path> (default runtime/harness.sqlite)
+import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { DEFAULT_HARNESS_CONFIG } from './harness-config.mjs';
+import { openHarnessStore } from './harness-store.mjs';
+import { createCouncil, buildFacts, MISTAKE_TAGS } from './harness-council.mjs';
+
+const ELIGIBILITY_KEY = 'council_eligibility', LAST_BRIEF_KEY = 'council_last_brief_at';
+
+function parseArgs(argv) {
+  const positional = [], options = {};
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i].startsWith('--')) { options[argv[i].slice(2)] = argv[i + 1] ?? ''; i++; } else positional.push(argv[i]);
+  }
+  return { positional, options };
+}
+
+const number = (value, name) => {
+  const n = Number(value);
+  if (value === undefined || value === '' || !Number.isFinite(n)) throw new Error(`--${name} must be a number`);
+  return n;
+};
+const callId = value => {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n <= 0) throw new Error('a call id is required');
+  return n;
+};
+
+/** Runs one command against an open store. Returns the printable result; throws on invalid input. */
+export function runCouncilCli(argv, { store, now = () => Date.now() / 1000 }) {
+  const [command, ...rest] = argv;
+  const { positional, options } = parseArgs(rest);
+  const council = createCouncil(store, { eligibility: store.getState(ELIGIBILITY_KEY, { jurisdiction: null, status: 'unknown' }) });
+  const at = now();
+  switch (command) {
+    case 'brief': {
+      const since = store.getState(LAST_BRIEF_KEY, 0);
+      const brief = council.brief(since, at);
+      store.setState(LAST_BRIEF_KEY, at);
+      return brief;
+    }
+    case 'scorecard': return council.scorecard();
+    case 'history': return council.history().slice(-(options.limit ? callId(options.limit) : 20));
+    case 'show': return council.get(callId(positional[0]));
+    case 'tags': return MISTAKE_TAGS;
+    case 'warnings': {
+      if (!options.symbol) throw new Error('--symbol is required');
+      return council.repeatWarnings({ symbol: options.symbol, signal: options.signal ?? null });
+    }
+    case 'eligibility': {
+      if (!positional.length) return council.eligibility;
+      const [jurisdiction, status] = positional;
+      if (!jurisdiction || !['confirmed', 'unknown'].includes(status)) throw new Error('usage: eligibility <jurisdiction> <confirmed|unknown>');
+      const value = { jurisdiction, status, set_at: at };
+      store.setState(ELIGIBILITY_KEY, value);
+      return value;
+    }
+    case 'propose': {
+      if (!positional[0]) throw new Error('usage: propose <idea.json>');
+      const idea = JSON.parse(readFileSync(positional[0], 'utf8'));
+      if (idea.facts === 'store') {
+        idea.facts = buildFacts(store, idea.symbol, at, { signalStatus: idea.signal_status, edgeBps: idea.edge_bps ?? null, weekend: Boolean(idea.weekend) });
+      }
+      delete idea.signal_status; delete idea.edge_bps; delete idea.weekend;
+      return council.propose({ ...idea, at });
+    }
+    case 'accept': {
+      const acked = (options.ack ?? '').split(',').map(s => s.trim()).filter(Boolean);
+      return council.accept(callId(positional[0]), { pre_mortem: options['pre-mortem'], acked, entry_price: number(options.entry, 'entry'), at });
+    }
+    case 'reject': return council.reject(callId(positional[0]), { at, reason: options.reason ?? '' });
+    case 'tag': return council.tag(callId(positional[0]), positional[1], { note: options.note ?? '', at });
+    case 'close': return council.close(callId(positional[0]), { exit_price: number(options.exit, 'exit'), at });
+    case 'expire': return { ignored: council.expire(at) };
+    case 'export': {
+      if (!options.team) throw new Error('--team is required');
+      const snapshot = council.exportJournal(options.team);
+      if (options.out) { writeFileSync(options.out, JSON.stringify(snapshot, null, 1)); return { written: options.out, calls: snapshot.calls.length }; }
+      return snapshot;
+    }
+    case 'import': {
+      if (!positional[0]) throw new Error('usage: import <file>');
+      return council.importJournal(JSON.parse(readFileSync(positional[0], 'utf8')));
+    }
+    default: throw new Error(`unknown command ${command ?? '(none)'}; see the usage at the top of council-cli.mjs`);
+  }
+}
+
+async function main(argv) {
+  const { options } = parseArgs(argv.slice(1));
+  const store = openHarnessStore(options.store ?? DEFAULT_HARNESS_CONFIG.store_path);
+  try { console.log(JSON.stringify(runCouncilCli(argv.filter((a, i) => !(a === '--store' || argv[i - 1] === '--store')), { store }), null, 1)); }
+  catch (failure) { console.error(`council: ${failure.message}`); process.exitCode = 2; }
+  finally { store.close(); }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main(process.argv.slice(2));

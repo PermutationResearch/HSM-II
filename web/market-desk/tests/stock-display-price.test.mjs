@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {composeStocks} from '../stocks.mjs';
+import {officialEntries} from './official-fixture.mjs';
+const token='0x'+'1'.repeat(40),now=Math.floor(Date.now()/1000);
+const options={authenticatedIssuers:officialEntries([{address:token,symbol:'AAPL'}],now),equity:new Map([[token,{equity:true,oracle_paused:false}]]),oracleFor:()=>({usd_approx:220,updated_at:now-30,stale:false}),now};
+const row=composeStocks(options).rows[0];
+assert.equal(row.display_price_usd,220,'a fresh oracle supplies a labeled display price without inventing an observed trade');
+assert.equal(row.display_price_kind,'oracle');
+assert.equal(row.trade_price_usd,null);
+assert.equal(row.observed_trades,0);
+assert.equal(composeStocks({...options,oracleFor:()=>({usd_approx:220,updated_at:now-90000,stale:true})}).rows[0].display_price_usd,null,'an expired reference cannot be shown as a current price');
+console.log('stock display price: labeled fallback without invented trades; stale oracle excluded');
+const quoted=composeStocks({...options,quoteFor:()=>({status:'available',token_mid_usd:222,underlying_mid_usd:200,generated_at:now}),observations:[{token,mark:219,last_ts:now-10,trades:1}]}).rows[0];
+assert.equal(quoted.display_price_usd,222,'current token-equivalent quote is the primary display');
+assert.equal(quoted.display_price_kind,'token_quote');assert.equal(quoted.trade_price_usd,219,'quote does not overwrite executed observations');
+const share=composeStocks({...options,quoteFor:()=>({status:'available',token_mid_usd:null,underlying_mid_usd:200,generated_at:now})}).rows[0];
+assert.equal(share.display_price_kind,'share_quote','missing multiplier is labeled as per-share, never assumed one');
+assert.equal(composeStocks({...options,quoteFor:()=>({status:'stale',token_mid_usd:222})}).rows[0].display_price_kind,'oracle','expired quote cannot outrank a fresh reference');

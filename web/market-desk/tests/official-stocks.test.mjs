@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createOfficialStockRegistry, parseOfficialAssets, OFFICIAL_STOCK_SOURCE, OFFICIAL_STOCK_SCHEMA, CATALOG_MAX_AGE } from '../official-stocks.mjs';
+const address = '0x' + 'a'.repeat(40), other = '0x' + 'b'.repeat(40);
+const asset = { tokenSymbol: 'AMC', tokenName: 'AMC', tokenDecimals: 18, status: 'ASSET_STATUS_ACTIVE', deployments: [{ chainId: 4663, contractAddress: address }] };
+const data = { assets: [asset] };
+assert.equal(parseOfficialAssets({ assets: [{ ...asset, deployments: [...asset.deployments, {chainId: 1, contractAddress: other}] }] }).size, 1, 'another chain cannot authenticate a token here');
+assert.throws(() => parseOfficialAssets({ assets: [asset, asset] }), /duplicate/, 'an address listed twice is ambiguous: neither listing is trusted');
+assert.throws(() => parseOfficialAssets({ assets: [{ ...asset, deployments: [{chainId: 1, contractAddress: address}] }] }), /No official/);
+const dir = mkdtempSync(join(tmpdir(), 'official-stocks-')), path = join(dir, 'cache.json');
+let now = 100000, fail = false, current = data, reads = 0;
+const fetchImpl = async url => { assert.equal(url, OFFICIAL_STOCK_SOURCE); reads++; if (fail) throw new Error('outage'); return new Response(JSON.stringify(current)); };
+try {
+  const registry = createOfficialStockRegistry({ path, now: () => now, fetchImpl });
+  assert.equal(registry.get(address), null);
+  await Promise.all([registry.refresh(), registry.refresh()]);
+  assert.equal(reads, 1, 'concurrent callers join the same refresh');
+  assert.equal(registry.get(address).symbol, 'AMC');
+  assert.equal(registry.get(other), null, 'same ticker at another address is not admitted');
+  const restored = createOfficialStockRegistry({ path, now: () => now });
+  assert.equal(restored.get(address).source, OFFICIAL_STOCK_SOURCE, 'successful official snapshot survives restart');
+  fail = true;
+  assert.equal((await registry.refresh()).updated, false);
+  assert.equal(registry.get(address).symbol, 'AMC', 'temporary outage retains the last fresh successful directory');
+  now += CATALOG_MAX_AGE + 1;
+  assert.equal(registry.get(address), null, 'expired directory cannot keep verifying identities');
+  assert.equal(registry.status().state, 'stale');
+  fail = false; current = { assets: [] };
+  assert.equal((await registry.refresh()).updated, false, 'empty/malformed response does not erase history or renew its age');
+  assert.equal(registry.status().state, 'stale');
+  now += 3600; // past the failure backoff
+  current = { assets: [{...asset, deployments:[{chainId:4663, contractAddress:other}]}] };
+  assert.deepEqual(await registry.refresh(), { updated: true, changed: true, rejected_rows: 0 });
+  assert.equal(registry.get(address), null, 'removed addresses do not survive a successful replacement');
+  assert.equal(registry.get(other).symbol, 'AMC');
+  writeFileSync(path, JSON.stringify({schema:OFFICIAL_STOCK_SCHEMA,source:'https://lookalike.example/assets',fetched_at:now,data}));
+  assert.equal(createOfficialStockRegistry({path,now:()=>now}).get(address), null, 'wrong-source cache is rejected');
+  const published = JSON.parse(readFileSync(new URL('../data/official-stocks.json',import.meta.url)));
+  const amc = parseOfficialAssets(published.data).get('0x05a3d1cd21d0c88145e82600e62e7e496e0f222b');
+  assert.equal(amc.symbol, 'AMC', 'the actual questioned AMC address is in the captured official directory');
+  assert.equal(amc.isin, 'US00165C3025');
+} finally { rmSync(dir,{recursive:true,force:true}); }
+console.log('official stocks: exact chain/address, duplicates, outage, expiry, replacement, persistence, source validation and AMC provenance passed');

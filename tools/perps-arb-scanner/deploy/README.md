@@ -39,7 +39,7 @@ claude mcp add --transport http arb-radar https://<DOMAIN>/mcp --header "Authori
 
 ## Notes
 
-- **Source of truth.** Build from a committed checkout. Today `tools/perps-arb-scanner` and `website-clones/robinhoodtrenches-clone` are not in git; commit them before deploying anywhere.
+- **Source of truth.** Build from a committed checkout. Both halves are tracked: `tools/perps-arb-scanner` (gateway) and `web/market-desk` (chain service). The ignored `website-clones/robinhoodtrenches-clone` is a legacy local copy; never build from it.
 - **Stake-for-access.** After the access token and `AccessStaking` are deployed, uncomment `[access]` in `config.toml`. Wallets can then sign in from the dashboard's Connect tab.
 - **Data.** The gateway's WAL (`/app/data/wal`) and the chain service's capture (`chain-runtime` volume) grow over time. Size the disk for the retention you want; this record is the track record institutions will ask for.
 - **Lanes.** `LANES` in `.env` selects what runs. `solana-atomic` needs the paid Solana RPC to be useful.

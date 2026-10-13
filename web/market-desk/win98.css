@@ -1,0 +1,108 @@
+/* Windows 98 "OS" shell shared by every page: teal desktop, icons, windows,
+   taskbar. Loaded after each page's own stylesheet so it can host that page's
+   content inside a window: the tape as a black console window, verify as a
+   white document window. No inline styles anywhere (CSP style-src 'self'). */
+@import url("/fonts/fonts.css");
+[hidden] { display: none !important; }
+:root { --teal:#008080; --navy:#000080; --silver:#dfdfdf; --gray:#808080; --dim:#616161; --lite:#c0c0c0; --ink98:#000; --lime:#00ff66; --green98:#00aa00; --red98:#cc0000; --white:#fff; --ui: Tahoma, "MS Sans Serif", "Segoe UI", Verdana, sans-serif; }
+html { background: var(--teal) !important; }
+body { background: var(--teal) !important; margin: 0; padding: 0 0 44px !important; min-height: 100vh; }
+.desktop { max-width: 1180px; margin: 0 auto; padding: 10px 10px 0; }
+.desktop-icons { display: flex; flex-wrap: wrap; gap: 6px 22px; padding: 6px 2px 12px; }
+.desktop-icon { display: flex; flex-direction: column; align-items: center; width: 72px; text-decoration: none; color: var(--white); font: 11px/1.2 var(--ui); text-align: center; text-shadow: 1px 1px 0 #000; }
+.desktop-icon .glyph { font-size: 30px; line-height: 1; margin-bottom: 4px; filter: drop-shadow(1px 1px 0 #000); }
+.desktop-icon:hover .label, .desktop-icon.selected .label { background: var(--navy); outline: 1px dotted var(--white); }
+.desktop-icon .label { padding: 1px 3px; }
+.window { background: var(--silver); border: 2px solid; border-color: var(--white) var(--ink98) var(--ink98) var(--white); box-shadow: inset 1px 1px 0 var(--lite), inset -1px -1px 0 var(--gray); font-family: var(--ui); color: var(--ink98); }
+.window.maximized { max-width: none; }
+.title-bar { display:flex; align-items:center; gap:8px; padding: 3px 4px 3px 6px; background: linear-gradient(90deg, var(--navy), #1084d0); color: var(--white); font: 700 12px var(--ui); user-select: none; }
+.title-bar-icon { font-family: "Fira Code", monospace; background: var(--lime); color: var(--ink98); font-size: 11px; padding: 0 4px; line-height: 16px; }
+.title-bar-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title-bar-controls { display:flex; gap: 2px; height: 24px; margin: -5px 0; }
+/* The bevelled 16x14 button is drawn by ::before; the element itself is a 24x24 hit target (WCAG 2.5.8). */
+.title-bar-controls button, .title-bar-controls span { position: relative; isolation: isolate; display:inline-block; width: 24px; height: 24px; padding: 0; margin: 0; background: transparent; border: 0; color: var(--ink98); font: 700 9px/24px var(--ui); text-align: center; cursor: pointer; }
+.title-bar-controls button::before, .title-bar-controls span::before { content: ""; position: absolute; inset: 5px 4px; z-index: -1; background: var(--silver); border: 1px solid; border-color: var(--white) var(--ink98) var(--ink98) var(--white); }
+.title-bar-controls button:active::before { border-color: var(--ink98) var(--white) var(--white) var(--ink98); }
+.title-bar-controls button:focus-visible { outline: 1px dotted var(--white); outline-offset: -2px; }
+.menu-bar { display:flex; gap: 2px; padding: 2px 4px; background: var(--silver); border-bottom: 1px solid var(--gray); font: 12px var(--ui); }
+.menu-bar span, .menu-bar a { padding: 1px 6px; color: var(--ink98); text-decoration: none; }
+.menu-bar span::first-letter, .menu-bar a::first-letter { text-decoration: underline; }
+.menu-bar a:hover, .menu-bar span:hover { background: var(--navy); color: var(--white); }
+.window-body { background: var(--white); color: #222; padding: 18px 20px 22px; }
+.window-body.console { background: #000; color: inherit; padding: 0; border: 2px solid; border-color: var(--gray) var(--white) var(--white) var(--gray); }
+.window.minimized .window-body, .window.minimized .menu-bar, .window.minimized .status-bar, .window.minimized .hero, .window.minimized .jump-bar { display: none; }
+.status-bar { display:flex; flex-wrap:wrap; gap: 8px; padding: 4px 6px; background: var(--silver); border-top: 1px solid var(--white); font: 11px var(--ui); }
+.status-bar span { flex:1; min-width: 140px; border: 1px solid; border-color: var(--gray) var(--white) var(--white) var(--gray); padding: 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* hero / jump bar / metrics (document windows) */
+.hero { background: var(--navy); color: var(--white); padding: 18px 20px 16px; }
+.hero-tag { font-family: "Fira Code", monospace; font-size: 11px; letter-spacing: .12em; color: #9fd3ff; text-transform: uppercase; margin-bottom: 6px; }
+.hero h1 { font: 800 24px/1.25 var(--ui); margin: 0 0 12px; }
+.hero-sym { font-family: "Fira Code", monospace; font-weight: 700; }
+.hero-badge { display:inline-block; font-family: "Fira Code", monospace; font-weight: 700; font-size: 13px; letter-spacing: .04em; padding: 6px 12px; border: 2px solid var(--ink98); background: var(--lime); color: var(--ink98); text-transform: uppercase; }
+.hero-badge.risk { background: var(--red98); color: var(--white); }
+.hero-badge.unknown { background: var(--lite); color: var(--ink98); }
+.jump-bar { display:flex; flex-wrap:wrap; align-items:center; gap: 6px 16px; padding: 8px 12px; background: var(--silver); border-bottom: 1px solid var(--gray); }
+.jump-link { color: var(--navy); font: 700 11px var(--ui); text-decoration: none; }
+.jump-link:hover { text-decoration: underline; }
+.jump-link.dark { background: #24292e; color: var(--white); padding: 3px 8px; }
+.lookup { display:flex; gap:6px; margin-left:auto; }
+.lookup input { width: 300px; max-width: 48vw; font: 12px "Fira Code", monospace; padding: 4px 6px; border: 2px solid; border-color: var(--gray) var(--white) var(--white) var(--gray); background: var(--white); }
+.btn98, .lookup button, .start { font: 700 11px var(--ui); padding: 4px 12px; background: var(--silver); border: 2px solid; border-color: var(--white) var(--ink98) var(--ink98) var(--white); cursor: pointer; color: var(--ink98); }
+.btn98:active, .lookup button:active, .start:active, .start.open { border-color: var(--ink98) var(--white) var(--white) var(--ink98); }
+.window-body:not(.console) h2 { color: var(--navy); font: 800 18px var(--ui); margin: 22px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--silver); }
+.window-body:not(.console) h2:first-child { margin-top: 4px; }
+.lead-box { background: #f4f4f4; border: 1px solid var(--lite); padding: 12px 14px; font: 13px/1.65 var(--ui); }
+.lead-box.ok { background: #eafff0; border-color: var(--green98); }
+.lead-box.risk { background: #fff0f0; border-color: var(--red98); }
+.metric-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 14px 0; }
+.metric-card { background: var(--white); border: 1px solid var(--lite); padding: 12px 14px; }
+.metric-label { font-family: "Fira Code", monospace; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: #444; margin-bottom: 6px; }
+.metric-val { font-family: "Fira Code", monospace; font-size: clamp(16px, 2.2vw, 24px); font-weight: 700; color: var(--ink98); line-height: 1.15; overflow-wrap: normal; word-break: normal; }
+.metric-val.green { color: var(--green98); } .metric-val.red { color: var(--red98); } .metric-val.gray { color: var(--dim); }
+.metric-sub { font: 11px var(--ui); color: var(--dim); margin-top: 4px; }
+.window-body:not(.console) ul { margin: 6px 0 0; padding-left: 20px; font: 13px/1.65 var(--ui); }
+.window-body:not(.console) code { font-family: "Fira Code", monospace; font-size: 12px; background: #f0f0f0; padding: 1px 4px; word-break: break-all; }
+.window-body:not(.console) .links a { color: var(--navy); font-weight: 700; }
+.window-body:not(.console) .warn { color: var(--red98); font-weight: 700; }
+.window-body:not(.console) .muted { color: var(--dim); }
+/* taskbar */
+.taskbar { position: fixed; left:0; right:0; bottom:0; height: 32px; display:flex; align-items:center; gap: 6px; padding: 2px 4px; background: var(--silver); border-top: 2px solid var(--white); box-shadow: 0 -1px 0 var(--gray); font: 11px var(--ui); z-index: 50; }
+.start { display:flex; align-items:center; gap:5px; padding: 2px 8px; height: 24px; }
+.start .flag { display:inline-grid; grid-template-columns: 1fr 1fr; gap:1px; width: 12px; height: 12px; }
+.start .flag i { display:block; } .start .flag i:nth-child(1){background:#f00} .start .flag i:nth-child(2){background:#0a0} .start .flag i:nth-child(3){background:#00f} .start .flag i:nth-child(4){background:#ff0}
+.tasks { display:flex; gap: 4px; flex: 1; overflow: hidden; border-left: 1px solid var(--gray); box-shadow: -1px 0 0 var(--white); padding-left: 6px; }
+.task { display:flex; align-items:center; gap:6px; height: 24px; padding: 0 10px; background: var(--silver); border: 2px solid; border-color: var(--white) var(--ink98) var(--ink98) var(--white); color: var(--ink98); font: 11px var(--ui); text-decoration:none; white-space: nowrap; }
+.task.active { border-color: var(--ink98) var(--white) var(--white) var(--ink98); background: repeating-conic-gradient(var(--white) 0 25%, var(--silver) 0 50%) 0 0/2px 2px; font-weight: 700; }
+.tray { display:flex; align-items:center; gap: 8px; height: 24px; padding: 0 8px; border: 1px solid; border-color: var(--gray) var(--white) var(--white) var(--gray); font: 11px var(--ui); color: var(--ink98); }
+.tray #clock { font-family: "Fira Code", monospace; font-size: 11px; color: var(--ink98); }
+.start-menu { position: fixed; left: 4px; bottom: 34px; width: 220px; display:flex; background: var(--silver); border: 2px solid; border-color: var(--white) var(--ink98) var(--ink98) var(--white); box-shadow: 2px 2px 0 rgba(0,0,0,.35); z-index: 60; font: 12px var(--ui); }
+.start-menu .band { width: 24px; background: linear-gradient(180deg, var(--navy), #1084d0); color: var(--white); writing-mode: vertical-rl; transform: rotate(180deg); font: 700 14px var(--ui); letter-spacing: .04em; padding: 6px 2px; }
+.start-menu ul { list-style: none; margin: 0; padding: 4px 0; flex:1; }
+.start-menu a { display:flex; align-items:center; gap: 8px; padding: 6px 10px; color: var(--ink98); text-decoration: none; }
+.start-menu a:hover, .start-menu a:focus-visible { background: var(--navy); color: var(--white); outline: none; }
+.start:focus-visible, .btn98:focus-visible, .lookup button:focus-visible, .task:focus-visible { outline: 1px dotted var(--ink98); outline-offset: -4px; }
+.start-menu li.sep { border-top: 1px solid var(--gray); border-bottom: 1px solid var(--white); margin: 3px 0; }
+@media (max-width: 760px) { .desktop { padding: 6px 4px 0; } .desktop-icons { gap: 4px 10px; } .desktop-icon { width: 60px; } .tasks .task .label { display:none; } .lookup input { width: 160px; } }
+
+/* Shared preferences stay in the classic desktop shell. */
+.start-menu .start-settings { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; background: transparent; color: var(--ink98); font: inherit; text-align: left; cursor: pointer; }
+.start-settings::before { content: '⚙'; }
+.start-menu .start-settings:hover, .start-menu .start-settings:focus-visible { background: var(--navy); color: white; outline: none; }
+.shell-settings { box-sizing: border-box; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 3px; overflow: auto; background: var(--silver); color: var(--ink98); border: 2px solid; border-color: white black black white; box-shadow: 3px 3px 0 #0006; font: 12px/1.5 var(--ui); }
+.shell-settings::backdrop { background: #0004; }
+.shell-settings-body { padding: 16px; }
+.shell-settings h2 { margin: 0 0 6px; font: bold 16px var(--ui); }
+.shell-settings p { margin: 0 0 16px; }
+.shell-settings label { display: block; margin-bottom: 5px; }
+.shell-settings select { box-sizing: border-box; width: 100%; min-width: 0; height: 34px; padding: 4px 6px; background: white; color: black; border: 2px solid; border-color: #808080 white white #808080; font: 12px var(--ui); }
+.shell-settings-row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: end; margin-top: 16px; }
+.shell-settings .shell-settings-check { display: flex; gap: 6px; align-items: center; min-height: 34px; margin: 0; }
+.shell-settings-preview { display: grid; gap: 4px; padding: 12px; margin: 18px 0 12px; border: 1px solid; border-color: #808080 white white #808080; }
+.shell-settings-preview output { font-weight: bold; overflow-wrap: anywhere; }
+.shell-settings .shell-settings-note { color: #444; font-size: 11px; }
+.shell-settings-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
+.shell-settings-actions button { min-height: 32px; padding: 5px 10px; background: var(--silver); color: black; border: 2px solid; border-color: white black black white; font: 12px var(--ui); cursor: pointer; }
+.shell-settings-actions button:first-child { margin-right: auto; }
+.shell-settings-actions button:active { border-color: black white white black; }
+.shell-settings :focus-visible { outline: 1px dotted black; outline-offset: 2px; }
+#settings-error { color: #900; }
