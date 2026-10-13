@@ -17,6 +17,7 @@ import { COMPACT, NODE_BYTES, compressStep, mergeStep, overLimit } from "./promp
 export const DEFAULT_LIMITS = Object.freeze({
   node: NODE_BYTES, // target size of one summary line
   view: 128_000,    // view budget
+  compact: 32_000,  // compactor view budget (the 16–32K sawtooth)
   jobs: 8,          // compressor calls at once
   tries: 5,         // attempts per node to get under `node`
   retryMs: 10_000,  // fixed wait before retrying a failed node; the next turn waits on it
@@ -24,9 +25,6 @@ export const DEFAULT_LIMITS = Object.freeze({
 });
 
 export const PLACEHOLDER = "(not summarized yet: zoom it)";
-
-/** The separate compactor tiling grows to this, then shrinks to half (the 16–32K sawtooth). */
-const COMPACT_VIEW_MAX = 32_000;
 
 /** Fixed value-score vocabulary: a hint never carries record text or ids into the instruction. */
 const VALUE_PHRASE = {
@@ -54,6 +52,26 @@ export function capText(text, cap) {
 }
 
 const key = (l, i) => `${l}:${i}`;
+const CHAT_WRAPPER_BYTES = byteLength("<chat>\n</chat>");
+
+/**
+ * Index of the most due adjacent sibling pair in `parts` whose parent
+ * `isBuilt(l, i)` reports built, or -1. A pair is due by the age of its LAST
+ * message, (T - last) / 2^l; equal pairs go to the oldest.
+ */
+export function mostDuePair(parts, total, isBuilt) {
+  let best = -1;
+  let bestDue = -Infinity;
+  for (let k = 0; k + 1 < parts.length; k++) {
+    const a = parts[k];
+    const b = parts[k + 1];
+    if (a.l !== b.l || a.i % 2 !== 0 || b.i !== a.i + 1 || !isBuilt(a.l + 1, a.i / 2)) continue;
+    const last = (a.i + 2) * 2 ** a.l - 1;
+    const due = (total - last) / 2 ** a.l;
+    if (due > bestDue) { bestDue = due; best = k; }
+  }
+  return best;
+}
 const replyText = (reply) => (reply?.content ?? [])
   .filter(block => block.type === "text").map(block => block.text).join("");
 
@@ -89,9 +107,19 @@ export class Memory {
       this.log.push(row);
     }
     for (const row of db.prepare("SELECT l, i, text FROM nodes").all()) this.levelMap(row.l).set(row.i, row.text);
+    const compactRow = db.prepare("SELECT value FROM meta WHERE key = 'compact_view'").get();
+    if (compactRow) {
+      const parsed = JSON.parse(compactRow.value);
+      if (Array.isArray(parsed) && parsed.reduce((sum, part) => sum + 2 ** part.l, 0) === this.log.length) {
+        this.compactView = parsed;
+      }
+    }
+    if (!this.compactView.length) this.compactView = this.log.map((_, i) => ({ l: 0, i }));
     // Preserve the selected layout. A crash after appending the log but before
     // saving its view can leave an uncovered suffix; append that suffix only.
     this.restoring = true;
+    this.viewTarget = this.metaNumber("view_target");
+    this.compactTarget = this.metaNumber("compact_target");
     const saved = db.prepare("SELECT value FROM meta WHERE key = 'view'").get();
     let covered = 0;
     if (saved) {
@@ -108,23 +136,27 @@ export class Memory {
     for (let i = covered; i < this.log.length; i++) { this.view.push({ l: 0, i }); this.fit(false); }
     this.restoring = false;
     this.persistView();
+    this.persistCompactView();
     const rulesRow = db.prepare("SELECT value FROM meta WHERE key = 'rules'").get();
     if (rulesRow) {
       const parsed = JSON.parse(rulesRow.value);
       if (Array.isArray(parsed)) this.rules = parsed;
     }
-    const compactRow = db.prepare("SELECT value FROM meta WHERE key = 'compact_view'").get();
-    if (compactRow) {
-      const parsed = JSON.parse(compactRow.value);
-      if (Array.isArray(parsed) && parsed.reduce((sum, part) => sum + 2 ** part.l, 0) === this.log.length) {
-        this.compactView = parsed;
-      }
-    }
-    if (!this.compactView.length) this.compactView = this.log.map((_, i) => ({ l: 0, i }));
     this.pump();
   }
 
   get count() { return this.log.length; }
+
+  metaNumber(name) {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(name);
+    const value = row ? Number(row.value) : undefined;
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+
+  writeMeta(name, value) {
+    if (value === undefined) this.db.prepare("DELETE FROM meta WHERE key = ?").run(name);
+    else this.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(name, value);
+  }
 
   /** Newest Pi Durable entry already projected into the log; 0 when none. */
   get projected() {
@@ -303,85 +335,75 @@ export class Memory {
     this.fitCompact();
   }
 
+  /** Bytes of the rendered `<chat>` block: each `id+n|line` with its newline, plus the wrapper. */
   viewBytes() {
-    let total = 0;
-    for (const part of this.view) total += byteLength(this.partText(part));
+    let total = CHAT_WRAPPER_BYTES;
+    for (const part of this.view) total += byteLength(`${this.start(part)}+${2 ** part.l}|${flat(this.partText(part))}\n`);
     return total;
   }
 
-  /** While over budget, replace the most due adjacent sibling pair by its built parent. */
+  /**
+   * Batch reduction (the sawtooth): once `size()` passes `max`, merge the most
+   * due built pairs until it is at most half of `max`. A batch that runs out of
+   * built parents stays active and resumes on the next append or build; one
+   * with no sibling pair left ends, since only new messages could extend it.
+   * A new batch starts only once every line is built, so placeholders never
+   * trigger it.
+   * Between batches lines only append. Returns the still-active target and
+   * whether anything merged.
+   */
+  reduce(parts, size, max, target) {
+    let bytes = size();
+    let merged = false;
+    // A placeholder is not the line's size: start a batch only once every line is built.
+    if (target === undefined && bytes > max && parts.every(part => this.built(part.l, part.i))) target = max / 2;
+    while (target !== undefined && bytes > target) {
+      const best = mostDuePair(parts, this.log.length, (l, i) => this.built(l, i));
+      if (best < 0) break; // resume once a parent is built
+      const [a] = parts.splice(best, 2);
+      parts.splice(best, 0, { l: a.l + 1, i: a.i / 2 });
+      merged = true;
+      bytes = size();
+    }
+    const active = target !== undefined && bytes > target && mostDuePair(parts, this.log.length, () => true) >= 0;
+    return { target: active ? target : undefined, merged };
+  }
+
   fit(wake = true) {
-    const total = this.log.length;
-    let size = this.viewBytes();
-    if (size <= this.limits.view) {
-      this.persistView();
-      if (wake) this.wake();
-      return;
-    }
-    // Over the ceiling, merge a batch down to half (sawtooth), not one pair under it.
-    const target = this.limits.view / 2;
-    while (size > target) {
-      let best = -1;
-      let bestDue = -Infinity;
-      for (let k = 0; k + 1 < this.view.length; k++) {
-        const a = this.view[k];
-        const b = this.view[k + 1];
-        if (a.l !== b.l || a.i % 2 !== 0 || b.i !== a.i + 1 || !this.built(a.l + 1, a.i / 2)) continue;
-        // Merge priority is age from the pair's LAST message, oldest first.
-        const last = (a.i + 2) * 2 ** a.l - 1;
-        const due = (total - last) / 2 ** (a.l + 2);
-        if (due > bestDue) { bestDue = due; best = k; }
-      }
-      if (best < 0) break; // wait until a parent is built
-      const [a, b] = this.view.slice(best, best + 2);
-      const parent = { l: a.l + 1, i: a.i / 2 };
-      this.view.splice(best, 2, parent);
-      size = this.viewBytes();
-    }
+    const { target, merged } = this.reduce(this.view, () => this.viewBytes(), this.limits.view, this.viewTarget);
+    this.viewTarget = target;
     this.persistView();
+    // The compactor view is the chat's view merged further: re-derive it when the chat's view merges.
+    if (merged) {
+      this.compactView = this.view.map(part => ({ ...part }));
+      this.compactTarget = this.limits.compact / 2;
+      this.fitCompact();
+    }
     if (wake) this.wake();
   }
 
   persistView() {
     if (this.restoring) return;
-    this.db.prepare("INSERT INTO meta (key, value) VALUES ('view', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-      .run(JSON.stringify(this.view));
+    this.writeMeta("view", JSON.stringify(this.view));
+    this.writeMeta("view_target", this.viewTarget === undefined ? undefined : String(this.viewTarget));
   }
 
+  /** Bytes of the compactor's `<chat>` block: bare lines, one per line, plus the wrapper. */
   compactViewBytes() {
-    let total = 0;
-    for (const part of this.compactView) total += byteLength(this.partText(part));
+    let total = CHAT_WRAPPER_BYTES;
+    for (const part of this.compactView) total += byteLength(`${flat(this.partText(part))}\n`);
     return total;
   }
 
   persistCompactView() {
     if (this.restoring) return;
-    this.db.prepare("INSERT INTO meta (key, value) VALUES ('compact_view', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-      .run(JSON.stringify(this.compactView));
+    this.writeMeta("compact_view", JSON.stringify(this.compactView));
+    this.writeMeta("compact_target", this.compactTarget === undefined ? undefined : String(this.compactTarget));
   }
 
-  /** Coarsen the compactor tiling: grow to 32K, then merge a batch down to 16K. */
+  /** Coarsen the compactor view: grow to `limits.compact`, then merge a batch down to half. */
   fitCompact() {
-    const total = this.log.length;
-    let size = this.compactViewBytes();
-    if (size <= COMPACT_VIEW_MAX) { this.persistCompactView(); return; }
-    const target = COMPACT_VIEW_MAX / 2;
-    while (size > target) {
-      let best = -1;
-      let bestDue = -Infinity;
-      for (let k = 0; k + 1 < this.compactView.length; k++) {
-        const a = this.compactView[k];
-        const b = this.compactView[k + 1];
-        if (a.l !== b.l || a.i % 2 !== 0 || b.i !== a.i + 1 || !this.built(a.l + 1, a.i / 2)) continue;
-        const last = (a.i + 2) * 2 ** a.l - 1;
-        const due = (total - last) / 2 ** (a.l + 2);
-        if (due > bestDue) { bestDue = due; best = k; }
-      }
-      if (best < 0) break;
-      const [a, b] = this.compactView.slice(best, best + 2);
-      this.compactView.splice(best, 2, { l: a.l + 1, i: a.i / 2 });
-      size = this.compactViewBytes();
-    }
+    this.compactTarget = this.reduce(this.compactView, () => this.compactViewBytes(), this.limits.compact, this.compactTarget).target;
     this.persistCompactView();
   }
 

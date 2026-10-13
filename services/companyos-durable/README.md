@@ -157,9 +157,14 @@ is the same idea as an OMP plugin.
   each message, then each adjacent pair, and so on. Short messages and pairs that fit
   are kept verbatim, without a model call. Messages are compressed one at a time, in
   order, with the view so far as context. Failures retry every 10 seconds.
-- **View.** A 128,000-byte list of tree lines covering the whole chat: recent messages
-  one per line, older ones coarser. It only appends and merges the most due pair, so its
-  start stays stable between turns. The selected layout persists across reopen and
+- **View.** A list of tree lines covering the whole chat: recent messages one per line,
+  older ones coarser. Its budget counts the rendered `<chat>` block (line labels,
+  newlines and wrapper). Once it passes 128,000 bytes, one batch merges the most due
+  pairs, by the age of each pair's last message, until it is at most 64,000 bytes.
+  A batch waiting on unbuilt parents stays active, also across reopen; one with no
+  sibling pair left ends. Between batches lines only append, so its start stays
+  stable between turns. The compressor's context is this view merged further
+  (16,000–32,000 bytes), re-derived whenever the view merges. The selected layout persists across reopen and
   transfer; older memory databases acquire a saved layout on their first reopen.
 - **Turns.** Each run's requests are `[system] [view + your message] [this run's steps]`.
   A run waits until every view line is a summary (it prints a notice) instead of
