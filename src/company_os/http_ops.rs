@@ -307,6 +307,40 @@ pub(crate) async fn require_company_member_read_principal(
     Ok(actor)
 }
 
+/// Authenticate a reader of company working context that is shared with the
+/// company's agents and its device-authorized human owners and admins, but
+/// not with plain members or viewers (for example a task's assembled LLM
+/// context). The configured platform principal is also accepted.
+pub(crate) async fn require_company_owner_admin_read_principal(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    if let Some(platform) = verified_platform_principal(headers) {
+        return Ok(platform);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("company owner read admission", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("company owner read tenant context", error))?;
+    let actor = require_company_read_principal_kind_tx(
+        &mut tx,
+        company_id,
+        headers,
+        HumanRead::OwnerOrAdmin,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("company owner read admission commit", error))?;
+    Ok(actor)
+}
+
 /// The configured host platform principal, when the request presents it.
 /// Listing every company is the only cross-company read this unlocks.
 pub(crate) fn platform_read_principal(headers: &HeaderMap) -> Option<String> {
@@ -10251,6 +10285,66 @@ mod centralized_mutation_admission_tests {
             ids.contains(&alpha.to_string()) && ids.contains(&beta.to_string()),
             "{body}"
         );
+    }
+
+    /// Review R9: llm-context is addressed by task id only, so it must bind
+    /// the read to the task's company. The agent-only boundary also refused
+    /// the company's own owners and admins, whose Console task rail and
+    /// AgentChat read it under a human session; plain members and viewers
+    /// stay refused.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn task_llm_context_is_bound_to_the_tasks_company_and_open_to_its_agents_owners_and_admins(
+        pool: PgPool,
+    ) {
+        let _env = pinned_transport_env().await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        let (alpha, alpha_token, alpha_owner) = seed_company(&pool, "llm-alpha").await;
+        let (beta, beta_token, _) = seed_company(&pool, "llm-beta").await;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'alpha private task',1) RETURNING id",
+        )
+        .bind(alpha)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let uri = format!("/api/company/tasks/{task_id}/llm-context");
+
+        let (status, body) = routed_read(&pool, &uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "bare bearer: {body}");
+        for bound in [None, Some(beta)] {
+            let (status, body) = routed_read(&pool, &uri, Some(&beta_token), bound).await;
+            assert!(
+                matches!(
+                    status,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+                ),
+                "another company's principal (bound {bound:?}): {status} {body}"
+            );
+            assert!(!body.to_string().contains("alpha private task"), "{body}");
+        }
+
+        let (status, body) = routed_read(&pool, &uri, Some(&alpha_token), Some(alpha)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the company's agent principal: {body}"
+        );
+        for role in ["owner", "admin"] {
+            let human = human_membership_token(&pool, alpha, alpha_owner, role).await;
+            let (status, body) = routed_read(&pool, &uri, Some(&human), Some(alpha)).await;
+            assert_eq!(status, StatusCode::OK, "a device-authorized {role}: {body}");
+        }
+        for role in ["member", "viewer"] {
+            let human = human_membership_token(&pool, alpha, alpha_owner, role).await;
+            let (status, body) = routed_read(&pool, &uri, Some(&human), Some(alpha)).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "a device-authorized {role}: {body}"
+            );
+            assert!(!body.to_string().contains("alpha private task"), "{body}");
+        }
     }
 }
 
