@@ -575,6 +575,12 @@ const ACCESS_TOKEN_REUSE_MARGIN_MS = 2 * 60_000;
 
 export type CliAccessOptions = {
   requireRemote?: boolean;
+  /**
+   * Refuse a CLI session bound to a non-loopback Console before any refresh,
+   * so a remote session's credentials are never rotated for a local governed
+   * run. Only the governed terminal chat paths set this.
+   */
+  requireLocal?: boolean;
   localHost?: () => { apiBase: string; bearerToken: string };
   /**
    * The access token the host just rejected. A different stored token means
@@ -1038,6 +1044,9 @@ export class CompanyOsCliAuth {
       if (localConsole) {
         throw new Error("Terminal chat requires a non-loopback Company OS endpoint. Set COMPANY_OS_CONSOLE_URL and run `company-os login` again.");
       }
+    }
+    if (options.requireLocal && !localConsole) {
+      throw new Error("Governed terminal chat requires a loopback Company OS CLI session. Run `companyos login` against the local Company OS host.");
     }
     const localHost = localConsole && options.localHost ? options.localHost() : undefined;
     if (localHost && !isLoopbackHostname(new URL(localHost.apiBase).hostname)) {

@@ -47,6 +47,10 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /independently re-read/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_append_task_evidence/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /For read-only questions/);
+  assert.match(
+    COMPANY_OS_MCP_OPERATING_CONTRACT,
+    /delegated-child receipt's log_reference .*company_os_list_run_events with its run_id, after_seq, and through_seq/,
+  );
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /If no commissioned company exists/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_get_document_profile/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /\/workspace\/crm/);

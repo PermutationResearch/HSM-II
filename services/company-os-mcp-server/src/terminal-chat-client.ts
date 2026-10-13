@@ -48,7 +48,15 @@ function localTransportBearer(env: Env, authHome: string, cliBound = false): str
 export async function resolveTerminalChatClient(
   authService: CliAuthService,
   env: Env = process.env,
-  options: { requireCliSession?: boolean } = {},
+  options: {
+    requireCliSession?: boolean;
+    /**
+     * Governed terminal chat (`companyos chat` and its proof) runs against the
+     * local Company OS host only, so it refuses a remote CLI session. Other
+     * CLI-bound callers (OMP MCP, `companyos mcp`) still accept one.
+     */
+    requireLocal?: boolean;
+  } = {},
 ): Promise<{ client: CompanyOsMcpClient; companyId: string; session?: { principal: string; scopes: string[] } }> {
   const localEnv = {
     ...env,
@@ -63,13 +71,16 @@ export async function resolveTerminalChatClient(
     return { apiBase, bearerToken: localBearer };
   };
   try {
-    access = await authService.access({ localHost });
+    access = await authService.access({ localHost, requireLocal: options.requireLocal });
   } catch (error) {
     if (options.requireCliSession || !(error instanceof Error) || error.message !== "Not logged in. Run `companyos login` first.") {
       throw error;
     }
   }
   if (access) {
+    if (options.requireLocal && localBearer === undefined) {
+      throw new Error("Governed terminal chat requires a loopback Company OS CLI session. Run `companyos login` against the local Company OS host.");
+    }
     if (!access.scopes?.includes("company_os:tools")) {
       throw new Error("Your Company OS CLI session needs the company_os:tools scope for AgentChat.");
     }
@@ -91,7 +102,7 @@ export async function resolveTerminalChatClient(
     client.reauthorize = cliSessionReauthorizer(
       authService,
       access,
-      { localHost },
+      { localHost, requireLocal: options.requireLocal },
       (accessToken) => (remote ? accessToken : localBearer ?? accessToken),
     );
     return {
