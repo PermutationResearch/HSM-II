@@ -27,6 +27,31 @@ their list is refused without a prompt. Each job gets only its own `council-cli.
 `runtime/agent-runs/`, and may call only the exact read-only Market Desk MCP tools in `DESK_READ_TOOLS`. Set
 `DESK_MCP_URL` (and `DESK_MCP_TOKEN`) to give them that endpoint. Sign `claude` in once in a terminal first.
 
+## The whole stack, one command
+
+```sh
+cd web/market-desk
+./desk up            # Robinhood Chain data service, collector, Arb Radar gateway, Connect page
+./desk status        # what runs, what answers, and the one command that connects an agent
+./desk open          # the Connect page (its Services panel shows the same health)
+./desk logs radar    # a service's recent log; ./desk down stops what ./desk up started
+```
+
+| Service | Address | Who uses it |
+|---|---|---|
+| Arb Radar + gateway | `http://127.0.0.1:8787/mcp` | **Every agent.** One MCP with radar strategies and signals plus all Robinhood Chain and Hyperliquid data tools |
+| Robinhood Chain data | `http://127.0.0.1:8123` | The gateway (and its own pages); agents should use the gateway |
+| Journal collector | none | Feeds the owner's journal |
+| Connect page | `http://127.0.0.1:8776` | The owner only |
+
+Connect an agent: `claude mcp add market-desk --transport http http://127.0.0.1:8787/mcp`.
+
+`./desk up` never starts a second copy of a service already running elsewhere. It refuses to start a data-writing
+service when that volume has under 2 GiB free, because a full disk wedges every tool on the Mac. Set `MARKET_DESK_DATA`
+to a roomier volume for service data; the data service's capture alone can grow by gigabytes. The radar config
+(`~/.market-desk/radar.toml`) is written once with the gateway and never overwritten. The Financial Agents catalog in the
+Company Console lists Market Desk with the same endpoint.
+
 ## The pieces
 
 | Part | Path | Runtime | Listens | Role |

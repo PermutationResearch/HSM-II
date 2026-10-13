@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { ROBINHOOD_MCP_URL, discover, register, authorizeUrl, exchangeCode, pkcePair, createBrokerClient } from './broker-mcp.mjs';
 import { createConnections, LEVEL_TOOLS } from './desk-connect.mjs';
 import { createCouncil } from './harness-council.mjs';
+import { status as stackStatus } from './desk-services.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 // Fixed so the redirect URI registered with Robinhood stays the same between launches; override with MARKET_DESK_PORT.
@@ -28,7 +29,8 @@ export function brokerFromSecrets({ secrets, fetchImpl = fetch, now = () => Date
   return createBrokerClient({ meta: oauth.meta, client: oauth.client, tokens: () => secrets.get(TOKENS_KEY), saveTokens: t => secrets.set(TOKENS_KEY, t), fetchImpl, now });
 }
 
-export function createDeskServer({ store, secrets, port = DEFAULT_PORT, mcpUrl = ROBINHOOD_MCP_URL, fetchImpl = fetch, now = () => Date.now() / 1000, token = randomBytes(24).toString('hex') }) {
+export function createDeskServer({ store, secrets, port = DEFAULT_PORT, mcpUrl = ROBINHOOD_MCP_URL, fetchImpl = fetch, now = () => Date.now() / 1000, token = randomBytes(24).toString('hex'),
+  home = null, services = home ? () => stackStatus({ home }) : null }) {
   const origin = `http://127.0.0.1:${port}`;
   const redirectUri = `${origin}/oauth/callback`;
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
@@ -83,6 +85,13 @@ export function createDeskServer({ store, secrets, port = DEFAULT_PORT, mcpUrl =
 
   const routes = {
     'GET /api/state': async () => view(),
+    // The whole stack at a glance: what runs, whether it answers, and the one /mcp agents use. No secrets, no logs.
+    'GET /api/services': async () => {
+      if (!services) return { services: null };
+      const s = await services();
+      return { services: Object.fromEntries(Object.entries(s).map(([k, v]) => [k, { title: v.title, url: v.url, mcp: v.mcp, healthy: v.healthy,
+        running: Boolean(v.pid || v.elsewhere.length), missing: v.missing }])) };
+    },
     'POST /api/robinhood/start': async () => startSignIn(),
     'POST /api/robinhood/verify': async () => connections.verify(),
     'POST /api/robinhood/approvals': async () => ({ approvals_on: await connections.approvalsCheck() }),

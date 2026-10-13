@@ -221,3 +221,12 @@ pre.message { white-space: pre-wrap; font-size: 13px; }
 }
 .done { max-width: 520px; margin: 80px auto; padding: 0 16px; }
 a.cta { display: inline-block; text-decoration: none; }
+
+/* Services */
+.endpoint { display: grid; gap: 8px; margin-bottom: 10px; }
+.endpoint .card-head { justify-content: space-between; }
+.cmd { display: block; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 10px; overflow-x: auto; white-space: nowrap; font-size: 12px; }
+.svc { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+.svc .row-text { flex: 1; }
+.svc .muted { font-size: 12px; }
+a.link { text-decoration: none; }

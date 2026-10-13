@@ -371,6 +371,35 @@ function orderSheet(p) {
   ];
 }
 
+// ---------- services ----------
+
+let services = null;
+const SERVICE_LINKS = { trenches: 'Open data site', radar: 'Open radar dashboard' };
+function renderServices() {
+  const box = $('services');
+  if (!services) { box.replaceChildren(el('p', { className: 'fine' }, 'Start the stack with ./desk up to see it here.')); return; }
+  const rows = Object.entries(services).filter(([k]) => k !== 'connect').map(([key, s]) => {
+    const state = s.missing ? 'Not built' : s.healthy ? 'Running' : s.running ? 'Starting…' : 'Stopped';
+    const tone = s.healthy || (key === 'collector' && s.running) ? 'good' : s.missing ? '' : 'bad';
+    const link = s.healthy && SERVICE_LINKS[key] ? el('a', { className: 'link', href: s.url, target: '_blank', rel: 'noopener' }, SERVICE_LINKS[key]) : null;
+    return el('li', { className: 'svc' }, el('span', { className: `dot ${tone}` }), el('div', { className: 'row-text' }, el('strong', {}, s.title),
+      el('span', { className: 'muted' }, key === 'collector' ? (s.running ? 'Running' : 'Stopped') : state)), link);
+  });
+  const radar = services.radar;
+  const command = `claude mcp add market-desk --transport http ${radar.mcp}`;
+  const copy = el('button', { type: 'button', className: 'secondary' }, 'Copy');
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(command); toast('Command copied. Paste it in your terminal.'); }
+    catch { toast('Copy failed; select the command and copy it.', 'error'); }
+  });
+  const endpoint = el('div', { className: 'card endpoint' },
+    el('div', { className: 'card-head' }, el('strong', {}, 'Your agent endpoint'), el('span', { className: `pill ${radar.healthy ? 'good' : 'bad'}` }, radar.healthy ? 'Live' : radar.missing ? 'Not built' : 'Offline')),
+    el('p', { className: 'muted' }, 'One MCP address for any AI agent: Arb Radar strategies and signals, plus Robinhood Chain and Hyperliquid data. Read-only; no account data.'),
+    el('div', { className: 'inline' }, el('code', { className: 'mono cmd' }, command), copy),
+    radar.missing ? el('p', { className: 'fine' }, `Arb Radar is ${radar.missing}`) : null);
+  box.replaceChildren(endpoint, el('ul', { className: 'list svc-list' }, rows));
+}
+
 // ---------- activity ----------
 
 const TOOL_LABEL = {
@@ -392,7 +421,8 @@ function renderActivity() {
 
 async function refresh() {
   state = await api('/api/state');
-  renderConnections(); renderOrders(); renderActivity();
+  services = (await api('/api/services').catch(() => ({ services: null }))).services;
+  renderConnections(); renderServices(); renderOrders(); renderActivity();
   if (openSheet && openSheet.kind !== 'order' && $('sheet').open) renderSheet();
   const breach = state.breaches.at(-1);
   $('breach').hidden = !breach;

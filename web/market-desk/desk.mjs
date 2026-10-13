@@ -6,6 +6,9 @@
 //   ./desk decide [id]     walk through pending proposals: accept, reject or skip, one question at a time
 //   ./desk postmortem      the post-mortem agent drafts reviews of closed calls and suggests mistake tags
 //   ./desk review [id]     walk through drafts: confirm the tags you agree with, or dismiss
+//   ./desk up [service]    start everything: data service, collector, Arb Radar gateway, Connect page
+//   ./desk status          what is running, healthy, and where; ./desk down stops what ./desk up started
+//   ./desk open            open the Connect page; ./desk logs <service> shows a service's recent log
 //   ./desk ui              open the Connect page: Robinhood levels, staged orders, wallet (this Mac only)
 //   ./desk connections     what is connected, at which level, and any policy alerts
 //   ./desk where           where your journal and its backups live
@@ -28,6 +31,7 @@ import { runCouncilCli } from './council-cli.mjs';
 import { createConnections } from './desk-connect.mjs';
 import { createDeskServer, brokerFromSecrets, DEFAULT_PORT } from './desk-server.mjs';
 import { createSecretStore } from './secret-store.mjs';
+import * as stack from './desk-services.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const BACKUP_EVERY_S = 20 * 3600;
@@ -342,6 +346,32 @@ async function main(argv) {
     } catch (failure) { console.error(`desk: ${failure.message}`); process.exitCode = 2; }
     return;
   }
+  if (['up', 'down', 'status', 'logs', 'open'].includes(args[0])) {
+    const home = deskHome();
+    const names = args.slice(1).filter(Boolean);
+    try {
+      if (args[0] === 'up') { await stack.up({ home, names: names.length ? names : null }); console.log('\nNext: ./desk status   (and ./desk open for the Connect page)'); }
+      if (args[0] === 'down') await stack.down({ home, names: names.length ? names : null });
+      if (args[0] === 'logs') console.log(stack.tail(home, names[0] ?? 'trenches'));
+      if (args[0] === 'status') {
+        const s = await stack.status({ home });
+        for (const [name, v] of Object.entries(s)) {
+          const state = v.missing ? `not built (${v.missing})` : v.pid ? `running, pid ${v.pid}` : v.elsewhere.length ? `running outside ./desk (${v.elsewhere.join(', ')})` : 'stopped';
+          const health = v.healthy === null ? '' : v.healthy ? ' · healthy' : ' · not answering';
+          console.log(`${name.padEnd(9)} ${state}${health}${v.url ? `  ${v.url}` : ''}`);
+        }
+        if (s.radar.healthy) console.log(`\nAgents connect here: claude mcp add market-desk --transport http ${s.radar.mcp}`);
+      }
+      if (args[0] === 'open') {
+        const s = await stack.status({ home });
+        if (!s.connect.healthy) { console.log('The Connect page is not running. Start it with: ./desk up connect'); return; }
+        const link = `${s.connect.url}/?t=${stack.connectToken(home)}`;
+        console.log(link);
+        if (process.platform === 'darwin' && !argv.includes('--no-open')) spawnSync('open', [link]);
+      }
+    } catch (failure) { console.error(`desk: ${failure.message}`); process.exitCode = 2; }
+    return;
+  }
   let storePath;
   try { storePath = resolveStorePath({ explicit: option('store'), root: ROOT }); }
   catch (failure) { console.error(`desk: ${failure.message}`); process.exitCode = 2; return; }
@@ -350,7 +380,7 @@ async function main(argv) {
   const secrets = createSecretStore({ home, ...(process.env.MARKET_DESK_SECRETS ? { kind: process.env.MARKET_DESK_SECRETS } : {}) });
   if (args[0] === 'ui') {
     const port = Number(option('port') ?? DEFAULT_PORT);
-    const ui = createDeskServer({ store, secrets, port });
+    const ui = createDeskServer({ store, secrets, port, home, ...(process.env.MARKET_DESK_UI_TOKEN ? { token: process.env.MARKET_DESK_UI_TOKEN } : {}) });
     try { await ui.listen(); } catch (failure) { console.error(`desk: could not start on port ${port} (${failure.code ?? failure.message}); try --port <n>`); store.close(); process.exitCode = 2; return; }
     console.log(`Market Desk Connect is running on this Mac only.\nOpen: ${ui.url}\nStop with Ctrl-C.`);
     if (process.platform === 'darwin' && !argv.includes('--no-open')) spawnSync('open', [ui.url]);
