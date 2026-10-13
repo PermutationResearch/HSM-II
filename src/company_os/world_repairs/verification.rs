@@ -18,7 +18,8 @@ pub(super) async fn candidate(
             )
         })?
         .0;
-    let (mut tx, p, _g) = tools_mutation_tx_for_task(&st, c, &h, &a, context.task_id).await?;
+    let (mut tx, p, governance) =
+        tools_mutation_tx_for_task(&st, c, &h, &a, context.task_id).await?;
     let ep = episode_tx(&mut tx, c, id).await?;
     let task = ep["task_id"].as_str().and_then(|s| Uuid::parse_str(s).ok());
     if context.company_id != c || context.task_id != task || task.is_none() {
@@ -71,6 +72,17 @@ pub(super) async fn candidate(
     }
     sqlx::query("UPDATE company_world_repair_episodes SET candidate_version_id=$3,regression_index=$4,verification_id=NULL,verifier_run_id=NULL,stage='awaiting_human',updated_at=now() WHERE company_id=$1 AND id=$2").bind(c).bind(id).bind(b.version_id).bind(b.regression_index as i32).execute(&mut *tx).await.map_err(db)?;
     let repair = episode_tx(&mut tx, c, id).await?;
+    super::super::super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        c,
+        &p.actor,
+        "world_repair_candidate_bound",
+        "world_repair",
+        &id.to_string(),
+        json!({"version_id":b.version_id,"regression_index":b.regression_index,"task_id":task,"run_id":context.run_id}),
+        &governance,
+    )
+    .await?;
     tx.commit().await.map_err(db)?;
     Ok(Json(json!({"repair":repair})))
 }

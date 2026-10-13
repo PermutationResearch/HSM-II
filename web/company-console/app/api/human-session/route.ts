@@ -62,10 +62,12 @@ export async function POST(req: NextRequest) {
   const displayName = isStringValue(body.displayName) ? body.displayName.trim() : undefined;
   try {
     const identity = await ensureDeviceIdentity(displayName);
+    // Confirm the host accepts the device's signed requests before issuing
+    // a browser session. A local key alone cannot establish host sign-in.
+    const memberships = await membershipProjection(identity);
     const legacyCompanyId = req.cookies.get(LEGACY_COMPANY_COOKIE)?.value?.trim() ?? "";
     const legacyPrincipal = req.cookies.get(LEGACY_PRINCIPAL_COOKIE)?.value?.trim() ?? "";
     if (legacyCompanyId && legacyPrincipal) {
-      const memberships = await membershipProjection(identity);
       const alreadyAuthorized = Array.isArray(memberships.companies)
         && memberships.companies.some((company) =>
           isRecordValue(company)

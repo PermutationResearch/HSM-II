@@ -40,7 +40,7 @@
 //!   boundary ([`super::work_package_governance::redact_value`]) — functional
 //!   tool output returned to the worker is untouched, so legitimate
 //!   high-entropy results (hashes, ids) are not corrupted.
-//! - Production execution requires a deny-default macOS Seatbelt profile. The
+//! - Production execution requires macOS Seatbelt or Linux Landlock/seccomp. The
 //!   verified broker snapshot is read-only, network access and ambient home
 //!   files are denied, `/dev/null` is the only writable path, and only the
 //!   canonical allowlisted worker executable may launch. Other platforms fail
@@ -49,6 +49,10 @@
 #[cfg(target_os = "macos")]
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+#[path = "coding_worker_linux_sandbox.rs"]
+mod linux_sandbox;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -619,7 +623,7 @@ fn escape_macos_sandbox_path(path: &Path) -> Result<String, String> {
 /// provider API and must launch itself. Its guarantees are strictly weaker; see
 /// the per-variant notes. It never relaxes the hardened tier.
 #[derive(Clone, Copy, Debug)]
-// Off macOS every tier fails closed before reading the variant payload.
+// Linux supports only CodingWorker; the other tiers still fail closed.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) enum Containment<'a> {
     /// Hardened tier: read-only snapshot, no network, single-literal exec.
@@ -981,11 +985,21 @@ pub(super) fn sandboxed_worker_command(
         command.arg("-p").arg(profile).arg(&executable).args(args);
         Ok(command)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        if !matches!(containment, Containment::CodingWorker) {
+            return Err(format!(
+                "{} Linux containment is unavailable; only coding-worker is supported",
+                containment.tier()
+            ));
+        }
+        linux_sandbox::command(executable, args, workspace_root)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (executable, args, workspace_root);
         Err(format!(
-            "{} execution requires the configured macOS native sandbox",
+            "{} execution requires a supported native sandbox",
             containment.tier()
         ))
     }
@@ -3651,7 +3665,7 @@ mod tests {
         assert!(unsupported.is_err());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn compile_sandbox_probe(root: &Path) -> PathBuf {
         let source = root.join("coding-worker-sandbox-probe.c");
         let executable = root.join("coding-worker-sandbox-probe");
@@ -3712,7 +3726,12 @@ int main(int argc, char **argv) {
 "#,
         )
         .expect("write coding-worker sandbox probe");
-        let output = std::process::Command::new("/usr/bin/clang")
+        let compiler = if cfg!(target_os = "macos") {
+            "/usr/bin/clang"
+        } else {
+            "/usr/bin/cc"
+        };
+        let output = std::process::Command::new(compiler)
             .args(["-O2", "-Wall", "-Wextra", "-o"])
             .arg(&executable)
             .arg(&source)
@@ -3923,7 +3942,7 @@ int main(void) {
         assert!(!names.contains(&"MISSING_VAR"));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test(flavor = "current_thread")]
     async fn native_sandbox_allows_snapshot_read_and_stdio_but_denies_writes_home_and_network() {
         let fixture = tempfile::tempdir().expect("sandbox fixture");

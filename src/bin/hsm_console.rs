@@ -103,25 +103,32 @@ async fn run() -> anyhow::Result<()> {
     // among files, while the ambient process environment still beats them all.
     // That is exactly the precedence `config_contract::resolve` reports.
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for relative in hyper_stigmergy::company_os::config_contract::env_files(repo_root)
-        .iter()
-        .rev()
+    // Private integration runs must never import credentials from checkout or cwd files.
+    if std::env::var("HSM_COMPANY_OS_IGNORE_ENV_FILES")
+        .ok()
+        .as_deref()
+        != Some("1")
     {
-        let path = repo_root.join(relative);
-        if !path.is_file() {
-            continue;
+        for relative in hyper_stigmergy::company_os::config_contract::env_files(repo_root)
+            .iter()
+            .rev()
+        {
+            let path = repo_root.join(relative);
+            if !path.is_file() {
+                continue;
+            }
+            if let Err(e) = dotenvy::from_path(&path) {
+                tracing::warn!(path = %path.display(), error = %e, "failed to parse env file");
+            }
         }
-        if let Err(e) = dotenvy::from_path(&path) {
-            tracing::warn!(path = %path.display(), error = %e, "failed to parse env file");
-        }
-    }
-    // Optional: `.env` in the current working directory (only fills vars still unset).
-    // A missing file is expected and silent; a malformed one is not — warn the
-    // same way the contract env-files loop above does, so it doesn't just
-    // leave vars unset with no signal.
-    if let Err(e) = dotenvy::dotenv() {
-        if !e.not_found() {
-            tracing::warn!(error = %e, "failed to parse .env in current working directory");
+        // Optional: `.env` in the current working directory (only fills vars still unset).
+        // A missing file is expected and silent; a malformed one is not — warn the
+        // same way the contract env-files loop above does, so it doesn't just
+        // leave vars unset with no signal.
+        if let Err(e) = dotenvy::dotenv() {
+            if !e.not_found() {
+                tracing::warn!(error = %e, "failed to parse .env in current working directory");
+            }
         }
     }
 

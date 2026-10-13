@@ -1,5 +1,6 @@
 import { isNumberValue } from "@/app/lib/json-value";
 
+export const TAKEFRAME_STUDIO_URL = "http://localhost:3210/en/editor?mode=video";
 export const OPENVID_STUDIO_URL = "https://openvid.dev/en/editor?mode=video";
 export const GSS_PLAYGROUND_URL = "https://www.gss-lang.dev/playground";
 export const GSS_DOCS_URL = "https://www.gss-lang.dev/docs";
@@ -125,7 +126,7 @@ export function validateOpenvidVideo(file: OpenvidFileLike): OpenvidVideoValidat
 
   const extension = openvidFileExtension(name);
   if (!OPENVID_VIDEO_EXTENSIONS.has(extension)) {
-    return { ok: false, message: "Use an MP4, WebM, or MOV export from Openvid." };
+    return { ok: false, message: "Use an MP4, WebM, or MOV video export." };
   }
 
   const mime = file.type?.trim().toLowerCase() ?? "";

@@ -760,6 +760,11 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}, "lane": {"type": "string"}}, "additionalProperties": false}
         },
         {
+            "name": "phoenix_history",
+            "description": "Historical Phoenix fill activity, funding payment counts and decoder coverage from solos-data. Never live quotes or funding rates. Inspect source coverage and limitations.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
             "name": "radar_status",
             "description": "Venue and feed health, signal counts and recording state.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
@@ -839,6 +844,7 @@ fn call_tool(radar: &Radar, name: &str, arguments: &Value) -> std::result::Resul
             let lane = arguments.get("lane").and_then(Value::as_str);
             Ok(json!({"signals": radar.recent(limit, lane)}))
         }
+        "phoenix_history" => Ok(crate::phoenix_history::current()),
         "radar_status" => Ok(json!({
             "mode": "read_only",
             "signals_published": radar.published_count(),

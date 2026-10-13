@@ -197,6 +197,10 @@ Company OS keeps different kinds of learning separate:
 
 A papercut may later become a task, lesson, skill improvement, or runtime fix. It does not silently become company memory.
 
+Company OS and Zeron agents share Papercut capture and history tools through
+the governed MCP path. See [Papercut across Company OS and Zeron](./PAPERCUTS.md)
+for the full workflow and authority boundaries.
+
 ## What is available now and what is still developing
 
 Company OS is an active, self-hosted product under development. The repository contains a working local company ledger, Company Console, governed task and agent-run paths, memory and governance surfaces, multiple runtime integrations, receipts, and a native desktop preview.

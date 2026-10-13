@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -69,6 +71,43 @@ class MarkdownLintTests(unittest.TestCase):
         )
         self.assertEqual(len(issues), 1)
         self.assertTrue(saw_unlabeled)
+
+    def test_cli_help_does_not_run_lint(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--help"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("usage:", result.stdout)
+        self.assertNotIn("Markdown lint", result.stdout)
+
+    def test_cli_checks_only_explicit_files(self) -> None:
+        with tempfile.TemporaryDirectory(dir=LINTER.REPO_ROOT) as directory:
+            selected = Path(directory) / "selected.md"
+            selected.write_text("# Valid fixture\n", encoding="utf-8")
+            (Path(directory) / "unselected.md").write_text(
+                "Invalid sibling\n", encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), str(selected)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Markdown lint passed.", result.stdout)
+
+    def test_cli_reports_invalid_selected_markdown(self) -> None:
+        with tempfile.TemporaryDirectory(dir=LINTER.REPO_ROOT) as directory:
+            selected = Path(directory) / "selected.md"
+            selected.write_text("Invalid title\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), str(selected)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(
+                f"{selected.relative_to(LINTER.REPO_ROOT)}:1: first content line",
+                result.stdout,
+            )
 
 
 if __name__ == "__main__":

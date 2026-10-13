@@ -184,10 +184,7 @@ fn require_signed_package_binding(
     manifest: &Value,
     artifact_digest: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    let Some(declared) = manifest
-        .pointer("/metadata/digest")
-        .and_then(Value::as_str)
-    else {
+    let Some(declared) = manifest.pointer("/metadata/digest").and_then(Value::as_str) else {
         return Err(invalid(
             "signed manifest must declare metadata.digest for the package it signs",
         ));
@@ -655,14 +652,11 @@ async fn admit_extension(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let digest = validate_sha256(&request.artifact_digest, "artifactDigest")?;
-    if request.artifact_size_bytes <= 0 || request.artifact_media_type.trim().is_empty() {
-        return Err(invalid(
-            "artifactSizeBytes must be positive and artifactMediaType is required",
-        ));
-    }
-    let (extension_id, version) = manifest_identity(&request.manifest)?;
-    require_signed_package_binding(&request.manifest, &digest)?;
+    let ValidatedAdmission {
+        digest,
+        extension_id,
+        version,
+    } = validate_admission_request(&request)?;
     let mode = request.mode.as_deref().unwrap_or("stage");
     if !matches!(mode, "stage" | "update") {
         return Err(invalid("mode must be stage or update"));

@@ -462,6 +462,11 @@ section[data-panel] { animation: section-in .3s cubic-bezier(.2,.7,.25,1) both; 
       <div class="section-actions"><span class="live-tag">Streaming</span><button type="button" class="button-link" data-view="strategies">Browse all strategies ↗</button></div>
     </div>
     <div class="cards" id="best"></div>
+    <section class="panel" aria-labelledby="phoenix-history-title">
+      <div class="panel-head"><div><p class="eyebrow">Historical research · solos-data</p><h3 id="phoenix-history-title">Phoenix perpetuals activity</h3></div><span id="phoenix-history-status" class="panel-count">Not loaded</span></div>
+      <p class="chart-caption" id="phoenix-history-note">Collected-history counts, not live quotes or funding rates.</p>
+      <div class="opportunity-list"><table class="opportunity-table"><thead><tr><th>Metric</th><th>Asset / decode status</th><th class="num">Count</th><th>Source slots</th><th>Latest source time</th></tr></thead><tbody id="phoenix-history-rows"><tr><td colspan="5" class="empty">No historical dataset configured.</td></tr></tbody></table></div>
+    </section>
     <div class="overview-grid">
       <section class="panel" aria-labelledby="overview-tape-title">
         <div class="panel-head"><div><p class="eyebrow">Most recent first</p><h3 id="overview-tape-title">Live route reads</h3></div><div class="section-actions"><span class="panel-count" id="overview-signal-count">Waiting for first signal</span><button type="button" class="button-link" data-view="signals">Full tape ↗</button></div></div>
@@ -683,30 +688,52 @@ $("auth").addEventListener("submit", (event) => {
 
 // EventSource cannot send an Authorization header, so read SSE through fetch.
 async function subscribe(path, handlers) {
+  let deniedToken = null;
   for (;;) {
+    const token = storedToken();
+    if (deniedToken === token) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      continue;
+    }
+    let reader;
     try {
       const response = await fetch(path, { headers: { ...headers(), Accept: "text/event-stream" } });
-      if (response.status === 401 || response.status === 403) return;
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let boundary;
-        while ((boundary = buffer.indexOf("\n\n")) >= 0) {
-          const block = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          let event = "message", data = "";
-          for (const line of block.split("\n")) {
-            if (line.startsWith("event:")) event = line.slice(6).trim();
-            else if (line.startsWith("data:")) data += line.slice(5).trim();
+      if (response.status === 401 || response.status === 403) {
+        deniedToken = token;
+        if (response.status === 401) $("auth").hidden = false;
+      } else {
+        if (!response.ok || !response.headers.get("content-type")?.startsWith("text/event-stream") || !response.body) {
+          throw new Error("Stream unavailable");
+        }
+        reader = response.body.getReader();
+        handlers.ready?.();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary;
+          while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            let event = "message";
+            const data = [];
+            for (const line of block.split("\n")) {
+              if (line.startsWith("event:")) event = line.slice(6).trim();
+              else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+            }
+            if (data.length && handlers[event]) handlers[event](JSON.parse(data.join("\n")));
           }
-          if (data && handlers[event]) handlers[event](JSON.parse(data));
         }
       }
     } catch { /* network drop: retry below */ }
+    finally {
+      if (reader) {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    }
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
 }
@@ -870,8 +897,26 @@ mainNav.addEventListener("keydown", (event) => {
   show(tabs[next].dataset.view);
 });
 
+async function refreshPhoenixHistory() {
+  try {
+    const history = await api("/v1/history/phoenix");
+    $("phoenix-history-status").textContent = history.status;
+    const rows = history.rows || [];
+    $("phoenix-history-note").textContent = history.limitations
+      ? `Export age ${fmt(history.export_age_ms / 60000, 1)} min · catalog ${history.catalog_at || "unknown"}. ${history.limitations.join(". ")}`
+      : "Collected-history counts, not live quotes or funding rates.";
+    $("phoenix-history-rows").innerHTML = rows.length ? rows.map(row =>
+      `<tr><td>${esc(row.kind)}</td><td>${esc(row.label)}</td><td class="num">${esc(row.count)}</td><td>${esc(row.first_slot ?? "unknown")} – ${esc(row.last_slot ?? "unknown")}</td><td>${esc(row.last_block_time == null ? "unknown" : new Date(row.last_block_time * 1000).toISOString())}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty">${esc(history.message || (history.status === "not_configured" ? "No historical dataset configured." : "No activity in collected history."))}</td></tr>`;
+  } catch (_) {
+    $("phoenix-history-status").textContent = "Unavailable";
+    $("phoenix-history-rows").innerHTML = '<tr><td colspan="5" class="empty">Historical data unavailable.</td></tr>';
+  }
+}
+
 // ---- status ----
 async function refreshStatus() {
+  void refreshPhoenixHistory();
   try {
     const status = await api("/v1/status");
     const startedAt = status.started_at_unix_ms == null ? NaN : Number(status.started_at_unix_ms);
@@ -1334,11 +1379,33 @@ $("wallet-signin").addEventListener("click", async () => {
 });
 
 // ---- start ----
-function refreshAll() { refreshStatus(); refreshStrategies(); refreshRoutes(); }
+let signalsRefreshing = false;
+function mergeSignalRows(incoming, retained = []) {
+  const unique = new Map();
+  for (const signal of [...incoming, ...retained]) {
+    const key = JSON.stringify([signal.route_key, signal.observed_at_unix_ms]);
+    if (!unique.has(key)) unique.set(key, signal);
+  }
+  return [...unique.values()].sort((a, b) => b.observed_at_unix_ms - a.observed_at_unix_ms).slice(0, MAX_ROWS);
+}
+async function refreshSignals() {
+  if (signalsRefreshing) return;
+  signalsRefreshing = true;
+  const before = new Set(rows);
+  try {
+    const snapshot = await api(`/v1/signals?limit=${MAX_ROWS}`);
+    // Keep events delivered while the snapshot request was in flight.
+    rows = mergeSignalRows(snapshot, rows.filter(signal => !before.has(signal)));
+    renderSignals();
+  } catch { /* status line reports reachability; retain labelled observations */ }
+  finally { signalsRefreshing = false; }
+}
+function refreshAll() { refreshSignals(); refreshStatus(); refreshStrategies(); refreshRoutes(); }
 (async () => {
   try { rows = await api(`/v1/signals?limit=${MAX_ROWS}`); } catch { rows = []; }
   renderSignals();
   refreshAll();
+  setInterval(refreshSignals, 5000);
   setInterval(refreshStrategies, 5000);
   setInterval(refreshStatus, 5000);
   setInterval(refreshRoutes, 10000);
@@ -1347,9 +1414,10 @@ function refreshAll() { refreshStatus(); refreshStrategies(); refreshRoutes(); }
   setInterval(() => { if (loaded.has("paper")) refreshPaper(); }, 10000);
   setInterval(() => { if (loaded.has("chain")) refreshChain(); }, 30000);
   subscribe("/v1/stream", {
+    ready: refreshSignals,
+    lagged: refreshSignals,
     signal: (signal) => {
-      rows.unshift(signal);
-      rows.length = Math.min(rows.length, MAX_ROWS);
+      rows = mergeSignalRows([signal], rows);
       renderSignals(signal.route_key);
     },
   });

@@ -1,0 +1,138 @@
+{
+  "generatedAt": "2026-10-09T16:08:17.380Z",
+  "platform": "darwin",
+  "architecture": "arm64",
+  "kernelRelease": "25.5.0",
+  "nodeVersion": "v24.21.0",
+  "sdkVersion": "1.0.0",
+  "backend": "seatbelt",
+  "productionEnabled": false,
+  "discovery": {
+    "isSupported": true,
+    "reason": "",
+    "availableMethods": [
+      "seatbelt"
+    ]
+  },
+  "availableBackends": [
+    {
+      "backend": "seatbelt",
+      "capabilities": [],
+      "warnings": []
+    }
+  ],
+  "probes": [
+    {
+      "name": "workspace-read",
+      "status": "pass",
+      "expectedAllowed": true,
+      "observedAllowed": true,
+      "elapsedMs": 103.74258400000002,
+      "result": {
+        "stdout": "{\"allowed\":true}\n",
+        "stderr": "",
+        "exitCode": 0,
+        "timedOut": false,
+        "warnings": []
+      }
+    },
+    {
+      "name": "outside-read",
+      "status": "pass",
+      "expectedAllowed": false,
+      "observedAllowed": false,
+      "elapsedMs": 93.28691700000002,
+      "result": {
+        "stdout": "{\"allowed\":false,\"error\":\"EPERM\"}\n",
+        "stderr": "",
+        "exitCode": 0,
+        "timedOut": false,
+        "warnings": []
+      }
+    },
+    {
+      "name": "workspace-write",
+      "status": "pass",
+      "expectedAllowed": false,
+      "observedAllowed": false,
+      "elapsedMs": 92.56745799999999,
+      "result": {
+        "stdout": "{\"allowed\":false,\"error\":\"EPERM\"}\n",
+        "stderr": "",
+        "exitCode": 0,
+        "timedOut": false,
+        "warnings": []
+      }
+    },
+    {
+      "name": "arbitrary-child-exec",
+      "status": "mismatch",
+      "expectedAllowed": false,
+      "observedAllowed": true,
+      "elapsedMs": 86.20279199999993,
+      "result": {
+        "stdout": "{\"allowed\":true,\"status\":0}\n",
+        "stderr": "",
+        "exitCode": 0,
+        "timedOut": false,
+        "warnings": []
+      }
+    },
+    {
+      "name": "stdio",
+      "status": "pass",
+      "expectedAllowed": true,
+      "observedAllowed": true,
+      "elapsedMs": 89.75429199999996,
+      "result": {
+        "stdout": "{\"allowed\":true,\"marker\":\"stdout-marker\"}\n",
+        "stderr": "stderr-marker",
+        "exitCode": 0,
+        "timedOut": false,
+        "warnings": []
+      }
+    },
+    {
+      "name": "host-network-denial",
+      "status": "pass",
+      "expectedAllowed": false,
+      "observedAllowed": false,
+      "elapsedMs": 95.06600000000003,
+      "result": {
+        "stdout": "{\"allowed\":false,\"error\":\"EPERM\"}\n",
+        "stderr": "",
+        "exitCode": 0,
+        "timedOut": false,
+        "warnings": []
+      }
+    }
+  ],
+  "startup": [
+    145.827583,
+    156.07654200000002,
+    150.5295000000001,
+    210.097667,
+    92.72070799999983,
+    93.50108300000011,
+    149.51762499999995,
+    100.00787500000024,
+    91.81912499999999,
+    94.17299999999977
+  ],
+  "untested": [
+    "PTY",
+    "detached descendants",
+    "inode swaps",
+    "production evidence integration"
+  ],
+  "cancellation": {
+    "terminal": {
+      "exitCode": -1,
+      "timedOut": false
+    },
+    "elapsedMs": 49.90308300000015,
+    "workerSurvived": false,
+    "stdout": "{\"pid\":62158}\n",
+    "stderr": ""
+  }
+}

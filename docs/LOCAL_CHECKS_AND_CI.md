@@ -31,12 +31,20 @@ brew install gitleaks
 ```
 
 ```bash
-git config core.hooksPath .githooks
+bash scripts/install-git-hook-dispatch.sh
 ```
 
 ```bash
 npm --prefix web/company-console ci
 ```
+
+The installer copies one dispatcher into the git common dir and points
+`core.hooksPath` at it, so every worktree runs it. It runs the branch's own
+`.githooks/<hook>`, except a pre-commit from before this gate: that one cold-built
+Clippy, could not block, and pushed agents to `--no-verify`. On such a branch the
+commit goes through with a message to merge `origin/main`. Check the install with
+`bash scripts/install-git-hook-dispatch.sh --check`; `--uninstall` restores
+`.githooks`.
 
 Do not run `pre-commit install`. It refuses while `core.hooksPath` is set, and
 `.githooks/pre-commit` already calls pre-commit. The first commit downloads the
@@ -89,7 +97,9 @@ gitleaks dir scripts/check-before-push.sh --redact --no-banner
 ## Fixing failures
 
 - **rustfmt**: format only the reported file. `rustfmt path.rs` also rewrites
-  every child module. The hook prints the exact one-file command.
+  every child module. The hook checks HEAD's copy: if HEAD was clean or the
+  file is new it prints the one-file command; if HEAD was already unformatted
+  it tells you to format only your own hunks.
 - **oxlint / ruff / shellcheck**: fix the reported line. Ruff runs only
   pyflakes rules (`F`), so failures are undefined names, unused variables and
   bad imports, not style.

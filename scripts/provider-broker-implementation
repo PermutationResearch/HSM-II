@@ -11,7 +11,7 @@ set -euo pipefail
 
 readonly BROKER_NAME="company-os-provider-broker"
 readonly ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-readonly DEFAULT_COMPANY_OS_MCP_TOOLS="company_os_health,company_os_list_companies,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_task_events,company_os_append_task_evidence,company_os_create_task,company_os_record_task_decision,company_os_set_task_requires_human,company_os_list_agent_runs,company_os_run_story,company_os_openui,company_os_list_run_surfaces,company_os_workflow_frame_timeline,company_os_trace_query,company_os_workflow_frame_operation_preview,company_os_discover_tools,company_os_describe_tool,company_os_call_tool,company_os_resume_tool_execution,company_os_hitl_should_pause,company_os_hitl_record_override,company_os_hitl_preferences,company_os_search_memory,company_os_append_memory,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search,company_os_dispatch_command,company_os_world_inspect,company_os_world_history,company_os_world_propose,company_os_world_call"
+readonly DEFAULT_COMPANY_OS_MCP_TOOLS="company_os_health,company_os_list_companies,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_papercuts,company_os_list_papercut_occurrences,company_os_papercut,company_os_resolve_papercut,company_os_promote_papercut,company_os_list_task_events,company_os_append_task_evidence,company_os_create_task,company_os_record_task_decision,company_os_set_task_requires_human,company_os_list_agent_runs,company_os_run_story,company_os_openui,company_os_list_run_surfaces,company_os_workflow_frame_timeline,company_os_trace_query,company_os_workflow_frame_operation_preview,company_os_discover_tools,company_os_describe_tool,company_os_call_tool,company_os_resume_tool_execution,company_os_hitl_should_pause,company_os_hitl_record_override,company_os_hitl_preferences,company_os_search_memory,company_os_append_memory,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search,company_os_dispatch_command,company_os_world_inspect,company_os_world_history,company_os_world_propose,company_os_world_call"
 umask 077
 
 bridge_root=""
@@ -414,7 +414,14 @@ if (( mcp_mode == 1 )); then
     || fail 'MCP sidecar grant lacks the required company_os:tasks scope'
   binding_resolver="$ROOT/scripts/company-os-resolve-binding.sh"
   [[ -x "$binding_resolver" ]] || fail 'Company OS binding resolver is not installed'
-  binding_file="$("$binding_resolver" "$company_id")"
+  desktop_agent_principal="${COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL:-}"
+  if [[ -n "$desktop_agent_principal" ]]; then
+    [[ "$binding_source" == 'zeron_selected' && "$desktop_agent_principal" == "$principal" ]] \
+      || fail 'desktop task binding contradicts the admitted principal'
+    binding_file="$(bash "$binding_resolver" "$company_id" --desktop-agent-principal "$principal")"
+  else
+    binding_file="$(bash "$binding_resolver" "$company_id")"
+  fi
   auth_root="${HSM_COMPANY_OS_AUTH_HOME:-$HOME/.hsmii}"
   bearer_file="${HSM_COMPANY_API_BEARER_FILE:-$auth_root/company-os-api.bearer}"
   [[ -f "$binding_file" && ! -L "$binding_file" ]] \
@@ -477,7 +484,8 @@ if (( mcp_mode == 1 )); then
   unset OPENROUTER_API_KEY HSM_OPENROUTER_API_KEY OPENAI_API_KEY OPENAI_BASE_URL \
     OPENAI_ORG_ID ANTHROPIC_API_KEY ANTHROPIC_OAUTH_TOKEN ANTHROPIC_BASE_URL \
     GEMINI_API_KEY XAI_API_KEY
-  unset binding_resolver binding_file auth_root bearer_file binding_mode bearer_mode bound_company_id audit_root \
+  unset binding_resolver binding_file auth_root bearer_file binding_mode bearer_mode bound_company_id audit_root desktop_agent_principal \
+    COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL \
     COMPANY_OS_BROKER_MCP_TOOLS COMPANY_OS_BROKER_RUN_GRANT \
     COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE COMPANY_OS_BROKER_RUN_GRANT_FILE \
     run_grant run_grant_signature run_grant_file \
@@ -2208,6 +2216,11 @@ environment = {
     "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL": binding_effective_model,
     "HSM_COMPANY_OS_AUTH_HOME": company_auth_home,
 }
+desktop_agent_principal = os.environ.get("COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL", "")
+if desktop_agent_principal:
+    if binding_source != "zeron_selected" or desktop_agent_principal != principal:
+        raise SystemExit("desktop task binding contradicts admitted principal")
+    environment["COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL"] = desktop_agent_principal
 # The child runs from inside this governed command, whose `cargo run` holds
 # the build lock; hand it the runner binary that just admitted this launch.
 cache_dir = os.environ.get("CARGO_TARGET_DIR", "")
@@ -2392,6 +2405,11 @@ environment = {
     "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE": run_grant_signature,
     "HSM_COMPANY_OS_AUTH_HOME": company_auth_home,
 }
+desktop_agent_principal = os.environ.get("COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL", "")
+if desktop_agent_principal:
+    if binding_source != "zeron_selected" or desktop_agent_principal != principal:
+        raise SystemExit("desktop task binding contradicts admitted principal")
+    environment["COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL"] = desktop_agent_principal
 renewed_grant_file = os.environ.get("COMPANY_OS_BROKER_RUN_GRANT_FILE", "")
 if renewed_grant_file:
     environment["COMPANY_OS_BROKER_RUN_GRANT_FILE"] = renewed_grant_file
@@ -2668,7 +2686,8 @@ if [[ "$provider" == "openrouter" ]]; then
     HSM_RUN_CAPABILITY_VERIFYING_KEY HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE
 else
   unset COMPANY_OS_BROKER_PROVIDER COMPANY_OS_BROKER_COMPANY_ID \
-    COMPANY_OS_BROKER_PRINCIPAL COMPANY_OS_BROKER_SCOPES COMPANY_OS_BROKER_RUN_ID \
+    COMPANY_OS_BROKER_PRINCIPAL COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL \
+    COMPANY_OS_BROKER_SCOPES COMPANY_OS_BROKER_RUN_ID \
     COMPANY_OS_BROKER_RUN_GRANT COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE \
     COMPANY_OS_BROKER_RUN_GRANT_FILE \
     COMPANY_OS_BROKER_MODEL COMPANY_OS_BROKER_POLICY_VERSION \

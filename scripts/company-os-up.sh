@@ -9,6 +9,7 @@
 #   HSM_COMPANY_OS_DATABASE_URL — if already set (non-empty), Docker Postgres is NOT started.
 #   HSM_CONSOLE_PORT              — default 3847 (hsm_console)
 #   HSM_COMPANY_CONSOLE_PORT      — default 3050 (next dev)
+#   HSM_COMPANY_OS_OUTSIDE_AGENTS=1 — start the authenticated desktop MCP bridge (Zeron engine must be running)
 #   HSM_COMPANY_OS_SKIP_DOCKER=1  — skip Docker Postgres and prefer local Postgres bootstrap
 #   HSM_COMPANY_OS_SKIP_CONSOLE=1 — do not start hsm_console (Next only); API must already listen on HSM_CONSOLE_PORT
 #   HSM_OPERATOR_CHAT_WORKER_FIRST=0 — chat-first / heuristic routing only (opt out of agentic-default)
@@ -196,6 +197,14 @@ if [[ -n "$_explicit_unpublished_migrations" ]]; then
 fi
 unset _explicit_unpublished_migrations
 restore_caller_sidecar_flags
+
+# Loading checkout env files above may restore a migration-owner URL that the
+# managed desktop intentionally excluded. Ordinary desktop startup uses the
+# existing schema and runtime lanes; only explicit migration mode acquires it.
+if [[ "${HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME:-0}" == "1" \
+  && "${HSM_COMPANY_OS_AUTO_MIGRATE:-0}" == "0" ]]; then
+  export HSM_COMPANY_OS_MIGRATION_DATABASE_URL=""
+fi
 
 # Finite model-gateway ceilings for companies without a gateway policy row. The
 # developer path supplies the same defaults as the installer, Compose, and the
@@ -425,6 +434,12 @@ fi
 
 HSM_CONSOLE_PORT="${HSM_CONSOLE_PORT:-3847}"
 HSM_COMPANY_CONSOLE_PORT="${HSM_COMPANY_CONSOLE_PORT:-3050}"
+if [[ "${HSM_COMPANY_OS_OUTSIDE_AGENTS:-0}" == "1" ]]; then
+  # Export before starting the API: its durable OAuth grants bind this exact resource.
+  # shellcheck source=scripts/company-os-outside-agents-config.sh
+  source "$ROOT/scripts/company-os-outside-agents-config.sh"
+  configure_company_os_outside_agents "$ROOT"
+fi
 HSM_CONSOLE_STARTUP_RETRIES="${HSM_CONSOLE_STARTUP_RETRIES:-5}"
 HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS="${HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS:-2}"
 if [[ ! "$HSM_CONSOLE_STARTUP_RETRIES" =~ ^[1-9][0-9]*$ ]]; then
@@ -1183,6 +1198,7 @@ if [[ ! -d "$CC/node_modules" ]]; then
 fi
 
 HSM_PID=""
+OUTSIDE_AGENT_PID=""
 HSM_STARTED_AT=0
 HARNESS_PID=""
 AGENT_CHAT_HARNESS_PID=""
@@ -1207,6 +1223,10 @@ HSM_CONSOLE_START_MODE="default"
 HSM_CONSOLE_BUILD_COMPLETE=0
 HSM_CONSOLE_BINARY=""
 stop_console() {
+  if [[ -n "${OUTSIDE_AGENT_PID:-}" ]] && kill -0 "$OUTSIDE_AGENT_PID" 2>/dev/null; then
+    kill "$OUTSIDE_AGENT_PID" 2>/dev/null || true
+    wait "$OUTSIDE_AGENT_PID" 2>/dev/null || true
+  fi
   if [[ -n "${HSM_PID:-}" ]] && kill -0 "$HSM_PID" 2>/dev/null; then
     kill "$HSM_PID" 2>/dev/null || true
     wait "$HSM_PID" 2>/dev/null || true
@@ -1588,6 +1608,11 @@ supervisor_restart_policy() {
   printf '%s %s\n' "$current_backoff" "$next_backoff"
 }
 
+start_outside_agent_bridge() {
+  bash "$ROOT/scripts/company-os-outside-agents.sh" &
+  OUTSIDE_AGENT_PID=$!
+}
+
 supervise_company_os_children() {
   local foreground_pid="${1:-}"
   local console_backoff=1
@@ -1598,8 +1623,18 @@ supervise_company_os_children() {
   local beads_sync_start_failures=0
   local beads_outbox_start_failures=0
   local next_backoff=1
+  local outside_agent_backoff=1
   local restart_policy restart_delay
   while true; do
+    if [[ "${HSM_COMPANY_OS_OUTSIDE_AGENTS:-0}" == "1" ]] \
+      && { [[ -z "${OUTSIDE_AGENT_PID:-}" ]] || ! kill -0 "$OUTSIDE_AGENT_PID" 2>/dev/null; }; then
+      if [[ -n "${OUTSIDE_AGENT_PID:-}" ]]; then wait "$OUTSIDE_AGENT_PID" 2>/dev/null || true; fi
+      echo "warning: outside-agent bridge exited; restarting in ${outside_agent_backoff}s." >&2
+      sleep "$outside_agent_backoff"
+      if (( outside_agent_backoff < 30 )); then outside_agent_backoff=$((outside_agent_backoff * 2)); fi
+      if (( outside_agent_backoff > 30 )); then outside_agent_backoff=30; fi
+      start_outside_agent_bridge
+    fi
     if [[ -n "$foreground_pid" ]] && ! kill -0 "$foreground_pid" 2>/dev/null; then
       wait "$foreground_pid" 2>/dev/null || true
       if [[ "${NEXT_SUPERVISED:-0}" == "1" ]]; then
@@ -1703,6 +1738,10 @@ if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]]; then
     echo "error: hsm_console did not respond at $HEALTH_URL after ${HSM_CONSOLE_STARTUP_RETRIES} startup attempts (see logs above)." >&2
     exit 1
   fi
+fi
+
+if [[ "${HSM_COMPANY_OS_OUTSIDE_AGENTS:-0}" == "1" ]]; then
+  start_outside_agent_bridge
 fi
 
 start_beads_projection_sync

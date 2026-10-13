@@ -34,6 +34,38 @@ test('mutation authorization inventory proves the executable runtime boundary', 
   assert.ok(inventory.summary.central_admission_guarded > 0)
 })
 
+test('inventory resolves local route constants and qualified child handlers', () => {
+  const result = runInventory(root, ['--all'])
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  const inventory = JSON.parse(result.stdout)
+  const base = '/api/company/companies/:company_id/human-access/outside-agents'
+  const register = inventory.routes.find((row) => row.path === `${base}/clients`)
+  assert.ok(register, 'served outside-agent client route must retain its tenant prefix')
+  assert.equal(register.handler_file, 'src/company_os/outside_agents/clients.rs')
+  const revoke = inventory.routes.find((row) => row.path === `${base}/grants/:grant_id/revoke`)
+  assert.equal(revoke?.handler_file, 'src/company_os/outside_agents/consent.rs')
+  assert.equal(register.route_scope, 'company_os:policy')
+})
+
+test('inventory resolves the runtime template scope before broader sibling scope rules', () => {
+  const result = runInventory(root, ['--all'])
+  const inventory = JSON.parse(result.stdout)
+  const application = inventory.routes.find((row) =>
+    row.path === '/api/company/companies/:company_id/extensions/applications' && row.method === 'POST')
+  assert.equal(application?.route_scope, 'company_os:tools')
+  const siblings = inventory.routes.filter((row) => row.path.includes('/extensions/')
+    && !row.path.endsWith('/applications'))
+  assert.ok(siblings.length > 0)
+  assert.ok(siblings.every((row) => row.route_scope === 'company_os:policy'))
+})
+
+test('inventory follows OpenUI delegation to the parent Surface authorization', () => {
+  const result = runInventory()
+  const inventory = JSON.parse(result.stdout)
+  assert.ok(!inventory.classification_errors.some((error) => error.includes('/openui handle')),
+    'a child using super::* must reach the parent handlers that own its writes')
+})
+
 // A gate that only ever passes proves nothing. Each case below reproduces a real weakening of the
 // runtime against an isolated copy of the tree and requires the gate to fail closed.
 const FIXTURE_PATHS = [
@@ -78,6 +110,111 @@ function assertGateRejects(fixture, expected) {
     `expected an error mentioning ${JSON.stringify(expected)}, got ${JSON.stringify(errors)}`,
   )
 }
+
+test('outside-agent routes cannot borrow an unrelated same-named handler', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/outside_agents.rs', (source) =>
+      source.replace('post(clients::register)', 'post(unregistered::register)'))
+    assertGateRejects(fixture, '/outside-agents/clients')
+  })
+})
+
+test('outside-agent special authority fails when its reachable bridge verifier is removed', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/outside_agents.rs', (source) =>
+      source.replace('verify_principal_token_read_only_tx(tx, company, token)',
+        'unverified_bridge_principal(tx, company, token)'))
+    assertGateRejects(fixture, 'authenticate')
+  })
+})
+
+test('outside-agent human consent cannot lose its protected authority row lock', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('migrations/20261013020000__outside_agent_consent.sql', (source) =>
+      source.replace('FOR SHARE OF m,h,a,d', ''))
+    assertGateRejects(fixture, 'company_outside_agent_human_authority')
+  })
+})
+
+test('outside-agent grant liveness cannot discard the sealed human authority epoch', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('migrations/20261013020000__outside_agent_consent.sql', (source) =>
+      source.replace('AND he.epoch=g.human_identity_epoch', ''))
+    assertGateRejects(fixture, 'company_outside_agent_grant_is_live')
+  })
+})
+
+for (const [name, before, after, diagnostic] of [
+  ['PKCE', 'URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge', 'true', 'verify_pkce'],
+  ['action mode allowlist', 'mode == "manage_chats"', 'true', 'tool_allowed'],
+]) {
+  test(`outside-agent code exchange must retain ${name}`, () => {
+    withFixture(({ fixture, patch }) => {
+      patch('src/company_os/outside_agents/credentials.rs', source => source.replace(before, after))
+      assertGateRejects(fixture, diagnostic)
+    })
+  })
+}
+
+test('CLI grant proof uses the newest SQL issuer definition rather than historical lock text', () => {
+  withFixture(({ fixture, patch }) => {
+    // The older issuer remains in the migration history. It must not lend its
+    // lock to a weaker replacement that the runtime actually installs last.
+    patch('migrations/20261002010000__cli_refresh_token_purpose.sql', (source) =>
+      source.replace('FOR UPDATE OF device_auth, membership;', ';'))
+    assertGateRejects(fixture, 'company_human_cli_session_issue')
+  })
+})
+
+test('MCP credential issuance cannot lose its active session lock', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/cli_auth.rs', source =>
+      source.slice(0, source.indexOf('async fn issue_mcp_credential('))
+      + source.slice(source.indexOf('async fn issue_mcp_credential(')).replace(
+        'lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?;',
+        'unlocked_cli_session(&mut tx, body.company_id, agent_id).await?;'))
+    assertGateRejects(fixture, '/cli-auth/mcp-credential')
+  })
+})
+
+test('MCP credential issuance cannot lose its latest actor hash binding', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('migrations/20261007150000__agent_app_sessions.sql', source =>
+      source.slice(0, source.indexOf('CREATE OR REPLACE FUNCTION public.company_cli_bind_refresh_actor('))
+      + source.slice(source.indexOf('CREATE OR REPLACE FUNCTION public.company_cli_bind_refresh_actor('))
+        .replace("(token.principal_kind = 'company_agent' AND agent.name = p_actor)",
+          "(token.principal_kind = 'company_agent')"))
+    assertGateRejects(fixture, 'company_cli_bind_refresh_actor')
+  })
+})
+
+for (const [name, file, before, after, diagnostic] of [
+  ['token-bound company', 'src/company_os/extension_transport.rs',
+    'invocation.token.company_id != self.company_id', 'false', '/extensions/applications'],
+  ['state transaction authority', 'src/company_os/extension_state.rs',
+    'verify_capability_token_tx(tx, extension_row_id, context, token, Utc::now()).await?;',
+    'unverified_state_token(tx, extension_row_id, context, token, Utc::now()).await?;', 'authorize_state_tx'],
+  ['resource authority', 'src/company_os/extension_state.rs',
+    'require_token_resource(token, required_capability, effect, resource)?;',
+    'unchecked_state_resource(token, required_capability, effect, resource)?;', 'authorize_state_tx'],
+  ['refusal receipt', 'src/company_os/extension_transport.rs',
+    'extension_application_refused', 'unreceipted_application_refusal', 'extension_application_refused'],
+]) {
+  test(`application invocation must retain ${name}`, () => {
+    withFixture(({ fixture, patch }) => {
+      patch(file, source => source.replaceAll(before, after))
+      assertGateRejects(fixture, diagnostic)
+    })
+  })
+}
+
+test('application route cannot silently reacquire a central handler lifetime lock', () => {
+  withFixture(({ fixture, patch }) => {
+    patch(ADMISSION_PATH, (source) => source.replace(
+      '    MutationRoutePattern::method_template(\n        "POST",\n        "/api/company/companies/*/extensions/applications",\n    ),\n', ''))
+    assertGateRejects(fixture, 'lock lifetime regressed')
+  })
+})
 
 test('memory candidate publication cannot retain handler-owned status without its transaction guard', () => {
   withFixture(({ fixture, patch }) => {
@@ -315,9 +452,11 @@ test('gate fails closed when the agent-principal lock routine stops taking its s
     // replaces: `require_company_agent_principal_tx` qualifies only while it still binds
     // the presented token to a LIVE agent row under a share lock. That lock now lives in the
     // SECURITY DEFINER routine because the runtime role cannot take it directly; remove the SQL
-    // proof the inventory actually validates. The identity can then be revoked between the check
-    // and mutation, so the class must stop qualifying and take its routes with it.
-    patch('migrations/20260806170000__claim_principal_lock_definer.sql', (source) => {
+    // proof in the latest hardening migration that the runtime actually installs.
+    // Earlier definitions remain immutable historical inputs. Without the current
+    // lock an identity can be revoked between check and mutation, so this class
+    // must stop qualifying and take its routes with it.
+    patch('migrations/20260810178000__authority_boundary_hardening.sql', (source) => {
       const routine = source.indexOf(
         'CREATE OR REPLACE FUNCTION public.company_principal_agent_lock',
       )
@@ -488,14 +627,59 @@ test('workflow frame scope wrapper cannot hide removal of its canonical lock', (
   })
 })
 
-test('human approval admission requires the live device-authorized share-locked membership', () => {
-  withFixture(({ fixture, patch }) => {
-    const restore = patch('src/company_os/tool_call_approvals/authority.rs', (source) =>
-      source.replace('FOR SHARE OF token,membership,identity,device_authorization,device', '-- removed membership lock'))
+test('protected human authority preserves the existing public inventory boundary', () => {
+  const result = runInventory()
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.equal(JSON.parse(result.stdout).summary.classification_errors, 0)
+})
+
+for (const [name, before, after] of [
+  ['token lock', 'FOR SHARE OF token,membership,identity,device_authorization,device', 'FOR SHARE OF membership,identity,device_authorization,device'],
+  ['membership lock', 'FOR SHARE OF token,membership,identity,device_authorization,device', 'FOR SHARE OF token,identity,device_authorization,device'],
+  ['identity lock', 'FOR SHARE OF token,membership,identity,device_authorization,device', 'FOR SHARE OF token,membership,device_authorization,device'],
+  ['authorization lock', 'FOR SHARE OF token,membership,identity,device_authorization,device', 'FOR SHARE OF token,membership,identity,device'],
+  ['device lock', 'FOR SHARE OF token,membership,identity,device_authorization,device', 'FOR SHARE OF token,membership,identity,device_authorization'],
+  ['role projection', 'SELECT membership.id, identity.id, membership.role', "SELECT membership.id, identity.id, 'owner'::text"],
+  ['device liveness', "AND device.status='active'", 'AND true'],
+  ['tenant assertion', 'PERFORM public.company_authority_assert_tenant(p_company_id);', 'PERFORM 1;'],
+  ['actor binding', 'AND token.principal=p_actor', 'AND true'],
+  ['authorization version', 'AND token.authorization_version=membership.authorization_version', 'AND true'],
+  ['explicit revocation', "AND token.revoked_at IS NULL", ''],
+  ['expiry mode', 'NOT p_require_unexpired_token OR token.expires_at IS NULL OR token.expires_at>clock_timestamp()', 'TRUE'],
+  ['definer boundary', 'LANGUAGE plpgsql VOLATILE SECURITY DEFINER', 'LANGUAGE plpgsql VOLATILE SECURITY INVOKER'],
+  ['safe search path', 'SET search_path = pg_catalog, public', 'SET search_path = public, attacker'],
+  ['PUBLIC revoke', 'REVOKE ALL ON FUNCTION public.company_human_decider_authority_lock(UUID,UUID,TEXT,BOOLEAN) FROM PUBLIC;', ''],
+  ['runtime EXECUTE', 'TO hsm_company_runtime;', 'TO hsm_company_readonly;'],
+]) {
+  test(`protected human authority cannot lose its ${name}`, () => {
+    withFixture(({ fixture, patch }) => {
+      patch('migrations/20261013020300__human_decider_authority_lock.sql', source => source.replace(before, after))
+      assertGateRejects(fixture, 'human-membership-approval')
+    })
+  })
+}
+
+test('protected human authority rejects a later PUBLIC execution grant', () => {
+  withFixture(({ fixture }) => {
+    writeFileSync(join(fixture, 'migrations/99999999999999__public_human_authority.sql'),
+      'GRANT EXECUTE ON FUNCTION public.company_human_decider_authority_lock(UUID,UUID,TEXT,BOOLEAN) TO PUBLIC;\n')
     assertGateRejects(fixture, 'human-membership-approval')
-    restore()
-    patch('src/company_os/tool_call_approvals/authority.rs', (source) =>
-      source.replace("AND device.status='active'", 'AND true'))
+  })
+})
+
+test('protected human authority cannot discard the caller expiry argument', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/tool_call_approvals/authority.rs', source =>
+      source.replace('.bind(require_unexpired_token)', '.bind(false)'))
+    assertGateRejects(fixture, 'human-membership-approval')
+  })
+})
+
+test('protected standing authority must preserve its expiry policy and human-owner role filter', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/tool_call_approvals/authority.rs', source =>
+      source.replace('human_decider_authority_tx(tx, company_id, actor, governance, false)',
+        'human_decider_authority_tx(tx, company_id, actor, governance, true)'))
     assertGateRejects(fixture, 'human-membership-approval')
   })
 })
@@ -588,4 +772,124 @@ test('human write authority cannot delegate to the standing-grant expiry policy'
   } finally {
     rmSync(fixture, { recursive: true, force: true })
   }
+})
+
+
+test('world repair publication refuses a missing transaction-owned executor authentication', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/world_repairs/gates.rs', (source) =>
+      source.replaceAll('bead_outbox::authenticate_executor_tx(&mut tx, c, &h).await?', 'unreviewed_executor(&mut tx, c, &h).await?'))
+    assertGateRejects(fixture, 'world repair executor transaction authority is not proven')
+  })
+})
+
+test('world repair bypass refuses a widened runtime path predicate', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/http_ops/world_repair_admission.rs', (source) =>
+      source.replace('_ => false,', '_ => true,'))
+    assertGateRejects(fixture, 'reviewed exact UUID/path predicate')
+  })
+})
+
+test('desktop exchange evidence cannot survive removal of its transaction-owned device authentication', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/human_access/desktop_agent.rs', (source) =>
+      source.replace('verify_device_request_tx(tx, headers,', 'unreviewed_device_auth(tx, headers,'))
+    assertGateRejects(fixture, 'verify_device_request_tx(')
+  })
+})
+
+
+test('a lock call preserved only in a comment cannot authorize the agent lifecycle family', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/agents.rs', (source) =>
+      source.replace('    super::http_api::lock_mutation_authority_tx(\n',
+        '    // super::http_api::lock_mutation_authority_tx(tx, company_id, SCOPE_POLICY);\n    removed_authority_lock(\n'))
+    assertGateRejects(fixture, 'does not take the canonical authority lock')
+  })
+})
+
+
+test('generic protected helper proof follows the newest SQL definition', () => {
+  withFixture(({ fixture, patch }) => {
+    const path = 'migrations/20260806170000__claim_principal_lock_definer.sql'
+    const original = readFileSync(join(fixture, path), 'utf8')
+    const start = original.indexOf('CREATE OR REPLACE FUNCTION public.company_principal_agent_lock')
+    const end = original.indexOf('$$;', original.indexOf('AS $$', start)) + 3
+    const replacement = original.slice(start, end).replace('FOR SHARE OF token, agent', '')
+    writeFileSync(join(fixture, 'migrations/99999999999999__weakened_principal_lock.sql'), replacement)
+    assertGateRejects(fixture, 'company_principal_agent_lock')
+  })
+})
+
+test('application authority cannot borrow an unrelated method named invoke', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/extension_transport.rs', source => source.replace(
+      'match host\n        .invoke(payload, &extension_id, &extension_version)',
+      'match unrelated_host\n        .invoke(payload, &extension_id, &extension_version)',
+    ))
+    assertGateRejects(fixture, '/extensions/applications')
+  })
+})
+
+
+
+test('outside-agent human consent must retain expiring human authority', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('migrations/20261013020000__outside_agent_consent.sql', source =>
+      source.replace("AND t.expires_at>clock_timestamp()", ''))
+    assertGateRejects(fixture, 'company_outside_agent_human_authority')
+  })
+})
+
+
+test('protected human authority cannot acquire runtime ownership', () => {
+  withFixture(({ fixture }) => {
+    writeFileSync(join(fixture, 'migrations/99999999999999__runtime_human_authority_owner.sql'),
+      'ALTER FUNCTION public.company_human_decider_authority_lock(UUID,UUID,TEXT,BOOLEAN) OWNER TO hsm_company_runtime;\n')
+    assertGateRejects(fixture, 'human-membership-approval')
+  })
+})
+
+test('protected human authority proof follows its newest SQL body', () => {
+  withFixture(({ fixture }) => {
+    const source = readFileSync(join(fixture, 'migrations/20261013020300__human_decider_authority_lock.sql'), 'utf8')
+    writeFileSync(join(fixture, 'migrations/99999999999999__weakened_human_authority.sql'),
+      source.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')
+        .replace('FOR SHARE OF token,membership,identity,device_authorization,device', 'FOR SHARE OF token'))
+    assertGateRejects(fixture, 'human-membership-approval')
+  })
+})
+
+
+test('protected human authority cannot borrow a comment-only active approval helper', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/http_ops.rs', source => {
+      const start = source.indexOf('pub(crate) async fn require_human_approval_principal_tx(')
+      const end = source.indexOf('fn mutation_path_is_membership_self_service(', start)
+      const changed = source.slice(start, end)
+        .replace('super::tool_call_approvals::active_human_decider_authority_tx(', 'unverified_human_authority_tx(')
+        .replace('    Ok((actor, governance))', '    // active_human_decider_authority_tx(\n    Ok((actor, governance))')
+      return source.slice(0, start) + changed + source.slice(end)
+    })
+    assertGateRejects(fixture, 'human-membership-approval')
+  })
+})
+
+test('protected standing authority cannot borrow a comment-only owner filter', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/tool_call_approvals/authority.rs', source => source.replace(
+      'super::super::agent_oversight::role_is_owner_or_admin(&authority.role)',
+      'true /* role_is_owner_or_admin(&authority.role) */'))
+    assertGateRejects(fixture, 'human-membership-approval')
+  })
+})
+
+
+test('protected human authority cannot hide runtime ownership behind a quoted role', () => {
+  withFixture(({ fixture }) => {
+    writeFileSync(join(fixture, 'migrations/99999999999999__quoted_runtime_human_owner.sql'),
+      'ALTER FUNCTION public.company_human_decider_authority_lock(UUID,UUID,TEXT,BOOLEAN) OWNER TO "hsm_company_runtime";\n')
+    assertGateRejects(fixture, 'human-membership-approval')
+  })
 })

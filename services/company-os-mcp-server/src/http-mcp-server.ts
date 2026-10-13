@@ -737,7 +737,9 @@ if (process.argv[1] !== undefined) {
 
 if (isDirectExecution) {
   try {
-    const runtime = await startCompanyOsRemoteMcpHttpServer();
+    const runtime = process.env.HSM_COMPANY_OS_REMOTE_MCP_AUTH_MODE === "company_os"
+      ? await (await import("./outside-agent-server.js")).startOutsideAgentServer()
+      : await startCompanyOsRemoteMcpHttpServer();
     const address = runtime.httpServer.address();
     const port = typeof address === "object" && address !== null ? address.port : runtime.config.port;
     console.error(`[company-os-mcp-http] listening on ${runtime.config.host}:${port}${runtime.config.path}`);
