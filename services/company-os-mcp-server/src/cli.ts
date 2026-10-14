@@ -26,6 +26,7 @@ import {
 import { zshCompletionScript } from "./cli-completions.js";
 import { extractOutputMode, renderQuiet, renderTable } from "./cli-render.js";
 import { executeMcpCommand, mcpExitCode, parseMcpArgs, renderMcpResult, type McpCliCommand } from "./mcp-cli.js";
+import { executeActionCli } from "./action-cli.js";
 
 export type { CliAuthService } from "./cli-client.js";
 
@@ -1382,6 +1383,8 @@ export function helpText(): string {
   return `Company OS operator CLI (server-authoritative JSON façade)
 
 Usage:
+  company-os action list | action invoke cockpit.refresh|workspace.start [--json]
+  company-os action invoke command.dispatch --operation ID [--company-id ID] [--confirm] [-- ARGS]
   company-os chat [--thread-id ID]          Chat with the authenticated Company OS host in this terminal.
   company-os login [--console-url URL] [--company ID] [--force] [--device] [--no-open]
   company-os status
@@ -1483,6 +1486,11 @@ export async function main(
   const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
   try {
+    if (argv[0] === "action") {
+      const value = await executeActionCli(argv.slice(1));
+      stdout(`${JSON.stringify(value, null, 2)}\n`);
+      return (value as { status?: string }).status === "failed" ? 1 : 0;
+    }
     if (argv[0]?.replaceAll("_", "-").toLowerCase() === "chat") {
       const command = parseCliArgs(argv);
       if (command.kind !== "chat") throw new Error("chat command parser returned an invalid command");

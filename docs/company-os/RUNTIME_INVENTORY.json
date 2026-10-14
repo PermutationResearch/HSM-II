@@ -248,7 +248,7 @@
         "path": "web/company-console/app/api/skill-run/route.ts",
         "decision": "adapter",
         "owner": "company-console",
-        "migration": "Verified 2026-07-22 (Gate 6): the route holds no provider/loop ownership \u2014 it authenticates a shared secret, creates the agent run, and delegates to the shared dispatchSkillToWorker, which executes via POST /api/company/tasks/:id/execute-worker through companyOsServerFetch (the canonical Company OS worker/runtime API shared with operator chat)."
+        "migration": "Verified 2026-07-22 (Gate 6): the route holds no provider/loop ownership — it authenticates a shared secret, creates the agent run, and delegates to the shared dispatchSkillToWorker, which executes via POST /api/company/tasks/:id/execute-worker through companyOsServerFetch (the canonical Company OS worker/runtime API shared with operator chat)."
       }
     ],
     "context_stores": [
@@ -330,9 +330,8 @@
         "path": "src/database.rs",
         "decision": "retire",
         "owner": "legacy-runtime",
-        "migration": "Replace remaining callers or require explicit legacy-roodb before Gate 7.",
-        "retirement_gate": "hsm-th1.7",
-        "retire_by": "2027-09-30"
+        "migration": "Removed by 565e6687; src/database.rs and the legacy-roodb Cargo feature are absent. Preserve this historical inventory row and reject source reintroduction.",
+        "status": "removed"
       },
       {
         "id": "bincode-snapshots",

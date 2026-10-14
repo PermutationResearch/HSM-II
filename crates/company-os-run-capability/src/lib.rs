@@ -27,6 +27,8 @@ const READ_ONLY_SUBAGENT_MCP_TOOLS: &[&str] = &[
     "company_os_get_company",
     "company_os_dashboard",
     "company_os_list_tasks",
+    "company_os_list_papercuts",
+    "company_os_list_papercut_occurrences",
     "company_os_list_task_events",
     "company_os_list_agent_runs",
     "company_os_run_story",
@@ -558,6 +560,11 @@ pub fn issue(signing_material: &[u8], request: GrantRequest) -> Result<SignedGra
         "company_os_get_company".into(),
         "company_os_dashboard".into(),
         "company_os_list_tasks".into(),
+        "company_os_list_papercuts".into(),
+        "company_os_list_papercut_occurrences".into(),
+        // Append-only evidence; resolution and task promotion require
+        // separately admitted mutation authority.
+        "company_os_papercut".into(),
         "company_os_list_task_events".into(),
         "company_os_list_agent_runs".into(),
         "company_os_run_story".into(),
@@ -980,6 +987,28 @@ mod tests {
         assert_eq!(claims, signed.claims);
         assert!(claims.mcp_tools.contains(&"company_os_dashboard".into()));
         assert!(!claims.mcp_tools.contains(&"company_os_call_tool".into()));
+    }
+
+    #[test]
+    fn provider_grant_supports_papercut_capture_without_remediation_authority() {
+        let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
+        for tool in [
+            "company_os_list_papercuts",
+            "company_os_list_papercut_occurrences",
+            "company_os_papercut",
+        ] {
+            assert!(
+                signed.claims.mcp_tools.contains(&tool.into()),
+                "missing {tool}"
+            );
+            let mut intent = action("mcp");
+            intent.tool_name = tool.into();
+            intent.risk_score = 0.6;
+            assert!(eligible_native_action(&signed.claims, &intent).is_ok());
+        }
+        for tool in ["company_os_resolve_papercut", "company_os_promote_papercut"] {
+            assert!(!signed.claims.mcp_tools.contains(&tool.into()));
+        }
     }
 
     #[test]

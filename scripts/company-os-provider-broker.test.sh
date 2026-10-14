@@ -1454,7 +1454,7 @@ env -i \
   "HSM_COMPANY_OS_BINDING_FILE=$mcp_binding" \
   "HSM_COMPANY_API_BEARER_FILE=$mcp_bearer" \
   "$BROKER" --mcp >"$TEST_TMP/mcp-default-scope"
-grep -q "^scope=company_os_health,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_task_events,company_os_list_agent_runs,company_os_run_story,company_os_workflow_frame_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_context provider_key= company_token= audit_required=1 audit_path=$TEST_TMP/home/.hsmii/company-os/runs/$run_id.mcp.jsonl$" "$TEST_TMP/mcp-default-scope"
+grep -q "^scope=company_os_health,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_papercuts,company_os_list_papercut_occurrences,company_os_papercut,company_os_list_task_events,company_os_list_agent_runs,company_os_run_story,company_os_workflow_frame_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_context provider_key= company_token= audit_required=1 audit_path=$TEST_TMP/home/.hsmii/company-os/runs/$run_id.mcp.jsonl$" "$TEST_TMP/mcp-default-scope"
 
 # The compatibility path must resolve through the typed runner and leave an
 # immutable operation receipt, even for a secret-free readiness probe.

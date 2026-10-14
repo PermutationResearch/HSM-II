@@ -36,6 +36,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use hmac::{Hmac, Mac};
 use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
     tower::Service, CacheRequestIdentity, ChatResponse, ChatRole, ProviderAttempt,
@@ -1011,6 +1012,23 @@ fn split_cycle_key(idempotency_key: &str) -> Result<(&str, u64), TransportError>
     Ok((session_id, turn))
 }
 
+/// Opaque, account-scoped xAI cache affinity for the durable chat session.
+/// The provider receives neither the Company OS session id nor a company/user id.
+fn xai_conversation_affinity(api_key: &str, idempotency_key: &str) -> Option<String> {
+    let (session_id, _) = split_cycle_key(idempotency_key).ok()?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(api_key.as_bytes()).ok()?;
+    mac.update(b"hsm-xai-conversation-v1\0");
+    mac.update(session_id.as_bytes());
+    let digest = mac.finalize().into_bytes();
+    let mut opaque = String::with_capacity(5 + digest.len() * 2);
+    opaque.push_str("hsm1_");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(opaque, "{byte:02x}");
+    }
+    Some(opaque)
+}
+
 /// Default output bound for one AgentChat model call.
 const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 16_384;
 
@@ -1220,6 +1238,13 @@ async fn dispatch(
         .body(payload);
     if let Some(api_key) = &inner.config.api_key {
         request = request.bearer_auth(api_key);
+        if inner.config.provider.eq_ignore_ascii_case("xai") {
+            if let Some(conversation_id) =
+                xai_conversation_affinity(api_key, &attempt.idempotency_key)
+            {
+                request = request.header("x-grok-conv-id", conversation_id);
+            }
+        }
     }
     let started = Instant::now();
     let response = match request.send().await {
@@ -1849,6 +1874,27 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn xai_affinity_is_opaque_stable_per_thread_and_separated_by_account_key() {
+        let first = xai_conversation_affinity("account-key-a", "private-company:private-thread:1")
+            .expect("valid cycle key should produce affinity");
+        assert_eq!(
+            first,
+            xai_conversation_affinity("account-key-a", "private-company:private-thread:2").unwrap()
+        );
+        assert_ne!(
+            first,
+            xai_conversation_affinity("account-key-a", "private-company:other-thread:1").unwrap()
+        );
+        assert_ne!(
+            first,
+            xai_conversation_affinity("account-key-b", "private-company:private-thread:1").unwrap()
+        );
+        assert!(!first.contains("private-company"));
+        assert!(!first.contains("private-thread"));
+        assert!(xai_conversation_affinity("account-key-a", "invalid").is_none());
+    }
 
     #[test]
     fn a_filtered_or_cut_reply_is_never_complete() {

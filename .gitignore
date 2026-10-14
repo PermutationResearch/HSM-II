@@ -299,3 +299,5 @@ backups/
 # Reproducible OpenUI runtime bundles are release artifacts, built from the pinned library.
 /integrations/company-os-openui/dist/renderer.js
 /web/company-console/public/vendor/openui/renderer.js
+# Pinned EffectCraft web distribution, installed by console startup/build.
+web/company-console/public/vendor/effectcraft/

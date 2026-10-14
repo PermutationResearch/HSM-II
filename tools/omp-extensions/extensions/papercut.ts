@@ -41,7 +41,7 @@ async function recordPapercut(params: PapercutParams, cwd: string): Promise<stri
   const summary = normalize(params.summary, 500);
   if (!summary) throw new Error("papercut requires a non-empty summary");
 
-  const path = join(agentDir(), "papercuts.md");
+  const path = process.env.HSM_PAPERCUT_FILE || join(agentDir(), "papercuts.md");
   const category = params.category ?? "friction";
   const context = params.context ? normalize(params.context, 2_000) : "";
   const detail = context ? `\n  - Context: ${context}` : "";

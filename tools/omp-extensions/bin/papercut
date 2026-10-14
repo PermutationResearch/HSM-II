@@ -1,16 +1,41 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -eq 0 ]]; then
-  echo "usage: papercut <dead-end, broken tool, or flaky command>" >&2
-  exit 64
-fi
+usage() {
+  cat <<'EOF'
+usage: papercut [--file PATH] [--] <dead-end, broken tool, or flaky command>
+       papercut --help
 
-agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.omp/agent}"
-target="${agent_dir}/papercuts.md"
-mkdir -p "${agent_dir}"
-summary="$*"
-printf -- '- %s [manual] %s\n  - Working directory: %s\n' \
-  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${summary//$'\n'/ }" "$PWD" >> "$target"
+Append secret-free operational evidence. HSM_PAPERCUT_FILE selects a writable
+log for both the CLI and extension. Otherwise the existing default is
+${PI_CODING_AGENT_DIR:-~/.omp/agent}/papercuts.md. Existing logs are preserved.
+EOF
+}
+
+target="${HSM_PAPERCUT_FILE:-${PI_CODING_AGENT_DIR:-${HOME}/.omp/agent}/papercuts.md}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --file)
+      [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 64; }
+      target="$2"
+      shift 2
+      ;;
+    --) shift; break ;;
+    -*) printf 'papercut: unknown option: %s\n' "$1" >&2; usage >&2; exit 64 ;;
+    *) break ;;
+  esac
+done
+summary="$(printf '%s' "$*" | tr '\n\r\t' '   ' | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//')"
+[[ -n "$summary" ]] || { usage >&2; exit 64; }
+if ! mkdir -p "$(dirname "$target")"; then
+  printf 'papercut: cannot create log directory; select a writable log with --file PATH or HSM_PAPERCUT_FILE.\n' >&2
+  exit 73
+fi
+if ! printf -- '- %s [manual] %s\n  - Working directory: %s\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$summary" "$PWD" >> "$target"; then
+  printf 'papercut: cannot append to log; select a writable log with --file PATH or HSM_PAPERCUT_FILE.\n' >&2
+  exit 73
+fi
 chmod 600 "$target"
 echo "Recorded papercut in $target"

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { invokeCompanyOsAction, registeredCommandRequest, type RegisteredCommandInput } from "./action-system.js";
 
 export type JsonValue =
   | string
@@ -582,7 +583,7 @@ type WithConfirm = { confirm?: boolean; approval_id?: string };
  * Use `bound` when the MCP client itself must not mutate without a human
  * approval id.
  */
-function requireConfirmation(client: CompanyOsMcpClient, action: string, params: WithConfirm & WithCompany): void {
+export function requireConfirmation(client: CompanyOsMcpClient, action: string, params: WithConfirm & WithCompany): void {
   if (client.approvalMode === "permissive") return;
   if (client.approvalMode === "strict") {
     if (params.confirm !== true) throw new ApprovalRequiredError(action);
@@ -931,6 +932,20 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     return { approval, companyId };
   };
 
+
+  const dispatchRegisteredCommand = (params: RegisteredCommandInput) => {
+      requireConfirmation(client, "dispatching a governed Company OS command", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      const idempotencyKey = params.idempotency_key?.trim();
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/commands/dispatch`,
+        registeredCommandRequest(params, "mcp"),
+        {
+          principalCompanyId: companyId,
+          ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+        },
+      );
+  };
 
   return {
     company_os_health: () => client.get("/api/company/health"),
@@ -1415,38 +1430,33 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       );
     },
 
-    company_os_dispatch_command: (
-      params: WithConfirm &
-        WithCompany & {
-          operation: string;
-          args?: string[];
-          idempotency_key?: string;
-          approval_id?: string;
-          task_id?: string;
-          run_id?: string;
-        },
-    ) => {
-      requireConfirmation(client, "dispatching a governed Company OS command", params);
+    company_os_dispatch_command: dispatchRegisteredCommand,
+
+    company_os_action: async (params: WithCompany & WithConfirm & {
+      action: "cockpit.refresh" | "workspace.start" | "command.dispatch";
+      command?: RegisteredCommandInput;
+    }) => {
+      if (params.action === "workspace.start") {
+        throw new Error("workspace.start requires a trusted local operator host");
+      }
       const companyId = client.requireCompanyId(params.company_id);
-      const operation = params.operation.trim();
-      if (!operation) throw new Error("operation is required for command dispatch");
-      const idempotencyKey = params.idempotency_key?.trim();
-      return client.post(
-        `/api/company/companies/${encode(companyId)}/commands/dispatch`,
-        {
-          operation,
-          args: params.args ?? [],
-          surface: "mcp",
-          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
-          ...(params.approval_id ? { approval_id: params.approval_id } : {}),
-          ...(params.task_id ? { task_id: params.task_id } : {}),
-          ...(params.run_id ? { run_id: params.run_id } : {}),
+      if (params.action === "command.dispatch" && !params.command) throw new Error("command.dispatch requires command");
+      const input = params.action === "command.dispatch"
+        ? { action: params.action, command: { ...params.command!, company_id: companyId, confirm: params.confirm } }
+        : { action: params.action };
+      const completion = await invokeCompanyOsAction(input, {
+        refreshCockpit: async () => {
+          const [health, status] = await Promise.all([
+            client.get("/api/company/health"),
+            client.get(`/api/company/companies/${encode(companyId)}/operator/status`),
+          ]);
+          return { source: "authenticated_host", company_id: companyId, health, status,
+            local_provider_credentials: "not_observed" };
         },
-        {
-          principalCompanyId: companyId,
-          ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
-        },
-      );
+        dispatchCommand: dispatchRegisteredCommand,
+      }).completion;
+      if (completion.status === "failed") throw new Error(completion.error ?? "Company OS action failed");
+      return completion;
     },
 
     company_os_set_task_state: (

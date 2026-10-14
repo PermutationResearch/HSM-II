@@ -145,7 +145,7 @@ end
 
 -- HSM_COMPANY_OS_BR, else the installer's ~/.local/bin/br when it exists,
 -- else `br` from PATH. window.luau resolves the same order for its tabs.
-local function beads_command(): { string }
+local function beads_candidates(): { string }
 	local configured = tern.getenv("HSM_COMPANY_OS_BR")
 	if configured ~= nil and configured ~= "" then
 		return { configured }
@@ -156,7 +156,7 @@ local function beads_command(): { string }
 		local installed = home .. "/.local/bin/br"
 		local found, exists = pcall(tern.fs.exists, installed)
 		if found and exists then
-			return { installed }
+			return { installed, "br" }
 		end
 	end
 	return candidates
@@ -363,77 +363,79 @@ local function refresh_beads(state: ReadinessState, cx: BlockCx, mounted: boolea
 	end
 
 	local options: ProcessOptions = { timeout_ms = 10000, cwd = cwd, env = { RUST_LOG = "error" } }
+	local failure = run_br({ "stats", "--no-activity", "--json" }, options, function(stats_result: ProcessResult)
+		if attempt ~= beads.attempt then return end
+		if stats_result.status ~= 0 then
+			fail_beads(state, cx, attempt, error_message(stats_result, "Beads summary"), true)
+			return
+		end
 
-			local decoded_ok, stats = pcall(tern.json.decode, trim(stats_result.stdout))
-			if not decoded_ok or type(stats) ~= "table" or type(stats.summary) ~= "table" then
-				fail_beads(state, cx, attempt, "Beads returned an unreadable summary.", true)
+		local decoded_ok, stats = pcall(tern.json.decode, trim(stats_result.stdout))
+		if not decoded_ok or type(stats) ~= "table" or type(stats.summary) ~= "table" then
+			fail_beads(state, cx, attempt, "Beads returned an unreadable summary.", true)
+			return
+		end
+		local summary = stats.summary
+		local open = summary.open_issues
+		local ready = summary.ready_issues
+		local in_progress = summary.in_progress_issues
+		local blocked = summary.blocked_issues
+		local deferred = summary.deferred_issues
+		if type(open) ~= "number" or type(ready) ~= "number" or type(in_progress) ~= "number"
+			or type(blocked) ~= "number" or type(deferred) ~= "number" then
+			fail_beads(state, cx, attempt, "Beads summary is missing work queue counts.", true)
+			return
+		end
+		beads.counts = {
+			open = open,
+			ready = ready,
+			in_progress = in_progress,
+			blocked = blocked,
+			deferred = deferred,
+		}
+		beads.message = "Loading " .. BEADS_VIEW_LABEL[beads.view] .. " work…"
+		cx:render()
+
+		local ready_argv = table.clone(BEADS_VIEW_ARGS[beads.view])
+		local ready_failure = run_br(ready_argv, options, function(ready_result: ProcessResult)
+			if attempt ~= beads.attempt then
 				return
 			end
-			local summary = stats.summary
-			local open = summary.open_issues
-			local ready = summary.ready_issues
-			local in_progress = summary.in_progress_issues
-			local blocked = summary.blocked_issues
-			local deferred = summary.deferred_issues
-			if type(open) ~= "number" or type(ready) ~= "number" or type(in_progress) ~= "number"
-				or type(blocked) ~= "number" or type(deferred) ~= "number" then
-				fail_beads(state, cx, attempt, "Beads summary is missing work queue counts.", true)
+			if ready_result.status ~= 0 then
+				fail_beads(state, cx, attempt, error_message(ready_result, "Ready Beads list"), true)
 				return
 			end
-			beads.counts = {
-				open = open,
-				ready = ready,
-				in_progress = in_progress,
-				blocked = blocked,
-				deferred = deferred,
-			}
-			beads.message = "Loading " .. BEADS_VIEW_LABEL[beads.view] .. " work…"
+			local list_ok, decoded = pcall(tern.json.decode, trim(ready_result.stdout))
+			if not list_ok or type(decoded) ~= "table" then
+				fail_beads(state, cx, attempt, "Beads returned an unreadable " .. BEADS_VIEW_LABEL[beads.view] .. " list.", true)
+				return
+			end
+			-- `br ready` and `br blocked` print an array; `br list` wraps it.
+			local issues = if type(decoded.issues) == "table" then decoded.issues else decoded
+			local items: { BeadsIssue } = {}
+			for _, issue in ipairs(issues) do
+				if type(issue) == "table" and type(issue.id) == "string" and type(issue.title) == "string" then
+					local priority = if type(issue.priority) == "number" then issue.priority else 4
+					local assignee = if type(issue.assignee) == "string" then issue.assignee else nil
+					table.insert(items, {
+						id = issue.id,
+						title = issue.title,
+						priority = priority,
+						assignee = assignee,
+					})
+				end
+			end
+			beads.items = items
+			beads.selected = math.clamp(beads.selected, 1, math.max(1, #items))
+			beads.phase = "ready"
+			beads.message = "Read-only Beads snapshot loaded."
 			cx:render()
-
-			local ready_argv = table.clone(BEADS_VIEW_ARGS[beads.view])
-			table.insert(ready_argv, 1, br[1])
-			local ready_ok, ready_failure = pcall(function()
-				tern.process.run(ready_argv, options, function(ready_result: ProcessResult)
-					if attempt ~= beads.attempt then
-						return
-					end
-					if ready_result.status ~= 0 then
-						fail_beads(state, cx, attempt, error_message(ready_result, "Ready Beads list"), true)
-						return
-					end
-					local list_ok, decoded = pcall(tern.json.decode, trim(ready_result.stdout))
-					if not list_ok or type(decoded) ~= "table" then
-						fail_beads(state, cx, attempt, "Beads returned an unreadable " .. BEADS_VIEW_LABEL[beads.view] .. " list.", true)
-						return
-					end
-					-- `br ready` and `br blocked` print an array; `br list` wraps it.
-					local issues = if type(decoded.issues) == "table" then decoded.issues else decoded
-					local items: { BeadsIssue } = {}
-					for _, issue in ipairs(issues) do
-						if type(issue) == "table" and type(issue.id) == "string" and type(issue.title) == "string" then
-							local priority = if type(issue.priority) == "number" then issue.priority else 4
-							local assignee = if type(issue.assignee) == "string" then issue.assignee else nil
-							table.insert(items, {
-								id = issue.id,
-								title = issue.title,
-								priority = priority,
-								assignee = assignee,
-							})
-						end
-					end
-					beads.items = items
-					beads.selected = math.clamp(beads.selected, 1, math.max(1, #items))
-					beads.phase = "ready"
-					beads.message = "Read-only Beads snapshot loaded."
-					cx:render()
-				end)
-			end)
-			if not ready_ok then
-				fail_beads(state, cx, attempt, "Could not list ready Beads: " .. tostring(ready_failure), true)
-			end
 		end)
+		if ready_failure ~= nil then
+			fail_beads(state, cx, attempt, "Could not list ready Beads: " .. tostring(ready_failure), true)
+		end
 	end)
-	if not ok then
+	if failure ~= nil then
 		fail_beads(state, cx, attempt, "Could not run Beads: " .. tostring(failure), mounted)
 	end
 end
@@ -1066,7 +1068,7 @@ end
 
 -- Opens a governed OMP session on one Beads issue; assigned after
 -- tern_binary() below.
-local open_in_omp: (issue: BeadsIssue, cx: BlockCx) -> ()
+local open_in_omp: (state: ReadinessState, issue: BeadsIssue, cx: BlockCx) -> ()
 
 local function move_selection(beads: BeadsState, delta: number): boolean
 	local shown = if beads.expanded then #beads.items else math.min(#beads.items, BEADS_COLLAPSED_ROWS)
@@ -1157,7 +1159,7 @@ tern.block.define("readiness", {
 			local issue = selected_issue(beads)
 			if issue ~= nil then
 				usage.record("host", "cockpit:key:open-omp")
-				open_in_omp(issue, cx)
+				open_in_omp(state, issue, cx)
 			end
 			return issue ~= nil
 		elseif key.name == "e" then
@@ -1220,7 +1222,7 @@ tern.block.define("readiness", {
 				beads.selected = row
 				if ev.ev == "activate" then
 					usage.record("host", "cockpit:click:open-omp")
-					open_in_omp(beads.items[row], cx)
+					open_in_omp(state, beads.items[row], cx)
 				end
 			end
 			return
@@ -1287,7 +1289,19 @@ end
 -- edit. The cockpit itself still changes nothing. `tern new tab` runs the
 -- command in a login shell (Node on PATH) with every argument passed as argv,
 -- so issue titles never reach a shell parser.
-open_in_omp = function(issue: BeadsIssue, cx: BlockCx)
+open_in_omp = function(state: ReadinessState, issue: BeadsIssue, cx: BlockCx)
+	-- Beads reads the local queue without a CLI grant; governed OMP needs one.
+	-- Use the cockpit's login probe before opening a tab whose exit overlay
+	-- would hide the CLI's actionable diagnostic. Refresh after signing in.
+	local setup = ensure_ops(state).setup
+	if setup.phase ~= "ready" or setup.data == nil then
+		cx:toast("error", "Company OS login has not been checked", "Press R to refresh the cockpit, then open the bead again.")
+		return
+	end
+	if not setup.data.logged_in then
+		cx:toast("error", "Log in to Company OS before opening a bead", 'Run “Log this computer in to Company OS” from the palette, then press R in the cockpit.')
+		return
+	end
 	local repo = companyos_repo()
 	if repo == nil then
 		cx:toast("error", "Company OS checkout not found", "Set HSM_COMPANY_OS_REPO.")

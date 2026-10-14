@@ -1771,22 +1771,11 @@ impl LlmClient {
                     "top_p": request.top_p,
                     "stream": true,
                 });
-                let mut req = self
+                let req = self
                     .http_stream
                     .post(&url)
                     .header("Authorization", format!("Bearer {}", api_key))
                     .header("Content-Type", "application/json");
-                if provider_label.eq_ignore_ascii_case("xai")
-                    && std::env::var("HSM_XAI_PROMPT_CACHE").ok().as_deref() == Some("1")
-                {
-                    req = req.header("x-ai-prompt-cache", "true");
-                    if let Ok(cache_key) = std::env::var("XAI_PROMPT_CACHE_KEY") {
-                        let trimmed = cache_key.trim();
-                        if !trimmed.is_empty() {
-                            req = req.header("x-ai-prompt-cache-key", trimmed);
-                        }
-                    }
-                }
                 req.json(&body).send().await.map_err(anyhow::Error::from)
             }
             LlmProvider::Anthropic => {
@@ -2094,22 +2083,11 @@ impl LlmClient {
             "stream": request.stream,
         });
 
-        let mut req = self
+        let req = self
             .http
             .post(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json");
-        if provider_label.eq_ignore_ascii_case("xai")
-            && std::env::var("HSM_XAI_PROMPT_CACHE").ok().as_deref() == Some("1")
-        {
-            req = req.header("x-ai-prompt-cache", "true");
-            if let Ok(cache_key) = std::env::var("XAI_PROMPT_CACHE_KEY") {
-                let trimmed = cache_key.trim();
-                if !trimmed.is_empty() {
-                    req = req.header("x-ai-prompt-cache-key", trimmed);
-                }
-            }
-        }
         let response = req.json(&body).send().await?;
 
         self.handle_response(response, LlmProvider::OpenAi).await

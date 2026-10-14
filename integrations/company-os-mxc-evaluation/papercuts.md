@@ -1,0 +1,6 @@
+- 2026-10-09T16:07:39Z [manual] Rust verification failed before compilation with sccache EPERM; disabling RUSTC_WRAPPER required because sandbox also denied the shared target cargo-lock. Native Linux test gate runs separately in an isolated nonroot container. No security hooks were bypassed.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-09T16:19:48Z [manual] Full root Rust check stopped by cargo-reliable disk guard: 1501272 KiB free below 1572864 KiB minimum, exit75. No compilation success claimed; native Linux helper and isolated actual adapter evidence passed separately. Shared target artifacts were preserved.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-09T16:24:21Z [manual] Root Rust check retry after freeing disk reached hyper-stigmergy then failed: rustc interrupted by SIGBUS; cargo Bus error10 exit138. No source diagnostic or compilation pass. Existing shared target artifacts were preserved; native adapter build and sandbox verification passed independently.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

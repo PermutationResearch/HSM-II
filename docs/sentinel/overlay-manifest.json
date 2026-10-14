@@ -1,0 +1,113 @@
+{
+  "description": "Reviewable overlay. Refuse application when destination differs from originalSha256; rebase copy first. No publication performed.",
+  "files": [
+    {
+      "staged": "docs/sentinel/staged-docs/guide/authentication.md",
+      "destination": "/Users/cno/sentinel-docs/guide/authentication.md",
+      "originalSha256": "5ba924477460a15d035b4c85e0d25cd47cb35e11c5a1a26aeec2e3cf207eea54",
+      "stagedSha256": "b4f48d1824508f507577d1c165268b9a10a8aaa78a647058eb34c6fe4de4d3df"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/benchmarks.md",
+      "destination": "/Users/cno/sentinel-docs/guide/benchmarks.md",
+      "originalSha256": "99b5bb1541d6a870b31a72e5fc5873354b9bb8cb6a4b6c412850514db3557d5c",
+      "stagedSha256": "4f24b63902454f26394707b6c972f24b8d8deb935753aa17212fdb23f80e718b"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/dynamic-pricing.md",
+      "destination": "/Users/cno/sentinel-docs/guide/dynamic-pricing.md",
+      "originalSha256": "59fe3484bf3a084b64e7ea930b22e8b8b1ed202b70e40cde055d21a8267acbe4",
+      "stagedSha256": "2360ff5a992cca8ec9038ea6d8266b26df71356ae995a5eac0208fcc0b43c2f6"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/entity-reputation.md",
+      "destination": "/Users/cno/sentinel-docs/guide/entity-reputation.md",
+      "originalSha256": "855ff96eaea775ffcbbd4d845525b5b97b54fd222e9b088a5575d56146701368",
+      "stagedSha256": "a6504eabcee7d56de1c155f2695b20c4d3f48be99684f98e7aa394cf5c1df7e1"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/index.md",
+      "destination": "/Users/cno/sentinel-docs/guide/index.md",
+      "originalSha256": "6ed558310a0789b4a3d5df408403afbb7915a500dfff93794c99297c050989b5",
+      "stagedSha256": "aef2e36e58c775726d7b3ecac7744c133c22a2a60183d63ea1536ea480b30054"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/quickstart.md",
+      "destination": "/Users/cno/sentinel-docs/guide/quickstart.md",
+      "originalSha256": "7c7f8515f62d7214b15edbde619eb04b574069e8ab75663bd39209f4bb842ba9",
+      "stagedSha256": "5837c15f0eccc9c3c12be1f06b2a0e4913ff0b3847d2f1c9fc5511f575089012"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/reference/errors.md",
+      "destination": "/Users/cno/sentinel-docs/guide/reference/errors.md",
+      "originalSha256": "02531d34cc10d77e8e4623219eaf0968047700b0fd1299ca5b5b372259df9370",
+      "stagedSha256": "8228bc9cc78436e3a7d18867b7833a1412aed4c6838dd07649b490c70252832a"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/reference/index.md",
+      "destination": "/Users/cno/sentinel-docs/guide/reference/index.md",
+      "originalSha256": "cacfc7da2ae6738da51710cceaca0283b397f63ff5cf7fe7739f2a5f07559254",
+      "stagedSha256": "f697753d17792fc2557feef27902fc77b634a311068f78d7f63c21eb5aba681d"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/reference/score.md",
+      "destination": "/Users/cno/sentinel-docs/guide/reference/score.md",
+      "originalSha256": "fdefd9f54ea6d6efbbddb166721fc1d50f70e18b38dfb4a7ddb00ce9890fb0c7",
+      "stagedSha256": "97131c0866f49a6f4ab5022a38434931ec803d02ac8f8060ce13ac373db62969"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/reference/trust-tiers.md",
+      "destination": "/Users/cno/sentinel-docs/guide/reference/trust-tiers.md",
+      "originalSha256": "fcfa29751171e5fb086e15e8e4d7bf298aa1a695dbd71b4e6540d84abffbe77a",
+      "stagedSha256": "2dd0a72e37b013b93bf1f196ff656b57d0957c8dc675315502808e3875eae61d"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/reference/webhooks.md",
+      "destination": "/Users/cno/sentinel-docs/guide/reference/webhooks.md",
+      "originalSha256": "8953d304a9cd992eb455d12e211a878225b1748fedd1c70ff1eb3f6201b8be0c",
+      "stagedSha256": "ce1c1d5701d800341b6e71069d1fa352b208ee04f65c68eb53ba1ea2a9967bd0"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/reputation-api.md",
+      "destination": "/Users/cno/sentinel-docs/guide/reputation-api.md",
+      "originalSha256": "c5d751e1a082501c45d7bc46705eed7de4ab59f070dfeefcf2a854aee2d5ce6d",
+      "stagedSha256": "7f45fcac73c68a1cf5a43c388264e8c8d87beffb3ed72d572959b9394847b436"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/guide/trust-scores.md",
+      "destination": "/Users/cno/sentinel-docs/guide/trust-scores.md",
+      "originalSha256": "a85e79e03ec14e7fd4cff34d8fcb5052b3fb02d169dcb6088d8f3b3c96ed143d",
+      "stagedSha256": "1efe4537ac701aa76ebb27a5c14eb64f8f81890919da7e412162fd1402740930"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/index.md",
+      "destination": "/Users/cno/sentinel-docs/index.md",
+      "originalSha256": "789a6d49a04c7dda672ce0486cd4591b9f9bc4c19dbe7e157ddb73a16ba9ebef",
+      "stagedSha256": "a22cc2a12d9251f7d149ecd699f283d0da5e7b88cc838d4d030b7e8addda0683"
+    },
+    {
+      "staged": "docs/sentinel/staged-website/index.html",
+      "destination": "/Users/cno/sentinel-website/index.html",
+      "originalSha256": "1778cb63c1ecb800a82a175c18f9088404dbe587d0a2da660b83ae85daa3cc67",
+      "stagedSha256": "5cff62236c79177c3507106d889a21dcffd7af4c19e7948dd1e6518e7c27c7b8"
+    },
+    {
+      "staged": "docs/sentinel/staged-website/main.js",
+      "destination": "/Users/cno/sentinel-website/main.js",
+      "originalSha256": "856dec6f6d5e8982b3f252f323425a757722aca3514f0ea57f06801f373a249d",
+      "stagedSha256": "18645783b1e075a16c69d505e892f57bc92d6702aa18eaf1e048fdb4caa412fc"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/scripts/sync-llm.mjs",
+      "destination": "/Users/cno/sentinel-docs/scripts/sync-llm.mjs",
+      "originalSha256": "ecff7a4ef5379ad72b0f88eacd1e007ce5a4de429f38411a6b01c75a7399eec1",
+      "stagedSha256": "e63bb9bfb1115808e7c42725fe098b9bdd53e8f82fb4476f0a87552c04e247ec"
+    },
+    {
+      "staged": "docs/sentinel/staged-docs/.vitepress/config.mts",
+      "destination": "/Users/cno/sentinel-docs/.vitepress/config.mts",
+      "originalSha256": "ad1989f5b4f04e1ef18b0fac7a16b06163234aca39d2d56c3b5dab0fb55580d5",
+      "stagedSha256": "85fb94361ce3d9a2cc9a4b25333ed6cd43e5187e90de661ce71c008b6c576972"
+    }
+  ]
+}

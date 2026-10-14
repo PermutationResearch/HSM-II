@@ -1587,6 +1587,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // Surface publication revalidates SCOPE_TASKS with its revision/event DML
     // under the same company authority lock.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
+    // OpenUI delegates writes to the same transaction-owning Surface handlers.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/openui"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces/compact"),
     MutationRoutePattern::method_template("PUT", "/api/company/companies/*/surfaces/*"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces/*/events"),
@@ -3237,14 +3239,30 @@ pub(crate) async fn require_company_mutation_admission(
     mut request: Request,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    if let Some(context) = super::run_capability_actions::validate_bound_mcp_request(
+    let bound = super::run_capability_actions::validate_bound_mcp_request(
         &state,
         request.headers(),
+        request.method(),
         request.uri().path(),
     )
-    .await?
-    {
-        request.extensions_mut().insert(context);
+    .await;
+    match bound {
+        Ok(Some(context)) => {
+            request.extensions_mut().insert(context);
+        }
+        Ok(None) => {}
+        Err(refusal) => {
+            super::run_capability_actions::record_bound_mcp_refusal(
+                &state,
+                request.headers(),
+                request.method(),
+                request.uri().path(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
     }
     if is_company_mutation(request.method(), request.uri().path()) {
         require_company_api_transport(request.headers(), request.uri().path()).map_err(

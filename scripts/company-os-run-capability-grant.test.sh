@@ -2,13 +2,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BROKER="$ROOT/scripts/company-os-provider-broker"
+# Test the production grant-validation seam directly. The typed command runner
+# and provider launch matrix have their own tests; this fixture never dispatches
+# a provider or builds the root workspace.
+BROKER="$ROOT/scripts/provider-broker-implementation"
+REAL_NODE="$(command -v node)"
 TEST_TMP="$(mktemp -d)"
+TEST_TMP="$(cd "$TEST_TMP" && pwd -P)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/home/.hsmii"
-printf '%s\n' 'grant-signing-test-secret' >"$TEST_TMP/home/.hsmii/company-os-api.bearer"
-chmod 600 "$TEST_TMP/home/.hsmii/company-os-api.bearer"
 
 cat >"$TEST_TMP/bin/omp" <<'EOF'
 #!/bin/bash
@@ -20,53 +23,9 @@ company_id='00000000-0000-4000-8000-000000000001'
 run_id='00000000-0000-4000-8000-000000000002'
 model='openrouter/stealth/ox-alpha'
 
-signed_file="$TEST_TMP/signed-grant"
-/usr/bin/python3 - \
-  "$TEST_TMP/home/.hsmii/company-os-api.bearer" "$company_id" "$run_id" "$model" \
-  >"$signed_file" <<'PY'
-import base64
-import hashlib
-import hmac
-import json
-import pathlib
-import sys
-import time
-
-key_path, company_id, run_id, model = sys.argv[1:]
-claims = {
-    "schema": "hsm.company_os.run_capability_grant.v1",
-    "grant_id": "00000000-0000-4000-8000-000000000003",
-    "company_id": company_id,
-    "principal": "test-owner",
-    "role": "owner",
-    "run_id": run_id,
-    "task_id": None,
-    "provider": "omp",
-    "model": model,
-    "scopes": ["company_os:tasks"],
-    "mcp_tools": ["company_os_health", "company_os_dashboard"],
-    "workspace_roots": ["/private/tmp/company-os-grant-test"],
-    "command_prefixes": ["git status", "git diff"],
-    "egress_domains": ["127.0.0.1", "localhost"],
-    "allow_subagents": False,
-    "risk_ceiling": 0.65,
-    "policy_version": "policy-test-v1",
-    "issued_at_unix": int(time.time()) - 1,
-    "expires_at_unix": int(time.time()) + 300,
-    "delegable": False,
-}
-payload = json.dumps(claims, separators=(",", ":"), ensure_ascii=True).encode()
-encoded = base64.urlsafe_b64encode(payload).rstrip(b"=").decode()
-secret = pathlib.Path(key_path).read_text(encoding="utf-8").strip().encode()
-signature = hmac.new(secret, b"hsm.company_os.run_capability_grant.v1\0" + payload, hashlib.sha256).hexdigest()
-print(encoded)
-print(signature)
-PY
-grant_payload="$(sed -n '1p' "$signed_file")"
-grant_signature="$(sed -n '2p' "$signed_file")"
-
 ambient=(
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin"
+  "PATH=$TEST_TMP/bin:$(dirname "$REAL_NODE"):/usr/bin:/bin"
+  "COMPANY_OS_BROKER_VALIDATE_ONLY=1"
   "HOME=$TEST_TMP/home"
   "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp"
   'COMPANY_OS_BROKER_PROVIDER=omp'
@@ -86,7 +45,22 @@ ambient=(
   "COMPANY_OS_TEST_PROVIDER_MARKER=$TEST_TMP/provider-launched"
 )
 
-if env -i "${ambient[@]}" "$BROKER" --provider omp --protocol acp \
+signed_file="$TEST_TMP/signed-grant"
+env -i "${ambient[@]}" \
+  "COMPANY_OS_TEST_EXPECTED_WORKSPACE=$TEST_TMP" \
+  "COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE=$signed_file" \
+  /bin/bash "$ROOT/scripts/company-os-provider-broker-test-signer" --provider omp --protocol acp
+grant_payload="$(sed -n '1p' "$signed_file")"
+grant_signature="$(sed -n '2p' "$signed_file")"
+# Change the first encoded byte deterministically; replacing the final character
+# could accidentally leave the original signature unchanged.
+if [[ "${grant_signature:0:1}" == A ]]; then
+  tampered_signature="B${grant_signature:1}"
+else
+  tampered_signature="A${grant_signature:1}"
+fi
+
+if env -i "${ambient[@]}" /bin/bash "$BROKER" --provider omp --protocol acp \
   >"$TEST_TMP/missing.out" 2>"$TEST_TMP/missing.err"; then
   echo 'expected ambient metadata without a signed run grant to fail closed' >&2
   exit 1
@@ -96,20 +70,20 @@ grep -q 'signed run capability grant is required' "$TEST_TMP/missing.err"
 
 if env -i "${ambient[@]}" \
   "COMPANY_OS_BROKER_RUN_GRANT=$grant_payload" \
-  "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=${grant_signature%?}0" \
-  "$BROKER" --provider omp --protocol acp \
+  "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=$tampered_signature" \
+  /bin/bash "$BROKER" --provider omp --protocol acp \
   >"$TEST_TMP/tampered.out" 2>"$TEST_TMP/tampered.err"; then
   echo 'expected a tampered run grant to fail closed' >&2
   exit 1
 fi
-grep -q 'run capability grant signature is invalid' "$TEST_TMP/tampered.err"
+grep -q 'run capability grant signature is invalid or its claims are unusable' "$TEST_TMP/tampered.err"
 [[ ! -e "$TEST_TMP/provider-launched" ]]
 
 if env -i "${ambient[@]}" \
   'COMPANY_OS_BROKER_PROVIDER=codex' \
   "COMPANY_OS_BROKER_RUN_GRANT=$grant_payload" \
   "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=$grant_signature" \
-  "$BROKER" --provider codex --protocol acp \
+  /bin/bash "$BROKER" --provider codex --protocol acp \
   >"$TEST_TMP/mismatch.out" 2>"$TEST_TMP/mismatch.err"; then
   echo 'expected grant/environment contradiction to fail closed' >&2
   exit 1
@@ -120,7 +94,7 @@ grep -q 'run capability grant provider contradicts the selected provider' "$TEST
 env -i "${ambient[@]}" \
   "COMPANY_OS_BROKER_RUN_GRANT=$grant_payload" \
   "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=$grant_signature" \
-  "$BROKER" --provider omp --protocol acp
-[[ -e "$TEST_TMP/provider-launched" ]]
+  /bin/bash "$BROKER" --provider omp --protocol acp
+[[ ! -e "$TEST_TMP/provider-launched" ]]
 
-echo 'company-os run capability grant tests passed'
+echo 'company-os run capability grant validation tests passed (no provider dispatched)'

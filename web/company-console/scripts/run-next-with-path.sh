@@ -34,5 +34,8 @@ case "${1:-}" in
     npm --prefix "$ROOT/../../integrations/company-os-openui" run build
     ;;
 esac
+if [[ "${1:-}" == "dev" || "${1:-}" == "build" ]]; then
+  node "$SCRIPT_DIR/setup-effectcraft.mjs"
+fi
 
 exec node "$NEXT_CLI" "$@"

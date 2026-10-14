@@ -12,7 +12,10 @@
       "web/company-console/app/*.tsx",
       "web/company-console/app/operator-login/**",
       "web/company-console/app/cli/**",
-      "web/company-console/app/investor-demo/**"
+      "web/company-console/app/investor-demo/**",
+      "web/company-console/app/agent-oauth/**",
+      "web/company-console/app/oauth/**",
+      "web/company-console/app/outside-agents/**"
     ]
   },
   "financial-directory": {
@@ -58,7 +61,10 @@
       "src/company_os/mod.rs",
       "src/api/**",
       "src/company_os/*_http.rs",
-      "src/company_os/surfaces.rs"
+      "src/company_os/surfaces.rs",
+      "src/company_os/http_ops/**",
+      "src/company_os/world_http/**",
+      "src/company_os/surfaces/**"
     ]
   },
   "api-layer": {
@@ -110,7 +116,11 @@
       "src/company_os/desktop_control/**",
       "src/company_os/enterprise_context.rs",
       "src/company_os/external_records.rs",
-      "src/company_os/mcp_registry/launch_policy.rs"
+      "src/company_os/mcp_registry/launch_policy.rs",
+      "services/crm-email-capture/**",
+      "src/company_os/connectors/**",
+      "src/company_os/operator_notice.rs",
+      "src/company_os/trigger_check.rs"
     ]
   },
   "identity": {
@@ -136,7 +146,14 @@
       "src/company_os/human_preferences/**",
       "src/company_os/principal_presentation.rs",
       "src/company_os/principal_presentation/**",
-      "src/company_os/credential_bindings.rs"
+      "src/company_os/credential_bindings.rs",
+      "src/company_os/agent_app_auth.rs",
+      "src/company_os/agent_app_auth/**",
+      "src/company_os/customer_agent_access.rs",
+      "src/company_os/customer_agent_access/**",
+      "src/company_os/outside_agents.rs",
+      "src/company_os/outside_agents/**",
+      "src/company_os/run_capability_actions/**"
     ]
   },
   "admission": {
@@ -156,7 +173,8 @@
       "src/company_os/agent_oversight.rs",
       "src/company_os/agent_oversight/**",
       "src/company_os/governed_execution_admission.rs",
-      "src/company_os/tool_call_approvals.rs"
+      "src/company_os/tool_call_approvals.rs",
+      "src/company_os/setup_readiness/**"
     ]
   },
   "policy": {
@@ -182,7 +200,10 @@
       "src/company_os/governance_revisions.rs",
       "src/company_os/approval_decisions.rs",
       "src/company_os/tool_call_approvals/authority.rs",
-      "src/company_os/tool_call_approvals/authority_tests.rs"
+      "src/company_os/tool_call_approvals/authority_tests.rs",
+      "src/company_os/model_governance_probe.rs",
+      "src/company_os/policy_rules.rs",
+      "src/company_os/runtime_policy_activation/**"
     ]
   },
   "review": {
@@ -250,7 +271,9 @@
       "src/company_os/model_escalation.rs",
       "src/company_os/process_instances.rs",
       "src/company_os/worker_environment_lease.rs",
-      "src/company_os/run_execution_events/**"
+      "src/company_os/run_execution_events/**",
+      "src/company_os/execution_controller/**",
+      "src/company_os/worker_environment_lease/**"
     ]
   },
   "planning": {
@@ -280,7 +303,10 @@
       "src/company_os/agent_substrate_state.rs",
       "src/company_os/fleet_telemetry.rs",
       "src/company_os/otel_projection.rs",
-      "src/company_os/runtime_console/rust_space.rs"
+      "src/company_os/runtime_console/rust_space.rs",
+      "src/company_os/operational_health.rs",
+      "src/company_os/script_run.rs",
+      "src/company_os/script_run/**"
     ]
   },
   "coding-worker": {
@@ -324,19 +350,22 @@
       "src/company_os/workspace_lease.rs",
       "src/company_os/cow_shell_adapter.rs",
       "src/company_os/workspace_effect.rs",
-      "src/company_os/workspace_publish_journal.rs"
+      "src/company_os/workspace_publish_journal.rs",
+      "src/company_os/dev_session_leases.rs"
     ]
   },
   "executor": {
     "owns": [
-      "services/executor/**"
+      "services/executor/**",
+      "crates/company-os-remote-exec/**"
     ]
   },
   "sidecars": {
     "owns": [
       "services/vendor-cli-shim/**",
       "services/claude-harness/**",
-      "services/agent-chat-harness/**"
+      "services/agent-chat-harness/**",
+      "services/companyos-pi-durable/**"
     ]
   },
   "agent-core": {
@@ -369,7 +398,10 @@
     "owns": [
       "crates/hsm-extension-sdk/**",
       "crates/hsm-extension-wasi-runtime/**",
-      "src/company_os/extension_*.rs"
+      "src/company_os/extension_*.rs",
+      "crates/company-os-world/**",
+      "src/company_os/application_kernel.rs",
+      "src/company_os/application_workflows.rs"
     ]
   },
   "hashline": {
@@ -401,7 +433,10 @@
       "src/company_os/dialogue_ingest.rs",
       "src/company_os/chat_history.rs",
       "src/company_os/context.rs",
-      "src/company_os/summary_tree.rs"
+      "src/company_os/summary_tree.rs",
+      "src/company_os/chat_history/**",
+      "src/company_os/chat_memory.rs",
+      "src/company_os/chat_memory_store.rs"
     ]
   },
   "flywheel": {
@@ -438,7 +473,8 @@
       "src/company_os/ttsr_runtime/**",
       "src/company_os/skill_version_history.rs",
       "src/company_os/live_scoring.rs",
-      "src/company_os/skill_library.rs"
+      "src/company_os/skill_library.rs",
+      "src/company_os/world_repairs/**"
     ]
   },
   "decision-engine": {
@@ -482,7 +518,9 @@
       "crates/company-os-db-cli/**",
       "src/company_os/company_journal.rs",
       "src/company_os/system_receipts.rs",
-      "src/company_os/workbench_store.rs"
+      "src/company_os/workbench_store.rs",
+      "src/company_os/company_erasure.rs",
+      "src/company_os/company_erasure_tests.rs"
     ]
   }
 }

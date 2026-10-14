@@ -645,7 +645,7 @@ local function register_commands()
 		icon = "terminal",
 		group = "Company OS",
 		run = function(cx)
-			open_command(cx, companyos_command({ "status" }), "Company OS status", nil)
+			open_command(cx, companyos_command({ "action", "invoke", "cockpit.refresh", "--json" }), "Company OS readiness", nil)
 		end,
 	})
 
@@ -709,7 +709,7 @@ local function register_commands()
 		icon = "terminal",
 		group = "Company OS",
 		run = function(cx)
-			open_command(cx, companyos_command({ "up" }), "Company OS start", nil)
+			open_command(cx, companyos_command({ "action", "invoke", "workspace.start", "--json" }), "Company OS start", nil)
 		end,
 	})
 

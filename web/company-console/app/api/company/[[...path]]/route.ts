@@ -13,8 +13,10 @@ import { lookupTaskCompanyId } from "@/app/lib/task-company-lookup";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import {
   companyCredential,
+  companyTaskCredential,
   CompanyCredentialExchangeError,
   refreshCompanyCredentialAfterRejection,
+  refreshCompanyTaskCredentialAfterRejection,
   recordProxyRefusal,
   type ProxyRefusalCode,
 } from "@/app/lib/company-access-broker";
@@ -23,6 +25,7 @@ import {
   companyAccessWasLost,
   retrySafeCompanyReadAfterUnauthorized,
 } from "@/app/lib/company-access-recovery";
+import { bindCompanyTaskActor, usesCompanyTaskCredential } from "@/app/lib/company-task-authority";
 import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
 
 export const runtime = "nodejs";
@@ -67,6 +70,7 @@ function isBrokerOnlyPath(pathSegments: string[]): boolean {
   const joined = pathSegments.join("/");
   return BROKER_ONLY_PATHS.has(joined)
     || joined.endsWith("/human-access/principal-exchange")
+    || joined.endsWith("/human-access/desktop-agent-exchange")
     || joined.endsWith("/human-access/adopt-owner-device")
     || joined.endsWith("/human-access/cli-grants")
     || joined.endsWith("/human-access/proxy-refusals");
@@ -185,6 +189,9 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     ?? (companyListRead ? humanCompanyId : controlV2RequestCompany(pathSegments, forwardedBody));
   const safeReadRetry = canRetryCompanyPrincipalRead(req.method, pathSegments);
   let recoverHumanCredential: (() => Promise<void>) | null = null;
+  // Task mutations are never retried here, but a rejected task credential
+  // must not keep being served from the cache until it nears expiry.
+  let evictRejectedTaskCredential: (() => void) | null = null;
   const globalHealthRead = pathSegments.length === 1
     && pathSegments[0] === "health"
     && (req.method === "GET" || req.method === "HEAD");
@@ -199,12 +206,23 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
       }
       try {
         const identity = await requireHumanDeviceSession(req);
-        const authorization = await companyCredential(identity, humanCompanyId);
+        const taskExecution = usesCompanyTaskCredential(req.method, pathSegments);
+        const authorization = await (taskExecution ? companyTaskCredential : companyCredential)(identity, humanCompanyId);
         safeHeaders.set("x-hsm-principal-token", authorization.credential);
         if (companyListRead) safeHeaders.set("x-hsm-principal-company-id", humanCompanyId);
+        if (taskExecution && forwardedBody && safeHeaders.get("content-type")?.includes("application/json")) {
+          const originalBody = new TextDecoder().decode(forwardedBody);
+          const boundBody = bindCompanyTaskActor(originalBody, req.method, pathSegments, authorization.principal);
+          if (boundBody !== originalBody) {
+            forwardedBody = new TextEncoder().encode(boundBody);
+            safeHeaders.delete("content-length");
+          }
+        }
         let rejectedCredential = authorization.credential;
         recoverHumanCredential = async () => {
-          const refreshed = await refreshCompanyCredentialAfterRejection(
+          const refreshed = await (taskExecution
+            ? refreshCompanyTaskCredentialAfterRejection
+            : refreshCompanyCredentialAfterRejection)(
             identity,
             humanCompanyId,
             rejectedCredential,
@@ -212,6 +230,12 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
           rejectedCredential = refreshed.credential;
           safeHeaders.set("x-hsm-principal-token", refreshed.credential);
         };
+        if (taskExecution) {
+          evictRejectedTaskCredential = () => {
+            void refreshCompanyTaskCredentialAfterRejection(identity, humanCompanyId, rejectedCredential)
+              .catch(() => undefined);
+          };
+        }
       } catch (error) {
         ledgerProxyRefusal(humanCompanyId, "company_credential_refused", requestCompanyId);
         const status = error instanceof CompanyCredentialExchangeError
@@ -276,6 +300,7 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
   let res: Response;
   try {
     res = await fetchUpstream();
+    if (evictRejectedTaskCredential && res.status === 401) evictRejectedTaskCredential();
     if (recoverHumanCredential) {
       let recovered;
       try {

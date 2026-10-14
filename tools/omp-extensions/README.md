@@ -13,7 +13,9 @@ Included:
 - `sandbox/index.ts`, pinned from `earendil-works/pi` commit
   `d3ab2af969d64997338253c9151190aa1bc33580`.
 - `papercut.ts` plus `bin/papercut`, which append operational friction to
-  `${PI_CODING_AGENT_DIR:-~/.omp/agent}/papercuts.md`.
+  `${PI_CODING_AGENT_DIR:-~/.omp/agent}/papercuts.md`. Set `HSM_PAPERCUT_FILE`
+  to select an explicit writable log for both surfaces. The CLI also accepts
+  `--file PATH`; `--help` prints usage without writing an observation.
 - `git-guard.ts`, which blocks git commands that destroy an unrecoverable
   shared working tree (`git checkout -- <path>`, `git checkout .`,
   `git restore`, `git reset --hard`, `git clean -f`). Claude Code and Codex
@@ -45,6 +47,21 @@ omp plugin install npm:pi-subagents@0.51.0
 It peer-depends on the `@earendil-works/pi-*` packages omp bundles
 (`pi-ai >= 0.80.0`; omp 17.3.5 ships 0.84.2) and passes `omp plugin doctor`
 validation. The governed Company OS equivalent is tracked separately in beads.
+
+## Papercut capture in a workspace sandbox
+
+The global default and its existing history stay in place. When that directory
+is outside the sandbox's writable roots, select the repository log explicitly:
+
+```sh
+tools/omp-extensions/bin/papercut --file tasks/papercuts.md "command failed; safe evidence"
+# For the extension and subsequent CLI calls:
+export HSM_PAPERCUT_FILE="$PWD/tasks/papercuts.md"
+```
+
+Neither option moves, replaces, or truncates earlier observations. Use `--`
+before a summary beginning with a dash. Run the capture regressions with
+`node --test tools/omp-extensions/tests/papercut.test.mjs` (Node 24).
 
 ## pi-fff (fuzzy file finding), adjudicated 2026-08-27
 
