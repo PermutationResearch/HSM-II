@@ -24,7 +24,8 @@ Work enters the system from any surface:
 
 **Entry condition:** any inbound signal  
 **Exit artifact:** task record with `project_id`, `dri_agent_ref`, and `capability_refs` set  
-**Blocks on:** missing DRI assignment — a task without an owner cannot enter Frame
+**Blocks on:** missing DRI assignment — a task without an owner cannot enter Frame  
+**Blocks on:** a customer with any failed task. Admission refuses to start a new task for that customer (`counterparty_failure_history`) until an operator releases it (operating rule "adversarial-client spiral", `OPERATING_RULES.md`)
 
 ---
 
@@ -62,6 +63,15 @@ so every worker starts with the right window — framing artifact, project playb
 relevant shared memory — rather than a blank slate. Context is **not** assumed to
 persist across worker invocations; it is rebuilt deterministically from durable storage
 on every entry.
+
+Two operating rules (`OPERATING_RULES.md`) gate Execute:
+
+- **Split staffing.** An agent works one task at a time. A fresh checkout is refused
+  (`agent_at_task_limit`) while the agent holds `max_active_tasks_per_agent` live
+  leases (default 1).
+- **Memory loss.** After a compaction, resume, or clear, the agent reads the task's
+  current state back (`agent-hooks/state-readback`) before any governed tool call.
+  Until it does, admission refuses with `state_readback_required`.
 
 ### Engineering review loop
 

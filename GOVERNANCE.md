@@ -93,9 +93,20 @@ from an owner/admin (see `require_governed_principal_tx`).
 - Refusals are receipted, never silent (`hsm-refusal-receipts-g3ki`).
 - Task evidence is class-typed; `repo_grounded` citations are validated
 against the workspace at record time (`src/company_os/task_evidence.rs`).
+- The three operating rules (`docs/company-os/OPERATING_RULES.md`) are enforced
+at admission:
+  - **Adversarial-client spiral**: a customer with any failed task gets no new
+    task started (`counterparty_failure_history`) until an operator releases
+    that task.
+  - **Memory loss**: after a reported context wipe, an agent's governed tool
+    calls are refused (`state_readback_required`) until it reads the task state
+    back.
+  - **Split staffing**: an agent holding `max_active_tasks_per_agent` live
+    leases (default 1) is refused another task (`agent_at_task_limit`).
 
 ## Related documents
 
+- `docs/company-os/OPERATING_RULES.md`
 - `docs/company-os/CCIR_REGISTRY.md`
 - `docs/company-os/COMPANY_OS_GOVERNANCE_LEDGER_RUNTIME_AND_RESILIENCE.md`
 - `docs/company-os/MODEL_GOVERNANCE.md`

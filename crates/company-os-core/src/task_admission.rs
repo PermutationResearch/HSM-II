@@ -89,6 +89,13 @@ pub enum TaskAdmissionRefusal {
     /// yet, ask again", skipped means "never, stop asking". A poller that
     /// cannot tell them apart re-queues a task forever.
     TriggerRuleSkipped,
+    /// Operating rule "adversarial-client spiral": another task for the same
+    /// customer failed. Only an operator `release` override on this task
+    /// admits it; see `docs/company-os/OPERATING_RULES.md`.
+    CounterpartyFailureHistory,
+    /// Operating rule "split staffing": the requested agent already holds the
+    /// company's per-agent limit of live task leases.
+    AgentAtTaskLimit,
 }
 
 impl TaskAdmissionRefusal {
@@ -103,6 +110,8 @@ impl TaskAdmissionRefusal {
             Self::OperatorHeld => "operator_held",
             Self::ExternalClaimUnsettled => "external_claim_unsettled",
             Self::TriggerRuleSkipped => "trigger_rule_skipped",
+            Self::CounterpartyFailureHistory => "counterparty_failure_history",
+            Self::AgentAtTaskLimit => "agent_at_task_limit",
         }
     }
 
@@ -315,17 +324,18 @@ async fn check_task_admission_after_lock_tx(
         return Ok(Err(TaskAdmissionRefusal::NotFound));
     };
 
-    let hold_sql = format!(
-        "SELECT EXISTS(SELECT 1 FROM ({EFFECTIVE_OPERATOR_OVERRIDE_SQL}) effective WHERE task_id=$2 AND action='hold')"
+    let override_sql = format!(
+        "SELECT action FROM ({EFFECTIVE_OPERATOR_OVERRIDE_SQL}) effective WHERE task_id=$2"
     );
-    let operator_held: bool = sqlx::query_scalar(&hold_sql)
+    let operator_override: Option<String> = sqlx::query_scalar(&override_sql)
         .bind(company_id)
         .bind(task_id)
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await?;
-    if operator_held {
+    if operator_override.as_deref() == Some("hold") {
         return Ok(Err(TaskAdmissionRefusal::OperatorHeld));
     }
+    let operator_released = operator_override.as_deref() == Some("release");
 
     if task.requires_human {
         return Ok(Err(TaskAdmissionRefusal::RequiresHuman));
@@ -391,6 +401,16 @@ async fn check_task_admission_after_lock_tx(
     }
 
     if kind == TaskAdmissionKind::Fresh {
+        // Operating rule "adversarial-client spiral". A renewal keeps the
+        // lease it was already granted; a fresh start checks the customer's
+        // record every time.
+        if !operator_released
+            && crate::operating_rules::counterparty_failure_history_tx(tx, company_id, task_id)
+                .await?
+                .is_some()
+        {
+            return Ok(Err(TaskAdmissionRefusal::CounterpartyFailureHistory));
+        }
         let running: bool = sqlx::query_scalar(
             r#"SELECT EXISTS(
                  SELECT 1 FROM agent_runs
@@ -403,6 +423,23 @@ async fn check_task_admission_after_lock_tx(
         .await?;
         if running {
             return Ok(Err(TaskAdmissionRefusal::RunningExecution));
+        }
+    }
+
+    if purpose == AdmissionPurpose::Execution && kind == TaskAdmissionKind::Fresh {
+        // Operating rule "split staffing". Readiness is advisory and may name
+        // a fallback actor, so only an execution checkout is counted.
+        let limit =
+            crate::operating_rules::lock_max_active_tasks_per_agent_tx(tx, company_id).await?;
+        let held = crate::operating_rules::agent_live_lease_count_tx(
+            tx,
+            company_id,
+            task_id,
+            requested_agent,
+        )
+        .await?;
+        if held >= i64::from(limit) {
+            return Ok(Err(TaskAdmissionRefusal::AgentAtTaskLimit));
         }
     }
 
@@ -435,6 +472,7 @@ mod tests {
     mod claim_operation_fixture;
     mod historical_claim_ordering_tests;
     mod mixed_dependency_deadlock_tests;
+    mod operating_rules_tests;
 
     use claim_operation_fixture::insert_claim_operation;
 

@@ -100,6 +100,10 @@ struct PolicyBody {
     max_concurrent_runs: i32,
     daily_budget_cents: i64,
     agent_monthly_budget_cents: i64,
+    /// Operating rule "split staffing": live task leases one agent may hold.
+    /// Omitted keeps the stored value (default 1).
+    #[serde(default)]
+    max_active_tasks_per_agent: Option<i32>,
     #[serde(default)]
     actor: Option<String>,
 }
@@ -110,6 +114,7 @@ struct PolicySnapshot {
     autonomy_enabled: bool,
     kill_switch: bool,
     max_concurrent_runs: Option<i32>,
+    max_active_tasks_per_agent: Option<i32>,
     daily_budget_cents: Option<i64>,
     active_company_runs: i64,
     daily_spend_cents: i64,
@@ -131,6 +136,7 @@ impl PolicySnapshot {
             "autonomyEnabled": self.autonomy_enabled,
             "killSwitch": self.kill_switch,
             "maxConcurrentRuns": self.max_concurrent_runs,
+            "maxActiveTasksPerAgent": self.max_active_tasks_per_agent,
             "dailyBudgetCents": self.daily_budget_cents,
             "activeCompanyRuns": self.active_company_runs,
             "dailySpendCents": self.daily_spend_cents,
@@ -212,6 +218,14 @@ fn validate_policy(body: &PolicyBody) -> Result<(), ApiError> {
     if !(1..=64).contains(&body.max_concurrent_runs) {
         return Err(bad_request("max_concurrent_runs must be between 1 and 64"));
     }
+    if body
+        .max_active_tasks_per_agent
+        .is_some_and(|limit| !(1..=64).contains(&limit))
+    {
+        return Err(bad_request(
+            "max_active_tasks_per_agent must be between 1 and 64",
+        ));
+    }
     if !(1..=100_000_000).contains(&body.daily_budget_cents) {
         return Err(bad_request(
             "daily_budget_cents must be between 1 and 100000000",
@@ -231,7 +245,7 @@ async fn load_policy_snapshot(
     agent_ref: &str,
 ) -> Result<PolicySnapshot, sqlx::Error> {
     let policy = sqlx::query(
-        r#"SELECT autonomy_enabled,kill_switch,max_concurrent_runs,
+        r#"SELECT autonomy_enabled,kill_switch,max_concurrent_runs,max_active_tasks_per_agent,
                   CASE WHEN daily_budget_usd > 0 THEN round(daily_budget_usd*100)::bigint END AS daily_budget_cents,
                   updated_by,updated_at::text AS updated_at
            FROM company_autonomy_policies WHERE company_id=$1"#,
@@ -280,6 +294,9 @@ async fn load_policy_snapshot(
             .map(|row| row.get("kill_switch"))
             .unwrap_or(false),
         max_concurrent_runs: policy.as_ref().map(|row| row.get("max_concurrent_runs")),
+        max_active_tasks_per_agent: policy
+            .as_ref()
+            .map(|row| row.get("max_active_tasks_per_agent")),
         daily_budget_cents: policy
             .as_ref()
             .and_then(|row| row.get("daily_budget_cents")),
@@ -310,7 +327,7 @@ async fn load_policy_snapshot_tx(
     agent_ref: &str,
 ) -> Result<PolicySnapshot, sqlx::Error> {
     let policy = sqlx::query(
-        r#"SELECT autonomy_enabled,kill_switch,max_concurrent_runs,
+        r#"SELECT autonomy_enabled,kill_switch,max_concurrent_runs,max_active_tasks_per_agent,
                   CASE WHEN daily_budget_usd > 0 THEN round(daily_budget_usd*100)::bigint END AS daily_budget_cents,
                   updated_by,updated_at::text AS updated_at
            FROM company_autonomy_policies WHERE company_id=$1"#,
@@ -359,6 +376,9 @@ async fn load_policy_snapshot_tx(
             .map(|row| row.get("kill_switch"))
             .unwrap_or(false),
         max_concurrent_runs: policy.as_ref().map(|row| row.get("max_concurrent_runs")),
+        max_active_tasks_per_agent: policy
+            .as_ref()
+            .map(|row| row.get("max_active_tasks_per_agent")),
         daily_budget_cents: policy
             .as_ref()
             .and_then(|row| row.get("daily_budget_cents")),
@@ -695,12 +715,15 @@ async fn confirm_policy(
 
     sqlx::query(
         r#"INSERT INTO company_autonomy_policies
-             (company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd,updated_by,updated_at)
-           VALUES($1,$2,$3,$4,$5::bigint/100.0,$6,now())
+             (company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd,updated_by,updated_at,
+              max_active_tasks_per_agent)
+           VALUES($1,$2,$3,$4,$5::bigint/100.0,$6,now(),COALESCE($7,1))
            ON CONFLICT(company_id) DO UPDATE SET
              autonomy_enabled=excluded.autonomy_enabled,
              kill_switch=excluded.kill_switch,
              max_concurrent_runs=excluded.max_concurrent_runs,
+             max_active_tasks_per_agent=COALESCE(
+               $7,company_autonomy_policies.max_active_tasks_per_agent),
              daily_budget_usd=excluded.daily_budget_usd,
              updated_by=excluded.updated_by,
              updated_at=now()"#,
@@ -711,6 +734,7 @@ async fn confirm_policy(
     .bind(body.max_concurrent_runs)
     .bind(body.daily_budget_cents)
     .bind(&actor)
+    .bind(body.max_active_tasks_per_agent)
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
@@ -765,6 +789,7 @@ async fn confirm_policy(
                 "autonomyEnabled": body.autonomy_enabled,
                 "killSwitch": body.kill_switch,
                 "maxConcurrentRuns": body.max_concurrent_runs,
+                "maxActiveTasksPerAgent": body.max_active_tasks_per_agent,
                 "dailyBudgetCents": body.daily_budget_cents,
                 "agentMonthlyBudgetCents": body.agent_monthly_budget_cents,
             },
@@ -1983,6 +2008,7 @@ mod tests {
             max_concurrent_runs: 2,
             daily_budget_cents: 2_500,
             agent_monthly_budget_cents: 25_000,
+            max_active_tasks_per_agent: None,
             actor: None,
         }
     }
@@ -1997,6 +2023,11 @@ mod tests {
         assert!(validate_policy(&invalid).is_err());
         invalid = body();
         invalid.agent_monthly_budget_cents = 0;
+        assert!(validate_policy(&invalid).is_err());
+        invalid = body();
+        invalid.max_active_tasks_per_agent = Some(0);
+        assert!(validate_policy(&invalid).is_err());
+        invalid.max_active_tasks_per_agent = Some(65);
         assert!(validate_policy(&invalid).is_err());
     }
 
@@ -2070,6 +2101,7 @@ mod tests {
             autonomy_enabled: false,
             kill_switch: false,
             max_concurrent_runs: None,
+            max_active_tasks_per_agent: None,
             daily_budget_cents: None,
             active_company_runs: 0,
             daily_spend_cents: 0,
