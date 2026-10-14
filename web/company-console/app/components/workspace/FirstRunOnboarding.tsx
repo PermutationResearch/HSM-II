@@ -28,6 +28,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
+import { WorkDirectionSummary } from "@/app/components/workspace/WorkDirectionSummary";
 import { LiveWorkTrace } from "@/app/components/workspace/LiveWorkTrace";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
@@ -989,7 +990,7 @@ export function FirstRunOnboarding() {
                 </span>
                 <div className="max-w-2xl">
                   <p className="text-[13px] leading-5.5 text-[color:var(--apple-label)]">
-                    Tell me the outcome you need. If you are not sure where to start, answer the three questions in the result pane and I’ll turn them into one concrete workflow.
+                    What would make this work worthwhile? Describe the outcome, why it matters, and what a useful result should include. You can edit the brief and choose an agent before sending it.
                   </p>
                   {!demoHasActivity ? (
                     <div className="mt-4 flex flex-wrap gap-2">
@@ -1083,7 +1084,8 @@ export function FirstRunOnboarding() {
                   void runProofDemo();
                 }}
                 className="min-h-[90px] resize-none border-0 bg-transparent px-4 py-3 text-[13px] leading-5 text-[color:var(--apple-label)] shadow-none placeholder:text-[color:var(--apple-tertiary-label)] focus-visible:ring-0"
-                placeholder={submittedPrompt ? "Start another task…" : "What would you like your company to do?"}
+                aria-label="Your work brief"
+                placeholder={submittedPrompt ? "Describe your next task or a revised brief…" : "What outcome matters, why, and what would success look like?"}
                 data-testid="proof-demo-prompt"
               />
               <div className="flex items-center justify-between px-2.5 pb-2.5">
@@ -1095,6 +1097,7 @@ export function FirstRunOnboarding() {
                   onClick={() => void runProofDemo()}
                   disabled={busy !== null || !execution.canRun || !samplePrompt.trim()}
                   className="flex size-8 items-center justify-center rounded-lg bg-primary text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-35"
+                  aria-label="Send your brief to Company OS"
                   title="Send to Company OS"
                   data-testid="run-proof-demo-action"
                 >
@@ -1174,6 +1177,8 @@ export function FirstRunOnboarding() {
                     <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-secondary-label)]">{activeCompany?.display_name ?? "Company OS"}</p>
                   </div>
                   <h2 className="mt-5 max-w-3xl text-[clamp(1.45rem,2.4vw,2.25rem)] font-semibold leading-[1.08] tracking-[-0.045em] text-[color:var(--apple-label)]">{artifactTitle}</h2>
+
+                  {submittedPrompt ? <WorkDirectionSummary brief={submittedPrompt} taskId={taskId} /> : null}
 
                   {reply ? (
                     <div className="mt-8 whitespace-pre-wrap text-[13px] leading-6 text-[color:var(--apple-label)]">{reply}</div>

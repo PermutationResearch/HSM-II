@@ -101,8 +101,8 @@
   "frozen_legacy_wrappers": [
     {
       "path": "scripts/company-os",
-      "sha256": "d290df00f7a5055c8209b9582961e7ff221afc41e289fee986ba9ea29a32b41d",
-      "reason": "launcher compatibility branches await operation-level migration; reviewed 2026-09-16: the doctor and external-runner branches only exec node scripts and never build the Rust runtime"
+      "sha256": "b3f12705a3d8201b203618616e39afb7460098df26eef31a2abcd9f1da381494",
+      "reason": "Reviewed 2026-10-08: launcher additions delegate operator verbs and run pause/resume to the existing operator CLI and map to the read-only source inventory. No policy or execution implementation added. Public launcher routing tests and map tests pass; wrapper remains frozen pending operation-level migration."
     },
     {
       "path": "scripts/company-os-meta-harness-ax.sh",

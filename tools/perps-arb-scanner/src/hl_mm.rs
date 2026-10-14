@@ -744,18 +744,16 @@ pub async fn run(
             Err(error) => eprintln!("Hyperliquid stream ended: {error:#}"),
         }
         for state in coins.values_mut() {
-            // No book means no quotes: drop paper orders while disconnected.
-            state.orders.clear();
-            state.quoted_fair = None;
-            radar.set_health(
-                &format!("hl_mm {}", state.config.coin),
-                false,
-                "stream disconnected",
-            );
+            disconnect_coin(state, &radar, config.max_book_age_ms, now_unix_ms());
         }
         tokio::time::sleep(reconnect_delay).await;
         reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(30));
     }
+}
+
+fn disconnect_coin(state: &mut CoinState, radar: &Radar, max_book_age_ms: u64, now_ms: u64) {
+    state.top = Top::default();
+    report_coin(state, radar, None, now_ms, max_book_age_ms);
 }
 
 async fn stream(
@@ -784,7 +782,7 @@ async fn stream(
                 let now = now_unix_ms();
                 for state in coins.values_mut() {
                     state.requote(config.max_book_age_ms, now);
-                    report_coin(state, radar, lines, now);
+                    report_coin(state, radar, lines, now, config.max_book_age_ms);
                 }
             }
             message = reader.next() => {
@@ -891,8 +889,49 @@ fn report_coin(
     radar: &Radar,
     lines: Option<&mpsc::Sender<String>>,
     now_ms: u64,
+    max_book_age_ms: u64,
 ) {
     let coin = state.config.coin.clone();
+    let book_age_ms = now_ms.saturating_sub(state.top.time_ms);
+    if state.top.mid().is_none() || book_age_ms > max_book_age_ms {
+        state.orders.clear();
+        state.quoted_fair = None;
+        // Horizons crossed without current market data cannot be measured later
+        // at the recovery price. Preserve only future horizons.
+        state.pending_markouts.retain_mut(|(fill, next)| {
+            while *next < MARKOUT_HORIZONS_MS.len()
+                && now_ms >= fill.time_ms.saturating_add(MARKOUT_HORIZONS_MS[*next])
+            {
+                *next += 1;
+            }
+            *next < MARKOUT_HORIZONS_MS.len()
+        });
+        let status = if state.top.mid().is_none() {
+            "no_book"
+        } else {
+            "stale_book"
+        };
+        radar.set_health(&format!("hl_mm {coin}"), false, status);
+        radar.set_strategy(crate::strategy::StrategySnapshot {
+            id: format!("hl_mm:{coin}"),
+            name: format!("Hyperliquid market making {coin} (paper)"),
+            kind: crate::strategy::StrategyKind::MarketMaking,
+            apy_pct: None,
+            edge_bps: None,
+            capacity_usd: None,
+            status: status.to_owned(),
+            inputs: json!({
+                "book_updated_at_unix_ms": state.top.time_ms,
+                "book_age_ms": book_age_ms,
+                "markouts_resolved": state.markout_count,
+            }),
+            risks: vec![
+                "Market data is unavailable; elapsed markout horizons are omitted.".to_owned(),
+            ],
+            updated_at_unix_ms: now_ms,
+        });
+        return;
+    }
     let Some(mid) = state.top.mid() else {
         radar.set_health(&format!("hl_mm {coin}"), false, "no book yet");
         return;
@@ -903,6 +942,13 @@ fn report_coin(
         let mut next = next;
         while next < MARKOUT_HORIZONS_MS.len() && now_ms >= fill.time_ms + MARKOUT_HORIZONS_MS[next]
         {
+            let horizon_at = fill.time_ms.saturating_add(MARKOUT_HORIZONS_MS[next]);
+            if now_ms.saturating_sub(horizon_at) > max_book_age_ms {
+                // No observation close enough to this horizon: a later recovery
+                // price cannot stand in for the price we missed.
+                next += 1;
+                continue;
+            }
             let markout = markout_bps(&fill, mid);
             if next + 1 == MARKOUT_HORIZONS_MS.len() {
                 state.markout_sum += markout;
@@ -973,6 +1019,8 @@ fn report_coin(
         )),
         status: state.halted.clone().unwrap_or_else(|| "paper".to_owned()),
         inputs: json!({
+            "book_updated_at_unix_ms": state.top.time_ms,
+            "book_age_ms": book_age_ms,
             "pnl_usd": f64_of(pnl),
             "fills": state.book.fills,
             "volume_usd": f64_of(state.book.volume_usd),
@@ -1303,5 +1351,108 @@ mod tests {
         assert!(state.halted.is_some());
         state.requote(10_000, now_unix_ms());
         assert!(state.orders.is_empty(), "a halted coin quotes nothing");
+    }
+    #[test]
+    fn stalled_book_is_unavailable_and_does_not_resolve_markouts() {
+        let radar = Radar::new(10, None, false);
+        let mut state = CoinState::new(HlMmConfig::default().coins[0].clone(), 5).unwrap();
+        state.top = Top {
+            bid: d("99"),
+            bid_size: d("1"),
+            ask: d("101"),
+            ask_size: d("1"),
+            time_ms: 1_000,
+        };
+        state.orders = vec![Order {
+            is_bid: true,
+            price: d("100"),
+            size: d("1"),
+        }];
+        assert_eq!(state.on_trade(d("99"), d("1"), true, 1_000).len(), 1);
+        state.requote(1_000, 32_000);
+        report_coin(&mut state, &radar, None, 32_000, 1_000);
+        let snapshot = radar.strategies().into_iter().next().unwrap();
+        assert_eq!(
+            snapshot.status, "stale_book",
+            "stalled market data must be explicit"
+        );
+        assert!(!radar.health()[0].ok);
+        assert_eq!(snapshot.edge_bps, None);
+        assert_eq!(snapshot.capacity_usd, None);
+        assert_eq!(
+            snapshot.inputs["markouts_resolved"], 0,
+            "an old mid cannot measure a later horizon"
+        );
+        state.top.time_ms = 32_000;
+        state.requote(1_000, 32_000);
+        report_coin(&mut state, &radar, None, 32_000, 1_000);
+        let recovered = radar.strategies().into_iter().next().unwrap();
+        assert_eq!(recovered.status, "paper");
+        assert!(radar.health()[0].ok);
+        assert!(recovered.capacity_usd.is_some());
+        assert_eq!(
+            recovered.inputs["markouts_resolved"], 0,
+            "recovery cannot invent an outage markout"
+        );
+        state.orders = vec![Order {
+            is_bid: true,
+            price: d("100"),
+            size: d("1"),
+        }];
+        state.on_trade(d("99"), d("1"), true, 32_000);
+        state.top.time_ms = 62_000;
+        report_coin(&mut state, &radar, None, 62_000, 1_000);
+        assert_eq!(
+            radar.strategies()[0].inputs["markouts_resolved"],
+            1,
+            "fresh post-recovery fills still produce markouts"
+        );
+    }
+    #[test]
+    fn recovery_price_cannot_measure_a_missed_markout_horizon() {
+        let radar = Radar::new(10, None, false);
+        let mut state = CoinState::new(HlMmConfig::default().coins[0].clone(), 5).unwrap();
+        state.top = Top {
+            bid: d("99"),
+            bid_size: d("1"),
+            ask: d("101"),
+            ask_size: d("1"),
+            time_ms: 1_000,
+        };
+        state.orders = vec![Order {
+            is_bid: true,
+            price: d("100"),
+            size: d("1"),
+        }];
+        state.on_trade(d("99"), d("1"), true, 1_000);
+        state.top.time_ms = 45_000;
+        report_coin(&mut state, &radar, None, 45_000, 1_000);
+        assert_eq!(
+            radar.strategies()[0].inputs["markouts_resolved"],
+            0,
+            "a fresh recovery book cannot measure an overdue 30s horizon"
+        );
+    }
+
+    #[test]
+    fn disconnected_stream_invalidates_the_strategy_snapshot() {
+        let radar = Radar::new(10, None, false);
+        let mut state = CoinState::new(HlMmConfig::default().coins[0].clone(), 5).unwrap();
+        state.top = Top {
+            bid: d("99"),
+            bid_size: d("1"),
+            ask: d("101"),
+            ask_size: d("1"),
+            time_ms: 1_000,
+        };
+        report_coin(&mut state, &radar, None, 1_000, 1_000);
+        disconnect_coin(&mut state, &radar, 1_000, 1_500);
+        let snapshot = &radar.strategies()[0];
+        assert_eq!(
+            snapshot.status, "no_book",
+            "disconnect must invalidate previously active strategy"
+        );
+        assert_eq!(snapshot.capacity_usd, None);
+        assert!(!radar.health()[0].ok);
     }
 }

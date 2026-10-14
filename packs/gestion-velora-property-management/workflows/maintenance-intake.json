@@ -4,11 +4,13 @@
   "trigger": "message.received",
   "inputs": ["requester", "property", "unit", "description", "urgency", "evidence"],
   "steps": [
-    "bind the request to one company and property",
+    "bind the request to one company, property, and unit using approved source evidence; escalate missing or changed bindings",
     "classify severity and safety risk",
-    "open or merge a governed task",
-    "draft acknowledgement and vendor follow-up",
-    "escalate safety-critical or stalled work"
+    "open or merge the canonical Company OS conversation task and publish a versioned case; checkpoint intake only after canonical writes succeed",
+    "propose acknowledgement and vendor follow-up through the Company OS gateway for exact-content human approval",
+    "record delivery evidence and a contractor follow-up deadline; do not treat queued as delivered",
+    "escalate safety-critical or stalled work",
+    "record completion evidence only after canonical Company OS task verification and closure; require review for new messages on completed cases"
   ],
   "owner": "maintenance-coordinator",
   "approvals": ["external_communication", "vendor_commitment"],

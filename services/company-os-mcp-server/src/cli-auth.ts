@@ -968,6 +968,7 @@ export class CompanyOsCliAuth {
 
   async access(options: {
     requireRemote?: boolean;
+    requireLocal?: boolean;
     localHost?: () => { apiBase: string; bearerToken: string };
     /** An access token the server refused; never hand it out again from the cache. */
     rejectAccessToken?: string;
@@ -982,6 +983,9 @@ export class CompanyOsCliAuth {
           if (localConsole) {
             throw new Error("Terminal chat requires a non-loopback Company OS endpoint. Set COMPANY_OS_CONSOLE_URL and run `company-os login` again.");
           }
+        }
+        if (options.requireLocal && !localConsole) {
+          throw new Error("Governed terminal chat requires a loopback Company OS CLI session. Run `companyos login` against the local Company OS host.");
         }
         const localHost = localConsole && options.localHost ? options.localHost() : undefined;
         if (localHost && !isLoopbackHostname(new URL(localHost.apiBase).hostname)) {

@@ -230,4 +230,3 @@ impl LcmStorage for MemoryStorage {
         Ok(0)
     }
 }
-

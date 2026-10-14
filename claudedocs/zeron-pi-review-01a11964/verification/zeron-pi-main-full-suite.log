@@ -1,0 +1,36 @@
+
+> companyos-pi-durable@0.1.0 test
+> vitest run
+
+
+ RUN  v4.1.11 /private/tmp/tiered-world-call-review/services/companyos-pi-durable
+
+ ❯ test/world.test.ts (25 tests | 1 failed) 1554ms
+     × forwards dry_run and reports exact inner world approvals without claiming effects 60ms
+Sourcemap for "/Volumes/HSMAuditBuildCache/zeron-pi-dependencies-01a11964/node_modules/standardwebhooks/dist/index.js" points to missing source files
+NOSENTRY SQLite alarm handler canceled with requestScheduledAlarm.; scheduledTime = 1791464109.573s; localAlarmState.orDefault(kj::UNIX_EPOCH) = 0ns; actorId = 5a56a0b290fb9672aced26976ba0b1576a82948ad9368762831b03202d1e34c7
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/world.test.ts > world tools > forwards dry_run and reports exact inner world approvals without claiming effects
+AssertionError: expected 'Company OS rejected this exact world …' to contain 'That call did not execute; earlier co…'
+
+Expected: "That call did not execute; earlier completed calls retain their receipts"
+Received: "Company OS rejected this exact world call (approval_request_id world-approval-1). That pending call was not executed; previously completed calls retain their receipts."
+
+ ❯ test/world.test.ts:179:27
+    177|     expect(rejected.text).toContain("rejected this exact world call");
+    178|     expect(rejected.text).toContain("approval_request_id world-approva…
+    179|     expect(rejected.text).toContain("That pending call was not execute…
+       |                           ^
+    180|   });
+    181|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 9 passed (10)
+      Tests  1 failed | 103 passed (104)
+   Start at  08:53:56
+   Duration  84.57s (transform 45.82s, setup 0ms, import 27.46s, tests 43.96s, environment 0ms)
+

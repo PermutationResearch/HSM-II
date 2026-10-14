@@ -1,0 +1,27 @@
+{
+  "schema": "hsm.legacy493.private_compile_inputs.v1",
+  "status": "owned_fixture_publication_reused_identical_sql_bytes",
+  "source_tree": "e410d75837f8360091e6b6fe4c9713c785e32448",
+  "fixture_commit": "6823af3de7f0fc821c8f9859301c3353a9615bac",
+  "network_redirect": "Owned local Git fixture only; no real release publication",
+  "checks": [
+    {
+      "script": "verify-migration-release.sh",
+      "exit": 0,
+      "output": "",
+      "manifest_sha256": "e6b60e04af9f4517620194ddcc44a2573e772c2bed997cae6c76939318660bd5"
+    },
+    {
+      "script": "verify-legacy493-release.sh",
+      "exit": 0,
+      "output": "",
+      "manifest_sha256": "de93f3d46cb8897af2f160002c6179ae02b16cc8b0e1d9f3beb92e5553434192"
+    }
+  ],
+  "cargo_started": false,
+  "postgres_started": false,
+  "canonical_manifest": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/canonical-fixture-manifest-71604f588f86",
+  "legacy_manifest": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/legacy-fixture-manifest-71604f588f86",
+  "previous_source_tree": "47b1a31267caee87c818ed285e7a8df3ae9bbe67",
+  "sql_publication_reused": true
+}

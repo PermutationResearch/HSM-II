@@ -1,0 +1,49 @@
+{
+  "source_artifact": "owned integration inventory tool record",
+  "source_sha256": "3017eb0ee5a9b55f4455713c31567e362d36ed0510e503b164d220017ba22496",
+  "scripts": [
+    {
+      "ordinal": 970,
+      "time": "2026-10-13T18:15:20.271Z",
+      "script": "restore-970.py",
+      "sha256": "051496934e16c3cd8b42fbfeed77cc6383d8a28bf7c88afe4260f518dcba4864"
+    },
+    {
+      "ordinal": 992,
+      "time": "2026-10-13T18:17:26.776Z",
+      "script": "restore-992.py",
+      "sha256": "efd472530110010acdca62638f295295b84ca3530558f485f9bc8f405fa16e25"
+    },
+    {
+      "ordinal": 1014,
+      "time": "2026-10-13T18:18:31.999Z",
+      "script": "restore-1014.py",
+      "sha256": "948958f64bfd430b88d78fed2773ae38339a8d911eda11850b2903b7669d1853"
+    },
+    {
+      "ordinal": 1061,
+      "time": "2026-10-13T18:20:30.307Z",
+      "script": "restore-1061.py",
+      "sha256": "752eda0dbf2382808340fb7152ba362ca4f2c65c22d1a939fa32b2fdb6a19891"
+    },
+    {
+      "ordinal": 1115,
+      "time": "2026-10-13T18:23:10.802Z",
+      "script": "restore-1115.py",
+      "sha256": "013307f2391398d7aa5349a328ab0b55ace0394db1eed49482f8fbd5603babda"
+    },
+    {
+      "ordinal": 1131,
+      "time": "2026-10-13T18:23:59.374Z",
+      "script": "restore-1131.py",
+      "sha256": "5ed0b5597d87d35b7cb72d90142450b98a27f19f996d6e7a55893e4ea1fc7dc6"
+    },
+    {
+      "ordinal": 1187,
+      "time": "2026-10-13T18:28:26.813Z",
+      "script": "restore-1187.py",
+      "sha256": "12dba09601160c9472ae460cc3aa6dbd1f96659b05657de9804ff68f632cd9a0"
+    }
+  ],
+  "execution": "not run; candidate latest freeze pending"
+}

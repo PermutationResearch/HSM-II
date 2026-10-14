@@ -10,8 +10,9 @@ pub(crate) use super::http_companies::{
 pub(crate) use super::http_ops::PRINCIPAL_COMPANY_HEADER;
 pub(crate) use super::http_ops::{
     emit_task_event, enforce_runtime_budget_stop, lock_mutation_authority_tx,
-    require_company_api_auth, require_company_mutation_admission, revalidate_mutation_admission_tx,
-    VerifiedMutationAdmission,
+    require_company_api_auth, require_company_mutation_admission,
+    require_human_approval_principal_tx, revalidate_mutation_admission_tx,
+    VerifiedMutationAdmission, HUMAN_APPROVAL_SCOPE,
 };
 pub use super::http_ops::{
     start_automation_worker, start_native_worker_reclaimer, start_oauth_refresh_worker,
@@ -61,6 +62,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(run_capability_evidence::router())
         .merge(run_capability_actions::approval_router())
         .merge(tool_call_approvals::router())
+        .merge(approval_decisions::router())
         .merge(company_journal::router())
         .merge(external_records::router())
         .merge(process_instances::router())
@@ -85,6 +87,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(capability_home::router())
         .merge(cli_auth::router())
         .merge(human_access::router())
+        .merge(super::outside_agents::router())
         .merge(tool_catalog::router())
         .merge(workspace_catalog::router())
         .merge(workspace_files::router())

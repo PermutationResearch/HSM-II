@@ -1,0 +1,40 @@
+/bin/zsh
+-lc
+python3 - <<'PY'
+from pathlib import Path
+import hashlib,json
+base=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae');candidate=Path('/private/tmp/company-os-integration-active-01a134ae');pins=json.loads((base/'proof/source-files.json').read_text());matches={f:hashlib.sha256((candidate/f).read_bytes()).hexdigest()==h for f,h in pins.items()}
+path=Path('/private/tmp/company-os-legacy-profile-review-01a134ae.md');path.write_text('''# Read-only review: explicit legacy493 compatibility proposal
+
+Reviewed README, profile composition/provenance, locked public migration paths, proposed tests, release verifier/Docker wiring and actual canonical backfill SQL. No source/index changes, patch application, database/Cargo invocation, credentials, or publication. Existing frozen candidate is untouched.
+
+## P1: backfill CHECK constraints can reject valid legacy desktop assignments
+
+The exact preserved desktop migration at `migration_profiles/legacy493/20261013010000__desktop_agent_assignment_scope.sql` accepts active, non-redelegable human_desktop_agent roots carrying `company_os:assignments` and its issuer creates a delegation for both tasks and assignments. The backfill manifest includes canonical `20261007150000__agent_app_sessions.sql`, whose replacement company_delegations_active_identity_chk accepts that grant_source only with `company_os:tasks` (candidate lines64–65). PostgreSQL ADD CONSTRAINT validates existing rows immediately. A valid active assignments row from the 493 schema therefore blocks that historical backfill before the compatible final 20261013020100 desktop forward migration can run. The later CRM080300 backfill repeats the narrower shape.
+
+This is a concrete conditional failure for preserved data, not a claim about actual operating rows; no operating DB was inspected. Current positive tests preserve an unrelated fixture table and baseline checksums, so they miss this domain transition. The proposed public apply is per-migration, and serve refusal until completion cannot prevent constraint validation failure while upgrading.
+
+Required gate before accepting the profile: replay exact493, use its device-authorized desktop issuer/public fixtures to create a valid active assignments delegation, verify baseline liveness, then call selected-profile public apply with legitimate fixture publication. Capture failure at71500 as red. A coherent reviewed compatibility change must preserve that row, IDs, tasks+assignments authority and revocation, and pass full upgrade/resume. Keep canonical SQL and applied493 checksums immutable; do not silently suspend/delete/regrant the row to make replay pass. If a compatible profile needs separately reviewed profile-local forward SQL/composition rather than canonical historical backfills, review and pin that explicit contract. The documented canonical-shadow/data-transfer alternative remains valid if compatibility cannot be preserved.
+
+## Test-plan correction: refusal versus applied receipts
+
+`proof/required-data-gates.json` currently asks revoked/expired human/device/delegation mutations to fail “with no receipt.” Clarify this to no applied mutation/effect receipt, with the established authenticated refusal evidence retained where the public contract requires it; an unauthenticated rejection may have a different evidence boundary. A blanket no-receipt assertion could certify loss of governed refusal evidence.
+
+## Remaining bounded gates
+
+- All five original input pins currently match the frozen candidate (see JSON below), but recheck when creating a new isolated proposal candidate. The ordinary integration workflow/history rule remains unchanged.
+- Compile SQLx connection detachment/locking/public execution paths through the owned queue after the active application acceptance run ends. Rustfmt is not API/type/lifetime evidence.
+- Add the missing public startup ownership-cutover test with NOINHERIT migration login and poisoned/unknown ledger. Prove refusal before ownership DDL, and cancellation/error releases the session lock and closes owned connection.
+- Pure validate_ledger tests cover every allowed prefix, while the real SQL resume test executes only the first3 pending backfills. Exercise actual resumable prefixes around all constraint/authority rewrites, particularly71500,80300,120100,20100 and erasure20200, with real domain data. Compare function definitions, grants/owners, IDs and receipts at complete serving state.
+- Publication verifier tests must run in an owned Git fixture; production profile remains unpublished and must refuse. Docker now verifies both canonical and legacy inputs for every release build; include an ordinary canonical release build in validation so this wiring does not accidentally block canonical-only deployments.
+- Canonical AUTO_MIGRATE=0 now requires the separate migration lane for full ledger verification. Exercise the intended deployed five-login configuration and explicit missing-lane rejection; do not introduce runtime credential fallback.
+- Keep exact493 checksum validation, failed-row rejection, selected-profile serving completeness and strict prefix rules. Test correct release ancestry and byte equality, missing/changed descriptor rows, and later canonical simple appends. No ordinary checksum override/allowlist is a compatibility solution.
+
+## Current original input pins
+
+```json
+'''+json.dumps(matches,indent=2)+'''\n```
+
+No new execution/test claims are made by this review.
+''');print(path)
+PY

@@ -1,0 +1,16 @@
+provider history survives cleanup and retry: pi:acp
+provider history survives cleanup and retry: omp:acp
+provider history survives cleanup and retry: omp:tui
+provider history survives cleanup and retry: codex:acp
+provider history survives cleanup and retry: claude-code:acp
+company-os-provider-history tests passed
+Company OS pi history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/pi/launch-ocacpica
+Company OS pi history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/pi/launch-f51uvyk3
+Company OS omp history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/omp/launch-d4l_m1z2
+Company OS omp history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/omp/launch-ra2kdne0
+Company OS omp history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/omp/launch-drb40k8j
+Company OS omp history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/omp/launch-s_q79g_1
+Company OS codex history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/codex/launch-b6crsmi2
+Company OS codex history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/codex/launch-i05a8vm4
+Company OS claude-code history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/claude-code/launch-mp98khdl
+Company OS claude-code history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.1BC6DJdilA/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/claude-code/launch-mqwnufx7

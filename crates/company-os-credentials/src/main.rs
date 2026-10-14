@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use company_os_credentials::{binding_paths_from_environment, resolve_binding};
+use company_os_credentials::{
+    binding_paths_from_environment, resolve_binding, resolve_desktop_agent_binding,
+};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -20,6 +22,9 @@ enum Command {
     ResolveBinding {
         /// Optional admitted company identifier to match against the binding.
         company_id: Option<Uuid>,
+        /// Select the separate task worker belonging to an admitted desktop run.
+        #[arg(long, requires = "company_id")]
+        desktop_agent_principal: Option<String>,
     },
 }
 
@@ -37,9 +42,20 @@ fn run() -> Result<()> {
         .canonicalize()
         .context("repository root must exist")?;
     match cli.command {
-        Command::ResolveBinding { company_id } => {
+        Command::ResolveBinding {
+            company_id,
+            desktop_agent_principal,
+        } => {
             let paths = binding_paths_from_environment(&repository_root)?;
-            println!("{}", resolve_binding(&paths, company_id)?.display());
+            let binding = match desktop_agent_principal {
+                Some(principal) => resolve_desktop_agent_binding(
+                    &paths,
+                    company_id.context("desktop task binding requires a company")?,
+                    &principal,
+                )?,
+                None => resolve_binding(&paths, company_id)?,
+            };
+            println!("{}", binding.display());
         }
     }
     Ok(())

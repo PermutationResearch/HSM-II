@@ -1,0 +1,14 @@
+{
+  "schema": "zeron.operating_ledger_read_failure.v1",
+  "reported_by": "root",
+  "reported_attempt_at": "2026-10-13T14:11:00Z",
+  "login": "company_readonly_login",
+  "mode": "BEGIN READ ONLY; metadata ledger SELECT; ROLLBACK or connection abort on error",
+  "psql_exit": 3,
+  "outcome": "permission denied for public._sqlx_migrations",
+  "helper": "read-operating-ledger.mjs",
+  "output_receipt_written_by_helper": false,
+  "operator_database_mutated": false,
+  "owner_fallback": false,
+  "evidence": "Parent root supplied the tool outcome: ERROR permission denied table _sqlx_migrations / exit3. This receipt preserves that report; original full tool transcript not copied here."
+}

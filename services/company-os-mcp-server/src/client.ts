@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { invokeCompanyOsAction, registeredCommandRequest, type RegisteredCommandInput } from "./action-system.js";
 
 export type JsonValue =
   | string
@@ -525,7 +526,7 @@ type WithConfirm = { confirm?: boolean; approval_id?: string };
  * Use `bound` when the MCP client itself must not mutate without a human
  * approval id.
  */
-function requireConfirmation(client: CompanyOsMcpClient, action: string, params: WithConfirm & WithCompany): void {
+export function requireConfirmation(client: CompanyOsMcpClient, action: string, params: WithConfirm & WithCompany): void {
   if (client.approvalMode === "permissive") return;
   if (client.approvalMode === "strict") {
     if (params.confirm !== true) throw new ApprovalRequiredError(action);
@@ -776,6 +777,55 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     );
   };
 
+  const openUI = (params: WithConfirm & WithCompany & {
+    operation: "compile" | "read" | "publish";
+    source?: string;
+    is_streaming?: boolean;
+    surface_id?: string;
+    title?: string;
+    run_id?: string;
+    task_id?: string;
+    idempotency_key?: string;
+    state?: JsonObject;
+  }) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const identity = (value: string | undefined, field: string) => {
+      if (!value || !uuid.test(value)) throw new Error(`${field} must be a UUID`);
+      return value;
+    };
+    identity(companyId, "company_id");
+    const body: JsonObject = { operation: params.operation, companyId };
+    if (params.operation === "read") {
+      body.surfaceId = identity(params.surface_id, "surface_id");
+    } else if (params.operation === "compile" || params.operation === "publish") {
+      if (typeof params.source !== "string" || Buffer.byteLength(params.source, "utf8") > 256 * 1024) {
+        throw new Error("source must be text of at most 256 KiB");
+      }
+      body.source = params.source;
+      if (params.operation === "compile") {
+        body.isStreaming = params.is_streaming === true;
+      } else {
+        body.runId = identity(params.run_id, "run_id");
+        if (typeof params.title !== "string" || !params.title.trim() || Buffer.byteLength(params.title, "utf8") > 256) {
+          throw new Error("publish requires a title of at most 256 UTF-8 bytes");
+        }
+        const key = params.idempotency_key;
+        if (!key?.trim() || key.length > 128 || /[\u0000-\u001f\u007f]/.test(key)) {
+          throw new Error("publish requires an idempotency_key of 1–128 printable characters");
+        }
+        body.title = params.title;
+        body.idempotencyKey = key;
+        body.state = params.state ?? {};
+        if (params.task_id !== undefined) body.taskId = identity(params.task_id, "task_id");
+      }
+    } else {
+      throw new Error("Unsupported OpenUI operation; operators own save and submit");
+    }
+    requireConfirmation(client, "requesting an authenticated Company OS OpenUI projection", params);
+    return client.post(`/api/company/companies/${encode(companyId)}/openui`, body, { principalCompanyId: companyId });
+  };
+
   const queryTraces = (params: TraceQueryParams) => {
     const companyId = client.requireCompanyId(params.company_id);
     return client.post(
@@ -825,6 +875,20 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     return { approval, companyId };
   };
 
+
+  const dispatchRegisteredCommand = (params: RegisteredCommandInput) => {
+      requireConfirmation(client, "dispatching a governed Company OS command", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      const idempotencyKey = params.idempotency_key?.trim();
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/commands/dispatch`,
+        registeredCommandRequest(params, "mcp"),
+        {
+          principalCompanyId: companyId,
+          ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+        },
+      );
+  };
 
   return {
     company_os_health: () => client.get("/api/company/health"),
@@ -1224,38 +1288,33 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       );
     },
 
-    company_os_dispatch_command: (
-      params: WithConfirm &
-        WithCompany & {
-          operation: string;
-          args?: string[];
-          idempotency_key?: string;
-          approval_id?: string;
-          task_id?: string;
-          run_id?: string;
-        },
-    ) => {
-      requireConfirmation(client, "dispatching a governed Company OS command", params);
+    company_os_dispatch_command: dispatchRegisteredCommand,
+
+    company_os_action: async (params: WithCompany & WithConfirm & {
+      action: "cockpit.refresh" | "workspace.start" | "command.dispatch";
+      command?: RegisteredCommandInput;
+    }) => {
+      if (params.action === "workspace.start") {
+        throw new Error("workspace.start requires a trusted local operator host");
+      }
       const companyId = client.requireCompanyId(params.company_id);
-      const operation = params.operation.trim();
-      if (!operation) throw new Error("operation is required for command dispatch");
-      const idempotencyKey = params.idempotency_key?.trim();
-      return client.post(
-        `/api/company/companies/${encode(companyId)}/commands/dispatch`,
-        {
-          operation,
-          args: params.args ?? [],
-          surface: "mcp",
-          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
-          ...(params.approval_id ? { approval_id: params.approval_id } : {}),
-          ...(params.task_id ? { task_id: params.task_id } : {}),
-          ...(params.run_id ? { run_id: params.run_id } : {}),
+      if (params.action === "command.dispatch" && !params.command) throw new Error("command.dispatch requires command");
+      const input = params.action === "command.dispatch"
+        ? { action: params.action, command: { ...params.command!, company_id: companyId, confirm: params.confirm } }
+        : { action: params.action };
+      const completion = await invokeCompanyOsAction(input, {
+        refreshCockpit: async () => {
+          const [health, status] = await Promise.all([
+            client.get("/api/company/health"),
+            client.get(`/api/company/companies/${encode(companyId)}/operator/status`),
+          ]);
+          return { source: "authenticated_host", company_id: companyId, health, status,
+            local_provider_credentials: "not_observed" };
         },
-        {
-          principalCompanyId: companyId,
-          ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
-        },
-      );
+        dispatchCommand: dispatchRegisteredCommand,
+      }).completion;
+      if (completion.status === "failed") throw new Error(completion.error ?? "Company OS action failed");
+      return completion;
     },
 
     company_os_set_task_state: (
@@ -1364,6 +1423,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     company_os_run_story: readRunStory,
     company_os_list_run_surfaces: readRunSurfaces,
     company_os_publish_surface: publishSurface,
+    company_os_openui: openUI,
     company_os_trace_query: queryTraces,
     company_os_inspect: readRunStory,
     company_os_what: readRunStory,
@@ -1742,6 +1802,16 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       });
     },
 
+    company_os_resolve_context: (
+      params: WithCompany & { task_id?: string; query?: string; phase?: string },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/context/resolve`, {
+        query: { task_id: params.task_id, query: params.query, phase: params.phase },
+        principalCompanyId: companyId,
+      });
+    },
+
     company_os_append_memory: (
       params: WithConfirm &
         WithCompany & {
@@ -1863,11 +1933,11 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_list_run_events: (
-      params: WithCompany & { run_id: string; after_seq?: number; limit?: number },
+      params: WithCompany & { run_id: string; after_seq?: number; through_seq?: number; limit?: number },
     ) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/execution-events`, {
-        query: { after_seq: params.after_seq, limit: params.limit },
+        query: { after_seq: params.after_seq, through_seq: params.through_seq, limit: params.limit },
       });
     },
   };

@@ -107,6 +107,18 @@ pub enum EvidenceStatus {
     Established,
 }
 
+impl EvidenceStatus {
+    /// Database and wire contract use the same snake_case status names.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ColdStart => "cold_start",
+            Self::ThinFile => "thin_file",
+            Self::Developing => "developing",
+            Self::Established => "established",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShadowRoute {
@@ -136,6 +148,11 @@ pub struct ReputationDecisionV1 {
 }
 
 impl ReputationDecisionV1 {
+    /// Only established, sufficiently confident positive evidence admits normal routing.
+    pub fn requires_review(&self) -> bool {
+        !self.available || self.would_route != ShadowRoute::Normal
+    }
+
     pub fn unavailable(
         subject: ReputationSubject,
         source: String,
@@ -165,7 +182,7 @@ impl ReputationDecisionV1 {
                 .map(|score| format!("{score:.1}"))
                 .unwrap_or_else(|| "unavailable".into()),
             self.evidence_status
-                .map(|status| format!("{status:?}").to_ascii_lowercase())
+                .map(|status| status.as_str().to_owned())
                 .unwrap_or_else(|| "unavailable".into()),
             format!("{:?}", self.would_route).to_ascii_lowercase(),
             if self.reason_codes.is_empty() {
@@ -370,7 +387,7 @@ pub async fn record_event(
     context: Value,
 ) {
     let Some(pool) = pool else { return };
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         r#"INSERT INTO company_reputation_events
            (company_id,task_id,run_id,agent_ref,subject_type,subject_ref,event_kind,
             score,verdict,source,payload,confidence,evidence_status,reason_codes,model_version,shadow_route)
@@ -388,12 +405,15 @@ pub async fn record_event(
     .bind(&decision.source)
     .bind(json!({ "context": context, "decision": decision }))
     .bind(decision.confidence)
-    .bind(decision.evidence_status.map(|v| format!("{v:?}").to_ascii_lowercase()))
+    .bind(decision.evidence_status.map(EvidenceStatus::as_str))
     .bind(&decision.reason_codes)
     .bind(&decision.model_version)
     .bind(format!("{:?}", decision.would_route).to_ascii_lowercase())
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::warn!(target: "hsm_reputation", %error, event_kind, subject = %decision.subject, "reputation evidence event was not persisted");
+    }
 }
 
 #[cfg(test)]
@@ -402,6 +422,43 @@ mod tests {
 
     fn subject() -> ReputationSubject {
         ReputationSubject::tool("hsm", "bash", "1").unwrap()
+    }
+
+    #[test]
+    fn evidence_database_names_match_wire_contract() {
+        for status in [
+            EvidenceStatus::ColdStart,
+            EvidenceStatus::ThinFile,
+            EvidenceStatus::Developing,
+            EvidenceStatus::Established,
+        ] {
+            assert_eq!(
+                serde_json::to_value(status).unwrap(),
+                json!(status.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn only_normal_available_decisions_admit_without_review() {
+        let mut decision = ReputationDecisionV1::unavailable(subject(), "test".into(), "offline");
+        assert!(decision.requires_review());
+        decision.would_route = ShadowRoute::Normal;
+        assert!(
+            decision.requires_review(),
+            "unavailable evidence cannot admit execution"
+        );
+        decision.available = true;
+        assert!(!decision.requires_review());
+        for route in [
+            ShadowRoute::Review,
+            ShadowRoute::Approval,
+            ShadowRoute::Block,
+            ShadowRoute::Unavailable,
+        ] {
+            decision.would_route = route;
+            assert!(decision.requires_review());
+        }
     }
 
     #[test]
@@ -420,6 +477,33 @@ mod tests {
         assert_eq!(decision.combined_score, Some(-42.0));
         assert_eq!(decision.confidence, Some(0.86));
         assert_eq!(decision.would_route, ShadowRoute::Approval);
+    }
+
+    #[test]
+    fn evidence_decisions_control_review_admission() {
+        for (score, confidence, evidence, requires_review) in [
+            (100.0, 1.0, "cold_start", true),
+            (100.0, 1.0, "thin_file", true),
+            (25.0, 0.8, "established", false),
+            (-42.0, 0.86, "established", true),
+            (-80.0, 0.95, "established", true),
+        ] {
+            let decision = decision_from_payload(
+                subject(),
+                "test".into(),
+                json!({
+                    "combinedScore": score,
+                    "confidence": confidence,
+                    "evidenceStatus": evidence,
+                    "modelVersion": "test-v1"
+                }),
+            );
+            assert_eq!(
+                decision.requires_review(),
+                requires_review,
+                "score={score}, evidence={evidence}"
+            );
+        }
     }
 
     #[test]

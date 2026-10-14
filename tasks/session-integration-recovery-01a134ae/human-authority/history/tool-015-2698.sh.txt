@@ -1,0 +1,1 @@
+node .git/integration-artifacts/one-shot-http-test/probe.mjs /Volumes/HSMAuditBuildCache/session-integration-20261013-01a134ae/verified-backend-15210/hsm_console /private/tmp/company-os-integration-verification-01a134ae/candidate.json

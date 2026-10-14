@@ -1,0 +1,84 @@
+{
+  "schema": "hsm.private_candidate_typed_wrappers_build.v1",
+  "source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "target": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "mode": "prebuild",
+  "elapsed_seconds": 40.32,
+  "abort": null,
+  "stages": [
+    {
+      "argv": [
+        "cargo",
+        "+1.97.0",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-command-runner",
+        "--bin",
+        "company-os-command-runner",
+        "-p",
+        "company-os-provider-broker-cli",
+        "--bin",
+        "company-os-provider-broker-cli",
+        "-p",
+        "company-os-credentials",
+        "--bin",
+        "company-os-credentials",
+        "-p",
+        "company-os-provider-evidence-cli",
+        "--bin",
+        "company-os-provider-evidence"
+      ],
+      "exit_code": 0,
+      "log": "/private/tmp/zeron-candidate-api-acceptance-01a13466/typed-prebuild-1.log"
+    },
+    {
+      "argv": [
+        "cargo",
+        "+1.97.0",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-credentials",
+        "--test",
+        "desktop_agent_binding",
+        "--no-run"
+      ],
+      "exit_code": 0,
+      "log": "/private/tmp/zeron-candidate-api-acceptance-01a13466/typed-prebuild-2.log"
+    }
+  ],
+  "ambient_operating_credentials_inherited": false,
+  "packages": {
+    "company-os-command-runner": "company-os-command-runner",
+    "company-os-provider-broker-cli": "company-os-provider-broker-cli",
+    "company-os-credentials": "company-os-credentials",
+    "company-os-provider-evidence-cli": "company-os-provider-evidence"
+  },
+  "binaries": {
+    "company-os-command-runner": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-command-runner",
+      "bytes": 27040224,
+      "sha256": "ee2c986c01d4639a7396785e4ab51d296595575256b680cb5082cbd8eae70eb3"
+    },
+    "company-os-provider-broker-cli": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-provider-broker-cli",
+      "bytes": 745792,
+      "sha256": "6f07fb92fe53671a55d5e68ad9059d88b9f977ec12d7fafe14383f32c791a668"
+    },
+    "company-os-credentials": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-credentials",
+      "bytes": 3577792,
+      "sha256": "a5689c9d7a2d16485c5970c244e53dac3e5f723c616ead7de62698e25730d61d"
+    },
+    "company-os-provider-evidence": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-provider-evidence",
+      "bytes": 14023104,
+      "sha256": "663b4a7a8824ff2f2598ea3ba509f7a24fc701d7ac819012efe9aee75e416767"
+    }
+  },
+  "status": "passed"
+}

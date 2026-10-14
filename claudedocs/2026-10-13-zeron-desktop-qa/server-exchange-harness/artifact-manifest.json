@@ -1,0 +1,14 @@
+{
+  "axum": "axum-4536b6dcb9fb3c9e",
+  "sqlx": "sqlx-aa5913639d81d593",
+  "serde_json": "serde_json-a46bd19cf2ce3c8d",
+  "uuid": "uuid-35dad238ce6d530a",
+  "chrono": "chrono-9d514dd56ce4af68",
+  "tokio": "tokio-fd96b6b3fd7f8f05",
+  "tower": "tower-b10daabe711328e9",
+  "ed25519_dalek": "ed25519-dalek-877228175c54b593",
+  "base64": "base64-8b04a89f29915460",
+  "sha2": "sha2-2c16571bd77711a5",
+  "rand": "rand-7cf1f0f05e946bd8",
+  "tracing": "tracing-70dbfafc99a74845"
+}

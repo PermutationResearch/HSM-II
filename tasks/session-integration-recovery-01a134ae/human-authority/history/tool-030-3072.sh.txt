@@ -1,0 +1,1 @@
+rg -n -A7 'company_set_tenant_context\(UUID\)' migrations/2026081017* migrations/20260728010000__company_ledger_roles_and_terminal_receipts.sql; sed -n '183,212p' .git/integration-artifacts/one-shot-http-test/run-fixture.mjs; wc -l .git/integration-artifacts/one-shot-http-test/verify-authority-sql.mjs

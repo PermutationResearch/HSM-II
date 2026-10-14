@@ -1,0 +1,10 @@
+{
+  "role": "hsm_company_runtime",
+  "login": "company_runtime_login",
+  "devices": [],
+  "readOnly": "on",
+  "observedAt": "2026-10-13T16:41:43.448969-04:00",
+  "authorizations": [],
+  "recentRefusals": [],
+  "membershipsForDeviceIdentity": []
+}

@@ -918,14 +918,14 @@ async fn decide_radar(
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_TASKS,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
-        super::work_package_governance::SCOPE_TASKS,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")

@@ -1,0 +1,37 @@
+{
+  "schema": "hsm.legacy493.core_compile.v1",
+  "source_tree": "08add2336ec3ce235467d72e91d5f596dfca4605",
+  "started_at": "2026-10-13T20:26:01.322559+00:00",
+  "budget_seconds": 600,
+  "target": "/Volumes/HSMAuditBuildCache/hsm-console-chat-fix-1013/target",
+  "tmpdir": "/Volumes/HSMAuditBuildCache/session-integration-20261013-01a134ae/compiler-tmp",
+  "status": "failed",
+  "stages": [
+    {
+      "name": "rehearsal",
+      "command": [
+        "bash",
+        "scripts/cargo-reliable.sh",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-core",
+        "--test",
+        "legacy493_profile_rehearsal",
+        "--no-run",
+        "--message-format=json"
+      ],
+      "start": "2026-10-13T20:26:01.417988+00:00",
+      "status": "failed",
+      "pid": 67327,
+      "pgid": 67327,
+      "exit_code": 101,
+      "end": "2026-10-13T20:27:23.627291+00:00"
+    }
+  ],
+  "database_connected": false,
+  "production_binary_built": false,
+  "failure": "rehearsal compile failed (101); inspect exact stderr",
+  "completed_at": "2026-10-13T20:27:23.628386+00:00"
+}

@@ -62,7 +62,7 @@ export function WorkspaceQuickStart() {
           <div className="flex items-center gap-2">
             <Sparkles className="size-4 shrink-0 text-[#79b8ff]" aria-hidden />
             <h2 id="ws-quickstart-title" className="text-sm font-medium tracking-tight text-[#e8e8e8]">
-              Start here
+              {OPERATOR_ETHOS.quickStartTitle}
             </h2>
           </div>
           <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[#8B949E]">
@@ -80,12 +80,12 @@ export function WorkspaceQuickStart() {
 
       <div className="mt-4 grid gap-2 md:grid-cols-3">
         <Link
-          href="/workspace/dashboard"
+          href="/workspace/start"
           className="flex items-center justify-between rounded-lg border border-[#2c2c2e] bg-black/20 px-3 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
         >
           <div>
             <p className="text-[12px] font-medium text-[#e8e8e8]">{OPERATOR_ETHOS.step1Title}</p>
-            <p className="mt-0.5 text-xs text-[#8B949E]">Check health, spend, and agent load.</p>
+            <p className="mt-0.5 text-xs text-[#8B949E]">{OPERATOR_ETHOS.step1Body}</p>
           </div>
           <ArrowRight className="size-3.5 shrink-0 text-[#636366]" aria-hidden />
         </Link>
@@ -95,17 +95,17 @@ export function WorkspaceQuickStart() {
         >
           <div>
             <p className="text-[12px] font-medium text-[#e8e8e8]">{OPERATOR_ETHOS.step2Title}</p>
-            <p className="mt-0.5 text-xs text-[#8B949E]">Create work, filter backlog, and open stuck tasks.</p>
+            <p className="mt-0.5 text-xs text-[#8B949E]">{OPERATOR_ETHOS.step2Body}</p>
           </div>
           <ArrowRight className="size-3.5 shrink-0 text-[#636366]" aria-hidden />
         </Link>
         <Link
-          href="/workspace/approvals"
+          href="/workspace/runs"
           className="flex items-center justify-between rounded-lg border border-[#2c2c2e] bg-black/20 px-3 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
         >
           <div>
             <p className="text-[12px] font-medium text-[#e8e8e8]">{OPERATOR_ETHOS.step3Title}</p>
-            <p className="mt-0.5 text-xs text-[#8B949E]">Handle the decisions only humans should make.</p>
+            <p className="mt-0.5 text-xs text-[#8B949E]">{OPERATOR_ETHOS.step3Body}</p>
           </div>
           <ArrowRight className="size-3.5 shrink-0 text-[#636366]" aria-hidden />
         </Link>

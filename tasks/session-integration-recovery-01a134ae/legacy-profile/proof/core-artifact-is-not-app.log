@@ -1,0 +1,11 @@
+file:///Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/scripts/company-os-legacy-profile-rehearsal.mjs:211
+  if (appBuild.schema!=='hsm.legacy493.actual_app_build.v1' || appBuild.exit_code!==0 || appBuild.source_tree!==build.source_tree) throw new Error('actual successful full app receipt must match the frozen source tree');
+                                                                                                                                         ^
+
+Error: actual successful full app receipt must match the frozen source tree
+    at file:///Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/scripts/company-os-legacy-profile-rehearsal.mjs:211:138
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.21.0

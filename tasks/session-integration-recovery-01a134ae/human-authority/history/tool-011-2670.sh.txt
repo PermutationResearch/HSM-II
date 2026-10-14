@@ -1,0 +1,1 @@
+cat .git/integration-artifacts/one-shot-http-test/probe.mjs; cat .git/integration-artifacts/external-pg/provenance.json; sed -n '1,210p' .git/integration-artifacts/one-shot-http-test/verify-one-shot.mjs

@@ -1,0 +1,10 @@
+{
+  "status": "failed validation; source never replaced",
+  "tool": "ditto --hfsCompression in ordinary sandbox",
+  "destination_logical_bytes": 0,
+  "destination_flags": 0,
+  "source_logical_bytes": 116079011,
+  "source_sha256": "c25574a05700c088aa30710584b20f6b823d91c2cac260a4986476151750ee88",
+  "temporary_destination_removed": true,
+  "external_transfer": false
+}

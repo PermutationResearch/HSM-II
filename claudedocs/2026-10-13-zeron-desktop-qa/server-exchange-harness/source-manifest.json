@@ -1,0 +1,75 @@
+[
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/http_helpers.rs",
+    "function": "no_db",
+    "sha256": "4b7bf6e2557b7effb5735fa8e15f5d3e614ac803bdcfb579f159adf1e2ee72f7"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/http_helpers.rs",
+    "function": "not_found",
+    "sha256": "cb946b72870eb41737f7e7b87417b306e2b7f6abfa8ee7dbf2e96cbb09f8c0fd"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/http_helpers.rs",
+    "function": "db_err",
+    "sha256": "c818f614f9288fe36db03bb1e6075d80ae6f157ccd8b0936f42dd80f48836ca5"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/http_helpers.rs",
+    "function": "verify_company",
+    "sha256": "64378d55dfba94f73f623aea00392cea3f40f1bf9981902cc6015ecf23ec9283"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/http_worker.rs",
+    "function": "dispatch_refusal_reason",
+    "sha256": "72042d6aece6f3d284af2e2846a67f2bcf90289102adf95bb02cc1d057e93534"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/http_worker.rs",
+    "function": "record_governance_refusal",
+    "sha256": "c2d4545e526aca34f4c6b2c0183b040016ac4bf0e7487b1f895d29e0b2dd5fd2"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/work_package_governance.rs",
+    "function": "hash_principal_token",
+    "sha256": "b26cfa8c976823d8cb3ab628526198e66d28205e3ac2c17f9ecc707a6c8bea7b"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/work_package_governance.rs",
+    "function": "mint_principal_token",
+    "sha256": "cdd1fe4658691240f73876ac411d16c9bf627caf952d87d6b84e2f4a6246e0e7"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/mod.rs",
+    "function": "error",
+    "sha256": "333c70bd021478bd96b2a47506198456d6bfc47934c128de081ef6dfbc28ee8c"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/mod.rs",
+    "function": "body_digest",
+    "sha256": "ab31fab031ec2659add19783ba30614d31abfe0525bae22dff9f3a99239ff92b"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/mod.rs",
+    "function": "header_text",
+    "sha256": "4485f98aea9ec76137d5206bd9f1df6a1874f2fd086f557c8e7107888d75b540"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/mod.rs",
+    "function": "canonical_device_proof",
+    "sha256": "4a829c8e3d665d707238a325d791370cd1bc7a816a1daf36b7c3d7cc5e10bbcc"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/mod.rs",
+    "function": "verify_device_request_tx",
+    "sha256": "a58d1b44e185de73b0e73ef9dc7a0f6d036d94fd81e2373b98c2452f1f8731e4"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/desktop_agent.rs",
+    "whole_file_sha256": "eda8e598b03177f8ffa90edf3ba1f7ba5dbc3370153cf5638406e1ad7cfbc2bc"
+  },
+  {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/mod.rs",
+    "whole_file_sha256": "5f464ae9f968fef5e61e47c119edf4cff768201e90d35474370f150c6f398350"
+  }
+]

@@ -411,11 +411,13 @@ impl ToolAnnotations {
         // Read-only tools are idempotent by contract: their stale outputs may
         // be cleared from context and re-run on demand. Everything else is
         // pinned so an effect's evidence is never dropped by microcompaction.
-        let compaction = if effect == "read_only" {
-            "rerun"
-        } else {
-            "pinned"
-        };
+        // Original-output recall is pinned to retain recovered evidence too.
+        let compaction =
+            if effect == "read_only" && !tool_name.eq_ignore_ascii_case("recall_tool_output") {
+                "rerun"
+            } else {
+                "pinned"
+            };
         Self {
             safety: Some(safety.into()),
             effect: Some(effect.into()),
@@ -437,6 +439,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
             .is_some_and(Value::is_object);
     match name.as_str() {
         "read"
+        | "recall_tool_output"
         | "read_file"
         | "file_view"
         | "file_info"
@@ -708,6 +711,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_schema_search"
             | "company_schema_describe"
             | "company_sql_query"
+            | "recall_tool_output"
             | "company_schema_evolution" => vec!["database:read"],
             _ => Vec::new(),
         },

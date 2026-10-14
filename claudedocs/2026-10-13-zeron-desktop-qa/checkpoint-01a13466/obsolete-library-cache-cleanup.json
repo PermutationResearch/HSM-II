@@ -1,0 +1,13 @@
+{
+  "disposed_at_utc": "2026-10-13T14:09:06.895092+00:00",
+  "scope": "three obsolete owned generated library/metadata gzip archives only",
+  "bytes_removed": 407012697,
+  "files": [
+    "/private/tmp/zeron-repair-01a13466-preserved-builds/libhyper_stigmergy-c3e1da5d2137738b.rmeta.gz",
+    "/private/tmp/zeron-repair-01a13466-preserved-builds/libzeron_ui-049c1fd96a90dddf.rlib.gz",
+    "/private/tmp/zeron-repair-01a13466-preserved-builds/libzeron_ui-049c1fd96a90dddf.rmeta.gz"
+  ],
+  "source_or_user_history_removed": false,
+  "prior_executables_retained": true,
+  "external_transfer": false
+}

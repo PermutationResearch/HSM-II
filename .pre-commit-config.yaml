@@ -1,0 +1,57 @@
+# Fast, check-only commit hooks. Nothing here rewrites files or compiles Rust.
+#
+# Git runs these through .githooks/pre-commit (core.hooksPath) and
+# scripts/check-before-commit.sh, which passes the staged file list with
+# --files. That stops pre-commit from stashing unstaged edits, which other
+# sessions sharing this checkout may be writing at that moment. Run checks by
+# hand with that script, not pre-commit directly.
+# Do not run `pre-commit install`; it refuses while core.hooksPath is set.
+#
+# Setup, manual runs, and the pre-push gate: docs/LOCAL_CHECKS_AND_CI.md
+exclude: ^(third_party/|vendor/)
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-added-large-files
+        args: [--maxkb=2048]
+      - id: check-yaml
+        args: [--allow-multiple-documents, --unsafe]
+      - id: check-toml
+      - id: check-json
+        # JSONC files: comments and trailing commas are legal there.
+        exclude: (^|/)(tsconfig[^/]*|jsconfig[^/]*|\.vscode/[^/]*|devcontainer)\.json$
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.10
+    hooks:
+      # Pyflakes rules only (undefined names, unused variables, bad imports).
+      # Style is not enforced: most Python here predates any formatter.
+      - id: ruff-check
+        args: [--select, F, --no-fix, --output-format=concise]
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1-1
+    hooks:
+      - id: shellcheck
+        args: [--severity=error]
+
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks (staged diff)
+        entry: gitleaks git --pre-commit --staged --redact --no-banner
+        language: system
+        pass_filenames: false
+      - id: rustfmt
+        name: rustfmt (staged files only)
+        entry: scripts/hooks/rustfmt-staged.sh
+        language: script
+        types: [rust]
+      - id: console-oxlint
+        name: oxlint (web/company-console)
+        entry: scripts/hooks/console-oxlint.sh
+        language: script
+        files: ^web/company-console/.*\.(ts|tsx|js|jsx|mjs|cjs)$

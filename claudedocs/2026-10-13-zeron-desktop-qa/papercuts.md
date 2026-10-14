@@ -1,0 +1,2 @@
+- 2026-10-13T05:43:56Z [manual] Desktop QA: native AX trees omit transcript/error text and element IDs disappear between observations; screenshots were necessary. Initial app binding was ambiguous because rollback bundles share the canonical bundle ID. Browser QA needed PLAYWRIGHT_CHROMIUM_CHANNEL=chrome because bundled Chromium is absent. No credentials recorded.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

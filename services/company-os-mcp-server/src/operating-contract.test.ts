@@ -181,6 +181,9 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.ok(storyTool, "server-authoritative run story must be advertised");
     assert.match(storyTool.description ?? "", /server-authoritative run story/);
     assert.deepEqual(storyTool.inputSchema.required, ["run_id"]);
+    const contextTool = tools.tools.find((tool) => tool.name === "company_os_resolve_context");
+    assert.ok(contextTool, "policy-budgeted context must be advertised");
+    assert.match(contextTool.description ?? "", /server derives the caller role/);
     assert.equal(
       (storyTool.outputSchema as { properties?: { schema?: { const?: string } } }).properties?.schema?.const,
       COMPANY_OS_RESULT_SCHEMA,

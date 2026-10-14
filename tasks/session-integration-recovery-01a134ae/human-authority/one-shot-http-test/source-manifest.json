@@ -1,0 +1,28 @@
+{
+  "schema": "company_os.human_authority_fixture_reconstruction.v1",
+  "status": "actual_pre_fix_human500_red_passed_as_expected; Green not run",
+  "canonical_runtime_source": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/checkout/scripts/company-os-integration-runtime.mjs",
+  "canonical_runtime_sha256": "5345791a7f3063fb85fccfbe13b0b744d42d9ad6572078e0b664bb5ea8f67763",
+  "history_source": "/Users/cno/.codex/sessions/2026/10/13/rollout-2026-10-13T06-45-55-01a134de-707d-78a2-a3aa-43e6a5bbdc36.jsonl",
+  "files": {
+    "probe.mjs": "d95853c15374c2513f269e26c8fb3d6d414e229c2c96b65b46e71e9ecb9c8bed",
+    "run-fixture.mjs": "0a1f2a253e41124cb64c9c874687b3531119928469235b5fabc0f149b52c101a",
+    "verify-one-shot.mjs": "6a06641600ed9beccc82f6043f699023aba91bd8cf2131dc4b1275fbbbc70741",
+    "verify-authority-sql.mjs": "519c0fce99b32dbd04f5e2cff0a962ee837b75627b4fd4bb505bbe4a4bd5debb"
+  },
+  "not_run": [
+    "Cargo",
+    "private cluster",
+    "public HTTP"
+  ],
+  "source_and_index_unchanged": true,
+  "adaptations": [
+    "durable paths and explicit recovered candidate",
+    "both known pre-fix binary hashes labeled red",
+    "copied already corrected canonical login/cleanup blocks",
+    "inactive device authorization fixture updates/restores paired revoked_at, respecting CHECK",
+    "exact private owned recovered 189918 artifact exception, realpath/UID/mode700/binary SHA verified; all operating paths remain refused",
+    "initial business authorization denial asserts exact existing governance receipt; does not claim task dispatch receipt",
+    "after joined Red, explicit evidence directory now segregates fresh/upgrade, matching wrapper receipt paths"
+  ]
+}

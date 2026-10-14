@@ -1,0 +1,24 @@
+--- build-driver-before-prelaunch-release-recheck.py
++++ prior-process-double.py
+@@ -10,18 +10,15 @@
+ import time
+ from datetime import datetime, timezone, timedelta
+ 
+-CANDIDATE = Path('/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout')
++CANDIDATE = Path('/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/candidate')
+ TARGET = CANDIDATE / 'target/company-os-commands'
+-OWNED = Path('/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding')
++OWNED = Path('/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior')
+ EXPECTED = 'b108ff48856cdc253a8b63774a7cf7fbe08f905b'
+ FLOOR = 1536 * 1024 * 1024
+ PACKAGES = {'hyper-stigmergy':'hsm_console', 'company-os-command-runner':'company-os-command-runner', 'company-os-provider-broker-cli':'company-os-provider-broker-cli', 'company-os-credentials':'company-os-credentials', 'company-os-provider-evidence-cli':'company-os-provider-evidence'}
+ assert sys.argv[1:] in [[], ['--cached'], ['--plan']]
+ cached = sys.argv[1:] == ['--cached']
+-commands = [['cargo', '+1.97.0', 'build', '--locked', '--offline']]
+-for package, binary in PACKAGES.items():
+-    commands[0] += ['-p', package, '--bin', binary]
+-commands += [['cargo', '+1.97.0', 'test', '--locked', '--offline', '-p', 'company-os-credentials', '--test', 'desktop_agent_binding', '--no-run']]
++commands = [['/opt/homebrew/opt/python@3.14/bin/python3.14', '/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/owned-process-double.py']]
+ if sys.argv[1:] == ['--plan']:
+     print(json.dumps({'source_root':str(CANDIDATE), 'tree':EXPECTED, 'target':str(TARGET), 'commands':commands, 'floor_bytes':FLOOR}, indent=2))
+     raise SystemExit(0)

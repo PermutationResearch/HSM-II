@@ -1,0 +1,11 @@
+--- production/company_auth.rs
++++ standalone/company_auth_source.rs
+@@ -22,7 +22,7 @@
+ use crate::admission_retry::{ReadinessPolicy, error_chain, send_admission};
+ 
+ #[cfg(target_os = "macos")]
+-mod device_refresh;
++#[path="/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs"] mod device_refresh;
+ 
+ const DEFAULT_API_BASE: &str = "http://127.0.0.1:3847";
+ const TASK_SCOPE: &str = "company_os:tasks";

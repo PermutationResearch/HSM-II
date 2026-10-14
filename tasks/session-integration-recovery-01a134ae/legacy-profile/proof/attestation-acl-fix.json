@@ -1,0 +1,30 @@
+{
+  "source_tree": "71604f588f86dd6be995d8c33518e9335e4d478e",
+  "previous_tree": "c4b9090e9a995b53f98a7e6fd8304e9f9750ed94",
+  "changed_sources": [
+    "crates/company-os-core/tests/legacy493_profile_rehearsal.rs",
+    "migrations/20261013120000__migration_history_attestation.sql"
+  ],
+  "checks": [
+    {
+      "name": "hooks",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/attestation-acl-hooks.log"
+    },
+    {
+      "name": "drift",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/attestation-acl-drift.log"
+    },
+    {
+      "name": "doctor",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/attestation-acl-doctor.log"
+    }
+  ],
+  "production_red": "proof/data-attempt1-runtime-ledger-grant",
+  "immutable_originals_unchanged": true,
+  "new_forward_unapplied": true,
+  "new_core_budget_seconds": 600,
+  "postgres": "held_until_new_core_join_and_disk_review"
+}

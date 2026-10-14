@@ -1,0 +1,47 @@
+{
+  "source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "target": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "commands": [
+    [
+      "cargo",
+      "+1.97.0",
+      "build",
+      "--locked",
+      "--offline",
+      "-p",
+      "hyper-stigmergy",
+      "--bin",
+      "hsm_console",
+      "-p",
+      "company-os-command-runner",
+      "--bin",
+      "company-os-command-runner",
+      "-p",
+      "company-os-provider-broker-cli",
+      "--bin",
+      "company-os-provider-broker-cli",
+      "-p",
+      "company-os-credentials",
+      "--bin",
+      "company-os-credentials",
+      "-p",
+      "company-os-provider-evidence-cli",
+      "--bin",
+      "company-os-provider-evidence"
+    ],
+    [
+      "cargo",
+      "+1.97.0",
+      "test",
+      "--locked",
+      "--offline",
+      "-p",
+      "company-os-credentials",
+      "--test",
+      "desktop_agent_binding",
+      "--no-run"
+    ]
+  ],
+  "floor_bytes": 524288000
+}

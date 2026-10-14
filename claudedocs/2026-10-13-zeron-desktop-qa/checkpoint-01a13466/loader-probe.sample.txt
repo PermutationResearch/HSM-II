@@ -1,0 +1,32 @@
+Analysis of sampling probe (pid 49188) every 1 millisecond
+Process:         probe [49188]
+Path:            /private/tmp/*/probe
+Load Address:    0x1023d0000
+Identifier:      probe
+Version:         ???
+Code Type:       ARM64
+Parent Process:  codex [67236]
+Target Type:     live task
+
+Date/Time:       2026-10-13 07:15:51.446 -0400
+Launch Time:     2026-10-13 07:04:35.075 -0400
+OS Version:      macOS 26.5.1 (25F80)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         96K
+Physical footprint (peak):  96K
+Idle exit:                  untracked
+----
+
+Call graph:
+    802 Thread_15633172: Main Thread   DispatchQueue_<multiple>
+      802 _dyld_start  (in dyld) + 0  [0x1023f09c0]
+
+Total number in stack (recursive counted multiple, when >=5):
+
+Sort by top of stack, same collapsed (when >= 5):
+        _dyld_start  (in dyld)        802
+
+Binary images description not available
+

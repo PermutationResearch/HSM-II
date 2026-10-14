@@ -5,6 +5,15 @@ and Zeron source; shared renderer and native document fixtures verified.
 Full native compilation passed; attended desktop proof remains pending.
 See [build and verification instructions](../../integrations/company-os-openui/README.md).
 
+Console v2 now adds server compilation to bounded component trees, validated
+generic forms, authenticated task/memory binding readback, actor-owned drafts,
+and submission into the existing governed Surface/AgentChat path. Draft
+persistence passed an isolated PostgreSQL restart/RLS proof. Browser checks use
+the real compiler and renderer with a mocked durable API. Native interactive
+submission and authenticated live-agent effect verification remain unverified.
+Apply the new input-state migration through deployment before enabling the
+interactive cohort.
+
 ## Outcome
 
 Use [Thesys OpenUI](https://github.com/thesysdev/openui) as the shared
@@ -135,5 +144,14 @@ their declarations being present. Refreshing the RPC source timestamp forced
 stale metadata to recompile. On 2026-10-08,
 `RUSTC_WRAPPER= cargo check -p zeron-rpc -p zeron-ui -p zeron-engine --offline`
 passed with existing warnings. No running desktop smoke or live model reply is
-claimed. Forms, Surface schema extensions, authenticated
-durable restart/replay, and governed interactions remain pending.
+claimed. This read-only evidence predates the Console v2 extension described
+above. Authenticated end-to-end live runtime restart/replay, governed agent
+effect verification remain outstanding. Native interactive controls now use a compiled host, engine credential bridge, durable Surface drafts, and governed thread resumption; the integrated desktop check and running desktop smoke must be recorded separately.
+
+Native v2 integration now includes streamed server compilation, tenant-grounded records, stable opaque sandbox hosts, saved run-surface forms, actor draft restoration, conflict/retry handling, and governed AgentChat obtain with visible reply. Agent authoring uses `company_os_openui` compile/read/publish and remains subject to confirmation and bound approvals.
+
+Verified in this session: shared OpenUI 21 tests; Console Markdown/security 16 tests; host/storage 11 tests; MCP public contract 7 tests; native document 3 Rust tests; the actual native compiled document in Chrome (draft restoration, edit preservation, queued form events, no network requests); native Rust 1.97 UI check and Rust 2024 formatting. Regression tests caught and fixed host bridge insertion inside encoded child JSON and the form authority bypass. Native app interaction, live provider effects, production migration, and installed-app release are not claimed. Accepted queue state is durable; native pending retry identity is memory-only and does not automatically resume after app restart.
+
+Final root runtime integration gate passed: `RUSTC_WRAPPER= bash scripts/cargo-reliable.sh check --lib`. Root scoped hooks passed merge/case/large-file/JSON/shellcheck/secrets/rustfmt/Console lint; YAML/TOML/Python checks skipped because no applicable scoped files. Native Rust 2024 formatting passed separately: the existing staged-file wrapper misdetects inherited `edition.workspace` as 2021 and rejects valid native let chains; recorded a secret-free papercut without changing hook policy. Final drift guard passed TypeScript safety (780 files, 11 strict configurations) with existing unrelated generated-file/onboarding warnings. Shared-tree doctor reported zero fatal issues and one untracked migration warning; no shared database migration was applied.
+
+Final native engine RPC tests rebuilt restored production bytes and passed 3/3 (authenticated company-scoped compile, company override refusal, conflict/retry identity). Combined focused suites above cover 62 passing tests. The separate native guard red-proof rebuild timed out after 300 seconds before tests ran; this is not red evidence. Production source was restored exactly, no compiler remained orphaned, and final green tests passed. The queued-state timing regression was demonstrated red against the old native document (`Saved` replaced `Edited`), then green against the fixed actual document. Final native check after that fix passed.

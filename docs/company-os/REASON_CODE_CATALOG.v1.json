@@ -46,6 +46,13 @@
       ],
       "literal": "active_leases",
       "context": "reason_code"
+    },
+    {
+      "name": "extension_package_binding_codes",
+      "kind": "rust_reason_code_assignments",
+      "sources": [
+        "src/company_os/extension_trust.rs"
+      ]
     }
   ],
   "codes": [
@@ -425,6 +432,24 @@
       "emitter": "rust_reason_code_assignments",
       "owner": "evidence-verifier",
       "remediation": "No action; retain the evidence and verifier references.",
+      "retryable": false
+    },
+    {
+      "code": "extension_package_digest_missing",
+      "match": "exact",
+      "meaning": "Signed extension admission was refused because the manifest does not declare metadata.digest, so the signature does not identify any package.",
+      "emitter": "extension_package_binding_codes",
+      "owner": "extension-trust",
+      "remediation": "Rebuild the manifest with metadata.digest set to the package's sha256 digest, re-sign it, and resubmit.",
+      "retryable": false
+    },
+    {
+      "code": "extension_package_digest_mismatch",
+      "match": "exact",
+      "meaning": "Signed extension admission was refused because artifactDigest differs from the signed manifest metadata.digest.",
+      "emitter": "extension_package_binding_codes",
+      "owner": "extension-trust",
+      "remediation": "Admit the exact package the publisher signed, or obtain a manifest signed for this package digest.",
       "retryable": false
     },
     {

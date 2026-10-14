@@ -22,6 +22,21 @@ Every venue's quote math is verified exact against Jupiter's router on live pool
 
 Requires Rust 1.90+. Run these from the repository root; the binary builds into the repo's shared `target/`.
 
+Before the first offline build, populate Cargo's cache with the locked dependencies:
+
+```sh
+bash scripts/cargo-reliable.sh fetch --manifest-path tools/perps-arb-scanner/Cargo.toml --locked
+bash scripts/cargo-reliable.sh test --manifest-path tools/perps-arb-scanner/Cargo.toml --locked --offline
+```
+
+Meteora's `commons` crate is pinned to SDK commit
+`576919e3e4368e542c402f000b4264724f7f23ec`. An offline checkout error means
+Cargo lacks that source locally; run the online fetch command rather than changing
+the revision or regenerating the lockfile. The repository wrapper handles the
+sandbox compiler wrapper and enforces a free-disk-space floor. If the internal
+disk is tight, set `HSM_CARGO_TARGET_DIR` to a build directory on a volume with
+sufficient space before running the test command.
+
 Without `--lanes`, the CLI starts the same read-only lanes as the deploy bundle: LST carry, Robinhood Chain stocks, Solana atomic routes, and Backpack↔Meteora. Hyperliquid market making stays opt-in because its strategy snapshots come from a simulated paper model.
 
 ```sh
@@ -341,3 +356,71 @@ The executor's creation code is embedded from `contracts/artifacts/PoolArbExecut
 - The Solana lane polls Meteora state over HTTP and does not subscribe to account notifications. DAMM V2 is disabled.
 - Signals are estimates at observation time, not fills.
 - **Eligibility:** Robinhood stock tokens are not offered to US persons and are restricted in Canada, the UK, and Switzerland. Hyperliquid/trade.xyz, xStocks, and Backpack equities have their own restrictions. Reading public prices is unaffected. Confirm eligibility with counsel before trading. See `docs/research/2026-09-30-robinhood-chain-stock-arb-routes.md`.
+
+## Phoenix historical research (solos-data)
+
+Optional historical activity is available at `GET /v1/history/phoenix`, the MCP
+`phoenix_history` tool, and the dashboard overview. It does not add a live Phoenix
+trading lane. [solos-data](https://github.com/GuiBibeau/solos-data) runs separately;
+Radar needs only a summary file, no collector credentials or DuckDB dependency.
+
+1. Set up solos-data's collector/decoder using its upstream instructions. Pin and
+   verify the upstream revision you deploy. Its registered-file query reader owns
+   correction deduplication and reader leases; do not glob its Parquet files.
+2. Export from the solos-data checkout (so its default config resolves). Pass the
+   decoder command as separate arguments after `--`:
+
+   ```sh
+   export SOLOS_DATA_DECODED_DIR=/absolute/path/data/phoenix_decoded/v1
+   python3 /absolute/path/HSM-II/tools/perps-arb-scanner/scripts/export-phoenix-history.py \
+     --output /absolute/path/phoenix-history.json -- solos-data decoder
+   # Node implementation alternative: -- node src/decode/cli.ts
+   ```
+
+3. Start Radar with `ARB_RADAR_PHOENIX_HISTORY=/absolute/path/phoenix-history.json`.
+   For Docker, mount the containing directory read-only into Radar (not just the
+   file, since exports replace it atomically) and set the container path in its
+   environment. Re-export periodically using your scheduler; failed exports leave
+   the last good snapshot intact. No collector is started automatically.
+
+The export covers all collected history: committed fill counts and funding
+settlement counts by asset, transaction counts by decode status, and quarantined
+payload counts. Counts remain decimal strings; slots and block times describe the
+observed coverage, not certified gap-free history. Funding rows are **payments,
+not market funding rates**. No USD volume, reconstructed book, executable spread
+or carry APY is inferred. A quarantined transaction may still contain decoded
+instructions; inspect decode statuses before treating its activity as complete.
+
+Responses distinguish `not_configured`, `unavailable`, `available` and `stale`.
+An export older than 15 minutes is stale. A freshly exported old dataset can be
+`available`: export age is not source freshness. Inspect `catalog_at`, upstream
+`acceptance`, decoder version and each metric's source times. Backfill and
+independent validation remain upstream limitations. Empty data is not zero market
+activity. REST uses the existing read scope; MCP uses the existing MCP scope.
+Exports are bounded to 1000 summary rows and 1 MiB, and queries time out after
+120 seconds. The HTTP service runs no external commands and accepts no SQL.
+
+Adapter checks: `python3 tools/perps-arb-scanner/scripts/test_phoenix_history.py`
+and `cargo test --manifest-path tools/perps-arb-scanner/Cargo.toml phoenix_history`.
+
+### Dashboard signal recovery
+
+The signal tape refreshes over REST every five seconds, including with a read-only
+API key. Stream connections and server `lagged` notifications also trigger a
+snapshot refresh. Recovery merges observations received during the request,
+orders them newest first, and removes duplicate route/timestamp observations.
+A denied stream waits for credentials to change; REST polling continues. Only
+successful `text/event-stream` responses are interpreted as observations.
+Regression checks: `node --test tools/perps-arb-scanner/scripts/dashboard-stream.test.mjs`.
+
+### Source outages
+
+Each lending refresh withdraws previous `loop:*` estimates and replaces the
+market set, including when the refreshed set is empty. Failed venues therefore
+stop contributing APY/capacity estimates; recovered markets are recomputed on
+the next tick. Other strategy families are preserved.
+
+Hyperliquid paper market-making snapshots report `stale_book` or `no_book` with
+degraded feed health and no current edge/capacity when book data is unavailable.
+Book timestamp and age are explicit inputs. Markout horizons missed during an
+outage are omitted instead of being measured using an old or recovery price.

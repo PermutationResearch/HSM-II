@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
@@ -23,12 +23,13 @@ use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
-    tungstenite::{Message, client::IntoClientRequest, http::header::AUTHORIZATION},
+    connect_async,
+    tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message},
+    MaybeTlsStream, WebSocketStream,
 };
 use tracing::{error, info};
 
-use super::{Tool, ToolOutput, object_schema};
+use super::{object_schema, Tool, ToolOutput};
 use crate::tools::security::validate_outbound_url;
 
 // ── Last session (reuse when models omit session_id) ───────────────────────
@@ -2260,12 +2261,12 @@ impl Default for BrowserWebMcpCallTool {
 mod tests {
     use super::*;
     use axum::{
-        Json, Router,
-        body::{Body, to_bytes},
+        body::{to_bytes, Body},
         extract::State,
         http::{Request, StatusCode},
         response::{IntoResponse, Response},
         routing::{any, post},
+        Json, Router,
     };
     use serde_json::json;
     use std::sync::{Arc, Mutex};
@@ -2493,12 +2494,10 @@ mod tests {
             .execute(json!({ "session_id": session_id }))
             .await;
         assert!(!close_failure.success);
-        assert!(
-            close_failure
-                .error
-                .unwrap_or_default()
-                .contains("fixture close failure")
-        );
+        assert!(close_failure
+            .error
+            .unwrap_or_default()
+            .contains("fixture close failure"));
 
         server.abort();
     }
@@ -2579,12 +2578,10 @@ mod tests {
             .close_session(&session.id)
             .await
             .expect("repeat Kitesurf close is idempotent");
-        assert!(
-            client
-                .execute_cdp(&session.id, "Runtime.enable", json!({}))
-                .await
-                .is_err()
-        );
+        assert!(client
+            .execute_cdp(&session.id, "Runtime.enable", json!({}))
+            .await
+            .is_err());
         server.await.expect("fixture server");
     }
 }

@@ -1,0 +1,261 @@
+{
+  "schema": "papercut.reviewed-port.v1",
+  "commits_created": [],
+  "migration_operating_applied": false,
+  "migration_evidence": "Only isolated task-owned PostgreSQL cluster; full fresh/upgrade application replay pending. Integrator must assign collision-free forward version after its actual candidate head; do not rename shared source or an applied migration.",
+  "source_freeze": true,
+  "paths": [
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "src/company_os/http_ops.rs",
+      "head_blob": "eeec905fa184b734dfaf883a0ac14ed1779f1cf0",
+      "index_blob": "75a329aa0f57c2688e10bbae5cd34c677705952d",
+      "working_sha256": "0774f99847a50e0b56c7cc3c19fe28e2eadc8b509ef84ccb1c7ef7c4a9548a87",
+      "patch_sha256": "437df3d52a3b9580bd638519b4555a5b84f67e51f302a51842d0bb5e142b832e",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "src/company_os/http_tasks.rs",
+      "head_blob": "9d216596bcfff11b583658afab8ca3dc57991644",
+      "index_blob": "27ac048c4bf4854800de5670f129cf3a56db1aef",
+      "working_sha256": "3a929415e08aaa55c0023d2953d30081d8c4209449d494a5c5cedaba2e03d9b4",
+      "patch_sha256": "cfa572c06f31d51dc9c700bd1ef3513b6ddf7a5e56937c5939d94644ffeff154",
+      "excluded": [
+        "Other-session desktop assignment hunk",
+        "Other-session desktop assignment hunk"
+      ],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/company-os-mutation-auth-inventory.mjs",
+      "head_blob": "6279e87775e51369cf90e71310079fbf49da3335",
+      "index_blob": "6279e87775e51369cf90e71310079fbf49da3335",
+      "working_sha256": "353a55af8a4649dc4ae80f63a4e19324bbe595d7950d0dc9af602263bed2bcb5",
+      "patch_sha256": "954539bb8ef97d3008e46307be7378de8468d73ee0ceb898a25bee59bbf69bab",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/company-os-mutation-auth-inventory.test.mjs",
+      "head_blob": "5eef484b038e114cb662664da47fe1cda214ee1f",
+      "index_blob": "5eef484b038e114cb662664da47fe1cda214ee1f",
+      "working_sha256": "b9526a7e2637e7ec4516f738b7bdcca0648803239068e178a42334d357088d82",
+      "patch_sha256": "8627f80cc968ff3c9f8e5a563dcf85a6606be082c1119766d58921295c510757",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/company-os-run-capability-keygen.mjs",
+      "head_blob": "e284dd6cee7aee4a9be87df9768330799790791d",
+      "index_blob": "e284dd6cee7aee4a9be87df9768330799790791d",
+      "working_sha256": "e15d250d96ee4c90e292a9df2ac6984f78604c1070ee708be9ceabaa4a05e29a",
+      "patch_sha256": "72470b36f8e925f943371b727c187eaa079492e4e01a7d8a05476a2965798280",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/company-os-run-capability-keygen.test.mjs",
+      "head_blob": null,
+      "index_blob": null,
+      "working_sha256": "3aeda3d50a854df3e2b3ee2c8e1d7d8815c7696febfdbecf9469c8f95417aa96",
+      "patch_sha256": "91610bb75ec3d36e114716b1844dfb8ddaefca2eb6ec5393e873cb0fb2aa9e8a",
+      "excluded": [],
+      "baseline": "new file",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/sync-br-bv-company-os.mjs",
+      "head_blob": "c190e98028e8006e745895ccbeae45499ff04705",
+      "index_blob": "c190e98028e8006e745895ccbeae45499ff04705",
+      "working_sha256": "297756c9cc1f59893416af35b42dff7da229f9ab54c753613aa65eef50c5a66f",
+      "patch_sha256": "fdc5982c61873bfe0bb0b48507387dde54f5c1456dc97bab49d2240dbe0d0474",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/sync-br-bv-binding.test.mjs",
+      "head_blob": null,
+      "index_blob": null,
+      "working_sha256": "e76047b3412555d460528a0ee6e4e208e34f10b70d921fad8621e10d71c4a6cd",
+      "patch_sha256": "33b6b8dfa14c6142f99771160c742f4248f1d64da428fe115407f8458aa91163",
+      "excluded": [],
+      "baseline": "new file",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/runtime-inventory-contract.mjs",
+      "head_blob": "792ec77dfb0020ece74078bf953d1795a87f709c",
+      "index_blob": "792ec77dfb0020ece74078bf953d1795a87f709c",
+      "working_sha256": "f54afb4894ac0ad27511b2eec7b13ff517e98de3c187a5244256f3a63d851785",
+      "patch_sha256": "4460890c63d85fe62df0c663f02a3ce0c776916474e5a95b756e09c058aa8b0b",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/lib/runtime-inventory-checks.mjs",
+      "head_blob": null,
+      "index_blob": null,
+      "working_sha256": "5d593e3f47b87d1acbbba7f130a493b01d9808399db9024c293dde299fc58b09",
+      "patch_sha256": "743069c8ca50827e9f1724cde3d4dc7eb799a6f63410833f361ed384e3dfce87",
+      "excluded": [],
+      "baseline": "new file",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "scripts/runtime-inventory-checks.test.mjs",
+      "head_blob": null,
+      "index_blob": null,
+      "working_sha256": "fc5ec44b2ab6b0a6257ced0ce8eab7daa25cea9ced8592f5e75102958de02b5d",
+      "patch_sha256": "c5c895e9bf3d44c7d9ebb634380f89ec15d971e7957570a09019c7ed2efef877",
+      "excluded": [],
+      "baseline": "new file",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "config/company-os-mutation-auth-classifications.json",
+      "head_blob": "adafdeb9c4d086ba3868b43b3b5f3b59d1ab1413",
+      "index_blob": "adafdeb9c4d086ba3868b43b3b5f3b59d1ab1413",
+      "working_sha256": "66dc79fd76716d5a809fb569fae508217c4e2e2adb997cc814cbf5dc1a825593",
+      "patch_sha256": "f03114927d42bbabbb7396e11c5b7e6c44a6ee54ffeaac19554faad375c3ce9a",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "docs/company-os/RUNTIME_INVENTORY.json",
+      "head_blob": "e52767150587603abe23c2d3c572fb616c3bdcd9",
+      "index_blob": "e52767150587603abe23c2d3c572fb616c3bdcd9",
+      "working_sha256": "3f2dd90407f206e823173e8bee7d2d4ecaa351148c754d270c2e6d55aade45a9",
+      "patch_sha256": "a3dcc602639415cf3322b6fb76a7a38e3b0ba1fcd0e17d7295c44e4351da0b63",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "docs/company-os/BINARY_CONSOLIDATION_CATALOG.json",
+      "head_blob": "91a899a1b0e9d5b1651acd8eb1e7386abb2890c2",
+      "index_blob": "91a899a1b0e9d5b1651acd8eb1e7386abb2890c2",
+      "working_sha256": "f547f0f0956fd7d95855201dcb7ff8938385ec8f2ade82b355275a87ab8c1cd3",
+      "patch_sha256": "f732ab1d4850ce27b74e62c95d4a4f97680945aef6bd4dd9399c913c56a758c4",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "root",
+      "head_commit": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+      "path": "migrations/20261013020000__human_principal_discovery_parity.sql",
+      "head_blob": null,
+      "index_blob": null,
+      "working_sha256": "71395d60b5d7a07a3b3af21f5efb5db0782a26387b04df7c7bfdbfe0e153e7bf",
+      "patch_sha256": "5ee4a4676fb6d34a575d93b5d9d61e9a7a95f7c071e6b3f12537f59c5ab64518",
+      "excluded": [],
+      "baseline": "new file",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "native",
+      "head_commit": "154fd57be053111c59d7f13568e1f2fd4b74d2f6",
+      "path": "crates/harness/src/pi/mod.rs",
+      "head_blob": "1cd3d0bc9ca3f443a19042aa500205170588ec84",
+      "index_blob": "1cd3d0bc9ca3f443a19042aa500205170588ec84",
+      "working_sha256": "bf7fb2f5ae5ec061752ebad102931ad9f524fdb7311c2393fa441e7dac869f63",
+      "patch_sha256": "88b62e85ac811cac77df8fd3787f226c601aa2941fe2e00d4ada2b3bbe447edf",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "native",
+      "head_commit": "154fd57be053111c59d7f13568e1f2fd4b74d2f6",
+      "path": "crates/harness/tests/pi_rpc.rs",
+      "head_blob": "ab9b5d7ea302cdf7e80b6d0899940d523e07db0a",
+      "index_blob": "ab9b5d7ea302cdf7e80b6d0899940d523e07db0a",
+      "working_sha256": "d6c7a8a86f7600a1829897338ac9a4390faa28a233f4048d5f260300fa63332e",
+      "patch_sha256": "862ad551e7f1e664d00b6b6b95df597734d968c8a49d4fc688409a1455407e56",
+      "excluded": [
+        "Pre-existing other-session execution_ceiling fixture field; port depends on candidate already having it"
+      ],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    },
+    {
+      "repository": "native",
+      "head_commit": "154fd57be053111c59d7f13568e1f2fd4b74d2f6",
+      "path": "crates/harness/tests/fixtures/pi_rpc.rs",
+      "head_blob": "1f7d151cd82630081a9ab7715d798a4ac6ce73e9",
+      "index_blob": "1f7d151cd82630081a9ab7715d798a4ac6ce73e9",
+      "working_sha256": "bc85ef75333e96a0909bb480c035aaeb3881f97c79a8ccfa834f241a47aa73f1",
+      "patch_sha256": "76907cab5f6aa3570c1683df362723d3ae5297db826fd1ab537c3f046ab76c38",
+      "excluded": [],
+      "baseline": "index",
+      "review_limit": "HEAD/index may contain other sessions' prerequisite work. Working-file digest includes excluded hunks where noted; patch after-index hash is informational, not an ownership assertion."
+    }
+  ],
+  "proof": {
+    "pi": {
+      "baseline_pass": 18,
+      "baseline_fail": 4,
+      "fixed_pass": 22,
+      "fixed_fail": 0
+    },
+    "mutation_tests": {
+      "pass": 43,
+      "fail": 0
+    },
+    "postgresql_projection": {
+      "before_fail": 10,
+      "after_pass": 27
+    },
+    "human_discovery": {
+      "pass": 129,
+      "scope": "tiny baseline/fresh-function/upgrade-function fixture"
+    },
+    "root_semantic": "Stopped/joined at integration owner's requested hold; not passed"
+  },
+  "artifacts": [
+    {
+      "path": "root-index.patch",
+      "sha256": "8b7fb0bfbdf6338f065a0ba589315ad9e8134b086448561c994768630555f646"
+    },
+    {
+      "path": "native-index.patch",
+      "sha256": "da852fccded4b200c84fb33e681caa9ca96093ac511f5e3e68695a64ff4dd345"
+    }
+  ]
+}

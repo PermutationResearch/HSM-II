@@ -1121,6 +1121,8 @@ fn tool_discovery_score(
     tool_key: &str,
     display_name: &str,
     description: Option<&str>,
+    schema: &Value,
+    meta: &Value,
 ) -> i32 {
     fn tokens(value: &str) -> std::collections::HashSet<String> {
         const STOP_WORDS: &[&str] = &[
@@ -1142,10 +1144,18 @@ fn tool_discovery_score(
     let key = tool_key.to_ascii_lowercase();
     let name = display_name.to_ascii_lowercase();
     let description = description.unwrap_or_default().to_ascii_lowercase();
+    let capability_text = meta
+        .get("capabilities")
+        .map(Value::to_string)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let schema_text = schema.to_string().to_ascii_lowercase();
     let query_tokens = tokens(&query);
     let key_tokens = tokens(&key);
     let name_tokens = tokens(&name);
     let description_tokens = tokens(&description);
+    let capability_tokens = tokens(&capability_text);
+    let schema_tokens = tokens(&schema_text);
 
     let mut score = 0;
     if key.contains(&query) {
@@ -1156,6 +1166,9 @@ fn tool_discovery_score(
     }
     if description.contains(&query) {
         score += 3;
+    }
+    if capability_text.contains(&query) {
+        score += 8;
     }
 
     for token in &query_tokens {
@@ -1168,6 +1181,12 @@ fn tool_discovery_score(
         if description_tokens.contains(token) {
             score += 1;
         }
+        if capability_tokens.contains(token) {
+            score += 5;
+        }
+        if schema_tokens.contains(token) {
+            score += 2;
+        }
     }
 
     const MAIL_ALIASES: &[&str] = &["email", "mail", "microsoft", "m365", "office365", "outlook"];
@@ -1178,6 +1197,8 @@ fn tool_discovery_score(
         key_tokens.contains(*alias)
             || name_tokens.contains(*alias)
             || description_tokens.contains(*alias)
+            || capability_tokens.contains(*alias)
+            || schema_tokens.contains(*alias)
     });
     if query_is_about_mail && tool_is_about_mail {
         score += 10;
@@ -1269,6 +1290,8 @@ async fn discover_tools(
                     &r.tool_key,
                     &r.display_name,
                     r.description.as_deref(),
+                    &r.schema.0,
+                    &r.meta.0,
                 ),
                 r,
             )
@@ -1284,6 +1307,10 @@ async fn discover_tools(
                 "tool_key": r.tool_key,
                 "display_name": r.display_name,
                 "description": r.description,
+                "capabilities": r.meta.0.get("capabilities").cloned().unwrap_or_else(|| json!([])),
+                "input_schema": r.schema.0,
+                "cost": r.meta.0.get("cost").cloned().unwrap_or(Value::Null),
+                "cost_status": if r.meta.0.get("cost").is_some_and(|cost| !cost.is_null()) { "declared" } else { "not_declared" },
                 "score": score
             })
         })
@@ -3008,6 +3035,13 @@ mod tests {
         assert_eq!(executions().await, 0, "no claim before a human decides");
         let approval_key = pending.1 .0["approval_key"].as_str().unwrap().to_string();
 
+        let human = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "operator:alice",
+            "owner",
+        )
+        .await;
         let mut tx = pool.begin().await.unwrap();
         super::super::tool_call_approvals::decide_tool_call_approval_tx(
             &mut tx,
@@ -3016,7 +3050,7 @@ mod tests {
             "operator:alice",
             "approve",
             None,
-            &json!({}),
+            &human.governance,
         )
         .await
         .expect("a person approves");

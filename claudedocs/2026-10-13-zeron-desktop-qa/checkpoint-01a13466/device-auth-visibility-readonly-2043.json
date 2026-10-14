@@ -1,0 +1,40 @@
+{
+  "rls": [
+    {
+      "table": "governance_events",
+      "forced": false,
+      "enabled": false
+    },
+    {
+      "table": "human_identities",
+      "forced": false,
+      "enabled": false
+    },
+    {
+      "table": "human_devices",
+      "forced": false,
+      "enabled": false
+    },
+    {
+      "table": "company_human_memberships",
+      "forced": false,
+      "enabled": false
+    },
+    {
+      "table": "company_device_authorizations",
+      "forced": false,
+      "enabled": false
+    }
+  ],
+  "role": "hsm_company_runtime",
+  "login": "company_runtime_login",
+  "readOnly": "on",
+  "observedAt": "2026-10-13T16:42:55.791863-04:00",
+  "companyVisible": 1,
+  "hostClockSkewSeconds": 0.199867,
+  "companyMembershipCount": 3,
+  "globalHumanDeviceCount": 9,
+  "globalHumanIdentityCount": 9,
+  "companyGovernanceEventCount": 45393,
+  "companyDeviceAuthorizationCount": 3
+}

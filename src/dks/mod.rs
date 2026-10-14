@@ -215,8 +215,6 @@ impl DKSSystem {
     pub fn population(&self) -> &Population {
         &self.population
     }
-
-
 }
 
 /// Result of a single DKS tick/generation
@@ -258,7 +256,6 @@ fn finite_non_negative(value: f64) -> f64 {
         0.0
     }
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,18 @@
+//! Read-only operational evidence; acceptance or builder text never counts as a repair.
+use super::*;
+pub(super) async fn metrics(
+    State(st): State<ConsoleState>,
+    Path(c): Path<Uuid>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = read_tx(pool(&st)?, c, &h).await?;
+    let intake:Value=sqlx::query_scalar("SELECT jsonb_build_object('pending',count(*) FILTER(WHERE disposition='pending'),'oldest_pending_seconds',COALESCE(extract(epoch FROM now()-min(created_at) FILTER(WHERE disposition='pending')),0),'needs_triage',count(*) FILTER(WHERE disposition IN ('needs_triage','expression_triage','context_unavailable')),'unenrolled',count(*) FILTER(WHERE disposition='beads_not_enrolled')) FROM company_world_repair_intake WHERE company_id=$1").bind(c).fetch_one(&mut *tx).await.map_err(db)?;
+    let episodes:Value=sqlx::query_scalar("SELECT jsonb_build_object('total',count(*),'repeated_occurrences',COALESCE(sum(occurrence_count-1),0),'awaiting_human',count(*) FILTER(WHERE stage='awaiting_human'),'oldest_review_seconds',COALESCE(extract(epoch FROM now()-min(updated_at) FILTER(WHERE stage='awaiting_human')),0),'verification_failed',count(*) FILTER(WHERE stage='verification_failed'),'reconciliation_required',count(*) FILTER(WHERE stage='reconciliation_required'),'reviewed_disposition',count(*) FILTER(WHERE stage='disposition'),'verified_settled',count(*) FILTER(WHERE t.state IN ('done','closed') AND e.verifier_run_id=t.terminal_run_id AND company_world_repair_closeable(e.company_id,e.task_id,e.verifier_run_id)),'mean_repair_seconds',avg(extract(epoch FROM t.updated_at-e.created_at)) FILTER(WHERE t.state IN ('done','closed') AND e.verifier_run_id=t.terminal_run_id AND company_world_repair_closeable(e.company_id,e.task_id,e.verifier_run_id))) FROM company_world_repair_episodes e LEFT JOIN tasks t ON t.company_id=e.company_id AND t.id=e.task_id WHERE e.company_id=$1").bind(c).fetch_one(&mut *tx).await.map_err(db)?;
+    let publications:Value=sqlx::query_scalar("SELECT jsonb_build_object('ambiguous',count(*) FILTER(WHERE status='ambiguous'),'pending',count(*) FILTER(WHERE status='pending')) FROM company_world_repair_publications WHERE company_id=$1").bind(c).fetch_one(&mut *tx).await.map_err(db)?;
+    let builders:Value=sqlx::query_scalar("SELECT jsonb_build_object('attempts',count(*),'running',count(*) FILTER(WHERE r.status='running'),'failed',count(*) FILTER(WHERE r.status='error')) FROM agent_runs r JOIN company_world_repair_episodes e ON e.company_id=r.company_id AND e.task_id=r.task_id WHERE r.company_id=$1 AND COALESCE(r.meta->>'execution_backend','')<>'world_verifier'").bind(c).fetch_one(&mut *tx).await.map_err(db)?;
+    let spend:Value=sqlx::query_scalar("SELECT jsonb_build_object('usd',COALESCE(sum(s.amount) FILTER(WHERE s.unit='usd'),0),'receipts',count(*),'runs_with_spend',count(DISTINCT s.run_id)) FROM spend_events s JOIN agent_runs r ON r.company_id=s.company_id AND r.id=s.run_id JOIN company_world_repair_episodes e ON e.company_id=r.company_id AND e.task_id=r.task_id WHERE s.company_id=$1 AND COALESCE(r.meta->>'execution_backend','')<>'world_verifier'").bind(c).fetch_one(&mut *tx).await.map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(Json(
+        json!({"schema":"company_os.world_repair_metrics.v1","intake":intake,"episodes":episodes,"publications":publications,"builders":builders,"spend":spend,"actionable_alerts":{"publication_ambiguous":publications["ambiguous"].as_i64().unwrap_or(0)>0,"reconciliation_required":episodes["reconciliation_required"].as_i64().unwrap_or(0)>0,"verification_failed":episodes["verification_failed"].as_i64().unwrap_or(0)>0}}),
+    ))
+}

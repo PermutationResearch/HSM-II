@@ -23,7 +23,7 @@ export const OPERATOR_ETHOS = {
   railChatReminder:
     "Same spine everywhere: chat steers work; the ledger records truth; edge humans only where policy or Sentinel requires it.",
 
-  quickStartTitle: "One seamless operating loop",
+  quickStartTitle: "Choose a goal. Move it forward. Review the result.",
 
   /** Strategic moat — short; dashboard hero under title */
   strategicMoatBlurb:
@@ -31,19 +31,19 @@ export const OPERATOR_ETHOS = {
 
   /** Hands-on bridge — how the console delivers that without extra layers */
   quickStartLead:
-    "No separate “AI silo”: pick your company, run Issues and agents from one workspace, and enforce human judgment only where you wire Approvals and Sentinel. Guardrails and roster live under your control.",
+    "Start with a result that matters to you. Your brief, priorities, and decisions guide the work; tasks and evidence show what happened and what still needs your judgment.",
 
-  step1Title: "Pick the company you’re running",
+  step1Title: "Choose what matters",
   step1Body:
-    "The header selector is the boundary: agents, tasks, and memory you see are the live record for that business only.",
+    "Define the outcome, why it matters, and what would make the work useful.",
 
-  step2Title: "Composition through Issues",
+  step2Title: "Move the work forward",
   step2Body:
-    "create and move work here — status, assignees, and DRIs stay on the record; agents pull from the same graph.",
+    "Create work, choose an owner, and adjust priorities. Your choices stay connected to the task.",
 
-  step3Title: "Humans at the edge",
+  step3Title: "Review what changed",
   step3Body:
-    "where required sign-offs land before agents continue. Sentinel highlights runs to review for security or policy.",
+    "Inspect results and evidence before deciding your next step. Handle required approvals as work progresses.",
 
   rosterFooterHint:
     "You choose the agent; chat ties back to your tasks. No duplicate coordination layer above the ledger.",

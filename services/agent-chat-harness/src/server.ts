@@ -1,3 +1,4 @@
+import { sessionStorageStatus, warnLegacySessions } from './session_storage.js';
 /**
  * HTTP harness for Company OS agent-chat — mirrors **`services/claude-harness/src/server.ts`** layout:
  * **`POST /run`**, **`GET /sessions`**, **`GET /sessions/.../history`**,
@@ -227,8 +228,7 @@ export function startServer(): http.Server {
             process.env['HSM_AGENT_CHAT_WEB_BASE'] ??
             process.env['NEXT_URL'] ??
             'http://127.0.0.1:3050',
-          session_dir:
-            process.env['HSM_AGENT_CHAT_HARNESS_SESSION_DIR'] ?? '.hsmii/agent-chat-harness-sessions',
+          ...sessionStorageStatus(),
           meta_harness_force_worker_hint:
             'Set HSM_META_HARNESS_FORCE_WORKER=1 on Next meta-harness clients (default in evaluate_turn.py)',
           endpoints: {
@@ -255,6 +255,7 @@ export function startServer(): http.Server {
   });
 
   server.listen(PORT, HOST, () => {
+    warnLegacySessions();
     console.log(`[agent-chat-harness] listening on http://${HOST}:${PORT}  (pid ${process.pid})`);
     console.log(`[agent-chat-harness] POST /run → proxies ${process.env['HSM_COMPANY_CONSOLE_URL'] ?? 'http://127.0.0.1:3050'}/api/agent-chat-reply/stream`);
   });

@@ -1,0 +1,33 @@
+{
+  "schema": "zeron.synthetic_sole_forward_driver.v1",
+  "source": "/Users/cno/hyper-stigmergic-morphogenesisII/scripts/company-os-integration-postgres.mjs",
+  "sourceSha256": "5a0c850021796ead9836414525d2f3ef6c89779da320340dd209682bae0a8aa2",
+  "driverSha256": "5bbe39cec9d1ce8fd406302042f31ed8a504d71b57b42b8ad3247c7f8ff92f3f",
+  "changedSeam": "only apply(upgrade migrations, integration_upgrade, pending)",
+  "candidate": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5",
+  "expectedTree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "checks": "/private/tmp/zeron-candidate-api-acceptance-01a13466/checks-C7.json",
+  "checksSha256": "bac11425cc5bbb3c7ef27c16f28d5a6626683238cfebf63f538995c7be25f946",
+  "soleForwardSqlSha256": "5cf92b82bda78384d15fae4b0517f49941f694951e1e1c9d390122cd4dd97bd4",
+  "fixedSubstitutions": [
+    "operating database→integration_upgrade",
+    "operating port5432→generated private high port"
+  ],
+  "login": "company_migration_login created by original synthetic role bootstrap (unchanged name)",
+  "preserved": [
+    "493 baseline checksum guard",
+    "raw forward SQL bytes",
+    "SQLx advisory/ledger locks",
+    "SQLx ledger bookkeeping",
+    "all7 standard checks",
+    "fresh schema apply",
+    "role bootstrap",
+    "private generated credentials",
+    "cleanup lifecycle"
+  ],
+  "clusterStarted": false,
+  "operatingStateTouched": false,
+  "apiFixture": "/private/tmp/zeron-candidate-api-acceptance-01a13466/private-candidate-api.mjs",
+  "apiFixtureSha256": "b8e307e9fafebadcde45e39cb7d5df88d702161d34e17938b490d000579c8346",
+  "apiFixtureRepair": "Mac portable X_OK detector and host(inet_server_addr()) exact IP probes only; original92645/3239 retained by admission"
+}

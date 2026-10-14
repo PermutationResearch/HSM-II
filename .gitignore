@@ -294,3 +294,5 @@ backups/
 /life/
 :memory:.ses
 *.ses
+# Pinned EffectCraft web distribution, installed by console startup/build.
+web/company-console/public/vendor/effectcraft/

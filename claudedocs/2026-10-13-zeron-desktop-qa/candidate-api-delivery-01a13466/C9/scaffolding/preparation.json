@@ -1,0 +1,39 @@
+{
+  "schema": "hsm.private_candidate_C9_scaffolding.v1",
+  "status": "sealed_supported_gates_execution_held",
+  "source_commit": "8882846e1b279f7003ed923119984f1069cb9ba9",
+  "source_tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "check_count": 8,
+  "all_existing_checks_retained": true,
+  "candidate_output_replaced": true,
+  "compiler_PG_or_operating_mutations": false,
+  "authoritative_packet": {
+    "Papercut_helper_sha256": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+    "one_shot_helper_sha256": "707a5347f2ebf8845a06544faebb28c941d5d34d6d929ae54af2a39d239ebae1",
+    "reviewed_one_shot_manifest_sha256": "69d2b03f4ca1b861f6c431cf794670ebdbf93e2c11f1ff870f625a91ac5b29b2",
+    "observed_updated_manifest_sha256": "16c06f54f354dbbe986ef24092b4f54b42b717b5494de1ca3c0c1273805e60b1",
+    "updated_manifest_acceptance": "parent accepted observed provenance only; mutable diagnostic metadata is not an executable contract"
+  },
+  "papercut_helper_copy_identical": true,
+  "one_shot_positive_status": "not run: private baseline has no World public producer and no issuer of tools-scoped grant; no hand-widening allowed; parent scope decision pending",
+  "one_shot_helper_preserved": true,
+  "full_API_verification_passed": false,
+  "World_tools_positive_one_shot": "inapplicable to private493-to494: no public World producer or genuine tools grant issuer; unchanged helper preserved but unexecuted",
+  "ledger_refusal_conformance": "unverified: fixture checks HTTP status/reason codes, not new refusal ledger event",
+  "scope_decision": "parent explicit decision: seal eight supported runnable gates without widening",
+  "canonical_framework_source": "Frozen canonical shared verification helpers; not part of private C9 source tree",
+  "canonical_framework_sha256": {
+    "company-os-integrate.mjs": "78a6429212117cd483cc89d4ace62c13e50af92113f35f0abcd0ecde5a28bc12",
+    "company-os-integration-postgres.mjs": "5a0c850021796ead9836414525d2f3ef6c89779da320340dd209682bae0a8aa2"
+  },
+  "official_candidate_prepared": true,
+  "candidate_directory": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5",
+  "candidate_manifest_sha256": "6c0b3f243f40072645cc8f2de1a83f65b2a22495ba57781a51868232ef6834f2",
+  "C7_archive_preserved": true,
+  "cache_restored": true,
+  "admission_MCP_downscope_public_seam": "absent in private ordinary admission: GrantRequest has no MCP tool/scope override and issuer always includes capture; no signed-claim editing or alternate authority was used",
+  "cache_inode": 443363007,
+  "source_metadata_sha_identical_restored_files": 6694,
+  "local_Node_preparation": "passed:19461 files,PiMCP2.5.4,locked local APFS clones,no downloads",
+  "candidate_integrity_after_preparation": "passed"
+}

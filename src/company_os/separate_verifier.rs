@@ -98,6 +98,7 @@ pub(crate) fn require_distinct_authenticated_verifier(
 
 /// Immutable-identity form of the separate-verifier rule. Use this whenever
 /// the proposal ledger retains the originating company-agent UUID.
+#[cfg(test)]
 pub(crate) fn require_distinct_authenticated_principal(
     verifier: &AuthenticatedCompanyAgent,
     subject_principal_id: uuid::Uuid,

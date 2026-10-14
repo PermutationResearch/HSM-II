@@ -1,0 +1,45 @@
+{
+  "source": "explicit scoped staged canonical blobs; no whole commit import",
+  "inputs": {
+    "scripts/company-os": {
+      "sha256": "d6fa883f7d1bf12010bbfbc75f6cb65f795272cda45c9fa79cf368730e3c7feb",
+      "git_blob": "d503de38b34ddcfb2826a3a4a7e2170488a51938"
+    },
+    "services/company-os-mcp-server/src/action-cli.ts": {
+      "sha256": "bf42cc4c108c0382d4a064de090706aa61297a0dadc950c99112fe285ddec6db",
+      "git_blob": "72657b6fcef1758eab15f0dca8fbabdd21a671ee"
+    },
+    "services/company-os-mcp-server/src/action-system.ts": {
+      "sha256": "900d203a9a3ba6c375f4b7f2fc12d7057368559903810a9359514fa2bdc2661d",
+      "git_blob": "132b7a688780fe06a02e28c09e1076730e942c32"
+    },
+    "services/company-os-mcp-server/src/cli.ts": {
+      "sha256": "ee4d2ec38ebd5a12d48b333b192769f4d4105d7c029bfb225cd260413f0a14dc",
+      "git_blob": "0fceb2c1e3da7290b0bf933c2d23858819b4a513"
+    },
+    "scripts/company-os-readiness.mjs": {
+      "sha256": "c8cd3905bf1c17f8ae59aa3ac96970cb33dec1a2cb24374758b18ce0208eb3bc",
+      "git_blob": "498586b206fada505a7fe7e91f19fba90c77c874"
+    },
+    "scripts/company-os-provider-readiness.mjs": {
+      "sha256": "3085e44adcdee56ec87637989096d2e0c453ca7be6b04f9d5853afce53268eb5",
+      "git_blob": "c14fee364a90173e087db9ae0d5e05f7a00ab36e"
+    },
+    "web/company-console/app/lib/workspace-readiness.ts": {
+      "sha256": "36f606f289b1a9db1fbd4ab074b8b04e3bc8b84028a5dc27dfc5cefd68613db5",
+      "git_blob": "dde3d0be263a47a69a7c4ebf1a826fb43c9050f7"
+    },
+    "scripts/company-os-readiness.test.mjs": {
+      "sha256": "1f71ad4e7ef744e56230ae2c925415a94b63cdf0e02150dbe61e844014b5e391",
+      "git_blob": "b1d7faaac6e8e15ba6c92d8570c1d260fc919be8"
+    },
+    "scripts/company-os-provider-readiness.test.mjs": {
+      "sha256": "893eee5824e740875ca78f5382049287588484111f96fe76eec3c34b7e56ff8e",
+      "git_blob": "70647d7180810a4e14ad1831815e2bfaec832b2e"
+    },
+    "services/company-os-mcp-server/src/action-system.test.ts": {
+      "sha256": "b9bef2a6e7bd32373f292d5f121de8ef46d82f0aa7d27b287e208576e9c23b25",
+      "git_blob": "d059c01079ed0a20929382266b136b57a39b4089"
+    }
+  }
+}

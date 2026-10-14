@@ -497,6 +497,14 @@ mod tests {
             .execute(&pool)
             .await
             .expect("insert company");
+        let approval_owner =
+            crate::company_os::tool_call_approvals::seed_test_human_decision_authority(
+                &pool,
+                company_id,
+                "independent-reviewer",
+                "owner",
+            )
+            .await;
         sqlx::query(
             r#"INSERT INTO tasks(
                  id,company_id,title,display_number,state,requires_human
@@ -533,6 +541,18 @@ mod tests {
         .execute(&pool)
         .await
         .expect("insert independent approval");
+        sqlx::query(
+            r#"INSERT INTO governance_events
+                 (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,$2,'company_approval_decision','company_approval_request',$3,$4,'info','system')"#,
+        )
+        .bind(company_id)
+        .bind(&approval_owner.actor)
+        .bind(approval_id.to_string())
+        .bind(SqlxJson(json!({"governance":approval_owner.governance})))
+        .execute(&pool)
+        .await
+        .expect("record active owner decision evidence");
         sqlx::query(
             r#"INSERT INTO company_overshoot_detector_policies(
                  id,company_id,detector_key,version,name,approval_request_id,

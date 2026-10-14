@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -294,13 +294,19 @@ test('an oversized protocol line kills the host and rejects', async () => {
 });
 
 test('code mode cannot use the general unsandboxed development opt-out', () => {
-  const source = readFileSync(new URL('./code-mode-host.ts', import.meta.url), 'utf8');
-  const decision = source.slice(
-    source.indexOf('const decision = resolveKernelSandbox'),
-    source.indexOf('const command = decision.command'),
-  );
-  assert.match(decision, /profile: 'code-mode'/);
-  assert.match(decision, /unsandboxedOptOut: false/);
+  const root = workspace();
+  const previous = process.env.HSM_EXECUTOR_UNSANDBOXED;
+  process.env.HSM_EXECUTOR_UNSANDBOXED = '1';
+  try {
+    assert.throws(
+      () => new CodeModeHost({ workspaceRoot: root, platform: 'win32' }),
+      /Windows containment has not been validated/,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.HSM_EXECUTOR_UNSANDBOXED;
+    else process.env.HSM_EXECUTOR_UNSANDBOXED = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('terminate resolves only after the child close is observable', async () => {

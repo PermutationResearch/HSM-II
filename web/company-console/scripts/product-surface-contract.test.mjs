@@ -470,6 +470,7 @@ test("world-model red flags have fail-closed runtime contracts", () => {
 test("Sentinel reputation proxy fails fast when upstream is unavailable", () => {
   const source = read("web/company-console/app/api/sentinel/reputation/[[...path]]/route.ts");
 
+  assert.match(source, /sentinelReputationRequest/, "Sentinel proxy uses authenticated native request adapter");
   assert.match(source, /SENTINEL_REPUTATION_PROXY_TIMEOUT_MS/, "Sentinel proxy must declare an upstream timeout");
   assert.match(source, /AbortController/, "Sentinel proxy must abort hung upstream requests");
   assert.match(source, /signal:\s*ctrl\.signal/, "Sentinel proxy fetch must use the abort signal");
@@ -501,9 +502,9 @@ test("Company OS reputation is wired into task context, gates, events, and Beads
   assert.match(migration, /company_reputation_events/, "reputation events must have durable storage");
   assert.match(beadsRoute, /reputation_routing/, "Beads Viewer API must expose reputation-aware ready-work routing");
   assert.match(beadsPage, /reputationLabel/, "Beads Viewer UI must show reputation badges");
-  assert.match(agentsPage, /agent:\$\{agent\.name\}/, "workspace agent cards must show reputation");
+  assert.match(agentsPage, /company:\$\{agent\.company_id\}:agent:\$\{agent\.id\}/, "workspace agent cards must show reputation");
   assert.match(policyQueue, /task:\$\{t\.id\}/, "task decision queue must show reputation");
-  assert.match(runtimeDashboard, /Security \/ Sentinel reputation/, "security/Sentinel panel must show reputation");
+  assert.match(runtimeDashboard, /Agent evidence \/ Sentinel/, "security/Sentinel panel must show reputation");
 });
 
 test("operator dictation bounds upload and transcript size", () => {

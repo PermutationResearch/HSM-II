@@ -1,0 +1,8 @@
+- 2026-10-09T15:23:35Z [manual] Rust feedback timing: default rustup stable attempted forbidden state update; installed RUSTUP_TOOLCHAIN=1.97.0 succeeds. target/debug points to absent external volume; task-specific HSM_CARGO_TARGET_DIR succeeds. ps and .codex papercut writes were sandbox-denied.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T00:36:35Z [manual] Outside-agent connector work: APFS ENOSPC repeatedly blocked source writes and managed-worktree registration. Recoverable old generated Oct 9 test artifacts were removed; sources, evidence, and history preserved. Loopback HTTP tests initially returned listen EPERM in sandbox, then passed under approved loopback escalation. Papercut default agent directory is outside writable roots; this entry uses repository tasks instead.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T09:29:52Z [manual] Papercut backlog audit: optional path search used unmatched zsh glob; use rg --files for path discovery. A second search supplied absent rust-toolchain.toml; verify paths first. Both capture issues now have explicit workspace-log selection.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T09:42:47Z [manual] Papercut audit: mutation-authorization inventory completed in 3.6s (no historical hang) but failed on 11 current classification errors across outside-agent routes, CLI grant evidence, OpenUI authority, and extension-application lock lifetime. Shared-tree doctor required; unrelated active source preserved. Rust compile check deferred because multiple other Cargo/rustc processes are active and disk is 4.8 GiB free.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

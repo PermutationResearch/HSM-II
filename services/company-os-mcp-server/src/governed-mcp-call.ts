@@ -76,7 +76,9 @@ export async function withGovernedMcpCall<T>(
     tool_name: tool,
     targets: ["company:" + binding.companyId],
     command: digest(input),
-    risk_score: authority === "read_only" ? 0 : 0.7,
+    // Capture appends evidence within the ordinary run ceiling. Resolution
+    // and task promotion retain the higher mutation risk.
+    risk_score: authority === "read_only" ? 0 : tool === "company_os_papercut" ? 0.6 : 0.7,
   });
   const decision = authorized.value.decision;
   if (authorized.status !== 200 || decision !== "allow"

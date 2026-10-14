@@ -1,0 +1,26 @@
+{
+  "source_tree": "c4b9090e9a995b53f98a7e6fd8304e9f9750ed94",
+  "previous_tree": "08add2336ec3ce235467d72e91d5f596dfca4605",
+  "changed_source_only": "crates/company-os-core/build.rs",
+  "checks": [
+    {
+      "name": "hooks",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/build-recipe-hooks.log"
+    },
+    {
+      "name": "drift",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/build-recipe-drift.log"
+    },
+    {
+      "name": "doctor",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/build-recipe-doctor.log"
+    }
+  ],
+  "cache_deleted": false,
+  "out_dir_injection": false,
+  "prior_unchanged_static_evidence": "phase2-static.json",
+  "first_attempt_preserved": "core-build-first-manifest-missing"
+}

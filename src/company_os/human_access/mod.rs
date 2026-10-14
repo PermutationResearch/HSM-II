@@ -5,6 +5,8 @@
 //! memberships, owner-approved device authorizations, and short-lived internal
 //! principal credentials.  Browser JavaScript never receives those credentials.
 
+mod desktop_agent;
+
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -144,6 +146,10 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/human-access/principal-exchange",
             post(exchange_principal),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/desktop-agent-exchange",
+            post(desktop_agent::exchange_desktop_agent),
         )
         .route(
             "/api/company/companies/:company_id/human-access/adopt-owner-device",
@@ -557,6 +563,9 @@ async fn exchange_principal(
         .map_err(|db| db_err("human access exchange begin", db))?;
     let device =
         verify_device_request_tx(&mut tx, &headers, "POST", &path, &body_digest(b"")).await?;
+    // Discovery uses the runtime role's SELECT-only authority boundary. The
+    // SECURITY DEFINER issuer below revalidates and locks the live authorization
+    // and membership atomically before issuing a credential.
     let authorization_id: Uuid = sqlx::query_scalar(
         r#"SELECT device_authorization.id
              FROM company_device_authorizations device_authorization
@@ -569,8 +578,7 @@ async fn exchange_principal(
             WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
               AND membership.human_identity_id=$3
               AND device_authorization.status='active'
-              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
-            FOR UPDATE OF device_authorization,membership"#,
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())"#,
     )
     .bind(company_id)
     .bind(device.device_id)
@@ -805,6 +813,8 @@ async fn issue_cli_grant(
         &body_digest(proof_body.as_bytes()),
     )
     .await?;
+    // The protected CLI issuer revalidates and locks the authority records;
+    // this discovery read must not require runtime UPDATE privileges.
     let authorization = sqlx::query(
         r#"SELECT device_authorization.id, membership.role, membership.status AS membership_status,
                   identity.status AS identity_status
@@ -816,8 +826,7 @@ async fn issue_cli_grant(
             WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
               AND membership.human_identity_id=$3
               AND device_authorization.status='active'
-              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
-            FOR UPDATE OF device_authorization,membership,identity"#,
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())"#,
     )
     .bind(company_id)
     .bind(device.device_id)
@@ -1965,6 +1974,150 @@ mod tests {
             .unwrap()
     }
 
+    async fn runtime_role_pool(pool: &sqlx::PgPool) -> sqlx::PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|connection, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE hsm_company_runtime")
+                        .execute(connection)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .expect("connect as the restricted runtime role")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn principal_exchange_runtime_role_uses_existing_owner_device_authorization(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('runtime-owner-exchange','Owner Device') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let device = seed_test_device(&pool, None, false).await;
+        let membership_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id) VALUES($1,$2,'owner','company_agent',$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(device.human_identity_id)
+        .bind(Uuid::new_v4())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let authorization_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_device_authorizations(company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source) VALUES($1,$2,$3,'company_agent',$4,'owner_approval') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .bind(device.device_id)
+        .bind(Uuid::new_v4())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let runtime = runtime_role_pool(&pool).await;
+        let can_update: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(current_user,'company_device_authorizations','UPDATE') OR has_table_privilege(current_user,'company_human_memberships','UPDATE')",
+        )
+        .fetch_one(&runtime)
+        .await
+        .unwrap();
+        assert!(
+            !can_update,
+            "runtime must not acquire authority-table UPDATE grants"
+        );
+        let app = router().with_state(ConsoleState::new(
+            "/tmp/runtime-owner-exchange".into(),
+            Some(runtime.clone()),
+        ));
+        let request = || {
+            let path =
+                format!("/api/company/companies/{company_id}/human-access/principal-exchange");
+            let timestamp = Utc::now().timestamp();
+            let nonce = Uuid::new_v4();
+            let proof = canonical_device_proof(
+                device.device_id,
+                timestamp,
+                nonce,
+                "POST",
+                &path,
+                &body_digest(b""),
+            );
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(DEVICE_ID_HEADER, device.device_id.to_string())
+                .header(DEVICE_TIME_HEADER, timestamp.to_string())
+                .header(DEVICE_NONCE_HEADER, nonce.to_string())
+                .header(
+                    DEVICE_SIGNATURE_HEADER,
+                    BASE64.encode(device.signing_key.sign(proof.as_bytes()).to_bytes()),
+                )
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = app.clone().oneshot(request()).await.unwrap();
+        let status = response.status();
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "existing owner device exchange failed: {body}"
+        );
+        assert_eq!(body["role"], "owner");
+        assert_eq!(
+            body["principal"],
+            format!("human-membership:{membership_id}")
+        );
+        assert!(body["credential"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()));
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_device_principal_exchanged'",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            receipts, 1,
+            "successful exchange must have its durable receipt"
+        );
+        // Revocation still wins on the next launch/exchange; a remembered device
+        // is proof of identity, never a blanket grant of company ownership.
+        sqlx::query("UPDATE company_device_authorizations SET status='revoked' WHERE id=$1")
+            .bind(authorization_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let denied = sqlx::query("SELECT * FROM company_human_principal_token_issue($1,$2,$3,$4)")
+            .bind(company_id)
+            .bind(authorization_id)
+            .bind(hash_principal_token(&mint_principal_token()))
+            .bind(HUMAN_TOKEN_MINUTES)
+            .fetch_one(&runtime)
+            .await
+            .expect_err("protected issuer must reject a revoked device authorization");
+        assert_eq!(
+            denied.as_database_error().and_then(|error| error.code()),
+            Some(std::borrow::Cow::Borrowed("42501")),
+        );
+        let issued: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_principal_tokens WHERE company_id=$1 AND principal_kind='human_membership'",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            issued, 1,
+            "revoked authorization must not issue another token"
+        );
+        runtime.close().await;
+    }
+
     struct SavedCredentialEnvironment(Vec<(&'static str, Option<String>)>);
 
     impl SavedCredentialEnvironment {
@@ -2038,7 +2191,8 @@ mod tests {
         .await
         .expect("seed owner device authorization");
 
-        let state = ConsoleState::new("/tmp/cli-grant-exchange-test".into(), Some(pool.clone()));
+        let runtime = runtime_role_pool(&pool).await;
+        let state = ConsoleState::new("/tmp/cli-grant-exchange-test".into(), Some(runtime.clone()));
         let app = super::super::cli_auth::router()
             .merge(router())
             .with_state(state);
@@ -2125,7 +2279,7 @@ mod tests {
         .unwrap();
         let new_host = ConsoleState::new(
             "/tmp/cli-grant-exchange-restarted-host".into(),
-            Some(pool.clone()),
+            Some(runtime.clone()),
         );
         let restarted_app = super::super::cli_auth::router()
             .merge(router())

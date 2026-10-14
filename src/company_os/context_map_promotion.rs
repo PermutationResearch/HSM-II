@@ -76,12 +76,6 @@ async fn verify_context_map_proposal(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let verifier = body
-        .verifier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("operator");
     let decision = body.decision.trim();
     if !matches!(decision, "approve" | "reject") {
         return Err((
@@ -104,16 +98,52 @@ async fn verify_context_map_proposal(
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
-        super::work_package_governance::SCOPE_CONTEXT,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (verifier, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
-        super::work_package_governance::SCOPE_CONTEXT,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
+    if body
+        .verifier
+        .as_deref()
+        .map(str::trim)
+        .filter(|claimed| !claimed.is_empty())
+        .is_some_and(|claimed| !super::separate_verifier::actors_same(claimed, &verifier))
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"verifier does not match authenticated principal"})),
+        ));
+    }
+    let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &verifier,
+        &governance,
+    )
+    .await
+    .map_err(db_err)?
+    else {
+        let refusal = super::tool_call_approvals::human_membership_required();
+        drop(tx);
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &verifier,
+            "context_map_promotion_refused",
+            "context_map_proposal",
+            proposal_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
+    };
     let row = sqlx::query_as::<_, Row>(
         r#"SELECT trace_id, proposed_body, proposed_edits, status, superseded_memory_id
            FROM context_map_proposals
@@ -146,10 +176,30 @@ async fn verify_context_map_proposal(
                    verified_at = now(), updated_at = now()
                WHERE id = $3 AND company_id = $4"#,
         )
-        .bind(verifier)
+        .bind(&verifier)
         .bind(body.notes.as_deref())
         .bind(proposal_id)
         .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,$2,'context_map_rejected','context_map_proposal',$3,$4,'info','system')"#,
+        )
+        .bind(company_id)
+        .bind(&verifier)
+        .bind(proposal_id.to_string())
+        .bind(SqlxJson(json!({
+            "human_authority": {
+                "principal_token_id":human_authority.token_id,
+                "membership_id":human_authority.membership_id,
+                "human_identity_id":human_authority.human_identity_id,
+                "role":human_authority.role,
+            },
+            "reason":body.notes,
+        })))
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -252,7 +302,7 @@ async fn verify_context_map_proposal(
             format!("ctx:trace:{}", row.trace_id),
             "peek:promoted".into(),
         ],
-        verifier,
+        verifier.clone(),
     );
     let memory_id = match memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
         .await
@@ -303,7 +353,7 @@ async fn verify_context_map_proposal(
                verified_at = now(), updated_at = now(), promoted_memory_id = $3
            WHERE id = $4 AND company_id = $5"#,
     )
-    .bind(verifier)
+    .bind(&verifier)
     .bind(body.notes.as_deref())
     .bind(memory_id)
     .bind(proposal_id)
@@ -323,6 +373,13 @@ async fn verify_context_map_proposal(
     .bind(SqlxJson(json!({
         "trace_id": row.trace_id,
         "promoted_memory_id": memory_id,
+        "human_authority": {
+            "principal_token_id":human_authority.token_id,
+            "membership_id":human_authority.membership_id,
+            "human_identity_id":human_authority.human_identity_id,
+            "role":human_authority.role,
+        },
+        "governance":governance,
     })))
     .execute(&mut *tx)
     .await;

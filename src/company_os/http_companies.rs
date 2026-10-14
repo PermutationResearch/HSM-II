@@ -639,40 +639,80 @@ struct ListCompaniesQuery {
     include_fixtures: bool,
 }
 
+/// List only the companies visible to the caller (review R1).
+///
+/// The transport bearer alone sees none. The configured platform principal
+/// sees every company; a company principal sees only its bound company.
 async fn list_companies(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Query(q): Query<ListCompaniesQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let db_error = |e: sqlx::Error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    };
+    if platform_read_principal(&headers).is_some() {
+        let rows = sqlx::query_as::<_, CompanyRow>(
+            r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
+                      context_markdown, webhook_url, attractor_definition,
+                      minimum_viable_operating_set, created_at::text
+               FROM companies
+               WHERE $1::boolean OR lifecycle = 'production'
+               ORDER BY display_name"#,
+        )
+        .bind(q.include_fixtures)
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)?;
+        return Ok(Json(json!({ "companies": rows, "visibility": "platform" })));
+    }
+    let bound_company = headers
+        .get(PRINCIPAL_COMPANY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "listing companies requires a principal bound to a company or the platform principal",
+                    "code": "company_list_principal_required",
+                    "human_devices": "/api/company/human-access/memberships",
+                })),
+            )
+        })?;
+    require_company_member_read_principal(pool, bound_company, &headers).await?;
+    // The caller is bound to this company, so fixture lifecycle does not hide it.
     let rows = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, attractor_definition,
                   minimum_viable_operating_set, created_at::text
            FROM companies
-           WHERE $1::boolean OR lifecycle = 'production'
-           ORDER BY display_name"#,
+           WHERE id = $1"#,
     )
-    .bind(q.include_fixtures)
+    .bind(bound_company)
     .fetch_all(pool)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    Ok(Json(json!({ "companies": rows })))
+    .map_err(db_error)?;
+    Ok(Json(
+        json!({ "companies": rows, "visibility": "principal_company" }),
+    ))
 }
 
 async fn get_company(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    require_company_member_read_principal(pool, company_id, &headers).await?;
     let row = sqlx::query_as::<_, CompanyRow>(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, attractor_definition,
@@ -2291,7 +2331,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/verify", "summary": "Verify the run projection against its immutable lifecycle replay" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/host-model-binding", "summary": "Authenticated first-wins handoff of the host-selected immutable model binding" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/control", "summary": "Authenticated typed runtime control; bounded context/MCP inspection plus explicit refusals for unavailable live effects" },
-        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events", "summary": "Legacy run execution-event projection" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events", "summary": "Append or page company-scoped run events; GET supports an inclusive through_seq bound and metadata-only high-water reads" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events/v2", "summary": "Append a validated provider-neutral runtime_event.v2 envelope" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/operator-utilities", "summary": "Server-authored doctor/status/usage/cost/mcp/context/stats utility map" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/story", "summary": "Bounded server-authoritative run story: frames, events, spend, approvals, waits, snapshots, rewind, forks, artifacts, blockers, and legal actions" },
@@ -2304,6 +2344,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/session", "summary": "Canonical read-only session identity, resume/checkpoint state, model binding, fork lineage, and receipt references" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workflow-approvals", "summary": "Authenticated approval inbox with decision envelopes and receipts" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workflow-approvals/{approval_id}/decision", "summary": "Apply an authenticated approval decision bound to the current decision envelope" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/approval-requests/{approval_id}/decision", "summary": "Owner/admin human decision for resilience policy activation requests" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/operator/{utility}", "summary": "Read-only operator utilities: doctor, status, usage, cost, mcp, context (with run_id), and stats" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/operational-health", "summary": "Tenant-authorized tool discovery and OAuth refresh health with source coverage and explicit unavailable measurements" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/mcp/connectors", "summary": "Redacted MCP connector lifecycle, capabilities, OAuth, resources, prompts, and elicitation status" },
@@ -2641,7 +2682,11 @@ pub(crate) fn derive_issue_key_prefix(slug: &str) -> String {
         .take(4)
         .collect::<String>()
         .to_ascii_uppercase();
-    if s.len() >= 2 { s } else { "TSK".to_string() }
+    if s.len() >= 2 {
+        s
+    } else {
+        "TSK".to_string()
+    }
 }
 
 fn repo_root_guess() -> PathBuf {
@@ -4831,6 +4876,7 @@ fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) ->
         "company_tool_describe",
         "company_tool_call",
         "read",
+        "recall_tool_output",
         "grep",
         "find",
         "bash",
@@ -5721,6 +5767,27 @@ async fn run_admitted_agent_chat_inner(
             &st.home,
         )));
         crate::tools::register_all_tools(&mut registry);
+        let compression_pilot = hsm_agent_transport::task_aware_compression_enabled();
+        let spill_store = Arc::new(
+            super::agent_transport_adapter::CompanyOsSpillStore::new(
+                (*pool).clone(),
+                company_id,
+                run_id,
+                None,
+                None,
+                actor.clone(),
+                turn_context.governance.clone(),
+            )
+            .map_err(|error| error.to_string())?
+            .with_recall_session(session_id.clone()),
+        );
+        if compression_pilot {
+            super::agent_transport_adapter::install_tool_output_recall(
+                &mut registry,
+                spill_store.clone(),
+                session_id.clone(),
+            );
+        }
         let mut harness_context = crate::harness::HarnessRunEnvelope::lead_thread(format!(
             "company-chat-{company_id}-{thread_id}"
         ));
@@ -5807,18 +5874,6 @@ async fn run_admitted_agent_chat_inner(
         );
         let tool_journal =
             Arc::new(super::agent_transport_adapter::RunScopeToolExecutionJournal::new(run_scope));
-        let spill_store: Arc<dyn hsm_agent_transport::SpillStore> = Arc::new(
-            super::agent_transport_adapter::CompanyOsSpillStore::new(
-                (*pool).clone(),
-                company_id,
-                run_id,
-                None,
-                None,
-                actor.clone(),
-                turn_context.governance.clone(),
-            )
-            .map_err(|error| error.to_string())?,
-        );
         let transcript = agent_history
             .iter()
             .filter_map(|(role, content)| match role.as_str() {
@@ -5846,6 +5901,11 @@ async fn run_admitted_agent_chat_inner(
             dispatch_journal,
             gateway.clone(),
         );
+        let evidence_reducer: Arc<dyn hsm_agent_transport::EvidenceReducer> = if compression_pilot {
+            Arc::new(hsm_agent_transport::TaskAwareEvidenceReducer)
+        } else {
+            Arc::new(hsm_agent_transport::DeterministicEvidenceReducer)
+        };
         let executor = hsm_agent_transport::ProviderTurnExecutor::new(
             service,
             hsm_agent_transport::RecoveryCapability::ReconcileOnly,
@@ -5854,6 +5914,9 @@ async fn run_admitted_agent_chat_inner(
         // One fixed prefix for every turn and every child (prompt_prefix.rs):
         // provider caches key on these exact bytes.
         .system_prompt(super::prompt_prefix::PromptPrefix::agent_chat().render())
+        // Relevance follows this turn's inputs rather than the rich Company
+        // context prefix. Source selection never changes execution authority.
+        .compression_goal(message.clone())
         // Identity by construction: every provider call and tool admission
         // this executor makes carries the run, so the journal can refuse a
         // mis-wired executor and the event stream is joinable to the run.
@@ -5874,7 +5937,7 @@ async fn run_admitted_agent_chat_inner(
             super::agent_transport_adapter::governed_spill_preview_bytes(),
         )
         .observation_projection_policy(observation_projection)
-        .evidence_reducer(Arc::new(hsm_agent_transport::DeterministicEvidenceReducer))
+        .evidence_reducer(evidence_reducer)
         .deferred_compaction(deferred_compaction)
         // Detach/undetach controls and landed results are keyed by the same
         // session id this executor runs under; the host outlives the executor.

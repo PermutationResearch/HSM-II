@@ -1,0 +1,19 @@
+{
+  "exit_code": 0,
+  "production_harness": "real final current source",
+  "fixture": "governed_in_place_turn_renews_idle_authority_without_restarting_provider",
+  "source_manifest": "CURRENT-SOURCE.sha256",
+  "acp_sha256": "03e37101daaa6c98622a9858d75fef9cff25322ab03183cc0aea81805b0e61f9",
+  "verified_by_assertions": [
+    "two actual replies and completed turns",
+    "same child PID/session/run/model",
+    "latest signed grant before second prompt",
+    "exactly two same-ID admissions",
+    "no metadata on idempotent renewal",
+    "owned child shutdown and stream completion",
+    "private grant-file cleanup"
+  ],
+  "scope": "production public-API executable; not full Cargo unit test suite",
+  "build_log": "receipts/final-green-build.log",
+  "run_log": "receipts/final-green-run.log"
+}

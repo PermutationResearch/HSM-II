@@ -325,12 +325,22 @@ impl McpToolCatalog {
     }
 
     pub(crate) fn build_tools(&self) -> Result<Tools, McpBridgeError> {
+        self.build_tools_with_extra(None)
+    }
+
+    pub(crate) fn build_tools_with_extra(
+        &self,
+        extra: Option<Arc<dyn Tool>>,
+    ) -> Result<Tools, McpBridgeError> {
         let mut builder = Tools::builder();
         for spec in self.tools.iter().cloned() {
             builder = builder.tool(McpTool {
                 bridge: Arc::clone(&spec.bridge),
                 spec,
             });
+        }
+        if let Some(extra) = extra {
+            builder = builder.tool_arc(extra);
         }
         builder
             .build()

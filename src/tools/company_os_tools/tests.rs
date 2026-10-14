@@ -79,12 +79,10 @@ async fn research_route_refuses_ephemeral_evidence() {
         .await;
 
     assert!(!output.success);
-    assert!(
-        output
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("requires persist=true"))
-    );
+    assert!(output
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("requires persist=true")));
 }
 
 /// Without a bound cancellation scope the research DAG would hold an
@@ -100,12 +98,10 @@ async fn research_route_fails_closed_without_cancellation_scope() {
         .await;
 
     assert!(!output.success);
-    assert!(
-        output
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("bound cancellation scope"))
-    );
+    assert!(output
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("bound cancellation scope")));
 }
 
 /// The research route interpolates company_id into ledger and evidence
@@ -122,12 +118,10 @@ async fn research_route_refuses_non_uuid_company_id() {
         .await;
 
     assert!(!output.success);
-    assert!(
-        output
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("must be a UUID"))
-    );
+    assert!(output
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("must be a UUID")));
 }
 
 #[tokio::test]
@@ -455,10 +449,10 @@ fn web_run_tool_exposes_verticals_and_never_accepts_conversation_input() {
         "web.run tool must not accept conversation input"
     );
     // The domains filter carries its server-side-enforcement contract.
-    let domains_desc =
-        schema["properties"]["search_query"]["items"]["properties"]["domains"]["description"]
-            .as_str()
-            .unwrap_or_default();
+    let domains_desc = schema["properties"]["search_query"]["items"]["properties"]["domains"]
+        ["description"]
+        .as_str()
+        .unwrap_or_default();
     assert!(
         domains_desc.contains("authorized destinations"),
         "domains description must state server-side enforcement"
@@ -501,13 +495,11 @@ async fn agent_mail_refuses_anonymous_runtime_identity() {
 
     let output = CompanyAgentMailInboxTool::new().execute(json!({})).await;
     assert!(!output.success);
-    assert!(
-        output
-            .error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("anonymous identity fallback is forbidden")
-    );
+    assert!(output
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("anonymous identity fallback is forbidden"));
 
     for (key, value) in [
         ("HSM_COMPANY_ID", prior_company),

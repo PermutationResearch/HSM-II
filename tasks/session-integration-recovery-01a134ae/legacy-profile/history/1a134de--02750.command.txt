@@ -1,0 +1,45 @@
+/bin/zsh
+-lc
+python3 - <<'PY'
+from pathlib import Path
+root=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src')
+p=root/'migration_history.rs'
+s=p.read_text().replace('''            let rows = read_ledger(&mut connection).await?;
+            self.validate_ledger(&rows, intent)?;
+            crate::migration_provenance::verify_selected_profile(self)?;''','''            self.preflight_published_connection(&mut connection, intent).await?;''')
+needle='''    /// Preflight and SQLx execution share SQLx's own session advisory lock.'''
+s=s.replace(needle,'''    // Caller owns SQLx's session lock. Shared with the legacy ownership cutover
+    // so even that existing bootstrap DDL follows the exact history preflight.
+    pub(crate) async fn preflight_published_connection(
+        &self,
+        connection: &mut PgConnection,
+        intent: MigrationIntent,
+    ) -> Result<()> {
+        self.validate_ledger(&read_ledger(connection).await?, intent)?;
+        crate::migration_provenance::verify_selected_profile(self)
+    }
+
+'''+needle)
+p.write_text(s)
+p=root/'database.rs'
+s=p.read_text().replace('use sqlx::postgres::PgPoolOptions;', 'use sqlx::migrate::Migrate;\nuse sqlx::postgres::PgPoolOptions;')
+s=s.replace('''        let mut bootstrap = PgConnection::connect(url).await?;
+        validate_and_assume_capability(&mut bootstrap, capability_role, true).await?;
+        bootstrap.close().await?;''','''        let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+        let mut bootstrap = PgConnection::connect(url).await?;
+        let result: anyhow::Result<()> = async {
+            bootstrap.lock().await?;
+            profile.preflight_published_connection(
+                &mut bootstrap,
+                crate::migration_history::MigrationIntent::Upgrade,
+            ).await?;
+            validate_and_assume_capability(&mut bootstrap, capability_role, true).await?;
+            bootstrap.unlock().await?;
+            Ok(())
+        }.await;
+        let closed = bootstrap.close().await;
+        result?;
+        closed?;''')
+p.write_text(s)
+PY
+rustfmt --edition 2021 /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history.rs /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs

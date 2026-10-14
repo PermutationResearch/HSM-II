@@ -23,6 +23,7 @@ mod linux {
 
     const LL_EXECUTE: u64 = 1 << 0;
     const LL_READ_FILE: u64 = 1 << 2;
+    const LL_WRITE_FILE: u64 = 1 << 1;
     const LL_READ_DIR: u64 = 1 << 3;
     const LL_REFER: u64 = 1 << 13;
     const LL_TRUNCATE: u64 = 1 << 14;
@@ -291,6 +292,7 @@ mod linux {
         Strict,
         CodeMode,
         Python,
+        CodingWorker,
     }
 
     struct Args {
@@ -367,6 +369,7 @@ mod linux {
                         "strict" => Profile::Strict,
                         "code-mode" => Profile::CodeMode,
                         "python" => Profile::Python,
+                        "coding-worker" => Profile::CodingWorker,
                         _ => return Err(format!("unsupported profile {value}")),
                     })
                 }
@@ -633,7 +636,7 @@ mod linux {
         }
         if matches!(
             args.profile,
-            Profile::Workspace | Profile::ReadOnly | Profile::Python
+            Profile::Workspace | Profile::ReadOnly | Profile::Python | Profile::CodingWorker
         ) {
             let workspace_rights = if args.profile == Profile::Workspace {
                 handled & !LL_EXECUTE
@@ -645,6 +648,12 @@ mod linux {
                 workspace_rights,
                 Some((args.workspace_identity, "workspace")),
             )?;
+        }
+
+        // Coding workers have no writable scratch tree. Match the macOS
+        // tier's one sink without granting other devices or runtime files.
+        if args.profile == Profile::CodingWorker {
+            allow(Path::new("/dev/null"), LL_READ_FILE | LL_WRITE_FILE, None)?;
         }
 
         if unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
@@ -665,7 +674,10 @@ mod linux {
         Ok(())
     }
 
-    fn open_pinned_command(path: &Path) -> Result<(c_int, PathBuf), String> {
+    fn open_pinned_command(
+        path: &Path,
+        admitted_identity: Option<FileIdentity>,
+    ) -> Result<(c_int, PathBuf), String> {
         let path_metadata = std::fs::metadata(path)
             .map_err(|e| format!("command metadata {}: {e}", path.display()))?;
         if !path_metadata.is_file() || path_metadata.permissions().mode() & 0o111 == 0 {
@@ -707,6 +719,12 @@ mod linux {
         let opened_metadata = pinned_file
             .metadata()
             .map_err(|e| format!("fstat command {}: {e}", path.display()))?;
+        // CodingWorker's admitted entry is the executable itself. Bind the
+        // actual execution descriptor, rather than trusting a pathname that
+        // may be restored after a swap while building the filesystem rules.
+        if let Some(identity) = admitted_identity {
+            verify_metadata_identity(&opened_metadata, identity, "coding-worker executable")?;
+        }
         let opened = pinned_file.into_raw_fd();
         if opened_metadata.dev() != path_metadata.dev()
             || opened_metadata.ino() != path_metadata.ino()
@@ -919,7 +937,10 @@ mod linux {
         ]);
 
         let mut denied = denied_syscalls().to_vec();
-        if matches!(profile, Profile::CodeMode | Profile::Python) {
+        if matches!(
+            profile,
+            Profile::CodeMode | Profile::Python | Profile::CodingWorker
+        ) {
             denied.extend_from_slice(code_mode_network_syscalls());
         }
         denied.sort_unstable();
@@ -1635,12 +1656,17 @@ mod linux {
             return probe;
         }
         let args = parse_args()?;
+        if args.profile == Profile::CodingWorker && args.entry != args.command {
+            return Err("coding-worker entry must be the admitted executable command".into());
+        }
         // Fast deterministic rejection before any policy setup, followed by
         // descriptor identity checks in `add_path_rule` at the actual
         // Landlock grant boundary.
         verify_path_identity(&args.workspace, args.workspace_identity, "workspace")?;
         verify_path_identity(&args.entry, args.entry_identity, "entry")?;
-        let (command_fd, interpreter) = open_pinned_command(&args.command)?;
+        let admitted_identity =
+            (args.profile == Profile::CodingWorker).then_some(args.entry_identity);
+        let (command_fd, interpreter) = open_pinned_command(&args.command, admitted_identity)?;
         launch_supervised(&args, command_fd, &interpreter)
     }
 }

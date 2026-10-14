@@ -2,6 +2,12 @@
 
 Track repeated mistakes and the guardrails that prevent them.
 
+## 2026-10-08: Verify embedded editors beyond startup
+
+- EffectCraft 0.4.0 initialized without startup errors but drew a blank canvas; Chrome exposed WebGPU device loss. WebGL UI with CPU effect workers visibly rendered the composition in `/workspace/openvid`.
+- Require visible editor content before declaring an embed verified. Keep renderer compatibility changes in the installer so cached and fresh distributions behave alike.
+- Operator-login actions must come from server configuration: an unconditional local-device button caused a 401 in the closed configuration. Rendered regression tests failed before the fix and pass with server-selected modes (`npm --prefix web/company-console run test:operator-login`).
+
 ## Entry Template
 
 - **Date:**
@@ -14,6 +20,8 @@ Track repeated mistakes and the guardrails that prevent them.
 ## Active Rules
 
 - Verify before claiming completion: tests/logs/evidence first, summary second.
+- Durable conversation history must outlive disposable worktrees and temporary credential bridges; stable session/run identity owns history, and workspace paths are provenance.
+
 - For non-trivial tasks, define a checkable plan before implementation.
 - If implementation diverges or fails, stop and re-plan instead of pushing through.
 - Prefer elegant, minimal changes over patch accumulation.
@@ -21,6 +29,14 @@ Track repeated mistakes and the guardrails that prevent them.
 - For localhost AgentChat worker failures, verify the live provider/model first; if OpenRouter is unavailable and Ollama has an installed chat model, make local dev Ollama-first and prove with `agent-chat-endpoint-check.sh`.
 - Treat `integrations.sh` as the integration catalog; use `executor.sh` as the way to call or execute catalog entries. Company OS equivalents: `company_integration_discover` (catalog) and `company_integration_import` / `POST /api/integrations-discovery/import` (executor lane).
 - For company-capability questions, do not infer that a capability is unsupported from the Company OS MCP catalog alone. After resolving the canonical company, inspect the repo-local/domain-specific CLI, MCP server and resources, installed skills, dashboard/API surface, scheduler/launchd job, and deployment documentation before reporting absence; distinguish Company OS catalog tools from company-specific MailOps tools.
+
+## 2026-10-05 — Session history must survive worktree removal
+
+- **Trigger:** The user identified checkout-local JSONL history as a deletion risk when disposable worktrees are removed.
+- **Evidence:** Pi Durable defaulted to `./companyos.sqlite`; both harnesses defaulted to checkout-local `.hsmii/*-harness-sessions`; governed Pi put JSONL in a deleted credential bridge, and OMP terminal launches used `--no-session`. Codex and Claude Code also redirected transcript trees into deleted native-guard profiles.
+- **Preventive rule:** Default history to a private persistent user store outside checkouts. Bind it to session/run identity, retain workspace provenance, isolate launch attempts, and keep credentials ephemeral. Detect legacy stores and preserve source data during recovery. Worktree cleanup and history retention are separate actions.
+- **Applied in:** `services/companyos-durable`, `services/claude-harness`, `services/agent-chat-harness`, the provider broker, and `docs/company-os/DURABLE_SESSION_HISTORY.md`.
+- **Verification:** Worktree-survival regressions fail in isolated copies with the old defaults and pass with the fix. Commands: `npm --prefix services/companyos-durable test`, harness package tests/typechecks, `bash scripts/company-os-provider-history.test.sh`, and `bash scripts/company-os-provider-broker.test.sh`. Tests use isolated stores and synthetic providers; live-provider execution is outside this proof.
 
 ## 2026-09-08 — Scope resource guards to the operation they protect
 
@@ -1257,3 +1273,16 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** `tern plugin types /private/tmp/tern-sdk-probe`,
   `omp --version`, and `tern capture BLOCK --surfaces`; OMP's
   `PI_TUI_TSP_RECORD` captures frame verbs for the live probe.
+# Video Studio tool integration (2026-10-08)
+
+- User correction: EffectCraft belongs embedded in the Company OS panel; an external link and handoff did not satisfy the request. When integrating an editor, inspect its web distribution and iframe support before settling for links. This implementation pins and checksum-verifies EffectCraft 0.4.0 and serves it under the console's vendor path. Verify with `npm --prefix web/company-console run test:openvid` and load the editor from `/workspace/openvid` in an authenticated browser.
+
+## 2026-10-08 — Browser script names do not establish installed software
+
+The user corrected an assertion that `evmAsk.js` and wallet extension frames proved Phantom or MetaMask were installed on this PC. The captured log establishes script provenance within that captured browser context, not the machine’s installed extensions. Keep the injector/source unverified until inspected in the relevant browser; distinguish this from the independently reproduced EffectCraft WebGPU device-loss failure. Verify with the affected browser’s source URL and extension inventory, not filename inference.
+
+## 2026-10-09 — Verify the human owner session on desktop reopen
+
+- Evidence: the owner's authorized development device appeared stuck in first run because principal-exchange discovery required UPDATE privileges on protected authority tables. A company-agent credential made company records visible, but did not establish the human owner's session.
+- Guardrail: restore the existing human owner through signed device renewal, preserving the restricted runtime role and protected issuer validation. Verify the saved principal's human membership and owner role, then reopen the installed desktop. Company visibility or a company-agent principal alone is insufficient evidence.
+- Verification: the principal-exchange runtime-role regression in `src/company_os/human_access/mod.rs`, followed by an installed desktop reopen and the matching `human_device_principal_exchanged` governance receipt.

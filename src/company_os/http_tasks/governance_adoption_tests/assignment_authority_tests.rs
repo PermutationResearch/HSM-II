@@ -110,3 +110,44 @@ async fn task_scope_alone_cannot_assign_work(pool: PgPool) {
     assert_eq!(created.0, StatusCode::CREATED);
     assert_eq!(created.1["task"]["owner_persona"], "builder");
 }
+
+/// The desktop-worker chart exemption is narrow: an ordinary agent holding the
+/// assignment grant is still bounded by its own subtree.
+#[sqlx::test(migrations = "./migrations")]
+async fn assignment_grant_does_not_lift_the_chart_bound_for_ordinary_agents(pool: PgPool) {
+    let (company_id, _) = test_company_and_task(&pool, "assignment-chart-bound").await;
+    let headers = governed_task_headers(&pool, company_id, "manager").await;
+    let manager_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='manager'")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'peer','worker','active')",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    delegate_assignment_scope(&pool, company_id, "manager", manager_id).await;
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-assignment-chart-bound"),
+        Some(pool.clone()),
+    );
+    let refused = create_task_inner(
+        state,
+        company_id,
+        headers,
+        CreateTaskBody {
+            title: "sideways work".into(),
+            owner_persona: Some("peer".into()),
+            actor: Some("manager".into()),
+            ..CreateTaskBody::default()
+        },
+    )
+    .await
+    .expect_err("an assignment grant must not reach outside the actor's subtree");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1["field"], "owner_persona");
+}

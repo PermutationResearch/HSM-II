@@ -33,6 +33,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use hmac::{Hmac, Mac};
 use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
     tower::Service, CacheRequestIdentity, ChatResponse, ChatRole, ProviderAttempt,
@@ -64,6 +65,7 @@ pub struct CompanyOsSpillStore {
     trace_id: Option<Uuid>,
     actor: String,
     governance: Value,
+    recall_session_id: Option<String>,
 }
 
 impl CompanyOsSpillStore {
@@ -90,7 +92,69 @@ impl CompanyOsSpillStore {
             trace_id,
             actor,
             governance,
+            recall_session_id: None,
         })
+    }
+
+    /// Bind recall to the admitted run's immutable session, never model input.
+    pub fn with_recall_session(mut self, session_id: impl Into<String>) -> Self {
+        self.recall_session_id = Some(session_id.into());
+        self
+    }
+}
+
+/// Register the shared recall implementation behind the existing registry.
+/// Policy, approvals, tenant identity and the outer execution journal still
+/// apply to every call; this wrapper adds no new execution authority.
+pub fn install_tool_output_recall(
+    registry: &mut crate::tools::ToolRegistry,
+    store: Arc<dyn hsm_agent_transport::RecallStore>,
+    session_id: impl Into<String>,
+) {
+    registry.register(Arc::new(GovernedToolOutputRecall {
+        inner: hsm_agent_transport::ToolOutputRecall::new(store),
+        session_id: session_id.into(),
+    }));
+}
+
+struct GovernedToolOutputRecall {
+    inner: hsm_agent_transport::ToolOutputRecall,
+    session_id: String,
+}
+
+#[async_trait]
+impl crate::tools::Tool for GovernedToolOutputRecall {
+    fn name(&self) -> &str {
+        hsm_agent_tools::Tool::name(&self.inner)
+    }
+
+    fn description(&self) -> &str {
+        "Retrieve an exact bounded page of a persisted tool result using its locator and source digest."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        hsm_agent_tools::Tool::definition(&self.inner).parameters
+    }
+
+    async fn execute(&self, params: Value) -> crate::tools::ToolOutput {
+        let input = match hsm_agent_tools::ToolInput::function(&params) {
+            Ok(input) => input,
+            Err(error) => return crate::tools::ToolOutput::error(error.to_string()),
+        };
+        let result = hsm_agent_tools::Tool::execute(
+            &self.inner,
+            input,
+            hsm_agent_tools::ToolContext {
+                session_id: &self.session_id,
+                call_id: "governed-recall",
+            },
+        )
+        .await;
+        if result.success() {
+            crate::tools::ToolOutput::success(result.output)
+        } else {
+            crate::tools::ToolOutput::error(result.output)
+        }
     }
 }
 
@@ -255,6 +319,62 @@ impl SpillStore for CompanyOsSpillStore {
             ));
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl hsm_agent_transport::RecallStore for CompanyOsSpillStore {
+    async fn get(&self, locator: &str) -> Result<Option<String>, String> {
+        let session_id = self
+            .recall_session_id
+            .as_deref()
+            .filter(|session| !session.trim().is_empty())
+            .ok_or_else(|| "tool-output recall has no admitted session".to_owned())?;
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id)
+                .await
+                .map_err(|error| format!("begin governed recall transaction: {error}"))?;
+        // Every identity predicate comes from this admitted store, except the
+        // opaque locator. A caller cannot choose another bucket, tenant or run.
+        let indexed: Option<(String, String, i32, String)> = sqlx::query_as(
+            r#"SELECT fil_one_bucket, fil_one_key, byte_size, metadata->>'content_digest'
+                 FROM company_blob_artifacts
+                WHERE company_id=$1 AND run_id=$2
+                  AND artifact_type='agent_tool_result_spill'
+                  AND metadata->>'session_id'=$3
+                  AND metadata->>'locator'=$4
+                  AND metadata->>'content_digest' IS NOT NULL
+                  AND COALESCE(
+                        created_at > company_retention_cutoff($1, 'artifacts'), TRUE)
+                LIMIT 1"#,
+        )
+        .bind(self.company_id)
+        .bind(self.run_id)
+        .bind(session_id)
+        .bind(locator)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| format!("lookup governed recall artifact: {error}"))?;
+        tx.commit()
+            .await
+            .map_err(|error| format!("finish governed recall lookup: {error}"))?;
+        let Some((bucket, key, indexed_size, indexed_digest)) = indexed else {
+            return Ok(None);
+        };
+        let max_bytes = usize::try_from(indexed_size)
+            .map_err(|_| "governed recall artifact has invalid byte size".to_owned())?;
+        if max_bytes > 16 * 1024 * 1024 {
+            return Err("governed recall artifact exceeds the 16 MiB read limit".to_owned());
+        }
+        let bytes = crate::object_storage::get_object(&bucket, &key, max_bytes).await?;
+        if bytes.len() != max_bytes
+            || format!("sha256:{:x}", Sha256::digest(&bytes)) != indexed_digest
+        {
+            return Err("governed recall artifact size or digest mismatch".to_owned());
+        }
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| "governed recall artifact is not UTF-8".to_owned())
     }
 }
 
@@ -908,6 +1028,23 @@ fn split_cycle_key(idempotency_key: &str) -> Result<(&str, u64), TransportError>
     Ok((session_id, turn))
 }
 
+/// Opaque, account-scoped xAI cache affinity for the durable chat session.
+/// The provider receives neither the Company OS session id nor a company/user id.
+fn xai_conversation_affinity(api_key: &str, idempotency_key: &str) -> Option<String> {
+    let (session_id, _) = split_cycle_key(idempotency_key).ok()?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(api_key.as_bytes()).ok()?;
+    mac.update(b"hsm-xai-conversation-v1\0");
+    mac.update(session_id.as_bytes());
+    let digest = mac.finalize().into_bytes();
+    let mut opaque = String::with_capacity(5 + digest.len() * 2);
+    opaque.push_str("hsm1_");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(opaque, "{byte:02x}");
+    }
+    Some(opaque)
+}
+
 /// Default output bound for one AgentChat model call.
 const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 16_384;
 
@@ -1107,6 +1244,13 @@ async fn dispatch(
         .body(payload);
     if let Some(api_key) = &inner.config.api_key {
         request = request.bearer_auth(api_key);
+        if inner.config.provider.eq_ignore_ascii_case("xai") {
+            if let Some(conversation_id) =
+                xai_conversation_affinity(api_key, &attempt.idempotency_key)
+            {
+                request = request.header("x-grok-conv-id", conversation_id);
+            }
+        }
     }
     let started = Instant::now();
     let response = match request.send().await {
@@ -1558,6 +1702,27 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn xai_affinity_is_opaque_stable_per_thread_and_separated_by_account_key() {
+        let first = xai_conversation_affinity("account-key-a", "private-company:private-thread:1")
+            .expect("valid cycle key should produce affinity");
+        assert_eq!(
+            first,
+            xai_conversation_affinity("account-key-a", "private-company:private-thread:2").unwrap()
+        );
+        assert_ne!(
+            first,
+            xai_conversation_affinity("account-key-a", "private-company:other-thread:1").unwrap()
+        );
+        assert_ne!(
+            first,
+            xai_conversation_affinity("account-key-b", "private-company:private-thread:1").unwrap()
+        );
+        assert!(!first.contains("private-company"));
+        assert!(!first.contains("private-thread"));
+        assert!(xai_conversation_affinity("account-key-a", "invalid").is_none());
+    }
 
     #[test]
     fn a_filtered_or_cut_reply_is_never_complete() {

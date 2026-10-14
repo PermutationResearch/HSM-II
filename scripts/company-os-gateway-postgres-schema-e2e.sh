@@ -64,5 +64,8 @@ done
 "$PG_BIN/psql" "$COMPANY_OS_SUPERUSER_URL" -X -q \
   -f "$ROOT/tests/fixtures/company_os_browser_artifact_e2e.sql"
 
+"$PG_BIN/psql" "$COMPANY_OS_SUPERUSER_URL" -X -q \
+  -f "$ROOT/tests/fixtures/company_os_surface_runtime_live_e2e.sql"
+
 "$PG_BIN/psql" "$COMPANY_OS_SUPERUSER_URL" -X -q -v ON_ERROR_STOP=1 \
   -f "$ROOT/tests/fixtures/company_os_mcp_refresh_purpose_e2e.sql"

@@ -235,6 +235,7 @@ mod shared_package_merge_tests {
                 declared_version: "1.0.0".into(),
                 content_hash: "a".repeat(64),
             },
+            tools: Vec::new(),
             workflow: Some(super::super::shared_packages::SharedWorkflowRef {
                 definition_id,
                 version_id,

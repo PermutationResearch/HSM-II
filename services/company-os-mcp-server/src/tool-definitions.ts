@@ -39,6 +39,7 @@ import {
   selectCompanyOsQualityContext,
 } from "./quality-pack.js";
 import { searchPrivateCorpus } from "./corpus-search.js";
+import { registerCompanyOsPapercutTools } from "./papercut-tools.js";
 
 export type CompanyOsMcpProtocol = "mcp_stdio" | "mcp_streamable_http";
 
@@ -97,11 +98,14 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_os_get_document_profile",
   "company_os_dashboard",
   "company_os_list_tasks",
+  "company_os_list_papercuts",
+  "company_os_list_papercut_occurrences",
   "company_os_get_task",
   "company_os_list_agent_runs",
   "company_os_run_story",
   "company_os_trace_query",
   "company_os_search_memory",
+  "company_os_resolve_context",
   "company_os_list_approvals",
   "company_os_show_approval",
   "company_os_verify_task",
@@ -140,7 +144,7 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
 ]);
 
 export function companyOsToolAuthority(name: string): CompanyOsToolAuthority {
-  if (name === "company_os_call_tool") return "contextual";
+  if (name === "company_os_call_tool" || name === "company_os_action") return "contextual";
   return COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES.has(name) ? "read_only" : "governed";
 }
 
@@ -323,6 +327,7 @@ const confirm = z
   .describe("Set true only after explicit operator approval for mutating or approval-sensitive calls.");
 
 tool("company_os_health", "Check Company OS API and database health.", {}, () => tools.company_os_health());
+registerCompanyOsPapercutTools(tool, client);
 
 tool(
   "company_os_quality_pack",
@@ -803,6 +808,25 @@ tool(
 );
 
 tool(
+  "company_os_action",
+  "Invoke the shared Company OS action catalog and await completion. cockpit.refresh observes authenticated host health and company status; it cannot inspect local provider credentials. command.dispatch uses the same governed registry dispatcher and immutable receipt as the dedicated command tool. workspace.start is local operator only and is refused here. Completion does not imply a successful chat reply.",
+  {
+    company_id: companyId,
+    action: z.enum(["cockpit.refresh", "workspace.start", "command.dispatch"]),
+    command: z.object({
+      operation: z.string().min(1).max(160),
+      args: z.array(z.string().max(4096)).max(64).optional(),
+      idempotency_key: z.string().min(1).max(256).optional(),
+      approval_id: z.string().uuid().optional(),
+      task_id: z.string().uuid().optional(),
+      run_id: z.string().uuid().optional(),
+    }).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_action(input),
+);
+
+tool(
   "company_os_delegate_subagent",
   "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. When RuntimePolicy requires approval, confirm=true is necessary but not sufficient: approval_event_id must identify an immutable confirmed agent_spawn HITL event whose context exactly binds the parent run, role, directive digest, and spawn key.",
   {
@@ -869,6 +893,26 @@ tool(
     approval_id: z.string().uuid().optional(),
   },
   (input) => tools.company_os_publish_surface(input),
+);
+
+tool(
+  "company_os_openui",
+  "Compile, read, or publish an interactive OpenUI Surface through the authenticated Company OS compiler. operation compile requires source; read requires surface_id; publish requires source, title, the live operator-chat run_id, and a stable idempotency_key. Source uses only the supplied component catalog; grounded bindings must be task:UUID or memory:UUID from the selected company. Publication compiles and validates inert source and state on the server; agents do not construct snapshot chunks. Operator-owned save and submit remain in the product host. All operations use the configured confirmation/approval boundary.",
+  {
+    company_id: companyId,
+    operation: z.enum(["compile", "read", "publish"]),
+    source: z.string().refine(value => Buffer.byteLength(value, "utf8") <= 256 * 1024, "source exceeds 256 KiB").optional(),
+    is_streaming: z.boolean().optional(),
+    surface_id: z.string().uuid().optional(),
+    title: z.string().min(1).max(256).optional(),
+    run_id: z.string().uuid().optional(),
+    task_id: z.string().uuid().optional(),
+    idempotency_key: z.string().min(1).max(128).optional(),
+    state: companyOsJsonObjectSchema.optional(),
+    confirm,
+    approval_id: z.string().uuid().optional(),
+  },
+  (input) => tools.company_os_openui(input),
 );
 
 tool(
@@ -1167,6 +1211,18 @@ tool(
 );
 
 tool(
+  "company_os_resolve_context",
+  "Read authenticated, policy-budgeted Company OS context for a task or shared-memory query. The server derives the caller role; task_id takes priority when both inputs are present.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid().optional(),
+    query: z.string().optional(),
+    phase: z.string().optional(),
+  },
+  (input) => tools.company_os_resolve_context(input),
+);
+
+tool(
   "company_os_append_memory",
   "Append a memory entry. Requires confirm=true in strict approval mode.",
   {
@@ -1302,12 +1358,13 @@ tool(
 
 tool(
   "company_os_list_run_events",
-  "List typed action/events for an agent run.",
+  "List typed action/events for an agent run. Use after_seq and inclusive through_seq to zoom into a delegated child report's log_reference range; limit=0 returns only the current high-water mark.",
   {
     company_id: companyId,
     run_id: z.string(),
     after_seq: z.number().int().min(0).optional(),
-    limit: z.number().int().min(1).max(2000).optional(),
+    through_seq: z.number().int().min(0).optional(),
+    limit: z.number().int().min(0).max(2000).optional(),
   },
   (input) => tools.company_os_list_run_events(input),
 );

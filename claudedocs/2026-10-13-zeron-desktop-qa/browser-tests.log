@@ -1,0 +1,12 @@
+✔ real Console components stream and recover inside a network-isolated iframe (3275.416667ms)
+✔ actual Zeron host document renders the same OpenUI fixture in its nested sandbox (1028.486125ms)
+✔ actual Zeron compiled host runs map, calculator and 3D controls offline (1107.909792ms)
+✔ native compiled document preserves drafts and queues isolated form events (1726.531167ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5671.522958

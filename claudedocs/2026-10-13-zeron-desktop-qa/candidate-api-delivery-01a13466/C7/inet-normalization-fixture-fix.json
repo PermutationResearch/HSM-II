@@ -1,0 +1,8 @@
+{
+  "schema": "hsm.private_API_fixture_inet_normalization.v1",
+  "old_sha256": "3239a6eaec637745cff1ead1ff3547e080ed8429624891083ba4f9172a4427e3",
+  "new_sha256": "b8e307e9fafebadcde45e39cb7d5df88d702161d34e17938b490d000579c8346",
+  "changed": "Only SQL host(inet_server_addr()) in two synthetic identity probes; exact IP127.0.0.1 and all database/login/port safeguards unchanged",
+  "fixture_setup_red": "Actual PostgreSQL inet text127.0.0.1/32 failed previous expected127.0.0.1 beforeAPIspawn",
+  "production_tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e"
+}

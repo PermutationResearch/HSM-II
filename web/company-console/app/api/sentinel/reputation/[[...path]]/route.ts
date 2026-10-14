@@ -1,10 +1,7 @@
+import { sentinelReputationRequest } from "@/app/lib/sentinel-reputation-server";
 import { NextRequest, NextResponse } from "next/server";
 import { assertUrlAllowed, rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
-
-function baseUrl(): string {
-  return (process.env.HSM_SENTINEL_REPUTATION_URL ?? "http://127.0.0.1:8091").replace(/\/+$/, "");
-}
 
 const SENTINEL_REPUTATION_PROXY_TIMEOUT_MS = 5_000;
 
@@ -30,7 +27,10 @@ async function proxy(req: NextRequest, path: string[] = []): Promise<NextRespons
   const invalid = validateProxyRequest(req, path);
   if (invalid) return invalid;
 
-  const upstreamUrl = new URL(`${baseUrl()}/${path.join("/")}`);
+  let request: ReturnType<typeof sentinelReputationRequest>;
+  try { request = sentinelReputationRequest(req.nextUrl.searchParams.get("query") ?? ""); }
+  catch { return NextResponse.json({ error: "Sentinel reputation is not configured" }, { status: 503 }); }
+  const upstreamUrl = new URL(request.url);
   if (strictSecurityEnabled()) {
     const rl = await rateLimitFromRequest(req, "sentinel-proxy");
     if (!rl.ok) {
@@ -41,13 +41,13 @@ async function proxy(req: NextRequest, path: string[] = []): Promise<NextRespons
       return NextResponse.json({ error: deny }, { status: 403 });
     }
   }
-  req.nextUrl.searchParams.forEach((v, k) => upstreamUrl.searchParams.append(k, v));
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), SENTINEL_REPUTATION_PROXY_TIMEOUT_MS);
   try {
     const res = await fetch(upstreamUrl.toString(), {
       method: req.method.toUpperCase(),
-      headers: { Accept: "application/json" },
+      headers: request.headers,
+      redirect: "error",
       signal: ctrl.signal,
     });
     const text = await res.text().catch(() => "");
@@ -55,10 +55,9 @@ async function proxy(req: NextRequest, path: string[] = []): Promise<NextRespons
       status: res.status,
       headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Sentinel reputation upstream unavailable";
+  } catch {
     return NextResponse.json(
-      { error: "Sentinel reputation upstream unavailable", detail: message },
+      { error: "Sentinel reputation upstream unavailable" },
       { status: 502 },
     );
   } finally {

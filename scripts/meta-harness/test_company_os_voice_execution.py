@@ -144,6 +144,13 @@ class RealtimeDeliveryTests(unittest.TestCase):
 
         lines = [{"type": "done", "reply": "Awaiting human approval", "ok": True, "finalized": True}]
         request = {"api_base": "http://api.example.test", "console_base": "http://console.example.test",
+                   "host_model_binding": {
+                       "schema": "hsm.company_os.host_model_binding.v1",
+                       "provider": "ollama", "model": "fixture-model", "effective_model": "fixture-model",
+                       "source": "company_adopted_fallback",
+                       "attestation": {"authority": "company_os", "reference": "fixture:adopted-model"},
+                       "fallback_policy": "company_adopted", "fallback_reason": "explicit unattended fixture",
+                   },
                    "scenario": {"company_id": "company-1", "persona": "operator", "expected": "approval pending",
                                 "judge_rubric": "report approval state"}}
         with mock.patch.object(evaluate_turn, "create_task", new=mock.AsyncMock(return_value="task-1")), \

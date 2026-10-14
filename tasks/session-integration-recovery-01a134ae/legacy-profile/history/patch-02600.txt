@@ -1,0 +1,8 @@
+*** Begin Patch
+*** Update File: /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history.rs
+@@
+-            sqlx::query("SET search_path = pg_catalog, public")
++            // PostgreSQL searches pg_catalog implicitly; public is the creation
++            // namespace so SQLx never attempts to create its ledger in pg_catalog.
++            sqlx::query("SET search_path = public")
+*** End Patch

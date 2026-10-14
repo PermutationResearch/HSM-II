@@ -3140,9 +3140,14 @@ impl ToolRegistry {
         // before a consequential effect can execute.  The gate is feature
         // flagged so operators can roll out the policy without changing the
         // canonical receipt path.
-        let low_reputation = reputation_gate.as_ref().is_some_and(|decision| {
-            decision.combined_score.is_some_and(|score| score < 0.5) || !decision.available
-        });
+        let low_reputation = crate::company_os::reputation_v1::reputation_tool_gate_enabled()
+            && !matches!(
+                runtime_preflight.effect,
+                RuntimeToolEffect::ReadOnly | RuntimeToolEffect::NetworkRequest
+            )
+            && reputation_gate
+                .as_ref()
+                .is_some_and(|decision| decision.requires_review());
         if let Some(reason) =
             apple_container_sandbox_policy(&call.name, runtime_preflight.effect, low_reputation)
         {
@@ -3191,8 +3196,7 @@ impl ToolRegistry {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            let approval_required_by_reputation =
-                crate::company_os::reputation_v1::reputation_tool_gate_enabled() && low_reputation;
+            let approval_required_by_reputation = low_reputation;
             let approval_required_by_descriptor = matches!(
                 runtime_preflight.approval_policy.as_str(),
                 "required" | "always"
@@ -3304,13 +3308,14 @@ impl ToolRegistry {
                     use crate::company_os::tool_call_approvals::ToolCallApproval;
                     let admitted = tokio::time::timeout_at(
                         deadline,
-                        crate::company_os::tool_call_approvals::admit_tool_call(
+                        crate::company_os::tool_call_approvals::admit_tool_call_with_params(
                             &gateway.pool,
                             gateway.company_id,
                             gateway.run_id,
                             gateway.task_id,
                             &key,
                             &call.name,
+                            Some(&call.parameters),
                             &summary,
                         ),
                     )

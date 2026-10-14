@@ -1,0 +1,332 @@
+{
+  "args": [
+    "cargo",
+    "test",
+    "--offline",
+    "-p",
+    "zeron-ui",
+    "--lib",
+    "--no-run"
+  ],
+  "exit": 0,
+  "seconds": 78.49442875001114,
+  "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-composer-geometry-red-build.log",
+  "disk": [
+    {
+      "seconds": 0.0,
+      "free_bytes": 2003595264
+    },
+    {
+      "seconds": 1.0,
+      "free_bytes": 2002096128
+    },
+    {
+      "seconds": 2.0,
+      "free_bytes": 2002759680
+    },
+    {
+      "seconds": 3.0,
+      "free_bytes": 2002735104
+    },
+    {
+      "seconds": 4.0,
+      "free_bytes": 2002526208
+    },
+    {
+      "seconds": 5.0,
+      "free_bytes": 2002137088
+    },
+    {
+      "seconds": 6.0,
+      "free_bytes": 2002038784
+    },
+    {
+      "seconds": 7.0,
+      "free_bytes": 1988038656
+    },
+    {
+      "seconds": 8.1,
+      "free_bytes": 1974169600
+    },
+    {
+      "seconds": 9.1,
+      "free_bytes": 1974145024
+    },
+    {
+      "seconds": 10.1,
+      "free_bytes": 1974112256
+    },
+    {
+      "seconds": 11.1,
+      "free_bytes": 1974837248
+    },
+    {
+      "seconds": 12.1,
+      "free_bytes": 1974743040
+    },
+    {
+      "seconds": 13.1,
+      "free_bytes": 1974710272
+    },
+    {
+      "seconds": 14.1,
+      "free_bytes": 1974734848
+    },
+    {
+      "seconds": 15.1,
+      "free_bytes": 1975197696
+    },
+    {
+      "seconds": 16.1,
+      "free_bytes": 1975074816
+    },
+    {
+      "seconds": 17.1,
+      "free_bytes": 1974968320
+    },
+    {
+      "seconds": 18.1,
+      "free_bytes": 1976258560
+    },
+    {
+      "seconds": 19.1,
+      "free_bytes": 1981411328
+    },
+    {
+      "seconds": 20.1,
+      "free_bytes": 1984344064
+    },
+    {
+      "seconds": 21.1,
+      "free_bytes": 1985769472
+    },
+    {
+      "seconds": 22.1,
+      "free_bytes": 1988849664
+    },
+    {
+      "seconds": 23.1,
+      "free_bytes": 1991589888
+    },
+    {
+      "seconds": 24.1,
+      "free_bytes": 1992863744
+    },
+    {
+      "seconds": 25.2,
+      "free_bytes": 1994575872
+    },
+    {
+      "seconds": 26.2,
+      "free_bytes": 2007027712
+    },
+    {
+      "seconds": 27.2,
+      "free_bytes": 2009440256
+    },
+    {
+      "seconds": 28.2,
+      "free_bytes": 2014363648
+    },
+    {
+      "seconds": 29.2,
+      "free_bytes": 2016342016
+    },
+    {
+      "seconds": 30.2,
+      "free_bytes": 2019368960
+    },
+    {
+      "seconds": 31.2,
+      "free_bytes": 2021203968
+    },
+    {
+      "seconds": 32.2,
+      "free_bytes": 2026237952
+    },
+    {
+      "seconds": 33.2,
+      "free_bytes": 2028453888
+    },
+    {
+      "seconds": 34.2,
+      "free_bytes": 2029105152
+    },
+    {
+      "seconds": 35.2,
+      "free_bytes": 2031529984
+    },
+    {
+      "seconds": 36.2,
+      "free_bytes": 2037227520
+    },
+    {
+      "seconds": 37.2,
+      "free_bytes": 2045108224
+    },
+    {
+      "seconds": 38.2,
+      "free_bytes": 2057433088
+    },
+    {
+      "seconds": 39.2,
+      "free_bytes": 2060152832
+    },
+    {
+      "seconds": 40.2,
+      "free_bytes": 2064490496
+    },
+    {
+      "seconds": 41.2,
+      "free_bytes": 2067648512
+    },
+    {
+      "seconds": 42.2,
+      "free_bytes": 2069594112
+    },
+    {
+      "seconds": 43.2,
+      "free_bytes": 2071117824
+    },
+    {
+      "seconds": 44.2,
+      "free_bytes": 2061094912
+    },
+    {
+      "seconds": 45.3,
+      "free_bytes": 2056781824
+    },
+    {
+      "seconds": 46.3,
+      "free_bytes": 2058981376
+    },
+    {
+      "seconds": 47.3,
+      "free_bytes": 2048872448
+    },
+    {
+      "seconds": 48.3,
+      "free_bytes": 2045620224
+    },
+    {
+      "seconds": 49.3,
+      "free_bytes": 2049220608
+    },
+    {
+      "seconds": 50.3,
+      "free_bytes": 2044469248
+    },
+    {
+      "seconds": 51.3,
+      "free_bytes": 2040639488
+    },
+    {
+      "seconds": 52.3,
+      "free_bytes": 2045497344
+    },
+    {
+      "seconds": 53.3,
+      "free_bytes": 2041597952
+    },
+    {
+      "seconds": 54.3,
+      "free_bytes": 2034618368
+    },
+    {
+      "seconds": 55.3,
+      "free_bytes": 2039504896
+    },
+    {
+      "seconds": 56.3,
+      "free_bytes": 2036490240
+    },
+    {
+      "seconds": 57.3,
+      "free_bytes": 2031738880
+    },
+    {
+      "seconds": 58.3,
+      "free_bytes": 2036756480
+    },
+    {
+      "seconds": 59.4,
+      "free_bytes": 2029527040
+    },
+    {
+      "seconds": 60.4,
+      "free_bytes": 2028470272
+    },
+    {
+      "seconds": 61.4,
+      "free_bytes": 2030542848
+    },
+    {
+      "seconds": 62.4,
+      "free_bytes": 2023419904
+    },
+    {
+      "seconds": 63.4,
+      "free_bytes": 2020585472
+    },
+    {
+      "seconds": 64.4,
+      "free_bytes": 2022068224
+    },
+    {
+      "seconds": 65.4,
+      "free_bytes": 2078035968
+    },
+    {
+      "seconds": 66.4,
+      "free_bytes": 2073006080
+    },
+    {
+      "seconds": 67.4,
+      "free_bytes": 2089312256
+    },
+    {
+      "seconds": 68.4,
+      "free_bytes": 2080624640
+    },
+    {
+      "seconds": 69.4,
+      "free_bytes": 2082369536
+    },
+    {
+      "seconds": 70.4,
+      "free_bytes": 2082344960
+    },
+    {
+      "seconds": 71.4,
+      "free_bytes": 2082332672
+    },
+    {
+      "seconds": 72.4,
+      "free_bytes": 2318872576
+    },
+    {
+      "seconds": 73.5,
+      "free_bytes": 2169397248
+    },
+    {
+      "seconds": 74.5,
+      "free_bytes": 2079162368
+    },
+    {
+      "seconds": 75.5,
+      "free_bytes": 2079023104
+    },
+    {
+      "seconds": 76.5,
+      "free_bytes": 1731186688
+    },
+    {
+      "seconds": 77.5,
+      "free_bytes": 2321141760
+    }
+  ],
+  "source_sha256": "a0e4a06826a5715b4523f24523662383f1c5269843e5bd21800768ad527737d4",
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "790686178945819986566e2f869893b99bffef5c15fe2d0f1868250fbcad1e0d",
+  "binary_bytes": 347676416
+}

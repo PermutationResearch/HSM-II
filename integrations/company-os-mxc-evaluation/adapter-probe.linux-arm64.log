@@ -1,0 +1,33 @@
+Actual Rust adapter green:
+Actual Rust adapter compile and C behavioral probe passed
+
+Temporary helper without coding-worker profile red:
+
+thread 'main' panicked at src/main.rs:13:2:
+ExitStatus(unix_wait_status(32256)) hsm-executor-linux-sandbox: unsupported profile coding-worker
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+Old helper admitted-entry mismatch red:
+Linux sandbox verification: kernel=6.8.0-117-generic arch=arm64 node=24.0.0 uid=1000
+
+Build locked native Landlock/seccomp launcher
+    Finished `release` profile [optimized] target(s) in 0.29s
+linux sandbox helper: /work/dist/hsm-executor-linux-sandbox
+node:internal/modules/run_main:105
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: coding-worker must refuse an admitted entry different from its command
+    at file:///work/scripts/verify-linux-sandbox.mjs:108:10
+    at ModuleJob.run (node:internal/modules/esm/module_job:303:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:663:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:99:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 0,
+  expected: 0,
+  operator: 'notStrictEqual'
+}
+
+Node.js v24.0.0

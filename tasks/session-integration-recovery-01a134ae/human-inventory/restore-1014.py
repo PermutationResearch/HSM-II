@@ -1,0 +1,2 @@
+from pathlib import Path
+p=Path('/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-inventory/fixture/scripts/company-os-mutation-auth-inventory.mjs');s=p.read_text();a=s.index('// This lookup owns restricted');b=s.index('const humanAuthorityProperty = ',a);block=s[a:b];print('double escapes before',block.count('\\\\'));s=s[:a]+block.replace('\\\\','\\')+s[b:];p.write_text(s)

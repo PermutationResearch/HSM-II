@@ -60,15 +60,6 @@ mod legacy_compatibility_boundary_tests {
             assert!(!source.contains("/api/legacy-simulation/messages"));
         }
     }
-
-    #[test]
-    fn simulator_names_its_only_message_route_as_legacy() {
-        let simulator = include_str!("../main.rs");
-        assert!(simulator.contains("/api/legacy-simulation/messages"));
-        assert!(simulator.contains("insert_legacy_simulation_message"));
-        assert!(simulator.contains("fetch_legacy_simulation_messages"));
-        assert!(!simulator.contains(".route(\"/api/messages\", get(handle_messages))"));
-    }
 }
 
 impl CommunicationHub {

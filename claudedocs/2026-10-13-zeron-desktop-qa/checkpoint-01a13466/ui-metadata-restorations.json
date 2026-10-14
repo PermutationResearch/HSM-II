@@ -1,0 +1,400 @@
+[
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libhttp-3071b41e25681697.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libhttp-3071b41e25681697.rmeta",
+    "bytes": 1694869,
+    "sha256": "8c5759eaefb8505018c7d59f54633a3a6be566799e31cc2ec2441a4559f2fc70",
+    "method": "copied to owned temporary sibling; source/copy SHA256 matched; atomic rename replaced owned symlink; external copy preserved",
+    "original_mtime_ns_restored": 1791883444132936751
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libchrono-5c769d47c7c4d40e.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libchrono-5c769d47c7c4d40e.rmeta",
+    "bytes": 2548083,
+    "sha256": "f2bc81e42e47c9b4f3aed0637a156fd2266165f2cf54b4f50f0c7f1fdc0a3db8",
+    "method": "referenced metadata copied+SHA256 verified+atomic symlink replacement; external retained"
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libheapless-cf66498e2bf0e99f.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libheapless-cf66498e2bf0e99f.rmeta",
+    "bytes": 1666031,
+    "sha256": "a25c000bacd2880f8972982023168f1939eb0650f29eef1f594a576504161ea0",
+    "method": "referenced metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883553192769419
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libserde_json-ac0567c3dcd89245.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libserde_json-ac0567c3dcd89245.rmeta",
+    "bytes": 1900621,
+    "sha256": "13a4740797e56cbffafe8c918aab695105e5085b85947e70874ce239b717c6e4",
+    "method": "referenced metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883300302026094
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libslotmap-b1c9a7ebb5005cf0.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libslotmap-b1c9a7ebb5005cf0.rmeta",
+    "bytes": 1063372,
+    "sha256": "6fd8412d3571d13ecab9ff9aa513ccf62eb1a6661fab1a3d5e62de64c832a002",
+    "method": "referenced metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883609898157014
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libttf_parser-9144ca578ca1a2eb.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libttf_parser-9144ca578ca1a2eb.rmeta",
+    "bytes": 3397051,
+    "sha256": "fbadb4d776555816d4d3303b477f0292f20c518fb20f8e8eed3df729dd832ffa",
+    "method": "referenced metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883603610283463
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libindexmap-08bdb48fc20dab0b.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libindexmap-08bdb48fc20dab0b.rmeta",
+    "bytes": 1771110,
+    "sha256": "ec69734a4c688fb319f89694d5e9cc73d5cfb26d3f0d93f33eea13a4eb707941",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883294007144388
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libhashbrown-4faef315fd400a8c.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libhashbrown-4faef315fd400a8c.rmeta",
+    "bytes": 1404702,
+    "sha256": "d425fe2b399d217f1c7633b08d1062923dae2c064ee71c90cc2afc558c71fd29",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883292520640169
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libserde_core-a894157039a25cf6.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libserde_core-a894157039a25cf6.rmeta",
+    "bytes": 5378761,
+    "sha256": "e9d136b7779ee5982c2f9707adb904a382843027425f7e5ac59ac0dba1bd513b",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883263784856090
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libmemchr-d7185f71ad51f571.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libmemchr-d7185f71ad51f571.rmeta",
+    "bytes": 1236548,
+    "sha256": "d5aae5d56de18290c2c721c712cb3cdac9642ca17fa018f94bfbdecacb92bf85",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883277896807722
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libnum_traits-f051b9ec2be6adaa.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libnum_traits-f051b9ec2be6adaa.rmeta",
+    "bytes": 1941853,
+    "sha256": "82b847051ddaa6255511bd84cf2827294166bcdff7bcc7dcc2214f2d9fb9b137",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883293178809449
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/liblibc-40ff9dbe851d438a.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/liblibc-40ff9dbe851d438a.rmeta",
+    "bytes": 3334713,
+    "sha256": "07ec0543384c5a3dcb7bbc5d14654bf0a2b7105bb8747561349bdb05067cbe45",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883264889996440
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgimli-430e90e91ab205a2.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libgimli-430e90e91ab205a2.rmeta",
+    "bytes": 5027689,
+    "sha256": "ee702361739fa63cc9f3c577ab16fa2f1f8c8bf49b7877e4f8d9c4ec8247937f",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883691308824653
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libobject-3f20230512e78dac.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libobject-3f20230512e78dac.rmeta",
+    "bytes": 7936715,
+    "sha256": "e8b7ad65fde794388d6eac3cc7ff9f103a67d5c26806b5efdc2ba7c0f2af4d31",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883796915562548
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libfutures_util-c5175366d3f470c5.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libfutures_util-c5175366d3f470c5.rmeta",
+    "bytes": 6491333,
+    "sha256": "6b165da7eacee994c8524bc78f1b8efb285bee90b8dc9095dcc60b6751b95511",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883505871568008
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzerocopy-aac1165aa6932d68.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libzerocopy-aac1165aa6932d68.rmeta",
+    "bytes": 15450580,
+    "sha256": "d38278ad2305d00a9723ccc0622751175b012fdc16167f23cddabc9485942858",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883417650976860
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzerovec-83a2dc289613e810.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libzerovec-83a2dc289613e810.rmeta",
+    "bytes": 1276628,
+    "sha256": "69065b7801b94e47ec8f773927733eb9cc6848feaf42e6dc4cd30693a8c7d1cc",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883408141162859
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libicu_locale_core-9c5a8afc2b686565.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libicu_locale_core-9c5a8afc2b686565.rmeta",
+    "bytes": 1876630,
+    "sha256": "4eb3b88f7ab84113cf90734eeabf664b5d1ee8d9b3703b390d325565a570d36b",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883412150523399
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libicu_properties-0ad21859b7b111d7.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libicu_properties-0ad21859b7b111d7.rmeta",
+    "bytes": 2785068,
+    "sha256": "908c3f82473b6afd71c05d29975ecfd00068c4f9a88b59876cb293a714e35817",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883417345906339
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libicu_properties_data-52cdda7a57ab351a.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libicu_properties_data-52cdda7a57ab351a.rmeta",
+    "bytes": 1859674,
+    "sha256": "1bf2e48f3174688e78311ceb986fc47eb8726c83cd46e83cbe97719cb9fcde5e",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883415988079347
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzune_jpeg-baf7cdc0de467d23.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libzune_jpeg-baf7cdc0de467d23.rmeta",
+    "bytes": 2160620,
+    "sha256": "a78b216cf6da2115b945595e556c26c20f9acc09fcb679e066b8f3aa2e76d090",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883656224111229
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libimage_webp-83e5e5a02d8812ee.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libimage_webp-83e5e5a02d8812ee.rmeta",
+    "bytes": 1233251,
+    "sha256": "390ab8f9fae6555a9dae25ed1b0b4ee8a21a79dd444c468a9bf6f05407ea3870",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883745781876287
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/librayon-e41e5b0ff69a0cbc.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/librayon-e41e5b0ff69a0cbc.rmeta",
+    "bytes": 4470593,
+    "sha256": "4fd18363890bc8b935b2571295aa1e909f4461becb4c9100f6c2ed82b1cb5a22",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791884002073647168
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libmoxcms-b8c4d4877b656c64.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libmoxcms-b8c4d4877b656c64.rmeta",
+    "bytes": 5424428,
+    "sha256": "f43439de0e8fc47b1e651018f091a24287c621ddaf09a166833bf72ca8d0279c",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883915052832584
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libpxfm-c503afc7439bf900.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libpxfm-c503afc7439bf900.rmeta",
+    "bytes": 2495577,
+    "sha256": "b69a6df743912aef47a30ab97704f6c9c5d6f043e7f3d25a6a2389d73d1abdb1",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883893730294400
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libfutures_lite-7b950785b3d8094d.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libfutures_lite-7b950785b3d8094d.rmeta",
+    "bytes": 1686690,
+    "sha256": "23425e566df49a3aba2d153f9c08077fb0f9208fd961698ec22c27b746ac04e1",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883665154343401
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/librustix-978502541e85c943.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/librustix-978502541e85c943.rmeta",
+    "bytes": 5991699,
+    "sha256": "dad8e84817749f86cb4a117c1566def5e2a86665ea97126c1063dcc21b00bfc4",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883789666788982
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libregex_syntax-4c8c10709cb1646e.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libregex_syntax-4c8c10709cb1646e.rmeta",
+    "bytes": 4847914,
+    "sha256": "9d0d51c4635b3ad4c018609e752030467ef7b682e021f76a1a0d4726bcc59244",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883427078049926
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libeuclid-0213069d4861d012.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libeuclid-0213069d4861d012.rmeta",
+    "bytes": 1921264,
+    "sha256": "bfd27847757d8b9d25cb4b1fb91dc4229ed328d915cc24d0aac143053f87a267",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883544998132194
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libregex_automata-d60930506a33fd42.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libregex_automata-d60930506a33fd42.rmeta",
+    "bytes": 4931628,
+    "sha256": "36de776bf934d02cf406085564db1a8a83b770feb5047d28abf4d09a24f523ed",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883534010689617
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libaho_corasick-0c40d3463cd8339b.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libaho_corasick-0c40d3463cd8339b.rmeta",
+    "bytes": 1905699,
+    "sha256": "7c3f97aa1934e66400c7b78aec7ecea6b8f834cba1b0d76aadeffb0681614a3b",
+    "method": "lsof-proven transitive metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883524060022932
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libtokio-c7ba78881575399a.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libtokio-c7ba78881575399a.rmeta",
+    "bytes": 9431157,
+    "sha256": "a1e362b7b94ef790c9703aaf0f4fa2a71902c3fc08687319bf359a360f898232",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained"
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_proto-fe154907b82a9582.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libzeron_proto-fe154907b82a9582.rmeta",
+    "bytes": 8150763,
+    "sha256": "397883d9ec6d61b98e140f776b4e4a45fba69fe4102c1fd99ed0fd2448e30808",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883994188847969
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libpulldown_cmark-2e88d04bb814c4d2.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libpulldown_cmark-2e88d04bb814c4d2.rmeta",
+    "bytes": 1713689,
+    "sha256": "c4dadc28fa59a1929583a8b6d38ee16fe93c528a9d25849f90d63556819663eb",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883743087929453
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libtypenum-ae1c80d56e7130ce.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libtypenum-ae1c80d56e7130ce.rmeta",
+    "bytes": 2773402,
+    "sha256": "83ae177b5700951f3556239dd36f4fcec8d2032e9279ca371c55f0ca541a6b0a",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883286967374674
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/librand-0a7daca4004e5908.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/librand-0a7daca4004e5908.rmeta",
+    "bytes": 1416313,
+    "sha256": "e567b6e636fe9650bdfdd9bb03ef072755416c10c8ff89d5d74cfb17f34fdbab",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883658980301429
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/librustls-1b035fb00b219ded.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/librustls-1b035fb00b219ded.rmeta",
+    "bytes": 4406410,
+    "sha256": "54a64bcdbe451a73ad54a6580398b5dccf8b0169da016f0a8f5b3484f14e1f8a",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883607050770402
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libring-a6bcec5b1db11400.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libring-a6bcec5b1db11400.rmeta",
+    "bytes": 1902237,
+    "sha256": "c3dff067925e62e4e52db4165e55ad5a772cde8561d4e36d60e6136bfc176ad0",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883430372556853
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libobjc2-a3ebceeeca4b40ef.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libobjc2-a3ebceeeca4b40ef.rmeta",
+    "bytes": 4018297,
+    "sha256": "fbe6e3590ef98d0bd4583320ac0873ae88d52b066978d43810a0c4ad08394e38",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883431643239946
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libarbitrary-576e5c408b4924ef.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libarbitrary-576e5c408b4924ef.rmeta",
+    "bytes": 1890699,
+    "sha256": "d540558a10aa96ae4e07c635485fe744da1a2c81ac1493db17aa03fbec3bce08",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883773153990209
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libheapless-547770e7fe6fd904.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libheapless-547770e7fe6fd904.rmeta",
+    "bytes": 1333437,
+    "sha256": "5b8f265a557a55f9d7b96a15ffced228f2e54d7827e19793a287af1ce805d6e1",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883658403913474
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libitertools-4cc9757b49effe5f.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libitertools-4cc9757b49effe5f.rmeta",
+    "bytes": 2753571,
+    "sha256": "6d06368df8dcb14e5fb60c01e5ddf2b8abf93f6898e8e82acf1df41578a97625",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883652358391473
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libnum_bigint-d57de091e4b0b0df.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libnum_bigint-d57de091e4b0b0df.rmeta",
+    "bytes": 2883154,
+    "sha256": "295be41e15771afd9474c3bd310050b088291e2f5ec314d7154938187ad6d0c7",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883521350649126
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libitertools-81e646765bff235d.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libitertools-81e646765bff235d.rmeta",
+    "bytes": 3039035,
+    "sha256": "5eb19222a82178c973478619bd359c6df043e640a28393dc8055ae3067268fdf",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791884004474435342
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libheapless-4374f450eb74527d.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libheapless-4374f450eb74527d.rmeta",
+    "bytes": 1129993,
+    "sha256": "e87ec6b7dcfc64c96f018150f3caf81702f4d0a72df1a24fac22ed56ccc5050c",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883864853646985
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libhashbrown-a16199fdf07909e9.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libhashbrown-a16199fdf07909e9.rmeta",
+    "bytes": 1423503,
+    "sha256": "e567090be46c8bd7c57b27980ff40786257643b0cc83508accda8aa061f0d4ef",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883633778467557
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libim-5693d8838d0698ed.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libim-5693d8838d0698ed.rmeta",
+    "bytes": 2235375,
+    "sha256": "e61446605c5e295a39fb54071eaa8b26c79eaff1861eebc74f9438ad8799914b",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883973675407139
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libder-46cf09a88deaa7f6.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libder-46cf09a88deaa7f6.rmeta",
+    "bytes": 2069433,
+    "sha256": "1a1f7691a5783f05d6d9670fb205b21cf1a9c5d2f7b12bfec8f10cd826595438",
+    "method": "lsof-proven harness metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883434253712405
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libobjc2_foundation-ae224a83d66811d8.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libobjc2_foundation-ae224a83d66811d8.rmeta",
+    "bytes": 46953764,
+    "sha256": "d8a08aaa6dd157c7cc4275e9f7d47a9e55035339dc487073f9e0731c03ed7f96",
+    "method": "lsof-proven macOS metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883821751504401
+  },
+  {
+    "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libobjc2_core_foundation-f497593253dce005.rmeta",
+    "preserved_external": "/Volumes/HSMAuditBuildCache/zeron-repair-01a13466-artifacts/libobjc2_core_foundation-f497593253dce005.rmeta",
+    "bytes": 5366049,
+    "sha256": "b1e9101eac1e347da6091d0efe62bcd99db86b7e8c5eeb4cb6f3a89178c29f23",
+    "method": "lsof-proven macOS metadata copied+SHA256 verified+atomic symlink replacement; external retained",
+    "original_mtime_ns_restored": 1791883519640910307
+  }
+]

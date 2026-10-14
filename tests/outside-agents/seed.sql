@@ -1,0 +1,10 @@
+\set ON_ERROR_STOP on
+CREATE TABLE governance_events(company_id uuid,actor text,action text,subject_type text,subject_id text,payload jsonb,origin text);
+GRANT SELECT,INSERT ON governance_events TO hsm_company_runtime;
+INSERT INTO companies VALUES('10000000-0000-0000-0000-000000000001');
+INSERT INTO human_identities(id) VALUES('10000000-0000-0000-0000-000000000002');
+INSERT INTO human_devices(id,human_identity_id) VALUES('10000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000002');
+INSERT INTO company_human_memberships(id,company_id,human_identity_id) VALUES('10000000-0000-0000-0000-000000000004','10000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000002');
+INSERT INTO company_device_authorizations(id,company_id,membership_id,device_id) VALUES('10000000-0000-0000-0000-000000000005','10000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000004','10000000-0000-0000-0000-000000000003');
+INSERT INTO company_principal_tokens(id,company_id,principal_id,principal_kind,device_authorization_id) VALUES('10000000-0000-0000-0000-000000000006','10000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000004','human_membership','10000000-0000-0000-0000-000000000005');
+INSERT INTO company_principal_tokens(id,company_id,principal_id,principal_kind) VALUES('10000000-0000-0000-0000-000000000009','10000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000010','company_agent');

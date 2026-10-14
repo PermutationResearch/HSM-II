@@ -1,0 +1,22 @@
+{
+  "status": "complete",
+  "entries": [
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libhyper_stigmergy-4652b3be37a06159.rlib",
+      "sha256": "09e9fbd368fd5cbca2655dccff1f93a3982ee70ae5299cd1252ac3569cfb5165",
+      "logical_bytes": 791839704,
+      "physical_bytes_saved": 0,
+      "mtime_and_mode_preserved": true
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libhyper_stigmergy-4652b3be37a06159.rmeta",
+      "sha256": "cc59faf2e1e919f35b0de8fa984412fdaac6657f6811eb66b31cfc6d91683f78",
+      "logical_bytes": 257693804,
+      "physical_bytes_saved": 151654400,
+      "mtime_and_mode_preserved": true
+    }
+  ],
+  "physical_bytes_saved": 151654400,
+  "external_transfer": false,
+  "source_content_changed": false
+}

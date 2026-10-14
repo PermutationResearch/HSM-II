@@ -31,11 +31,11 @@ use super::http_goals::compute_goal_ancestry_tx;
 use super::http_governance::normalize_decision;
 use super::no_db;
 use super::reputation_v1::{query, record_event, ReputationSubject};
+use super::run_status::RunStatus;
 use super::separate_verifier;
 use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, hash_principal_token, redact_secret_text,
-    redact_text, redact_value, require_company_agent_principal_tx, resolve_principal_tx,
-    with_governance, PRINCIPAL_TOKEN_HEADER,
+    redact_text, redact_value, resolve_principal_tx, with_governance, PRINCIPAL_TOKEN_HEADER,
 };
 
 mod terminal_break_glass;
@@ -214,6 +214,10 @@ async fn assignment_mutation_guard_tx(
 ///   * an unattached agent — `reports_to IS NULL` and no reports — can still only target
 ///     itself, which is what it could reach before anyway.
 ///
+/// A device-issued `zeron-desktop-*` worker holding a live owner/admin-rooted
+/// `company_os:assignments` delegation is treated like the first hole: it acts for a
+/// human who is not in the chart (`company_desktop_agent_assignment_root_is_live`).
+///
 /// The predicate lives in SQL (`company_agent_can_direct`) rather than here so the task
 /// layer and the sub-delegation trigger cannot disagree about what "inside my subtree"
 /// means.
@@ -233,7 +237,8 @@ async fn enforce_assignment_within_subtree_tx(
              JOIN company_agents target
                ON target.company_id = actor.company_id
               AND (target.name = $3 OR target.id::text = $3)
-            WHERE actor.company_id = $1 AND actor.name = $2"#,
+            WHERE actor.company_id = $1 AND actor.name = $2
+              AND NOT company_desktop_agent_assignment_root_is_live($1, actor.id)"#,
     )
     .bind(company_id)
     .bind(actor)
@@ -277,7 +282,28 @@ async fn require_human_task_authority_tx(
             ),
         ));
     }
-    let is_owner_or_admin: bool = sqlx::query_scalar(
+    // A device-authorized human membership reaches this through the exact
+    // human-approval decision route. Routes still admitted by task delegation
+    // (state PATCH, `requires_human` release, break-glass) can only be held by
+    // an operator principal: a human company agent (no model adapter) with an
+    // owner/admin role, as before human memberships existed.
+    if let Some(authority) = super::tool_call_approvals::active_human_decider_authority_tx(
+        tx, company_id, actor, governance,
+    )
+    .await
+    .map_err(task_db_err)?
+    {
+        if super::agent_oversight::role_is_owner_or_admin(&authority.role) {
+            return Ok(());
+        }
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error":"active owner/admin human membership required for task authority"}),
+            ),
+        ));
+    }
+    let is_owner_or_admin_operator: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
@@ -285,7 +311,7 @@ async fn require_human_task_authority_tx(
     .fetch_one(&mut **tx)
     .await
     .map_err(task_db_err)?;
-    if !is_owner_or_admin {
+    if !is_owner_or_admin_operator {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error":"active owner/admin role required for task authority"})),
@@ -760,6 +786,23 @@ pub(crate) struct TaskRunSnapRow {
     pub(crate) updated_at: chrono::DateTime<chrono::Utc>,
 }
 
+fn task_projection_terminal_run_statuses() -> Vec<&'static str> {
+    [
+        RunStatus::Idle,
+        RunStatus::Running,
+        RunStatus::Waiting,
+        RunStatus::Deferred,
+        RunStatus::SettlementPending,
+        RunStatus::Success,
+        RunStatus::Error,
+        RunStatus::Cancelled,
+    ]
+    .into_iter()
+    .filter(|status| status.is_finished())
+    .map(RunStatus::as_str)
+    .collect()
+}
+
 async fn upsert_run_snapshot_running(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -1156,6 +1199,7 @@ fn overlay_proposal_digest(text: &str, meta: &Value) -> String {
             "reviewer",
             "approved_by",
             "proposal_digest",
+            "proposer_human_identity_id",
         ] {
             obj.remove(key);
         }
@@ -1170,16 +1214,22 @@ async fn recorded_overlay_proposal_tx(
     company_id: Uuid,
     task_id: Uuid,
     overlay_id: &str,
-) -> Result<(String, Uuid, String), ApiError> {
+) -> Result<(String, Option<Uuid>, String), ApiError> {
     sqlx::query_as(
-        r#"SELECT actor,
-                  (payload#>>'{governance,identity,agent_id}')::uuid,
-                  payload->>'proposal_digest'
-           FROM governance_events
-           WHERE company_id=$1 AND subject_type='task' AND subject_id=$2
-             AND action='harness_overlay_proposed' AND origin='system'
-             AND payload->>'overlay_id'=$3
-           ORDER BY created_at DESC
+        r#"SELECT event.actor,membership.human_identity_id,
+                  event.payload->>'proposal_digest'
+           FROM governance_events event
+           LEFT JOIN company_principal_tokens token
+             ON token.company_id=event.company_id
+            AND token.id=(event.payload#>>'{governance,principal_token_id}')::uuid
+           LEFT JOIN company_human_memberships membership
+             ON token.principal_kind='human_membership'
+            AND membership.company_id=token.company_id
+            AND membership.id=token.principal_id
+           WHERE event.company_id=$1 AND event.subject_type='task' AND event.subject_id=$2
+             AND event.action='harness_overlay_proposed' AND event.origin='system'
+             AND event.payload->>'overlay_id'=$3
+           ORDER BY event.created_at DESC
            LIMIT 1"#,
     )
     .bind(company_id)
@@ -1188,7 +1238,7 @@ async fn recorded_overlay_proposal_tx(
     .fetch_optional(&mut **tx)
     .await
     .map_err(task_db_err)?
-    .filter(|(proposer, _, digest): &(String, Uuid, String)| {
+    .filter(|(proposer, _, digest): &(String, Option<Uuid>, String)| {
         !proposer.trim().is_empty() && !digest.trim().is_empty()
     })
     .ok_or_else(|| {
@@ -1301,8 +1351,34 @@ async fn post_task_harness_overlay(
             }
         }
         let promote = meta.get("promote").and_then(Value::as_bool) == Some(true);
-        let authenticated =
-            require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
+        if governance.get("auth_mode").and_then(Value::as_str) != Some("principal_token") {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(
+                    json!({"error":"an authenticated principal token is required for harness overlays"}),
+                ),
+            ));
+        }
+        let proposal_human_authority =
+            super::tool_call_approvals::active_human_decider_authority_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                &governance,
+            )
+            .await
+            .map_err(task_db_err)?;
+        if promote && proposal_human_authority.is_none() {
+            return Err(super::tool_call_approvals::human_membership_required());
+        }
+        let authenticated_verifier = if promote {
+            let authority = proposal_human_authority
+                .as_ref()
+                .expect("promotion requires a human membership");
+            Some((actor.as_str(), authority.human_identity_id))
+        } else {
+            None
+        };
         let recorded_proposer = if promote {
             let overlay_id = meta
                 .get("overlay_id")
@@ -1315,7 +1391,7 @@ async fn post_task_harness_overlay(
                         Json(json!({"error":"promoted overlay requires overlay_id"})),
                     )
                 })?;
-            let (proposer, proposer_principal_id, proposal_digest) =
+            let (proposer, proposer_human_identity_id, proposal_digest) =
                 recorded_overlay_proposal_tx(&mut tx, company_id, task_id, overlay_id).await?;
             if let Some(claimed) = meta
                 .get("proposed_by")
@@ -1337,6 +1413,11 @@ async fn post_task_harness_overlay(
             meta.as_object_mut()
                 .expect("overlay metadata normalized to object")
                 .insert("proposed_by".to_string(), json!(&proposer));
+            if let Some(identity) = proposer_human_identity_id {
+                meta.as_object_mut()
+                    .expect("overlay metadata normalized to object")
+                    .insert("proposer_human_identity_id".to_string(), json!(identity));
+            }
             if overlay_proposal_digest(&text, &meta) != proposal_digest {
                 return Err((
                     StatusCode::CONFLICT,
@@ -1349,18 +1430,33 @@ async fn post_task_harness_overlay(
             meta.as_object_mut()
                 .expect("overlay metadata normalized to object")
                 .insert("proposal_digest".to_string(), json!(proposal_digest));
-            Some((proposer, proposer_principal_id))
+            Some((proposer, proposer_human_identity_id))
         } else {
-            let proposer = separate_verifier::require_claim_matches_authenticated_proposer(
-                &authenticated,
-                meta.get("proposed_by").and_then(Value::as_str),
-                "harness_overlay_propose",
-            )?
-            .to_string();
+            if meta
+                .get("proposed_by")
+                .and_then(Value::as_str)
+                .is_some_and(|claimed| !separate_verifier::actors_same(claimed, &actor))
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error":"proposer_does_not_match_authenticated_principal",
+                        "context":"harness_overlay_propose",
+                    })),
+                ));
+            }
+            let proposer = actor.clone();
             let obj = meta
                 .as_object_mut()
                 .expect("overlay metadata normalized to object");
             obj.insert("proposed_by".to_string(), json!(&proposer));
+            obj.remove("proposer_human_identity_id");
+            if let Some(authority) = proposal_human_authority.as_ref() {
+                obj.insert(
+                    "proposer_human_identity_id".to_string(),
+                    json!(authority.human_identity_id),
+                );
+            }
             for key in ["verified_by", "reviewer", "approved_by"] {
                 obj.remove(key);
             }
@@ -1372,11 +1468,11 @@ async fn post_task_harness_overlay(
         };
         super::promotion_gates::validate_ship_artifact_meta(
             &mut meta,
-            promote.then_some(&authenticated),
+            authenticated_verifier,
             recorded_proposer.as_ref().map(|(name, _)| name.as_str()),
             recorded_proposer
                 .as_ref()
-                .map(|(_, principal_id)| *principal_id),
+                .and_then(|(_, human_identity_id)| *human_identity_id),
         )?;
         let note = json!({
             "at": chrono::Utc::now().to_rfc3339(),
@@ -1432,6 +1528,7 @@ async fn post_task_harness_overlay(
                 "overlay_id":meta.get("overlay_id"),
                 "proposal_digest":meta.get("proposal_digest"),
                 "proposed_by":meta.get("proposed_by"),
+                "proposer_human_identity_id":meta.get("proposer_human_identity_id"),
                 "verified_by":meta.get("verified_by"),
                 "promote":promoted,
             }),
@@ -1638,13 +1735,28 @@ async fn get_task(
         )
     })?;
     let snapshot = sqlx::query_as::<_, TaskRunSnapRow>(
-        r#"SELECT task_id, run_id, dispatch_generation, run_status, tool_calls,
-                  log_tail, finished_at, updated_at
-             FROM task_run_snapshots
-            WHERE company_id=$1 AND task_id=$2"#,
+        r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
+                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
+                       THEN CASE WHEN canonical.status=$4 THEN $5 ELSE canonical.status END
+                       ELSE snapshot.run_status END AS run_status,
+                  snapshot.tool_calls, snapshot.log_tail,
+                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
+                       THEN COALESCE(canonical.finished_at, snapshot.finished_at)
+                       ELSE snapshot.finished_at END AS finished_at,
+                  snapshot.updated_at
+             FROM task_run_snapshots snapshot
+             LEFT JOIN agent_runs canonical
+               ON canonical.company_id=snapshot.company_id
+              AND canonical.task_id=snapshot.task_id
+              AND canonical.id=snapshot.run_id
+            WHERE snapshot.company_id=$1 AND snapshot.task_id=$2"#,
     )
     .bind(company_id)
     .bind(task_id)
+    .bind(task_projection_terminal_run_statuses())
+    .bind(RunStatus::Cancelled.as_str())
+    .bind(RunStatus::Error.as_str())
+    .bind(RunStatus::Running.as_str())
     .fetch_optional(pool)
     .await
     .map_err(task_db_err)?;
@@ -2071,12 +2183,22 @@ async fn list_tasks(
     let task_ids = rows.iter().map(|task| task.id).collect::<Vec<_>>();
     let snaps = sqlx::query_as::<_, TaskRunSnapRow>(
         r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
-                  snapshot.run_status, snapshot.tool_calls,
-                  snapshot.log_tail, snapshot.finished_at, snapshot.updated_at
+                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
+                       THEN CASE WHEN canonical.status=$4 THEN $5 ELSE canonical.status END
+                       ELSE snapshot.run_status END AS run_status,
+                  snapshot.tool_calls, snapshot.log_tail,
+                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
+                       THEN COALESCE(canonical.finished_at, snapshot.finished_at)
+                       ELSE snapshot.finished_at END AS finished_at,
+                  snapshot.updated_at
            FROM task_run_snapshots snapshot
            JOIN tasks task
              ON task.company_id=snapshot.company_id
             AND task.id=snapshot.task_id
+           LEFT JOIN agent_runs canonical
+             ON canonical.company_id=snapshot.company_id
+            AND canonical.task_id=snapshot.task_id
+            AND canonical.id=snapshot.run_id
            WHERE snapshot.company_id = $1
              AND snapshot.task_id=ANY($2)
            AND (
@@ -2091,6 +2213,10 @@ async fn list_tasks(
     )
     .bind(company_id)
     .bind(&task_ids)
+    .bind(task_projection_terminal_run_statuses())
+    .bind(RunStatus::Cancelled.as_str())
+    .bind(RunStatus::Error.as_str())
+    .bind(RunStatus::Running.as_str())
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -3404,8 +3530,21 @@ async fn post_task_decision(
             Json(json!({"error":e.to_string()})),
         )
     })?;
-    let (actor, governance) =
-        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "admin").await?;
+    super::event_provenance::install_from_headers_tx(&mut tx, &headers).await?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::require_human_approval_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        &body.actor,
+        "admin",
+    )
+    .await?;
     require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
     let task_identity: (Option<Uuid>, SqlxJson<Value>, String, bool, String) = sqlx::query_as(
         "SELECT parent_task_id,capability_refs,state,requires_human,updated_at::text FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE",

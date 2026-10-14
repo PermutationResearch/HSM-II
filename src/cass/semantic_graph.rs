@@ -250,7 +250,6 @@ impl SemanticGraph {
             .collect()
     }
 
-
     fn add_edge(&mut self, source: String, target: String, edge_type: EdgeType, weight: f64) {
         if !weight.is_finite() {
             return;
@@ -320,4 +319,3 @@ impl Default for SemanticGraph {
         Self::new()
     }
 }
-

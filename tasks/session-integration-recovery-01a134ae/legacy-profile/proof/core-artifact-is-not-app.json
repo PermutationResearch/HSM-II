@@ -1,0 +1,8 @@
+{
+  "source_tree": "c4b9090e9a995b53f98a7e6fd8304e9f9750ed94",
+  "status": "expected_rejection",
+  "exit_code": 1,
+  "input": "actual successful core rehearsal receipt reused as app receipt must refuse",
+  "database_started": false,
+  "log": "core-artifact-is-not-app.log"
+}

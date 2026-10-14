@@ -39,6 +39,9 @@ for line in sys.stdin:
         if request['params'].get('arguments', {}).get('fail_transport'):
             sys.exit(0)
         result = {'content':[{'type':'text','text':surface + ':' + str(os.getpid()) + ':' + request['params']['name']}], 'isError':False}
+        if request['params'].get('arguments', {}).get('fixture_large_output'):
+            with open(os.path.join(os.path.dirname(__file__), 'large-output')) as file:
+                result['content'] = [{'type':'text','text':file.read()}]
         if surface == 'desktop': result['content'].append({'type':'image','mimeType':'image/png','data':'aGVsbG8='})
     else: raise RuntimeError(method)
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}), flush=True)
@@ -196,4 +199,232 @@ async fn post_dispatch_transport_failure_requires_reconciliation() {
     close(&catalog).await;
     assert!(result.requires_reconciliation());
     assert_eq!(result.outcome, hsm_agent_tools::ToolOutcome::Unknown);
+}
+
+#[tokio::test]
+async fn native_acp_pilot_advertises_scoped_original_output_recall() {
+    use axum::{routing::post, Json, Router};
+    use hsm_agent_provider_http::{HttpModel, OpenAiCompatibleConfig, OpenAiCompatibleModel};
+    use hsm_agent_runtime::{RuntimeSession, RuntimeSurface};
+    use hsm_agent_transport::{DurableTurnCursor, ProviderTurnExecutor, RecoveryCapability};
+    use std::fs::OpenOptions;
+
+    let fixture = Fixture::new();
+    let catalog = McpToolCatalog::connect(&fixture.executable, &["company_os_health".into()])
+        .await
+        .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let capture = seen.clone();
+    let stage = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(request): Json<Value>| {
+            let capture = capture.clone();
+            let stage = stage.clone();
+            async move {
+                *capture.lock().unwrap() = Some(request);
+                let message = if stage.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                    json!({"role":"assistant","content":"","tool_calls":[{"id":"discover","type":"function","function":{"name":"tool_search","arguments":json!({"query":"company health recall original tool output","limit":8}).to_string()}}]})
+                } else {
+                    json!({"role":"assistant","content":"done"})
+                };
+                Json(json!({"choices":[{"message":message}]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let journal_path = fixture.dir.join("provider.jsonl");
+    let journal = Arc::new(
+        OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .append(true)
+            .open(&journal_path)
+            .unwrap(),
+    );
+    let config = crate::HeadlessConfig {
+        provider_protocol: crate::ProviderProtocol::OpenAiCompatible,
+        provider_base_url: base_url.clone(),
+        api_key: None,
+        model: "fixture".into(),
+        request_timeout: Duration::from_secs(2),
+        max_attempts: 1,
+        system_prompt: None,
+        journal_path: Some(journal_path),
+        host_model_binding: None,
+    };
+    let model = OpenAiCompatibleModel::new(OpenAiCompatibleConfig::new(
+        base_url,
+        "fixture",
+        Duration::from_secs(2),
+    ))
+    .unwrap();
+    let executor = ProviderTurnExecutor::new(
+        HttpModel::OpenAiCompatible(model),
+        RecoveryCapability::ReconcileOnly,
+        DurableTurnCursor::fresh(),
+    );
+    let executor = crate::compression::install(executor, &config, &catalog, journal, true).unwrap();
+    let mut runtime =
+        RuntimeSession::new(RuntimeSurface::ProtocolAdapter, "native-pilot", executor).unwrap();
+    let result = runtime.run_turn("investigate timeout", |_| Ok(())).await;
+    provider.abort();
+    let _ = provider.await;
+    close(&catalog).await;
+    assert!(result.unwrap().is_success());
+    let request = seen.lock().unwrap().clone().unwrap();
+    let names: Vec<_> = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert!(names.contains(&"company_os_health"));
+    assert!(
+        names.contains(&"recall_tool_output"),
+        "native ACP model must receive a recall tool definition"
+    );
+}
+
+#[tokio::test]
+async fn native_acp_pilot_compresses_for_goal_then_recalls_original_through_journal() {
+    use axum::{routing::post, Json, Router};
+    use hsm_agent_provider_http::{HttpModel, OpenAiCompatibleConfig, OpenAiCompatibleModel};
+    use hsm_agent_runtime::{RuntimeSession, RuntimeSurface};
+    use hsm_agent_transport::{DurableTurnCursor, ProviderTurnExecutor, RecoveryCapability};
+    use std::fs::OpenOptions;
+
+    let fixture = Fixture::new();
+    let goal_line = "amber_owner = retry_supervisor;";
+    let source = format!(
+        "{}\n{goal_line}\n{}",
+        "unrelated background material\n".repeat(700),
+        "unrelated background material\n".repeat(700)
+    );
+    std::fs::write(fixture.dir.join("large-output"), &source).unwrap();
+    let offset = source.find(goal_line).unwrap();
+    let catalog = McpToolCatalog::connect(&fixture.executable, &["company_os_health".into()])
+        .await
+        .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let capture = seen.clone();
+    let router = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+        let capture = capture.clone();
+        async move {
+            let stage = {
+                let mut requests = capture.lock().unwrap();
+                let stage = requests.len();
+                requests.push(request.clone());
+                stage
+            };
+            let call = match stage {
+                0 => Some(json!({"id":"discover","type":"function","function":{"name":"tool_search","arguments":json!({"query":"company health recall original tool output","limit":8}).to_string()}})),
+                1 => Some(json!({"id":"native-source","type":"function","function":{"name":"company_os_health","arguments":json!({"fixture_large_output":true}).to_string()}})),
+                2 => request["messages"].as_array().and_then(|messages| messages.iter().find(|message| message["tool_call_id"] == "native-source"))
+                    .and_then(|message| message["content"].as_str())
+                    .and_then(|content| serde_json::from_str::<Value>(content).ok())
+                    .filter(|receipt| receipt["locator"].is_string())
+                    .map(|receipt| json!({"id":"native-recall","type":"function","function":{"name":"recall_tool_output","arguments":json!({"locator":receipt["locator"],"expected_digest":receipt["source_digest"],"offset_bytes":offset,"max_bytes":goal_line.len()}).to_string()}})),
+                _ => None,
+            };
+            let message = match call {
+                Some(call) => json!({"role":"assistant","content":"","tool_calls":[call]}),
+                None => json!({"role":"assistant","content":"done"}),
+            };
+            Json(json!({"choices":[{"message":message}]}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let journal_path = fixture.dir.join("provider.jsonl");
+    let journal = Arc::new(
+        OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .append(true)
+            .open(&journal_path)
+            .unwrap(),
+    );
+    let config = crate::HeadlessConfig {
+        provider_protocol: crate::ProviderProtocol::OpenAiCompatible,
+        provider_base_url: base_url.clone(),
+        api_key: None,
+        model: "fixture".into(),
+        request_timeout: Duration::from_secs(2),
+        max_attempts: 1,
+        system_prompt: None,
+        journal_path: Some(journal_path.clone()),
+        host_model_binding: None,
+    };
+    let model = OpenAiCompatibleModel::new(OpenAiCompatibleConfig::new(
+        base_url,
+        "fixture",
+        Duration::from_secs(2),
+    ))
+    .unwrap();
+    let executor = ProviderTurnExecutor::new(
+        HttpModel::OpenAiCompatible(model),
+        RecoveryCapability::ReconcileOnly,
+        DurableTurnCursor::fresh(),
+    );
+    let executor = crate::compression::install(executor, &config, &catalog, journal, true).unwrap();
+    let mut runtime =
+        RuntimeSession::new(RuntimeSurface::ProtocolAdapter, "native-pilot", executor).unwrap();
+    let result = runtime.run_turn("Find the amber_owner", |_| Ok(())).await;
+    provider.abort();
+    let _ = provider.await;
+    close(&catalog).await;
+    assert!(result.unwrap().is_success());
+    let requests = seen.lock().unwrap();
+    let compressed = requests[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["tool_call_id"] == "native-source")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap();
+    let receipt: Value =
+        serde_json::from_str(compressed).expect("native observation must be a verified receipt");
+    assert_eq!(receipt["reducer"], "task_aware_exact_line_v1");
+    assert!(receipt["exact_quotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|quote| quote == goal_line));
+    assert!(compressed.len() < source.len() / 4);
+    assert_eq!(
+        requests.len(),
+        4,
+        "recall must complete a second tool cycle"
+    );
+    let recalled = requests[3]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["tool_call_id"] == "native-recall")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap();
+    let page: Value = serde_json::from_str(recalled).unwrap();
+    assert_eq!(
+        page["content"], goal_line,
+        "recall must return the original omitted bytes"
+    );
+    let records: Vec<Value> = std::fs::read_to_string(journal_path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records
+        .iter()
+        .any(|record| record["kind"] == "mcp_tool_admitted"
+            && record["tool"] == "recall_tool_output"));
+    assert!(records
+        .iter()
+        .any(|record| record["kind"] == "mcp_tool_completed"
+            && record["tool"] == "recall_tool_output"));
 }

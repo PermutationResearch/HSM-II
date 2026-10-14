@@ -1,0 +1,23 @@
+{
+  "status": "launched_not_yet_verified",
+  "pid": 31502,
+  "settings": {
+    "HSMII_HOME": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+    "HSM_COMPANY_OS_AUTH_HOME": "/Users/cno/.hsmii",
+    "HSM_COMPANY_OS_STATE_HOME": "/Users/cno/.hsmii",
+    "HSM_COMPANY_API_BEARER_FILE": "/Users/cno/.hsmii/company-os-api.bearer",
+    "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE": "/Users/cno/.hsmii/company-os-run-capability-signing.pub",
+    "HSM_COMPANY_API_BASE": "http://127.0.0.1:3847",
+    "HSM_COMPANY_OS_AUTO_MIGRATE": "0",
+    "HSM_COMPANY_OS_SKIP_BUILD": "1",
+    "HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS": "20261013010000,20261013110000",
+    "COMPANY_OS_DESKTOP_DATA_DIR": "/Users/cno/.company-os-desktop",
+    "ZERON_DATA_DIR": "/Users/cno/.company-os-desktop",
+    "HSM_AGENTCHAT_WAIT_SECS": "180"
+  },
+  "installed_native_sha256": "b1e9c434cf6933cc47fcf0aeead4670945c5846c96323f48838086ffc685f0fe",
+  "plist_sha256": "2e282c6449bae711892bc829d51b0804e4d6b212f3ee8e6d8b3a9670572c6886",
+  "bundle_signature_verified": true,
+  "startup_grace_seconds": 180,
+  "old_owned_group_joined": 7053
+}

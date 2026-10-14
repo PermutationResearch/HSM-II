@@ -436,7 +436,7 @@ test("a local CLI session refreshes against the host without using the Console p
       });
     },
   });
-  const access = await auth.access({ localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local-transport" }) });
+  const access = await auth.access({ requireLocal: true, localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local-transport" }) });
   assert.equal(access.apiBase, "http://127.0.0.1:3847");
   assert.equal(access.accessToken, "access-after");
   assert.equal(JSON.parse(store.value ?? "").refresh_token, "refresh-after");
@@ -624,6 +624,26 @@ test("terminal chat rejects loopback Company OS endpoints before refreshing cred
     await assert.rejects(auth.access({ requireRemote: true }), /non-loopback Company OS endpoint/);
   }
   assert.equal(requests, 0, "loopback endpoint must not receive a refresh request");
+});
+
+test("governed terminal chat rejects a remote CLI session before refreshing credentials", async () => {
+  const store = new MemoryCredentialStore();
+  storedSession(store);
+  let requests = 0;
+  const auth = new CompanyOsCliAuth({
+    credentialStore: store,
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async () => {
+      requests += 1;
+      return Response.json({});
+    },
+  });
+
+  await assert.rejects(
+    auth.access({ requireLocal: true, localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local" }) }),
+    /requires a loopback Company OS CLI session/,
+  );
+  assert.equal(requests, 0, "remote CLI credentials must not be rotated for a local provider run");
 });
 
 test("macOS keychain writes secrets through stdin rather than process arguments", async () => {

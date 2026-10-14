@@ -1,0 +1,133 @@
+ui-composer-settled-green-narrow_docked_composer_preserves_the_minimum_input_width 0 6.04
+
+running 1 test
+test composer::tests::narrow_docked_composer_preserves_the_minimum_input_width ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.02s
+
+
+ui-composer-settled-green-conversation_resize_reflows_the_live_draft_and_preserves_the_flip 0 1.02
+
+running 1 test
+test composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.01s
+
+
+ui-composer-settled-green-dock_morph_restores_skinny_height_with_a_continuous_editor_origin 0 1.01
+
+running 1 test
+test composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.02s
+
+
+ui-composer-settled-green-dock_reflow_keeps_text_growth_and_model_controls_continuous 0 1.01
+
+running 1 test
+test composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.01s
+
+
+ui-composer-geometry-red-build 0 78.49
+exact source restored f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15
+ui-composer-geometry-red 101 4.04
+
+running 1 test
+test composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous ... 
+thread 'composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous' (17382279) panicked at crates/ui/src/composer.rs:11091:21:
+model selector jumped on the compact/expanded commit: before=447px, after=Bounds { origin: Point { x: 476.5px, y: 30px }, size: Size { 79px × 32px } }, surface=Bounds { origin: Point { x: 16px, y: 0px }, size: Size { 560px × 70.5px } }, handoff=0.7, height=70.3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.05s
+
+
+ui-composer-restored-green-build 0 88.62
+ui-composer-restored-green-narrow_docked_composer_preserves_the_minimum_input_width 0 3.03
+
+running 1 test
+test composer::tests::narrow_docked_composer_preserves_the_minimum_input_width ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.02s
+
+
+ui-composer-restored-green-conversation_resize_reflows_the_live_draft_and_preserves_the_flip 0 1.02
+
+running 1 test
+test composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.01s
+
+
+ui-composer-restored-green-dock_morph_restores_skinny_height_with_a_continuous_editor_origin 0 1.01
+
+running 1 test
+test composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.02s
+
+
+ui-composer-restored-green-dock_reflow_keeps_text_growth_and_model_controls_continuous 0 1.02
+
+running 1 test
+test composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.01s
+
+
+ui-full-library-current-green 0 24.17
+ol_groups_stay_closed_on_populated_chat_attach ... ok
+test transcript::tests::tool_row_reveal_honors_delay_easing_and_reduced_motion ... ok
+test transcript::tests::tool_title_shimmer_crosses_the_title_without_a_loop_seam ... ok
+test transcript::tests::unrelated_error_row_preserves_its_message ... ok
+test transcript::tests::user_resize_duration_scales_with_distance_and_stays_bounded ... ok
+test transcript::tests::user_rows_and_echo_versions ... ok
+test transcript::tests::user_rows_project_file_mentions_into_chips ... ok
+test transcript::tests::user_rows_split_attachment_refs_from_text ... ok
+test transcript::tests::viewport_anchor_has_entry_and_index_fallbacks ... ok
+test transcript::tests::viewport_anchor_tracks_a_stable_row_across_replay ... ok
+test transcript::tests::viewport_finalization_waits_for_current_generation_and_stable_layout ... ok
+test typography::tests::advance_check_separates_bundled_mono_from_bundled_sans ... ok
+test typography::tests::bundled_families_have_required_static_faces ... ok
+test typography::tests::catalog_keeps_bundled_and_virtual_choices_first ... ok
+test typography::tests::latin_metric_filter_requires_the_glyph_gpui_measures ... ok
+test typography::tests::legacy_optional_families_become_installed_choices ... ok
+test typography::tests::persisted_proportional_terminal_family_falls_back ... ok
+test typography::tests::terminal_catalog_drops_proportional_families ... ok
+test typography::tests::ui_font_sizes_have_stable_labels_and_normalize ... ok
+test typography::tests::unavailable_code_and_terminal_families_stay_monospaced ... ok
+test typography::tests::unavailable_family_resolves_to_geist ... ok
+test typography::tests::wire_values_round_trip_and_unknown_falls_back ... ok
+test waterfall::tests::a_running_span_stretches_to_the_axis_end ... ok
+test waterfall::tests::a_zero_length_trace_still_draws ... ok
+test waterfall::tests::an_end_before_its_start_draws_as_a_point ... ok
+test waterfall::tests::bars_sit_where_their_spans_ran_on_one_axis ... ok
+test waterfall::tests::no_spans_no_bars ... ok
+test workflow_story::presentation::tests::database_run_dates_match_the_same_rfc3339_instant ... ok
+test workflow_story::presentation::tests::missing_or_invalid_dates_do_not_render_raw_values ... ok
+test workflow_story::presentation::tests::transport_failures_use_safe_operator_guidance ... ok
+test workspace_links::tests::absolute_paths_follow_the_strict_shape ... ok
+test workspace_links::tests::an_inline_code_target_reopens_through_the_file_link_resolution ... ok
+test workspace_links::tests::decodes_relative_and_absolute_paths_once ... ok
+test workspace_links::tests::file_scheme_requires_an_empty_host ... ok
+test workspace_links::tests::inline_code_spans_probe_only_paths_that_exist ... ok
+test workspace_links::tests::line_forms_all_open_at_their_first_line ... ok
+test workspace_links::tests::outside_absolute_paths_resolve_as_host_files ... ok
+test workspace_links::tests::relative_paths_follow_the_strict_shape ... ok
+test workspace_links::tests::resolution_widens_from_the_linking_root_to_parent_and_projects ... ok
+test workspace_links::tests::resolves_canonical_file_mentions ... ok
+test workspace_links::tests::resolves_relative_absolute_and_location_links ... ok
+test workspace_links::tests::unrecognized_fragments_drop_without_killing_the_link ... ok
+test workspace_links::tests::zero_lines_and_reversed_ranges_are_not_links ... ok
+
+test result: ok. 1530 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.48s
+
+
+ALL CURRENT GREEN / GEOMETRY RED / EXACT RESTORE GREEN / FULL LIBRARY PASSED

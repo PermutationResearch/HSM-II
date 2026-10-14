@@ -19,6 +19,6 @@ test -f "$ROOT/services/agent-chat-harness/src/runner.ts"
 echo "ok   agent-chat-harness typecheck"
 
 echo "== Rust worker_intent (collaborative planning) =="
-bash "$ROOT/scripts/cargo-reliable.sh" test worker_intent --lib --quiet
+python3 "$ROOT/scripts/rust-test-feedback.py" --module worker_intent --full
 
 echo "All extracted harness checks passed."

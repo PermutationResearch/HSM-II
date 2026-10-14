@@ -1,0 +1,44 @@
+python3 - <<'PY'
+from pathlib import Path
+import difflib,hashlib,json
+r=Path('/private/tmp/company-os-integration-active-01a134ae');out=Path('/private/tmp/company-os-human-approval-fix-01a134ae');out.mkdir(exist_ok=True)
+relative='src/company_os/tool_call_approvals/authority.rs';s=(r/relative).read_text();a=s.index('    // `authorization`');b=s.index('\n    )\n    .bind(company_id)',a)
+new=s[:a]+'''    // Protected lookup preserves the authority-row locks without granting the
+    // runtime direct write access to human identity or principal-token tables.
+    sqlx::query_as::<_, (Uuid, Uuid, String)>(
+        "SELECT membership_id, human_identity_id, role FROM company_human_decider_authority_lock($1,$2,$3,$4)",'''+s[b:]
+(out/'authority.rs').write_text(new)
+patch=''.join(difflib.unified_diff(s.splitlines(True),new.splitlines(True),fromfile='a/'+relative,tofile='b/'+relative))
+(out/'rust-caller.patch').write_text(patch)
+query=s[s.index('        r#"SELECT membership.id'):s.index('"#,',s.index('        r#"SELECT membership.id'))]
+query=query.replace('        r#"','',1).strip()
+query=query.replace('$1','p_company_id').replace('$2','p_token_id').replace('$3','p_actor').replace('$4','p_require_unexpired_token')
+for table in ['company_principal_tokens','company_human_memberships','human_identities','company_device_authorizations','human_devices']:
+ query=query.replace('FROM '+table+' ', 'FROM public.'+table+' ').replace('JOIN '+table+' ', 'JOIN public.'+table+' ')
+query='\n'.join(line.strip() if i==0 else line[8:] for i,line in enumerate(query.splitlines()))
+sql='''-- Human approval admission and one-shot replay must pin current authority.
+-- Runtime table writes stay revoked: PostgreSQL locking reads require UPDATE
+-- privilege, so perform the identical five-row lock inside this narrow boundary.
+CREATE FUNCTION public.company_human_decider_authority_lock(
+    p_company_id UUID, p_token_id UUID, p_actor TEXT,
+    p_require_unexpired_token BOOLEAN
+) RETURNS TABLE(membership_id UUID, human_identity_id UUID, role TEXT)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public AS $$
+BEGIN
+    PERFORM public.company_authority_assert_tenant(p_company_id);
+    RETURN QUERY
+'''+query+';\nEND\n$$;\n\n'+'''REVOKE ALL ON FUNCTION public.company_human_decider_authority_lock(UUID,UUID,TEXT,BOOLEAN) FROM PUBLIC;
+DO $do$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_company_runtime') THEN
+        GRANT EXECUTE ON FUNCTION public.company_human_decider_authority_lock(UUID,UUID,TEXT,BOOLEAN)
+            TO hsm_company_runtime;
+    END IF;
+END $do$;
+'''
+(out/'20261013020200__human_decider_authority_lock.sql').write_text(sql)
+proof={'schema':'company_os.human_approval_permission_failure.v1','actual_public_red':True,'failure_stage':'owner native-action approval decision HTTP500 before one-shot consumption guard','error':'human approval mutation admission: permission denied for table company_principal_tokens','binary_sha256':'74bd7fc2e84ea3043f6b7b9279bb418b2e840264ae5cff29f2bce96944fcea1f','frozen_tree':'12d8121078becb24ecff92632f782b558e871ed6','evidence':str(r/'.git/integration-artifacts/one-shot-http-test/red-fixture-proof.json'),'cleanup':'passed, no browser/backend/Next/keychain/PG remaining','candidate_modified':False,'runtime_role_grants_broadened':False,'new_binary_before_fix_not_run':'same authority.rs caller; no staged or working diff from cached main','source_sha256':hashlib.sha256(s.encode()).hexdigest(),'proposed_source_sha256':hashlib.sha256(new.encode()).hexdigest(),'sql_sha256':hashlib.sha256(sql.encode()).hexdigest(),'required_paths':[relative,'migrations/20261013020200__human_decider_authority_lock.sql'],'green_not_run':True}
+(out/'proof.json').write_text(json.dumps(proof,indent=2)+'\n')
+print(patch)
+print(sql)
+PY

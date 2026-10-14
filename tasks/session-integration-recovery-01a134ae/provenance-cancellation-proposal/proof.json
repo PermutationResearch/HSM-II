@@ -1,0 +1,36 @@
+{
+  "status": "proposal_only; active candidate unchanged",
+  "source_hashes": {
+    "crates/company-os-core/src/migration_history.rs": "ad582095dba1a4e372aff86bd242bedc2a5e6c4f12595b506d67e8a9bd57eabe",
+    "crates/company-os-core/src/migration_profile_provenance.rs": "96623e50b516cc8cd7a3609d84d419ababc97248a970c7748ebe986d94aef67a",
+    "crates/company-os-core/src/migration_provenance.rs": "226acc560b014ca5d0f50e435391fc9c16c079c213da27bb488f533b4d47c0a1",
+    "crates/company-os-core/src/lib.rs": "5a352e1d9a097e329948989009967c2350f986ce0becb4ce23897895125899be",
+    "crates/company-os-core/Cargo.toml": "c654ab924d166e6daa6f7eb7603e017638547f2729880363ca61a0361d29ab96"
+  },
+  "after_hashes": {
+    "crates/company-os-core/src/migration_history.rs": "26fedb867ef03450574614676fd02484f8e0dc41ed8dc4be665fbb0b119b1067",
+    "crates/company-os-core/src/migration_profile_provenance.rs": "1dcba233a3559097db8b5cfe8d854445472391528f6e9e6d8fe179458dd06ff0",
+    "crates/company-os-core/src/migration_provenance.rs": "6968b8a4b77e6c62921029ba04bc81858a8611a73447dbe63a5780ae406636d9",
+    "crates/company-os-core/src/lib.rs": "f9291a11c461c52ff9b3c23a4485a2787d35a597681a057e67b44802e99f05df",
+    "crates/company-os-core/Cargo.toml": "1e861ed156a965fbd871456e75be18dd427f09e08094585d5830d4a5e5a4b85a",
+    "crates/company-os-core/src/provenance_git.rs": "3e659173e4082aaa568641167a5334bd5fc645a55202760023ed6e0d9585e6e3"
+  },
+  "patch_sha256": "401a928a7e3e9948786a840fae71852c28be1b8e95de49b13d1739564d9d2cbc",
+  "paths": [
+    "crates/company-os-core/src/migration_history.rs",
+    "crates/company-os-core/src/migration_profile_provenance.rs",
+    "crates/company-os-core/src/migration_provenance.rs",
+    "crates/company-os-core/src/lib.rs",
+    "crates/company-os-core/Cargo.toml",
+    "crates/company-os-core/src/provenance_git.rs"
+  ],
+  "checks": {
+    "rustfmt_skip_children": "passed; proposal has no copied unrelated child modules",
+    "Cargo": "not run",
+    "SQL/runtime": "not run",
+    "git_apply_check": "passed against untouched active candidate",
+    "proposed_parity_test": "not run"
+  },
+  "regression_plan_sha256": "9347922b0bebd6a31988c43fe09009e6f094b8309e87ec9ac8a25a553c9377e0",
+  "changes": "60s startup budget, 30s child/5s cleanup, preserved failure context, shared pure classifier core, proposed async diagnostic parity test"
+}

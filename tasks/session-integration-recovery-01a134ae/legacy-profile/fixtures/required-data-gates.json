@@ -1,0 +1,175 @@
+{
+  "schema": "hsm.legacy493.required_data_gates.v2",
+  "status": "requirements_prepared_not_implemented_not_executed",
+  "profile": "legacy493-v1",
+  "candidate_counts": {
+    "baseline": 493,
+    "canonical": 542,
+    "selected": 543,
+    "pending": 50
+  },
+  "target_policy": "owned generated PostgreSQL cluster only; no ambient operating URL or credentials",
+  "roles": [
+    "company_runtime_login",
+    "company_migration_login",
+    "company_executor_login",
+    "company_reconciler_login",
+    "company_readonly_login"
+  ],
+  "factory_references": [
+    "src/company_os/human_access/desktop_agent.rs tests: real signed desktop exchange",
+    "src/company_os/human_access/agent_app_grant/tests.rs: grant/PKCE/token/introspection",
+    "scripts/company-os-integration-runtime.mjs: generated bootstrap, task/assignment/receipt and UI gates",
+    "tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test: genuine approval and consumed linkage"
+  ],
+  "prefix_interface": "Public selected-profile migration API; in-process owned HTTP fixture router for intermediate domain checks. Production startup must still refuse partial profile.",
+  "credential_policy": "Generate fixture keys/tokens locally; never persist bearer secrets in receipts. Record returned stable IDs and digests. Never synthesize delegation/grant/approval rows to bypass issuance.",
+  "expiry_policy": "Use actual issuer maximums; record issuance/expiry and finish checks while valid. An expiry during slow rehearsal is a setup failure, not proof of authority regression. Do not change clock or weaken expiry predicates.",
+  "cleanup_policy": "Own and join every DB/API/UI/fixture process; remove generated cluster and ephemeral secrets; retain redacted receipts tied to exact source/profile manifest.",
+  "scenarios": [
+    {
+      "name": "desktop_tasks_and_assignments_survive_71500",
+      "checkpoint": [
+        493,
+        20261007150000
+      ],
+      "genuine_setup": [
+        "Create generated companyA and companyB, active owner and admin identities, member identity, signed device and active authorization using existing fixture bootstrap. Seed no delegation/token/grant rows directly.",
+        "Use genuine device-signed desktop-agent-exchange on exact493. Capture returned worker/token IDs plus both issuer-created delegation IDs. Create actual task, checkout, run and assignment through public task APIs."
+      ],
+      "positive_public_assertions": [
+        "At baseline, runtime root-liveness and public Tasks/Assignments operations succeed with that issued token.",
+        "Unamended71500 produces a CHECK violation for the existing active Assignments row; capture red without deleting/suspending/regranting it.",
+        "Bounded71500 retains the same worker/delegation/token IDs and permits the same operations through public fixture router."
+      ],
+      "negative_public_assertions": [
+        "Member role cannot issue desktop grant.",
+        "Same device signature presented for other-company URL refuses.",
+        "Null grant_source/action_scope cannot qualify the CHECK via SQL NULL truth semantics."
+      ],
+      "retained_data_assertions": [
+        "company_delegations identity/source/device/scope/expires_at/status/parent/depth/redelegable",
+        "company_agents id/name/adapter_type/device binding/status",
+        "task/run/assignment/evidence receipt identifiers and historical payloads"
+      ],
+      "implemented": false,
+      "executed": false
+    },
+    {
+      "name": "desktop_liveness_and_crm_boundary_survive_80300",
+      "checkpoint": [
+        20261008030000
+      ],
+      "genuine_setup": [
+        "Retain baseline public-issued desktop roots from previous gate.",
+        "With71500 applied, obtain a genuine PKCE-bound agent-app grant for reviewed HTTPS client and selected Tasks+Memory subset.",
+        "After80300, use signed crm-capture-agent-exchange to obtain a separate capture worker Tasks grant."
+      ],
+      "positive_public_assertions": [
+        "After bounded80300 existing desktop assignment root remains live and usable with same authority IDs.",
+        "Actual CRM external-record capture operation succeeds with capture Tasks token.",
+        "Agent-app OAuth exchange/introspection still works and selected scopes remain bounded."
+      ],
+      "negative_public_assertions": [
+        "Unamended80300 liveness rejects the valid desktop Assignment root; capture this separate red after the CHECK-only compatibility fix.",
+        "CRM token refuses assignment mutation; CRM cannot issue Assignments by a spoofed grant_source, worker name or adapter family.",
+        "Agent-app chosen subset cannot invoke Tools/WorkspaceFiles or another company.",
+        "Wrong PKCE verifier/redirect/resource and authorization-code replay refuse."
+      ],
+      "retained_data_assertions": [
+        "Desktop baseline IDs remain exact.",
+        "CLI, agent-app and CRM remain distinct adapter/source/device families.",
+        "New OAuth exchange/code-replay table/functions and CRM issuer exist with intended owners/ACL; backfills cannot be wholesale skipped."
+      ],
+      "implemented": false,
+      "executed": false
+    },
+    {
+      "name": "authority_revocation_and_version_boundaries",
+      "checkpoint": [
+        "after71500",
+        "after80300",
+        20261013020100,
+        20261013020300
+      ],
+      "genuine_setup": [
+        "Create independent generated human/device branches for owner, admin, member, revoked, expired and epoch-change cases via public APIs. Retain known-issued task anchors.",
+        "Use governed human/member/device revoke/change APIs for negative cases; do not manufacture new authority grants or approval rows."
+      ],
+      "positive_public_assertions": [
+        "Active owner/admin with current authorization version can exercise their granted public scope.",
+        "Device-signed renewal retains proper worker family and does not reactivate an intentionally revoked root.",
+        "Human decision after203 succeeds using runtime lane with exact server-authorized actor."
+      ],
+      "negative_public_assertions": [
+        "Revoked membership, identity, device, device authorization, expired root/delegation/access token and stale token authorization version each refuse independently.",
+        "Refresh credentials refuse ordinary access-token use; rotated/replayed refresh refuses.",
+        "Device-bound token cannot use another device authorization or company.",
+        "Active-only Human decider rejects natural token expiry; standing-authority lookup allows only its documented natural-expiry case while other revocations/version/status checks stay enforced."
+      ],
+      "retained_data_assertions": [
+        "Each refusal makes no applied mutation/effect; task-anchored authenticated refusal has matching dispatch_refused, otherwise reason-coded governance fallback as contract requires.",
+        "Human principal IDs, epoch/version, original token and delegation records are preserved; no silent regrant or permission widening.",
+        "Runtime cannot UPDATE protected authority tables or read bearer hashes; readonly cannot write (42501)."
+      ],
+      "implemented": false,
+      "executed": false
+    },
+    {
+      "name": "actual_prefix_resume_and_complete_serve",
+      "checkpoint": [
+        "every real pending committed prefix; required around71500,80300,120100,20100,20202,20300"
+      ],
+      "genuine_setup": [
+        "Replay exact493 from pinned source and ledger descriptors into generated cluster with five distinct NOINHERIT logins. Issue domain fixtures through genuine public signed exchanges.",
+        "Use real selected-profile public verify_or_apply with owned fixture publication, stop after each chosen committed prefix, retain data snapshot and restart migration API."
+      ],
+      "positive_public_assertions": [
+        "All493 checksum/name/ledger rows remain byte-for-byte identical after every successful prefix.",
+        "Upgrade resumes remaining selected-profile migrations and repeats idempotently.",
+        "Complete profile serves only after all543 expected checksums are present; final paired API/Console/desktop acceptance succeeds."
+      ],
+      "negative_public_assertions": [
+        "Partial profile refuses production serving even when safe for migration resume.",
+        "Unknown/failed/duplicate/changed checksum, missing baseline, prefix gaps, modified override/registry and canonical artifacts against override rows refuse before DDL.",
+        "Poisoned ledger through public ownership-bootstrap/startup refuses before ownership transfer; cancellation joins and releases advisory lock."
+      ],
+      "retained_data_assertions": [
+        "Task/run/assignment/thread/approval/evidence/refusal IDs and actors, receipt payloads and causal references.",
+        "Runtime/executor/reconciler/readonly/migration role graph and effective function bodies/owners/privileges; whitelist only the reviewed desktop compatibility difference."
+      ],
+      "implemented": false,
+      "executed": false
+    },
+    {
+      "name": "consent_erasure_and_new_human_lookup",
+      "checkpoint": [
+        20261013020000,
+        20261013020100,
+        20261013020200,
+        20261013020300
+      ],
+      "genuine_setup": [
+        "Create genuine public outside-agent consent after its schema and issuer are available, bound to active human/device/root epoch.",
+        "Retain existing canonical20000/20100 bytes; profile20202 is exact canonical erasure10000 body under a never-applied forward version;203 is exact canonical protected Human lookup.",
+        "Issue a genuine public tool approval, consume it through its legitimate receipt, and exercise the tool task with signed bounded grant."
+      ],
+      "positive_public_assertions": [
+        "Consent creation/use and canonical-agent-app behavior work on final selected profile.",
+        "Approved company erasure public path produces the required deletion/outbox evidence in this synthetic company.",
+        "Human tool decision/consumption and unchanged original signed grant ceiling work after203; valid one-shot retry succeeds."
+      ],
+      "negative_public_assertions": [
+        "Consent revocation/epoch or device/member lapse invalidates grant.",
+        "Direct deletion outside governed contract refuses and retains required append-only refusal.",
+        "One-shot approval with broken consumed-receipt linkage and settled replay refuse with matching task evidence; no mutation/effect."
+      ],
+      "retained_data_assertions": [
+        "Existing consent and task/evidence causal IDs survive upgrade until deliberate synthetic erasure.",
+        "Erasure/policy/refusal receipts meet expected retention; never describe unauthenticated/forged evidence as authenticated issuance."
+      ],
+      "implemented": false,
+      "executed": false
+    }
+  ]
+}

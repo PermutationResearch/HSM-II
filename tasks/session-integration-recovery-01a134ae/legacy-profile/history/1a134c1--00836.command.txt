@@ -1,0 +1,12 @@
+/bin/zsh
+-lc
+rg -n '^CREATE (TABLE|OR REPLACE FUNCTION|FUNCTION|TRIGGER)|grant_source' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493/20261013010000__desktop_agent_assignment_scope.sql | tail -18; python3 - <<'PY'
+from pathlib import Path
+import re,json
+root=Path('/private/tmp/company-os-integration-active-01a134ae');profile=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493')
+rows=[l.split('\t') for f in sorted(profile.glob('baseline*.tsv')) for l in f.read_text().splitlines()]; definitions={}
+for version,name,_ in rows:
+ source=((profile/name) if version=='20261013010000' else (root/'migrations'/name)).read_text()
+ for match in re.finditer(r'CREATE (?:OR REPLACE )?(TABLE|FUNCTION) (?:public\.)?([a-z_][a-z0-9_]*)',source):definitions[match[2]]=(match[1],version,name)
+for name in ['host_agent_app_auth_exchanges','company_human_agent_app_session_issue','company_human_agent_app_sessions_lapse','company_agent_app_code_replay_revoke','company_human_crm_capture_agent_token_issue','company_cli_bind_refresh_actor','company_cli_authenticate_refresh_token','company_human_desktop_delegation_root_is_live','company_human_desktop_agent_token_issue','company_human_desktop_agents_lapse']: print(name,definitions.get(name))
+PY

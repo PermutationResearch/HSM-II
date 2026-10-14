@@ -98,6 +98,24 @@ async fn task_actor(pool: &PgPool, company_id: Uuid, name: &str, role: &str) -> 
     }
 }
 
+async fn human_task_actor(pool: &PgPool, company_id: Uuid, name: &str, role: &str) -> Actor {
+    // Humans reach the approval route through the human-approval lane; the
+    // delegation table cannot grant a human membership task scope.
+    let authority = crate::company_os::tool_call_approvals::seed_test_human_decision_authority(
+        pool, company_id, name, role,
+    )
+    .await;
+    Actor {
+        name: authority.actor,
+        token: authority.principal_token,
+        admission: VerifiedMutationAdmission {
+            company_id,
+            actor: name.to_owned(),
+            platform_authority: false,
+        },
+    }
+}
+
 fn app(pool: &PgPool) -> Router {
     super::router()
         .merge(crate::company_os::outcome_radar::router())
@@ -240,7 +258,7 @@ async fn catalogue_and_explain_require_a_read_principal(pool: PgPool) {
 async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: PgPool) {
     let company_id = company(&pool, "navigator-lifecycle").await;
     let planner = task_actor(&pool, company_id, "planner", "agent").await;
-    let approver = task_actor(&pool, company_id, "approver", "owner").await;
+    let approver = human_task_actor(&pool, company_id, "approver", "owner").await;
     let app = app(&pool);
     let base = base(company_id);
 
@@ -478,7 +496,7 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
 async fn approved_action_surfaces_in_radar_and_accept_executes_once(pool: PgPool) {
     let company_id = company(&pool, "navigator-radar").await;
     let planner = task_actor(&pool, company_id, "radar-planner", "agent").await;
-    let approver = task_actor(&pool, company_id, "radar-approver", "admin").await;
+    let approver = human_task_actor(&pool, company_id, "radar-approver", "admin").await;
     let app = app(&pool);
     let base = base(company_id);
     let radar_uri = format!("/api/company/companies/{company_id}/intelligence/outcome-radar");
@@ -564,8 +582,8 @@ async fn approved_action_surfaces_in_radar_and_accept_executes_once(pool: PgPool
 }
 
 /// Review finding AG-3: `role` on a model-backed agent is a job title, not
-/// authority. An approver wired to an adapter whose role reads `admin` is
-/// refused exactly where `actor_is_owner_or_admin_tx` gates approval.
+/// authority. A model-backed admin is refused, and a plain agent token remains
+/// ineligible even when its adapter is detached; an active owner human can approve.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_model_backed_admin_cannot_approve_navigator_action(pool: PgPool) {
     let company_id = company(&pool, "navigator-ag3-approve").await;
@@ -605,7 +623,7 @@ async fn a_model_backed_admin_cannot_approve_navigator_action(pool: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     assert_eq!(
         refused["error"],
-        "active owner/admin principal required to approve a navigator action"
+        "this approval requires an active, device-authorized human membership"
     );
     let refusal_reason: String = sqlx::query_scalar(
         "SELECT payload->>'reason' FROM governance_events
@@ -617,25 +635,19 @@ async fn a_model_backed_admin_cannot_approve_navigator_action(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .expect("navigator approval refusal receipt");
-    assert_eq!(refusal_reason, "owner_admin_authority_required");
+    assert_eq!(refusal_reason, "approval_human_membership_required");
     let actions = receipt_actions(&pool, company_id).await;
     assert!(
         !actions.iter().any(|a| a == super::RECEIPT_APPROVED),
         "a refused approval must not write an approval receipt: {actions:?}"
     );
 
-    // Positive control: the identical approver principal, once no longer
-    // model-backed, clears this exact gate.
-    sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name=$2")
-        .bind(company_id)
-        .bind(approver.name.as_str())
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Positive control: an active owner human membership clears this exact gate.
+    let human_owner = human_task_actor(&pool, company_id, "ag3-human-owner", "owner").await;
     let (status, approved) = post(
         &app,
         &format!("{base}/actions/{action_id}/approve"),
-        &approver,
+        &human_owner,
         json!({"decision":"approve"}),
     )
     .await;

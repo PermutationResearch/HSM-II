@@ -11,7 +11,7 @@ set -euo pipefail
 
 readonly BROKER_NAME="company-os-provider-broker"
 readonly ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-readonly DEFAULT_COMPANY_OS_MCP_TOOLS="company_os_health,company_os_list_companies,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_task_events,company_os_append_task_evidence,company_os_create_task,company_os_record_task_decision,company_os_set_task_requires_human,company_os_list_agent_runs,company_os_run_story,company_os_workflow_frame_timeline,company_os_trace_query,company_os_workflow_frame_operation_preview,company_os_discover_tools,company_os_describe_tool,company_os_call_tool,company_os_resume_tool_execution,company_os_hitl_should_pause,company_os_hitl_record_override,company_os_hitl_preferences,company_os_search_memory,company_os_append_memory,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search,company_os_dispatch_command"
+readonly DEFAULT_COMPANY_OS_MCP_TOOLS="company_os_health,company_os_list_companies,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_papercuts,company_os_list_papercut_occurrences,company_os_papercut,company_os_resolve_papercut,company_os_promote_papercut,company_os_list_task_events,company_os_append_task_evidence,company_os_create_task,company_os_record_task_decision,company_os_set_task_requires_human,company_os_list_agent_runs,company_os_run_story,company_os_openui,company_os_list_run_surfaces,company_os_workflow_frame_timeline,company_os_trace_query,company_os_workflow_frame_operation_preview,company_os_discover_tools,company_os_describe_tool,company_os_call_tool,company_os_resume_tool_execution,company_os_hitl_should_pause,company_os_hitl_record_override,company_os_hitl_preferences,company_os_search_memory,company_os_append_memory,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search,company_os_dispatch_command"
 umask 077
 
 bridge_root=""
@@ -64,6 +64,7 @@ resolve_home() {
 }
 
 export HOME="$(resolve_home)"
+readonly PROVIDER_HISTORY_HOME="$HOME"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 # Read only named, provider-owned values from the broker env file. Do not
@@ -413,7 +414,14 @@ if (( mcp_mode == 1 )); then
     || fail 'MCP sidecar grant lacks the required company_os:tasks scope'
   binding_resolver="$ROOT/scripts/company-os-resolve-binding.sh"
   [[ -x "$binding_resolver" ]] || fail 'Company OS binding resolver is not installed'
-  binding_file="$("$binding_resolver" "$company_id")"
+  desktop_agent_principal="${COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL:-}"
+  if [[ -n "$desktop_agent_principal" ]]; then
+    [[ "$binding_source" == 'zeron_selected' && "$desktop_agent_principal" == "$principal" ]] \
+      || fail 'desktop task binding contradicts the admitted principal'
+    binding_file="$("$binding_resolver" "$company_id" --desktop-agent-principal "$principal")"
+  else
+    binding_file="$("$binding_resolver" "$company_id")"
+  fi
   auth_root="${HSM_COMPANY_OS_AUTH_HOME:-$HOME/.hsmii}"
   bearer_file="${HSM_COMPANY_API_BEARER_FILE:-$auth_root/company-os-api.bearer}"
   [[ -f "$binding_file" && ! -L "$binding_file" ]] \
@@ -476,7 +484,8 @@ if (( mcp_mode == 1 )); then
   unset OPENROUTER_API_KEY HSM_OPENROUTER_API_KEY OPENAI_API_KEY OPENAI_BASE_URL \
     OPENAI_ORG_ID ANTHROPIC_API_KEY ANTHROPIC_OAUTH_TOKEN ANTHROPIC_BASE_URL \
     GEMINI_API_KEY XAI_API_KEY
-  unset binding_resolver binding_file auth_root bearer_file binding_mode bearer_mode bound_company_id audit_root \
+  unset binding_resolver binding_file auth_root bearer_file binding_mode bearer_mode bound_company_id audit_root desktop_agent_principal \
+    COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL \
     COMPANY_OS_BROKER_MCP_TOOLS COMPANY_OS_BROKER_RUN_GRANT \
     COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE COMPANY_OS_BROKER_RUN_GRANT_FILE \
     run_grant run_grant_signature run_grant_file \
@@ -1450,6 +1459,9 @@ prepare_native_action_guard() {
       || fail 'the governed Codex lane requires a local Codex login'
     provider_config="$native_guard_root/codex"
     mkdir -p "$provider_config"
+    # Rollouts outlive this credential/hook profile, including archive moves.
+    ln -s "$durable_launch_dir/sessions" "$provider_config/sessions"
+    ln -s "$durable_launch_dir/archived_sessions" "$provider_config/archived_sessions"
     cp "$source_auth" "$provider_config/auth.json"
     chmod 600 "$provider_config/auth.json"
     "$python_bin" - "$provider_config/hooks.json" "$python_bin" "$hook" <<'PY'
@@ -1493,6 +1505,8 @@ PY
   elif [[ "$provider" == "claude-code" ]]; then
     provider_config="$native_guard_root/claude"
     mkdir -p "$provider_config"
+    # Claude stores main and child transcripts under the projects tree.
+    ln -s "$durable_launch_dir/projects" "$provider_config/projects"
     "$python_bin" - "$provider_config/settings.json" "$python_bin" "$hook" <<'PY'
 import json
 import os
@@ -2001,7 +2015,7 @@ prepare_pi_mcp_bridge() {
     /*) ;;
     *) source_agent_dir="$PWD/$source_agent_dir" ;;
   esac
-  workspace_dir="$PWD"
+  workspace_dir="$grant_workspace_root"
   [[ "$workspace_dir" == /* && -d "$workspace_dir" ]] \
     || fail 'the governed Pi lane requires an absolute existing workspace'
 
@@ -2016,7 +2030,7 @@ prepare_pi_mcp_bridge() {
   mkdir -p "$bridge_root/agent" "$isolated_home" "$launch_dir"
   trap cleanup_omp_codex_bridge EXIT
   config="$bridge_root/agent/mcp.json"
-  session="$bridge_root/governed-session.jsonl"
+  session="$durable_launch_dir/session.jsonl"
   wrapper="$bridge_root/pi-company-os"
   tool_scope="${COMPANY_OS_BROKER_MCP_TOOLS:-$DEFAULT_COMPANY_OS_MCP_TOOLS}"
 
@@ -2202,6 +2216,11 @@ environment = {
     "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL": binding_effective_model,
     "HSM_COMPANY_OS_AUTH_HOME": company_auth_home,
 }
+desktop_agent_principal = os.environ.get("COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL", "")
+if desktop_agent_principal:
+    if binding_source != "zeron_selected" or desktop_agent_principal != principal:
+        raise SystemExit("desktop task binding contradicts admitted principal")
+    environment["COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL"] = desktop_agent_principal
 # The child runs from inside this governed command, whose `cargo run` holds
 # the build lock; hand it the runner binary that just admitted this launch.
 cache_dir = os.environ.get("CARGO_TARGET_DIR", "")
@@ -2329,6 +2348,11 @@ prepare_omp_mcp_bridge() {
     export PI_CODING_AGENT_DIR="$agent_dir"
   fi
   config="$agent_dir/mcp.json"
+  # Only transcripts escape the temporary bridge. Credentials, MCP config,
+  # private launch directories, and provider caches still die with the run.
+  [[ ! -e "$agent_dir/sessions" && ! -L "$agent_dir/sessions" ]] \
+    || fail 'the private OMP profile unexpectedly contains a session directory'
+  ln -s "$durable_launch_dir/sessions" "$agent_dir/sessions"
   tool_scope="${COMPANY_OS_BROKER_MCP_TOOLS:-$DEFAULT_COMPANY_OS_MCP_TOOLS}"
   # OMP is a Bun executable: Bun autoloads `.env` from the process working
   # directory into the process environment, and OMP hands that environment to
@@ -2381,6 +2405,11 @@ environment = {
     "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE": run_grant_signature,
     "HSM_COMPANY_OS_AUTH_HOME": company_auth_home,
 }
+desktop_agent_principal = os.environ.get("COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL", "")
+if desktop_agent_principal:
+    if binding_source != "zeron_selected" or desktop_agent_principal != principal:
+        raise SystemExit("desktop task binding contradicts admitted principal")
+    environment["COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL"] = desktop_agent_principal
 renewed_grant_file = os.environ.get("COMPANY_OS_BROKER_RUN_GRANT_FILE", "")
 if renewed_grant_file:
     environment["COMPANY_OS_BROKER_RUN_GRANT_FILE"] = renewed_grant_file
@@ -2471,6 +2500,21 @@ if [[ ",${scopes//[[:space:]]/,}," == *",company_os:provider_evidence,"* ]]; the
   unset readiness_json readiness_status
 fi
 
+durable_launch_dir=""
+if [[ "${COMPANY_OS_BROKER_VALIDATE_ONLY:-0}" != "1" ]]; then
+  case "$provider" in
+    pi|omp|codex|claude-code)
+      history_python="$(find_path_executable python3 || true)"
+      [[ -n "$history_python" ]] || fail 'Python 3 is required for durable provider history'
+      durable_launch_dir="$("$history_python" "$ROOT/scripts/provider-session-history.py" \
+        "$PROVIDER_HISTORY_HOME" "$company_id" "$run_id" "$provider" "$protocol" "$grant_workspace_root")" \
+        || fail 'could not prepare durable provider history'
+      printf 'Company OS %s history: %s\n' "$provider" "$durable_launch_dir" >&2
+      unset history_python
+      ;;
+  esac
+fi
+
 adapter=""
 args=()
 case "$provider" in
@@ -2488,15 +2532,22 @@ case "$provider" in
     args+=(--no-extensions --extension "${COMPANY_OS_BROKER_NATIVE_GUARD_EXTENSION:-$ROOT/tools/omp-extensions/extensions/company-os-governance.ts}")
     if [[ "$protocol" == 'tui' ]]; then
       export HSM_COMPANY_OS_TUI_EVIDENCE=1
-      args+=(--extension "$ROOT/tools/omp-extensions/extensions/company-os-run-evidence.ts" --cwd "$grant_workspace_root" --max-time 55m --no-session)
+      args+=(--extension "$ROOT/tools/omp-extensions/extensions/company-os-run-evidence.ts" --cwd "$grant_workspace_root" --max-time 55m --session-dir "$durable_launch_dir/sessions")
       if [[ -n "${COMPANY_OS_TUI_PROMPT:-}" ]]; then
         args+=(--print "$COMPANY_OS_TUI_PROMPT")
+      elif [[ -n "${COMPANY_OS_TUI_START:-}" ]]; then
+        # OMP's positional message: the interactive TUI opens and sends it as
+        # the first turn (companyos chat --start).
+        args+=("$COMPANY_OS_TUI_START")
       fi
     else
       args+=(acp)
     fi
     ;;
   openrouter)
+    # Zeron clears ambient child configuration. Resolve this non-secret local
+    # observation policy from the broker config, without adding grant authority.
+    load_env_value HSM_TASK_AWARE_TOOL_COMPRESSION
     if [[ -n "${COMPANY_OS_BROKER_HSM_ACP_EXECUTABLE:-}" ]]; then
       adapter="$(find_configured_executable "$COMPANY_OS_BROKER_HSM_ACP_EXECUTABLE" hsm_acp)"
     else
@@ -2601,6 +2652,7 @@ if [[ "${COMPANY_OS_BROKER_VALIDATE_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
+
 if [[ "$provider" == "omp" ]]; then
   prepare_omp_codex_auth_bridge
   prepare_omp_claude_subscription
@@ -2637,7 +2689,8 @@ if [[ "$provider" == "openrouter" ]]; then
     HSM_RUN_CAPABILITY_VERIFYING_KEY HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE
 else
   unset COMPANY_OS_BROKER_PROVIDER COMPANY_OS_BROKER_COMPANY_ID \
-    COMPANY_OS_BROKER_PRINCIPAL COMPANY_OS_BROKER_SCOPES COMPANY_OS_BROKER_RUN_ID \
+    COMPANY_OS_BROKER_PRINCIPAL COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL \
+    COMPANY_OS_BROKER_SCOPES COMPANY_OS_BROKER_RUN_ID \
     COMPANY_OS_BROKER_RUN_GRANT COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE \
     COMPANY_OS_BROKER_RUN_GRANT_FILE \
     COMPANY_OS_BROKER_MODEL COMPANY_OS_BROKER_POLICY_VERSION \
@@ -2662,15 +2715,16 @@ else
     HSM_RUN_CAPABILITY_SIGNING_KEY HSM_RUN_CAPABILITY_SIGNING_KEY_FILE \
     HSM_RUN_CAPABILITY_VERIFYING_KEY HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE
 fi
-unset COMPANY_OS_TUI_PROMPT
+unset COMPANY_OS_TUI_PROMPT COMPANY_OS_TUI_START
 
 if [[ "$provider" == "omp" && -n "$omp_launch_dir" && -d "$omp_launch_dir" ]]; then
   cd -- "$omp_launch_dir" || fail 'could not enter the governed OMP launch directory'
 fi
 
 if [[ -n "$bridge_root" || -n "$omp_mcp_bridge_root" || -n "$native_guard_root" ]]; then
-  # Keep the broker alive as the process parent so the temporary SQLite store
-  # is removed when OMP exits. The ordinary provider paths still use exec and
+  # Keep the broker alive as the process parent so temporary credentials and
+  # config are removed when the adapter exits. Durable transcripts stay outside
+  # those directories. The ordinary provider paths still use exec and
   # retain their existing signal/exit behavior.
   trap 'forward_omp_codex_bridge_signal; exit 143' INT TERM HUP
   set +e

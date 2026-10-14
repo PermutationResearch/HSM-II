@@ -1,0 +1,20 @@
+{
+  "schema": "hsm.company-os-mutation-auth-inventory.v2",
+  "summary": {
+    "mutation_routes": 520,
+    "principal_guarded": 454,
+    "central_admission_guarded": 352,
+    "central_lock_guard_only": 0,
+    "classified_exceptions": 90,
+    "guard_held_across_handler": 0,
+    "undiscovered_locking_helpers": 0,
+    "review_required": 0,
+    "global_object_id_review": 0,
+    "classification_errors": 0,
+    "wildcard_scope_routes": 25,
+    "unmatched_scope_routes": 0
+  },
+  "classification_errors": [],
+  "unmatched_scope_routes": [],
+  "review_required_by_file": []
+}

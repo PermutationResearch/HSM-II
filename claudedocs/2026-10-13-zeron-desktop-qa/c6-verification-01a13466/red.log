@@ -1,0 +1,269 @@
+✖ explicit existing API state home reaches the console without changing code root (3424.266083ms)
+✖ sandbox retry keeps the same explicit API state home (4809.845708ms)
+✔ unset state home preserves the console's existing argument contract (3130.336125ms)
+✖ reject relative state home before starting the API or reporting startup (3133.981ms)
+✖ reject missing state home before starting the API or reporting startup (3133.830208ms)
+✖ reject symlink state home before starting the API or reporting startup (3108.742541ms)
+✖ reject unowned state home before starting the API or reporting startup (3135.419209ms)
+✖ reject empty state home before starting the API or reporting startup (3136.850541ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 1
+ℹ fail 7
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 27053.858666
+
+✖ failing tests:
+
+test at scripts/company-os-state-home.test.mjs:93:1
+✖ explicit existing API state home reaches the console without changing code root (3424.266083ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      '--port',
+      '29991',
+  -   '--config',
+  -   '/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/company-os-state-home-I3jzk7/existing API state'
+    ]
+  
+      at launch (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-state-home.test.mjs:80:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ '--port', '29991' ],
+    expected: [ '--port', '29991', '--config', '/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/company-os-state-home-I3jzk7/existing API state' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-state-home.test.mjs:94:1
+✖ sandbox retry keeps the same explicit API state home (4809.845708ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      '--port',
+      '29991',
+  -   '--config',
+  -   '/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/company-os-state-home-YhjyS9/existing API state'
+    ]
+  
+      at launch (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-state-home.test.mjs:80:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ '--port', '29991' ],
+    expected: [ '--port', '29991', '--config', '/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/company-os-state-home-YhjyS9/existing API state' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-state-home.test.mjs:97:3
+✖ reject relative state home before starting the API or reporting startup (3133.981ms)
+  AssertionError [ERR_ASSERTION]: invalid state home started the API:
+  warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set.
+  Using existing HSM_COMPANY_OS_DATABASE_URL (Postgres endpoint reachable).
+  Building hsm_console (debug; first compile may take a while)…
+  Starting hsm_console (debug) on http://127.0.0.1:29991…
+  Waiting for hsm_console health…
+  
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   Company OS is up
+     • API / graph:     http://127.0.0.1:29991/api/company/*
+     • Health:          http://127.0.0.1:29991/api/company/health
+     • UI (Next dev):   http://localhost:3050
+     • Power Mode:      on by default on localhost; top-right control exposes safe advanced surfaces
+     • Chat backend:    openrouter
+     • Exec backend:    native
+     • Worker backend:  hsm_native_worker
+     • Tool sandbox:    HSM_SRT=0 (docker)
+     • RTK projection:  fallback to raw output (rtk not found)
+     • Console launch:  none
+     • Claude harness:  off  (HSM_CLAUDE_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • Agent-chat harness: off  (HSM_AGENT_CHAT_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • DB endpoint:      postgres://***:***@127.0.0.1:59991/fixture
+   Ctrl+C stops Next + hsm_console. Postgres container keeps running.
+     Stop DB: bash scripts/company_os_postgres.sh down
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  
+  HSM_COMPANY_OS_SKIP_NEXT=1 — supervising Company OS API and sidecars without starting the Company Console UI.
+  
+      at launch (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-state-home.test.mjs:66:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: null,
+    expected: null,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-state-home.test.mjs:97:3
+✖ reject missing state home before starting the API or reporting startup (3133.830208ms)
+  AssertionError [ERR_ASSERTION]: invalid state home started the API:
+  warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set.
+  Using existing HSM_COMPANY_OS_DATABASE_URL (Postgres endpoint reachable).
+  Building hsm_console (debug; first compile may take a while)…
+  Starting hsm_console (debug) on http://127.0.0.1:29991…
+  Waiting for hsm_console health…
+  
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   Company OS is up
+     • API / graph:     http://127.0.0.1:29991/api/company/*
+     • Health:          http://127.0.0.1:29991/api/company/health
+     • UI (Next dev):   http://localhost:3050
+     • Power Mode:      on by default on localhost; top-right control exposes safe advanced surfaces
+     • Chat backend:    openrouter
+     • Exec backend:    native
+     • Worker backend:  hsm_native_worker
+     • Tool sandbox:    HSM_SRT=0 (docker)
+     • RTK projection:  fallback to raw output (rtk not found)
+     • Console launch:  none
+     • Claude harness:  off  (HSM_CLAUDE_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • Agent-chat harness: off  (HSM_AGENT_CHAT_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • DB endpoint:      postgres://***:***@127.0.0.1:59991/fixture
+   Ctrl+C stops Next + hsm_console. Postgres container keeps running.
+     Stop DB: bash scripts/company_os_postgres.sh down
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  
+  HSM_COMPANY_OS_SKIP_NEXT=1 — supervising Company OS API and sidecars without starting the Company Console UI.
+  
+      at launch (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-state-home.test.mjs:66:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: null,
+    expected: null,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-state-home.test.mjs:97:3
+✖ reject symlink state home before starting the API or reporting startup (3108.742541ms)
+  AssertionError [ERR_ASSERTION]: invalid state home started the API:
+  warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set.
+  Using existing HSM_COMPANY_OS_DATABASE_URL (Postgres endpoint reachable).
+  Building hsm_console (debug; first compile may take a while)…
+  Starting hsm_console (debug) on http://127.0.0.1:29991…
+  Waiting for hsm_console health…
+  
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   Company OS is up
+     • API / graph:     http://127.0.0.1:29991/api/company/*
+     • Health:          http://127.0.0.1:29991/api/company/health
+     • UI (Next dev):   http://localhost:3050
+     • Power Mode:      on by default on localhost; top-right control exposes safe advanced surfaces
+     • Chat backend:    openrouter
+     • Exec backend:    native
+     • Worker backend:  hsm_native_worker
+     • Tool sandbox:    HSM_SRT=0 (docker)
+     • RTK projection:  fallback to raw output (rtk not found)
+     • Console launch:  none
+     • Claude harness:  off  (HSM_CLAUDE_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • Agent-chat harness: off  (HSM_AGENT_CHAT_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • DB endpoint:      postgres://***:***@127.0.0.1:59991/fixture
+   Ctrl+C stops Next + hsm_console. Postgres container keeps running.
+     Stop DB: bash scripts/company_os_postgres.sh down
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  
+  HSM_COMPANY_OS_SKIP_NEXT=1 — supervising Company OS API and sidecars without starting the Company Console UI.
+  
+      at launch (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-state-home.test.mjs:66:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: null,
+    expected: null,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-state-home.test.mjs:97:3
+✖ reject unowned state home before starting the API or reporting startup (3135.419209ms)
+  AssertionError [ERR_ASSERTION]: invalid state home started the API:
+  warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set.
+  Using existing HSM_COMPANY_OS_DATABASE_URL (Postgres endpoint reachable).
+  Building hsm_console (debug; first compile may take a while)…
+  Starting hsm_console (debug) on http://127.0.0.1:29991…
+  Waiting for hsm_console health…
+  
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   Company OS is up
+     • API / graph:     http://127.0.0.1:29991/api/company/*
+     • Health:          http://127.0.0.1:29991/api/company/health
+     • UI (Next dev):   http://localhost:3050
+     • Power Mode:      on by default on localhost; top-right control exposes safe advanced surfaces
+     • Chat backend:    openrouter
+     • Exec backend:    native
+     • Worker backend:  hsm_native_worker
+     • Tool sandbox:    HSM_SRT=0 (docker)
+     • RTK projection:  fallback to raw output (rtk not found)
+     • Console launch:  none
+     • Claude harness:  off  (HSM_CLAUDE_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • Agent-chat harness: off  (HSM_AGENT_CHAT_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • DB endpoint:      postgres://***:***@127.0.0.1:59991/fixture
+   Ctrl+C stops Next + hsm_console. Postgres container keeps running.
+     Stop DB: bash scripts/company_os_postgres.sh down
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  
+  HSM_COMPANY_OS_SKIP_NEXT=1 — supervising Company OS API and sidecars without starting the Company Console UI.
+  
+      at launch (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-state-home.test.mjs:66:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: null,
+    expected: null,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-state-home.test.mjs:97:3
+✖ reject empty state home before starting the API or reporting startup (3136.850541ms)
+  AssertionError [ERR_ASSERTION]: invalid state home started the API:
+  warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set.
+  Using existing HSM_COMPANY_OS_DATABASE_URL (Postgres endpoint reachable).
+  Building hsm_console (debug; first compile may take a while)…
+  Starting hsm_console (debug) on http://127.0.0.1:29991…
+  Waiting for hsm_console health…
+  
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   Company OS is up
+     • API / graph:     http://127.0.0.1:29991/api/company/*
+     • Health:          http://127.0.0.1:29991/api/company/health
+     • UI (Next dev):   http://localhost:3050
+     • Power Mode:      on by default on localhost; top-right control exposes safe advanced surfaces
+     • Chat backend:    openrouter
+     • Exec backend:    native
+     • Worker backend:  hsm_native_worker
+     • Tool sandbox:    HSM_SRT=0 (docker)
+     • RTK projection:  fallback to raw output (rtk not found)
+     • Console launch:  none
+     • Claude harness:  off  (HSM_CLAUDE_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • Agent-chat harness: off  (HSM_AGENT_CHAT_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)
+     • DB endpoint:      postgres://***:***@127.0.0.1:59991/fixture
+   Ctrl+C stops Next + hsm_console. Postgres container keeps running.
+     Stop DB: bash scripts/company_os_postgres.sh down
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  
+  HSM_COMPANY_OS_SKIP_NEXT=1 — supervising Company OS API and sidecars without starting the Company Console UI.
+  
+      at launch (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-state-home.test.mjs:66:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: null,
+    expected: null,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }

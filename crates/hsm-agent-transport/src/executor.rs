@@ -245,6 +245,7 @@ where
     spill_preview_bytes: usize,
     observation_projection_policy: ObservationProjectionPolicy,
     evidence_reducer: Option<Arc<dyn EvidenceReducer>>,
+    compression_goal: Option<String>,
     turn: u64,
     max_attempts: u32,
     max_model_calls: u32,
@@ -299,6 +300,7 @@ where
             spill_preview_bytes: 12 * 1024,
             observation_projection_policy: ObservationProjectionPolicy::default(),
             evidence_reducer: None,
+            compression_goal: None,
             turn: durable_cursor.last_allocated,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             max_model_calls: DEFAULT_MAX_MODEL_CALLS,
@@ -594,6 +596,15 @@ where
         self
     }
 
+    /// Supplies the user's goal separately when the host wraps the instruction
+    /// in a larger task/context pack. Ordinary persistent sessions use the
+    /// latest prompt automatically instead of retaining a previous turn's goal.
+    #[must_use]
+    pub fn compression_goal(mut self, goal: impl Into<String>) -> Self {
+        self.compression_goal = Some(goal.into());
+        self
+    }
+
     /// Installs the deferred-compaction lane. Without it the executor never
     /// compacts — only the receipted truncation paths run.
     #[must_use]
@@ -847,6 +858,10 @@ where
         }
         let mut tool_loop = ToolLoopGuard::new(self.tool_loop_policy.clone())
             .map_err(|error| AgentError::Turn(format!("invalid tool-loop policy: {error}")))?;
+        let reduction_goal = self
+            .compression_goal
+            .clone()
+            .unwrap_or_else(|| prompt.instruction.clone());
         let mut pending_messages = vec![ChatMessage::text(ChatRole::User, &prompt.instruction)];
         let mut pending_transcript = vec![TranscriptItem::user(prompt.instruction)];
         let mut pending_projection_facts = Vec::new();
@@ -863,6 +878,13 @@ where
                 self.tool_journal.clone(),
                 self.trace.clone(),
                 self.event_detail,
+                LandingProjection {
+                    store: self.spill_store.clone(),
+                    preview_bytes: self.spill_preview_bytes,
+                    policy: self.observation_projection_policy,
+                    reducer: self.evidence_reducer.clone(),
+                    goal: reduction_goal.clone(),
+                },
                 events,
                 &mut pending_messages,
                 &mut pending_transcript,
@@ -1091,7 +1113,7 @@ where
 
                 // A policy refusal already emitted its one `blocked` result.
                 let mut policy_refused = false;
-                let execution = if response_truncated {
+                let mut execution = if response_truncated {
                     // The provider stopped mid-response, so this call's
                     // arguments may be incomplete. It never reaches admission.
                     hsm_agent_tools::ToolExecution::not_started(format!(
@@ -1235,39 +1257,7 @@ where
                                                 "tool result could not be journaled after execution: {error}"
                                             ))
                                         })?;
-                                            if let Some(store) = self.spill_store.as_ref() {
-                                                let spilled = spill_tool_result(
-                                                    Arc::clone(store),
-                                                    events.session_id(),
-                                                    self.turn,
-                                                    &call.id,
-                                                    &result.output,
-                                                    self.spill_preview_bytes,
-                                                )
-                                                .await
-                                                .map_err(|error| {
-                                                    AgentError::ReconciliationRequired(format!(
-                                                "tool result spill could not be persisted: {error}"
-                                            ))
-                                                })?;
-                                                let observation = PendingObservationProjection::from_spilled_with_reducer(
-                                                self.observation_projection_policy,
-                                                result.output.clone(),
-                                                &spilled,
-                                                result.success(),
-                                                self.evidence_reducer.as_deref(),
-                                            )
-                                            .await;
-                                                let compact = observation.compact_text().to_owned();
-                                                pending_observations
-                                                    .insert(call.id.clone(), observation);
-                                                ToolExecution {
-                                                    output: compact,
-                                                    ..result
-                                                }
-                                            } else {
-                                                result
-                                            }
+                                            result
                                         }
                                         ToolAdmission::Replay(result) => result,
                                         ToolAdmission::ReconciliationRequired(reason) => {
@@ -1290,6 +1280,49 @@ where
                         call.name
                     ))
                 };
+                // Progress is measured on execution evidence, not on a different
+                // spill locator or projection receipt for the same output.
+                tool_loop.complete(loop_token, execution.success(), &execution.output);
+                // Journal evidence remains raw. Apply the same projection to fresh
+                // results and journal replays, never to explicitly recalled pages.
+                if !policy_refused && call.name != crate::TOOL_OUTPUT_RECALL_NAME {
+                    if let Some(store) = self.spill_store.as_ref() {
+                        let spilled = spill_tool_result(
+                            Arc::clone(store),
+                            events.session_id(),
+                            self.turn,
+                            &call.id,
+                            &execution.output,
+                            self.spill_preview_bytes,
+                        )
+                        .await
+                        .map_err(|error| {
+                            AgentError::ReconciliationRequired(format!(
+                                "tool result spill could not be persisted: {error}"
+                            ))
+                        })?;
+                        if !execution.requires_reconciliation() {
+                            let context = crate::EvidenceReductionContext {
+                                task_goal: reduction_goal.clone(),
+                                tool_name: call.name.clone(),
+                                tool_arguments: serde_json::from_str(&call.arguments)
+                                    .unwrap_or_default(),
+                            };
+                            let observation =
+                                PendingObservationProjection::from_spilled_with_task_reducer(
+                                    self.observation_projection_policy,
+                                    execution.output.clone(),
+                                    &spilled,
+                                    execution.success(),
+                                    self.evidence_reducer.as_deref(),
+                                    &context,
+                                )
+                                .await;
+                            execution.output = observation.compact_text().to_owned();
+                            pending_observations.insert(call.id.clone(), observation);
+                        }
+                    }
+                }
                 // Both fresh durable results (including spilled previews) and
                 // journal replays pass this gate. Unknown effects must never
                 // become an ordinary model-visible failure and be repeated.
@@ -1315,7 +1348,6 @@ where
                 } else {
                     "failed"
                 };
-                tool_loop.complete(loop_token, execution.success(), &execution.output);
                 if execution.success() {
                     pending_projection_facts.extend(
                         execution
@@ -1383,11 +1415,20 @@ fn project_pending_observations(
 ///
 /// A free function taking owned handles: the executor's base service is not
 /// required to be `Sync`, so no `&self` may live across these awaits.
+struct LandingProjection {
+    store: Option<Arc<dyn SpillStore>>,
+    preview_bytes: usize,
+    policy: ObservationProjectionPolicy,
+    reducer: Option<Arc<dyn EvidenceReducer>>,
+    goal: String,
+}
+
 async fn deliver_landed_results(
     host: Option<Arc<dyn DetachedWorkHost>>,
     journal: Option<Arc<dyn ToolExecutionJournal>>,
     trace: TraceContext,
     event_detail: EventDetail,
+    projection: LandingProjection,
     events: &EventSink,
     pending_messages: &mut Vec<ChatMessage>,
     pending_transcript: &mut Vec<TranscriptItem>,
@@ -1430,7 +1471,41 @@ async fn deliver_landed_results(
             }
             tool_result
         }));
-        let text = result.model_text();
+        let mut visible_result = result.clone();
+        if result.tool_name != crate::TOOL_OUTPUT_RECALL_NAME {
+            if let Some(store) = projection.store.as_ref() {
+                let spilled = crate::spill::spill_landed_tool_result(
+                    store.clone(),
+                    events.session_id(),
+                    result.turn,
+                    &result.call_id,
+                    &result.result.output,
+                    projection.preview_bytes,
+                )
+                .await
+                .map_err(|error| {
+                    AgentError::ReconciliationRequired(format!(
+                        "detached tool result spill could not be persisted: {error}"
+                    ))
+                })?;
+                let context = crate::EvidenceReductionContext {
+                    task_goal: projection.goal.clone(),
+                    tool_name: result.tool_name.clone(),
+                    tool_arguments: serde_json::Value::Null,
+                };
+                let observation = PendingObservationProjection::from_spilled_with_task_reducer(
+                    projection.policy,
+                    result.result.output.clone(),
+                    &spilled,
+                    result.result.success(),
+                    projection.reducer.as_deref(),
+                    &context,
+                )
+                .await;
+                visible_result.result.output = observation.compact_text().to_owned();
+            }
+        }
+        let text = visible_result.model_text();
         pending_transcript.push(TranscriptItem::user(text.clone()));
         pending_messages.push(ChatMessage::text(ChatRole::User, text));
         call_ids.push(result.call_id);

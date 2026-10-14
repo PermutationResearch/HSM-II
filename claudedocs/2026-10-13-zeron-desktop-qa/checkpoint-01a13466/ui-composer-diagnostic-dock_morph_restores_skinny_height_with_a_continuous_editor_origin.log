@@ -1,0 +1,15 @@
+
+running 1 test
+test composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin ... 
+thread 'composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin' (17033046) panicked at crates/ui/src/composer.rs:10865:21:
+skinny route height: thread_width=436, docked=true, amount=1, actual=50.101936, expected=49, target=49, expanded=false, reflow=true
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1528 filtered out; finished in 0.02s
+

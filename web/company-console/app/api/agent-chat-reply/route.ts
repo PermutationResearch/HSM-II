@@ -14,7 +14,7 @@ import {
   withCompanyOsPrincipal,
 } from "@/app/lib/company-os-server-auth";
 import { claimTurn, explicitIdempotencyKey } from "@/app/lib/agent-chat-turn-idempotency";
-import { resolveCompanyPrincipalSession, type CompanyPrincipalSession } from "@/app/lib/human-session";
+import { resolveCompanyTaskSession, type CompanyPrincipalSession } from "@/app/lib/human-session";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import {
   CHAT_RATE_LIMITED_CODE,
@@ -118,6 +118,8 @@ async function handlePost(req: NextRequest, session: CompanyPrincipalSession | n
           async () => {},
         ),
       binding.session.companyId,
+      binding.session.principal,
+      binding.session.refreshTask,
     ),
   );
   const response = agentChatTurnJsonResult(result);
@@ -129,6 +131,6 @@ async function handlePost(req: NextRequest, session: CompanyPrincipalSession | n
 
 export async function POST(req: NextRequest): Promise<Response> {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
-  const session = await resolveCompanyPrincipalSession(req);
+  const session = await resolveCompanyTaskSession(req);
   return handlePost(req, session);
 }

@@ -1,0 +1,16 @@
+check for merge conflicts................................................Passed
+check for case conflicts.................................................Passed
+check for added large files..............................................Passed
+check yaml...........................................(no files to check)Skipped
+check toml...........................................(no files to check)Skipped
+check json...........................................(no files to check)Skipped
+ruff check...........................................(no files to check)Skipped
+shellcheck...............................................................Passed
+gitleaks (staged diff)...................................................Passed
+rustfmt (staged files only)..........................(no files to check)Skipped
+oxlint (web/company-console).............................................Failed
+- hook id: console-oxlint
+- exit code: 1
+
+app/lib/workspace-readiness.ts:72:199: error anti-slop(no-conditional-empty-object-spread): This conditional spread hides property omission behind an empty object. Build the object in separate statements and add the property only when present.
+

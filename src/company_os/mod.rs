@@ -136,6 +136,7 @@ mod context_map_promotion;
 mod context_policy;
 mod context_repo;
 mod control_plane;
+pub(crate) mod credential_bindings;
 pub mod credential_service;
 mod customer_intake;
 pub mod cxo_insights;
@@ -171,6 +172,7 @@ mod eval_packs;
 mod event_provenance;
 pub mod fleet_telemetry;
 mod improvement_episodes_http;
+
 // One test per escalation-emitting site, calling the same named seams the
 // production paths call (bead hsm-doctrine-escalation-envelope-66ki).
 #[cfg(test)]
@@ -270,11 +272,13 @@ pub mod news_feed;
 pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 mod outcome_quality;
+mod outside_agents;
 pub(crate) mod pack_registry;
 pub(crate) mod process_instances;
 pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.
 pub use company_os_core::pack;
+mod approval_decisions;
 pub mod live_scoring;
 mod openapi_connector;
 pub mod operator_turn_routing;

@@ -1,0 +1,30 @@
+{
+  "schema": "hsm.legacy493.bounded_overrides.proposal.v1",
+  "status": "unapplied_uncompiled_unexecuted",
+  "overrides": [
+    {
+      "version": "20261007150000",
+      "canonical_path": "migrations/20261007150000__agent_app_sessions.sql",
+      "canonical_sha384": "4ae530dce41546da2821d0991a95aad5ec04b79915d62f9f9808f30b73832eb9c4983856af99848bd519236d03c14c4f",
+      "profile_path": "migration_profiles/legacy493/20261007150000__agent_app_sessions.sql",
+      "profile_sha384": "6c7ba6e5c729d9543c101b012fc362ee926d89efcadbb345a908203519bf8075089e208bf10f79fcb29cff128d28d14c",
+      "status": "known_unapplied_profile_only_proposal"
+    },
+    {
+      "version": "20261008030000",
+      "canonical_path": "migrations/20261008030000__human_crm_capture_agent_exchange.sql",
+      "canonical_sha384": "3a38d07c58de793275d12d7f7e70c3f108f3217302c8dc75a2b80a5ee827bafbb8932eb3787669501c69751722e998f5",
+      "profile_path": "migration_profiles/legacy493/20261008030000__human_crm_capture_agent_exchange.sql",
+      "profile_sha384": "a5a003160f1f309b48ba949f67ed982f717bc356faa51c50e208a2ea6e14c45dbf0e06fc616d17ebf111ca825cc25e47",
+      "status": "known_unapplied_profile_only_proposal"
+    }
+  ],
+  "registry_sha384": "3ef8cdb39976f91c079d17636daa644eb134940a039fe8b0da476e93ca695e34176cf51c53b3db16b3e8f06f702299c9",
+  "require_exact_versions": [
+    20261007150000,
+    20261008030000
+  ],
+  "require_not_in_493_baseline": true,
+  "preserve_all_other_source_bytes": true,
+  "runtime_and_release_composition_implemented": false
+}

@@ -1,0 +1,14 @@
+
+running 9 tests
+test image_media::tests::animated_images_are_flattened_to_one_bounded_frame ... ok
+test image_media::tests::encoded_input_and_decode_dimensions_are_bounded ... ok
+test image_media::tests::extreme_aspect_ratios_stay_inside_the_pixel_budget ... ok
+test image_media::tests::large_svgs_keep_the_complete_viewbox_at_bounded_resolutions ... ok
+test image_media::tests::svg_accounting_follows_the_current_raster_and_upgrades_respect_budget ... ok
+test image_media::tests::svg_is_bounded_and_external_resources_are_removed ... ok
+test image_media::tests::svg_scripts_html_and_embedded_or_external_images_never_reach_gpui ... ok
+test image_media::tests::svg_text_survives_an_unavailable_font ... ok
+test image_media::tests::svg_text_survives_bundled_mono_font_selection ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 1520 filtered out; finished in 1.06s
+

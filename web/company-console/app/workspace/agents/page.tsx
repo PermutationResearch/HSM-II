@@ -1,5 +1,7 @@
 "use client";
 
+import { parseSentinelReputation, type ReputationSnapshot } from "@/app/lib/sentinel-reputation";
+
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -11,8 +13,7 @@ import { fetchSkillBankEntry, useCompanyAgents, useSkillBank } from "@/app/lib/h
 import { cn } from "@/app/lib/utils";
 import { AGENT_TEMPLATES, fmtMoney } from "@/app/lib/agent-templates";
 import { companyScopedAgentHref } from "@/app/lib/company-scoped-routes";
-import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
-import type { JsonValue } from "@/app/lib/json-value";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 function humanizeAgentName(name: string): string {
   return name
@@ -37,30 +38,6 @@ function budgetLabel(cents?: number | null): string | null {
   return `$${(cents / 100).toFixed(0)}/mo`;
 }
 
-type ReputationSnapshot = {
-  score: number | null;
-  verdict: string;
-  route: "ready" | "review" | "approval";
-};
-
-function scoreFromPayload(payload: JsonValue | null): number | null {
-  const obj = isRecordValue(payload) ? payload : null;
-  if (!obj) return null;
-  for (const key of ["score", "reputation", "confidence", "trust_score"]) {
-    const value = obj[key];
-    if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
-  }
-  return null;
-}
-
-function routeFromReputation(score: number | null, verdict: string): ReputationSnapshot["route"] {
-  const v = verdict.toLowerCase();
-  if (score != null && score < 0.4) return "approval";
-  if (["blocked", "untrusted", "risky", "low"].includes(v)) return "approval";
-  if (score != null && score < 0.7) return "review";
-  return "ready";
-}
-
 function ReputationBadge({ query }: { query: string }) {
   const [rep, setRep] = useState<ReputationSnapshot | null>(null);
 
@@ -74,13 +51,10 @@ function ReputationBadge({ query }: { query: string }) {
     })
       .then(async (res) => {
         const payload = await res.json().catch(() => null);
-        const payloadObject = isRecordValue(payload) ? payload : null;
-        const score = scoreFromPayload(payload);
-        const verdict = isStringValue(payloadObject?.verdict) ? payloadObject.verdict : res.ok ? "unknown" : "unavailable";
-        if (!cancelled) setRep({ score, verdict, route: routeFromReputation(score, verdict) });
+        if (!cancelled) setRep(parseSentinelReputation(payload, res.ok, query));
       })
       .catch(() => {
-        if (!cancelled) setRep({ score: null, verdict: "unavailable", route: "review" });
+        if (!cancelled) setRep(parseSentinelReputation(null, false, query));
       })
       .finally(() => window.clearTimeout(timer));
     return () => {
@@ -93,13 +67,13 @@ function ReputationBadge({ query }: { query: string }) {
   const tone =
     rep?.route === "approval"
       ? "border-red-500/20 bg-red-500/10 text-red-300"
-      : rep?.route === "review"
+      : (!rep?.available || rep?.route === "review")
         ? "border-amber-500/20 bg-amber-500/10 text-amber-300"
         : "border-emerald-500/20 bg-emerald-500/10 text-emerald-300";
   const score = rep?.score == null ? "n/a" : rep.score.toFixed(2);
   return (
     <span className={cn("rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase", tone)}>
-      rep {score}
+      {!rep ? "checking evidence" : rep.available ? `rep ${score} · would ${rep.verdict}` : "evidence unavailable"}
     </span>
   );
 }
@@ -158,7 +132,7 @@ function AgentRow({
         <div className="flex items-center gap-2">
           <p className="truncate font-sans text-[14px] font-medium text-[#ebebf5]">{displayName}</p>
           <StatusDot status={agent.status} />
-          <ReputationBadge query={`agent:${agent.name}`} />
+          <ReputationBadge query={`company:${agent.company_id}:agent:${agent.id}`} />
         </div>
         <p className="mt-0.5 truncate font-sans text-[12px] text-[#636366]">
           {agent.title || agent.role || "No role set"}

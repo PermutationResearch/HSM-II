@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
+import { EffectcraftStudio } from "@/app/components/workspace/EffectcraftStudio";
 import { WorkspacePagePattern } from "@/app/components/workspace/WorkspacePagePattern";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
@@ -35,6 +36,7 @@ import {
   getOpenvidUploadDir,
   OPENVID_MAX_UPLOAD_BYTES,
   OPENVID_STUDIO_URL,
+  TAKEFRAME_STUDIO_URL,
   SHADERS_DESIGN_EDITOR_URL,
   SHADERS_REACT_GUIDE_URL,
   type OpenvidVisualSource,
@@ -104,7 +106,12 @@ export function OpenvidStudioPanel() {
   const [delivery, setDelivery] = useState(DELIVERY_OPTIONS[0]);
   const [durationSeconds, setDurationSeconds] = useState<30 | 60 | 90 | 180>(60);
   const [visualSource, setVisualSource] = useState<OpenvidVisualSource>("shader-effects");
+  const [recorder, setRecorder] = useState<"takeframe" | "openvid">("takeframe");
+  const recorderName = recorder === "takeframe" ? "Takeframe" : "Openvid";
+  const recorderUrl = recorder === "takeframe" ? TAKEFRAME_STUDIO_URL : OPENVID_STUDIO_URL;
+  const recorderOrigin = new URL(recorderUrl).origin;
   const [studioRequested, setStudioRequested] = useState(false);
+  const [effectcraftRequested, setEffectcraftRequested] = useState(false);
   const [hasOpenedOpenvid, setHasOpenedOpenvid] = useState(false);
   const [studioLoaded, setStudioLoaded] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -133,8 +140,8 @@ export function OpenvidStudioPanel() {
     : "";
   const visualSourceContent = {
     "shader-effects": {
-      description: "Build layered WebGPU effects—gradients, glass, noise, light, and transitions—in a visual editor. Keep the editor open as a separate tab, then choose it in Openvid’s screen-share picker.",
-      captureNote: "This is a live visual source, not an Openvid plug-in. React or JavaScript exports need a host page; you can record the design editor tab directly without setting up a code project.",
+      description: "Build layered WebGPU effects—gradients, glass, noise, light, and transitions—in a visual editor. Keep the editor open as a separate tab, then choose it in the recording room’s screen-share picker.",
+      captureNote: "This is a live visual source, not a recorder plug-in. React or JavaScript exports need a host page; you can record the design editor tab directly without setting up a code project.",
       primaryHref: SHADERS_DESIGN_EDITOR_URL,
       primaryLabel: "Open Shader Effects",
       secondaryHref: SHADERS_REACT_GUIDE_URL,
@@ -142,8 +149,8 @@ export function OpenvidStudioPanel() {
       support: "WebGPU is required for the live effects. Design and code export are free; HD export from their platform is a Pro feature.",
     },
     gss: {
-      description: "Build a ray-marched 3D scene with GPU Style Sheets. Open the playground separately, then choose that browser tab when Openvid asks what to capture.",
-      captureNote: "GSS renders in its own playground tab. Openvid’s share picker captures the tab you choose; this workspace does not inject the scene or start capture for you.",
+      description: "Build a ray-marched 3D scene with GPU Style Sheets. Open the playground separately, then choose that browser tab when the recorder asks what to capture.",
+      captureNote: "GSS renders in its own playground tab. The recorder’s share picker captures the tab you choose; this workspace does not inject the scene or start capture for you.",
       primaryHref: GSS_PLAYGROUND_URL,
       primaryLabel: "Open GSS playground",
       secondaryHref: GSS_DOCS_URL,
@@ -152,7 +159,7 @@ export function OpenvidStudioPanel() {
     },
     slides: {
       description: "Record a deck, browser view, or product walkthrough as the visual layer. Keep one window focused and close unrelated tabs before sharing.",
-      captureNote: "Openvid asks you to choose a tab, window, or screen. Company OS never begins capture automatically.",
+      captureNote: "The recorder asks you to choose a tab, window, or screen. Company OS never begins capture automatically.",
       primaryHref: "#openvid-editor",
       primaryLabel: "Go to recording room",
       secondaryHref: null,
@@ -308,7 +315,7 @@ export function OpenvidStudioPanel() {
             ? "Choose a task to prepare its timed brief, recording room, and import destination."
             : importStatus.kind === "success"
               ? `The recording is ready in the workspace for ${taskOptionLabel(selectedTask)}.`
-              : `${taskOptionLabel(selectedTask)} · ${taskStateLabel(selectedTask)}. Shape the story and visual layer here, then capture with Openvid.`,
+              : `${taskOptionLabel(selectedTask)} · ${taskStateLabel(selectedTask)}. Shape the story and visual layer here, then capture with ${recorderName}.`,
     primaryAction: {
       label: !companyId ? "Select company" : selectedTask ? "Go to recording room" : "Choose a task",
       href: !companyId ? "/workspace/dashboard" : selectedTask ? "#openvid-editor" : "#openvid-task",
@@ -334,7 +341,7 @@ export function OpenvidStudioPanel() {
       {
         label: "Capture permission",
         met: true,
-        detail: "Openvid asks you in its own tab; Company OS never starts capture silently.",
+        detail: `${recorderName} asks for capture permission; Company OS never starts capture silently.`,
       },
     ],
     evidence: [
@@ -346,7 +353,7 @@ export function OpenvidStudioPanel() {
       {
         label: "Video export selected",
         available: importStatus.kind === "ready" || importStatus.kind === "uploading" || importStatus.kind === "success",
-        detail: selectedFile ? `${selectedFile.name} · ${formatOpenvidBytes(selectedFile.size)}` : "Import an Openvid export after editing.",
+        detail: selectedFile ? `${selectedFile.name} · ${formatOpenvidBytes(selectedFile.size)}` : "Import a video export after editing.",
       },
       {
         label: "Governed upload receipt",
@@ -364,27 +371,54 @@ export function OpenvidStudioPanel() {
     <WorkspacePagePattern
       eyebrow="Production workspace"
       title="Video Studio"
-      description="Shape the story, choose a visual language, record with Openvid, and file the finished video under its task."
+      description="Shape the story, choose a visual language, record with Takeframe, and file the finished video under its task."
       routeState={routeState}
     >
       <div className="openvid-studio space-y-6" data-openvid-studio="">
         <div className="openvid-studio__workspace grid overflow-hidden border-y border-[color:var(--apple-separator)] lg:grid-cols-[minmax(0,1fr)_20rem]">
-          <section id="openvid-editor" className="openvid-studio__editor p-3 sm:p-4" aria-label="Openvid video editor">
+          <section id="openvid-editor" className="openvid-studio__editor p-3 sm:p-4" aria-label={`${recorderName} video editor`}>
             <div className="flex items-center justify-between gap-3 border-b border-[color:var(--apple-separator)] px-1 pb-3 font-mono text-[9px] uppercase tracking-[0.14em] text-[color:var(--apple-tertiary-label)]">
               <span className="flex items-center gap-2">
                 <span className="openvid-studio__signal size-1.5 rounded-full bg-primary" aria-hidden />
-                Recording room / Openvid
+                Recording room / {recorderName}
               </span>
-              <span>{studioLoaded ? "Editor ready" : studioRequested ? "Opening editor…" : selectedTask ? "Ready when you are" : "Task required"}</span>
+              <span>{studioLoaded ? "Editor frame loaded" : studioRequested ? "Opening editor…" : selectedTask ? "Ready when you are" : "Task required"}</span>
             </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <label htmlFor="video-studio-recorder" className="text-xs text-[color:var(--apple-secondary-label)]">Recording room</label>
+              <select
+                id="video-studio-recorder"
+                value={recorder}
+                disabled={studioRequested}
+                onChange={(event) => {
+                  setRecorder(event.target.value === "openvid" ? "openvid" : "takeframe");
+                  setStudioLoaded(false);
+                  setHasOpenedOpenvid(false);
+                }}
+                className="rounded-lg border border-[color:var(--apple-separator)] bg-background px-3 py-2 text-sm disabled:opacity-50"
+              >
+                <option value="takeframe">Takeframe · local</option>
+                <option value="openvid">Openvid · online fallback</option>
+              </select>
+              {studioRequested ? <Button size="sm" variant="ghost" onClick={() => {
+                if (!window.confirm("Close the recording room? Save or export your recording first; unsaved editor work may be lost.")) return;
+                setStudioRequested(false);
+                setStudioLoaded(false);
+              }}>Close recording room</Button> : null}
+            </div>
+            <p className="mt-2 text-xs text-[color:var(--apple-secondary-label)]">
+              Takeframe runs on this computer at localhost:3210. If the room is unavailable, open it in a new tab or choose the online fallback.
+              Export a take, add effects below, then file the finished video under the same task.
+            </p>
 
             <div className="openvid-studio__embed mt-3 overflow-hidden rounded-xl border border-[color:var(--apple-separator)] bg-black" data-testid="openvid-editor-embed">
               {studioRequested ? (
                 <iframe
-                  title="Openvid video editor"
-                  src={OPENVID_STUDIO_URL}
+                  title={`${recorderName} video editor`}
+                  src={recorderUrl}
                   className="h-full min-h-[520px] w-full border-0"
-                  allow="camera https://openvid.dev; microphone https://openvid.dev; display-capture https://openvid.dev; fullscreen https://openvid.dev"
+                  allow={`camera ${recorderOrigin}; microphone ${recorderOrigin}; display-capture ${recorderOrigin}; fullscreen ${recorderOrigin}`}
                   allowFullScreen
                   referrerPolicy="strict-origin-when-cross-origin"
                   onLoad={() => setStudioLoaded(true)}
@@ -407,7 +441,7 @@ export function OpenvidStudioPanel() {
                   <div className="relative z-10 max-w-xl py-12">
                     <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#9fbcad]">A clear story starts here</p>
                     <h2 className="mt-4 max-w-lg font-sans text-3xl font-medium leading-[1.06] tracking-[-0.045em] text-[#f0f2ee] sm:text-4xl">One idea, well framed.</h2>
-                    <p className="mt-4 max-w-md text-sm leading-relaxed text-[#b3bfba]">Choose the task and visual source first. Openvid stays unloaded until you ask to open the recording room.</p>
+                    <p className="mt-4 max-w-md text-sm leading-relaxed text-[#b3bfba]">Choose the task and visual source first. {recorderName} stays unloaded until you ask to open the recording room.</p>
                     <Button type="button" className="mt-6" disabled={!companyId || !selectedTask || tasksLoading || !!tasksError} onClick={() => setStudioRequested(true)}>
                       <CirclePlay className="size-4" aria-hidden />
                       Open recording room
@@ -415,7 +449,7 @@ export function OpenvidStudioPanel() {
                     {!selectedTask ? <p className="mt-3 text-[11px] text-[#9ca9a3]">Choose a presentation task to unlock the room.</p> : null}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4 font-mono text-[9px] uppercase tracking-[0.12em] text-[#9ca9a3]">
-                    <span>Capture and microphone access stay in Openvid</span>
+                    <span>Capture and microphone access stay in {recorderName}</span>
                     <span>Share only when you choose</span>
                   </div>
                 </div>
@@ -424,12 +458,12 @@ export function OpenvidStudioPanel() {
 
             <div className="flex flex-col gap-3 px-1 pt-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
-                <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]">Powered by Openvid</p>
+                <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]">Powered by {recorderName}</p>
                 <p className="mt-1 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Record or upload a take, add camera and audio, edit zooms and layers, then export the finished video.</p>
               </div>
               <Button asChild size="sm" variant="outline" className="shrink-0" data-testid="openvid-new-tab-button">
                 <a
-                  href={OPENVID_STUDIO_URL}
+                  href={recorderUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => setHasOpenedOpenvid(true)}
@@ -441,7 +475,7 @@ export function OpenvidStudioPanel() {
             </div>
           </section>
 
-          <aside className="border-t border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)] lg:border-l lg:border-t-0" aria-label="Openvid setup">
+          <aside className="border-t border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)] lg:border-l lg:border-t-0" aria-label="Video Studio setup">
             <section id="openvid-task" className="border-b border-[color:var(--apple-separator)] p-5">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[10px] text-primary">01</span>
@@ -510,13 +544,30 @@ export function OpenvidStudioPanel() {
               <p className="mt-2 font-mono text-[9px] leading-relaxed text-[color:var(--apple-tertiary-label)]">{visualSourceContent.support}</p>
             </section>
 
+            <section className="border-b border-[color:var(--apple-separator)] p-5" aria-labelledby="effectcraft-heading">
+              <div className="flex items-center gap-2">
+                <Sparkles className="size-3.5 text-[color:var(--apple-tertiary-label)]" aria-hidden />
+                <h2 id="effectcraft-heading" className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Finish with EffectCraft</h2>
+              </div>
+              <p className="mt-3 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Add animated titles, composite layers, and apply effects to your exported take. Use EffectCraft alongside Shader Effects, GSS, or a screen recording.</p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" className="h-8 text-[11px]" data-testid="effectcraft-button" onClick={() => { setEffectcraftRequested(true); document.getElementById("effectcraft-editor")?.scrollIntoView({ block: "start" }); }}>
+                  <Sparkles className="size-3.5" aria-hidden />{effectcraftRequested ? "Go to EffectCraft" : "Open embedded editor"}
+                </Button>
+                <Button asChild size="sm" variant="ghost" className="h-8 px-2 text-[11px]">
+                  <a href="https://github.com/storytold/effectcraft#readme" target="_blank" rel="noopener noreferrer">Setup / export guide</a>
+                </Button>
+              </div>
+              <p className="mt-3 border-t border-[color:var(--apple-separator)] pt-3 text-[10px] leading-relaxed text-[color:var(--apple-tertiary-label)]">Export your take from {recorderName}, import it into EffectCraft, then render an MP4, WebM, or MOV. Review and import the finished file below. Apply effects in the embedded editor below. Projects stay in this browser; save a .ecproj file to keep a portable copy.</p>
+            </section>
+
             <section className="border-b border-[color:var(--apple-separator)] p-5">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[10px] text-primary">03</span>
                 <h2 className="font-sans text-sm font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">Capture by choice</h2>
               </div>
               <ul className="mt-4 space-y-3">
-                <li className="flex items-start gap-2.5"><MonitorUp className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)]" aria-hidden /><span className="text-xs text-[color:var(--apple-secondary-label)]">Choose the {visualSource === "shader-effects" ? "Shader Effects" : visualSource === "gss" ? "GSS" : "slides or product"} tab in Openvid’s share picker and keep the scene visible for the take.</span></li>
+                <li className="flex items-start gap-2.5"><MonitorUp className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)]" aria-hidden /><span className="text-xs text-[color:var(--apple-secondary-label)]">Choose the {visualSource === "shader-effects" ? "Shader Effects" : visualSource === "gss" ? "GSS" : "slides or product"} tab in the recording room’s share picker and keep the scene visible for the take.</span></li>
                 <li className="flex items-start gap-2.5"><Video className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)]" aria-hidden /><span className="text-xs text-[color:var(--apple-secondary-label)]">Add your camera only if it helps the audience.</span></li>
                 <li className="flex items-start gap-2.5"><Mic2 className="mt-0.5 size-3.5 shrink-0 text-[color:var(--apple-tertiary-label)]" aria-hidden /><span className="text-xs text-[color:var(--apple-secondary-label)]">Allow microphone access and edit the take before export.</span></li>
               </ul>
@@ -543,7 +594,7 @@ export function OpenvidStudioPanel() {
                   </Button>
                 ) : null}
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Set the audience and runtime, then copy a timed story outline into Openvid.</p>
+              <p className="mt-2 text-xs leading-relaxed text-[color:var(--apple-secondary-label)]">Set the audience and runtime, then copy a timed story outline into {recorderName}.</p>
               <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2.5">
                 <label className="col-span-2 block font-mono text-[9px] uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]" htmlFor="openvid-audience">Audience</label>
                 <select
@@ -577,6 +628,8 @@ export function OpenvidStudioPanel() {
             </section>
           </aside>
         </div>
+
+        <EffectcraftStudio requested={effectcraftRequested} onRequest={() => setEffectcraftRequested(true)} companyId={companyId || ""} brief={selectedBrief || ""} />
 
         <section className="border-y border-[color:var(--apple-separator)]" aria-labelledby="openvid-import-heading">
           <div className="flex flex-col gap-3 border-b border-[color:var(--apple-separator)] px-4 py-4 sm:flex-row sm:items-end sm:justify-between sm:px-5">
@@ -702,7 +755,7 @@ export function OpenvidStudioPanel() {
           ) : null}
         </section>
 
-        <p className="border-t border-[color:var(--apple-separator)] pt-3 font-mono text-[9px] leading-relaxed text-[color:var(--apple-tertiary-label)]">Capture is user-initiated in Openvid. Workspace upload happens only after you choose a file and press Import.</p>
+        <p className="border-t border-[color:var(--apple-separator)] pt-3 font-mono text-[9px] leading-relaxed text-[color:var(--apple-tertiary-label)]">Capture is user-initiated in {recorderName}. Workspace upload happens only after you choose a file and press Import.</p>
       </div>
     </WorkspacePagePattern>
   );

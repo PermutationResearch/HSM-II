@@ -727,6 +727,18 @@ async fn apply_claimed_recovery(
         )));
     }
 
+    // The runtime role cannot rewrite any field of a settled task. Apply the
+    // approved metadata while the locked proposal is still executable; a
+    // settlement refusal rolls this update back with the rest of the transaction.
+    sqlx::query(
+        r#"UPDATE tasks
+              SET requires_human=false,status_reason=$2,updated_at=now()
+            WHERE id=$1"#,
+    )
+    .bind(claim.proposal_task_id)
+    .bind(format!("replanner:approved_{}_applied", action.slug()))
+    .execute(&mut *tx)
+    .await?;
     let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
         &mut tx,
         claim.company_id,
@@ -741,15 +753,6 @@ async fn apply_claimed_recovery(
             refusal.code()
         )));
     }
-    sqlx::query(
-        r#"UPDATE tasks
-              SET requires_human=false,status_reason=$2,updated_at=now()
-            WHERE id=$1"#,
-    )
-    .bind(claim.proposal_task_id)
-    .bind(format!("replanner:approved_{}_applied", action.slug()))
-    .execute(&mut *tx)
-    .await?;
     let result = match action {
         RecoveryAction::Retry => {
             apply_retry_tx(

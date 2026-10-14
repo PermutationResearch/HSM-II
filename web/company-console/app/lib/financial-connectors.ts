@@ -1,9 +1,20 @@
+import { FINANCIAL_ECOSYSTEM_CONNECTORS } from "./financial-ecosystem-connectors";
+
+export type FinancialInterface = "MCP" | "REST API" | "WebSocket" | "SDK" | "CLI" | "gRPC" | "Skill" | "Monitoring" | "Application" | "Directory";
+
 export type FinancialConnector = {
   id: string;
   name: string;
   shortName: string;
   category: "Agent gateways" | "Market data" | "Trading venues" | "Solana" | "EVM tooling" | "Research & risk" | "Payments & accounting";
-  kind: "MCP" | "REST API" | "WebSocket" | "SDK" | "CLI";
+  kind: FinancialInterface;
+  interfaces?: readonly FinancialInterface[];
+  endpoint?: string;
+  installCommand?: string;
+  authentication?: string;
+  capabilities?: readonly string[];
+  reviewedAt?: string;
+  maintenance?: "Active" | "Archived";
   availability: "Repo-backed" | "Official interface" | "Community project" | "Researched";
   access: "Public data" | "API key" | "Wallet / account" | "Local install";
   description: string;
@@ -42,9 +53,13 @@ export const FINANCIAL_CONNECTORS: readonly FinancialConnector[] = [
   {
     id: "robinhood-crypto", name: "Robinhood Crypto Trading API", shortName: "RC", category: "Trading venues", kind: "REST API",
     availability: "Official interface", access: "API key",
-    description: "Robinhood's documented crypto account, market data and trading API.",
+    description: "Official crypto accounts, holdings, quotes, trading pairs and order lifecycle API, with v1 and v2 order pricing.",
+    endpoint: "https://trading.robinhood.com",
+    reviewedAt: "2026-10-08",
+    authentication: "Ed25519 request signing with x-api-key, x-signature and x-timestamp headers.",
+    capabilities: ["accounts", "holdings", "quotes", "estimated prices", "trading pairs", "list / place / cancel orders", "v2 fee tiers"],
     agentUse: "Build a scoped adapter for account and market reads; order submission needs its own approval and signing path.",
-    setup: "Create API credentials through Robinhood Crypto and follow its authentication and rate-limit documentation. No repo adapter is wired to this API.",
+    setup: "US Robinhood Crypto customers create credentials with selected API actions and an Ed25519 public key. Keep the private signing seed server-side. v2 orders use fee tiers; v1 orders do not. Follow pagination, tradability, size limits and rate limits. No repo adapter is wired to this API.",
     documentation: "https://docs.robinhood.com/crypto/trading/", tags: ["Robinhood", "crypto", "brokerage", "orders"],
   },
   {
@@ -218,9 +233,13 @@ export const FINANCIAL_CONNECTORS: readonly FinancialConnector[] = [
   {
     id: "robinhood-agents", name: "Robinhood Agents", shortName: "RH", category: "Agent gateways", kind: "MCP",
     availability: "Official interface", access: "Wallet / account",
-    description: "Robinhood's documented path for connecting external agents to supported investing workflows.",
+    description: "Official external-agent MCP for account, portfolio, watchlist, market data, equities, options and crypto tools, subject to eligibility.",
+    endpoint: "https://agent.robinhood.com/mcp/trading",
+    reviewedAt: "2026-10-08",
+    authentication: "Interactive Robinhood authentication and dedicated MCP-account onboarding.",
+    capabilities: ["account / portfolio", "watchlists", "market data", "equities", "options", "crypto"],
     agentUse: "Review the external-agent MCP scope and supported actions before connecting an account.",
-    setup: "Follow Robinhood's agentic trading overview and account eligibility requirements. This catalog does not connect to Robinhood accounts.",
+    setup: "Add https://agent.robinhood.com/mcp/trading as Streamable HTTP in your MCP client, authenticate, and complete dedicated MCP-account onboarding. A primary account in good standing is required; supported trading depends on account permissions and jurisdiction. This catalog does not connect accounts.",
     documentation: "https://robinhood.com/us/en/support/articles/agentic-trading-overview/", tags: ["Robinhood", "agents", "brokerage", "MCP"],
   },
   {
@@ -743,6 +762,7 @@ export const FINANCIAL_CONNECTORS: readonly FinancialConnector[] = [
     setup: "Audit the upstream wallet and policy setup before enabling payments from an agent.",
     documentation: "https://github.com/forum-labs/payfetch", tags: ["x402", "USDC", "Base", "agent payments"],
   },
+  ...FINANCIAL_ECOSYSTEM_CONNECTORS,
 ];
 
 export const FINANCIAL_CONNECTOR_CATEGORIES = [

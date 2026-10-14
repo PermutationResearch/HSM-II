@@ -1,0 +1,144 @@
+{
+  "schema": "papercut.native_followup.v1",
+  "source": "tasks/papercut-remediation-2026-10-13/inventory.json",
+  "source_snapshot_sha256": "e0df5f856217a705d2352c74501ee36829c92fd5834d26085d5001c368d89f31",
+  "scope": "One minimal dirty ACP guard hunk plus clean native diagnostic script/test/docs; no Cargo compilation, real app/IPC/provider execution, cache mutation, staging or commits.",
+  "entries": [
+    {
+      "id": "global-128",
+      "disposition": "needs-investigation",
+      "verification_status": "partial-source-fix-rustfmt-syntax-passed-semantic-pi-proof-pending",
+      "evidence": "Applied one reviewed guard hunk in dirty crates/harness/src/acp/mod.rs after SHA256 snapshot check: an explicit requested-model session/set_config_option error is now fatal whenever governed_runtime exists, preserving the existing Antigravity/Devin guard and optional non-model config behavior. rustfmt --edition2024 stdin syntax parsing passed immediately after the patch; no Rust type-check, compilation, or ACP execution was performed. Later concurrent ACP edits changed the file hash and were preserved. This fixes the swallowed rejection source path, but an adapter returning success while ignoring a switch is still not an observed-model identity proof. Native Pi RPC also performs set_model but no new live echo proof was obtained.",
+      "next_action": "Run the existing public ACP/Pi fixture tests once native compilation is authorized on a suitable cache; prove ignored-success versus observed selected provider/model and propagated billing402 terminal events. Do not equate forced startup --model or source guards to observed identity.",
+      "paths": [
+        "external/company-os-desktop/crates/harness/src/acp/mod.rs",
+        "external/company-os-desktop/crates/harness/tests/acp.rs",
+        "external/company-os-desktop/crates/harness/src/pi/mod.rs"
+      ],
+      "source_change": "if (governed_runtime.is_some() || matches!(harness, HarnessId::Antigravity | HarnessId::Devin)) && requested_model.is_some() && is_model_config_option(...) returns protocol error",
+      "reviewed_pre_edit_sha256": "a5e171bf636f4744d30f862b97d98cda7926db9c94103fc354197abd1409c0c0",
+      "original_summary": "Governed Pi picker admitted openrouter/stealth/ox-alpha, but pi-acp best-effort model setting left the isolated Pi child on ambient moonshotai/kimi-k2.6; the UI quiesced after a hidden 402 instead of surfacing the provider/model contradiction."
+    },
+    {
+      "id": "global-343",
+      "disposition": "needs-investigation",
+      "verification_status": "bounded-public-catalog-probe-fixtures-passed-production-latency-unverified",
+      "evidence": "Added authenticated catalog_readiness.py diagnostic with finite independent per-harness deadlines and public request cancellation. Mock WebSocket test proves a hanging Codex catalog reports catalog_timeout while required Company OS and optional Hermes responses remain visible. Current native source cache default discovery budget is20s, Pi65s, and relayed ListModels/commands100s, so the historical15s caller wait is shorter than some current server budgets; this is source budget evidence, not a measured live wedge. No actual installed IPC catalog or provider discovery was invoked.",
+      "next_action": "Invoke the documented diagnostic with the actual engine token file and explicit required composition in an authorized read-only runtime check; correlate timed-out lane and journal. Catalog responses can be cache/static and do not prove provider identity, quota, or a reply.",
+      "paths": [
+        "external/company-os-desktop/scripts/catalog_readiness.py",
+        "external/company-os-desktop/scripts/test_catalog_readiness.py",
+        "external/company-os-desktop/scripts/catalog-readiness.md",
+        "external/company-os-desktop/crates/harness/src/catalog.rs",
+        "external/company-os-desktop/crates/engine/src/rpc.rs"
+      ],
+      "original_summary": "Company OS desktop diagnosis: local ListModels(codex) RPC timed out after 15s while API was healthy; catalog/readiness path may be wedged."
+    },
+    {
+      "id": "global-409",
+      "disposition": "needs-investigation",
+      "verification_status": "bounded-startup-diagnostic-fixtures-passed-installed-startup-unverified",
+      "evidence": "The new catalog diagnostic waits for an explicit EngineReady RPC under one startup deadline; it retries initial refused connections and ready=false rather than treating process/socket presence as readiness. Actual authenticated mock WebSocket tests passed for a delayed listener bind, a ready=false then ready=true engine, and bounded perpetual non-readiness without any ListModels request. No real app launch/restart or installed listener readiness probe was performed; the historical startup cause remains unresolved.",
+      "next_action": "During an authorized normal startup, invoke the documented finite readiness wait and compare launcher exit/journal with actual IPC result; classify slow bind, auth refusal, or startup failure from runtime evidence.",
+      "paths": [
+        "external/company-os-desktop/scripts/catalog_readiness.py",
+        "external/company-os-desktop/scripts/test_catalog_readiness.py",
+        "external/company-os-desktop/scripts/catalog-readiness.md"
+      ],
+      "original_summary": "Relaunched Company OS desktop process appeared, but its IPC listener on 27654 was not ready within the initial 12-second verification window; ListModels WebSocket could not connect."
+    },
+    {
+      "id": "global-417",
+      "disposition": "addressed-in-current-source",
+      "verification_status": "public-optional-failure-isolation-red-green-verified",
+      "evidence": "New documented catalog_readiness.py diagnostic reports each optional adapter independently. Missing Hermes is reported without a model call; Hermes RPC refusal does not discard successful required Company OS/Codex catalogs or change required-success CLI exit0. An isolated source copy with the optional-RpcFailure isolation removed failed the public mock WebSocket regression with RpcFailure; restored production source passed. Total final diagnostic suite10tests passed. This corrects the verification sweep behavior without claiming production adapter availability.",
+      "next_action": "Use scripts/catalog_readiness.py with explicit --required and --optional harnesses for future native IPC sweeps. Keep required readiness, optional absence and provider reply proof separate.",
+      "paths": [
+        "external/company-os-desktop/scripts/catalog_readiness.py",
+        "external/company-os-desktop/scripts/test_catalog_readiness.py",
+        "external/company-os-desktop/scripts/catalog-readiness.md"
+      ],
+      "original_summary": "Installed Company OS IPC catalog sweep aborted when optional Hermes harness resolution found no hermes executable. Verification must isolate per-harness failures so optional adapters do not hide required Company OS/OpenRouter/Codex/Claude/OMP readiness."
+    },
+    {
+      "id": "global-633",
+      "disposition": "addressed-in-current-source",
+      "verification_status": "known-fixture-source-fields-present-cfg-test-compilation-not-run",
+      "evidence": "Read-only inspection found current cfg(test) Chat initializer helpers in ui/src/state.rs, ui/src/links.rs and ui/src/settings/archived.rs include source_context:None. Transcript tool_part/task_part/agent_part and files/sections.rs spawn helpers include subagent_ref, subagent_status and subagent_tail, matching the current schema fields. These known fixture drifts are corrected in existing shared source; no fixture edits were needed. cargo check --tests/cargo test were explicitly not run, so no test-target compile pass is claimed.",
+      "next_action": "When native compilation is authorized and disk/cache capacity is suitable, run the targeted zeron-ui cfg(test) check to establish semantic compile evidence.",
+      "paths": [
+        "external/company-os-desktop/crates/ui/src/state.rs:3684",
+        "external/company-os-desktop/crates/ui/src/transcript.rs:13056",
+        "external/company-os-desktop/crates/ui/src/transcript.rs:13096",
+        "external/company-os-desktop/crates/ui/src/transcript.rs:13352",
+        "external/company-os-desktop/crates/ui/src/files/sections.rs:1070",
+        "external/company-os-desktop/crates/ui/src/links.rs:122",
+        "external/company-os-desktop/crates/ui/src/settings/archived.rs:420"
+      ],
+      "original_summary": "zeron-ui release test target failed to compile after the Comet v0.2.29 merge because four existing test fixtures omit new Chat.source_context and MessagePart::Tool subagent fields; production cargo check did not catch cfg(test) initializers."
+    },
+    {
+      "id": "global-678",
+      "disposition": "needs-investigation",
+      "verification_status": "effective-target-attributed-no-current-dangling-link-native-build-not-run",
+      "evidence": "Read-only cargo metadata --offline --locked --no-deps from the nested desktop manifest reports workspace_root external/company-os-desktop but target_directory ROOT/target, due inherited root .cargo/config.toml target-dir=target; ambient CARGO_TARGET_DIR was unset. ROOT/target/debug currently exists as a regular directory, not a symlink. The absent external/target/debug and native/company_os_native/target/debug directories therefore do not establish the effective native cache is broken. The historical /Volumes/HSMMarketVerify20261008 mount remains absent. Root disk reserve observed~2.18GiB; no cache, link, mount or artifact was changed and no native build/test was attempted.",
+      "next_action": "Use effective cargo metadata target attribution rather than assuming nested target paths; validate needed test artifacts and adequate capacity before an authorized native test/check run. If a larger cache is required, choose an explicit writable target or restore its volume through an authorized cache change; preserve shared artifacts.",
+      "paths": [
+        ".cargo/config.toml",
+        "external/company-os-desktop/Cargo.toml",
+        "target/debug"
+      ],
+      "effective_target_directory": "/Users/cno/hyper-stigmergic-morphogenesisII/target",
+      "free_gib_observed": 2.18,
+      "original_summary": "Zeron native cargo test uses a stale target/debug symlink to an unavailable volume. A fresh test-profile build in the local cache consumed over 400 MiB before completion with under 2 GiB free; use isolated prefix tests plus cargo check --tests until a healthy build volume is configured."
+    },
+    {
+      "id": "global-679",
+      "disposition": "needs-investigation",
+      "verification_status": "effective-target-attributed-no-current-dangling-link-native-build-not-run",
+      "evidence": "Read-only cargo metadata --offline --locked --no-deps from the nested desktop manifest reports workspace_root external/company-os-desktop but target_directory ROOT/target, due inherited root .cargo/config.toml target-dir=target; ambient CARGO_TARGET_DIR was unset. ROOT/target/debug currently exists as a regular directory, not a symlink. The absent external/target/debug and native/company_os_native/target/debug directories therefore do not establish the effective native cache is broken. The historical /Volumes/HSMMarketVerify20261008 mount remains absent. Root disk reserve observed~2.18GiB; no cache, link, mount or artifact was changed and no native build/test was attempted.",
+      "next_action": "Use effective cargo metadata target attribution rather than assuming nested target paths; validate needed test artifacts and adequate capacity before an authorized native test/check run. If a larger cache is required, choose an explicit writable target or restore its volume through an authorized cache change; preserve shared artifacts.",
+      "paths": [
+        ".cargo/config.toml",
+        "external/company-os-desktop/Cargo.toml",
+        "target/debug"
+      ],
+      "effective_target_directory": "/Users/cno/hyper-stigmergic-morphogenesisII/target",
+      "free_gib_observed": 2.18,
+      "original_summary": "Native zeron-engine Cargo test could not start because shared target/debug points to an unavailable /Volumes/HSMMarketVerify20261008 path; isolated native document tests passed. Restore the target cache mount or configure a writable target with enough disk space."
+    }
+  ],
+  "checks": {
+    "catalog_fixture_tests": {
+      "command": "PYTHONPATH=external/company-os-desktop/scripts /private/tmp/hsm-binding-check-venv/bin/python -m unittest test_catalog_readiness",
+      "passed": 10,
+      "failed": 0
+    },
+    "red_proof": "Isolated copy removing optional RpcFailure isolation; public optional-refusal test failed with RpcFailure, production copy passed.",
+    "rustfmt": "stdin syntax parse passed immediately after ACP guard change; no Rust semantic compilation",
+    "ruff": "--select F --no-fix passed on final diagnostic files",
+    "wrapper_passed": [
+      "merge-conflict",
+      "case-conflict",
+      "large-files",
+      "ruff",
+      "gitleaks"
+    ],
+    "wrapper_skipped": [
+      "yaml",
+      "toml",
+      "json",
+      "shellcheck",
+      "rustfmt",
+      "oxlint"
+    ],
+    "diff_check": "scoped nested git diff --check passed",
+    "metadata": "cargo metadata --offline --locked --no-deps passed; no compilation"
+  },
+  "files_changed": [
+    "external/company-os-desktop/crates/harness/src/acp/mod.rs (one reviewed model-error guard only)",
+    "external/company-os-desktop/scripts/catalog_readiness.py",
+    "external/company-os-desktop/scripts/test_catalog_readiness.py",
+    "external/company-os-desktop/scripts/catalog-readiness.md"
+  ]
+}

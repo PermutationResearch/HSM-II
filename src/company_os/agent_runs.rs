@@ -41,7 +41,9 @@ pub(super) mod feedback_learning;
 /// NULL lease is invisible to them forever; the 2026-09-16 ledger carried 57
 /// such rows, the oldest from 2026-04-15. This never claims success: the run
 /// is recorded as `cancelled` with a reason, an immutable run event first,
-/// then a governance receipt, matching `reconcile_expired_desktop_runs`.
+/// then a governance receipt, matching `reconcile_expired_host_runs`. Zeron
+/// desktop and Company OS terminal runs are excluded: their liveness is the
+/// signed grant, which `reconcile_expired_host_runs` settles on expiry.
 pub(crate) async fn reconcile_leaseless_running_runs(
     pool: &sqlx::PgPool,
     stale_seconds: i64,
@@ -66,7 +68,7 @@ pub(crate) async fn reconcile_leaseless_running_runs(
             WHERE run.status='running'
               AND run.worker_lease_expires_at IS NULL
               AND run.worker_lease_heartbeat_at IS NULL
-              AND run.external_system<>'zeron-desktop'
+              AND run.external_system NOT IN ('zeron-desktop','companyos-terminal')
               AND run.started_at + make_interval(secs => $1::double precision) < now()
             ORDER BY run.started_at ASC,run.id ASC
             LIMIT $2"#,
@@ -191,18 +193,52 @@ pub(crate) async fn reconcile_leaseless_running_runs(
     Ok(reconciled)
 }
 
-/// Terminally classify Zeron desktop ledger rows whose latest signed grant has
-/// been expired beyond the warm-session grace. This never claims success: an
-/// absent terminal settlement is recorded as a cancelled orphan, with an
-/// immutable run event written before the mutable run row changes.
-pub(crate) async fn reconcile_expired_desktop_runs(
+/// Ledger labels for one host whose runs settle only through their signed run
+/// capability grant. Once the newest grant has expired the host can no longer
+/// settle the run, so its liveness is the grant, not a worker lease.
+struct HostRunReconcileLabels {
+    event_type: &'static str,
+    lane: &'static str,
+    grant_missing_code: &'static str,
+    settlement_missing_code: &'static str,
+    summary: &'static str,
+    actor: &'static str,
+}
+
+fn host_run_reconcile_labels(external_system: &str) -> Option<HostRunReconcileLabels> {
+    match external_system {
+        "zeron-desktop" => Some(HostRunReconcileLabels {
+            event_type: "desktop_run_reconciled",
+            lane: "desktop_reconciler",
+            grant_missing_code: "desktop_run_capability_grant_missing",
+            settlement_missing_code: "desktop_terminal_settlement_missing",
+            summary: "Reconciled orphaned Zeron desktop run after signed grant expiry grace.",
+            actor: "desktop_run_reconciler",
+        }),
+        "companyos-terminal" => Some(HostRunReconcileLabels {
+            event_type: "terminal_run_reconciled",
+            lane: "terminal_reconciler",
+            grant_missing_code: "terminal_run_capability_grant_missing",
+            settlement_missing_code: "terminal_settlement_missing",
+            summary: "Reconciled orphaned Company OS terminal run after signed grant expiry grace.",
+            actor: "terminal_run_reconciler",
+        }),
+        _ => None,
+    }
+}
+
+/// Terminally classify Zeron desktop and Company OS terminal ledger rows whose
+/// latest signed grant has been expired beyond the grace. This never claims
+/// success: an absent terminal settlement is recorded as a cancelled orphan,
+/// with an immutable run event written before the mutable run row changes.
+pub(crate) async fn reconcile_expired_host_runs(
     pool: &sqlx::PgPool,
     grace_seconds: i64,
     limit: i64,
 ) -> Result<u64, sqlx::Error> {
     if grace_seconds < 0 || !(1..=200).contains(&limit) {
         return Err(sqlx::Error::Protocol(
-            "desktop reconciliation bounds are invalid".into(),
+            "host-run reconciliation bounds are invalid".into(),
         ));
     }
     #[derive(sqlx::FromRow)]
@@ -210,9 +246,10 @@ pub(crate) async fn reconcile_expired_desktop_runs(
         id: Uuid,
         company_id: Uuid,
         task_id: Option<Uuid>,
+        external_system: String,
     }
     let candidates = sqlx::query_as::<_, Candidate>(
-        r#"SELECT run.id,run.company_id,run.task_id
+        r#"SELECT run.id,run.company_id,run.task_id,run.external_system
              FROM agent_runs run
              LEFT JOIN LATERAL (
                  SELECT (event.payload->>'expires_at_unix')::bigint AS expires_at_unix
@@ -224,7 +261,7 @@ pub(crate) async fn reconcile_expired_desktop_runs(
                   ORDER BY event.created_at DESC,event.id DESC
                   LIMIT 1
              ) latest_grant ON true
-            WHERE run.external_system='zeron-desktop'
+            WHERE run.external_system IN ('zeron-desktop','companyos-terminal')
               AND run.status='running'
               AND CASE
                     WHEN latest_grant.expires_at_unix IS NULL THEN
@@ -242,6 +279,9 @@ pub(crate) async fn reconcile_expired_desktop_runs(
 
     let mut reconciled = 0_u64;
     for candidate in candidates {
+        let Some(labels) = host_run_reconcile_labels(&candidate.external_system) else {
+            continue;
+        };
         let mut tx =
             company_os_core::database::begin_tenant_transaction(pool, candidate.company_id).await?;
         if let Some(task_id) = candidate.task_id {
@@ -292,18 +332,18 @@ pub(crate) async fn reconcile_expired_desktop_runs(
             candidate.company_id,
             candidate.task_id,
             &super::run_execution_events::AppendRunEventBody {
-                event_type: "desktop_run_reconciled".into(),
+                event_type: labels.event_type.into(),
                 phase: Some("cancelled".into()),
-                lane: Some("desktop_reconciler".into()),
-                backend: Some("zeron-desktop".into()),
+                lane: Some(labels.lane.into()),
+                backend: Some(candidate.external_system.clone()),
                 model: None,
                 tool_name: None,
                 duration_ms: None,
                 error_code: Some(
                     if grant_missing {
-                        "desktop_run_capability_grant_missing"
+                        labels.grant_missing_code
                     } else {
-                        "desktop_terminal_settlement_missing"
+                        labels.settlement_missing_code
                     }
                     .into(),
                 ),
@@ -321,12 +361,12 @@ pub(crate) async fn reconcile_expired_desktop_runs(
         .await?;
         let updated = sqlx::query(
             r#"UPDATE agent_runs
-                  SET status='cancelled',finished_at=now(),
-                      summary='Reconciled orphaned Zeron desktop run after signed grant expiry grace.'
+                  SET status='cancelled',finished_at=now(),summary=$3
                 WHERE company_id=$1 AND id=$2 AND status='running'"#,
         )
         .bind(candidate.company_id)
         .bind(candidate.id)
+        .bind(labels.summary)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -336,7 +376,7 @@ pub(crate) async fn reconcile_expired_desktop_runs(
         sqlx::query(
             r#"INSERT INTO governance_events
                (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-               VALUES($1,'desktop_run_reconciler','desktop_run_reconciled','agent_run',$2,$3,'warning','system')"#,
+               VALUES($1,$4,$5,'agent_run',$2,$3,'warning','system')"#,
         )
         .bind(candidate.company_id)
         .bind(candidate.id.to_string())
@@ -349,6 +389,8 @@ pub(crate) async fn reconcile_expired_desktop_runs(
             },
             "grace_seconds":grace_seconds,
         })))
+        .bind(labels.actor)
+        .bind(labels.event_type)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -3992,13 +4034,13 @@ mod tests {
         }
 
         assert_eq!(
-            reconcile_expired_desktop_runs(&pool, 30 * 60, 20)
+            reconcile_expired_host_runs(&pool, 30 * 60, 20)
                 .await
                 .unwrap(),
             2
         );
         assert_eq!(
-            reconcile_expired_desktop_runs(&pool, 30 * 60, 20)
+            reconcile_expired_host_runs(&pool, 30 * 60, 20)
                 .await
                 .unwrap(),
             0
@@ -4037,6 +4079,111 @@ mod tests {
             missing_grant_event.as_deref(),
             Some("desktop_run_capability_grant_missing")
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn terminal_orphans_settle_on_grant_expiry_not_the_leaseless_window(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('terminal-orphans','Terminal orphans') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let insert_run = |external_run_id: &'static str, started: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(&format!(
+                    "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,started_at,meta) VALUES($1,$2,'companyos-terminal','running',{started},'{{}}') RETURNING id"
+                ))
+                .bind(company_id)
+                .bind(external_run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let expired_run = insert_run("companyos-terminal:expired", "now()").await;
+        // A live session started long ago keeps its run while its grant is
+        // current, even past the 1-hour leaseless window.
+        let live_run = insert_run("companyos-terminal:live", "now()-interval '2 days'").await;
+        let missing_grant_run =
+            insert_run("companyos-terminal:missing", "now()-interval '2 hours'").await;
+        for (run_id, expires_at_unix) in [(expired_run, 1_i64), (live_run, 4_102_444_800_i64)] {
+            sqlx::query(
+                r#"INSERT INTO governance_events
+                   (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                   VALUES($1,'test','run_capability_grant_issued','agent_run',$2,$3,'info','system')"#,
+            )
+            .bind(company_id)
+            .bind(run_id.to_string())
+            .bind(SqlxJson(json!({
+                "grant_id": Uuid::new_v4(),
+                "expires_at_unix": expires_at_unix,
+            })))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        assert_eq!(
+            reconcile_leaseless_running_runs(&pool, 3_600, 20)
+                .await
+                .unwrap(),
+            0,
+            "terminal runs settle by grant expiry, never by the leaseless window"
+        );
+        assert_eq!(
+            reconcile_expired_host_runs(&pool, 30 * 60, 20)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            reconcile_expired_host_runs(&pool, 30 * 60, 20)
+                .await
+                .unwrap(),
+            0,
+            "reconciliation is idempotent"
+        );
+        let statuses: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id,status FROM agent_runs WHERE id=ANY($1) ORDER BY external_run_id",
+        )
+        .bind(vec![expired_run, live_run, missing_grant_run])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            statuses,
+            vec![
+                (expired_run, "cancelled".into()),
+                (live_run, "running".into()),
+                (missing_grant_run, "cancelled".into()),
+            ]
+        );
+        let events: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            "SELECT run_id,error_code FROM run_execution_events WHERE run_id=ANY($1) AND event_type='terminal_run_reconciled' ORDER BY run_id",
+        )
+        .bind(vec![expired_run, missing_grant_run])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let mut expected = vec![
+            (expired_run, Some("terminal_settlement_missing".to_string())),
+            (
+                missing_grant_run,
+                Some("terminal_run_capability_grant_missing".to_string()),
+            ),
+        ];
+        expected.sort();
+        assert_eq!(events, expected);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND actor='terminal_run_reconciler' AND action='terminal_run_reconciled'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 2, "one governance receipt per reconciled run");
     }
 
     #[sqlx::test(migrations = "./migrations")]

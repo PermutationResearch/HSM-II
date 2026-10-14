@@ -68,6 +68,36 @@ fn run() -> Result<()> {
     let report = read_report()?;
     validate_report(&report, &cli.provider, &cli.model)?;
 
+    // Inside a governed broker the signed run grant is the only authority the
+    // child holds. Present it on the grant-bound route; the server re-verifies
+    // it against the live run, so no principal binding or transport bearer is
+    // read here.
+    if let Some((grant, signature)) = broker_run_grant()? {
+        let api_base =
+            env::var("HSM_COMPANY_API_BASE").unwrap_or_else(|_| DEFAULT_API_BASE.to_owned());
+        let endpoint = company_endpoint(
+            &api_base,
+            cli.company_id,
+            &format!(
+                "agent-runs/{}/capability-actions/provider-evidence",
+                cli.run_id
+            ),
+        )?;
+        let payload = json!({
+            "runId": cli.run_id,
+            "evidenceAsOf": chrono::Utc::now(),
+            "report": report,
+        });
+        let timeout = configured_timeout()?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("build provider evidence runtime")?;
+        return runtime.block_on(post_grant_bound_observation(
+            endpoint, payload, &grant, &signature, timeout,
+        ));
+    }
+
     let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -172,6 +202,38 @@ fn validate_report(report: &ReadinessReport, provider: &str, model: &str) -> Res
 }
 
 fn observation_endpoint(base: &str, company_id: Uuid) -> Result<Url> {
+    company_endpoint(
+        base,
+        company_id,
+        "intelligence/resilience/provider-observations",
+    )
+}
+
+/// The broker's signed run grant, when both halves are present. One half
+/// without the other is a broken broker environment, not a reason to fall
+/// back to a principal binding.
+fn broker_run_grant() -> Result<Option<(String, String)>> {
+    let read = |name: &str| {
+        env::var(name)
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    match (
+        read("COMPANY_OS_BROKER_RUN_GRANT"),
+        read("COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE"),
+    ) {
+        (Some(grant), Some(signature)) => {
+            validate_secret("run grant", &grant)?;
+            validate_secret("run grant signature", &signature)?;
+            Ok(Some((grant, signature)))
+        }
+        (None, None) => Ok(None),
+        _ => bail!("broker run grant and its signature must be present together"),
+    }
+}
+
+fn company_endpoint(base: &str, company_id: Uuid, suffix: &str) -> Result<Url> {
     let parsed = Url::parse(base).context("Company OS API base is not a valid URL")?;
     if parsed.scheme() != "http"
         || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
@@ -188,7 +250,7 @@ fn observation_endpoint(base: &str, company_id: Uuid) -> Result<Url> {
         None => parsed.host_str().expect("host checked").to_owned(),
     };
     Url::parse(&format!(
-        "http://{authority}/api/company/companies/{company_id}/intelligence/resilience/provider-observations"
+        "http://{authority}/api/company/companies/{company_id}/{suffix}"
     ))
     .context("build provider evidence endpoint")
 }
@@ -213,18 +275,40 @@ async fn post_observation(
     company_id: Uuid,
     timeout: Duration,
 ) -> Result<()> {
-    let client = reqwest::Client::builder()
+    let request = evidence_client(timeout)?
+        .post(endpoint)
+        .header("Authorization", format!("Bearer {bearer_token}"))
+        .header("x-hsm-principal-token", principal_token)
+        .header("x-hsm-principal-company-id", company_id.to_string());
+    submit_observation(request, payload).await
+}
+
+async fn post_grant_bound_observation(
+    endpoint: Url,
+    payload: Value,
+    grant: &str,
+    signature: &str,
+    timeout: Duration,
+) -> Result<()> {
+    let request = evidence_client(timeout)?
+        .post(endpoint)
+        .header("x-hsm-run-capability-grant", grant)
+        .header("x-hsm-run-capability-signature", signature);
+    submit_observation(request, payload).await
+}
+
+fn evidence_client(timeout: Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
         .no_proxy()
         .timeout(timeout)
         .build()
-        .context("build Company OS evidence client")?;
-    let response = client
-        .post(endpoint)
+        .context("build Company OS evidence client")
+}
+
+async fn submit_observation(request: reqwest::RequestBuilder, payload: Value) -> Result<()> {
+    let response = request
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {bearer_token}"))
-        .header("x-hsm-principal-token", principal_token)
-        .header("x-hsm-principal-company-id", company_id.to_string())
         .json(&payload)
         .send()
         .await

@@ -1,0 +1,228 @@
+fn main() {
+    // `sqlx::migrate!` embeds the repository migration set at compile time.
+    println!("cargo:rerun-if-changed=../../migrations");
+    println!("cargo:rerun-if-env-changed=HSM_VERIFIED_MIGRATION_MANIFEST");
+    // Only the release-image verifier supplies this input. Embed it into the
+    // binary so runtime provenance never depends on mutable runtime files or
+    // the now-absent compile-time checkout. Ordinary dev builds retain Git checks.
+    let manifest = match std::env::var("HSM_VERIFIED_MIGRATION_MANIFEST") {
+        Ok(path) => {
+            println!("cargo:rerun-if-changed={path}");
+            std::fs::read(path).expect("verified migration manifest must be readable")
+        }
+        Err(_) => Vec::new(),
+    };
+    println!("cargo:rerun-if-changed=../../migration_profiles/legacy493");
+    println!("cargo:rerun-if-env-changed=HSM_VERIFIED_LEGACY493_MANIFEST");
+    let legacy = match std::env::var("HSM_VERIFIED_LEGACY493_MANIFEST") {
+        Ok(path) => {
+            println!("cargo:rerun-if-changed={path}");
+            std::fs::read(path).expect("verified legacy profile manifest must be readable")
+        }
+        Err(_) => Vec::new(),
+    };
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(output.join("migration-release-manifest"), manifest).unwrap();
+    std::fs::write(output.join("migration-release-legacy493-manifest"), legacy).unwrap();
+}
+[package]
+name = "company-os-core"
+version = "0.1.0"
+edition = "2021"
+description = "Company OS domain, ledger, tenancy, identity, and operator-policy services"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "company-os-command-registry"
+path = "src/bin/company_os_command_registry.rs"
+
+[[bin]]
+name = "company-os-workflow-benchmark"
+path = "../../bench/workload.rs"
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+company-os-decision-engine = { path = "../company-os-decision-engine" }
+hsm-api-contract = { path = "../hsm-api-contract" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+sqlx = { version = "0.8.6", features = [
+    "runtime-tokio-native-tls",
+    "postgres",
+    "migrate",
+    "uuid",
+    "chrono",
+    "json",
+] }
+uuid = { version = "1.6", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio = { version = "1.36", features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true
+# Integrating work from different sessions
+
+Use `node scripts/company-os-integrate.mjs` to assemble a reviewable candidate
+and test its database before touching a shared installation.
+
+Git combines files. It does not combine an already-running binary, its embedded
+migrations, database history, environment, service versions, and UI contracts.
+Those inputs must agree. An agent finishing its own patch proves only part of
+that agreement. The migration provenance guard already documents the incident
+where one session migrated the shared database and other binaries stopped
+starting (`crates/company-os-core/src/migration_provenance.rs`).
+
+## The workflow
+
+1. Each session commits only its owned change, using
+   `bash scripts/check-before-commit.sh` and the normal commit hooks. Include
+   its migration, callers, and behavior tests in the same delivery. Supply the
+   commit IDs and dependency order to the integrating session.
+2. The integrating session chooses an explicit baseline and ordered commits.
+   Prepare combines them in a separate checkout, leaving the shared working
+   files, Git index, branches, and database untouched.
+3. Verify replays the complete candidate on a fresh temporary database and
+   replays the baseline followed by new migrations on a second database. Build
+   checks run once; runtime checks run on both databases. Every gate records its
+   outcome and log in a receipt tied to the candidate's Git tree.
+4. Review the candidate and receipt. Commit it through its normal hooks, run
+   the repository pre-push checks, and use the existing release process to
+   publish and promote it. This command does not deploy or bypass publication
+   checks. The tested tree must match the committed tree before promotion.
+
+## Inspect the current situation
+
+```bash
+node scripts/company-os-integrate.mjs doctor
+node scripts/shared-tree-doctor.mjs --attribute
+```
+
+Doctor reports changed paths, untracked migrations, numeric version collisions,
+and migration differences from the locally cached `origin/main`. It does not
+connect to a database or fetch remote refs. Refresh remote refs separately when
+choosing the baseline; cached refs are not proof of current remote publication.
+
+## Prepare selected work
+
+From the source repository, replace the example commit IDs with the session
+commits you intend to combine, in dependency order:
+
+```bash
+node scripts/company-os-integrate.mjs prepare \
+  --base origin/main \
+  --pick FIRST_COMMIT \
+  --pick SECOND_COMMIT \
+  --out /private/tmp/company-os-integration-candidate
+```
+
+`--pick` selects exactly one single-parent commit, not an entire branch history.
+Include prerequisite commits explicitly. To verify an already-combined commit,
+use it as `--base` without picks. For an upgrade proof, prefer the actual previous
+release as baseline and pick the changes made since that release.
+
+The output directory must be new and outside the source checkout. It contains
+`checkout/` and `candidate.json`. The combined changes remain staged for review;
+prepare creates no commits. It copies repository objects without hardlinks and
+never sweeps up uncommitted source edits. It preserves conflicting candidates
+and refuses existing output directories. Fix the source change and prepare a
+new candidate after a conflict or failed migration-history check.
+
+Published/baseline migrations are immutable. Changed, deleted, or renamed
+baseline migrations, duplicate numeric versions (including leading-zero aliases),
+and new versions older than the baseline head block preparation. Use a new
+forward migration. Do not renumber a migration already applied to shared state.
+
+## Verify the database
+
+Install local PostgreSQL 16+ tools and pgvector compatible with that installation.
+`HSM_TEST_PG_BIN` can name the directory containing `initdb`, `pg_ctl`, `psql`,
+and `createdb`. On this Mac the default is
+`/opt/homebrew/opt/postgresql@16/bin`.
+
+```bash
+node scripts/company-os-integrate.mjs verify \
+  --candidate /private/tmp/company-os-integration-candidate --schema-only
+```
+
+The runner creates its own local PostgreSQL cluster with generated credentials,
+uses the existing role bootstrap, and writes SQLx-compatible migration ledger
+rows with SHA-384 checksums. Migrations run as the migration principal. It stops
+and removes its cluster after success or failure; candidate files, receipts, and
+redacted logs remain. It never accepts an existing database URL. Sandboxed
+execution may require approval for PostgreSQL shared memory and local listeners.
+
+`schema_verified` means database replay passed. It does not mean the application
+was built, that production data was rehearsed, or that every user flow works.
+The upgrade database contains rows created by baseline migrations; it is not a
+copy of operating data. Add runtime fixtures for important data transitions.
+
+## Verify the combined application
+
+Use a JSON file containing executable argument arrays, with at least one build
+check and one runtime check. Start from
+# Agent Notes
+
+## Instruction Hierarchy
+
+This is the canonical project instruction file for coding agents in this repository.
+
+- Apply this file first, then the closest `AGENTS.md` for the path being changed.
+- `CLAUDE.md` imports this file so Claude receives the same root policy.
+- Keep durable, repo-wide behavior here. Put package-specific rules in closer files and branch-specific playbooks behind explicit **Read when:** pointers.
+- Add a rule only after repeated mistakes or a durable project decision.
+
+## Evidence And Scope
+
+Report outcomes exactly as the evidence supports.
+
+- State failed tests, builds, lints, type checks, smoke checks, and runtime probes with the relevant output.
+- State when a verification step was not run; never imply that it passed.
+- Say plainly when a check passed or an implementation is complete.
+- Describe ambiguous evidence as ambiguous; do not force a single-cause diagnosis.
+- Never claim an external action occurred unless it was executed and evidenced in this session.
+- For review, explanation, diagnosis, and status requests, inspect and report without making unrelated changes.
+- For implementation changes, run verification proportional to the risk and report the exact checks. Do not re-run already-sufficient checks merely to avoid declaring completion.
+
+## Repository Map
+
+- Rust core and binaries: `src/`, `crates/`, `research/hsm-research/`, `native/company_os_native/`
+- Company Console / Workspace UI: `web/company-console/`
+- Static marketing site called THE WEBSITE: `web_interface/`
+- Company OS docs and runbooks: `docs/company-os/`, `config/`
+- Agent skills: `skills/`, `.agents/skills/`, `.claude/skills/`
+- Operational task trail and lessons: `tasks/todo.md`, `tasks/lessons.md`
+
+## Common Commands
+
+- Start Company OS: `bash scripts/company-os-up.sh`
+- Console dev server: `npm --prefix web/company-console run dev`
+- Console build: `npm --prefix web/company-console run build`
+- Console tests: `npm --prefix web/company-console test`
+- Console typecheck: `npm --prefix web/company-console run typecheck` (red-squigglies runs it when Console TypeScript changes)
+- Rust check/test: `bash scripts/cargo-reliable.sh check --lib` and `bash scripts/cargo-reliable.sh test --lib`
+- Build queue: compiles through `cargo-reliable.sh` take turns machine-wide, one at a time; prefer it over raw `cargo` so builds do not swap the host. `bash scripts/build-queue.sh status` shows the line; `HSM_BUILD_QUEUE_TIMEOUT_SECS` bounds the wait.
+- Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`
+- Market-readiness gate: `bash scripts/company-os-market-readiness.sh`
+- Post-edit drift guard: `bash scripts/agent-red-squigglies.sh`
+- Open the default `br`/`bv` tldraw map: `bash scripts/open-br-bv-tldraw.sh`
+
+Do not claim a command passed unless it ran in this session and its output supports that claim.
+
+## Commit Hooks And Local Checks
+
+{
+  "check": "read_only_manifest_composition",
+  "baseline": 493,
+  "canonical": 541,
+  "legacy": 542,
+  "pending": 49,
+  "active_source_changes": [],
+  "compiled": false,
+  "postgres_executed": false
+}

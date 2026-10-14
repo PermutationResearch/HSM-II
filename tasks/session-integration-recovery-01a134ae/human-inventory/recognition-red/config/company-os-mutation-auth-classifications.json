@@ -1,0 +1,1706 @@
+{
+  "guard_held_across_handler_baseline": 0,
+  "guard_held_across_handler_note": "Routes the central guard still holds a pooled connection and the company advisory lock across while the handler runs \u2014 the deadlock shape hsm-20f tracks. The inventory requires this to equal the number below EXACTLY: a rise is a regression that reintroduces the deadlock, and a fall must be recorded here so the ratchet tightens instead of silently leaving slack.",
+  "schema": "hsm.company-os-mutation-auth-classifications.v1",
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/device-authorizations",
+      "handler": "create_device_authorization",
+      "classification": "specialized_auth",
+      "reason": "Device authorization starts before a Company OS principal or company is selected, so the shared tenant-principal admission cannot apply. The Company API transport bearer is required by the outer host router, and this handler accepts only the fixed companyos-cli client and exact seven-scope set, creates hashed opaque codes, and caps live persisted exchanges under a database lock. It grants no authority until a separately authenticated human device approves the request through human-access/cli-grants; the CLI receives credentials only after polling the host token-exchange route.",
+      "evidence": [
+        "fixed_cli_scopes(body.scopes)",
+        "MAX_PENDING_EXCHANGES",
+        "device_code_hash"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/device-authorizations/lookup",
+      "handler": "lookup_device_authorization",
+      "classification": "specialized_auth",
+      "reason": "The Console's signed-in operator gate is checked before it calls this host lookup, while the host route remains behind the Company API transport bearer. The short user code is normalized and hashed before lookup; only pending scopes or an approved state are returned, never a credential. Known pending requests have a database-enforced review-attempt cap and expire, and the subsequent human approval still revalidates the signed device, active membership, and owner/admin eligibility in its own transaction.",
+      "evidence": [
+        "normalize_user_code(&body.user_code)",
+        "review_attempts<20",
+        "exchange_state='approved'"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/token-exchange",
+      "handler": "exchange_authorization",
+      "classification": "specialized_auth",
+      "reason": "This host-only transport endpoint is the credential release seam: it requires the Company API bearer, restricts the client id, verifies browser PKCE or a host-issued device code, and reads only a committed encrypted grant envelope. Device polling returns explicit pending/slow-down states and is bounded by the host's four-second interval and poll limit. It returns the same encrypted, already-issued response on retry so a lost network response does not mint a second session; browser credentials never receive access or refresh tokens.",
+      "evidence": [
+        "body.client_id != \"companyos-cli\"",
+        "code_challenge",
+        "last_polled_at<=clock_timestamp()-INTERVAL '4 seconds'",
+        "decrypt_exchange_payload(id, \"grant\", &envelope)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/telemetry/v1/ingest",
+      "handler": "ingest",
+      "classification": "transport_bootstrap",
+      "reason": "Fleet reporters are installations rather than Company OS principals. The collector is explicitly opt-in, may require its own constant-time shared bearer, validates and bounds every envelope, rate-limits each install, and commits telemetry only inside its dedicated collector transaction. The generic tenant-principal guard cannot apply because the route has no tenant company identity.",
+      "evidence": [
+        "ingest_enabled()",
+        "ingest_key()",
+        "MAX_BODY_BYTES",
+        "MAX_EVENTS_PER_MINUTE",
+        "tx.commit()"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/refresh",
+      "handler": "refresh",
+      "classification": "specialized_auth",
+      "reason": "The CLI session lane authenticates on a keychain-held rotating refresh credential, not a principal token header: resolve_cli_principal verifies it through the dedicated refresh-purpose verifier inside the handler's tenant transaction, then requires an active `companyos-cli-*` worker and live delegated scopes. Refresh credentials are recorded in an append-only purpose registry and excluded from ordinary principal-token authentication and actor binding. This route passes the presented refresh hash and resolved actor to dedicated SECURITY DEFINER lifecycle functions: the database permits only one-hour access issuance, same-session access-token revocation, and same-session refresh rotation, marking the rotated credential as refresh-purpose in the same transaction. Superseded access rows are locked and revoked before the old refresh credential is rotated, so no successful rotation leaves two live access tokens behind.",
+      "evidence": [
+        "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
+        "company_cli_session_token_revoke_authenticated($1,$2,'cli_access_replaced',$3,$4)",
+        "company_cli_access_token_issue_authenticated($1,$2,$3,$4)",
+        "company_cli_refresh_token_rotate_authenticated($1,$2,$3,$4,$5)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/revoke",
+      "handler": "revoke",
+      "classification": "specialized_auth",
+      "reason": "The CLI logout lane accepts only a refresh-purpose credential verified in the handler's tenant transaction. Its dedicated SECURITY DEFINER revocation routine revalidates the refresh hash and actor, locks the active CLI worker, verifies each target token belongs to that same worker, and revokes its session tokens. The handler processes the refresh row last so the still-live refresh credential authorizes revocation of its access-token siblings, then retires the isolated agent row. Ordinary bearer credentials and arbitrary company principals cannot enter this lifecycle.",
+      "evidence": [
+        "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
+        "company_cli_session_token_revoke_authenticated($1,$2,'cli_logout',$3,$4)",
+        "token_ids.sort_by_key(|id| *id == refresh_id);",
+        "UPDATE company_agents SET status='inactive',updated_at=now() WHERE company_id=$1 AND id=$2"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/agent-app-auth/client-metadata",
+      "handler": "client_metadata",
+      "classification": "specialized_auth",
+      "reason": "Consent preview for outside-agent OAuth. It runs before any principal or company is selected and writes nothing to the database: it fetches the client's Client ID Metadata Document through the reviewed SSRF-pinned public client (vetted public address, no redirects, 64 KiB, 5 s) and checks the redirect URI by exact match. It returns only the client's self-declared name and redirect host; authority is granted later by the separately device-signed human-access/agent-app-grants route, which re-fetches the document itself.",
+      "evidence": [
+        "resolve_client_metadata(&body.client_id)",
+        "metadata.allows_redirect(&body.redirect_uri)",
+        "\"loopback_redirect\": is_loopback_redirect(&body.redirect_uri)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/agent-app-auth/token",
+      "handler": "token",
+      "classification": "specialized_auth",
+      "reason": "The outside-agent OAuth token endpoint authenticates the grant itself, not a principal header. An authorization code is single use, bound to the client_id, redirect URI, resource and PKCE S256 challenge recorded at device-signed consent, and a replayed code revokes the session it minted through a SECURITY DEFINER routine that acts only on that redeemed exchange. A refresh token is verified through the refresh-purpose verifier in a tenant transaction, must belong to an active agent-app worker of the same client, and is rotated through the same dedicated lifecycle routines as CLI sessions after the previous access tokens are revoked.",
+      "evidence": [
+        "validate_client_id(&body.client_id).is_err()",
+        "\"authorization_code\" => exchange_code(pool, &body).await",
+        "\"refresh_token\" => rotate_refresh(pool, &body).await"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/agent-app-auth/revoke",
+      "handler": "revoke",
+      "classification": "specialized_auth",
+      "reason": "RFC 7009 revocation for outside-agent sessions. Only a refresh-purpose credential of an active agent-app worker for the presenting client can act, verified in the handler's tenant transaction; it revokes that one session's tokens (refresh last) through the dedicated refresh-authenticated routine and retires the worker. Unknown tokens get the RFC's 200 without any write.",
+      "evidence": [
+        "decode_refresh_token(&body.token)",
+        "session.client_id == body.client_id",
+        "end_session_tx(&mut tx, company_id, &session, refresh_id, raw)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/agent-app-auth/introspect",
+      "handler": "introspect",
+      "classification": "specialized_auth",
+      "reason": "Read-only token check for the remote MCP bridge, behind the Company API transport bearer. It authenticates the presented access token through company_authenticate_principal_token (which excludes refresh-purpose credentials) in a tenant transaction and answers active only for a live agent-app worker whose recorded resource equals the bridge's resource, with its live delegated scopes. It changes no state.",
+      "evidence": [
+        "company_authenticate_principal_token($1,$2,FALSE)",
+        "agent.adapter_type='agent-app'",
+        "body.resource.as_str()"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/session",
+      "handler": "status",
+      "classification": "specialized_auth",
+      "reason": "CLI session status accepts only a refresh-purpose credential through the dedicated verifier in its tenant transaction, then reports the active isolated CLI principal, company and delegated scopes. Access credentials are rejected at this seam, and refresh credentials are excluded from ordinary bearer authentication.",
+      "evidence": [
+        "resolve_cli_principal(&mut tx, body.company_id, body.refresh_token.trim())",
+        "\"authenticated\": true",
+        "SELECT expires_at::text FROM company_principal_tokens WHERE company_id=$1 AND id=$2"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies",
+      "handler": "create_company",
+      "classification": "transport_bootstrap",
+      "reason": "The company, mandatory local policy, owner identity, scoped bootstrap authority, credential, and receipt now commit in one transaction before any company-bound principal can exist.",
+      "evidence": [
+        "bootstrap_owner_principal_in_tx",
+        "tx.commit"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/admission-control/policy/preview",
+      "handler": "preview_policy",
+      "classification": "read_only_operation",
+      "reason": "Admission-control policy preview. Transitively verified read-only across preview_policy, load_policy_snapshot, policy_preview and the rank_ready_tasks chain including rank_ready_tasks_with_total and its _tx core: no INSERT/UPDATE/DELETE, no execute, no process, filesystem or network effect. The preview is returned, never persisted. Transport and principal preflight still apply.",
+      "evidence": [
+        "load_policy_snapshot",
+        "policy_preview"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/:action_id/settle",
+      "handler": "settle_action",
+      "classification": "specialized_auth",
+      "reason": "Native capability actions are authorised by a SIGNED, run-bound capability grant, not by a principal token: the middleware verifies the grant payload and its detached signature at the transport edge and refuses any grant whose company, run, or delegability does not match the path, and the handler then re-verifies the same grant inside its own transaction through validate_live_grant_tx, which the inventory holds to the run-capability-online authority class (signed grant, immutable issuance receipt, the bound run still active, and an active company_agents row in the claimed role). That grant is the route's authority; there is no principal token for the generic resolver to find, which is why the route carries no principal_guard. Serialization is handler-owned and strictly tighter than the central guard: the canonical SCOPE_TASKS lock plus a per-action advisory lock, taken before the grant is validated and held through the receipt. `settle` closes an action this same grant already authorised, binding the outcome to the digest recorded at authorization time so a settlement cannot be attached to a different action than the one that was allowed.",
+      "evidence": [
+        "run_capability_settlement_invalid",
+        "pg_advisory_xact_lock(hashtextextended($1::text, 492846983221))",
+        "validate_live_grant_tx(",
+        "let actor = claims.principal.clone();"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/events",
+      "handler": "append_event",
+      "classification": "specialized_auth",
+      "reason": "Terminal (OMP) run evidence is authorised by the SIGNED, run-bound capability grant, not by a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists authorize, events and finish), and the handler then takes the canonical SCOPE_TASKS lock and the task lock and re-verifies the same grant inside its own tenant transaction through validate_live_grant_tx (signed grant, issuance receipt, the bound run still active), requiring the company_os:tasks scope and the omp provider before anything is written. That grant is the route's authority; there is no principal token for the generic resolver to find. `events` appends model/tool evidence for that run; tool events must cite the action's authorization (and, once settled, settlement) receipts.",
+      "evidence": [
+        "terminal_event_invalid",
+        "lock_task_before_run(&mut tx, company_id, run_id)",
+        "validate_live_grant_tx(",
+        "terminal_scope_invalid"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/finish",
+      "handler": "finish_run",
+      "classification": "specialized_auth",
+      "reason": "Terminal (OMP) run evidence is authorised by the SIGNED, run-bound capability grant, not by a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists authorize, events and finish), and the handler then takes the canonical SCOPE_TASKS lock and the task lock and re-verifies the same grant inside its own tenant transaction through validate_live_grant_tx (signed grant, issuance receipt, the bound run still active), requiring the company_os:tasks scope and the omp provider before anything is written. That grant is the route's authority; there is no principal token for the generic resolver to find. `finish` records the run's terminal outcome under the same grant.",
+      "evidence": [
+        "terminal_finish_invalid",
+        "lock_task_before_run(&mut tx, company_id, run_id)",
+        "validate_live_grant_tx(",
+        "terminal_scope_invalid"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/cli-grants",
+      "handler": "issue_cli_grant",
+      "classification": "specialized_auth",
+      "reason": "Issuing a CLI session grant is authorised by the human's enrolled device, not by a principal token: inside its transaction the handler verifies the device-signed request bound to the method, path and body digest (verify_device_request_tx), then invokes SECURITY DEFINER company_human_cli_session_issue, which revalidates the tenant-bound active device authorization, unexpired authorization, active membership with owner/admin role, active device and identity, under FOR UPDATE OF device_auth, membership and refuses inactive memberships before issuing fixed CLI scopes. The device proof is the route's authority; there is no principal token for the generic resolver to find.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "membership_inactive",
+        "company_human_cli_session_issue("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/agent-app-grants",
+      "handler": "issue_agent_app_grant",
+      "classification": "specialized_auth",
+      "reason": "Approving an outside agent (agent app) is authorised by the human's enrolled device exactly like a CLI grant: the handler verifies the device-signed request whose proof binds the client_id, redirect URI, resource, normalized scopes and PKCE challenge (verify_device_request_tx), invokes SECURITY DEFINER company_human_agent_app_session_issue, which revalidates the tenant-bound active device authorization, unexpired authorization, active membership with owner/admin role, active device and identity, under FOR UPDATE OF device_auth, membership, refuses inactive memberships and non-owner/admin roles, and re-fetches the client's metadata document server-side before company_human_agent_app_session_issue creates the isolated agent-app worker for only the approved subset of the seven human-delegable scopes. There is no principal token for the generic resolver to find.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "membership_inactive",
+        "company_human_agent_app_session_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/authorize",
+      "handler": "authorize_action",
+      "classification": "specialized_auth",
+      "reason": "Native capability actions are authorised by a SIGNED, run-bound capability grant, not by a principal token: the middleware verifies the grant payload and its detached signature at the transport edge and refuses any grant whose company, run, or delegability does not match the path, and the handler then re-verifies the same grant inside its own transaction through validate_live_grant_tx, which the inventory holds to the run-capability-online authority class (signed grant, immutable issuance receipt, the bound run still active, and an active company_agents row in the claimed role). That grant is the route's authority; there is no principal token for the generic resolver to find, which is why the route carries no principal_guard. Serialization is handler-owned and strictly tighter than the central guard: the canonical SCOPE_TASKS lock plus a per-action advisory lock, taken before the grant is validated and held through the receipt. `authorize` decides one action against the grant's ceiling and appends the immutable authorization or denial receipt; a ceiling denial of a bounded action kind arms the one-shot human doorbell rather than granting anything.",
+      "evidence": [
+        "run_capability_action_schema_invalid",
+        "pg_advisory_xact_lock(hashtextextended($1::text, 492846983221))",
+        "validate_live_grant_tx(",
+        "let actor = claims.principal.clone();"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/pause",
+      "handler": "post_pause_run",
+      "classification": "refusal_only_operation",
+      "reason": "The cooperative worker-yield phase of operator pause is not implemented, so this route has no successful mutation outcome: after validating the request, locking authority, revalidating the principal, and reading the run status, a running run is refused with pause_pending_worker_yield. Its authority/idempotency transaction is explicitly rolled back before a separate reason-coded governance refusal is recorded. The inventory rejects this classification if the handler gains a commit, loses the explicit rollback, or stops recording refusal evidence; when cooperative pause lands, this temporary classification must be removed and the pause request plus governance receipt must commit atomically.",
+      "evidence": [
+        "pause_pending_worker_yield",
+        "tx.rollback()",
+        "record_governance_refusal("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/rewind-points",
+      "handler": "post_run_rewind_point",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Requests a rewind point from the VCS broker, which owns its own governance and durability. No Company OS row is written. Transitively verified to perform no INSERT/UPDATE/DELETE and no .execute at depth 6, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "dispatch_broker_request"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/rewind-points/:snapshot_id/restore",
+      "handler": "post_restore_rewind_point",
+      "classification": "specialized_auth",
+      "reason": "Restoring a rewind point requires a VCS workspace mutation capability presented as a bearer hash, which company_vcs_workspace_assert_capability validates in the database against company, repository, repository generation, task, run, agent, workspace generation and backend. That capability, not a principal token, is this route's authority. The handler writes nothing durable: its authorization transaction is a preflight released by rollback before any broker call, and the out-of-process VCS broker repeats the checks and owns durable completion, so the handler only reads back the resulting governance receipt. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "VcsWorkspaceMutationCapability::from_bearer_hash(&body.capability_hash)",
+        "authorize_vcs_rewind_restore(pool, company_id, snapshot_id, &capability)",
+        "restore.release().await.map_err(restore_error_response)?;",
+        "broker restored without durable governance receipt"
+      ],
+      "guard_release": {
+        "evidence": [
+          "restore.release().await.map_err(restore_error_response)?;",
+          "dispatch_broker_request(request)"
+        ],
+        "reason": "CORRECTED 2026-08-05 (tbh.1.2.3 review): the previous wording denied that this route commits at all, on the grounds that its preflight transaction is released by rollback. That is true of the SUCCESS path only. On the active-leases refusal path, authorize_vcs_rewind_restore INSERTs a restore_refused row into company_vcs_rewind_events and COMMITS it before returning the error (vcs_workspace_ledger.rs, the transaction.commit() immediately preceding VcsRewindRestoreError::ActiveLeases). The inventory could not catch the contradiction because its non-mutating DML scan reads the handler body only and this write lives one helper away. The release argument still holds, on its accurate basis: preflight takes pg_advisory_xact_lock(hashtext(company), hashtext(snapshot)) as its first statement, so BOTH paths \u2014 the committed refusal receipt and the handed-on success transaction \u2014 are already ordered per company and snapshot by that lock rather than by the central one. Durable completion is performed and serialized by the out-of-process VCS broker, which the handler then verifies by reading back its governance receipt. The one write this route makes is append-only refusal evidence, which must survive precisely because a refusal is the case an operator later needs to explain."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/:operation_id/begin",
+      "handler": "post_begin",
+      "classification": "specialized_auth",
+      "reason": "The Beads executor lane requires its dedicated trusted-executor credential before starting an outbox operation.",
+      "evidence": [
+        "authenticate_executor"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/:operation_id/observe",
+      "handler": "post_observe",
+      "classification": "specialized_auth",
+      "reason": "The Beads executor lane requires its dedicated trusted-executor credential before recording an observed outcome.",
+      "evidence": [
+        "authenticate_executor"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/:operation_id/reconcile",
+      "handler": "post_reconcile",
+      "classification": "specialized_auth",
+      "reason": "The Beads reconciliation lane requires its dedicated trusted-executor credential before settling an observed outcome.",
+      "evidence": [
+        "authenticate_executor"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/heartbeat",
+      "handler": "post_executor_heartbeat",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Authenticates the Beads executor credential and then updates PROCESS-LOCAL supervisor state only: worker_supervisor::external_heartbeat mutates an in-memory worker struct through with_worker and issues no SQL, so there is no durable write for a handler-owned transaction to make atomic. Migrating it would be actively harmful rather than merely unnecessary: the executor heartbeats every two seconds, so taking the company authority lock here would serialize every mutation in the company behind a liveness ping.",
+      "evidence": [
+        "authenticate_executor",
+        "worker_supervisor::external_heartbeat"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/company-skills/recommend",
+      "handler": "recommend_company_skills",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Skill recommendation authenticates a read principal, loads already-promoted trusted skills, and sends those candidates to the advisory selector. It performs no Company OS DML, and its selector result grants no execution authority, so retaining the mutation guard across the potentially remote recommendation call would only hold the company lock during external latency.",
+      "evidence": [
+        "require_company_read_principal(pool, company_id, &headers)",
+        "recommend_for_company(pool, company_id, request)",
+        "\"advisoryOnly\": true"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/company-skills/validate",
+      "handler": "validate_contract",
+      "classification": "read_only_operation",
+      "reason": "Canonical Company Skill validation is a pure calculation over the submitted contract. The handler takes no State, never reaches the database, and returns the parse verdict together with the content hash it computed; nothing about the company changes.",
+      "evidence": [
+        "contract.validate()",
+        "contract.content_sha256()",
+        "\"valid\": true"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/connectors/discover",
+      "handler": "discover_connectors",
+      "classification": "read_only_operation",
+      "reason": "Connector discovery reads tenant-local connector accounts, sessions, and tool catalog rows, then ranks static templates in memory. It performs no INSERT/UPDATE/DELETE or external effect, so no durable mutation receipt is owed; transport and principal admission still apply.",
+      "evidence": [
+        "FROM company_connector_sessions",
+        "discovery_templates()"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/extensions/:extension_id/negotiate",
+      "handler": "negotiate_extension",
+      "classification": "read_only_operation",
+      "reason": "Capability negotiation reads the registered manifest for the requested extension version and matches it against the caller's requested capabilities. It is a POST only because the request carries a body; the handler issues no DML and the negotiation result is computed, not stored.",
+      "evidence": [
+        "authorize_registry_read(pool, company_id, &headers)",
+        "super::extension_trust::get_registry_entry(",
+        "manifest.negotiate(&request)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/extensions/lifecycle",
+      "handler": "company_os_http_lifecycle",
+      "classification": "specialized_auth",
+      "reason": "The tenant lifecycle transport admits a frame on a server-minted, run-bound capability token whose company, extension identity and version must match the negotiated session; that token, not a principal token, is this route's invocation authority, and CompanyOsLifecycleHost verifies it before dispatching anything. The company path segment selects the tenant the host is constructed for.",
+      "evidence": [
+        "let session_id = lifecycle_session_id(&headers)?;",
+        "CompanyOsLifecycleHost::with_cancellations(",
+        "tenant_session_namespace(company_id, &session_id)"
+      ],
+      "guard_release": {
+        "evidence": [
+          "CompanyOsLifecycleHost::with_cancellations(",
+          "dispatcher.handle(TransportKind::Http, request)"
+        ],
+        "reason": "The handler issues no SQL of its own: it resolves the session namespace and hands the frame to the governed extension host, which owns capability verification, the per-generation trust checks and whatever receipts a dispatched capability writes. The central company lock therefore orders nothing this route does, while holding it across an extension invocation - a tool call, an exec, an outbound HTTP request, all with their own latency - is the pool-starvation shape the handler-owned migration exists to remove."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/extensions/applications",
+      "handler": "company_os_application",
+      "classification": "specialized_auth",
+      "reason": "Transport and coarse tools-principal admission still apply. Application execution authority is the server-minted capability token verified by CompanyOsLifecycleHost against its tenant, extension identity, trust generation, run binding, granted effect and exact resource. Each state mutation revalidates that token inside the state-store transaction and commits its compare-and-swap update with its governance receipt.",
+      "evidence": [
+        "let invocation = ExtensionInvocation {",
+        "CompanyOsLifecycleHost::new(pool.clone(), company_id, runtime.registry)",
+        ".invoke(payload, &extension_id, &extension_version)",
+        "extension_application_refused",
+        {
+          "file": "src/company_os/extension_transport.rs",
+          "helper": "invoke",
+          "method_owner": "CompanyOsLifecycleHost",
+          "requires_transaction": false,
+          "includes": [
+            "invocation.token.company_id != self.company_id",
+            "invocation.token.extension_id != expected_extension_id",
+            "self.dispatch_invocation(&invocation)"
+          ]
+        },
+        {
+          "file": "src/company_os/extension_state.rs",
+          "helper": "authorize_state_tx",
+          "includes": [
+            "verify_capability_token_tx(tx, extension_row_id, context, token, Utc::now()).await?;",
+            "require_token_resource(token, required_capability, effect, resource)?;"
+          ]
+        }
+      ],
+      "guard_release": {
+        "reason": "Release the central admission connection before dispatching to the governed capability host. The host owns database-bound token verification, and extension_state owns transactional token revalidation, row locking and version fencing together with each state receipt. The transport only appends refusal evidence outside a rejected operation. Holding the central company lock and its pooled connection across this independently authorized state-store operation adds no CAS protection and starves the host when the pool has one connection.",
+        "evidence": [
+          "CompanyOsLifecycleHost::new(pool.clone(), company_id, runtime.registry)",
+          ".invoke(payload, &extension_id, &extension_version)",
+          "INSERT INTO governance_events"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/gepa/optimize",
+      "handler": "optimize_gepa",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Runs a GEPA optimization pass against the configured external service and returns its result. Transitively verified across 6 reachable functions to perform no INSERT/UPDATE/DELETE and no .execute, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "gepa_service_url",
+        "reqwest::Client"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/optimizers/:optimizer_id/optimize",
+      "handler": "optimize_with_provider",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "The provider-neutral optimizer endpoint verifies the company and request, calls the configured optimizer service, and returns its response without mutating Company OS state. There is no database write for the company authority lock to serialize, while holding that lock across the bounded provider request would create avoidable contention.",
+      "evidence": [
+        "verify_company(pool, company_id).await?",
+        "reqwest::Client::builder()",
+        ".post(&url)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/governed-analytics/query",
+      "handler": "execute_approved_query",
+      "classification": "specialized_auth",
+      "reason": "The handler executes exact approved SQL inside a tenant-bound repeatable-read read-only transaction, validates the typed result, then owns a separate canonical SCOPE_TOOLS transaction that revalidates the admitted principal and atomically appends the immutable execution receipt before publication.",
+      "evidence": [
+        "begin_read_only_tenant_transaction",
+        "record_execution_receipt"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/intelligence/db-preview",
+      "handler": "post_db_intelligence_preview",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Reads a sampled preview from an operator-supplied external database and returns it. No Company OS row is written. Transitively verified to perform no INSERT/UPDATE/DELETE and no .execute at depth 6, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "enforce_db_preview_access"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/models/test",
+      "handler": "post_test_model",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Probes a model with a bounded prompt and returns latency and output. No Company OS row is written. Transitively verified to perform no INSERT/UPDATE/DELETE and no .execute at depth 6, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "resolve_model_from_env"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/openapi/execute",
+      "handler": "execute_openapi_tool",
+      "classification": "specialized_auth",
+      "reason": "The route enters the shared governed-effect boundary, which revalidates authority and the active catalog under the company lock, commits a digest-bound unique prepared claim, and only then dispatches one bounded OpenAPI HTTP operation. Terminal settlement distinguishes committed, failed, and reconcile-required outcomes without holding the lock across provider latency.",
+      "evidence": [
+        "execute_governed_http_tool"
+      ],
+      "guard_release": {
+        "evidence": [
+          "execute_governed_http_tool"
+        ],
+        "reason": "prepare_catalog_effect commits the idempotency key, exact catalog/input/descriptor digests, authenticated principal, and prepared receipt before dispatch. execute_governed_http_tool settles that same execution afterward, marking uncertain mutation failures reconcile_required, so the central lock need not span provider I/O."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/operator/canary",
+      "handler": "post_operator_canary",
+      "classification": "specialized_auth",
+      "reason": "The operator canary authenticates through the read-only company principal resolver rather than the mutation admission path, because what it does is drive the governance deny-paths and receipt what was observed. It grants nothing and changes no tenant state; a canary that had to hold mutation authority to run would be measuring a different system than the one it is asserting about.",
+      "evidence": [
+        "super::http_ops::require_company_read_principal(pool, company_id, &headers)",
+        "super::control_liveness::run_negative_path_canaries(pool, company_id, &actor)",
+        "\"utility\": \"canary\""
+      ],
+      "guard_release": {
+        "evidence": [
+          "super::control_liveness::run_negative_path_canaries(pool, company_id, &actor)"
+        ],
+        "reason": "Every durable effect of this route is append-only evidence: one governance_events row per canary recording the refusal it observed, and a monotonic control_heartbeats stamp for the control that fired. Neither is a read-modify-write of tenant state, so there is nothing for the company advisory lock to order - the heartbeat's own counter is serialized by its row, and it is stamped on every other control's cadence by schedulers that never hold this lock at all. Holding the lock here would instead serialize every mutation in the company behind a diagnostic."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/policies/evaluate",
+      "handler": "evaluate_policy",
+      "classification": "read_only_operation",
+      "reason": "Bounded policy evaluation that reads governance policy and returns a verdict. Transitively verified to perform no write, process, filesystem or network effect. Transport and principal preflight still apply.",
+      "evidence": [
+        "normalize_risk"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/runtime/daemons/:device_id/deregister",
+      "handler": "deregister_daemon",
+      "classification": "specialized_auth",
+      "reason": "The runtime daemon lane authenticates on a company-bound daemon service credential rather than a principal token, and then refuses any request whose caller-supplied device_id or agent_ref does not match the identity that credential actually names, so a daemon cannot act as another. That credential, not a principal token, is this route's authority. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "super::daemon_auth::authenticate_daemon_tx(&mut tx, &headers, company_id).await?;",
+        "return Err(forged_identity());"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/runtime/daemons/:device_id/heartbeat",
+      "handler": "heartbeat_daemon",
+      "classification": "specialized_auth",
+      "reason": "The runtime daemon lane authenticates on a company-bound daemon service credential rather than a principal token, and then refuses any request whose caller-supplied device_id or agent_ref does not match the identity that credential actually names, so a daemon cannot act as another. That credential, not a principal token, is this route's authority. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "super::daemon_auth::authenticate_daemon_tx(&mut tx, &headers, company_id).await?;",
+        "return Err(forged_identity());"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/runtime/daemons/register",
+      "handler": "register_daemon",
+      "classification": "specialized_auth",
+      "reason": "The runtime daemon lane authenticates on a company-bound daemon service credential rather than a principal token, and then refuses any request whose caller-supplied device_id or agent_ref does not match the identity that credential actually names, so a daemon cannot act as another. That credential, not a principal token, is this route's authority. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "super::daemon_auth::authenticate_daemon_tx(&mut tx, &headers, company_id).await?;",
+        "return Err(forged_identity());"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/runtime/v1/chat/completions",
+      "handler": "post_company_runtime_chat_completion",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Proxies a chat completion to the configured model provider. The effect is the provider call; no Company OS row is written. Transitively verified to perform no INSERT/UPDATE/DELETE and no .execute at depth 6, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "chat_completions_authorized"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/schema-catalog/query",
+      "handler": "safe_sql_query",
+      "classification": "read_only_operation",
+      "reason": "The catalog SQL endpoint accepts only one bounded SELECT/WITH/EXPLAIN statement, executes it with a row limit and timeout, and persists no Company OS state. It still performs the normal transport and principal admission preflight; any direct DML or process/filesystem effect fails this classification gate.",
+      "evidence": [
+        "validate_readonly_sql",
+        "bounded_query_sql"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/traces/query",
+      "handler": "post_trace_query",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Tenant-scoped, bounded PPL read over the disposable OpenSearch span projection. The handler resolves the read principal on the read-only pool, compiles the caller statement into a single company-scoped query with a hard row cap, and forwards it to the configured OpenSearch endpoint with a capped response. No Company OS row is written (no INSERT/UPDATE/DELETE, no .execute), so there is no database mutation for the company authority lock to serialize; holding the central guard across the outbound OpenSearch request would only starve the pool. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "compile_trace_query(company_id",
+        "client.post(url)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/sentinel/do-not-revert-check",
+      "handler": "post_do_not_revert_check",
+      "classification": "read_only_operation",
+      "reason": "Bounded do-not-revert evaluation. Transitively verified across post_do_not_revert_check, check_do_not_revert and fetch_protected_fields: SELECT only, no INSERT/UPDATE/DELETE, no process, filesystem or network effect. Transport and principal preflight still apply.",
+      "evidence": [
+        "check_do_not_revert"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/skills/proposals/promote",
+      "handler": "promote_skill_proposal_governed",
+      "classification": "read_only_operation",
+      "reason": "Legacy direct skill activation is fail-closed. It verifies the company binding and returns direct_skill_promotion_disabled without database DML, filesystem, process, network, skill, or memory authority. Callers must use the inert trace-to-skill proposal and independently verified promotion lane.",
+      "evidence": [
+        "direct_skill_promotion_disabled"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/tasks/:task_id/rlm-tools/tools/call",
+      "handler": "call_rlm_tool",
+      "classification": "specialized_auth",
+      "reason": "The RLM repl bridge admits a caller only on an unforgeable bridge capability header minted for this exact company and task, refusing with 401 otherwise; that capability, not a principal token, is the route's authority, and dispatch additionally enforces a per-worker-lane tool allowlist, re-checks that the task belongs to the company, rebinds tool arguments to the caller's company and task so a forged scope cannot be passed in, and honours live revocation. The route does not itself write: it hands off to a governed tool whose own lane owns the mutation, and governed edit and write are routed through the hashline lease protocol. Handler-owned admission cannot wrap that dispatch, because it would hold the company authority lock across arbitrary governed tool execution including subprocesses and leases. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "authorized_bridge_capability(&headers, company_id, task_id)",
+        "RLM bridge capability required",
+        "dispatch_bridge_tool("
+      ],
+      "guard_release": {
+        "evidence": [
+          "dispatch_bridge_tool(",
+          "authorized_bridge_capability(&headers, company_id, task_id)"
+        ],
+        "reason": "The route issues no SQL of its own; any mutation belongs to the governed tool it dispatches, which owns its own admission, its own lease protocol for edit and write, and its own receipts. The central company lock therefore serializes nothing this route does, while holding it across arbitrary governed tool execution \u2014 subprocesses, leases, network calls \u2014 is precisely the pool-starvation shape this migration removes."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/tools/discover",
+      "handler": "discover_tools",
+      "classification": "read_only_operation",
+      "reason": "Tool discovery reads active tenant-local catalog rows and ranks them in memory. It performs no INSERT/UPDATE/DELETE or external effect, so no durable mutation receipt is owed; transport and principal admission still apply.",
+      "evidence": [
+        "FROM company_tool_catalog",
+        "scored.sort_by"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/trace-router/activate",
+      "handler": "activate_trace_router",
+      "classification": "read_only_operation",
+      "reason": "Legacy direct selector activation is a fail-closed compatibility route. It validates the company binding and returns direct_trace_router_activation_disabled without database DML, filesystem, process, network, or routing authority.",
+      "evidence": [
+        "direct_trace_router_activation_disabled"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/trace-router/route",
+      "handler": "post_route_preview",
+      "classification": "read_only_operation",
+      "reason": "Routing preview that scores an operator prompt and returns the decision without persisting it. Transitively verified to perform no write, process, filesystem or network effect. Transport and principal preflight still apply.",
+      "evidence": [
+        "route_worker_path"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/web-run",
+      "handler": "run_web_run",
+      "classification": "specialized_auth",
+      "reason": "The route authenticates the company principal through the read-only resolver and then performs only the bounded external web.run provider call; the egress-policy POST is a separate handler-owned mutation route.",
+      "evidence": [
+        "resolve_agent_actor",
+        "GovernedWebRun::new"
+      ],
+      "guard_release": {
+        "evidence": [
+          "resolve_agent_actor",
+          "GovernedWebRun::new"
+        ],
+        "reason": "The handler reads the egress policy and passes no conversation input, so it writes no Company OS row; GovernedWebRun performs the only mutation outside the database, the bounded provider request. The read-only principal transaction replaces the central guard's token-usage write, and the egress-policy POST remains separately serialized."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/workflow-definitions/validate",
+      "handler": "post_workflow_definition_preview",
+      "classification": "read_only_operation",
+      "reason": "Validation alias for the in-memory workflow compiler and tree projection. It has no database, filesystem, process, network, persistence, or execution dependency. Transport and principal preflight still apply.",
+      "evidence": [
+        "compile_workflow_markdown",
+        "WorkflowTreePreview::from_definition"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/workflows/preview",
+      "handler": "post_workflow_definition_preview",
+      "classification": "read_only_operation",
+      "reason": "Compiles submitted declarative workflow source into a definition and tree projection entirely in memory. It takes no database, filesystem, process, or network dependency and returns the preview without persistence or execution authority. Transport and principal preflight still apply.",
+      "evidence": [
+        "compile_workflow_markdown",
+        "WorkflowTreePreview::from_definition"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/workspace/colgrep",
+      "handler": "post_workspace_colgrep",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Runs a bounded local workspace-search backend over the company workspace and returns matches. No Company OS row is written. Transitively verified to perform no INSERT/UPDATE/DELETE and no .execute at depth 6, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "run_workspace_search_for_home"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/workspace/document-parse",
+      "handler": "post_workspace_document_parse",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Parses a workspace document and returns extracted text. No Company OS row is written. Transitively verified to perform no INSERT/UPDATE/DELETE and no .execute at depth 6, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "extract_document_path"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/connectors/openapi/import",
+      "handler": "import_openapi_template",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Fetches and parses a bounded operator-supplied OpenAPI document into an in-memory connector template response. It performs no Company OS DML or filesystem mutation, so the only effect is the bounded HTTP read and the central database authority lock serializes nothing.",
+      "evidence": [
+        "client.get(spec_url).send()",
+        "imported_operations"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/connectors/presets",
+      "handler": "upsert_connector_preset",
+      "classification": "global_control_plane",
+      "reason": "Connector presets are intentionally global templates and centralized admission requires wildcard administrative authority before mutation.",
+      "evidence": [
+        "connector_permission_presets",
+        "ON CONFLICT"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/context-policies/evaluate",
+      "handler": "evaluate_policy",
+      "classification": "read_only_operation",
+      "reason": "Resolves the effective context policy for a role/phase pair via resolve_effective_policy and returns it; no DML, so the central guard's lock serializes nothing this route does.",
+      "evidence": [
+        "resolve_effective_policy"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/contracts/versions",
+      "handler": "create_contract_version",
+      "classification": "global_control_plane",
+      "reason": "Onboarding contract versions are global bootstrap definitions and centralized admission requires wildcard administrative authority.",
+      "evidence": [
+        "onboarding_contract_versions",
+        "INSERT INTO"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/company/contracts/versions/:version_id/status",
+      "handler": "patch_contract_version_status",
+      "classification": "global_control_plane",
+      "reason": "Onboarding contract lifecycle is a global control-plane mutation requiring centralized wildcard administrative authority.",
+      "evidence": [
+        "onboarding_contract_versions",
+        "UPDATE"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/external-adapter/diagnose",
+      "handler": "post_diagnose",
+      "classification": "read_only_operation",
+      "reason": "This POST performs a bounded in-memory adapter configuration diagnostic with no database, filesystem, process, or external side effect; transport and principal preflight still apply.",
+      "evidence": [
+        "diagnose_config",
+        "build_wake_plan"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/hitl/should-pause",
+      "handler": "should_pause",
+      "classification": "read_only_operation",
+      "reason": "Evaluates the stored HITL preference against a risk score and returns a decision; reads via get_or_default_preference only, writes nothing, so the central guard's lock serializes nothing this route does.",
+      "evidence": [
+        "get_or_default_preference",
+        "decide(&pref, risk_score)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/import",
+      "handler": "import_company_bundle",
+      "classification": "transport_bootstrap",
+      "reason": "Bundle import now returns only after the imported company and its initial verified owner authority commit atomically.",
+      "evidence": [
+        "run_import_bundle",
+        "governance"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/onboarding/apply",
+      "handler": "apply_onboarding_draft",
+      "classification": "transport_bootstrap",
+      "reason": "Onboarding creates the company and its initial verified owner authority atomically before a company-bound principal can exist.",
+      "evidence": [
+        "bootstrap_owner_principal_in_tx",
+        "onboarding_applied",
+        "tx.commit"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/onboarding/contracts/validate",
+      "handler": "validate_onboarding_pack_contract",
+      "classification": "transport_bootstrap",
+      "reason": "Pre-company onboarding validation is a bounded read-only bootstrap calculation over packaged contracts and supplied transcript evidence.",
+      "evidence": [
+        "find_contract",
+        "evaluate_gate_results"
+      ],
+      "guard_release": {
+        "evidence": [
+          "let contracts = load_contracts_hot()"
+        ],
+        "reason": "The handler takes no State and never reaches the database: it loads the packaged onboarding contracts and scores the submitted transcript against them, returning the verdict. There is no mutation for the central lock to serialize, so holding a pooled connection across it only reduces concurrency."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/onboarding/draft",
+      "handler": "generate_onboarding_draft",
+      "classification": "transport_bootstrap",
+      "reason": "Pre-company draft generation may update an authenticated, optimistically versioned Passport and append receipts before a company-bound principal can exist.",
+      "evidence": [
+        "find_contract",
+        "passport_version_conflict",
+        "draft_generated",
+        "policy_normalized"
+      ],
+      "guard_release": {
+        "evidence": [
+          "WHERE id=$1 AND version=$2 AND status IN ('draft','ready')",
+          "append_receipt"
+        ],
+        "reason": "The pre-company draft has no tenant authority lock to take. Its only durable write is fenced by the Passport session version in the same transaction as the hash-chained draft and policy receipts, so concurrent stale drafts fail rather than overwrite state."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/passports",
+      "handler": "create_passport",
+      "classification": "transport_bootstrap",
+      "reason": "Creates a pre-company Passport behind the authenticated operator proxy and records an append-only bootstrap receipt.",
+      "evidence": [
+        "session_created",
+        "append_receipt"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/company/passports/:session_id",
+      "handler": "update_passport",
+      "classification": "transport_bootstrap",
+      "reason": "Updates pre-company Passport state with optimistic version fencing and a receipt before tenant authority exists.",
+      "evidence": [
+        "passport_version_conflict",
+        "session_updated"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/passports/:session_id/evidence",
+      "handler": "upload_evidence",
+      "classification": "transport_bootstrap",
+      "reason": "Adds bounded, validated, hashed evidence to a pre-company Passport with optimistic version fencing and extraction receipts.",
+      "evidence": [
+        "MAX_EVIDENCE_BYTES",
+        "passport_version_conflict",
+        "evidence_extracted",
+        "evidence_failed"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/company/passports/:session_id/evidence/:evidence_id",
+      "handler": "delete_evidence",
+      "classification": "transport_bootstrap",
+      "reason": "Removes staged pre-company evidence only when the Passport version matches and preserves a hash-bearing removal receipt.",
+      "evidence": [
+        "passport_version_conflict",
+        "evidence_removed"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/company/passports/:session_id/import-review",
+      "handler": "rollback_import_review",
+      "classification": "transport_bootstrap",
+      "reason": "Rolling an existing-business import back is the inverse pre-company Passport mutation: it appends its own receipt, leaves the source folder untouched, and deletes only the evidence rows that this import itself created, so content that already existed in the Passport survives.",
+      "evidence": [
+        "no approved existing-business import is available to roll back",
+        "\"import_rolled_back\"",
+        "\"sourceFolderChanged\": false",
+        "WHERE id=$1 AND version=$2 RETURNING version"
+      ],
+      "guard_release": {
+        "evidence": [
+          "FROM company_passport_sessions WHERE id=$1 FOR UPDATE",
+          "WHERE id=$1 AND version=$2 RETURNING version",
+          "\"import_rolled_back\""
+        ],
+        "reason": "The Passport session this route mutates is pre-company: there is no tenant object for the central company lock to order, and the lock the guard would hold is on the company of whatever principal happened to admit the request, not on the session being written. Ordering is done instead by the session's own optimistic version, read FOR UPDATE and re-asserted in the UPDATE's WHERE clause, in the same transaction as the hash-chained receipt the approval or rollback appends - so a concurrent stale caller fails rather than overwrites. Admission is not affected: the transport bearer and the principal check both still run before the handler."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/passports/:session_id/import-review",
+      "handler": "approve_import_review",
+      "classification": "transport_bootstrap",
+      "reason": "Approving an existing-business import review is a pre-company Passport mutation, the same family as the draft, evidence and update routes: it binds the reviewed digest and the exact uploaded evidence hashes into the session's append-only receipt chain before any company-bound principal can exist.",
+      "evidence": [
+        "existing_business_import_already_approved",
+        "let review = approved_import_review(&draft)?;",
+        "\"import_review_approved\"",
+        "WHERE id=$1 AND version=$2 RETURNING version"
+      ],
+      "guard_release": {
+        "evidence": [
+          "FROM company_passport_sessions WHERE id=$1 FOR UPDATE",
+          "WHERE id=$1 AND version=$2 RETURNING version",
+          "\"import_review_approved\""
+        ],
+        "reason": "The Passport session this route mutates is pre-company: there is no tenant object for the central company lock to order, and the lock the guard would hold is on the company of whatever principal happened to admit the request, not on the session being written. Ordering is done instead by the session's own optimistic version, read FOR UPDATE and re-asserted in the UPDATE's WHERE clause, in the same transaction as the hash-chained receipt the approval or rollback appends - so a concurrent stale caller fails rather than overwrites. Admission is not affected: the transport bearer and the principal check both still run before the handler."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/self-improvement/weekly-nudge",
+      "handler": "post_run_weekly_nudges",
+      "classification": "global_control_plane",
+      "reason": "The scheduler intentionally evaluates all companies, so manual invocation requires centralized wildcard administrative authority, and every invocation is bound to a durable verified platform operation whose child effects and terminal outcome are receipted atomically.",
+      "evidence": [
+        "revalidate_mutation_admission_tx",
+        "prepare_weekly_platform_operation",
+        "execute_weekly_platform_operation"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/task-handoffs/actions/verify",
+      "handler": "verify_handoff_action_token",
+      "classification": "specialized_auth",
+      "reason": "Human handoff decisions are authorized by a signed, expiring, nonce-bound capability before the decision is persisted.",
+      "evidence": [
+        "action token expired",
+        "sign_handoff_action",
+        "constant_time_eq"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/webhooks/triggers/:subscription_id",
+      "handler": "post_webhook_trigger_deliver",
+      "classification": "specialized_auth",
+      "reason": "Public webhook ingress binds the request to the subscription and requires its configured secret before delivery.",
+      "evidence": [
+        "load_subscription_by_id",
+        "webhook_secret_matches"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/console/anti-sycophancy",
+      "handler": "post_anti_sycophancy",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "hsm-cjq0. Same lane as /api/console/email-draft: operator-local console utility with no company in its path, so it never reaches central admission; its authority is the transport bearer now layered explicitly in src/console/mod.rs. Effect is a model call only, with zero DML in the handler body.",
+      "evidence": [
+        "anti_sycophancy"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/console/council-socratic",
+      "handler": "post_council_socratic",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "hsm-cjq0. Same lane as /api/console/email-draft: operator-local console utility with no company in its path, so it never reaches central admission; its authority is the transport bearer now layered explicitly in src/console/mod.rs. Effect is a model call only, with zero DML in the handler body.",
+      "evidence": [
+        "council"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/console/email-draft",
+      "handler": "post_email_draft",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "hsm-cjq0. Operator-local console utility on the console router, not a Company OS mutation: there is no company in its path, so is_company_mutation is false and it never reaches central admission \u2014 counting it as centrally guarded in either direction would be false. Its authority is the transport bearer, which src/console/mod.rs now layers explicitly over this route (it was unauthenticated before hsm-cjq0, because require_company_api_auth is layered inside company_os::router() and cannot reach routes registered on the console router). Its effect is external only: it drafts a reply through EnhancedPersonalAgent and performs no database mutation, verified by scanning the handler body for INSERT/UPDATE/DELETE/sqlx::query (zero hits). This entry exists so the route is explained rather than invisible; the classification fails closed the moment the handler starts writing.",
+      "evidence": [
+        "EnhancedPersonalAgent::initialize",
+        "draft_email_reply"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/lifecycle",
+      "handler": "http_lifecycle",
+      "classification": "specialized_auth",
+      "reason": "The generic extension-host lifecycle transport, exposed by http_lifecycle_router for an SDK host to mount; the served Company OS app merges only the tenant-scoped company_os_lifecycle_router. Authority is the capability token inside the frame, which the LifecycleHost implementation verifies, plus the session id the transport requires; the route has no company path segment and never reaches company mutation admission, so it must carry its classification rather than be invisible for being outside /api/company/.",
+      "evidence": [
+        "\"x-hsm-extension-session-id\"",
+        "ExtensionLifecycleDispatcher::with_sessions(",
+        "dispatcher.handle(TransportKind::Http, request)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/access-requests",
+      "handler": "request_access",
+      "classification": "specialized_auth",
+      "reason": "A human-access request is authenticated by the registered device's Ed25519 request signature over device id, timestamp, nonce, method, path and body digest, verified by verify_device_request_tx inside the handler's own transaction, and is idempotent on the client-supplied key. The requester holds no company principal yet by definition, so central company mutation admission cannot apply: the route only records an access ask that an owner later decides through governed routes.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "idempotency_key"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/devices/register",
+      "handler": "register_device",
+      "classification": "transport_bootstrap",
+      "reason": "Device registration is the unauthenticated bootstrap of a human identity, the same shape as company bootstrap: nothing exists yet to authenticate against. It validates the client-supplied Ed25519 public key, inserts the identity, the device and a device_registered receipt in one transaction, and grants no company membership or principal; a registered device can only sign later access requests that an owner must approve.",
+      "evidence": [
+        "VerifyingKey::from_bytes(",
+        "INSERT INTO human_devices("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/invitations/accept",
+      "handler": "accept_invitation",
+      "classification": "specialized_auth",
+      "reason": "Accepting an invitation authenticates the device's signed request with verify_device_request_tx inside the handler transaction, then redeems it in that same transaction through the SECURITY DEFINER company_human_invitation_accept, which resolves the invitation by invite-code hash, pending status and expiry, locks the invitation, identity and device FOR UPDATE, and writes the membership, device authorization and receipt; the runtime role holds no direct write on those tables. The device holds no company principal until adoption commits, so company mutation admission cannot run before the handler; the invitation itself is the authority being redeemed.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "company_human_invitation_accept($1,$2,$3)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/principal-exchange",
+      "handler": "exchange_principal",
+      "classification": "specialized_auth",
+      "reason": "Principal exchange mints the human's company principal token, so the caller cannot present that token first; specialized_or_bootstrap_mutation skips the pre-handler principal gate for /human-access/ paths for exactly this reason. The handler authenticates the registered device's signed request with verify_device_request_tx inside its own transaction, reads the active device authorization joined to an active membership and identity, issues the token through the SECURITY DEFINER company_human_principal_token_issue (which locks that authorization and membership FOR UPDATE and re-checks them), and appends a human_device_principal_exchanged governance receipt before commit.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "company_human_principal_token_issue(",
+        "human_device_principal_exchanged"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/desktop-agent-exchange",
+      "handler": "exchange_desktop_agent",
+      "classification": "specialized_auth",
+      "reason": "Desktop agent exchange mints the device's company-agent principal token, so the caller cannot present that token first; specialized_or_bootstrap_mutation skips the pre-handler principal gate for /human-access/ paths for exactly this reason. The handler authenticates the registered device's signed request with verify_device_request_tx inside its own transaction, reads the active device authorization and membership (no row lock: the runtime role holds only SELECT), refuses any role but owner or admin, issues a company_os:tasks-only token of at most 60 minutes through the SECURITY DEFINER company_human_desktop_agent_token_issue (which re-validates the authorization, expiry and owner/admin role under FOR UPDATE in the same transaction and reuses one zeron-desktop worker per device authorization), and appends a human_desktop_agent_exchanged governance receipt before commit.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "company_human_desktop_agent_token_issue(",
+        "human_desktop_agent_exchanged"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/crm-capture-agent-exchange",
+      "handler": "exchange_crm_capture_agent",
+      "classification": "specialized_auth",
+      "reason": "CRM capture agent exchange mints the device's crm-email-capture worker principal token, so the caller cannot present that token first; specialized_or_bootstrap_mutation skips the pre-handler principal gate for /human-access/ paths for exactly this reason. The handler authenticates the registered device's signed request with verify_device_request_tx inside its own transaction, reads the active device authorization and membership (no row lock: the runtime role holds only SELECT), refuses any role but owner or admin with a human_crm_capture_agent_exchange_refused receipt, issues a company_os:tasks-only token of at most 60 minutes through the SECURITY DEFINER company_human_crm_capture_agent_token_issue (which re-validates the authorization, expiry and owner/admin role under FOR UPDATE in the same transaction and reuses one crm-email-capture worker per device authorization), and appends a human_crm_capture_agent_exchanged governance receipt before commit.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "company_human_crm_capture_agent_token_issue(",
+        "human_crm_capture_agent_exchanged"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/proxy-refusals",
+      "handler": "record_proxy_refusal",
+      "classification": "specialized_auth",
+      "reason": "The Console proxy reports a refusal it observed, often precisely because the device holds no company authority, so no principal can be required. The handler accepts only the closed PROXY_REFUSAL_CODES set and a bounded path, authenticates the registered device's signature over a canonical proof body with verify_device_request_tx inside its transaction, and writes one external-origin console_proxy_refused governance receipt. It grants nothing and mutates nothing but that receipt.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "PROXY_REFUSAL_CODES",
+        "console_proxy_refused"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/investor-demo/trials",
+      "handler": "create_trial",
+      "classification": "specialized_auth",
+      "reason": "Investor-demo trial provisioning is authenticated by the demo administrator header, compared constant-time against a server-held secret of at least 32 bytes by demo_admin_authorized; with no secret configured the route refuses 503. It provisions a disposable synthetic sandbox company outside /api/company mutation admission by design, and the browser never receives a transport bearer, a company principal token or a production company id.",
+      "evidence": [
+        "demo_admin_authorized(&headers)?",
+        "fresh_secret(\"cos_demo_\")"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/investor-demo/trials/:trial_id/revoke",
+      "handler": "revoke_trial",
+      "classification": "specialized_auth",
+      "reason": "Trial revocation is authenticated by the same constant-time demo administrator header check (demo_admin_authorized) and delegates the state change to the company_os_demo_revoke_trial database routine, which revokes the trial and its sessions together. The sandbox has no company principal, so central admission has nothing to revalidate.",
+      "evidence": [
+        "demo_admin_authorized(&headers)?",
+        "company_os_demo_revoke_trial"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/investor-demo/redeem",
+      "handler": "redeem",
+      "classification": "transport_bootstrap",
+      "reason": "Redeem exchanges a one-time invite code, looked up only by its hash, for a short-lived opaque demo session token. It is the sandbox's bootstrap step: like company bootstrap, nothing exists to authenticate against before it, an unknown or spent code is refused 401, and the response carries no Company OS credential.",
+      "evidence": [
+        "hash_secret(&code)",
+        "fresh_secret(\"cos_session_\")"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/investor-demo/session/action",
+      "handler": "run_action",
+      "classification": "specialized_auth",
+      "reason": "Sandbox actions authenticate the opaque demo session token header through demo_session_token and resolve the session by its hash inside the handler before running a bounded synthetic fixture. There is no company principal behind a demo session, so central company mutation admission cannot apply; the session row is the authority.",
+      "evidence": [
+        "demo_session_token(&headers)?",
+        "hash_secret(&token)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/admin/clients",
+      "handler": "register_client",
+      "classification": "specialized_auth",
+      "reason": "Registers an external personal-agent OAuth client (display name, exact-match https or loopback redirect URIs, customer scopes). Owner/admin authority is verified inside the handler's tenant transaction by admin(), which calls authenticated_company_admin to require a live owner/admin human membership or owner/admin company agent principal token and records refusals through record_admin_refusal. The route mints no company principal and writes a governance_events receipt.",
+      "evidence": [
+        "admin(&st, pool, company_id, &headers)",
+        "validate_redirect_uri(raw)",
+        "customer_agent_client_registered"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/admin/clients/:client_row_id/revoke",
+      "handler": "revoke_client",
+      "classification": "specialized_auth",
+      "reason": "Revokes a personal-agent client and ends every active consent and token issued under it. Owner/admin authority is verified inside the handler's tenant transaction by admin(), which calls authenticated_company_admin to require a live owner/admin human membership or owner/admin company agent principal token and records refusals through record_admin_refusal. The route mints no company principal and writes a governance_events receipt.",
+      "evidence": [
+        "admin(&st, pool, company_id, &headers)",
+        "revoke_consent_tx(",
+        "customer_agent_client_revoked"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/admin/invites",
+      "handler": "issue_invite",
+      "classification": "specialized_auth",
+      "reason": "Issues a single-use, at most 72-hour customer consent invite for one active customer record; only the SHA-256 digest is stored and the code is returned once. Owner/admin authority is verified inside the handler's tenant transaction by admin(), which calls authenticated_company_admin to require a live owner/admin human membership or owner/admin company agent principal token and records refusals through record_admin_refusal. The route mints no company principal and writes a governance_events receipt.",
+      "evidence": [
+        "admin(&st, pool, company_id, &headers)",
+        "hash_principal_token(&code)",
+        "customer_agent_invite_issued"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/admin/consents/:consent_id/revoke",
+      "handler": "revoke_consent",
+      "classification": "specialized_auth",
+      "reason": "Revokes one customer consent and every token minted under it. Owner/admin authority is verified inside the handler's tenant transaction by admin(), which calls authenticated_company_admin to require a live owner/admin human membership or owner/admin company agent principal token and records refusals through record_admin_refusal. The route mints no company principal and writes a governance_events receipt.",
+      "evidence": [
+        "admin(&st, pool, company_id, &headers)",
+        "revoke_consent_tx(",
+        "customer_agent_consent_revoked"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/client-preview",
+      "handler": "client_preview",
+      "classification": "specialized_auth",
+      "reason": "Validates an OAuth authorization request (registered active client, exact redirect URI, allowed scope) before the Console renders consent or redirects. It runs behind the Company API transport bearer, reads only, and grants nothing; no principal exists yet in an OAuth authorization request.",
+      "evidence": [
+        "match_client_tx(",
+        "commit(tx)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/invite-check",
+      "handler": "invite_check",
+      "classification": "specialized_auth",
+      "reason": "Checks that a customer consent invite is pending and unexpired by its SHA-256 digest so the Console consent page can show the customer and company names. It runs behind the transport bearer, reads only, and consumes nothing; the invite code is the customer's credential.",
+      "evidence": [
+        "plausible_secret(code, INVITE_PREFIX)",
+        "invite.status='pending'"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/authorize",
+      "handler": "authorize",
+      "classification": "specialized_auth",
+      "reason": "The customer's OAuth approval. Authority is the single-use invite an owner/admin issued for that customer: the handler locks the pending, unexpired invite FOR UPDATE by digest, consumes it, records the consent for the matched registered client, and mints a five-minute authorization code bound to an S256 PKCE challenge and the exact redirect URI. It issues no company principal.",
+      "evidence": [
+        "code_challenge_method != \"S256\"",
+        "match_client_tx(",
+        "FOR UPDATE",
+        "status='consumed'"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/token",
+      "handler": "token",
+      "classification": "specialized_auth",
+      "reason": "OAuth token endpoint for public PKCE clients. exchange_code verifies a single-use, unexpired authorization code by digest, the client id, the exact redirect URI and the S256 code_verifier, and revokes the grant's tokens on code replay; rotate_refresh rotates refresh tokens and ends the consent on reuse. Issued tokens are customer-agent tokens in their own table, accepted only by the customer-agent resource routes, never company principals.",
+      "evidence": [
+        "exchange_code(pool, company_id, body)",
+        "rotate_refresh(pool, company_id, body)",
+        "unsupported_grant_type"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/customer-agent/oauth/revoke",
+      "handler": "revoke_token",
+      "classification": "specialized_auth",
+      "reason": "RFC 7009 token revocation for customer-agent tokens. The presented token's digest must belong to the named client; revoking a refresh token ends the consent and its tokens. It always answers 200 and never reveals whether a token existed.",
+      "evidence": [
+        "client.client_id=$3",
+        "revoke_consent_tx(",
+        "client_disconnected"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/enrollment/request",
+      "handler": "post_enrollment_request",
+      "classification": "specialized_auth",
+      "reason": "The host-only executor credential is pinned to the requested company. The handler uses a tenant transaction and dedicated SECURITY DEFINER enrollment routine. Requests create bounded pending enrollment only; redemption requires its hashed poll secret and one-time approved status; refresh requires a live purpose-tagged worker credential and rotates it under row locks. Credential issuance rechecks the active approving owner/admin membership and identity. No ordinary delegated principal exists before enrollment.",
+      "evidence": [
+        "require_executor(&headers, company_id)?;",
+        "begin_tenant_transaction(pool, company_id)",
+        "company_outbox_worker_enrollment_request("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/enrollment/redeem",
+      "handler": "post_enrollment_redeem",
+      "classification": "specialized_auth",
+      "reason": "The host-only executor credential is pinned to the requested company. The handler uses a tenant transaction and dedicated SECURITY DEFINER enrollment routine. Requests create bounded pending enrollment only; redemption requires its hashed poll secret and one-time approved status; refresh requires a live purpose-tagged worker credential and rotates it under row locks. Credential issuance rechecks the active approving owner/admin membership and identity. No ordinary delegated principal exists before enrollment.",
+      "evidence": [
+        "require_executor(&headers, company_id)?;",
+        "begin_tenant_transaction(pool, company_id)",
+        "company_outbox_worker_enrollment_redeem("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/beads/outbox/enrollment/refresh",
+      "handler": "post_worker_refresh",
+      "classification": "specialized_auth",
+      "reason": "The host-only executor credential is pinned to the requested company. The handler uses a tenant transaction and dedicated SECURITY DEFINER enrollment routine. Requests create bounded pending enrollment only; redemption requires its hashed poll secret and one-time approved status; refresh requires a live purpose-tagged worker credential and rotates it under row locks. Credential issuance rechecks the active approving owner/admin membership and identity. No ordinary delegated principal exists before enrollment.",
+      "evidence": [
+        "require_executor(&headers, company_id)?;",
+        "begin_tenant_transaction(pool, company_id)",
+        "company_outbox_worker_refresh("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outbox-worker-enrollments/approve",
+      "handler": "approve_outbox_worker_enrollment",
+      "classification": "specialized_auth",
+      "reason": "The device-signed owner/admin approval is verified in the caller transaction; its SECURITY DEFINER routine revalidates active tenant-bound device, identity and membership authority under row locks before approving the pending enrollment and matching user code.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "owner_admin_authorization_tx(",
+        "company_outbox_worker_enrollment_approve("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/mcp-credential",
+      "handler": "issue_mcp_credential",
+      "classification": "specialized_auth",
+      "reason": "MCP credentials are issued from an existing CLI refresh-purpose credential inside the same tenant transaction, never from a plain company principal or transport token. resolve_cli_principal verifies refresh purpose, expiry, active isolated CLI worker and live delegated scopes; lock_cli_session_tx serializes that session. The SECURITY DEFINER company_cli_mcp_refresh_token_issue_authenticated rebinds the caller hash to the session, requires the ordinary CLI client purpose and a bounded expiry, and issues only a separate company_os_mcp_client refresh-purpose credential for that same tenant/session.",
+      "evidence": [
+        "resolve_cli_principal(&mut tx, body.company_id, refresh_token).await?",
+        "lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?",
+        "company_cli_mcp_refresh_token_issue_authenticated($1,$2,$3,$4)",
+        "tx.commit()",
+        {
+          "file": "src/company_os/cli_auth.rs",
+          "helper": "lock_cli_session_tx",
+          "includes": [
+            "adapter_type='companyos-cli'",
+            "role='worker' AND status='active'",
+            "FOR UPDATE"
+          ]
+        },
+        {
+          "call": "company_cli_mcp_refresh_token_issue_authenticated(",
+          "via_routine": "company_cli_mcp_refresh_token_issue_authenticated",
+          "routine": "company_cli_bind_refresh_actor",
+          "includes": [
+            "public.company_authority_assert_tenant(p_company_id)",
+            "agent.adapter_type IN ('companyos-cli','agent-app') AND agent.role='worker'",
+            "token.company_id = p_company_id",
+            "token.token_hash = p_token_hash",
+            "token.principal_kind = 'company_agent' AND agent.name = p_actor",
+            "FOR UPDATE OF token;"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/clients",
+      "handler": "register",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Registration binds a validated callback/client to the authenticated company-agent bridge identity, caps registrations under its database advisory lock, and grants no human consent or credentials.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        "safe_callback_url(u)",
+        "outside_agent_client_registered",
+        "client_limit_reached"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/requests",
+      "handler": "request",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Consent requests bind the registered callback, bridge identity, configured resource, device, PKCE challenge and bounded expiry. They grant no credentials until a live owner/admin human approves.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        "require_resource(&body.resource,company)?",
+        "invalid_redirect_uri",
+        "outside_agent_consent_requested"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/requests/:request_id/decision",
+      "handler": "decide",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Approval requires live share-locked owner/admin human membership/device/token authority; pending unexpired request rows are locked and approved grants seal current membership/device versions and root epochs.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "human",
+          "call": "company_outside_agent_human_authority(",
+          "routine": "company_outside_agent_human_authority",
+          "includes": [
+            "t.principal_kind='human_membership' AND t.status='active'",
+            "t.authorization_version=m.authorization_version",
+            "m.status='active' AND m.role IN ('owner','admin')",
+            "h.status='active' AND d.status='active' AND a.status='active'",
+            "FOR SHARE OF m,h,a,d",
+            "t.company_id=p_company AND p_company=public.app_current_company_id() AND t.id=p_token",
+            "t.expires_at>clock_timestamp()"
+          ]
+        },
+        "status='pending' AND expires_at>clock_timestamp() FOR UPDATE",
+        "membership_version",
+        "human_identity_epoch",
+        "outside_agent_consent_approved"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/grants/:grant_id/revoke",
+      "handler": "revoke",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Revocation requires the same live owner/admin human authority and retires only the company-scoped grant with an authenticated refusal/applied receipt.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "human",
+          "call": "company_outside_agent_human_authority(",
+          "routine": "company_outside_agent_human_authority",
+          "includes": [
+            "t.principal_kind='human_membership' AND t.status='active'",
+            "t.authorization_version=m.authorization_version",
+            "m.status='active' AND m.role IN ('owner','admin')",
+            "h.status='active' AND d.status='active' AND a.status='active'",
+            "FOR SHARE OF m,h,a,d",
+            "t.company_id=p_company AND p_company=public.app_current_company_id() AND t.id=p_token",
+            "t.expires_at>clock_timestamp()"
+          ]
+        },
+        "SET revoked_at=coalesce(revoked_at,clock_timestamp()) WHERE company_id=$1 AND id=$2",
+        "outside_agent_grant_revoked"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/token",
+      "handler": "exchange",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Code exchange requires the authenticated bridge, approved single-use unexpired code, client/callback/resource binding and PKCE; refresh credentials are single-use and credentials are issued only for a currently live sealed consent grant.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "live_grant",
+          "call": "company_outside_agent_grant_is_live(",
+          "routine": "company_outside_agent_grant_is_live",
+          "includes": [
+            "p_company=public.app_current_company_id()",
+            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
+            "m.authorization_version=g.membership_version",
+            "a.authorization_version=g.device_authorization_version",
+            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
+          ]
+        },
+        "status='approved' AND code_consumed_at IS NULL AND expires_at>clock_timestamp()",
+        "!verify_pkce(&code_verifier,&request.get::<String,_>(\"code_challenge\"))",
+        "kind='refresh' AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE",
+        "code_consumed_at=clock_timestamp()",
+        "outside_agent_credentials_issued",
+        {
+          "file": "src/company_os/outside_agents/credentials.rs",
+          "helper": "verify_pkce",
+          "requires_transaction": false,
+          "includes": [
+            "(43..=128).contains(&verifier.len())",
+            "URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/introspect",
+      "handler": "introspect",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Introspection accepts only an authenticated bridge and a hashed unconsumed unexpired access credential for its company-bound live consent grant. The read-like response cannot revive revoked grant roots.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "live_grant",
+          "call": "company_outside_agent_grant_is_live(",
+          "routine": "company_outside_agent_grant_is_live",
+          "includes": [
+            "p_company=public.app_current_company_id()",
+            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
+            "m.authorization_version=g.membership_version",
+            "a.authorization_version=g.device_authorization_version",
+            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents/credentials.rs",
+          "helper": "access_grant",
+          "includes": [
+            "kind='access' AND consumed_at IS NULL AND expires_at>clock_timestamp()",
+            "hash_principal_token(token)",
+            "live_grant(tx, company, id, identity)"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/actions",
+      "handler": "action",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Action authorization binds the authenticated bridge to an unexpired access credential and live consent grant, applies the read-only/manage-chats tool allowlist, and settles only the same pending company/grant/tool action.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "live_grant",
+          "call": "company_outside_agent_grant_is_live(",
+          "routine": "company_outside_agent_grant_is_live",
+          "includes": [
+            "p_company=public.app_current_company_id()",
+            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
+            "m.authorization_version=g.membership_version",
+            "a.authorization_version=g.device_authorization_version",
+            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
+          ]
+        },
+        "!tool_allowed(&body.tool,&grant.get::<String,_>(\"mode\"))",
+        "grant_id=$3 AND tool=$4 AND outcome='authorized'",
+        "outside_agent_tool_denied",
+        {
+          "file": "src/company_os/outside_agents/credentials.rs",
+          "helper": "tool_allowed",
+          "requires_transaction": false,
+          "includes": [
+            "mode == \"manage_chats\"",
+            "\"create_chat\" | \"send_message\" | \"interrupt_chat\" | \"archive_chat\""
+          ]
+        }
+      ]
+    }
+  ],
+  "world_repair_executor_boundaries": [
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/intake",
+      "site": "src/company_os/world_repairs/mod.rs",
+      "handler": "intake",
+      "transaction_handler": "intake",
+      "evidence": [
+        "publication::authenticate_repair_executor_tx(&st, &mut tx, c, &h).await?",
+        "world_lock_tx(&mut tx, c).await?",
+        "company_world_repair_intake",
+        "lifecycle_tx(",
+        "tx.commit()"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/claim",
+      "site": "src/company_os/world_repairs/claim.rs",
+      "handler": "prepare",
+      "transaction_handler": "prepare_inner",
+      "evidence": [
+        "publication::authenticate_repair_executor_tx(st, &mut tx, c, h).await?",
+        "company_world_repair_policy_current",
+        "prepare_claim_tx(",
+        "finish_claim_preparation(tx, outcome)"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/gates/observe",
+      "site": "src/company_os/world_repairs/gates.rs",
+      "handler": "observe",
+      "transaction_handler": "observe_inner",
+      "evidence": [
+        "authenticate_executor_tx(&mut tx, c, &h).await?",
+        "company_world_repair_policy_current",
+        "company_world_repair_gate_publications",
+        "tx.commit()"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/publication/begin",
+      "site": "src/company_os/world_repairs/publication.rs",
+      "handler": "begin",
+      "transaction_handler": "begin_inner",
+      "transaction_constructor": "executor_tx",
+      "evidence": [
+        "executor_tx(&st, c, &h).await?",
+        "company_world_repair_publications",
+        "company_world_repair_policy_current",
+        "tx.commit()"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/publication/observe",
+      "site": "src/company_os/world_repairs/publication.rs",
+      "handler": "observe",
+      "transaction_handler": "observe_inner",
+      "evidence": [
+        "authenticate_executor_tx(&mut tx, c, &h)",
+        "lock_task_admission_scopes_tx(",
+        "company_world_repair_policy_current",
+        "company_world_repair_publications",
+        "tx.commit()"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/publication/reconcile",
+      "site": "src/company_os/world_repairs/reconciliation.rs",
+      "handler": "reconcile",
+      "transaction_handler": "reconcile_inner",
+      "evidence": [
+        "authenticate_executor_tx(&mut tx, c, &h).await?",
+        "lock_task_admission_scope_tx(",
+        "company_world_repair_reconciliations",
+        "lifecycle_tx(",
+        "tx.commit()"
+      ]
+    }
+  ]
+}

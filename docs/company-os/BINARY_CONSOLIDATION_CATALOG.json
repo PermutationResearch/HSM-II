@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 51,
+  "binary_count": 63,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -28,265 +28,514 @@
     {
       "file": "agentd.rs",
       "target": "daemon",
-      "notes": "Candidate subcommand under hsm_daemon or agent runtime daemon."
+      "notes": "Candidate subcommand under hsm_daemon or agent runtime daemon.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "agentd",
+      "source_path": "src/bin/agentd.rs"
     },
     {
       "file": "batch_experiment.rs",
       "target": "research",
-      "notes": "Batch research runner; consolidate into research CLI after A2."
+      "notes": "Batch research runner; consolidate into research CLI after A2.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "batch_experiment",
+      "source_path": "src/bin/batch_experiment.rs"
     },
     {
       "file": "conductord.rs",
       "target": "daemon",
-      "notes": "Runtime conductor daemon; consolidate with daemon entrypoints."
+      "notes": "Runtime conductor daemon; consolidate with daemon entrypoints.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "conductord",
+      "source_path": "src/bin/conductord.rs"
     },
     {
       "file": "deep_test.rs",
       "target": "consolidate",
       "notes": "Test/demo entrypoint; migrate to tests or ops smoke script.",
       "retirement_gate": "hsm-th1.7",
-      "retire_by": "2027-09-30"
+      "retire_by": "2027-09-30",
+      "package": "hyper-stigmergy",
+      "cargo_target": "deep_test",
+      "source_path": "src/bin/deep_test.rs"
     },
     {
       "file": "economics_backfill.rs",
       "target": "ops",
-      "notes": "Audited owner backfill for workflow-economics lighthouse baselines."
+      "notes": "Audited owner backfill for workflow-economics lighthouse baselines.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "economics_backfill",
+      "source_path": "src/bin/economics_backfill.rs"
     },
     {
       "file": "hsm_agent.rs",
       "target": "api",
       "role": "canonical-minimal",
-      "notes": "Canonical-minimal installable native distribution and headless streaming-JSON adapter over the canonical hsm-agent-core runtime. This packaging role adds no Company OS authority and does not create a tenth consolidation family."
+      "notes": "Canonical-minimal installable native distribution and headless streaming-JSON adapter over the canonical hsm-agent-core runtime. This packaging role adds no Company OS authority and does not create a tenth consolidation family.",
+      "package": "hsm-agent-cli",
+      "cargo_target": "hsm_agent",
+      "source_path": "crates/hsm-agent-cli/src/bin/hsm_agent.rs"
     },
     {
       "file": "hsm_acp.rs",
       "target": "api",
-      "notes": "Authenticated ACP stdio protocol adapter over RuntimeSession. It accepts only host-verified company/principal/scope context and owns no Company OS admission, ledger, or terminal authority."
+      "notes": "Authenticated ACP stdio protocol adapter over RuntimeSession. It accepts only host-verified company/principal/scope context and owns no Company OS admission, ledger, or terminal authority.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_acp",
+      "source_path": "src/bin/hsm_acp.rs"
     },
     {
       "file": "hsm_api.rs",
       "target": "api",
-      "notes": "API server entrypoint."
+      "notes": "API server entrypoint.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-api",
+      "source_path": "src/bin/hsm_api.rs"
     },
     {
       "file": "hsm_archviz.rs",
       "target": "ops",
-      "notes": "Operator visualization utility; consolidate under ops CLI."
+      "notes": "Operator visualization utility; consolidate under ops CLI.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_archviz",
+      "source_path": "src/bin/hsm_archviz.rs"
     },
     {
       "file": "hsm_autoreason.rs",
       "target": "research",
-      "notes": "Research/prototype reasoning runner."
+      "notes": "Research/prototype reasoning runner.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-autoreason",
+      "source_path": "src/bin/hsm_autoreason.rs"
     },
     {
       "file": "hsm_bench.rs",
       "target": "eval",
-      "notes": "Benchmark runner; keep under eval CLI family."
+      "notes": "Benchmark runner; keep under eval CLI family.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-bench",
+      "source_path": "src/bin/hsm_bench.rs"
     },
     {
       "file": "hsm_business_pack.rs",
       "target": "demo",
-      "notes": "Business-pack demo/product utility."
+      "notes": "Business-pack demo/product utility.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-business-pack",
+      "source_path": "src/bin/hsm_business_pack.rs"
     },
     {
       "file": "hsm_cc_orchestrate.rs",
       "target": "ops",
-      "notes": "Codex orchestration helper; consolidate under ops CLI."
+      "notes": "Codex orchestration helper; consolidate under ops CLI.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_cc_orchestrate",
+      "source_path": "src/bin/hsm_cc_orchestrate.rs"
     },
     {
       "file": "hsm_company_os_migrate.rs",
       "target": "ops",
-      "notes": "Company OS schema migration adapter; retain as an operator command until migration ownership moves above the kernel."
+      "notes": "Company OS schema migration adapter; retain as an operator command until migration ownership moves above the kernel.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_company_os_migrate",
+      "source_path": "src/bin/hsm_company_os_migrate.rs"
     },
     {
       "file": "hsm_console.rs",
       "target": "canonical",
       "role": "canonical-product",
-      "notes": "Canonical Company OS product server."
+      "notes": "Canonical Company OS product server.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_console",
+      "source_path": "src/bin/hsm_console.rs"
     },
     {
       "file": "hsm_council_demo.rs",
       "target": "demo",
-      "notes": "Demo binary; migrate to examples or demo subcommand."
+      "notes": "Demo binary; migrate to examples or demo subcommand.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-council-demo",
+      "source_path": "src/bin/hsm_council_demo.rs"
     },
     {
       "file": "hsm_creds.rs",
       "target": "ops",
-      "notes": "Credential operator tool; keep under ops/security CLI."
+      "notes": "Credential operator tool; keep under ops/security CLI.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_creds",
+      "source_path": "src/bin/hsm_creds.rs"
     },
     {
       "file": "hsm_daemon.rs",
       "target": "daemon",
-      "notes": "Canonical native worker daemon."
+      "notes": "Canonical native worker daemon.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_daemon",
+      "source_path": "src/bin/hsm_daemon.rs"
     },
     {
       "file": "hsm_daemon_credential.rs",
       "target": "ops",
-      "notes": "Provision daemon service identities."
+      "notes": "Provision daemon service identities.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_daemon_credential",
+      "source_path": "src/bin/hsm_daemon_credential.rs"
     },
     {
       "file": "hsm_extension_stdio.rs",
       "target": "api",
-      "notes": "Capability-scoped extension lifecycle stdio adapter; keep host policy and ledger authority outside the extension process."
+      "notes": "Capability-scoped extension lifecycle stdio adapter; keep host policy and ledger authority outside the extension process.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_extension_stdio",
+      "source_path": "src/bin/hsm_extension_stdio.rs"
     },
     {
       "file": "hsm_diagnostic.rs",
       "target": "ops",
-      "notes": "Diagnostic utility; consolidate under ops CLI."
+      "notes": "Diagnostic utility; consolidate under ops CLI.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_diagnostic",
+      "source_path": "src/bin/hsm_diagnostic.rs"
     },
     {
       "file": "hsm_dream_snapshot_dedupe.rs",
       "target": "ops",
-      "notes": "One-shot ledgered dedupe of duplicate dream routing snapshot memory rows; every delete flows through the memory-entry trigger and a governance receipt. Consolidate under the ops CLI."
+      "notes": "One-shot ledgered dedupe of duplicate dream routing snapshot memory rows; every delete flows through the memory-entry trigger and a governance receipt. Consolidate under the ops CLI.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_dream_snapshot_dedupe",
+      "source_path": "src/bin/hsm_dream_snapshot_dedupe.rs"
     },
     {
       "file": "hsm_eval.rs",
       "target": "eval",
-      "notes": "Canonical eval runner."
+      "notes": "Canonical eval runner.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-eval",
+      "source_path": "src/bin/hsm_eval.rs"
     },
     {
       "file": "hsm_full_blend_gate.rs",
       "target": "eval",
-      "notes": "Production Postgres retrieval gate over the pooled LongMemEval corpus."
+      "notes": "Production Postgres retrieval gate over the pooled LongMemEval corpus.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_full_blend_gate",
+      "source_path": "src/bin/hsm_full_blend_gate.rs"
     },
     {
       "file": "hsm_golden.rs",
       "target": "eval",
-      "notes": "Feature-gated golden eval; keep under eval family."
+      "notes": "Feature-gated golden eval; keep under eval family.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_golden",
+      "source_path": "src/bin/hsm_golden.rs"
     },
     {
       "file": "hsm_hil_eval.rs",
       "target": "eval",
-      "notes": "HIL eval runner."
+      "notes": "HIL eval runner.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-hil-eval",
+      "source_path": "src/bin/hsm_hil_eval.rs"
     },
     {
       "file": "hsm_hygiene.rs",
       "target": "ops",
-      "notes": "Explicit review workflow for instruction-hygiene proposals."
+      "notes": "Explicit review workflow for instruction-hygiene proposals.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_hygiene",
+      "source_path": "src/bin/hsm_hygiene.rs"
     },
     {
       "file": "hsm_inbox_draft.rs",
       "target": "ops",
-      "notes": "Inbox drafting protocol adapter; model execution enters RuntimeSession::HeadlessCli and cannot author Company task settlement."
+      "notes": "Inbox drafting protocol adapter; model execution enters RuntimeSession::HeadlessCli and cannot author Company task settlement.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_inbox_draft",
+      "source_path": "src/bin/hsm_inbox_draft.rs"
     },
     {
       "file": "hsm_inbox_ingest.rs",
       "target": "ops",
-      "notes": "Optional IMAP inbox ingestion adapter; keep as an explicitly feature-gated operator integration until mailbox control-plane consolidation."
+      "notes": "Optional IMAP inbox ingestion adapter; keep as an explicitly feature-gated operator integration until mailbox control-plane consolidation.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_inbox_ingest",
+      "source_path": "src/bin/hsm_inbox_ingest.rs"
     },
     {
       "file": "hsm_longmemeval.rs",
       "target": "eval",
-      "notes": "LongMemEval runner."
+      "notes": "LongMemEval runner.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-longmemeval",
+      "source_path": "src/bin/hsm_longmemeval.rs"
     },
     {
       "file": "hsm_longmemeval_agent_chat.rs",
       "target": "eval",
-      "notes": "AgentChat LongMemEval runner."
+      "notes": "AgentChat LongMemEval runner.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-longmemeval-agent-chat",
+      "source_path": "src/bin/hsm_longmemeval_agent_chat.rs"
     },
     {
       "file": "hsm_memory_embed_backfill.rs",
       "target": "ops",
-      "notes": "Read-then-update backfill of missing memory embedding vectors through the configured embed backend; never touches admission, quarantine, or lineage. Consolidate under the ops CLI."
+      "notes": "Read-then-update backfill of missing memory embedding vectors through the configured embed backend; never touches admission, quarantine, or lineage. Consolidate under the ops CLI.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_memory_embed_backfill",
+      "source_path": "src/bin/hsm_memory_embed_backfill.rs"
     },
     {
       "file": "hsm_meta_harness.rs",
       "target": "eval",
-      "notes": "Meta-harness runner."
+      "notes": "Meta-harness runner.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_meta_harness",
+      "source_path": "src/bin/hsm_meta_harness.rs"
     },
     {
       "file": "hsm_native_eval.rs",
       "target": "eval",
-      "notes": "Native eval runner."
+      "notes": "Native eval runner.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-native-eval",
+      "source_path": "src/bin/hsm_native_eval.rs"
     },
     {
       "file": "hsm_otel_ledger_backfill.rs",
       "target": "ops",
-      "notes": "Feature-gated (otlp-telemetry) one-shot, read-only ledger-to-OTLP span backfill with deterministic ids, so re-runs are idempotent. Consolidate under the ops CLI."
+      "notes": "Feature-gated (otlp-telemetry) one-shot, read-only ledger-to-OTLP span backfill with deterministic ids, so re-runs are idempotent. Consolidate under the ops CLI.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_otel_ledger_backfill",
+      "source_path": "src/bin/hsm_otel_ledger_backfill.rs"
     },
     {
       "file": "hsm_outer_loop.rs",
       "target": "eval",
-      "notes": "Outer-loop eval/proposal runner."
+      "notes": "Outer-loop eval/proposal runner.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_outer_loop",
+      "source_path": "src/bin/hsm_outer_loop.rs"
     },
     {
       "file": "hsm_skills.rs",
       "target": "ops",
-      "notes": "Skill management utility."
+      "notes": "Skill management utility.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_skills",
+      "source_path": "src/bin/hsm_skills.rs"
     },
     {
       "file": "hsm_trace2skill.rs",
       "target": "ops",
-      "notes": "Trace-to-skill utility; may move to research/ops boundary."
+      "notes": "Trace-to-skill utility; may move to research/ops boundary.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_trace2skill",
+      "source_path": "src/bin/hsm_trace2skill.rs"
     },
     {
       "file": "hsm_transcript_indexer.rs",
       "target": "ops",
-      "notes": "Transcript indexer utility."
+      "notes": "Transcript indexer utility.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm-transcript-indexer",
+      "source_path": "src/bin/hsm_transcript_indexer.rs"
     },
     {
       "file": "hsm_vcs_broker.rs",
       "target": "daemon",
-      "notes": "Canonical governed VCS mutation broker adapter; remains outside the agent kernel."
+      "notes": "Canonical governed VCS mutation broker adapter; remains outside the agent kernel.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_vcs_broker",
+      "source_path": "src/bin/hsm_vcs_broker.rs"
     },
     {
       "file": "hsm_vcs_broker_probe.rs",
       "target": "ops",
-      "notes": "Installed-broker diagnostic probe; consolidate under the operator CLI."
+      "notes": "Installed-broker diagnostic probe; consolidate under the operator CLI.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_vcs_broker_probe",
+      "source_path": "src/bin/hsm_vcs_broker_probe.rs"
     },
     {
       "file": "hsm_vcs_broker_supervisor.rs",
       "target": "daemon",
-      "notes": "VCS broker lifecycle supervisor adapter; retain with the broker until daemon consolidation."
+      "notes": "VCS broker lifecycle supervisor adapter; retain with the broker until daemon consolidation.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_vcs_broker_supervisor",
+      "source_path": "src/bin/hsm_vcs_broker_supervisor.rs"
     },
     {
       "file": "hsm_workspace_clone_bench.rs",
       "target": "eval",
-      "notes": "Workspace clone benchmark; retain in the evaluation family and never expose as a product entrypoint."
+      "notes": "Workspace clone benchmark; retain in the evaluation family and never expose as a product entrypoint.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_workspace_clone_bench",
+      "source_path": "src/bin/hsm_workspace_clone_bench.rs"
     },
     {
       "file": "integration_test.rs",
       "target": "consolidate",
       "notes": "Move to tests or smoke scripts.",
       "retirement_gate": "hsm-th1.7",
-      "retire_by": "2027-09-30"
+      "retire_by": "2027-09-30",
+      "package": "hyper-stigmergy",
+      "cargo_target": "integration_test",
+      "source_path": "src/bin/integration_test.rs"
     },
     {
       "file": "investigate.rs",
       "target": "consolidate",
       "notes": "Investigation helper; merge into ops CLI or scripts.",
       "retirement_gate": "hsm-th1.7",
-      "retire_by": "2027-09-30"
+      "retire_by": "2027-09-30",
+      "package": "hyper-stigmergy",
+      "cargo_target": "investigate",
+      "source_path": "src/bin/investigate.rs"
     },
     {
       "file": "kb_builder.rs",
       "target": "ops",
-      "notes": "Knowledge-base builder utility."
+      "notes": "Knowledge-base builder utility.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "kb_builder",
+      "source_path": "src/bin/kb_builder.rs"
     },
     {
       "file": "ouroboros_gate.rs",
       "target": "ops",
-      "notes": "Policy gate utility."
+      "notes": "Policy gate utility.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "ouroboros_gate",
+      "source_path": "src/bin/ouroboros_gate.rs"
     },
     {
       "file": "runtime_baseline.rs",
       "target": "eval",
-      "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint."
+      "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "runtime_baseline",
+      "source_path": "src/bin/runtime_baseline.rs"
     },
     {
       "file": "runtime_promotion_compare.rs",
       "target": "eval",
-      "notes": "Fail-closed comparator over the paired artifacts runtime_baseline.rs emits; same eval family as its producer and never a product entrypoint."
+      "notes": "Fail-closed comparator over the paired artifacts runtime_baseline.rs emits; same eval family as its producer and never a product entrypoint.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "runtime_promotion_compare",
+      "source_path": "src/bin/runtime_promotion_compare.rs"
     },
     {
       "file": "teamd.rs",
       "target": "daemon",
-      "notes": "Team daemon candidate for daemon consolidation."
+      "notes": "Team daemon candidate for daemon consolidation.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "teamd",
+      "source_path": "src/bin/teamd.rs"
     },
     {
       "file": "tui_codex_demo.rs",
       "target": "demo",
-      "notes": "Demo binary; move to examples or demo subcommand."
+      "notes": "Demo binary; move to examples or demo subcommand.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "tui_codex_demo",
+      "source_path": "src/bin/tui_codex_demo.rs"
+    },
+    {
+      "package": "company-os-core",
+      "cargo_target": "company-os-command-registry",
+      "source_path": "crates/company-os-core/src/bin/company_os_command_registry.rs",
+      "file": "company_os_command_registry.rs",
+      "target": "ops",
+      "notes": "Typed Company OS command registry operator entrypoint owned by company-os-core."
+    },
+    {
+      "package": "company-os-core",
+      "cargo_target": "company-os-workflow-benchmark",
+      "source_path": "bench/workload.rs",
+      "file": "workload.rs",
+      "target": "eval",
+      "notes": "Company OS workflow workload benchmark; remains an evaluation entrypoint."
+    },
+    {
+      "package": "company-os-command-runner",
+      "cargo_target": "company-os-command-runner",
+      "source_path": "crates/company-os-command-runner/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Typed command execution utility; transport and authority remain governed by Company OS contracts."
+    },
+    {
+      "package": "company-os-credentials",
+      "cargo_target": "company-os-credentials",
+      "source_path": "crates/company-os-credentials/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Operator credential store utility; does not introduce an independent runtime loop."
+    },
+    {
+      "package": "company-os-db-cli",
+      "cargo_target": "company-os-db",
+      "source_path": "crates/company-os-db-cli/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Typed database backup and maintenance CLI owning private artifact filesystem checks."
+    },
+    {
+      "package": "company-os-provider-broker-cli",
+      "cargo_target": "company-os-provider-broker-cli",
+      "source_path": "crates/company-os-provider-broker-cli/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Provider broker operator CLI; retains the admitted capability and provider boundary."
+    },
+    {
+      "package": "company-os-provider-evidence-cli",
+      "cargo_target": "company-os-provider-evidence",
+      "source_path": "crates/company-os-provider-evidence-cli/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Provider readiness/evidence CLI; observational evidence remains separate from dispatch authority."
+    },
+    {
+      "package": "company-os-pack-cli",
+      "cargo_target": "company-os",
+      "source_path": "crates/company-os-pack-cli/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Typed pack installation and validation operator command."
+    },
+    {
+      "package": "companyos-device",
+      "cargo_target": "companyos",
+      "source_path": "crates/companyos-device/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Authenticated local Company OS device and identity CLI; host membership remains authoritative."
+    },
+    {
+      "package": "companyos-device",
+      "cargo_target": "companyos-daemon",
+      "source_path": "crates/companyos-device/src/daemon_main.rs",
+      "file": "daemon_main.rs",
+      "target": "daemon",
+      "notes": "Local device identity/session companion daemon; separate from the Company OS runtime kernel."
+    },
+    {
+      "package": "companyos-ida-broker",
+      "cargo_target": "companyos-ida-broker",
+      "source_path": "crates/companyos-ida-broker/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "IDA integration broker entrypoint; no independent Company OS agent runtime authority."
+    },
+    {
+      "package": "hsm-compaction-window-bench",
+      "cargo_target": "hsm-compaction-window-bench",
+      "source_path": "crates/hsm-compaction-window-bench/src/main.rs",
+      "file": "main.rs",
+      "target": "eval",
+      "notes": "Compaction window benchmark over the existing agent kernel contracts."
     }
   ],
   "retired_binaries": [

@@ -34,6 +34,38 @@ test('mutation authorization inventory proves the executable runtime boundary', 
   assert.ok(inventory.summary.central_admission_guarded > 0)
 })
 
+test('inventory resolves local route constants and qualified child handlers', () => {
+  const result = runInventory(root, ['--all'])
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  const inventory = JSON.parse(result.stdout)
+  const base = '/api/company/companies/:company_id/human-access/outside-agents'
+  const register = inventory.routes.find((row) => row.path === `${base}/clients`)
+  assert.ok(register, 'served outside-agent client route must retain its tenant prefix')
+  assert.equal(register.handler_file, 'src/company_os/outside_agents/clients.rs')
+  const revoke = inventory.routes.find((row) => row.path === `${base}/grants/:grant_id/revoke`)
+  assert.equal(revoke?.handler_file, 'src/company_os/outside_agents/consent.rs')
+  assert.equal(register.route_scope, 'company_os:policy')
+})
+
+test('inventory resolves the runtime template scope before broader sibling scope rules', () => {
+  const result = runInventory(root, ['--all'])
+  const inventory = JSON.parse(result.stdout)
+  const application = inventory.routes.find((row) =>
+    row.path === '/api/company/companies/:company_id/extensions/applications' && row.method === 'POST')
+  assert.equal(application?.route_scope, 'company_os:tools')
+  const siblings = inventory.routes.filter((row) => row.path.includes('/extensions/')
+    && !row.path.endsWith('/applications'))
+  assert.ok(siblings.length > 0)
+  assert.ok(siblings.every((row) => row.route_scope === 'company_os:policy'))
+})
+
+test('inventory follows OpenUI delegation to the parent Surface authorization', () => {
+  const result = runInventory()
+  const inventory = JSON.parse(result.stdout)
+  assert.ok(!inventory.classification_errors.some((error) => error.includes('/openui handle')),
+    'a child using super::* must reach the parent handlers that own its writes')
+})
+
 // A gate that only ever passes proves nothing. Each case below reproduces a real weakening of the
 // runtime against an isolated copy of the tree and requires the gate to fail closed.
 const FIXTURE_PATHS = [
@@ -78,6 +110,116 @@ function assertGateRejects(fixture, expected) {
     `expected an error mentioning ${JSON.stringify(expected)}, got ${JSON.stringify(errors)}`,
   )
 }
+
+test('outside-agent routes cannot borrow an unrelated same-named handler', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/outside_agents.rs', (source) =>
+      source.replace('post(clients::register)', 'post(unregistered::register)'))
+    assertGateRejects(fixture, '/outside-agents/clients')
+  })
+})
+
+test('outside-agent special authority fails when its reachable bridge verifier is removed', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/outside_agents.rs', (source) =>
+      source.replace('verify_principal_token_read_only_tx(tx, company, token)',
+        'unverified_bridge_principal(tx, company, token)'))
+    assertGateRejects(fixture, 'authenticate')
+  })
+})
+
+test('outside-agent human consent cannot lose its protected authority row lock', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('migrations/20261012020000__outside_agent_consent.sql', (source) =>
+      source.replace('FOR SHARE OF m,h,a,d', ''))
+    assertGateRejects(fixture, 'company_outside_agent_human_authority')
+  })
+})
+
+test('outside-agent grant liveness cannot discard the sealed human authority epoch', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('migrations/20261012020000__outside_agent_consent.sql', (source) =>
+      source.replace('AND he.epoch=g.human_identity_epoch', ''))
+    assertGateRejects(fixture, 'company_outside_agent_grant_is_live')
+  })
+})
+
+test('outside-agent code exchange must retain real PKCE and the action mode allowlist', () => {
+  withFixture(({ fixture, patch }) => {
+    const restore = patch('src/company_os/outside_agents/credentials.rs', (source) =>
+      source.replace('URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge',
+        'true'))
+    assertGateRejects(fixture, 'verify_pkce')
+    restore()
+    patch('src/company_os/outside_agents/credentials.rs', (source) =>
+      source.replace('mode == "manage_chats"', 'true'))
+    assertGateRejects(fixture, 'tool_allowed')
+  })
+})
+
+test('CLI grant proof uses the newest SQL issuer definition rather than historical lock text', () => {
+  withFixture(({ fixture, patch }) => {
+    // The older issuer remains in the migration history. It must not lend its
+    // lock to a weaker replacement that the runtime actually installs last.
+    patch('migrations/20261002010000__cli_refresh_token_purpose.sql', (source) =>
+      source.replace('FOR UPDATE OF device_auth, membership;', ';'))
+    assertGateRejects(fixture, 'company_human_cli_session_issue')
+  })
+})
+
+test('MCP credential issuance cannot lose its active session lock or actor hash binding', () => {
+  withFixture(({ fixture, patch }) => {
+    const restore = patch('src/company_os/cli_auth.rs', (source) =>
+      source.slice(0, source.indexOf('async fn issue_mcp_credential('))
+      + source.slice(source.indexOf('async fn issue_mcp_credential(')).replace(
+        'lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?;',
+        'unlocked_cli_session(&mut tx, body.company_id, agent_id).await?;'))
+    assertGateRejects(fixture, '/cli-auth/mcp-credential')
+    restore()
+    patch('migrations/20261002010000__cli_refresh_token_purpose.sql', (source) =>
+      source.slice(0, source.indexOf('CREATE OR REPLACE FUNCTION public.company_cli_bind_refresh_actor('))
+      + source.slice(source.indexOf('CREATE OR REPLACE FUNCTION public.company_cli_bind_refresh_actor('))
+        .replace("(token.principal_kind = 'company_agent' AND agent.name = p_actor)",
+          "(token.principal_kind = 'company_agent')"))
+    assertGateRejects(fixture, 'company_cli_bind_refresh_actor')
+  })
+})
+
+test('application invocation must retain token-bound company and state transaction authority', () => {
+  withFixture(({ fixture, patch }) => {
+    const restore = patch('src/company_os/extension_transport.rs', (source) =>
+      source.replace('invocation.token.company_id != self.company_id', 'false'))
+    assertGateRejects(fixture, '/extensions/applications')
+    restore()
+    patch('src/company_os/extension_state.rs', (source) =>
+      source.replace('verify_capability_token_tx(tx, extension_row_id, context, token, Utc::now()).await?;',
+        'unverified_state_token(tx, extension_row_id, context, token, Utc::now()).await?;'))
+    assertGateRejects(fixture, 'authorize_state_tx')
+  })
+})
+
+test('application invocation cannot discard resource authority or its refusal receipt', () => {
+  withFixture(({ fixture, patch }) => {
+    const restore = patch('src/company_os/extension_state.rs', (source) =>
+      source.slice(0, source.indexOf('async fn authorize_state_tx('))
+      + source.slice(source.indexOf('async fn authorize_state_tx(')).replace(
+        'require_token_resource(token, required_capability, effect, resource)?;',
+        'unchecked_state_resource(token, required_capability, effect, resource)?;'))
+    assertGateRejects(fixture, 'authorize_state_tx')
+    restore()
+    patch('src/company_os/extension_transport.rs', (source) =>
+      source.replaceAll('extension_application_refused', 'unreceipted_application_refusal'))
+    assertGateRejects(fixture, 'extension_application_refused')
+  })
+})
+
+test('application route cannot silently reacquire a central handler lifetime lock', () => {
+  withFixture(({ fixture, patch }) => {
+    patch(ADMISSION_PATH, (source) => source.replace(
+      '    MutationRoutePattern::template("/api/company/companies/*/extensions/applications"),\n', ''))
+    assertGateRejects(fixture, 'lock lifetime regressed')
+  })
+})
 
 test('memory candidate publication cannot retain handler-owned status without its transaction guard', () => {
   withFixture(({ fixture, patch }) => {

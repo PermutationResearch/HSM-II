@@ -10,8 +10,24 @@ export function openuiFrameDocument(renderer: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1"></head><body>
 <div id="openui-root"></div><script>${script}</script><script>
 const root = document.getElementById('openui-root');
+let state = {};
+let documentVersion;
 window.addEventListener('message', event => {
-  if (event.source !== parent || event.data?.type !== 'company-os:openui-render') return;
+  if (event.source !== parent) return;
+  if (event.data?.type === 'company-os:openui-compiled') {
+    try {
+      documentVersion = event.data.document;
+      state = event.data.state ?? state;
+      const render = () => window.CompanyOpenUI.renderCompiled(root, documentVersion, {
+        state,
+        onState: next => { state = next; render(); parent.postMessage({type:'company-os:openui-state', state}, '*'); },
+        onSubmit: event.data.canSubmit ? input => parent.postMessage({type:'company-os:openui-submit', ...input}, '*') : undefined,
+      });
+      render();
+    } catch { root.textContent = 'Visual unavailable. View the source below.'; }
+    return;
+  }
+  if (event.data?.type !== 'company-os:openui-render') return;
   if (typeof event.data.response !== 'string' || new TextEncoder().encode(event.data.response).length > ${OPENUI_MAX_SOURCE_BYTES}) return;
   window.CompanyOpenUI.render(root, event.data.response, {isStreaming: event.data.isStreaming === true});
 });

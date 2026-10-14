@@ -1,0 +1,21 @@
+{
+  "/private/tmp/tiered-world-call-review/src/company_os/agent_oversight.rs": "761dca6c3f9460fb49ed7a68e29a94176318e71e5124b50cc9152f0a417cba9c",
+  "/private/tmp/tiered-world-call-review/src/company_os/agent_runs.rs": "12ef0dfbf2ab93b57923e856d9ad06fa7124e5a4c53044bfabf517511db00ae0",
+  "/private/tmp/tiered-world-call-review/src/company_os/agents.rs": "0516760dd29158a427df21085959313616c5cb0af930209a8060bf8ad51d7c67",
+  "/private/tmp/tiered-world-call-review/src/company_os/external_adapter.rs": "bd84ad3124b2692d7a1a8347925d13080fd087193f3b13449bdbeb03775ebe44",
+  "/private/tmp/tiered-world-call-review/src/company_os/external_adapter/pi_durable.rs": "bc6a17d864b695409e2f15f8647761a5f963d03998699b6f8d0e5ceb3b997373",
+  "/private/tmp/tiered-world-call-review/src/company_os/external_adapter/pi_durable/approval_pause.rs": "b7efb20058decfcbf832be58aef58c6f1d537c38bb1d9e7b151d34c44b63f75f",
+  "/private/tmp/tiered-world-call-review/src/company_os/http_worker/external_dispatch.rs": "a38058fcce53cc2146ace5ebc61da669342c47f19e9e597cb9086a9b9f45fdb1",
+  "/private/tmp/tiered-world-call-review/src/company_os/run_capability_actions.rs": "59c75515197d2289e2099e4ad3606e716b0bb7b8f9f2f35303f0e06cb773dc55",
+  "/private/tmp/tiered-world-call-review/src/company_os/run_capability_actions/identity.rs": "2925283d9c811377747b609a2eb0bc65f4b668ae7ddf458cb2697015c02c8a34",
+  "/private/tmp/tiered-world-call-review/src/company_os/tool_call_approvals.rs": "8d851a9cbb4946ae44ea4a219f7bb5fff82014b81906ba830184ae60b85d21f0",
+  "/private/tmp/tiered-world-call-review/src/company_os/tool_call_approvals/authority.rs": "5284c8832b3730c16ad5bbeaa1e9272a475c94085e7661b9483cf044d2f58449",
+  "/private/tmp/tiered-world-call-review/src/company_os/world_http.rs": "bd648d5280a1c9ff84b1b459201c7ee6ad6deb172d90079a3a7067c8b59bb7b1",
+  "/private/tmp/tiered-world-call-review/src/company_os/world_http/approvals.rs": "06d40de899a59ef64d62b8f171546d113d36d9ad296c4e6a31ae72426d272549",
+  "/private/tmp/tiered-world-call-review/src/company_os/world_http/grants.rs": "331eb79a81734f8bb6b27408d2829791e5b7543f66f6b5ac186538aa52e232f6",
+  "/private/tmp/tiered-world-call-review/tests/world_grants_http.rs": "ff251bb378ba37ef44d4efcda7b2ffc744e9b34fc852d0e936ec23ea55c1d5e7",
+  "/private/tmp/tiered-world-call-review/tests/world_grants_http/grant_issuer.rs": "56463f0651682f04cfc5c7826124963c6260084816082ff8d089d4ccbb1956ab",
+  "/private/tmp/tiered-world-call-review/tests/world_grants_http/pi_admission.rs": "be2c8e822807b3a4a26bfa777e3947f2af3864e7d1e6da5d05b84de82f4c24bc",
+  "/private/tmp/tiered-world-call-review/tests/world_grants_http/pi_runtime.rs": "220e8e211ee3857efb112bad73f448fa75f8b329ae5ca9f048ef528524155de1",
+  "/private/tmp/world-pi-http-harness/Cargo.toml": "b75471cfe3b20377528f48a6f5d3d3640999a2ab1e8092f06084dac0e85f8bdb"
+}

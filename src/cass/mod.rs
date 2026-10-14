@@ -207,8 +207,6 @@ impl CASS {
             self.semantic_graph.boost_skill(skill_id);
         }
     }
-
-
 }
 
 /// A skill match with semantic scoring
@@ -240,7 +238,6 @@ pub struct RelatedSkill {
 pub(crate) fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
 }
-
 
 #[cfg(test)]
 mod tests {

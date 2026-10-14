@@ -14,18 +14,24 @@ replay after compaction. MCP adapters list and publish through the same API.
 Trusted extensions can publish only with the explicit `ui:surface:publish`
 grant and a signed manifest declaration. Zeron supports linked task/run open
 requests and linked-task split requests; separate local host grants and an
-operator click are required. The database-backed denial, restart, compaction,
-and resume scenarios have not run in this environment.
+operator click are required. An isolated local PostgreSQL proof applies the
+migration chain and verifies tenant-filtered reads, cross-tenant write denial,
+append-only events, latest-document compaction snapshots, actor attribution,
+and retained idempotency results. Reproduce it with
+`bash scripts/company-os-gateway-postgres-schema-e2e.sh`; the Surface proof is
+in `tests/fixtures/company_os_surface_runtime_live_e2e.sql`. Application restart, authenticated
+multi-principal stream convergence and revocation, and end-to-end AgentChat
+resume through policy and receipt recording remain open.
 
 Current gate boundaries:
 
 | Gate | State | Remaining evidence or work |
 |---|---|---|
 | 0. Contract | Implemented in code | Run the same persisted fixture through Rust, Zeron, and Console runtime validators. |
-| 1. Durable host | Implemented in code | Apply migration to a test database; verify tenant denial, restart persistence, replay, and stale revision conflict. |
+| 1. Durable host | Implemented; isolated PostgreSQL proof passed | Verify application restart persistence, endpoint replay, and stale revision conflicts through the Company OS runtime. |
 | 2. Read-only clients | Implemented in code | Exercise both clients against the persisted fixture and verify approval references cannot decide approvals. |
 | 3. Interaction | Partial | Console submit queues and requests AgentChat obtain; verify one-delivery behavior and the resulting policy/approval/receipt path against a live database/runtime. `surface.change` is recorded as an event; it does not mutate the document. |
-| 4. Collaboration | Implemented in code | Authenticated replay, per-company compaction watermarks, latest-document snapshots, and persistent idempotency results are present. Verify migration execution, two-principal convergence, and revoked-stream termination against a live database. |
+| 4. Collaboration | Implemented; isolated compaction proof passed | Authenticated replay, per-company compaction watermarks, latest-document snapshots, and persistent idempotency results are present. Verify two-principal stream convergence and revoked-stream termination through the Company OS runtime. |
 | 5. Ecosystem | Implemented in code | MCP list/publish, signed-manifest extension publication, and capability-checked Zeron open/split requests are present. Verify extension quota/provenance and workspace grant denials against a live database and desktop session; a second harness adapter remains follow-on work. |
 
 Keep `NEXT_PUBLIC_COMPANY_SURFACES=1` and `HSM_COMPANY_SURFACES=1` disabled

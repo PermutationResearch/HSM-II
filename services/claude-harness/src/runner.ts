@@ -12,7 +12,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as readline from 'node:readline';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -126,9 +126,7 @@ export type SessionHistoryRecord = {
   events: CompletionEvent[];
 };
 
-const SESSION_DIR = resolve(
-  process.env['HSM_CLAUDE_HARNESS_SESSION_DIR']?.trim() || '.hsmii/claude-harness-sessions',
-);
+import { SESSION_DIR, assertNoLegacySession, saveSessionRecord } from './session_storage.js';
 
 function sanitizeTaskKey(taskId: string): string {
   return taskId
@@ -146,12 +144,12 @@ async function loadSession(taskId: string): Promise<SessionHistoryRecord> {
   try {
     const raw = await readFile(path, 'utf8');
     const parsed = JSON.parse(raw) as SessionHistoryRecord;
-    if (parsed && parsed.task_id === taskId) {
-      return parsed;
-    }
-  } catch {
-    // Ignore and return new session skeleton.
+    if (!parsed || parsed.task_id !== taskId) throw new Error(`Session identity mismatch at ${path}; existing history was preserved.`);
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  assertNoLegacySession(`${sanitizeTaskKey(taskId)}.json`);
   return {
     task_id: taskId,
     updated_at: new Date().toISOString(),
@@ -163,10 +161,8 @@ async function loadSession(taskId: string): Promise<SessionHistoryRecord> {
 }
 
 async function saveSession(session: SessionHistoryRecord): Promise<void> {
-  await mkdir(SESSION_DIR, { recursive: true });
   session.updated_at = new Date().toISOString();
-  const path = sessionPath(session.task_id);
-  await writeFile(path, JSON.stringify(session, null, 2), 'utf8');
+  await saveSessionRecord(`${sanitizeTaskKey(session.task_id)}.json`, session);
 }
 
 export async function getSessionHistory(taskId: string): Promise<SessionHistoryRecord> {

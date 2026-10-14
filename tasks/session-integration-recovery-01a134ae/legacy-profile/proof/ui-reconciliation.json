@@ -1,0 +1,21 @@
+{
+  "status": "private_ui_reconciliation_in_progress_uncompiled_unexecuted",
+  "native_source": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/migrations/20261013110000__desktop_ui_state_recovery.sql",
+  "native_sha384": "8724a29ea57bcc4b01935d8ede30631b3f22634b7053286c6abf3c1cb9a90b21165a4533b222f6185cfce8f38d07994e",
+  "canonical_ui_copied_exactly": true,
+  "override_versions": [
+    20261005020000,
+    20261007150000,
+    20261008030000,
+    20261011010000
+  ],
+  "override_registry_sha384": "baf5ff83c61666e0810d063196093d353a4f75b36303dd4ddace3c6a74086414ad9622bb031a1bd2feefc70d0f800333",
+  "canonical_count": 543,
+  "selected_count": 544,
+  "baseline493_pending": 51,
+  "approved494_pending": 50,
+  "publication_input_count": 552,
+  "checks": "each new profile copy includes one Native create/template block plus exact shared strict catalog checker with singleton table list",
+  "operating_actions": false,
+  "compiler_started": false
+}

@@ -170,6 +170,8 @@ async def _agent_turn(
     import evaluate_turn
     import kpi_verifier
 
+    host_model_binding = evaluate_turn.resolve_host_model_binding(request.get("host_model_binding"))
+
     api_base = str(request["api_base"]).rstrip("/")
     console_base = str(request.get("console_base") or "http://127.0.0.1:3050").rstrip("/")
     evaluate_turn.HSM_BASE = api_base
@@ -190,7 +192,8 @@ async def _agent_turn(
         "at": datetime.now(timezone.utc).isoformat(),
     }
     lines, elapsed = await evaluate_turn.stream_turn(
-        client, task_id, persona, company_id, prompt, [caller_meta]
+        client, task_id, persona, company_id, prompt, [caller_meta],
+        host_model_binding=host_model_binding,
     )
     observed, extra_elapsed = await evaluate_turn.observe_pending_worker_completion(
         client, company_id, task_id, lines
@@ -210,18 +213,27 @@ async def _agent_turn(
     scorer_kpis.setdefault("judge_expected", fixture.get("expected", ""))
     scorer_kpis.setdefault("judge_rubric", fixture.get("judge_rubric", ""))
     scorer_kpis.setdefault("judge_min_score", 0.7)
-    kpi_score = await kpi_verifier.verify_kpis(
-        client=client,
-        api_base=api_base,
-        company_id=company_id,
-        run_start_ts=started,
-        ndjson_lines=lines,
-        scorer="composite",
-        kpis=scorer_kpis,
-    )
+    if metrics.get("execution_rejected"):
+        kpi_score = 0.0
+    else:
+        kpi_score = await kpi_verifier.verify_kpis(
+            client=client,
+            api_base=api_base,
+            company_id=company_id,
+            run_start_ts=started,
+            ndjson_lines=lines,
+            scorer="composite",
+            kpis=scorer_kpis,
+        )
     metrics["kpi_score"] = round(kpi_score, 3)
-    metrics["kpi_evidence"] = json.loads(json.dumps(kpi_verifier.LAST_SCORER_EVIDENCE))
-    metrics["judge_provenance"] = json.loads(json.dumps(kpi_verifier.LAST_JUDGE_PROVENANCE))
+    metrics["kpi_evidence"] = (
+        [] if metrics.get("execution_rejected")
+        else json.loads(json.dumps(kpi_verifier.LAST_SCORER_EVIDENCE))
+    )
+    metrics["judge_provenance"] = (
+        {} if metrics.get("execution_rejected")
+        else json.loads(json.dumps(kpi_verifier.LAST_JUDGE_PROVENANCE))
+    )
     metrics["reply"] = company_reply(lines)
     process_weight = float(fixture.get("process_weight", 0.35))
     kpi_weight = float(fixture.get("kpi_weight", 0.65))

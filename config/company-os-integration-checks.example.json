@@ -1,0 +1,19 @@
+{
+  "checks": [
+    {
+      "name": "Rust library compiles",
+      "kind": "build",
+      "argv": ["bash", "scripts/cargo-reliable.sh", "check", "--lib"]
+    },
+    {
+      "name": "Company Console types agree",
+      "kind": "build",
+      "argv": ["node", "web/company-console/node_modules/typescript/bin/tsc", "--noEmit", "--project", "web/company-console/tsconfig.json"]
+    },
+    {
+      "name": "Company OS sacred loops",
+      "kind": "runtime",
+      "argv": ["bash", "scripts/company-os-sacred-loops.sh"]
+    }
+  ]
+}

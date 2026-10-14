@@ -11,6 +11,7 @@ REAL_TOOLCHAIN_RUSTC="$(rustup which rustc 2>/dev/null || true)"
 REAL_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 REAL_CLAUDE_ACP_LIB="$(find "$HOME/.npm/_npx" -path '*/node_modules/@agentclientprotocol/claude-agent-acp/dist/lib.js' -type f 2>/dev/null | head -1 || true)"
 TEST_TMP="$(mktemp -d)"
+TEST_TMP="$(cd "$TEST_TMP" && pwd -P)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 TEST_COMMAND_RECEIPTS="$TEST_TMP/command-receipts"
 
@@ -203,6 +204,11 @@ printf 'claude_code_oauth=%s anthropic_auth=%s\n' \
 printf 'omp_agent=%s codex_home=%s\n' \
   "${PI_CODING_AGENT_DIR:-absent}" "${CODEX_HOME:-absent}"
 printf 'omp_pwd=%s\n' "$PWD"
+if [[ "$(basename -- "$0")" == "omp" && -d "${PI_CODING_AGENT_DIR:-/nonexistent}/sessions" ]]; then
+  history="$(cd "${PI_CODING_AGENT_DIR}/sessions" && pwd -P)/test-session.jsonl"
+  printf '%s\n' '{"type":"test","output":"intermediate OMP evidence"}' >>"$history"
+  printf 'omp_history=%s\n' "$history"
+fi
 omp_mcp=absent
 if [[ "$(basename -- "$0")" == "omp" && -f "${PI_CODING_AGENT_DIR:-/nonexistent}/mcp.json" ]]; then
   omp_mcp=invalid
@@ -350,6 +356,8 @@ else:
 PY
 printf 'pi_args=%s\npi_agent=%s\npi_home=%s\npi_pwd=%s\n' \
   "$*" "${PI_CODING_AGENT_DIR:-absent}" "${HOME:-absent}" "$PWD"
+printf '%s\n' '{"type":"test","output":"intermediate Pi evidence"}' >>"$session"
+printf 'pi_history=%s\n' "$session"
 EOF
 chmod +x "$TEST_TMP/bin/pi"
 cat >"$TEST_TMP/bin/pi-acp" <<'EOF'
@@ -562,6 +570,13 @@ mcp_only_agent="$(sed -n 's/^omp_agent=\([^ ]*\) codex_home=absent$/\1/p' "$outp
   exit 1
 }
 grep -q '^omp_mcp=ok$' "$output"
+omp_history="$(sed -n 's/^omp_history=//p' "$output")"
+[[ "$omp_history" == "$TEST_TMP/home/.hsmii/company-os/sessions/$company_id/omp/"*/sessions/test-session.jsonl && -f "$omp_history" ]] || {
+  echo 'OMP transcript did not survive private-profile cleanup under the persistent user home' >&2
+  exit 1
+}
+grep -q 'intermediate OMP evidence' "$omp_history"
+omp_history_lines="$(wc -l <"$omp_history")"
 # OMP (a Bun executable) autoloads `.env` from its working directory into the
 # environment it hands every MCP server; the governed run starts from the
 # bridge's private launch directory, never the workspace.
@@ -665,10 +680,12 @@ env -i \
   "$BROKER" --provider omp --protocol acp
 recovered_grant="$(sed -n '1p' "$recovered_grant_fixture")"
 recovered_signature="$(sed -n '2p' "$recovered_grant_fixture")"
-"$TEST_TMP/bin/node" - "$recovered_grant" <<'JS'
+recovered_mcp_tools="$("$TEST_TMP/bin/node" - "$recovered_grant" <<'JS'
 const claims = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
 if (claims.expires_at_unix <= Math.floor(Date.now() / 1000)) process.exit(1);
+console.log(claims.mcp_tools.join(","));
 JS
+)"
 env -i \
   "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
   "PATH=$TEST_PATH" \
@@ -683,6 +700,7 @@ env -i \
   "COMPANY_OS_BROKER_MODEL=openai/gpt-5.5" \
   "COMPANY_OS_BROKER_RUN_GRANT=$recovered_grant" \
   "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=$recovered_signature" \
+  "COMPANY_OS_TEST_EXPECTED_MCP_TOOLS=$recovered_mcp_tools" \
   "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE=$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub" \
   "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1" \
   "COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=omp" \
@@ -696,6 +714,10 @@ env -i \
   >"$TEST_TMP/recovered-grant-output"
 grep -q '^adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 ' \
   "$TEST_TMP/recovered-grant-output"
+grep -q '^omp_mcp=ok$' "$TEST_TMP/recovered-grant-output" || {
+  echo 'recovered grant did not install its admitted MCP tools' >&2
+  exit 1
+}
 [[ -e "$TEST_TMP/bin/omp-launch.marker" ]]
 
 validate_grant_fixture() {
@@ -936,6 +958,11 @@ bridge_agent="$(sed -n 's/^omp_agent=\([^ ]*\) .*/\1/p' "$bridge_output")"
 # The Codex credential bridge staged the private agent directory; the MCP
 # registration must sit beside it, valid, and be gone with the bridge.
 grep -q '^omp_mcp=ok$' "$bridge_output"
+omp_bridge_history="$(sed -n 's/^omp_history=//p' "$bridge_output")"
+[[ "$omp_bridge_history" == "$omp_history" && -f "$omp_bridge_history" ]]
+[[ "$(wc -l <"$omp_bridge_history")" -gt "$omp_history_lines" ]]
+[[ "$bridge_agent" != "$mcp_only_agent" ]]
+grep -q 'intermediate OMP evidence' "$omp_history"
 grep -q "^omp_pwd=.*/company-os-omp-codex\.[A-Za-z0-9]*/launch$" "$bridge_output" || {
   echo 'expected OMP to launch from the Codex bridge launch directory:' >&2
   grep '^omp_pwd=' "$bridge_output" >&2
@@ -1234,7 +1261,7 @@ grep -q 'run capability grant signature is invalid or its claims are unusable' "
 
 run_pi_case() {
   local label="$1" selected_model="$2" expected_auth_provider="$3"
-  local pi_output pi_agent pi_home
+  local pi_output pi_agent pi_home pi_history
   pi_output="$TEST_TMP/pi-output-$label"
   env -i \
   "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
@@ -1273,11 +1300,53 @@ run_pi_case() {
   pi_home="$(sed -n 's/^pi_home=//p' "$pi_output")"
   [[ -n "$pi_home" && "$pi_home" != "$TEST_TMP/home" && ! -e "${pi_home%/home}" ]]
   grep -q '^pi_pwd=.*/launch$' "$pi_output"
+  pi_history="$(sed -n 's/^pi_history=//p' "$pi_output")"
+  [[ "$pi_history" == "$TEST_TMP/home/.hsmii/company-os/runs/$company_id/$run_id/pi/launch-"*/session.jsonl && -f "$pi_history" ]] || {
+    echo 'Pi transcript did not survive temporary credential-bridge cleanup' >&2
+    exit 1
+  }
+  grep -q 'intermediate Pi evidence' "$pi_history"
 }
 
 run_pi_case openrouter openrouter/stealth/ox-alpha none
 run_pi_case codex openai-codex/gpt-5.5 openai-codex
 run_pi_case claude anthropic/claude-opus-4-7 anthropic
+first_pi_history="$(sed -n 's/^pi_history=//p' "$TEST_TMP/pi-output-openrouter")"
+first_pi_digest="$(shasum -a 256 "$first_pi_history")"
+run_pi_case retry openrouter/stealth/ox-alpha none
+second_pi_history="$(sed -n 's/^pi_history=//p' "$TEST_TMP/pi-output-retry")"
+[[ "$first_pi_history" != "$second_pi_history" && "$first_pi_digest" == "$(shasum -a 256 "$first_pi_history")" ]]
+/usr/bin/python3 - "$TEST_TMP/home/.hsmii/company-os/runs/$company_id/$run_id" \
+  "$TEST_TMP/home/.hsmii/company-os/sessions/$company_id" <<'PY'
+import json
+import pathlib
+import stat
+import sys
+root = pathlib.Path(sys.argv[1])
+store_root = pathlib.Path(sys.argv[2])
+for path in (*root.rglob('*'), *store_root.rglob('*')):
+    if path.is_dir():
+        assert stat.S_IMODE(path.stat().st_mode) == 0o700, path
+    elif path.is_file():
+        assert path.name in ('launch.json', 'session.jsonl', 'test-session.jsonl'), path
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
+        text = path.read_text()
+        assert 'provider-secret' not in text and 'refresh-test' not in text and 'auth.json' not in text, path
+        if path.name == 'launch.json':
+            manifest = json.loads(text)
+            assert manifest['schema'] == 'company_os.provider_session_history.v1'
+            assert manifest['company_id'] == root.parent.name and manifest['run_id'] == root.name
+            store = pathlib.Path(manifest['session_store'])
+            assert store.is_relative_to(store_root / manifest['provider']), store
+            for directory in manifest['history_directories']:
+                history = path.parent / directory
+                assert history.is_dir() and history.resolve() == store / directory, history
+# Launch provenance stays distinct while every OMP launch can still find the
+# same preserved provider session after its temporary credential profile dies.
+omp_launches = list((root / 'omp').glob('launch-*/launch.json'))
+assert len(omp_launches) >= 2, 'expected separate OMP launch provenance'
+assert len({json.loads(path.read_text())['session_store'] for path in omp_launches}) == 1
+PY
 
 for missing_case in codex claude; do
   case "$missing_case" in
@@ -1401,7 +1470,7 @@ env -i \
   "HSM_COMPANY_OS_BINDING_FILE=$mcp_binding" \
   "HSM_COMPANY_API_BEARER_FILE=$mcp_bearer" \
   "$BROKER" --mcp >"$TEST_TMP/mcp-default-scope"
-grep -q "^scope=company_os_health,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_task_events,company_os_list_agent_runs,company_os_run_story,company_os_workflow_frame_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_context provider_key= company_token= audit_required=1 audit_path=$TEST_TMP/home/.hsmii/company-os/runs/$run_id.mcp.jsonl$" "$TEST_TMP/mcp-default-scope"
+grep -q "^scope=company_os_health,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_papercuts,company_os_list_papercut_occurrences,company_os_papercut,company_os_list_task_events,company_os_list_agent_runs,company_os_run_story,company_os_workflow_frame_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_context provider_key= company_token= audit_required=1 audit_path=$TEST_TMP/home/.hsmii/company-os/runs/$run_id.mcp.jsonl$" "$TEST_TMP/mcp-default-scope"
 
 # The compatibility path must resolve through the typed runner and leave an
 # immutable operation receipt, even for a secret-free readiness probe.

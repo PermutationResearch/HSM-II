@@ -1,0 +1,19 @@
+{
+  "checks": [
+    {
+      "test": "composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip",
+      "exit_code": 101,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-isolated-conversation_resize_reflows_the_live_draft_and_preserves_the_flip.log"
+    },
+    {
+      "test": "composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin",
+      "exit_code": 101,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-isolated-dock_morph_restores_skinny_height_with_a_continuous_editor_origin.log"
+    },
+    {
+      "test": "composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous",
+      "exit_code": 101,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-isolated-dock_reflow_keeps_text_growth_and_model_controls_continuous.log"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 // The inventory must walk the SERVED application, not one subtree of it.
@@ -124,12 +124,14 @@ function productionSource(source) {
   return output + source.slice(cursor)
 }
 
-function functions(source) {
+function functions(source, includeSync = false) {
   const out = new Map()
   // The optional `<...>` admits generic/lifetime parameters between the name and the
   // parameter list (`async fn f<'a>(...)`); `[^(]` keeps the match from running past
   // the `(` that `balancedSlice` below is anchored on.
-  const pattern = /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
+  const pattern = includeSync
+    ? /(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
+    : /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
   for (const match of source.matchAll(pattern)) {
     // The match ends on the parameter list's own `(`. Searching from `match.index` instead finds
     // the `(` in a `pub(crate)` qualifier, which silently parsed every `pub(crate) async fn` with
@@ -214,7 +216,7 @@ const mutationScopeRules = [
     // the runtime had one, and read `resilience/provider-observations` as SCOPE_VALIDATION
     // through the `/intelligence/` fallback when the runtime scopes it SCOPE_TASKS. A rule
     // this parser cannot see is a rule the gate silently models wrong.
-    /MutationScopeRule::(exact|prefix|contains)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*,?\s*\)/g,
+    /MutationScopeRule::(exact|prefix|contains|template)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*,?\s*\)/g,
   ),
 ].map((match) => ({
   kind: match[1],
@@ -233,6 +235,12 @@ function routeScope(path) {
   const rule = mutationScopeRules.find((candidate) => {
     if (candidate.kind === 'exact') return path === candidate.pattern
     if (candidate.kind === 'prefix') return path.startsWith(candidate.pattern)
+    if (candidate.kind === 'template') {
+      const want = candidate.pattern.split('/').filter(Boolean)
+      const got = path.split('/').filter(Boolean)
+      return want.length === got.length && want.every((segment, index) =>
+        segment === '*' ? got[index].length > 0 : segment === got[index])
+    }
     if (candidate.kind === 'company_root') {
       const suffix = path.startsWith(candidate.pattern) ? path.slice(candidate.pattern.length) : ''
       return suffix.length > 0 && !suffix.includes('/')
@@ -328,9 +336,117 @@ for (const [file, defs] of defsByFile) {
   }
 }
 
+// Rust child modules have their own namespace. Resolve explicit module paths
+// and `use super::*` before considering globally unique function names, so
+// same-named handlers cannot lend one another authorization evidence.
+const childModules = new Map()
+const parentModules = new Map()
+for (const [file, source] of sources) {
+  const children = new Map()
+  const moduleDir = ['mod.rs', 'lib.rs', 'main.rs'].includes(basename(file))
+    ? dirname(file) : file.replace(/\.rs$/, '')
+  for (const match of source.matchAll(
+    /(?:#\[path\s*=\s*"([^"]+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g,
+  )) {
+    const candidates = match[1]
+      ? [resolve(dirname(file), match[1])]
+      : [join(moduleDir, `${match[2]}.rs`), join(moduleDir, match[2], 'mod.rs')]
+    const child = candidates.find((candidate) => sources.has(candidate))
+    if (!child) continue
+    children.set(match[2], child)
+    parentModules.set(child, file)
+  }
+  childModules.set(file, children)
+}
+function resolveFunction(file, expression, seen = new Set()) {
+  const parts = expression.split('::')
+  const name = parts.pop()
+  let target = file
+  for (const part of parts) {
+    target = part === 'self' ? target
+      : part === 'super' ? parentModules.get(target)
+        : childModules.get(target)?.get(part)
+    if (!target) return undefined
+  }
+  const localKey = `${target}::${name}`
+  if (functionEntries.has(localKey)) return functionEntries.get(localKey)
+  if (parts.length > 0 || seen.has(target)) return undefined
+  seen.add(target)
+  if (/\buse\s+super::\*\s*;/.test(sources.get(target) ?? '')) {
+    const parent = parentModules.get(target)
+    if (parent) {
+      const inherited = resolveFunction(parent, name, seen)
+      if (inherited) return inherited
+    }
+  }
+  const candidates = functionRefs.get(name) ?? []
+  return candidates.length === 1 ? functionEntries.get(candidates[0]) : undefined
+}
+
+const migrationSql = readdirSync(join(root, 'migrations'))
+  .filter((name) => name.endsWith('.sql'))
+  .sort()
+  .map((name) => readFileSync(join(root, 'migrations', name), 'utf8'))
+  .join('\n')
+const latestSqlFunction = (routine) => {
+  if (!/^[a-z_][a-z0-9_]*$/.test(routine)) return undefined
+  return [...migrationSql.matchAll(new RegExp(
+    `CREATE(?: OR REPLACE)? FUNCTION (?:public\\.)?${routine}\\b[\\s\\S]*?\\$\\$([\\s\\S]*?)\\$\\$`, 'g',
+  ))].at(-1)
+}
+function reachesFunction(start, target) {
+  const pending = start ? [{ entry: start, depth: 0 }] : []
+  const seen = new Set()
+  while (pending.length > 0) {
+    const { entry, depth } = pending.pop()
+    const key = `${entry.file}::${entry.name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (key === `${target.file}::${target.name}`) return true
+    if (depth >= 12) continue
+    for (const match of entry.fn.body.matchAll(
+      /\b([a-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/g,
+    )) {
+      // Pure security checks (PKCE and tool mode allowlists) are synchronous.
+      // They can prove an explicit same-module helper, never a global namesake.
+      if (match[1] === target.name && (entry.file === target.file
+          || (/\buse\s+super::\*\s*;/.test(sources.get(entry.file) ?? '')
+            && parentModules.get(entry.file) === target.file))) return true
+      const called = resolveFunction(entry.file, match[1])
+      if (called) pending.push({ entry: called, depth: depth + 1 })
+    }
+  }
+  return false
+}
+const classificationEvidenceHolds = (entry, evidence) => {
+  if (typeof evidence === 'string') return Boolean(entry?.fn.body.includes(evidence))
+  if (!evidence || !Array.isArray(evidence.includes) || evidence.includes.length === 0
+      || !evidence.includes.every((value) => typeof value === 'string' && value.length > 0)) return false
+  let at = entry
+  if (evidence.helper) {
+    const file = join(root, evidence.file ?? '')
+    at = functionEntries.get(`${file}::${evidence.helper}`)
+    if (!at && sources.has(file)) {
+      const fn = functions(sources.get(file), true).get(evidence.helper)
+      if (fn) at = { file, name: evidence.helper, fn }
+    }
+    if (!at || !reachesFunction(entry, at)
+        || (evidence.requires_transaction !== false && !/Transaction\s*<'?_?/.test(at.fn.params))) return false
+  }
+  if (evidence.routine) {
+    const routine = latestSqlFunction(evidence.routine)
+    const caller = evidence.via_routine ? latestSqlFunction(evidence.via_routine) : routine
+    return Boolean(routine && /SECURITY DEFINER/.test(routine[0])
+      && at?.fn.body.includes(evidence.call)
+      && caller && (!evidence.via_routine || caller[1].includes(`public.${evidence.routine}(`))
+      && evidence.includes.every((value) => routine[1].includes(value)))
+  }
+  return Boolean(evidence.helper && evidence.includes.every((value) => at.fn.body.includes(value)))
+}
+
 // Bodies of the functions a given body calls, resolved one level deep and ACROSS
-// files. The handler-owned binding check resolves same-file delegates only, which is
-// right for it — but a claim about what a route WRITES has to follow the call, because
+// files. The handler-owned binding check follows scoped module delegates, while
+// a claim about what a route WRITES also has to follow the call, because
 // a helper in another module is exactly where the rewind-restore write was (tbh.1.2.3).
 // Callee names are extracted from the body first and then looked up, so this stays
 // proportional to the calls made rather than to the size of the function index.
@@ -389,7 +505,7 @@ for (const file of sourceFiles) {
   const source = sources.get(file)
   const defs = defsByFile.get(file)
   const localRouteBindings = new Map(
-    [...source.matchAll(/\blet\s+([A-Za-z0-9_]+)\s*=\s*"([^"]+)"\s*;/g)]
+    [...source.matchAll(/\b(?:let\s+|const\s+)([A-Za-z0-9_]+)\s*(?::\s*&str\s*)?=\s*"([^"]+)"\s*;/g)]
       .map((match) => [match[1], match[2]]),
   )
   // Resolve `let x = format!("{base}/suffix");` chains so a route composed by interpolation is
@@ -429,12 +545,8 @@ for (const file of sourceFiles) {
     )]
     for (const match of mutations) {
       const handler = match[2].split('::').at(-1)
-      const localHandlerKey = `${file}::${handler}`
-      const handlerCandidates = functionEntries.has(localHandlerKey)
-        ? [localHandlerKey]
-        : (functionRefs.get(handler) ?? [])
-      const handlerKey = handlerCandidates.length === 1 ? handlerCandidates[0] : undefined
-      const handlerEntry = handlerKey ? functionEntries.get(handlerKey) : undefined
+      const handlerEntry = resolveFunction(file, match[2])
+      const handlerKey = handlerEntry ? `${handlerEntry.file}::${handler}` : undefined
       const fn = handlerEntry?.fn
       const tenantBinding = Boolean(
         fn
@@ -478,7 +590,8 @@ for (const row of rows) {
   const evidenceFile = row.handler_file ?? row.file
   const fn = defsByFile.get(join(root, evidenceFile))?.get(row.handler)
   for (const evidence of classification.evidence) {
-    if (typeof evidence !== 'string' || !fn?.body.includes(evidence)) {
+    const entry = functionEntries.get(`${join(root, evidenceFile)}::${row.handler}`)
+    if (!classificationEvidenceHolds(entry, evidence)) {
       classificationErrors.push(`classification evidence not found for ${key}: ${JSON.stringify(evidence)}`)
     }
   }
@@ -722,15 +835,8 @@ const REVALIDATION_EQUIVALENTS = [
 // lock. Deleting `FOR SHARE` from the SQL fails the gate exactly as deleting it
 // from the Rust used to. Duck-typed as a RegExp (`test`/`toString`) so it drops
 // into a `requires` array unchanged.
-const migrationSql = readdirSync(join(root, 'migrations'))
-  .filter((name) => name.endsWith('.sql'))
-  .map((name) => readFileSync(join(root, 'migrations', name), 'utf8'))
-  .join('\n')
-
 const definerBackedProperty = ({ call, routine, proof }) => {
-  const body = new RegExp(
-    `CREATE OR REPLACE FUNCTION public\\.${routine}\\b[\\s\\S]*?\\$\\$([\\s\\S]*?)\\$\\$`,
-  ).exec(migrationSql)
+  const body = latestSqlFunction(routine)
   const provenInSql = Boolean(body) && proof.test(body[1])
   return {
     test: (source) => call.test(source) && provenInSql,
@@ -1457,22 +1563,25 @@ for (const row of handlerOwnedRoutes) {
   const evidenceFile = row.handler_file ?? row.file
   const defs = defsByFile.get(join(root, evidenceFile))
   const fn = defs.get(row.handler)
-  // Follow same-file request/transaction delegates transitively. Pool helpers
+  // Follow scoped request/transaction delegates transitively, including parent
+  // imports used by child codecs. Pool helpers
   // are credited separately by their reviewed transaction/lock/revalidation proof.
   const delegates = []
-  const pending = fn ? [fn] : []
-  const seen = new Set([row.handler])
+  const pending = fn ? [{ file: join(root, evidenceFile), fn }] : []
+  const seen = new Set([`${evidenceFile}::${row.handler}`])
   while (pending.length > 0) {
     const caller = pending.pop()
-    for (const match of caller.body.matchAll(/\b([a-z_][A-Za-z0-9_]*)\s*\(/g)) {
-      const name = match[1]
-      const candidate = defs.get(name)
-      if (seen.has(name) || !candidate) continue
+    for (const match of caller.fn.body.matchAll(/\b([a-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/g)) {
+      const entry = resolveFunction(caller.file, match[1])
+      if (!entry) continue
+      const name = `${relative(root, entry.file)}::${entry.name}`
+      const candidate = entry.fn
+      if (seen.has(name)) continue
       if (!(/Transaction\s*<'?_?/.test(candidate.params)
         || /\bConsoleState\b/.test(candidate.params))) continue
       seen.add(name)
       delegates.push([name, candidate])
-      pending.push(candidate)
+      pending.push(entry)
     }
   }
   const provides = (evidence) =>

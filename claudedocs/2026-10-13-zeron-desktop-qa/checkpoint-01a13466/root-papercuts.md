@@ -1,0 +1,8 @@
+- 2026-10-13T09:20:41Z [manual] Zeron repair build: existing external cache stalled >12min before first compile. One-second Cargo sample shows fingerprint comparison repeatedly blocked in open(), not a package lock. Switched to isolated internal tmp target with disk headroom; preserved external caches and other sessions. Broker worker fixture had three30s timeouts during host IO pressure then passed warm without code change.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T09:24:10Z [manual] Readiness probe first used unsupported argument ordering --provider omp --readiness; typed registry refused missing idempotency key before execution. Correct documented read-only form is --readiness omp --model MODEL.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T10:15:34Z [manual] New session integration workflow cannot verify yet: scripts/company-os-integrate.mjs dynamically imports company-os-integrate-postgres.mjs, which is absent in the current shared checkout. Verify fresh/upgrade is not claimed.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T10:17:09Z [manual] Correction to preceding integration papercut: the actual imported module scripts/company-os-integration-postgres.mjs exists. I inspected the incorrectly spelled integrate-postgres path. No missing-module verification failure occurred. Actual integration risk is existing private applied migration20261013010000 colliding with cached origin/main company-erasure migration number; no canonical release claimed.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

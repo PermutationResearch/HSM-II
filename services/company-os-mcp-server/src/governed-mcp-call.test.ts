@@ -11,6 +11,31 @@ import { writeRunGrantFile } from "./run-grant-file.js";
 const companyId = "083b7e62-ff0b-47aa-9c89-bf9e09ffd883";
 const runId = "e32d7547-027f-47a4-8560-e3c6c3eb2615";
 
+test("Papercut capture fits the signed run ceiling without lowering remediation risk", async (t) => {
+  const saved = { ...process.env };
+  t.after(() => { process.env = saved; });
+  Object.assign(process.env, {
+    HSM_COMPANY_OS_MCP_RUN_GRANT: "test-payload",
+    HSM_COMPANY_OS_MCP_RUN_GRANT_SIGNATURE: "test-signature",
+    COMPANY_OS_BROKER_RUN_ID: runId, HSM_COMPANY_ID: companyId,
+  });
+  delete process.env.HSM_COMPANY_OS_RUN_GRANT_FILE;
+  const risks: number[] = [];
+  t.mock.method(globalThis, "fetch", async (input: URL | string, init: RequestInit = {}) => {
+    if (new URL(String(input)).pathname.endsWith("/authorize")) {
+      const body = JSON.parse(String(init.body));
+      risks.push(body.risk_score);
+      return Response.json({ decision: "allow", binding_digest: "sha256:" + "a".repeat(64) });
+    }
+    return Response.json({ settled: true });
+  });
+  const client = new CompanyOsMcpClient({ apiBase: "http://127.0.0.1:3847", defaultCompanyId: companyId });
+  for (const tool of ["company_os_papercut", "company_os_resolve_papercut", "company_os_promote_papercut"]) {
+    await withGovernedMcpCall(client, tool, {}, "governed", async () => "ok");
+  }
+  assert.deepEqual(risks, [0.6, 0.7, 0.7]);
+});
+
 test("a governed MCP call presents the renewed grant once the session renews it", async (t) => {
   const grantFile = join(mkdtempSync(join(tmpdir(), "governed-mcp-grant-")), "grants", `${runId}.json`);
   await writeRunGrantFile(grantFile, {

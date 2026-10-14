@@ -20,6 +20,15 @@ fn enabled() -> bool {
             .unwrap_or(false)
 }
 
+/// Validate the service's acceptance evidence before acknowledging delivery.
+fn acceptance_receipt(body: &Value) -> Result<String, String> {
+    body.get("receiptId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "verified-outcome acceptance missing a non-empty receiptId".to_owned())
+}
+
 async fn dispatch_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     if !enabled() {
         return Ok(());
@@ -50,13 +59,18 @@ async fn dispatch_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
             .json(&row.payload)
             .send()
             .await;
-        match response {
+        let delivery = match response {
             Ok(response) if response.status().is_success() => {
-                let receipt_id = response.json::<Value>().await.ok().and_then(|body| {
-                    body.get("receiptId")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
+                match response.json::<Value>().await {
+                    Ok(body) => acceptance_receipt(&body),
+                    Err(_) => Err("invalid verified-outcome acceptance JSON".to_owned()),
+                }
+            }
+            Ok(response) => Err(format!("HTTP {}", response.status())),
+            Err(error) => Err(error.to_string()),
+        };
+        match delivery {
+            Ok(receipt_id) => {
                 sqlx::query(
                     "UPDATE company_reputation_outbox SET delivered_at=NOW(),delivery_receipt_id=$2,last_error=NULL WHERE id=$1",
                 )
@@ -65,11 +79,7 @@ async fn dispatch_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
                 .execute(pool)
                 .await?;
             }
-            result => {
-                let error = match result {
-                    Ok(response) => format!("HTTP {}", response.status()),
-                    Err(error) => error.to_string(),
-                };
+            Err(error) => {
                 sqlx::query(
                     "UPDATE company_reputation_outbox SET attempts=attempts+1,available_at=NOW()+LEAST(interval '5 minutes',interval '5 seconds'*power(2,LEAST(attempts,6))),last_error=$2 WHERE id=$1",
                 )
@@ -104,4 +114,30 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
             }
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn delivery_requires_acceptance_evidence() {
+        for body in [
+            json!({}),
+            json!({"receiptId": null}),
+            json!({"receiptId": 42}),
+            json!({"receiptId": ""}),
+            json!({"receiptId": "  "}),
+        ] {
+            assert!(
+                acceptance_receipt(&body).is_err(),
+                "response {body} must remain pending"
+            );
+        }
+        assert_eq!(
+            acceptance_receipt(&json!({"receiptId": "receipt-1"})).unwrap(),
+            "receipt-1"
+        );
+    }
 }

@@ -1,0 +1,33 @@
+{
+  "schema": "papercut.native-pi-red-green.v1",
+  "production_sha256": "bf7fb2f5ae5ec061752ebad102931ad9f524fdb7311c2393fa441e7dac869f63",
+  "baseline_compiled_source_sha256": "6aa6de84431d970d31c1aa43dcf87b40cbda9fc599fc41ec9d869e1fdd06bd49",
+  "baseline_test_binary_sha256": "83ef4eb7d7f29dd06196b935071ee7cd47fc3cbab665f83952f56f5a87e18ba6",
+  "baseline": {
+    "pass": 18,
+    "fail": 4,
+    "artifact": "pi-model-guard-baseline-round3.log",
+    "duration_seconds": 6.65,
+    "execution": "Compiled original-source binary directly; package-cache contention avoided without compiling."
+  },
+  "green": {
+    "pass": 22,
+    "fail": 0,
+    "artifact": "pi-model-guard-green-round3.log",
+    "duration_seconds": 13.2,
+    "execution": "cargo-reliable offline locked native-fixture pi_rpc, one low-priority job, isolated task-owned external cache."
+  },
+  "regressions_proven_red": [
+    "model_ack_without_state_change_stops_before_prompt",
+    "model_with_a_different_provider_stops_before_prompt",
+    "ignored_live_model_switch_has_an_errored_terminal_without_another_prompt",
+    "billing_failure_is_visible_in_the_terminal_with_billing_class"
+  ],
+  "warnings": "21 existing native harness compiler warnings; no code changes made for these unrelated warnings.",
+  "limits": [
+    "Public Pi fake-peer RPC tests, not original governed pi-acp broker/UI live smoke.",
+    "No paid provider requests.",
+    "Root checker interrupted and joined by coordinator at requested integration hold; not a semantic pass.",
+    "No other process killed by this task; earlier compile exits143 signal origins not assigned, external coordination later reported stops."
+  ]
+}

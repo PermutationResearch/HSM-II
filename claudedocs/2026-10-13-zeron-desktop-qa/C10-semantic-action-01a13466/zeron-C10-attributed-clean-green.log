@@ -1,0 +1,35 @@
+✔ public Refresh returns semantic JSON and observed readiness without claiming a chat reply (951.805417ms)
+✔ public Refresh waits for the actual HTTP observation before completing (428.346875ms)
+✔ public Refresh settles a rejected local observation as a semantic failure (311.068459ms)
+✔ public Refresh refuses unsupported flags before any readiness request (218.444833ms)
+✔ live identity, selected model and current quota are separate from reply proof (14.039083ms)
+✔ wrong provider account refuses model verification even with a usable catalog (4.974292ms)
+✔ exhausted quota fails model access while keeping account identity verified (3.72925ms)
+✔ unsupported model fails despite a valid account and available quota (3.478542ms)
+✔ provider refusal overrides non-exhausted displayed usage windows (3.255292ms)
+✔ missing quota evidence remains unknown, never inferred from catalog success (2.884ms)
+✔ selection for a different company refuses to launch a provider probe (3.751333ms)
+✔ provider errors do not expose diagnostics or credentials (4.812875ms)
+✔ live app-server protocol refreshes identity, paginates models and joins its child (533.499916ms)
+✔ desktop refresh authenticates the saved company with transport and owner credentials (19.075708ms)
+✔ rejected saved owner credentials report a failed login without leaking server content (5.716083ms)
+✔ unsafe saved credentials fail visibly without sending them or falling back to another identity (4.926958ms)
+✔ refresh projects current provider/model checks and current worker credential acceptance (8.333ms)
+✔ refresh completion records observation without claiming runtime or chat readiness (2.845084ms)
+✔ an action handle completes only after its external operation settles (0.376875ms)
+✔ remote adapters cannot start a local workspace (0.2125ms)
+✔ a launcher exit cannot replace a runtime readiness check (0.131292ms)
+✔ CLI startup completes a one-shot launch and verifies the labelled status URL (7.939292ms)
+✔ CLI startup fails when the status probe refuses readiness (1.068959ms)
+✔ an accepted command without a terminal receipt is not successful (0.420333ms)
+✔ a successful host receipt retains its durable execution identity (0.194917ms)
+✔ a command response cannot borrow another execution's receipt (0.293167ms)
+✔ transport failures settle the owned action handle (0.324791ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 27
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2003.956667

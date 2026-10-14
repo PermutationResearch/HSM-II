@@ -8,6 +8,7 @@
     "dev": "node --import tsx/esm src/index.ts",
     "build": "tsc && npm run copy-assets && npm run build:linux-sandbox",
     "build:linux-sandbox": "node scripts/build-linux-sandbox.mjs",
+    "verify:linux-sandbox": "node scripts/verify-linux-sandbox.mjs",
     "copy-assets": "node -e \"require('node:fs').copyFileSync('src/code-mode-runtime.mjs','dist/code-mode-runtime.mjs')\"",
     "pretest": "npm run build:linux-sandbox",
     "test": "node --import tsx --test src/*.test.ts",

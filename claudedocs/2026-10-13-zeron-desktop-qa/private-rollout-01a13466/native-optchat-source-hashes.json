@@ -1,0 +1,29 @@
+{
+  "observedAt": "2026-10-13T15:01:59.628Z",
+  "candidateTree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "claim": "read-only current source inspection; no native OptChat execution",
+  "candidateDurablePresence": {
+    "directory": true,
+    "package": true,
+    "runtime": false,
+    "entries": [
+      ".gitignore",
+      "README.md",
+      "bun.lock",
+      "main.mjs",
+      "package.json"
+    ]
+  },
+  "hashes": {
+    "external/company-os-desktop/crates/engine/src/registry.rs": "726a6e0f9d397f13e61eaa69e1b34b4a235a2abf6449acfb4a3f9217e8c1ae79",
+    "external/company-os-desktop/crates/harness/src/acp/mod.rs": "03e37101daaa6c98622a9858d75fef9cff25322ab03183cc0aea81805b0e61f9",
+    "external/company-os-desktop/crates/harness/src/pi/mod.rs": "6aa6de84431d970d31c1aa43dcf87b40cbda9fc599fc41ec9d869e1fdd06bd49",
+    "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/scripts/provider-broker-implementation": "29bc1288986d33c5363f4748e07d58e5978d70e731bbf48e97891aa954cd0da1",
+    "services/companyos-durable/runtime.mjs": "490b4f6c61e268965c57e8236b477d8fa69870f9f017f8cf514a049c065605ce",
+    "services/companyos-durable/http-host.mjs": "1523d7d8f8365d6f7ea31d8e6501878f334bcbf2f5a17305bb75711c566abdbc",
+    "services/companyos-durable/node-host.mjs": "47d2912e96b030939441af94888fe1f7306d440627d39f2df7ae8ca85d80819e",
+    "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/services/companyos-durable/main.mjs": "a10261f4824535326768e4016c64423f84353eda09547d2d4e9d98c3067ee1e7",
+    "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/services/companyos-durable/package.json": "37bcfed2efa5de089c93f5e5bbc41c5dedafd8c2520246ab719142a17502d430",
+    "services/companyos-durable/package.json": "2347b1b5111d10b80ac515769e938443cf414045f910ef889f3c240bfc08b7ee"
+  }
+}

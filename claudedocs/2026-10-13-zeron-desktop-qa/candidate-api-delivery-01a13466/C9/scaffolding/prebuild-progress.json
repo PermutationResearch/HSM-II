@@ -1,0 +1,65 @@
+{
+  "schema": "hsm.private_candidate_build_progress.v1",
+  "status": "passed",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "target": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "owned_cargo_pid": null,
+  "stage": null,
+  "abort": null,
+  "stages": [
+    {
+      "argv": [
+        "cargo",
+        "+1.97.0",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "hyper-stigmergy",
+        "--bin",
+        "hsm_console",
+        "-p",
+        "company-os-command-runner",
+        "--bin",
+        "company-os-command-runner",
+        "-p",
+        "company-os-provider-broker-cli",
+        "--bin",
+        "company-os-provider-broker-cli",
+        "-p",
+        "company-os-credentials",
+        "--bin",
+        "company-os-credentials",
+        "-p",
+        "company-os-provider-evidence-cli",
+        "--bin",
+        "company-os-provider-evidence"
+      ],
+      "exit_code": 0,
+      "log": "/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/prebuild-1.log"
+    },
+    {
+      "argv": [
+        "cargo",
+        "+1.97.0",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-credentials",
+        "--test",
+        "desktop_agent_binding",
+        "--no-run"
+      ],
+      "exit_code": 0,
+      "log": "/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/prebuild-2.log"
+    }
+  ],
+  "elapsed_seconds": 377.03,
+  "available_bytes": 4482551808,
+  "cargo_launch_utc": "2026-10-13T19:18:20.547362+00:00",
+  "deadline_utc": "2026-10-13T19:38:20.547362+00:00",
+  "deadline_seconds": 1200,
+  "external_TMPDIR": "/Volumes/HSMAuditBuildCache/zeron-C9-api-tmp-01a13466"
+}

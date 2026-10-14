@@ -73,6 +73,31 @@ pub fn resolve_binding(paths: &BindingPaths, expected_company_id: Option<Uuid>) 
     validate_binding_path(binding_path, expected_company_id)
 }
 
+/// Resolve the separately cached worker for an already admitted desktop run.
+/// Never substitute the selected human credential when this worker is absent.
+pub fn resolve_desktop_agent_binding(
+    paths: &BindingPaths,
+    company_id: Uuid,
+    expected_principal: &str,
+) -> Result<PathBuf> {
+    if expected_principal.trim().is_empty()
+        || expected_principal.len() > 256
+        || expected_principal.chars().any(char::is_control)
+    {
+        bail!("admitted desktop principal is invalid");
+    }
+    let path = paths
+        .auth_root
+        .join("company-os-desktop-agents")
+        .join(format!("{company_id}.env"));
+    let path = validate_binding_path(path, Some(company_id))?;
+    let binding = private_file(&path)?;
+    if env_value(&binding, "HSM_PRINCIPAL").as_deref() != Some(expected_principal) {
+        bail!("desktop worker binding does not match the admitted principal");
+    }
+    Ok(path)
+}
+
 /// Read a protected credential or selector file after checking its ownership,
 /// regular-file shape, and owner-only mode.
 pub fn private_file(path: &Path) -> Result<String> {

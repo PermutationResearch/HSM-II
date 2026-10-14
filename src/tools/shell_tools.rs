@@ -571,12 +571,10 @@ mod bash_tool_tests {
                     .await
                     .expect("write own leased workspace");
                 let foreign_file = foreign.join("owned.txt");
-                let foreign_read = crate::harness::resolve_tool_fs_path(
-                    &foreign_file.to_string_lossy(),
-                );
-                let foreign_write = crate::harness::resolve_tool_fs_path(
-                    &foreign_file.to_string_lossy(),
-                );
+                let foreign_read =
+                    crate::harness::resolve_tool_fs_path(&foreign_file.to_string_lossy());
+                let foreign_write =
+                    crate::harness::resolve_tool_fs_path(&foreign_file.to_string_lossy());
                 assert!(
                     foreign_read.is_err() && foreign_write.is_err(),
                     "a worker shell scope must refuse cross-bot reads and writes"

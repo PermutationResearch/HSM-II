@@ -139,10 +139,14 @@ const BASELINE_READ_ONLY_TOOLS: &[&str] = &[
 ];
 
 fn baseline_tool_policy() -> BTreeMap<String, ToolDisposition> {
-    BASELINE_READ_ONLY_TOOLS
+    let mut policy: BTreeMap<_, _> = BASELINE_READ_ONLY_TOOLS
         .iter()
         .map(|tool| ((*tool).to_owned(), ToolDisposition::Allow))
-        .collect()
+        .collect();
+    if hsm_agent_transport::task_aware_compression_enabled() {
+        policy.insert("recall_tool_output".to_owned(), ToolDisposition::Allow);
+    }
+    policy
 }
 
 pub(crate) fn resolve_admission_contract(

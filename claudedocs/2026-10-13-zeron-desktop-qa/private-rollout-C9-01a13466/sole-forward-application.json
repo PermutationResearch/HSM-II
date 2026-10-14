@@ -1,0 +1,9 @@
+{
+  "schema": "zeron.sole_forward_application.v1",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "forwardVersion": "20261013110000",
+  "sqlSha256": "87cd301286e7538561eb8bf963d7402660dcef8c376234464e899bd85f538b3a",
+  "startedAt": "2026-10-13T20:07:50.976Z",
+  "status": "applied",
+  "finishedAt": "2026-10-13T20:07:51.149Z"
+}
