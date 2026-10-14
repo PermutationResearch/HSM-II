@@ -51,6 +51,7 @@ export async function openRuntime(host, { models, registry, agent, settings = ME
       ...createFleetService({ harness, root, subagents, context: ctx }),
       status: () => ({ conversation: root.id, memory: memory?.status() }),
       view: () => memory?.render(),
+      memoryTree: () => memory?.snapshot(),
       submit(content, requestId) {
         if (closed) return Promise.reject(new Error("Runtime is closed."));
         const next = tail.then(async () => {

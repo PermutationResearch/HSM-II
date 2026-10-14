@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { orderPipeline } from "./pipeline-layout.mjs";
 const seats = z.number().int().min(1).max(100000);
 export const pricingSchema = z.object({
   title: z.string().max(8000),
@@ -93,4 +94,124 @@ export const spatialSchema = z.object({
   if (value.edges.some(link => !names.has(link.from) || !names.has(link.to) || link.from === link.to)) {
     context.addIssue({code: 'custom', message: 'Invalid edge'});
   }
+});
+
+// Pipeline: a read-only run view of a DAG, one row per step.
+export const pipelineStates = ["pending", "waiting", "running", "ok", "failed", "skipped"];
+const seconds = z.number().finite().min(0).max(1e7);
+const pipelineStep = z.object({
+  id: pointId,
+  label: z.string().min(1).max(120),
+  state: z.enum(pipelineStates),
+  branch: z.string().min(1).max(24).optional().describe("Condition that routes to this step, such as ok or mismatch"),
+  detail: z.string().min(1).max(40).optional().describe("Short progress text, such as 1K/1K or 0/3"),
+  progress: z.number().finite().min(0).max(1).optional().describe("Fraction complete from 0 to 1"),
+  startSeconds: seconds.optional(),
+  durationSeconds: seconds.optional(),
+}).strict();
+const pipelineEdge = z.object({from: pointId, to: pointId}).strict();
+export const pipelineSchema = z.object({
+  title: interactiveText,
+  steps: z.array(pipelineStep).min(1).max(60),
+  edges: z.array(pipelineEdge).max(120),
+  caption: interactiveText,
+}).strict().superRefine((value, context) => {
+  const names = new Set(value.steps.map(item => item.id));
+  if (names.size !== value.steps.length) context.addIssue({code: 'custom', message: 'Duplicate step'});
+  if (value.edges.some(link => !names.has(link.from) || !names.has(link.to) || link.from === link.to)) {
+    context.addIssue({code: 'custom', message: 'Invalid edge'});
+  } else if (!orderPipeline(value.steps, value.edges)) {
+    context.addIssue({code: 'custom', message: 'Pipeline edges must not form a cycle'});
+  }
+});
+
+// Figure: one data shape (labels + named series) drawn as one of several chart kinds.
+export const figureKinds = ["columns", "lollipop", "waterfall", "treemap", "waffle", "heatmap", "gauge", "radar", "bump", "stacked", "sankey", "ridgeline", "rose", "lines", "paired", "diverging", "scatter", "change", "multiples", "progress", "area", "donut"];
+const figureLabel = z.string().min(1).max(40);
+const figureNumber = z.number().finite().min(-1e12).max(1e12);
+const figureSeries = z.object({ name: z.string().min(1).max(60), values: z.array(figureNumber).max(400) }).strict();
+const SINGLE_SERIES = new Set(["waterfall", "treemap", "waffle", "gauge", "rose", "lollipop", "diverging", "progress", "donut"]);
+const TWO_SERIES = new Set(["paired", "scatter", "change"]);
+const NON_NEGATIVE = new Set(["treemap", "waffle", "heatmap", "radar", "rose", "stacked", "ridgeline", "progress", "area", "donut"]);
+export const figureSchema = z.object({
+  title: interactiveText,
+  kind: z.enum(figureKinds),
+  labels: z.array(figureLabel).max(400).describe("Categories, x positions, axes, or nodes, depending on kind"),
+  series: z.array(figureSeries).max(12).describe("Named series; each values array matches labels"),
+  caption: interactiveText,
+  // Optional arguments are positional: pass null for any you skip before one you use.
+  reference: z.object({ label: figureLabel, value: figureNumber }).strict().nullable().optional().describe("columns/lines: dashed reference line such as an average"),
+  links: z.array(z.object({ from: z.number().int().min(0), to: z.number().int().min(0), value: z.number().finite().gt(0).max(1e12) }).strict()).max(80).nullable().optional().describe("sankey only: flows between label indexes"),
+  min: figureNumber.nullable().optional().describe("gauge only, default 0"),
+  max: figureNumber.nullable().optional().describe("gauge only, default 100"),
+  bands: z.array(z.object({ label: figureLabel, to: figureNumber }).strict()).max(6).nullable().optional().describe("gauge only: colored ranges, ascending"),
+}).strict().superRefine((value, context) => {
+  const issue = message => context.addIssue({ code: "custom", message });
+  const { kind, labels, series } = value;
+  if (series.reduce((sum, item) => sum + item.values.length, 0) > 2000) return issue("Figure has too many values");
+  if (SINGLE_SERIES.has(kind) && series.length !== 1) return issue(`${kind} takes exactly one series`);
+  if (TWO_SERIES.has(kind) && series.length !== 2) return issue(`${kind} takes exactly two series (${kind === "scatter" ? "x then y" : "before then after"})`);
+  if (kind === "change" && series.some(item => item.values.some(v => v <= 0))) return issue("change compares positive values on a ratio scale");
+  if (kind === "multiples" && series.length < 2) return issue("multiples needs at least two series");
+  if (kind === "progress" && series[0].values.some(v => v > (value.max ?? 100))) return issue("progress scores cannot exceed max");
+  if (NON_NEGATIVE.has(kind) && series.some(item => item.values.some(v => v < 0))) return issue(`${kind} values must not be negative`);
+  if (kind === "sankey") {
+    if (!value.links?.length || labels.length < 2) return issue("sankey needs nodes in labels and at least one link");
+    if (value.links.some(link => link.from >= labels.length || link.to >= labels.length || link.from === link.to)) return issue("sankey link points at an unknown node");
+    return;
+  }
+  if (kind === "gauge") {
+    const min = value.min ?? 0, max = value.max ?? 100;
+    if (series[0].values.length !== 1 || !(min < max)) return issue("gauge takes one value and min < max");
+    if (value.bands && value.bands.some((band, i) => band.to <= (i ? value.bands[i - 1].to : min) || band.to > max)) return issue("gauge bands must ascend within min..max");
+    return;
+  }
+  if (kind === "waterfall") {
+    if (series[0].values.length < 2 || labels.length !== series[0].values.length + 1) return issue("waterfall: values are [start, ...changes]; labels add one final total label");
+    return;
+  }
+  if (!labels.length || !series.length || series.some(item => item.values.length !== labels.length)) return issue("Every series must have one value per label");
+  if (kind === "radar" && labels.length < 3) return issue("radar needs at least three axes");
+  if (kind === "bump" && series.some(item => item.values.some(v => !Number.isInteger(v) || v < 1 || v > series.length))) return issue("bump values are ranks from 1 to the number of series");
+});
+
+// Checklist: grouped tasks with done/active/todo state.
+export const checklistSchema = z.object({
+  title: interactiveText,
+  groups: z.array(z.object({
+    title: z.string().min(1).max(120),
+    items: z.array(z.object({ text: z.string().min(1).max(200), state: z.enum(["done", "active", "todo"]) }).strict()).min(1).max(40),
+  }).strict()).min(1).max(20),
+}).strict();
+
+// MemoryTree: the chat memory's view of its summary tree, one row per view line.
+export const memoryLineStates = ["built", "building", "waiting", "failed"];
+const count = z.number().int().min(0).max(1e9);
+const memoryLine = z.object({
+  first: count,
+  last: count,
+  level: z.number().int().min(0).max(52),
+  state: z.enum(memoryLineStates),
+  bytes: count.optional(),
+  summary: z.string().min(1).max(400).optional(),
+}).strict();
+export const memoryTreeSchema = z.object({
+  title: interactiveText,
+  messages: count.min(1),
+  viewBytes: count,
+  viewLimit: z.number().int().min(1).max(1e9),
+  lines: z.array(memoryLine).min(1).max(800),
+  caption: interactiveText,
+}).strict().superRefine((value, context) => {
+  // A view is a tiling of tree nodes: node (l, i) covers [i·2^l, (i+1)·2^l).
+  let next = 0;
+  for (const line of value.lines) {
+    const span = 2 ** line.level;
+    if (line.first !== next || line.last - line.first + 1 !== span || line.first % span !== 0) {
+      context.addIssue({code: 'custom', message: 'Memory lines must tile the log with aligned tree nodes'});
+      return;
+    }
+    next = line.last + 1;
+  }
+  if (next !== value.messages) context.addIssue({code: 'custom', message: 'Memory lines must cover every message'});
 });

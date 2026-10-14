@@ -12,7 +12,7 @@ test("web build preserves independent desktop assets; only explicit desktop mode
   try {
     const integration = path.join(root, "integrations/company-os-openui");
     fs.mkdirSync(integration, { recursive: true });
-    for (const name of ["build.mjs", "catalog.mjs", "schemas.mjs", "library.mjs", "renderer.mjs", "validate.mjs", "compiler.mjs", "forms.mjs", "form-values.mjs", "pricing.mjs", "interactive-formula.mjs", "interactive-route.mjs", "interactive-spatial.mjs", "server-entry.mjs"]) fs.copyFileSync(path.join(source, name), path.join(integration, name));
+    for (const name of ["build.mjs", "catalog.mjs", "schemas.mjs", "library.mjs", "renderer.mjs", "validate.mjs", "compiler.mjs", "forms.mjs", "form-values.mjs", "pricing.mjs", "interactive-formula.mjs", "interactive-route.mjs", "interactive-spatial.mjs", "pipeline.mjs", "pipeline-layout.mjs", "memory-tree.mjs", "chart.mjs", "figure.mjs", "figure-layout.mjs", "server-entry.mjs"]) fs.copyFileSync(path.join(source, name), path.join(integration, name));
     fs.symlinkSync(path.join(source, "node_modules"), path.join(integration, "node_modules"), "dir");
     const consoleRoot = path.join(root, "web/company-console");
     fs.mkdirSync(path.join(consoleRoot, "app/lib"), { recursive: true });
