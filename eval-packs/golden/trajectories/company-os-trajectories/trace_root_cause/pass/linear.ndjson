@@ -1,0 +1,10 @@
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"company_os_trace_query","call_id":"toolu_trace_00"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"company_os_trace_query","call_id":"toolu_trace_00"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"company_os_trace_query","call_id":"toolu_trace_00"}}
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"company_os_why","call_id":"toolu_trace_01"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"company_os_why","call_id":"toolu_trace_01"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"company_os_why","call_id":"toolu_trace_01"}}
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"finalize_response","call_id":"toolu_trace_02"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"finalize_response","call_id":"toolu_trace_02"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"finalize_response","call_id":"toolu_trace_02"}}
+{"type":"final_answer","payload":{"message":"The release run failed at the migration step: the schema check timed out."}}

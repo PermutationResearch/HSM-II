@@ -1027,6 +1027,8 @@ async def main():
             # Snapshot before another scorer invocation can replace the receipt.
             metrics["judge_provenance"] = json.loads(json.dumps(kpi_verifier.LAST_JUDGE_PROVENANCE))
         metrics["kpi_evidence"] = json.loads(json.dumps(kpi_verifier.LAST_SCORER_EVIDENCE))
+        if kpi_verifier.LAST_TRAJECTORY_REPORT:
+            metrics["trajectory_report"] = json.loads(json.dumps(kpi_verifier.LAST_TRAJECTORY_REPORT))
         process_score = metrics["score"]
         pw = max(0.0, min(1.0, args.process_weight))
         kw = max(0.0, min(1.0, args.kpi_weight))

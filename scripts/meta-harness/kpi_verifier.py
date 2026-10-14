@@ -10,12 +10,16 @@ Each scorer returns a float in [0.0, 1.0].
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from typing import Any
 
 import httpx
+
+from golden_trajectory import check_trajectory
+
+# Deviation report from the last `tool_trajectory` check (empty when none ran).
+LAST_TRAJECTORY_REPORT: dict = {}
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -399,11 +403,9 @@ async def score_task_state(
     # task fields (legitimate in Company OS — shaping the task you were handed).
     graded_params: dict = {}
     agent_made_task_action = False
-    truncated = False
     if create_calls:
         agent_made_task_action = True
         graded_params = create_calls[-1]["params"] or {}
-        truncated = not create_calls[-1]["complete"]
     elif update_calls:
         # Only counts as task_state work if it actually sets a relevant field.
         field_setting = [
@@ -415,10 +417,6 @@ async def score_task_state(
         if field_setting:
             agent_made_task_action = True
             graded_params = field_setting[-1]["params"] or {}
-            truncated = not field_setting[-1]["complete"]
-        elif any(not c["complete"] for c in update_calls):
-            # Agent attempted an update but params were truncated/unverifiable.
-            truncated = True
 
     # Optional DB corroboration: if the agent referenced a concrete task_id,
     # fetch that exact task and let persisted values override the call params
@@ -534,6 +532,7 @@ async def score_tool_sequence(
     ndjson_lines: list[dict],
     kpis: dict,
 ) -> float:
+    global LAST_TRAJECTORY_REPORT
     tool_calls = _extract_tool_calls(ndjson_lines)
     tool_set = set(tool_calls)
     checks: list[float] = []
@@ -545,6 +544,13 @@ async def score_tool_sequence(
 
     if "tool_sequence_exact" in kpis:
         checks.append(1.0 if tool_calls == kpis["tool_sequence_exact"] else 0.0)
+
+    if "tool_trajectory" in kpis:
+        # Partial-order golden trajectory: all-or-nothing like the exact check,
+        # with the first offending step kept for the run record.
+        report = check_trajectory(tool_calls, kpis["tool_trajectory"])
+        LAST_TRAJECTORY_REPORT = report
+        checks.append(1.0 if report["passed"] else 0.0)
 
     if kpis.get("no_hallucinated_tool_key"):
         # Fetch real tool keys from catalog, check that company_tool_call params used real ones
@@ -727,7 +733,6 @@ import hashlib
 import math
 import os
 import sys
-import time
 
 JUDGE_SCORER_VERSION = "judge:v1"
 _JUDGE_CACHE: dict[str, dict] = {}
@@ -1079,9 +1084,10 @@ async def verify_kpis(
                    stigmergic | answer_keywords | judge | composite |
                    robustness_* (unhappy-path probes)
     """
-    global LAST_JUDGE_PROVENANCE, LAST_SCORER_EVIDENCE
+    global LAST_JUDGE_PROVENANCE, LAST_SCORER_EVIDENCE, LAST_TRAJECTORY_REPORT
     LAST_JUDGE_PROVENANCE = {}
     LAST_SCORER_EVIDENCE = []
+    LAST_TRAJECTORY_REPORT = {}
     api_base = api_base.rstrip("/")
 
     async def measured(name: str, category: str, operation) -> float:
@@ -1135,8 +1141,8 @@ async def verify_kpis(
                 client, api_base, company_id, ndjson_lines, kpis
             )))
 
-        # tool_sequence applies when tool_sequence_contains is in kpis
-        if any(k in kpis for k in ("tool_sequence_contains", "tool_sequence_exact", "no_hallucinated_tool_key")):
+        # tool_sequence applies when any of its check kinds is in kpis
+        if any(k in kpis for k in ("tool_sequence_contains", "tool_sequence_exact", "tool_trajectory", "no_hallucinated_tool_key")):
             sub_scores.append(await measured("tool_sequence", "deterministic", score_tool_sequence(
                 client, api_base, company_id, ndjson_lines, kpis
             )))

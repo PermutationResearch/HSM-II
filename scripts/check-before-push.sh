@@ -2,7 +2,7 @@
 # The commit hooks over everything this branch changed, plus checks too slow
 # for every commit. .githooks/pre-push runs it; run it by hand any time:
 #
-#   bash scripts/check-before-push.sh          # hooks + secrets + TypeScript typechecks
+#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + TypeScript typechecks
 #   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
 #
 # HSM_PUSH_BASE overrides the comparison base (default origin/main).
@@ -36,6 +36,26 @@ gitleaks git --log-opts="$base..HEAD" --redact --no-banner || status=1
 if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console)" ]; then
   step "console typecheck (tsc --noEmit)"
   (cd web/company-console && node node_modules/typescript/bin/tsc --noEmit) || status=1
+fi
+
+step "golden trajectory replay (offline, eval-packs/golden)"
+# Recorded tool trajectories against their golden packs: no network, no model
+# calls. Needs PyYAML and httpx; a linked worktree reuses the main checkout's venv.
+common_root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+meta_python=
+for candidate in "${HSM_META_HARNESS_PYTHON:-}" "$root/.venv-meta-harness/bin/python3" \
+  "$common_root/.venv-meta-harness/bin/python3" python3; do
+  [ -n "$candidate" ] || continue
+  if "$candidate" -c 'import yaml, httpx' >/dev/null 2>&1; then
+    meta_python=$candidate
+    break
+  fi
+done
+if [ -z "$meta_python" ]; then
+  printf 'No Python with PyYAML and httpx. Install: python3 -m venv .venv-meta-harness && .venv-meta-harness/bin/pip install -r scripts/meta-harness/requirements.txt\n' >&2
+  status=1
+else
+  "$meta_python" scripts/meta-harness/replay_golden_trajectories.py || status=1
 fi
 
 for service_dir in services/*/; do

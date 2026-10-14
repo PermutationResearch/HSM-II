@@ -26,7 +26,8 @@ personas:
 # Supported scorers (set scorer: field):
 #   task_state       — checks task created/assigned/due/spec after run
 #   memory_grounding — checks memory tool was called + answer grounded in real entries
-#   tool_sequence    — checks the order/presence of tool calls in the trace
+#   tool_sequence    — checks the order/presence of tool calls in the trace;
+#                      kpis.tool_trajectory accepts a partial order (golden trajectory)
 #   stigmergic       — checks a note was written with expected keywords
 #   answer_keywords  — checks final answer text contains expected strings (no API query)
 #   composite        — runs multiple scorers and averages them
@@ -77,6 +78,37 @@ tasks:
         - company_tool_discover
         - company_tool_call
       no_hallucinated_tool_key: true  # tool_key param must match a discovered tool
+
+  # ── Golden trajectory (partial order) ─────────────────────────────────────
+  # Passes any run whose tool calls fit the DAG; reports the first offending
+  # step otherwise. Rules: docs/company-os/eval-pack-and-scoring-contract.md
+  # ("Golden trajectories"). Recorded runs that pin it: eval-packs/golden/.
+  - label: grounded_task_trajectory
+    persona: cto-agent
+    prompt: >
+      Check memory for the deploy checklist and the tool catalog for the deploy
+      tool, then create a task for the QA lead to run the checklist.
+    scorer: tool_sequence
+    weight: 1.0
+    kpis:
+      tool_trajectory:
+        steps:
+          - id: memory                # optional; defaults to the tool name
+            tool: company_memory_search
+          - id: discover
+            tool: company_tool_discover
+          - id: task
+            tool: company_create_task
+            after: [memory, discover] # ids of earlier steps; any order between them
+          - id: why
+            tool: company_os_why
+            optional: true            # may be skipped; if called, `after` still binds
+            after: [discover]
+          - id: answer
+            tool: finalize_response
+            after: [task]
+        forbidden:                    # any call to these is a deviation
+          - company_update_task
 
   # ── Stigmergic handoff ────────────────────────────────────────────────────
   - label: stigmergic_handoff
