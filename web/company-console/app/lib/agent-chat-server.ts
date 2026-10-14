@@ -1,4 +1,6 @@
+import { sentinelReputationRequest } from "@/app/lib/sentinel-reputation-server";
 import { OPENUI_PROMPT } from "@/app/lib/generated/openui-prompt";
+import { parseSentinelReputation } from "@/app/lib/sentinel-reputation";
 /** Shared server-only helpers for Company OS operator chat and skill execution. */
 
 import { readFile, stat } from "node:fs/promises";
@@ -1519,10 +1521,6 @@ export function parseSentinelReputationCommand(text: string): SentinelReputation
   return null;
 }
 
-function sentinelReputationBaseUrl(): string {
-  return (process.env.HSM_SENTINEL_REPUTATION_URL ?? "http://127.0.0.1:8091").replace(/\/+$/, "");
-}
-
 export async function querySentinelReputation(params: {
   query: string;
   timeoutMs?: number;
@@ -1532,8 +1530,7 @@ export async function querySentinelReputation(params: {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const q = encodeURIComponent(params.query);
-    const url = `${sentinelReputationBaseUrl()}/reputation?query=${q}`;
+    const { url, headers } = sentinelReputationRequest(params.query);
     if (strictSecurityEnabled()) {
       const deny = assertUrlAllowed(url);
       if (deny) return { ok: false, status: 403, error: deny };
@@ -1543,7 +1540,8 @@ export async function querySentinelReputation(params: {
       : ctrl.signal;
     const res = await fetch(url, {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers,
+      redirect: "error",
       signal: requestSignal,
     });
     const raw = await res.json().catch(() => ({}));
@@ -1557,6 +1555,7 @@ export async function querySentinelReputation(params: {
         data,
       };
     }
+    if (!parseSentinelReputation(data).available) return { ok: false, status: 502, error: "Invalid Sentinel reputation response" };
     return { ok: true, status: res.status, data };
   } catch (e) {
     return { ok: false, status: 502, error: e instanceof Error ? e.message : String(e) };

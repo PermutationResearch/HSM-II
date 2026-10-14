@@ -77,7 +77,7 @@ case "${1:-up}" in
     ;;
   # The operator CLI's read and governed verbs. `doctor` and `status` stay with
   # the launcher's own checks, and `run` below keeps its run dump.
-  company|completions|vocabulary|utilities|operator-status|usage|cost|stats|context|memory|task|events|approvals|approval|receipt|verify|ps|inspect|what|why|timeline|diff|preview|rewind|replay|steer|prepare-fork|select-winner)
+  action|company|completions|vocabulary|utilities|operator-status|usage|cost|stats|context|memory|task|events|approvals|approval|receipt|verify|ps|inspect|what|why|timeline|diff|preview|rewind|replay|steer|prepare-fork|select-winner)
     run_operator_cli "$@"
     ;;
   desktop)

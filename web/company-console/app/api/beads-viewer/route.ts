@@ -1,3 +1,4 @@
+import { parseSentinelReputation, type ReputationSnapshot } from "@/app/lib/sentinel-reputation";
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -43,7 +44,6 @@ const COMPANY_OS_UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:38
 const COMMAND_TIMEOUT_MS = 5_000;
 const MAX_OUTPUT_BYTES = 768 * 1024;
 const MAX_ERROR_CHARS = 2_000;
-const REPUTATION_TIMEOUT_MS = 2_000;
 const MAX_REPUTATION_CANDIDATES = 12;
 const MAX_GRAPH_EXPORT_ITEMS = GRAPH_EXPORT_ITEM_LIMIT;
 // Wide modes fan out to two dozen subprocesses; running them all at once trades
@@ -70,16 +70,6 @@ type CommandSpec = {
   args: string[];
   required?: boolean;
   okStatuses?: number[];
-};
-
-type ReputationSnapshot = {
-  query: string;
-  available: boolean;
-  score: number | null;
-  verdict: string;
-  reasons: string[];
-  route: "ready" | "review" | "approval";
-  error?: string;
 };
 
 type BeadCandidate = {
@@ -785,35 +775,6 @@ async function buildCommands(cwd: string, specs: CommandSpec[]): Promise<Record<
     return [spec.key, result] as const;
   });
   return Object.fromEntries(entries);
-}
-
-function reputationBaseUrl(): string {
-  return (process.env.HSM_REPUTATION_API_URL ?? process.env.HSM_SENTINEL_REPUTATION_URL ?? "http://127.0.0.1:8091").replace(/\/+$/, "");
-}
-
-function scoreFromPayload<T>(payload: T): number | null {
-  if (!isRecordValue(payload)) return null;
-  const obj = payload;
-  for (const key of ["score", "reputation", "confidence", "trust_score"]) {
-    const value = obj[key];
-    if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
-  }
-  for (const key of ["reputation", "trust"]) {
-    const nested = obj[key];
-    if (isRecordValue(nested)) {
-      const value = nested.score;
-      if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
-    }
-  }
-  return null;
-}
-
-function routeForReputation(score: number | null, verdict: string): ReputationSnapshot["route"] {
-  const normalized = verdict.toLowerCase();
-  if (score != null && score < 0.4) return "approval";
-  if (["blocked", "untrusted", "risky", "low"].includes(normalized)) return "approval";
-  if (score != null && score < 0.7) return "review";
-  return "ready";
 }
 
 function collectBeadCandidates<T>(value: T, out = new Map<string, BeadCandidate>()): Map<string, BeadCandidate> {
@@ -1906,40 +1867,8 @@ function buildGraphStats(projection: GraphProjection, commands: Record<string, J
 }
 
 async function queryReputation(candidate: BeadCandidate): Promise<ReputationSnapshot> {
-  const query = candidate.title ? `${candidate.id}: ${candidate.title}` : candidate.id;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), REPUTATION_TIMEOUT_MS);
-  try {
-    const url = new URL(`${reputationBaseUrl()}/reputation`);
-    url.searchParams.set("query", query);
-    const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
-    const payload = await responseJsonObject(res);
-    const score = scoreFromPayload(payload);
-    const verdict = isStringValue(payload.verdict) ? payload.verdict : res.ok ? "unknown" : `http_${res.status}`;
-    const reasons = Array.isArray(payload.reasons) ? payload.reasons.filter((r): r is string => isStringValue(r)) : [];
-    return {
-      query,
-      available: res.ok,
-      score,
-      verdict,
-      reasons,
-      route: routeForReputation(score, verdict),
-      error: res.ok ? undefined : `reputation-api HTTP ${res.status}`,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "reputation unavailable";
-    return {
-      query,
-      available: false,
-      score: null,
-      verdict: "unavailable",
-      reasons: [],
-      route: "review",
-      error: message,
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+  // Tasks are work records, not supported reputation subjects. Do not invent a score.
+  return { ...parseSentinelReputation(null, false, `task:${candidate.id}`), error: "Agent identity is required for outcome reputation" };
 }
 
 /** POST /api/beads-viewer - allowlisted local br mutations for Workspace Beads. */

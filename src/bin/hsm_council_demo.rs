@@ -403,6 +403,8 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    println!("Delegation: governed subagent_delegation (capability grants, spawn trees, receipts).");
+    println!(
+        "Delegation: governed subagent_delegation (capability grants, spawn trees, receipts)."
+    );
     Ok(())
 }

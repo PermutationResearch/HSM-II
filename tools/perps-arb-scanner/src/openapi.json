@@ -73,6 +73,7 @@
     }
   },
   "paths": {
+    "/v1/history/phoenix": {"get": {"summary": "Historical Phoenix activity and decode coverage; no live quotes or funding rates", "responses": {"200": {"description": "Status not_configured, unavailable, stale or available; rows are collected-history counts with source slot/time coverage. Export age is not source freshness."}}}},
     "/v1/status": {
       "get": {
         "summary": "Venue and feed health, signal count, recording state",

@@ -1,6 +1,11 @@
 import "server-only";
 
-import { companyCredential, requireDeviceIdentity } from "@/app/lib/company-access-broker";
+import {
+  companyCredential,
+  companyTaskCredential,
+  refreshCompanyTaskCredentialAfterRejection,
+  requireDeviceIdentity,
+} from "@/app/lib/company-access-broker";
 import { normalizeCompanyId } from "@/app/lib/proxy-safety";
 
 export const HUMAN_DEVICE_COOKIE = "hsm_human_device";
@@ -8,7 +13,15 @@ export const HUMAN_COMPANY_COOKIE = "hsm_human_company_id";
 const LEGACY_PRINCIPAL_COOKIE = "hsm_principal_token";
 const LEGACY_COMPANY_COOKIE = "hsm_principal_company_id";
 
-export type CompanyPrincipalSession = { token: string; companyId: string };
+/** Re-exchange a task credential the upstream rejected; resolves the replacement. */
+export type TaskCredentialRefresh = (rejectedToken: string) => Promise<{ token: string; principal: string }>;
+
+export type CompanyPrincipalSession = {
+  token: string;
+  companyId: string;
+  principal?: string;
+  refreshTask?: TaskCredentialRefresh;
+};
 
 function cookieValue(req: Request, name: string): string | null {
   for (const part of (req.headers.get("cookie") ?? "").split(";")) {
@@ -38,13 +51,25 @@ export async function requireHumanDeviceSession(req: Request) {
  * session fails closed; legacy cookies are considered only when no human
  * company is selected and remain an explicit advanced-recovery path.
  */
-export async function resolveCompanyPrincipalSession(req: Request): Promise<CompanyPrincipalSession | null> {
+async function resolveCompanySession(req: Request, taskExecution: boolean): Promise<CompanyPrincipalSession | null> {
   const humanCompanyId = normalizeCompanyId(cookieValue(req, HUMAN_COMPANY_COOKIE));
   if (humanCompanyId) {
     try {
       const identity = await requireHumanDeviceSession(req);
-      const authorization = await companyCredential(identity, humanCompanyId);
-      return { token: authorization.credential, companyId: humanCompanyId };
+      if (!taskExecution) {
+        const authorization = await companyCredential(identity, humanCompanyId);
+        return { token: authorization.credential, companyId: humanCompanyId };
+      }
+      const authorization = await companyTaskCredential(identity, humanCompanyId);
+      return {
+        token: authorization.credential,
+        companyId: humanCompanyId,
+        principal: authorization.principal,
+        refreshTask: async (rejectedToken) => {
+          const refreshed = await refreshCompanyTaskCredentialAfterRejection(identity, humanCompanyId, rejectedToken);
+          return { token: refreshed.credential, principal: refreshed.principal };
+        },
+      };
     } catch {
       return null;
     }
@@ -53,4 +78,13 @@ export async function resolveCompanyPrincipalSession(req: Request): Promise<Comp
   const companyId = normalizeCompanyId(cookieValue(req, LEGACY_COMPANY_COOKIE));
   const token = cookieValue(req, LEGACY_PRINCIPAL_COOKIE)?.trim() ?? "";
   return companyId && token ? { token, companyId } : null;
+}
+
+export async function resolveCompanyPrincipalSession(req: Request): Promise<CompanyPrincipalSession | null> {
+  return resolveCompanySession(req, false);
+}
+
+/** Resolve worker authority only for task execution routes; a human-session failure stays closed. */
+export async function resolveCompanyTaskSession(req: Request): Promise<CompanyPrincipalSession | null> {
+  return resolveCompanySession(req, true);
 }

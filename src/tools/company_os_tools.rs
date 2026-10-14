@@ -1,7 +1,7 @@
 //! Company OS HTTP helpers for agent runtimes (human inbox / escalation, memory pool).
 
 use reqwest::Client;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -12,20 +12,19 @@ use tokio::process::Command;
 
 use super::{Tool, ToolOutput};
 use crate::company_os::adaptive_retrieval::{
-    AdaptiveRetrievalRequest, RetrievalIntent, build_adaptive_retrieval_plan,
+    build_adaptive_retrieval_plan, AdaptiveRetrievalRequest, RetrievalIntent,
 };
 use crate::company_os::dynamic_workflow::{
-    DynamicWorkflowPlanRequest, build_dynamic_workflow_plan_v1,
+    build_dynamic_workflow_plan_v1, DynamicWorkflowPlanRequest,
 };
 use crate::company_os::research_workflow::{
-    CancellationToken as ResearchCancellationToken, Citation, CitationVerdict, EvidenceArtifact,
-    EvidenceRef, ResearchBudget, ResearchPlan, ResearchStep, ResearchStepKind,
-    ResearchWorkflowExecutor, StepBudget, TerminalOutcome, WorkerFailure,
-    claim_is_extractively_supported,
+    claim_is_extractively_supported, CancellationToken as ResearchCancellationToken, Citation,
+    CitationVerdict, EvidenceArtifact, EvidenceRef, ResearchBudget, ResearchPlan, ResearchStep,
+    ResearchStepKind, ResearchWorkflowExecutor, StepBudget, TerminalOutcome, WorkerFailure,
 };
 use crate::company_os::searxng::{
-    MAX_SEARXNG_PAGES, MAX_SEARXNG_RESULTS, format_searxng_results, normalize_searxng_categories,
-    search_searxng, searxng_client,
+    format_searxng_results, normalize_searxng_categories, search_searxng, searxng_client,
+    MAX_SEARXNG_PAGES, MAX_SEARXNG_RESULTS,
 };
 use crate::tools::company_web_extract::CompanyWebExtractTool;
 use crate::tools::security::validate_outbound_url;
@@ -310,7 +309,10 @@ impl Tool for CompanyPersonaSidecarStatusTool {
         let repo_root = resolve_repo_root();
         let script = repo_root.join("scripts/company-os-persona-sidecar-dependencies.mjs");
         if !script.exists() {
-            let reason = format!("sidecar dependency probe script not found: {}", script.display());
+            let reason = format!(
+                "sidecar dependency probe script not found: {}",
+                script.display()
+            );
             let payload = json!({
                 "schema": "company_os.persona_sidecar_dependency_status.v1",
                 "cwd": repo_root.display().to_string(),
@@ -319,11 +321,13 @@ impl Tool for CompanyPersonaSidecarStatusTool {
                 "all_required_ready": false,
                 "unavailable_reason": reason,
             });
-            return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
-                "schema": "company_os.persona_sidecar_status_tool.v1",
-                "probe_ok": false,
-                "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
-            }));
+            return ToolOutput::error(reason)
+                .with_data(payload)
+                .with_metadata(json!({
+                    "schema": "company_os.persona_sidecar_status_tool.v1",
+                    "probe_ok": false,
+                    "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                }));
         }
 
         let mut cmd = tokio::process::Command::new("node");
@@ -346,11 +350,13 @@ impl Tool for CompanyPersonaSidecarStatusTool {
                     "all_required_ready": false,
                     "unavailable_reason": reason,
                 });
-                return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
-                    "schema": "company_os.persona_sidecar_status_tool.v1",
-                    "probe_ok": false,
-                    "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
-                }));
+                return ToolOutput::error(reason)
+                    .with_data(payload)
+                    .with_metadata(json!({
+                        "schema": "company_os.persona_sidecar_status_tool.v1",
+                        "probe_ok": false,
+                        "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                    }));
             }
         };
 
@@ -367,11 +373,13 @@ impl Tool for CompanyPersonaSidecarStatusTool {
                         "all_required_ready": false,
                         "unavailable_reason": reason,
                     });
-                    return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
-                        "schema": "company_os.persona_sidecar_status_tool.v1",
-                        "probe_ok": false,
-                        "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
-                    }));
+                    return ToolOutput::error(reason)
+                        .with_data(payload)
+                        .with_metadata(json!({
+                            "schema": "company_os.persona_sidecar_status_tool.v1",
+                            "probe_ok": false,
+                            "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                        }));
                 }
                 Err(_) => {
                     let reason = "sidecar probe timed out after 20s";
@@ -383,11 +391,13 @@ impl Tool for CompanyPersonaSidecarStatusTool {
                         "all_required_ready": false,
                         "unavailable_reason": reason,
                     });
-                    return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
-                        "schema": "company_os.persona_sidecar_status_tool.v1",
-                        "probe_ok": false,
-                        "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
-                    }));
+                    return ToolOutput::error(reason)
+                        .with_data(payload)
+                        .with_metadata(json!({
+                            "schema": "company_os.persona_sidecar_status_tool.v1",
+                            "probe_ok": false,
+                            "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                        }));
                 }
             };
 
@@ -404,11 +414,13 @@ impl Tool for CompanyPersonaSidecarStatusTool {
                 "unavailable_reason": reason,
                 "stderr": stderr,
             });
-            return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
-                "schema": "company_os.persona_sidecar_status_tool.v1",
-                "probe_ok": false,
-                "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
-            }));
+            return ToolOutput::error(reason)
+                .with_data(payload)
+                .with_metadata(json!({
+                    "schema": "company_os.persona_sidecar_status_tool.v1",
+                    "probe_ok": false,
+                    "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                }));
         }
 
         let parsed = match serde_json::from_str::<Value>(&stdout) {
@@ -424,11 +436,13 @@ impl Tool for CompanyPersonaSidecarStatusTool {
                     "unavailable_reason": reason,
                     "stdout_preview": stdout.chars().take(1000).collect::<String>(),
                 });
-                return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
-                    "schema": "company_os.persona_sidecar_status_tool.v1",
-                    "probe_ok": false,
-                    "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
-                }));
+                return ToolOutput::error(reason)
+                    .with_data(payload)
+                    .with_metadata(json!({
+                        "schema": "company_os.persona_sidecar_status_tool.v1",
+                        "probe_ok": false,
+                        "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                    }));
             }
         };
 
@@ -625,11 +639,13 @@ impl Tool for CompanyBeadsInsightTool {
                 "install_hint": "install beads_rust `br` (or set HSM_BR_BIN) and run `br init`; see bead hsm-2pe",
                 "source": { "bin": br_bin.clone(), "beads_dir": beads_dir.display().to_string() },
             });
-            ToolOutput::error(reason).with_data(payload).with_metadata(json!({
-                "schema": "company_os.beads_insight_tool.v1",
-                "available": false,
-                "read_only": true,
-            }))
+            ToolOutput::error(reason)
+                .with_data(payload)
+                .with_metadata(json!({
+                    "schema": "company_os.beads_insight_tool.v1",
+                    "available": false,
+                    "read_only": true,
+                }))
         };
 
         if !beads_dir.exists() {
@@ -828,14 +844,12 @@ fn baselayer_json_body(params: &Value) -> Value {
     let mut body = serde_json::Map::new();
     body.insert(
         "browser".to_string(),
-        json!(
-            params
-                .get("browser")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("chromium")
-        ),
+        json!(params
+            .get("browser")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("chromium")),
     );
     if let Some(v) = params.get("keep_alive").and_then(|v| v.as_bool()) {
         body.insert("keepAlive".to_string(), json!(v));
@@ -1677,9 +1691,7 @@ impl Tool for CompanyContextResolveTool {
         let req = match bind_worker_lease_assertion(req).await {
             Ok(request) => request,
             Err(error) => {
-                return ToolOutput::error(format!(
-                    "company_context_resolve lease denied: {error}"
-                ));
+                return ToolOutput::error(format!("company_context_resolve lease denied: {error}"));
             }
         };
         match req.send().await {
@@ -6293,8 +6305,8 @@ impl Tool for CompanyWorkspaceSessionRunTool {
                         "company_workspace_session_run create failed: {e}"
                     ));
                 }
-                if let Err(e) = std::fs::create_dir(&uploads)
-                    .and_then(|_| std::fs::create_dir(&artifacts))
+                if let Err(e) =
+                    std::fs::create_dir(&uploads).and_then(|_| std::fs::create_dir(&artifacts))
                 {
                     return ToolOutput::error(format!(
                         "company_workspace_session_run create failed: {e}"

@@ -8,10 +8,9 @@
  * `waiting_for_interaction` instead of an error.
  */
 
-import { spawn } from 'node:child_process';
+import { prepareSandboxLaunch, SandboxProcess, SandboxStartupError } from './sandbox-process.js';
 import { realpathSync } from 'node:fs';
 import {
-  resolveKernelSandbox,
   type SandboxAttestation,
 } from './kernel-sandbox.js';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
@@ -382,17 +381,13 @@ export async function runSubprocess(
     // restore the old writable posture for rollback with
     // HSM_EXECUTOR_WORKSPACE_WRITABLE=1 — that re-opens the ungoverned
     // direct-write bypass and is intended only as an escape hatch.
-    const decision = resolveKernelSandbox({
-      nodeBin,
-      workerArgs,
+    const decision = prepareSandboxLaunch({
+      executable: nodeBin,
+      argv: workerArgs,
       workspaceRoot: cwd,
       entryFile: executableFile,
       profile: resolveWorkspaceProfile(process.env),
-      unsandboxedOptOut: false,
-      attestationFd: process.platform === 'linux' ? 3 : undefined,
     });
-    const command = decision.command;
-    const args = decision.args;
     // Deliberately NOT `detached`. A host SIGKILL reaches the complete
     // platform-specific worker boundary:
     //   1. On macOS, sandbox-exec execs Node in place and Node's permission
@@ -406,7 +401,7 @@ export async function runSubprocess(
     // unreachable orphan case for a real interrupt regression. Both platform
     // lifecycles have focused cancellation proofs.
     const linuxConfirmation = decision.attestation.mechanism === 'landlock-seccomp';
-    const child = spawn(command, args, {
+    const sandboxProcess = new SandboxProcess(decision, {
       cwd,
       env,
       stdio: linuxConfirmation
@@ -414,27 +409,16 @@ export async function runSubprocess(
         : ['ignore', 'pipe', 'pipe'],
     });
 
+    const child = sandboxProcess.child;
     let stdout = '';
     let stderr = '';
     let stopCause: 'timeout' | 'terminal' | undefined;
-    let spawned = false;
-    let attestationConfirmation = '';
     let settled = false;
     let subprocessError: Error | undefined;
     let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
 
-    child.on('spawn', () => {
-      spawned = true;
-    });
-    if (linuxConfirmation) {
-      child.stdio[3]?.on('data', (chunk: Buffer) => {
-        attestationConfirmation = appendCappedOutput(attestationConfirmation, chunk, 256);
-      });
-    }
-
     const stopAndBoundClosure = () => {
-      try { child.kill('SIGKILL'); }
-      catch (error) { subprocessError ??= error instanceof Error ? error : new Error(String(error)); }
+      void sandboxProcess.terminate(1_000);
       cleanupTimer ??= setTimeout(() => {
         if (settled) return;
         // An error/failed kill is not child reaping. Bound observation while
@@ -479,9 +463,7 @@ export async function runSubprocess(
       clearTimeout(timer);
       clearTimeout(cleanupTimer);
       terminalSignal?.removeEventListener('abort', abortForTerminal);
-      const confirmed = linuxConfirmation
-        ? attestationConfirmation === 'landlock-seccomp\n'
-        : spawned;
+      const confirmed = sandboxProcess.sandboxAttestation;
       resolve({
         stdout,
         stderr,
@@ -489,9 +471,20 @@ export async function runSubprocess(
         ...(!closed ? { failure: subprocessError ?? new Error('sandbox subprocess cleanup unconfirmed: close deadline exceeded') }
           : subprocessError ? { failure: subprocessError } : {}),
         exitCode: subprocessError ? 1 : stopCause === 'terminal' ? 0 : stopCause === 'timeout' ? -1 : (code ?? 1),
-        ...(confirmed ? { sandbox: decision.attestation } : {}),
+        ...(confirmed ? { sandbox: confirmed } : {}),
       });
     };
+    void sandboxProcess.ready().catch((error: Error) => {
+      // A host-directed terminal stop or timeout can close the confirmation pipe
+      // before the launcher reports enforcement. Preserve cancellation and
+      // closure evidence, while leaving sandbox evidence absent. Actual spawn
+      // errors and malformed confirmation remain failures even during a stop.
+      const cancelledBeforeConfirmation = stopCause !== undefined
+        && error instanceof SandboxStartupError
+        && (error.reason === 'closed-before-confirmation' || error.reason === 'confirmation-ended');
+      if (!cancelledBeforeConfirmation) subprocessError ??= error;
+      if (!settled) stopAndBoundClosure();
+    });
     child.on('close', (code) => finish(true, code));
   });
 }

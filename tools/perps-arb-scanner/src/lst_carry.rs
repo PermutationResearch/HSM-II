@@ -717,10 +717,7 @@ pub async fn run(config: LstCarryConfig, radar: Arc<Radar>) -> Result<()> {
                     }
                 ),
             );
-            // Keep the last good set when a refresh fails outright.
-            if !markets.is_empty() {
-                lending = markets;
-            }
+            refresh_lending(&mut lending, markets, &radar);
             lending_at = Some(std::time::Instant::now());
         }
         if let Err(error) = tick(&config, &rpc, &http, &lsts, &radar, exec.as_ref(), &lending).await
@@ -728,6 +725,13 @@ pub async fn run(config: LstCarryConfig, radar: Arc<Radar>) -> Result<()> {
             radar.set_health("lst strategies", false, format!("{error:#}"));
         }
     }
+}
+
+fn refresh_lending<T>(lending: &mut Vec<T>, markets: Vec<T>, radar: &Radar) {
+    // A failed or partial fetch cannot keep yesterday's terms actionable.
+    // Withdraw all loop estimates before tick recomputes the refreshed set.
+    radar.clear_strategy_prefix("loop:");
+    *lending = markets;
 }
 
 /// Everything the strategies need from one LST, independent of its program.
@@ -1732,6 +1736,41 @@ fn best_edge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_lending_refresh_withdraws_previous_market_terms() {
+        let radar = Radar::new(8, None, false);
+        let mut lending = vec!["old-market"];
+        refresh_lending(&mut lending, Vec::new(), &radar);
+        assert!(
+            lending.is_empty(),
+            "failed refresh must not republish old lending terms"
+        );
+    }
+
+    #[test]
+    fn partial_lending_refresh_withdraws_previous_loop_estimates() {
+        let radar = Radar::new(8, None, false);
+        radar.set_strategy(StrategySnapshot {
+            id: "loop:jito:kamino:missing".to_owned(),
+            name: "old loop".to_owned(),
+            kind: StrategyKind::Leverage,
+            apy_pct: Some(10.0),
+            edge_bps: None,
+            capacity_usd: Some(100.0),
+            status: "ready".to_owned(),
+            inputs: json!({}),
+            risks: Vec::new(),
+            updated_at_unix_ms: 1,
+        });
+        let mut lending = vec!["missing", "retained"];
+        refresh_lending(&mut lending, vec!["retained"], &radar);
+        assert_eq!(lending, ["retained"]);
+        assert!(
+            radar.strategies().is_empty(),
+            "old estimates must be withdrawn before recomputation"
+        );
+    }
 
     #[test]
     fn sanctum_lsts_auto_load_and_preserve_configured_non_spl_entries() {

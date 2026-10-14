@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { binaryCatalogFailures } from "./lib/runtime-inventory-checks.mjs";
 import test from "node:test";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
@@ -57,20 +58,9 @@ test("A8 binary consolidation catalog classifies every current binary", () => {
   assert.equal(existsSync(catalogPath), true);
 
   const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
-  const catalogNames = new Set(catalog.binaries.map((entry) => entry.file));
-  const bins = [
-    ...readdirSync(join(repoRoot, "src/bin")).filter((name) => name.endsWith(".rs")),
-    ...readdirSync(join(repoRoot, "crates/hsm-agent-cli/src/bin")).filter((name) =>
-      name.endsWith(".rs"),
-    ),
-    ...(existsSync(join(repoRoot, "src/main.rs")) ? ["main.rs"] : []),
-  ];
-
-  assert.equal(catalog.binaries.length, bins.length);
-  for (const bin of bins) {
-    assert.equal(catalogNames.has(bin), true, `${bin} missing from binary consolidation catalog`);
-  }
-  assert.equal(catalog.binary_count, bins.length);
+  const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], { cwd: repoRoot, encoding: "utf8" }));
+  assert.deepEqual(binaryCatalogFailures(metadata.packages, catalog, repoRoot), [],
+    "every workspace package-target must have its exact source classification");
   assert.equal(catalog.target_count, 9);
   assert.ok(catalog.binaries.some((entry) => entry.target === "canonical"));
   assert.ok(catalog.binaries.some((entry) => entry.target === "consolidate"));
@@ -87,11 +77,15 @@ test("A8 binary consolidation catalog classifies every current binary", () => {
 
 test("retired binary sources cannot silently reenter the active runtime", () => {
   const catalog = JSON.parse(readFileSync(join(repoRoot, "docs/company-os/BINARY_CONSOLIDATION_CATALOG.json"), "utf8"));
-  const activeNames = new Set(catalog.binaries.map((entry) => entry.file));
+  const activePaths = new Set(catalog.binaries.map((entry) => entry.source_path));
   const retired = catalog.retired_binaries;
   assert.ok(Array.isArray(retired) && retired.length > 0, "retirement history must remain explicit");
   for (const entry of retired) {
-    assert.equal(activeNames.has(entry.file), false, `${entry.file} is both active and retired`);
+    const retiredPaths = entry.file === "main.rs"
+      ? ["src/main.rs"]
+      : [`src/bin/${entry.file}`, `crates/hsm-agent-cli/src/bin/${entry.file}`];
+    assert.equal(retiredPaths.some((path) => activePaths.has(path)), false,
+      `${entry.file} is both active and retired at its original source path`);
     assert.equal(entry.status, "source_removed");
     for (const directory of ["src/bin", "crates/hsm-agent-cli/src/bin"]) {
       assert.equal(existsSync(join(repoRoot, directory, entry.file)), false, `${entry.file} returned without reviewed active classification`);

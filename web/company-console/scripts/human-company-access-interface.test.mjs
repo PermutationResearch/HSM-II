@@ -62,7 +62,7 @@ test("device identity and membership projections are server-owned", () => {
 });
 
 test("operator sign-in establishes the device identity without exposing credentials", () => {
-  const login = read("app/operator-login/page.tsx");
+  const login = read("app/operator-login/OperatorLoginForm.tsx");
   const humanSession = read("app/api/human-session/route.ts");
 
   assert.match(login, /fetch\(["']\/api\/human-session["']/);
@@ -79,7 +79,7 @@ test("ordinary and special-purpose proxies resolve company authority through the
   assert.match(proxy, /companyCredential/);
   assert.match(proxy, /isBrokerOnlyPath/);
   assert.match(humanSession, /resolveCompanyPrincipalSession/);
-  assert.match(agentChat, /resolveCompanyPrincipalSession/);
+  assert.match(agentChat, /resolveCompanyTaskSession/);
   assert.doesNotMatch(agentChat, /hsm_principal_token/);
 });
 

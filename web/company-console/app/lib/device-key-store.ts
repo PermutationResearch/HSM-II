@@ -75,6 +75,11 @@ function parseIdentity(raw: string): DeviceIdentity {
   };
 }
 
+function selectedKeychainArguments(env: Environment): string[] {
+  const path = env.HSM_DEVICE_KEYCHAIN_PATH?.trim();
+  return path ? [path] : [];
+}
+
 /** The `security` tool; tests point HSM_DEVICE_KEYCHAIN_COMMAND at a fake. */
 function keychainCommand(env: Environment): string {
   return env.HSM_DEVICE_KEYCHAIN_COMMAND?.trim() || "/usr/bin/security";
@@ -85,7 +90,7 @@ async function readKeychain(env: Environment): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync(
       keychainCommand(env),
-      ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
+      ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", ...selectedKeychainArguments(env)],
       { encoding: "utf8", maxBuffer: 128 * 1024 },
     );
     return stdout.trim() || null;
@@ -102,7 +107,7 @@ async function writeKeychain(contents: string, env: Environment): Promise<void> 
   try {
     await execFileAsync(
       keychainCommand(env),
-      ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", contents],
+      ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", contents, ...selectedKeychainArguments(env)],
       { encoding: "utf8", maxBuffer: 128 * 1024 },
     );
   } catch {

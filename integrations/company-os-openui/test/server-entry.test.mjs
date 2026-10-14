@@ -42,6 +42,40 @@ function surfaceFixture() {
   assert.equal(publication.method,'POST');
   return { id:surfaceId,companyId,owner:"agent",revision:1,lifecycle:'active',provenance:{kind:'agent',sourceId:'agent'},createdAt:'2026-10-09T00:00:00Z',updatedAt:'2026-10-09T00:00:00Z',content:publication.body.content };
 }
+function reverseObjectKeys(value) {
+  if (Array.isArray(value)) return value.map(reverseObjectKeys);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).reverse().map(([key, child]) => [key, reverseObjectKeys(child)]));
+}
+test('packaged publish accepts recursively reordered backend JSON object keys', () => {
+  const request = {operation:'publish',companyId,source,state:{},title:'Contact',runId:surfaceId,idempotencyKey:'publish-once'};
+  const call = invoke({request}).call;
+  const result = invoke({request,responses:[{call:reverseObjectKeys(call),result:surfaceFixture()}]});
+  assert.equal(result.error, undefined, JSON.stringify(result));
+  assert.equal(result.result.id, surfaceId);
+});
+test('packaged publish still refuses changed JSON fields, types and array order', async t => {
+  const request = {operation:'publish',companyId,source,state:{},title:'Contact',runId:surfaceId,idempotencyKey:'publish-once'};
+  const initial = invoke({request}).call;
+  const changes = [
+    ['method', call => { call.method = 'GET'; }],
+    ['path order', call => { call.path.reverse(); }],
+    ['body string', call => { call.body.idempotencyKey = 'forged'; }],
+    ['missing field', call => { delete call.body.idempotencyKey; }],
+    ['null field', call => { call.body.idempotencyKey = null; }],
+    ['scalar type', call => { call.body.idempotencyKey = 1; }],
+    ['extra field', call => { call.body.extra = false; }],
+    ['nested array order', call => { call.body.content.tree.children.reverse(); }],
+    ['opaque snapshot text', call => { call.body.content.tree.children[0].text += ' '; }],
+  ];
+  for (const [name, change] of changes) await t.test(name, () => {
+    const call = structuredClone(initial);
+    change(call);
+    const rejected = invoke({request,responses:[{call,result:{id:surfaceId}}]});
+    assert.equal(rejected.status, 400, JSON.stringify(rejected));
+    assert.match(rejected.error, /transcript mismatch/);
+  });
+});
 test('published form snapshot is inert and read merges validated actor draft', () => {
   const surface = surfaceFixture();
   assert.equal(surface.content.tree.children.at(-1).key,'form-contact');
@@ -68,6 +102,19 @@ test('submit validates required fields before governed admission and returns dur
   const result = invoke({request,responses}).result;
   assert.equal(result.threadId,surfaceId);
   assert.equal(result.revision,2);
+});
+test('packaged submit keeps serialized form input strings opaque', () => {
+  const request = {operation:'submit',companyId,surfaceId,formId:'contact',values:{email:'saved@example.com'},expectedRevision:1,idempotencyKey:'submit-once'};
+  const read = invoke({request}).call;
+  const responses = [{call:read,result:surfaceFixture()}];
+  const admitted = invoke({request,responses}).call;
+  const reordered = reverseObjectKeys(admitted);
+  const result = {threadId:surfaceId,inputId:surfaceId,revision:2,replayed:false};
+  assert.equal(invoke({request,responses:[...responses,{call:reordered,result}]}).result.threadId, surfaceId);
+  reordered.body.input = '{ "email": "saved@example.com" }';
+  const rejected = invoke({request,responses:[...responses,{call:reordered,result}]});
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.error, /transcript mismatch/);
 });
 test('submission refuses a future revision that was never compiled', () => {
   const surface = surfaceFixture();

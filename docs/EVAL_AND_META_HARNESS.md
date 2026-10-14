@@ -191,6 +191,7 @@ This is a **separate** harness from the Rust `hsm_meta_harness` binary: it drive
 - `cd web/company-console && npm run dev` (or production build) on **3050** so the stream route exists.
 - LLM keys the console expects (e.g. **OpenRouter** / `OPENROUTER_API_KEY` per `web/company-console` docs).
 - **Harness data directory:** by default the script uses **`~/.hsm/meta-harness/`** when your home directory is writable. If not (e.g. Cursor sandbox, read-only CI), it automatically falls back to **`<repo>/.meta-harness/`** (gitignored). Override anytime with **`HSM_META_HARNESS_DATA_DIR`**.
+- **AgentChat model authority:** provide an explicit immutable `HostModelBinding` snapshot obtained from the actual host selection or Company-adopted fallback. `evaluate_turn.py` accepts `--host-model-binding-file /path/to/host-binding.json`, `--host-model-binding '<snapshot JSON>'`, or the same JSON in `HSM_META_HARNESS_HOST_MODEL_BINDING`. The environment input is inherited by `meta_harness.py` child evaluations. AgentChat admits `zeron_selected` and `company_adopted_fallback` sources; `codex_host` and `claude_host` bindings execute through their host harnesses. Missing or structurally invalid bindings fail before task creation. The server independently validates that a supplied Company fallback matches the currently adopted model.
 
 **Timeouts**
 

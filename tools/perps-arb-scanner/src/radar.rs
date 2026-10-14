@@ -189,6 +189,10 @@ impl Radar {
         self.strategies.all()
     }
 
+    pub fn clear_strategy_prefix(&self, prefix: &str) {
+        self.strategies.clear_prefix(prefix);
+    }
+
     /// Keeps one dry-run executor result for `/v1/dry-runs` and the MCP tool.
     pub fn record_dry_run(&self, chain: &str, record: Value) {
         let mut runs = lock(&self.dry_runs);

@@ -39,6 +39,7 @@ import {
   selectCompanyOsQualityContext,
 } from "./quality-pack.js";
 import { searchPrivateCorpus } from "./corpus-search.js";
+import { registerCompanyOsPapercutTools } from "./papercut-tools.js";
 
 export type CompanyOsMcpProtocol = "mcp_stdio" | "mcp_streamable_http";
 
@@ -97,6 +98,8 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
   "company_os_get_document_profile",
   "company_os_dashboard",
   "company_os_list_tasks",
+  "company_os_list_papercuts",
+  "company_os_list_papercut_occurrences",
   "company_os_get_task",
   "company_os_list_agent_runs",
   "company_os_run_story",
@@ -150,12 +153,14 @@ export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
  * already accepted, so both fit under a world-building run's signed ceiling.
  */
 export const COMPANY_OS_MCP_TOOL_RISK: Readonly<Record<string, number>> = {
+  // Capturing evidence fits the ordinary run ceiling; remediation keeps 0.7.
+  company_os_papercut: 0.6,
   company_os_world_propose: 0.5,
   company_os_world_call: 0.5,
 };
 
 export function companyOsToolAuthority(name: string): CompanyOsToolAuthority {
-  if (name === "company_os_call_tool") return "contextual";
+  if (name === "company_os_call_tool" || name === "company_os_action") return "contextual";
   return COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES.has(name) ? "read_only" : "governed";
 }
 
@@ -339,6 +344,7 @@ const confirm = z
   .describe("Set true only after explicit operator approval for mutating or approval-sensitive calls.");
 
 tool("company_os_health", "Check Company OS API and database health.", {}, () => tools.company_os_health());
+registerCompanyOsPapercutTools(tool, client);
 
 tool(
   "company_os_quality_pack",
@@ -831,6 +837,25 @@ tool(
     confirm,
   },
   (input) => tools.company_os_dispatch_command(input),
+);
+
+tool(
+  "company_os_action",
+  "Invoke the shared Company OS action catalog and await completion. cockpit.refresh observes authenticated host health and company status; it cannot inspect local provider credentials. command.dispatch uses the same governed registry dispatcher and immutable receipt as the dedicated command tool. workspace.start is local operator only and is refused here. Completion does not imply a successful chat reply.",
+  {
+    company_id: companyId,
+    action: z.enum(["cockpit.refresh", "workspace.start", "command.dispatch"]),
+    command: z.object({
+      operation: z.string().min(1).max(160),
+      args: z.array(z.string().max(4096)).max(64).optional(),
+      idempotency_key: z.string().min(1).max(256).optional(),
+      approval_id: z.string().uuid().optional(),
+      task_id: z.string().uuid().optional(),
+      run_id: z.string().uuid().optional(),
+    }).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_action(input),
 );
 
 tool(

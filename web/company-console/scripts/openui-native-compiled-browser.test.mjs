@@ -28,7 +28,7 @@ test('native compiled document preserves drafts and queues isolated form events'
   }
   assert.ok(events.some(e=>e.data.type==='company-os:openui-state'&&e.data.state.profile.name==='Edited'));
   assert.ok(events.some(e=>e.data.type==='company-os:openui-submit'&&e.data.values.name==='Edited'));
-  const updatedDocument=await compileVisual(source.replace('Profile','Updated profile'));
+  const updatedDocument=await compileVisual(source.replace('"Profile"','"Updated profile"'));
   await page.evaluate(data=>window.zeronOpenUIUpdate(data),{...update,document:updatedDocument,state:{profile:{name:'Saved'}}});
   await frame.getByRole('heading',{name:'Updated profile'}).waitFor();
   assert.equal(await frame.getByLabel('Name').inputValue(),'Edited');

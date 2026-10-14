@@ -295,6 +295,11 @@ history or a replay failure is never reported as verified.
 
 ## Grok Remote MCP bridge
 
+For browser approval and scoped desktop chat access, see
+[Outside agents and desktop chats](../../docs/company-os/OUTSIDE_AGENTS.md).
+That mode starts with `HSM_COMPANY_OS_REMOTE_MCP_AUTH_MODE=company_os` and provides
+its own OAuth authorization flow backed by Company OS human consent.
+
 The package also includes a stateful Streamable HTTP MCP server for an xAI/Grok
 Remote MCP connector. It reuses the same Company OS handlers and operator
 contract as stdio; it is not a second agent runtime or policy engine.
