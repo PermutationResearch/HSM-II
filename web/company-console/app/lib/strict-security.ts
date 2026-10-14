@@ -10,7 +10,12 @@ type RateLimitPolicy = { limit: number; windowMs: number };
  * (`CompanyPrincipalSession` in `human-session.ts`). Only the company id and
  * the server-resolved credential are needed to derive a bucket identity.
  */
-export type RateLimitPrincipal = { companyId: string; token: string };
+export type RateLimitPrincipal = {
+  companyId: string;
+  token: string;
+  principal?: string;
+  refreshTask?: (rejectedToken: string) => Promise<{ token: string; principal: string }>;
+};
 export type ChatPrincipalBinding =
   | { ok: true; session: RateLimitPrincipal }
   | { ok: false; status: 403; code: "chat_principal_unbound"; message: string };

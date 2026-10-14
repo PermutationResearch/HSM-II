@@ -27,3 +27,9 @@ if (qualityPackBody.schema !== "hsm.company_os_quality_pack.v1" || qualityPackBo
   throw new Error(`refusing to package an unrecognized quality pack: ${qualityPackSource}`);
 }
 await copyFile(qualityPackSource, resolve(target, qualityPack));
+
+// Turbopack's console root cannot import sibling services. Keep its browser
+// action adapter byte-identical to the canonical, browser-safe source.
+const consoleActionTarget = resolve(repositoryRoot, "web/company-console/app/lib/generated/company-os-action-system.ts");
+await mkdir(resolve(consoleActionTarget, ".."), { recursive: true });
+await copyFile(resolve(packageRoot, "src/action-system.ts"), consoleActionTarget);

@@ -60,4 +60,34 @@ edition.workspace = true
 TOML
 cp "$WORK/member/src/lib.rs" "$WORK/remote/src/lib.rs"
 sh "$HOOK" "$WORK/remote/src/lib.rs"
+
+# The failure advice must never recommend a whole-file rewrite when HEAD's copy
+# was already unformatted: in the shared checkout that rewrites lines nobody
+# touched, and other sessions' hunks with them.
+g() { git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@"; }
+repo="$WORK/repo"
+mkdir -p "$repo/src"
+g init -q "$repo"
+printf '[package]\nname = "repo"\nversion = "0.1.0"\nedition = "2021"\n' > "$repo/Cargo.toml"
+printf 'pub fn debt( ) -> i32 { 1 }\n' > "$repo/src/debt.rs"
+printf 'pub fn clean() -> i32 {\n    1\n}\n' > "$repo/src/clean.rs"
+g -C "$repo" add -A && g -C "$repo" commit -q -m base
+printf 'pub fn debt( ) -> i32 { 2 }\n' > "$repo/src/debt.rs"
+printf 'pub fn clean() -> i32 {  2 }\n' > "$repo/src/clean.rs"
+if (cd "$repo" && sh "$HOOK" src/debt.rs) 2> "$WORK/debt.err"; then
+    echo 'unformatted file passed the hook' >&2
+    exit 1
+fi
+if grep -q 'mv ' "$WORK/debt.err" || ! grep -q 'already unformatted' "$WORK/debt.err"; then
+    printf 'HEAD-debt advice must not suggest a whole-file rewrite:\n%s\n' "$(cat "$WORK/debt.err")" >&2
+    exit 1
+fi
+if (cd "$repo" && sh "$HOOK" src/clean.rs) 2> "$WORK/clean.err"; then
+    echo 'unformatted file passed the hook' >&2
+    exit 1
+fi
+grep -q 'git diff HEAD -- src/clean.rs' "$WORK/clean.err" || {
+    printf 'clean-HEAD advice must ask whose hunks these are first:\n%s\n' "$(cat "$WORK/clean.err")" >&2
+    exit 1
+}
 printf '%s\n' 'rustfmt workspace edition regression passed'

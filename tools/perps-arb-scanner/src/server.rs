@@ -99,6 +99,7 @@ pub fn router_with_builder(
         .route("/api/report", get(report_today))
         .route("/api/strategies", get(strategies))
         .route("/v1/status", get(status))
+        .route("/v1/history/phoenix", get(crate::phoenix_history::endpoint))
         .route("/v1/signals", get(signals))
         .route("/v1/report", get(report_today))
         .route("/v1/strategies", get(api::v1_strategies))

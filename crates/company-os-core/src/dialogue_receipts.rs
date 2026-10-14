@@ -1,5 +1,5 @@
 //! Completion-receipt reconciliation for filesystem-backed dialogue turns.
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 const INGEST_ACTION: &str = "authored_dialogue_ingest";

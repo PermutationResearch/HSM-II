@@ -61,6 +61,26 @@ export function loadCompanyOsAuthFiles(
     }
   }
 
+  // The broker resolves a run's worker binding separately from the selected
+  // human binding. Refresh that exact protected file on every MCP call;
+  // replacing it with the human selection changes the admitted authority.
+  const explicitBindingPath = env.HSM_COMPANY_OS_BINDING_FILE?.trim();
+  if (explicitBindingPath) {
+    const raw = readPrivateFile(resolve(explicitBindingPath));
+    if (raw === undefined) throw new Error("Explicit Company OS binding file is missing");
+    const companyId = requiredString(envValue(raw, "HSM_COMPANY_ID"), "explicit company_id");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(companyId)) {
+      throw new Error("Explicit Company OS binding has an invalid company_id");
+    }
+    const principalToken = requiredString(envValue(raw, "HSM_PRINCIPAL_TOKEN"), "explicit principal credential");
+    env.HSM_COMPANY_ID = companyId;
+    env.HSM_COMPANY_PRINCIPAL_COMPANY_ID = companyId;
+    env.HSM_COMPANY_PRINCIPAL_TOKEN = principalToken;
+    const principal = envValue(raw, "HSM_PRINCIPAL");
+    if (principal) env.COMPANY_OS_ACTOR = principal;
+    return { service_bearer_loaded: serviceBearerLoaded, host_binding_loaded: true };
+  }
+
   if (!env.HSM_COMPANY_PRINCIPAL_TOKEN || options.refreshHostBinding) {
     const activeBinding = readActiveCompanyBinding(
       explicitAuthHome

@@ -1,5 +1,7 @@
 "use client";
 
+import { parseSentinelReputation, type ReputationSnapshot } from "@/app/lib/sentinel-reputation";
+
 import { CheckCircle2, Inbox, RefreshCw, XCircle } from "lucide-react";
 import { Dispatch, SetStateAction, useEffect, useState } from "react";
 import {
@@ -9,7 +11,7 @@ import {
   queueTabMeta,
   type QueueView,
 } from "../lib/inboxPlainLanguage";
-import { isNumberValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export type { QueueView } from "../lib/inboxPlainLanguage";
 
@@ -68,21 +70,6 @@ function itemKind(t: TaskRow): "approval" | "blocked" | "attention" {
   return "attention";
 }
 
-type ReputationSnapshot = {
-  score: number | null;
-  route: "ready" | "review" | "approval";
-};
-
-function scoreFromPayload(payload: JsonValue | undefined): number | null {
-  const obj = isRecordValue(payload) ? payload : null;
-  if (!obj) return null;
-  for (const key of ["score", "reputation", "confidence", "trust_score"]) {
-    const value = obj[key];
-    if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
-  }
-  return null;
-}
-
 function ReputationBadge({ query }: { query: string }) {
   const [rep, setRep] = useState<ReputationSnapshot | null>(null);
 
@@ -90,27 +77,21 @@ function ReputationBadge({ query }: { query: string }) {
     let cancelled = false;
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => ctrl.abort(), 2_000);
+    if (query.startsWith("task:")) {
+      setRep(parseSentinelReputation(null, false, query));
+      window.clearTimeout(timer);
+      return () => { cancelled = true; ctrl.abort(); };
+    }
     void fetch(`/api/sentinel/reputation/reputation?query=${encodeURIComponent(query)}`, {
       cache: "no-store",
       signal: ctrl.signal,
     })
       .then(async (res) => {
         const payload = await res.json().catch(() => ({}));
-        const object = isRecordValue(payload) ? payload : {};
-        const score = scoreFromPayload(object);
-        const verdict = isStringValue(object.verdict) ? object.verdict.toLowerCase() : "";
-        const route =
-          score != null && score < 0.4
-            ? "approval"
-            : ["blocked", "untrusted", "risky", "low"].includes(verdict)
-              ? "approval"
-              : score != null && score < 0.7
-                ? "review"
-                : "ready";
-        if (!cancelled) setRep({ score, route });
+        if (!cancelled) setRep(parseSentinelReputation(payload, res.ok, query));
       })
       .catch(() => {
-        if (!cancelled) setRep({ score: null, route: "review" });
+        if (!cancelled) setRep(parseSentinelReputation(null, false, query));
       })
       .finally(() => window.clearTimeout(timer));
     return () => {
@@ -123,12 +104,12 @@ function ReputationBadge({ query }: { query: string }) {
   const tone =
     rep?.route === "approval"
       ? "bg-red-500/15 text-red-300"
-      : rep?.route === "review"
+      : (!rep?.available || rep?.route === "review")
         ? "bg-amber-500/15 text-amber-300"
         : "bg-emerald-500/15 text-emerald-300";
   return (
     <span className={`rounded-full px-2 py-0.5 font-mono text-[10px] uppercase ${tone}`}>
-      rep {rep?.score == null ? "n/a" : rep.score.toFixed(2)}
+      {!rep ? "checking evidence" : rep.available ? `rep ${rep.score?.toFixed(2)} · would ${rep.verdict}` : "agent evidence unavailable"}
     </span>
   );
 }

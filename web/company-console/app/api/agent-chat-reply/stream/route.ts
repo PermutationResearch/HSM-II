@@ -28,7 +28,7 @@ import {
   withCompanyOsPrincipal,
 } from "@/app/lib/company-os-server-auth";
 import { claimTurn, explicitIdempotencyKey } from "@/app/lib/agent-chat-turn-idempotency";
-import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
+import { resolveCompanyTaskSession } from "@/app/lib/human-session";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
 export const maxDuration = 360;
@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) {
     return unauthorizedResponse("ndjson");
   }
-  const principalSession = await resolveCompanyPrincipalSession(req);
+  const principalSession = await resolveCompanyTaskSession(req);
   const rl = await chatRateLimitFromRequest(req, "agent-chat-reply-stream", principalSession);
   if (!rl.ok) {
     const retryAfterMs = rl.retryAfterMs ?? 0;
@@ -160,6 +160,8 @@ export async function POST(req: NextRequest) {
               writeLine,
             ),
           boundSession.companyId,
+          boundSession.principal,
+          boundSession.refreshTask,
         ),
       );
     } catch (e) {

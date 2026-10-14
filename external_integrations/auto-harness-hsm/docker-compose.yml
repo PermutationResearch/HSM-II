@@ -1,7 +1,9 @@
 services:
   autoeval:
     build: .
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       - AGENT_MODEL=${AGENT_MODEL:-gpt-5.4}
       - TAU2_DATA_DIR=/tau2_data

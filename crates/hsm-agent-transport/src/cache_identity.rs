@@ -151,6 +151,48 @@ mod tests {
     }
 
     #[test]
+    fn request_identity_preserves_only_the_same_provider_visible_prefix() {
+        let request = |model: &str, schema: &str, context: &str, question: &str| {
+            serde_json::to_vec(&json!({
+                "model": model,
+                "messages": [
+                    {"role":"system","content":"fixed policy"},
+                    {"role":"developer","content":context},
+                    {"role":"user","content":question}
+                ],
+                "tools": [{"type":"function","function":{"name":"read","parameters":{"type":schema}}}],
+                "stream": false,
+            }))
+            .unwrap()
+        };
+        let first = CacheRequestIdentity::from_wire_request(
+            &request("model-a", "object", "scope-a", "turn 1"),
+            "xai",
+            Some("company-a"),
+        )
+        .unwrap();
+        let same_prefix = CacheRequestIdentity::from_wire_request(
+            &request("model-a", "object", "scope-a", "turn 2"),
+            "xai",
+            Some("company-a"),
+        )
+        .unwrap();
+        assert_eq!(first.prefix_digest, same_prefix.prefix_digest);
+        assert_ne!(first.request_digest, same_prefix.request_digest);
+
+        for changed in [
+            request("model-b", "object", "scope-a", "turn 2"),
+            request("model-a", "string", "scope-a", "turn 2"),
+            request("model-a", "object", "scope-b", "turn 2"),
+        ] {
+            let changed =
+                CacheRequestIdentity::from_wire_request(&changed, "xai", Some("company-a"))
+                    .unwrap();
+            assert_ne!(first.prefix_digest, changed.prefix_digest);
+        }
+    }
+
+    #[test]
     fn developer_policy_and_response_schema_are_part_of_serialized_prefix() {
         let wire = |developer: &str, response_type: &str| {
             serde_json::to_vec(&json!({

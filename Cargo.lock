@@ -2969,6 +2969,7 @@ dependencies = [
  "futures-util",
  "glob",
  "hermes-bridge",
+ "hmac 0.12.1",
  "hostname",
  "hsm-agent-cli",
  "hsm-agent-context",

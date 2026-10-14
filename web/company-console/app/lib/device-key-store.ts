@@ -75,12 +75,17 @@ function parseIdentity(raw: string): DeviceIdentity {
   };
 }
 
-async function readKeychain(): Promise<string | null> {
+function selectedKeychainArguments(env: Environment): string[] {
+  const path = env.HSM_DEVICE_KEYCHAIN_PATH?.trim();
+  return path ? [path] : [];
+}
+
+async function readKeychain(env: Environment): Promise<string | null> {
   if (process.platform !== "darwin") return null;
   try {
     const { stdout } = await execFileAsync(
       "/usr/bin/security",
-      ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
+      ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", ...selectedKeychainArguments(env)],
       { encoding: "utf8", maxBuffer: 128 * 1024 },
     );
     return stdout.trim() || null;
@@ -92,12 +97,12 @@ async function readKeychain(): Promise<string | null> {
   }
 }
 
-async function writeKeychain(contents: string): Promise<void> {
+async function writeKeychain(contents: string, env: Environment): Promise<void> {
   if (process.platform !== "darwin") throw new Error("macOS Keychain is unavailable");
   try {
     await execFileAsync(
       "/usr/bin/security",
-      ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", contents],
+      ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", contents, ...selectedKeychainArguments(env)],
       { encoding: "utf8", maxBuffer: 128 * 1024 },
     );
   } catch {
@@ -155,7 +160,7 @@ export async function readDeviceIdentity(env: Environment = process.env): Promis
     const file = await readDevelopmentFile(env);
     return file ? parseIdentity(file) : null;
   }
-  const keychain = await readKeychain();
+  const keychain = await readKeychain(env);
   if (keychain) return parseIdentity(keychain);
   if (!developmentFallbackAllowed(env)) return null;
   const file = await readDevelopmentFile(env);
@@ -169,7 +174,7 @@ export async function persistDeviceIdentity(identity: DeviceIdentity, env: Envir
     return;
   }
   if (process.platform === "darwin") {
-    await writeKeychain(contents);
+    await writeKeychain(contents, env);
     return;
   }
   if (!developmentFallbackAllowed(env)) {

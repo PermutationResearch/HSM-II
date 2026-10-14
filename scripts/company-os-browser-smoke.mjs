@@ -25,7 +25,11 @@ function trimText(value, limit = 240) {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
-const browser = await chromium.launch({ headless: true });
+const chromiumChannel = process.env.PLAYWRIGHT_CHROMIUM_CHANNEL?.trim();
+const browser = await chromium.launch({
+  headless: true,
+  ...(chromiumChannel ? { channel: chromiumChannel } : {}),
+});
 const context = await browser.newContext({
   viewport: { width, height },
   deviceScaleFactor: 1,

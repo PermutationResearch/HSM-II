@@ -18,12 +18,12 @@
 // tsc dist build must copy it (tests run from src via tsx, where it resolves
 // directly).
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
+import { prepareSandboxLaunch, SandboxProcess } from './sandbox-process.js';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import {
-  resolveKernelSandbox,
   type KernelSandboxDecision,
 } from './kernel-sandbox.js';
 
@@ -52,6 +52,7 @@ export class CodeModeHostError extends Error {}
 /** One spawned, sandboxed code-mode host child. */
 export class CodeModeHost {
   private readonly child: ChildProcess;
+  private readonly process: SandboxProcess;
   private confirmedSandboxAttestation: KernelSandboxDecision['attestation'] | undefined;
   private readonly readiness: Promise<KernelSandboxDecision['attestation']>;
   private resolveReadiness!: (attestation: KernelSandboxDecision['attestation']) => void;
@@ -71,8 +72,6 @@ export class CodeModeHost {
   private readonly maxPendingFrames: number;
   private readonly maxPendingBytes: number;
   private readonly terminationTimeoutMs: number;
-  private readonly closed: Promise<void>;
-  private resolveClosed!: () => void;
   private termination: Promise<boolean> | null = null;
 
   constructor(options: CodeModeHostOptions) {
@@ -81,9 +80,6 @@ export class CodeModeHost {
     this.maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_PROTOCOL_BYTES;
     this.terminationTimeoutMs =
       options.terminationTimeoutMs ?? CODE_MODE_TERMINATION_TIMEOUT_MS;
-    this.closed = new Promise<void>((resolve) => {
-      this.resolveClosed = resolve;
-    });
     this.readiness = new Promise((resolve, reject) => {
       this.resolveReadiness = resolve;
       this.rejectReadiness = reject;
@@ -108,20 +104,16 @@ export class CodeModeHost {
     // mandatory even while the older /execute lane remains promotion-gated.
     // In particular, the general development opt-out must never weaken this
     // path: an unsupported platform fails session creation closed.
-    const decision = resolveKernelSandbox({
-      nodeBin,
-      workerArgs,
+    const decision = prepareSandboxLaunch({
+      executable: nodeBin,
+      argv: workerArgs,
       workspaceRoot,
       entryFile: runtimeFile,
       profile: 'code-mode',
       platform: options.platform,
-      unsandboxedOptOut: false,
-      attestationFd: (options.platform ?? process.platform) === 'linux' ? 3 : undefined,
     });
-    const command = decision.command;
-    const args = decision.args;
     const linuxConfirmation = decision.attestation.mechanism === 'landlock-seccomp';
-    this.child = spawn(command, args, {
+    this.process = new SandboxProcess(decision, {
       cwd: workspaceRoot,
       // Never pass request-controlled loader/launcher environment. Code-mode
       // cells receive capabilities through the protocol, not ambient env.
@@ -130,34 +122,14 @@ export class CodeModeHost {
         ? ['pipe', 'pipe', 'pipe', 'pipe']
         : ['pipe', 'pipe', 'pipe'],
     });
-    this.child.on('spawn', () => {
-      if (!linuxConfirmation) this.confirmReady(decision.attestation);
-    });
-    if (linuxConfirmation) {
-      let confirmation = '';
-      const confirmationStream = this.child.stdio[3];
-      if (!confirmationStream) {
-        this.fail(new CodeModeHostError('Linux sandbox attestation pipe is unavailable'));
+    this.child = this.process.child;
+    void this.process.ready().then(
+      (attestation) => this.confirmReady(attestation),
+      (error: Error) => {
+        this.fail(new CodeModeHostError(error.message));
         void this.terminate();
-      } else {
-        confirmationStream.on('data', (chunk: Buffer) => {
-          if (this.readinessSettled) return;
-          confirmation += chunk.toString('utf8');
-          const expected = 'landlock-seccomp\n';
-          if (!expected.startsWith(confirmation)) {
-            this.fail(new CodeModeHostError('Linux sandbox attestation was malformed'));
-            void this.terminate();
-          } else if (confirmation === expected) {
-            this.confirmReady(decision.attestation);
-          }
-        });
-        confirmationStream.on('end', () => {
-          if (!this.readinessSettled) {
-            this.fail(new CodeModeHostError('Linux sandbox ended before attestation confirmation'));
-          }
-        });
-      }
-    }
+      },
+    );
     this.child.stdout?.on('data', (chunk: Buffer) => this.onData(chunk));
     // Always drain stderr. Model console output is intentionally not part of
     // the protocol, and an unread pipe would let a noisy cell deadlock itself.
@@ -231,17 +203,7 @@ export class CodeModeHost {
   }
 
   private async killAndConfirmClose(): Promise<boolean> {
-    if (!this.child.kill('SIGKILL') && !this.ended) return false;
-    if (this.ended) return true;
-    let timer: NodeJS.Timeout | undefined;
-    const timedOut = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), this.terminationTimeoutMs);
-      timer.unref();
-    });
-    const confirmed = this.closed.then(() => true as const);
-    const result = await Promise.race([confirmed, timedOut]);
-    if (timer) clearTimeout(timer);
-    return result;
+    return this.process.terminate(this.terminationTimeoutMs);
   }
 
   private onData(chunk: Buffer): void {
@@ -284,7 +246,6 @@ export class CodeModeHost {
   private onClose(): void {
     clearTimeout(this.leaseTimer);
     this.ended = true;
-    this.resolveClosed();
     if (!this.readinessSettled) {
       this.fail(new CodeModeHostError('code-mode host closed before sandbox confirmation'));
     }

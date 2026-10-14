@@ -11,6 +11,11 @@ shared-inbox triage, CRM/deals, invoices, funding radar, obligations ledger,
 board-verification packs, and field sales. It is the "business bundle" that the
 Company OS capability matrix identifies as the would-be eighth differentiator.
 
+The [Enticy maintenance boundary](../../docs/company-os/VELORA_ENTICY_MAINTENANCE_BOUNDARY.md)
+defines an explicit adoption lane using Company OS tasks, versioned cases, and
+gateway approvals. Run `bash scripts/velora-enticy-maintenance-proof.sh` for the
+offline acceptance proof; it does not activate the live mailbox or send messages.
+
 ## Where it lives
 
 | Field | Value |
