@@ -257,6 +257,20 @@ candidate is accepted, 1 when it is rejected, and 2 when there is nothing
 to propose or the input is bad. `golden_loop.py score --pack P --rollouts DIR`
 scores existing rollouts and does nothing else.
 
+Live turns need the eval principal: a dedicated Company OS CLI device session
+with 1-hour access tokens and rotating refresh tokens. It is separate from
+your own `companyos` login. An owner or admin approves it once:
+
+```bash
+node scripts/meta-harness/eval_principal.mjs login --company <uuid|slug>
+```
+
+`evaluate_turn.py` then sends the host transport bearer and the principal
+headers to the Company OS API, and the operator secret and the principal
+cookies to the console. No other origin receives them. In a checkout without
+a built MCP server, set `HSM_COMPANY_OS_MCP_DIST` to a built
+`services/company-os-mcp-server/dist`.
+
 Provenance comes from the top-level `run_id`/`trace_id` fields of the failing
 discovery rollouts. When they carry none, pass `--source-run-id` to the
 promotion step.
