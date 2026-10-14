@@ -5,6 +5,7 @@ import {
   ApprovalRequiredError,
   CompanyOsMcpApiError,
   CompanyOsMcpClient,
+  composeDelegationDirective,
   createCompanyOsToolHandlers,
   resolveConfig,
 } from "./client.js";
@@ -1779,4 +1780,17 @@ test("brokered world calls defer strict and bound approval to server world polic
     assert.throws(() => tools.company_os_world_call({ expression: "(+ 1 2)" }), ApprovalRequiredError);
     assert.equal(requests.length, 3, "a run grant alone cannot bypass confirmation");
   }
+});
+
+test("delegation composes the structured brief fields into labelled directive lines", () => {
+  assert.equal(
+    composeDelegationDirective({
+      directive: " Map how a spawn settles. ",
+      scope: "src/company_os/subagent_delegation.rs",
+      done_when: "every settlement path with file:line",
+      do_not: "  ",
+    }),
+    "Map how a spawn settles.\nScope: src/company_os/subagent_delegation.rs\nDone when: every settlement path with file:line",
+  );
+  assert.equal(composeDelegationDirective({ directive: "unchanged" }), "unchanged");
 });
