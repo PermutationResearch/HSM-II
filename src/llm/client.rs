@@ -1032,6 +1032,18 @@ pub struct MetricsSnapshot {
     pub avg_latency_ms: u64,
 }
 
+/// Projected token volume of `request` for gateway spend admission: prompt
+/// text counted with the model's own counter, and its output bound.
+fn projected_usage(request: &LlmRequest) -> crate::company_os::model_gateway::ProjectedUsage {
+    let prompt_bytes: usize = request.messages.iter().map(|m| m.content.len()).sum();
+    let counter = crate::llm::token_counting::counter_for_model(&request.model);
+    let prompt_tokens = hsm_agent_context::TokenCounter::count_bytes(&*counter, prompt_bytes);
+    crate::company_os::model_gateway::ProjectedUsage::new(
+        prompt_tokens as u64,
+        request.max_tokens.map(|tokens| tokens as u64),
+    )
+}
+
 fn provider_slot_matches_binding(
     slot_label: &str,
     binding: &crate::company_os::host_model_binding::HostModelBinding,
@@ -1600,6 +1612,7 @@ impl LlmClient {
                 crate::company_os::model_gateway::acquire_active_provider_capacity(
                     slot.label,
                     &request.model,
+                    projected_usage(&request),
                 )
                 .await
                 .map_err(anyhow::Error::msg)?;
@@ -1885,6 +1898,7 @@ impl LlmClient {
                 crate::company_os::model_gateway::acquire_active_provider_capacity(
                     provider_label,
                     &request.model,
+                    projected_usage(&request),
                 )
                 .await
                 .map_err(anyhow::Error::msg)?;

@@ -221,6 +221,32 @@ impl HostModelBinding {
         })
     }
 
+    /// Derive the binding for one call stepped down the spend degradation
+    /// ladder. Only a company-adopted fallback may be degraded: attended host
+    /// selections deny model fallback. The adopted model stays the requested
+    /// identity (`model` / `requested_model`) and the rung becomes the
+    /// effective model, so receipts show both. The derived binding is scoped
+    /// to the stepped-down call; the run's admitted snapshot is unchanged.
+    pub fn spend_degraded(&self, effective_model: &str, reason: &str) -> Result<Self, String> {
+        if self.source != SOURCE_COMPANY_ADOPTED_FALLBACK {
+            return Err(format!(
+                "{} binding denies model fallback; spend degradation is refused",
+                self.source
+            ));
+        }
+        let rung = Self::company_adopted_fallback(effective_model)?;
+        let reason: String = reason.trim().chars().take(512).collect();
+        let binding = Self {
+            provider: rung.provider,
+            requested_model: Some(self.model.clone()),
+            effective_model: rung.effective_model,
+            fallback_reason: Some(reason),
+            ..self.clone()
+        };
+        binding.validate_for_event()?;
+        Ok(binding)
+    }
+
     /// Parse and validate a binding supplied at admission.  A company-adopted
     /// fallback is checked against the current ledger model when one is known;
     /// this prevents a caller from labelling an arbitrary model as adopted.
@@ -707,5 +733,64 @@ mod tests {
             "hsm",
             &json!({"execution_mode":"llm_simulated"})
         ));
+    }
+
+    #[test]
+    fn spend_degraded_keeps_the_adopted_model_as_requested_and_routes_the_rung() {
+        let adopted =
+            HostModelBinding::company_adopted_fallback("anthropic/claude-opus-5").unwrap();
+        let degraded = adopted
+            .spend_degraded("qwen3:8b", "spend_degradation: test")
+            .unwrap();
+        assert_eq!(degraded.model, "anthropic/claude-opus-5");
+        assert_eq!(
+            degraded.requested_model.as_deref(),
+            Some("anthropic/claude-opus-5")
+        );
+        assert_eq!(degraded.effective_model, "qwen3:8b");
+        assert_eq!(
+            degraded.provider, "ollama",
+            "the rung's transport is routed"
+        );
+        assert_eq!(degraded.source, SOURCE_COMPANY_ADOPTED_FALLBACK);
+        assert_eq!(
+            degraded.fallback_reason.as_deref(),
+            Some("spend_degradation: test")
+        );
+        degraded.validate_for_event().unwrap();
+        assert!(
+            degraded.validate(Some("anthropic/claude-opus-5")).is_err(),
+            "a degraded binding is never valid as an admission snapshot"
+        );
+    }
+
+    #[test]
+    fn spend_degraded_twice_still_names_the_original_adopted_model() {
+        let adopted =
+            HostModelBinding::company_adopted_fallback("anthropic/claude-opus-5").unwrap();
+        let mid = adopted
+            .spend_degraded("anthropic/claude-sonnet-5", "spend_degradation: one")
+            .unwrap();
+        let local = mid
+            .spend_degraded("qwen3:8b", "spend_degradation: two")
+            .unwrap();
+        assert_eq!(local.model, "anthropic/claude-opus-5");
+        assert_eq!(local.effective_model, "qwen3:8b");
+        local.validate_for_event().unwrap();
+    }
+
+    #[test]
+    fn attended_host_bindings_refuse_spend_degradation() {
+        let attended = HostModelBinding::host_selected(
+            SOURCE_ZERON_SELECTED,
+            "openrouter",
+            "anthropic/claude-opus-5",
+            "zeron:test",
+        )
+        .unwrap();
+        let error = attended
+            .spend_degraded("qwen3:8b", "spend_degradation: test")
+            .unwrap_err();
+        assert!(error.contains("denies model fallback"), "{error}");
     }
 }

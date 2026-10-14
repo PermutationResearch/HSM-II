@@ -1162,9 +1162,17 @@ async fn dispatch(
             "detached results require durable dispatch ownership before provider dispatch",
         ));
     }
+    let projected_usage = super::model_gateway::ProjectedUsage::new(
+        hsm_agent_context::TokenCounter::count_bytes(
+            &*crate::llm::token_counting::counter_for_model(&inner.config.model),
+            prompt_bytes,
+        ) as u64,
+        body["max_tokens"].as_u64(),
+    );
     let capacity = super::model_gateway::acquire_active_provider_capacity(
         &inner.config.provider,
         &inner.config.model,
+        projected_usage,
     )
     .await
     .map_err(|error| {

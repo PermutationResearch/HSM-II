@@ -579,9 +579,21 @@ async fn call_cloud_chat(
     let provider = crate::company_os::model_gateway::active_host_model_binding()
         .map(|binding| binding.provider)
         .unwrap_or_else(|| "openrouter".to_string());
+    let prompt_bytes: usize = messages
+        .iter()
+        .map(|message| message["content"].as_str().map_or(0, str::len))
+        .sum();
+    let projected_usage = crate::company_os::model_gateway::ProjectedUsage::new(
+        hsm_agent_context::TokenCounter::count_bytes(
+            &*crate::llm::token_counting::counter_for_model(&config.model_id),
+            prompt_bytes,
+        ) as u64,
+        Some(u64::from(max_tokens)),
+    );
     let distributed_lease = crate::company_os::model_gateway::acquire_active_provider_capacity(
         &provider,
         &config.model_id,
+        projected_usage,
     )
     .await?;
 
@@ -1053,6 +1065,24 @@ impl OllamaClient {
         &self.config.model
     }
 
+    /// The same client (sharing its daemon handle and usage counters) aimed
+    /// at another model, for one stepped-down call.
+    fn with_model(&self, model: String) -> Self {
+        Self {
+            #[cfg(feature = "ollama-provider")]
+            ollama: self.ollama.clone(),
+            config: OllamaConfig {
+                model,
+                ..self.config.clone()
+            },
+            latency_history: self.latency_history.clone(),
+            usage_calls: self.usage_calls.clone(),
+            usage_tokens: self.usage_tokens.clone(),
+            usage_prompt_tokens: self.usage_prompt_tokens.clone(),
+            usage_prompt_unknown_calls: self.usage_prompt_unknown_calls.clone(),
+        }
+    }
+
     /// Set the active model at runtime (used by `/model` control plane command).
     pub fn set_model(&mut self, model: impl Into<String>) {
         self.config.model = model.into();
@@ -1331,6 +1361,56 @@ impl OllamaClient {
     /// [`Self::chat`] with each earlier turn's provider reasoning, replayed on
     /// cloud calls (see [`reasoning_passback_enabled`]).
     pub async fn chat_turns(
+        &self,
+        system_prompt: &str,
+        user_message: &str,
+        history: &[ChatTurn],
+    ) -> LlmResult {
+        if let Some(error) = self.active_host_model_error() {
+            return self.fallback_result(&error);
+        }
+        // A paid call that would cross a spend ceiling may step down the
+        // configured ladder. The cheaper turn runs under its own derived
+        // binding and is re-checked at capacity acquisition; it is not
+        // re-planned.
+        if get_cloud_config(&self.config.model).is_some() {
+            let counter = crate::llm::token_counting::counter_for_model(&self.config.model);
+            let usage = crate::company_os::model_gateway::ProjectedUsage::new(
+                hsm_agent_context::TokenCounter::count_bytes(
+                    &*counter,
+                    chat_prompt_bytes(system_prompt, user_message, history),
+                ) as u64,
+                Some(u64::from(self.config.max_tokens)),
+            );
+            match crate::company_os::model_gateway::plan_active_spend_step_down(
+                &self.config.model,
+                usage,
+            )
+            .await
+            {
+                Ok(Some(step)) => {
+                    let degraded = self.with_model(step.model);
+                    let turn = degraded.dispatch_chat_turns(system_prompt, user_message, history);
+                    return match step.binding {
+                        Some(binding) => {
+                            crate::company_os::model_gateway::with_host_model_binding(binding, turn)
+                                .await
+                        }
+                        None => turn.await,
+                    };
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return self.fallback_result(&format!("spend step-down check failed: {error}"))
+                }
+            }
+        }
+        self.dispatch_chat_turns(system_prompt, user_message, history)
+            .await
+    }
+
+    /// [`Self::chat_turns`] after spend planning, on this client's model.
+    async fn dispatch_chat_turns(
         &self,
         system_prompt: &str,
         user_message: &str,
