@@ -78,7 +78,13 @@ fn build_patterns() -> Vec<SecretPattern> {
         ),
         // Auth tokens
         ("github_token", Severity::High, "gh[pousr]_[A-Za-z0-9]{36,}"),
-        ("github_app_token", Severity::High, "ghs_[A-Za-z0-9]{36,}"),
+        // Classic 36+ character tokens, and the stateless `ghs_<app id>_<JWT>`
+        // format GitHub began rolling out on 2026-04-27.
+        (
+            "github_app_token",
+            Severity::High,
+            "ghs_(?:[A-Za-z0-9]{36,}|[0-9]+_[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)",
+        ),
         (
             "anthropic_key",
             Severity::Critical,
@@ -383,6 +389,27 @@ mod tests {
             findings.iter().any(|f| f.pattern_name == "openai_key"),
             "expected openai_key finding"
         );
+    }
+
+    #[test]
+    fn detects_both_github_app_token_formats() {
+        // Assembled at runtime so the source itself holds no token-shaped text.
+        let classic = format!("ghs_{}", "a1".repeat(18));
+        let stateless = format!(
+            "ghs_{}_{}.{}.{}",
+            "123456", "eyJhbGciOiJSUzI1NiJ9", "eyJpc3MiOiIxMjM0NTYifQ", "c2lnbmF0dXJl"
+        );
+        for token in [classic, stateless] {
+            let mut f = NamedTempFile::new().unwrap();
+            writeln!(f, "GITHUB_TOKEN={token}").unwrap();
+            let findings = Scanner::new().scan(&[f.path()]).unwrap();
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.pattern_name == "github_app_token"),
+                "expected github_app_token finding for {token}"
+            );
+        }
     }
 
     #[test]
