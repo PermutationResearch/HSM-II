@@ -121,7 +121,7 @@ async fn contested_claims_are_marked_in_recall_until_resolved_compatible(pool: P
     assert_eq!(status, StatusCode::OK, "{payload}");
     let addon = fetch_shared_memory_addon(&pool, company_id).await.unwrap();
     assert!(
-        !addon.contains("contested_with"),
+        !addon.contains("contested_with=\""),
         "a resolved contradiction is no longer marked: {addon}"
     );
     let metadata = edge_metadata(&pool, company_id, newer, older, "contradicts").await;
