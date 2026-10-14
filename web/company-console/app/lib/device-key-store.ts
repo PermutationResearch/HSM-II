@@ -75,11 +75,16 @@ function parseIdentity(raw: string): DeviceIdentity {
   };
 }
 
-async function readKeychain(): Promise<string | null> {
+/** The `security` tool; tests point HSM_DEVICE_KEYCHAIN_COMMAND at a fake. */
+function keychainCommand(env: Environment): string {
+  return env.HSM_DEVICE_KEYCHAIN_COMMAND?.trim() || "/usr/bin/security";
+}
+
+async function readKeychain(env: Environment): Promise<string | null> {
   if (process.platform !== "darwin") return null;
   try {
     const { stdout } = await execFileAsync(
-      "/usr/bin/security",
+      keychainCommand(env),
       ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
       { encoding: "utf8", maxBuffer: 128 * 1024 },
     );
@@ -92,11 +97,11 @@ async function readKeychain(): Promise<string | null> {
   }
 }
 
-async function writeKeychain(contents: string): Promise<void> {
+async function writeKeychain(contents: string, env: Environment): Promise<void> {
   if (process.platform !== "darwin") throw new Error("macOS Keychain is unavailable");
   try {
     await execFileAsync(
-      "/usr/bin/security",
+      keychainCommand(env),
       ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", contents],
       { encoding: "utf8", maxBuffer: 128 * 1024 },
     );
@@ -150,13 +155,38 @@ function explicitDevelopmentFileBackend(env: Environment): boolean {
   return true;
 }
 
+/**
+ * In development, keep the private file in step with the Keychain. A console
+ * launched outside the login session (detached, background, or sandboxed)
+ * cannot reach the Keychain; without this copy it registers a new,
+ * unauthorized device and then fails to store it. A failed copy never
+ * breaks the Keychain path.
+ */
+async function mirrorToDevelopmentFile(contents: string, env: Environment): Promise<void> {
+  if (!developmentFallbackAllowed(env)) return;
+  try {
+    if (await readDevelopmentFile(env) !== contents) await writeDevelopmentFile(contents, env);
+  } catch (error) {
+    console.warn("[device-key-store] could not mirror the device identity to the development file", error);
+  }
+}
+
 export async function readDeviceIdentity(env: Environment = process.env): Promise<DeviceIdentity | null> {
   if (explicitDevelopmentFileBackend(env)) {
     const file = await readDevelopmentFile(env);
     return file ? parseIdentity(file) : null;
   }
-  const keychain = await readKeychain();
-  if (keychain) return parseIdentity(keychain);
+  let keychain: string | null = null;
+  try {
+    keychain = await readKeychain(env);
+  } catch (error) {
+    if (!developmentFallbackAllowed(env)) throw error;
+  }
+  if (keychain) {
+    const identity = parseIdentity(keychain);
+    await mirrorToDevelopmentFile(keychain, env);
+    return identity;
+  }
   if (!developmentFallbackAllowed(env)) return null;
   const file = await readDevelopmentFile(env);
   return file ? parseIdentity(file) : null;
@@ -169,7 +199,14 @@ export async function persistDeviceIdentity(identity: DeviceIdentity, env: Envir
     return;
   }
   if (process.platform === "darwin") {
-    await writeKeychain(contents);
+    try {
+      await writeKeychain(contents, env);
+    } catch (error) {
+      if (!developmentFallbackAllowed(env)) throw error;
+      await writeDevelopmentFile(contents, env);
+      return;
+    }
+    await mirrorToDevelopmentFile(contents, env);
     return;
   }
   if (!developmentFallbackAllowed(env)) {
