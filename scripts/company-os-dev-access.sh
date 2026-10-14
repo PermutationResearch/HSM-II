@@ -85,10 +85,26 @@ ON CONFLICT (company_id, human_identity_id) DO UPDATE
        authorization_version = company_human_memberships.authorization_version + 1,
        updated_at = clock_timestamp()
  WHERE NOT (company_human_memberships.role = 'owner' AND company_human_memberships.status = 'active');
+
+-- A membership only counts on a device the company has authorized.
+INSERT INTO company_device_authorizations
+  (company_id, membership_id, device_id, approved_by_principal_kind, approved_by_principal_id, approval_source)
+SELECT m.company_id, m.id, :'device_id', 'human_membership', m.approved_by_principal_id, 'owner_recovery'
+  FROM company_human_memberships m
+ WHERE m.human_identity_id = :'identity_id' AND m.role = 'owner' AND m.status = 'active'
+   AND (:'company' = '' OR m.company_id = NULLIF(:'company', '')::uuid)
+ON CONFLICT (membership_id, device_id) DO UPDATE
+   SET status = 'active', revoked_at = NULL, revocation_reason = NULL, expires_at = NULL,
+       authorization_version = company_device_authorizations.authorization_version + 1
+ WHERE company_device_authorizations.status <> 'active'
+    OR company_device_authorizations.expires_at IS NOT NULL;
 COMMIT;
 
 SELECT 'owner of ' || c.id || '  ' || COALESCE(NULLIF(c.display_name, ''), c.slug)
-  FROM company_human_memberships m JOIN companies c ON c.id = m.company_id
+  FROM company_human_memberships m
+  JOIN companies c ON c.id = m.company_id
+  JOIN company_device_authorizations a
+    ON a.membership_id = m.id AND a.device_id = :'device_id' AND a.status = 'active'
  WHERE m.human_identity_id = :'identity_id' AND m.role = 'owner' AND m.status = 'active'
  ORDER BY 1;
 SQL
