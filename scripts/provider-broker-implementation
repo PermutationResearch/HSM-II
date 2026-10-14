@@ -449,6 +449,16 @@ else
     || fail 'readiness model is missing or malformed'
 fi
 
+# Presence is an explicit desktop-worker selection. An empty or contradictory
+# marker must not fall back to the selected human binding in any provider lane.
+if (( readiness_mode == 0 && readiness_batch_mode == 0 )) \
+  && [[ "${COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL+x}" == "x" ]]; then
+  [[ -n "$COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL" \
+    && "$binding_source" == 'zeron_selected' \
+    && "$COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL" == "$principal" ]] \
+    || fail 'desktop task binding contradicts the admitted principal'
+fi
+
 if (( mcp_mode == 1 )); then
   if [[ "${COMPANY_OS_BROKER_MCP_SURFACE:-company}" == 'desktop' \
     && "${HSM_COMPANY_DESKTOP_API_BASE:-http://127.0.0.1:3847}" != 'http://127.0.0.1:3847' ]]; then

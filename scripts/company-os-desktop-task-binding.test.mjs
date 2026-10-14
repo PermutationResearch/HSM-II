@@ -41,6 +41,7 @@ test('broker MCP uses the device task binding and refuses a contradictory origin
   const invoke=async()=>{const result=await runBroker(env);assert.equal(result.timedOut,false,'owned broker exceeded its five-second startup bound');return result};
   let r=await invoke();assert.equal(r.status,0,r.stderr);assert.equal(r.stdout.trim(),worker,'sidecar must use its admitted worker rather than selected human credential');
   env.COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL='different-worker';r=await invoke();assert.notEqual(r.status,0,'a provider cannot redirect its admitted identity');assert.equal(r.stdout,'');
+  env.COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL='';r=await invoke();assert.notEqual(r.status,0,'an empty desktop marker cannot restore the selected human credential');assert.equal(r.stdout,'');
   delete env.COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL;r=await invoke();assert.equal(r.status,0,r.stderr);assert.equal(r.stdout.trim(),human,'existing agent sessions retain their protected binding path');
  }finally{await rm(home,{recursive:true,force:true});}
 });
