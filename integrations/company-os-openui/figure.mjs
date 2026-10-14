@@ -311,7 +311,177 @@ function Rose({ labels, series, title }) {
     labels.map((label, i) => { const a = -Math.PI / 2 + i * step; const lx = cx + (R + 26) * Math.cos(a), ly = cy + (R + 26) * Math.sin(a); return h("text", { key: i, x: lx, y: ly + 4, textAnchor: Math.abs(lx - cx) < 8 ? "middle" : lx > cx ? "start" : "end", className: "oui-fig-tick" }, label); }));
 }
 
-const RENDER = { columns: Columns, lollipop: Lollipop, waterfall: Waterfall, treemap: Treemap, waffle: Waffle, heatmap: Heatmap, gauge: Gauge, radar: Radar, bump: Bump, stacked: Stacked, sankey: Sankey, ridgeline: Ridgeline, rose: Rose, lines: Lines };
+/** Row-per-label frame for horizontal kinds: label column, plot band, and right text column. */
+function rowFrame(count, { rowH = 34, top = 14, bottom = 34 } = {}) {
+  return { rowH, top, H: top + rowH * count + bottom, cy: i => top + rowH * i + rowH / 2 };
+}
+
+function axisX(lo, hi, left, right, H, formatter = formatValue) {
+  const ticks = figureTicks(lo, hi);
+  const min = ticks[0], max = ticks[ticks.length - 1];
+  const x = v => left + ((W - left - right) * (v - min)) / (max - min || 1);
+  const grid = ticks.map(t => h("g", { key: `a${t}` },
+    h("line", { x1: x(t), x2: x(t), y1: 8, y2: H - 30, className: t === 0 ? "oui-fig-zero" : "oui-fig-grid" }),
+    h("text", { x: x(t), y: H - 10, textAnchor: "middle", className: "oui-fig-tick" }, formatter(t))));
+  return { x, grid };
+}
+
+function Paired({ labels, series, title }) {
+  const [before, after] = series;
+  const all = [...before.values, ...after.values];
+  const f = rowFrame(labels.length, { rowH: 38 });
+  const left = 120, right = 92;
+  const { x, grid } = axisX(Math.min(...all), Math.max(...all), left, right, f.H);
+  return h(React.Fragment, null,
+    h(Frame, { height: f.H, label: title }, grid, labels.map((label, i) => {
+      const a = before.values[i], b = after.values[i], cy = f.cy(i);
+      return h("g", { key: i },
+        h("text", { x: left - 14, y: cy + 4, textAnchor: "end", className: "oui-fig-label" }, label),
+        h("line", { x1: x(a), x2: x(b), y1: cy, y2: cy, className: "oui-fig-stem" }),
+        h("circle", { cx: x(a), cy, r: 7, style: { fill: "var(--oui-f4)" } }, h("title", null, `${label} ${before.name}: ${a}`)),
+        h("circle", { cx: x(b), cy, r: 7, className: "oui-fig-dot" }, h("title", null, `${label} ${after.name}: ${b}`)),
+        h("text", { x: W - right + 14, y: cy + 4, className: "oui-fig-value is-strong" }, `${signed(b - a)}`),
+        h("text", { x: W - 8, y: cy + 4, textAnchor: "end", className: "oui-fig-tick" }, a ? pct(b - a, Math.abs(a)) : ""));
+    })),
+    h(Legend, { items: [{ name: before.name, color: "var(--oui-f4)" }, { name: after.name, color: "var(--oui-f1)" }] }));
+}
+
+function Diverging({ labels, series, title }) {
+  const values = series[0].values;
+  const f = rowFrame(labels.length);
+  const left = 120, right = 60;
+  const span = Math.max(...values.map(Math.abs), 1e-12);
+  const { x, grid } = axisX(-span, span, left, right, f.H);
+  return h(Frame, { height: f.H, label: title }, grid, values.map((v, i) => {
+    const cy = f.cy(i), x0 = x(0), x1 = x(v);
+    return h("g", { key: i },
+      h("text", { x: left - 14, y: cy + 4, textAnchor: "end", className: "oui-fig-label" }, labels[i]),
+      h("rect", { x: Math.min(x0, x1), y: cy - 10, width: Math.max(2, Math.abs(x1 - x0)), height: 20, rx: 5, style: { fill: v < 0 ? "var(--oui-f3)" : "var(--oui-f1)" } }, h("title", null, `${labels[i]}: ${v}`)),
+      h("text", { x: v < 0 ? x1 - 8 : x1 + 8, y: cy + 4, textAnchor: v < 0 ? "end" : "start", className: "oui-fig-value is-strong" }, signed(v)));
+  }));
+}
+
+function Scatter({ labels, series, title }) {
+  const [xs, ys] = series;
+  const H = 340, left = 52, right = 24, top = 18, bottom = 46;
+  const yt = figureTicks(Math.min(...ys.values), Math.max(...ys.values));
+  const ymin = yt[0], ymax = yt[yt.length - 1];
+  const y = v => top + (H - top - bottom) * (1 - (v - ymin) / (ymax - ymin || 1));
+  const { x, grid } = axisX(Math.min(...xs.values), Math.max(...xs.values), left, right, H - 12);
+  return h(Frame, { height: H, label: title },
+    grid,
+    yt.map(t => h("g", { key: `y${t}` },
+      h("line", { x1: left, x2: W - right, y1: y(t), y2: y(t), className: "oui-fig-grid" }),
+      h("text", { x: left - 10, y: y(t) + 4, textAnchor: "end", className: "oui-fig-tick" }, formatValue(t)))),
+    xs.values.map((xv, i) => h("g", { key: i },
+      h("circle", { cx: x(xv), cy: y(ys.values[i]), r: 6.5, className: "oui-fig-scatter" }, h("title", null, `${labels[i]}: ${xs.name} ${xv}, ${ys.name} ${ys.values[i]}`)),
+      labels.length <= 24 ? h("text", { x: x(xv) + 10, y: y(ys.values[i]) + 4, className: "oui-fig-tick" }, labels[i].slice(0, 16)) : null)),
+    h("text", { x: W - right, y: H - 2, textAnchor: "end", className: "oui-fig-label" }, `${xs.name} →`),
+    h("text", { x: left, y: 10, className: "oui-fig-label" }, `↑ ${ys.name}`));
+}
+
+/** Ratio text: small changes as a percentage, large ones as a factor. */
+function ratioText(ratio) {
+  if (ratio >= 2) return `×${formatValue(Math.round(ratio * 10) / 10)}`;
+  if (ratio <= 0.5) return `${formatValue(Math.round((1 / ratio) * 10) / 10)}× less`;
+  return pct(ratio - 1, 1).replace(/^(?=\d)/, "+");
+}
+
+function Change({ labels, series, title }) {
+  const [before, after] = series;
+  const logs = labels.map((_, i) => Math.log10(after.values[i] / before.values[i]));
+  const lo = Math.min(0, ...logs), hi = Math.max(0, ...logs);
+  const f = rowFrame(labels.length, { rowH: 36 });
+  const left = 170, right = 210;
+  const loTick = Math.floor(lo), hiTick = Math.ceil(hi);
+  const x = v => left + ((W - left - right) * (v - loTick)) / (hiTick - loTick || 1);
+  const ticks = [];
+  for (let t = loTick; t <= hiTick; t += 1) ticks.push(t);
+  return h(Frame, { height: f.H, label: title },
+    ticks.map(t => h("g", { key: t },
+      h("line", { x1: x(t), x2: x(t), y1: 8, y2: f.H - 30, className: t === 0 ? "oui-fig-zero" : "oui-fig-grid" }),
+      h("text", { x: x(t), y: f.H - 10, textAnchor: "middle", className: "oui-fig-tick" }, t === 0 ? "1×" : t < 0 ? `÷${10 ** -t}` : `×${10 ** t}`))),
+    labels.map((label, i) => {
+      const cy = f.cy(i), x0 = x(0), x1 = x(logs[i]);
+      return h("g", { key: i },
+        h("text", { x: left - 14, y: cy + 4, textAnchor: "end", className: "oui-fig-label" }, label),
+        h("rect", { x: Math.min(x0, x1), y: cy - 10, width: Math.max(2, Math.abs(x1 - x0)), height: 20, rx: 4, className: "oui-fig-change" }, h("title", null, `${label}: ${before.values[i]} → ${after.values[i]}`)),
+        h("text", { x: W - right + 18, y: cy + 4, className: "oui-fig-value is-strong" }, ratioText(after.values[i] / before.values[i])),
+        h("text", { x: W - 8, y: cy + 4, textAnchor: "end", className: "oui-fig-tick" }, `${formatValue(before.values[i])} → ${formatValue(after.values[i])}`));
+    }));
+}
+
+function Multiples({ labels, series }) {
+  return h("div", { className: "oui-fig-multiples" }, series.map((s, k) => {
+    const max = Math.max(...s.values.map(Math.abs), 1e-12);
+    const w = 220, hh = 64, slot = w / s.values.length;
+    return h("div", { key: k, className: "oui-fig-multiple" },
+      h("span", { className: "oui-fig-multname" }, s.name),
+      h("b", null, formatValue(s.values[s.values.length - 1])),
+      h("svg", { viewBox: `0 0 ${w} ${hh}`, role: "img", "aria-label": `${s.name}: ${s.values.map((v, i) => `${labels[i]} ${v}`).join(", ")}` },
+        s.values.map((v, i) => h("rect", { key: i, x: i * slot + slot * 0.18, y: hh - (Math.abs(v) / max) * (hh - 4), width: slot * 0.64, height: Math.max(1, (Math.abs(v) / max) * (hh - 4)), rx: 2, style: { fill: i === s.values.length - 1 ? "var(--oui-f1)" : "var(--oui-f3)" } }))),
+      h("span", { className: "oui-fig-multaxis" }, `${labels[0]} – ${labels[labels.length - 1]}`));
+  }));
+}
+
+function Progress({ labels, series, max }) {
+  const total = max ?? 100;
+  return h("div", { className: "oui-fig-progress" }, series[0].values.map((v, i) => h("div", { key: i, className: "oui-fig-progrow" },
+    h("span", { className: "oui-fig-proglabel" }, labels[i]),
+    h("span", { className: "oui-fig-progtrack" }, h("span", { className: v >= total ? "is-full" : "", style: { width: `${(v / total) * 100}%` } })),
+    h("span", { className: "oui-fig-progvalue" }, `${formatValue(v)}/${formatValue(total)}`))));
+}
+
+/** 100% stacked area: each label's series shares, so the eye reads composition over time. */
+function Area({ labels, series, title }) {
+  const H = 300, left = 48, right = 96, top = 16, bottom = 34;
+  const x = i => left + ((W - left - right) * i) / Math.max(1, labels.length - 1);
+  const y = share => top + (H - top - bottom) * (1 - share);
+  const totals = labels.map((_, i) => series.reduce((sum, s) => sum + s.values[i], 0) || 1);
+  let lower = labels.map(() => 0);
+  const bands = series.map((s, k) => {
+    const upper = lower.map((base, i) => base + s.values[i] / totals[i]);
+    const d = `M${upper.map((u, i) => `${x(i)},${y(u)}`).join(" L")} L${[...lower].reverse().map((b, ri) => `${x(lower.length - 1 - ri)},${y(b)}`).join(" L")} Z`;
+    const last = labels.length - 1;
+    const band = { k, d, mid: (upper[last] + lower[last]) / 2, share: upper[last] - lower[last] };
+    lower = upper;
+    return band;
+  });
+  const tags = separate(bands.map(b => y(b.mid)), 14);
+  return h(React.Fragment, null,
+    h(Frame, { height: H, label: title },
+      [0, 0.25, 0.5, 0.75, 1].map(t => h("g", { key: t },
+        h("line", { x1: left, x2: W - right, y1: y(t), y2: y(t), className: "oui-fig-grid" }),
+        h("text", { x: left - 10, y: y(t) + 4, textAnchor: "end", className: "oui-fig-tick" }, `${t * 100}%`))),
+      bands.map(b => h("path", { key: b.k, d: b.d, className: "oui-fig-band", style: { fill: color(b.k) } }, h("title", null, series[b.k].name))),
+      bands.map(b => (b.share >= 0.03 ? h("text", { key: `t${b.k}`, x: W - right + 8, y: tags[b.k] + 4, className: "oui-fig-endlabel", style: { fill: color(b.k) } }, `${series[b.k].name} ${Math.round(b.share * 100)}%`) : null)),
+      xLabels(labels, x, H - 10, 8)),
+    h(Legend, { items: series.map((s, k) => ({ name: s.name, color: color(k) })) }));
+}
+
+function Donut({ labels, series, title }) {
+  const values = series[0].values;
+  const total = values.reduce((a, b) => a + b, 0) || 1;
+  const cx = 170, cy = 170, R = 140, r = 92;
+  let angle = -Math.PI / 2;
+  const at = (a, rad) => `${cx + rad * Math.cos(a)},${cy + rad * Math.sin(a)}`;
+  const arcs = values.map((v, i) => {
+    const sweep = (v / total) * Math.PI * 2;
+    const a0 = angle + 0.012, a1 = angle + sweep - 0.012;
+    angle += sweep;
+    const large = sweep > Math.PI ? 1 : 0;
+    return v > 0 ? h("path", { key: i, d: `M${at(a0, R)} A${R},${R} 0 ${large} 1 ${at(a1, R)} L${at(a1, r)} A${r},${r} 0 ${large} 0 ${at(a0, r)} Z`, style: { fill: color(i) } }, h("title", null, `${labels[i]}: ${v} (${pct(v, total)})`)) : null;
+  });
+  const top = values.indexOf(Math.max(...values));
+  return h("div", { className: "oui-fig-donut" },
+    h("svg", { viewBox: "0 0 340 340", role: "img", "aria-label": title },
+      arcs,
+      h("text", { x: cx, y: cy + 2, textAnchor: "middle", className: "oui-fig-big", style: { fontSize: 34 } }, pct(values[top], total)),
+      h("text", { x: cx, y: cy + 28, textAnchor: "middle", className: "oui-fig-tick" }, labels[top])),
+    h("ul", null, labels.map((label, i) => h("li", { key: i }, h("i", { style: { background: color(i) } }), h("span", null, label), h("b", null, pct(values[i], total))))));
+}
+
+const RENDER = { area: Area, donut: Donut, paired: Paired, diverging: Diverging, scatter: Scatter, change: Change, multiples: Multiples, progress: Progress, columns: Columns, lollipop: Lollipop, waterfall: Waterfall, treemap: Treemap, waffle: Waffle, heatmap: Heatmap, gauge: Gauge, radar: Radar, bump: Bump, stacked: Stacked, sankey: Sankey, ridgeline: Ridgeline, rose: Rose, lines: Lines };
 
 export const Figure = defineComponent({
   ...catalogByName.get("Figure"),
@@ -346,4 +516,4 @@ export const Checklist = defineComponent({
   },
 });
 
-export const figureStyle = `.oui-figure{display:grid;gap:12px;--oui-f1:var(--zeron-accent);--oui-f2:color-mix(in srgb,var(--zeron-accent) 45%,#fff);--oui-f3:color-mix(in srgb,var(--zeron-accent) 50%,var(--zeron-surface));--oui-f4:var(--zeron-muted);--oui-f5:color-mix(in srgb,var(--zeron-accent) 20%,#fff);--oui-f6:color-mix(in srgb,var(--zeron-muted) 50%,var(--zeron-surface))}.oui-figure h3{margin:0}.oui-figure figcaption{font-size:12px;color:var(--zeron-muted)}.oui-figure .oui-fig-svg{max-height:480px;overflow:visible}.oui-fig-grid{stroke:var(--zeron-border);stroke-width:1}.oui-fig-zero{stroke:var(--zeron-muted);stroke-width:1}.oui-fig-ref{stroke:var(--zeron-muted);stroke-width:1.5;stroke-dasharray:3 4}.oui-fig-connector{stroke:var(--zeron-muted);stroke-width:1.5;stroke-dasharray:2 4}.oui-fig-tick{fill:var(--zeron-muted);font-size:12px;font-variant-numeric:tabular-nums}.oui-fig-label{fill:var(--zeron-muted);font-size:13px}.oui-fig-label.is-strong,.oui-fig-value.is-strong{fill:var(--zeron-text);font-weight:650}.oui-fig-value{fill:var(--zeron-muted);font-size:13px;font-variant-numeric:tabular-nums}.oui-fig-value.is-strong{font-size:15px}.oui-fig-big{fill:var(--zeron-text);font-size:46px;font-weight:700;font-variant-numeric:tabular-nums}.oui-fig-line{fill:none;stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}.oui-fig-endlabel{font-size:12px;font-weight:600}.oui-fig-stem{stroke:var(--zeron-muted);stroke-width:3;stroke-linecap:round}.oui-fig-stem.is-top{stroke:var(--zeron-accent)}.oui-fig-dot{fill:var(--zeron-accent);stroke:var(--zeron-surface);stroke-width:2}.oui-fig-tile{fill:var(--zeron-text);font-size:14px;font-weight:650}.oui-fig-tilesub{fill:var(--zeron-text);opacity:.7;font-size:13px;font-variant-numeric:tabular-nums}.oui-fig-tile.is-light,.oui-fig-tilesub.is-light{fill:#fff}.oui-fig-needle{fill:var(--zeron-text)}.oui-fig-web{fill:none;stroke:var(--zeron-border);stroke-width:1}.oui-fig-area{fill-opacity:.22;stroke-width:2.5}.oui-fig-bump{fill:none;stroke-width:5;stroke-linecap:round}.oui-fig-bumpdot{stroke:var(--zeron-surface);stroke-width:2.5}.oui-fig-flow{fill-opacity:.48}.oui-fig-ridge{fill:none;stroke:var(--zeron-accent);stroke-width:2}.oui-fig-legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--zeron-muted)}.oui-fig-legend span{display:inline-flex;align-items:center;gap:7px}.oui-fig-legend i{width:12px;height:12px;border-radius:4px}.oui-fig-legend b{color:var(--zeron-text);font-weight:650}.oui-fig-scale{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--zeron-muted)}.oui-fig-scale i{width:14px;height:14px;border-radius:4px}.oui-fig-stack{display:grid;gap:10px}.oui-fig-stackrow{display:grid;grid-template-columns:minmax(80px,22%) 1fr;align-items:center;gap:12px;font-size:13px}.oui-fig-stacklabel{font-weight:600}.oui-fig-stackbar{display:flex;height:30px;border-radius:5px;overflow:hidden;gap:2px}.oui-fig-stackbar span{display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff;min-width:0;overflow:hidden}.oui-checklist{display:grid;gap:14px;padding:4px 0}.oui-checklist header{display:flex;gap:12px;align-items:baseline;font-size:16px}.oui-check-title{font-weight:600}.oui-check-count{color:var(--zeron-muted);font-variant-numeric:tabular-nums;font-size:13px}.oui-check-group{display:grid;gap:8px}.oui-check-grouphead{display:grid;grid-template-columns:20px 1fr auto;align-items:center;gap:10px;font-size:15px}.oui-check-ring{width:16px;height:16px;border-radius:50%;background:conic-gradient(#6fcf97 var(--progress),var(--zeron-border) 0);-webkit-mask:radial-gradient(circle,transparent 5px,#000 6px);mask:radial-gradient(circle,transparent 5px,#000 6px)}.oui-checklist ul{list-style:none;margin:0;padding:0 0 0 30px;display:grid;gap:9px}.oui-checklist li{display:grid;grid-template-columns:22px 1fr;gap:10px;align-items:center;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--zeron-text)}.oui-checklist li.is-done span:last-child{color:var(--zeron-muted);text-decoration:line-through}.oui-check{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--zeron-muted);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}.oui-check.is-done{background:#6fcf97;border-color:#6fcf97;color:#101113}.oui-check.is-active{border-color:var(--zeron-accent);box-shadow:inset 0 0 0 3px var(--zeron-surface),inset 0 0 0 9px var(--zeron-accent)}`;
+export const figureStyle = `.oui-figure{display:grid;gap:12px;--oui-f1:var(--zeron-accent);--oui-f2:color-mix(in srgb,var(--zeron-accent) 45%,#fff);--oui-f3:color-mix(in srgb,var(--zeron-accent) 50%,var(--zeron-surface));--oui-f4:var(--zeron-muted);--oui-f5:color-mix(in srgb,var(--zeron-accent) 20%,#fff);--oui-f6:color-mix(in srgb,var(--zeron-muted) 50%,var(--zeron-surface))}.oui-figure h3{margin:0}.oui-figure figcaption{font-size:12px;color:var(--zeron-muted)}.oui-figure .oui-fig-svg{max-height:480px;overflow:visible}.oui-fig-grid{stroke:var(--zeron-border);stroke-width:1}.oui-fig-zero{stroke:var(--zeron-muted);stroke-width:1}.oui-fig-ref{stroke:var(--zeron-muted);stroke-width:1.5;stroke-dasharray:3 4}.oui-fig-connector{stroke:var(--zeron-muted);stroke-width:1.5;stroke-dasharray:2 4}.oui-fig-tick{fill:var(--zeron-muted);font-size:12px;font-variant-numeric:tabular-nums}.oui-fig-label{fill:var(--zeron-muted);font-size:13px}.oui-fig-label.is-strong,.oui-fig-value.is-strong{fill:var(--zeron-text);font-weight:650}.oui-fig-value{fill:var(--zeron-muted);font-size:13px;font-variant-numeric:tabular-nums}.oui-fig-value.is-strong{font-size:15px}.oui-fig-big{fill:var(--zeron-text);font-size:46px;font-weight:700;font-variant-numeric:tabular-nums}.oui-fig-line{fill:none;stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}.oui-fig-endlabel{font-size:12px;font-weight:600}.oui-fig-stem{stroke:var(--zeron-muted);stroke-width:3;stroke-linecap:round}.oui-fig-stem.is-top{stroke:var(--zeron-accent)}.oui-fig-dot{fill:var(--zeron-accent);stroke:var(--zeron-surface);stroke-width:2}.oui-fig-tile{fill:var(--zeron-text);font-size:14px;font-weight:650}.oui-fig-tilesub{fill:var(--zeron-text);opacity:.7;font-size:13px;font-variant-numeric:tabular-nums}.oui-fig-tile.is-light,.oui-fig-tilesub.is-light{fill:#fff}.oui-fig-needle{fill:var(--zeron-text)}.oui-fig-web{fill:none;stroke:var(--zeron-border);stroke-width:1}.oui-fig-area{fill-opacity:.22;stroke-width:2.5}.oui-fig-bump{fill:none;stroke-width:5;stroke-linecap:round}.oui-fig-bumpdot{stroke:var(--zeron-surface);stroke-width:2.5}.oui-fig-flow{fill-opacity:.48}.oui-fig-ridge{fill:none;stroke:var(--zeron-accent);stroke-width:2}.oui-fig-legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--zeron-muted)}.oui-fig-legend span{display:inline-flex;align-items:center;gap:7px}.oui-fig-legend i{width:12px;height:12px;border-radius:4px}.oui-fig-legend b{color:var(--zeron-text);font-weight:650}.oui-fig-scale{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--zeron-muted)}.oui-fig-scale i{width:14px;height:14px;border-radius:4px}.oui-fig-stack{display:grid;gap:10px}.oui-fig-stackrow{display:grid;grid-template-columns:minmax(80px,22%) 1fr;align-items:center;gap:12px;font-size:13px}.oui-fig-stacklabel{font-weight:600}.oui-fig-stackbar{display:flex;height:30px;border-radius:5px;overflow:hidden;gap:2px}.oui-fig-stackbar span{display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff;min-width:0;overflow:hidden}.oui-fig-band{fill-opacity:.9;stroke:var(--zeron-surface);stroke-width:1}.oui-fig-donut{display:grid;grid-template-columns:minmax(160px,300px) 1fr;align-items:center;gap:24px}.oui-fig-donut svg{max-height:300px}.oui-fig-donut ul{list-style:none;margin:0;padding:0;display:grid;gap:8px;font-size:13px}.oui-fig-donut li{display:grid;grid-template-columns:12px 1fr auto;gap:10px;align-items:center}.oui-fig-donut li i{width:12px;height:12px;border-radius:4px}.oui-fig-donut li b{font-variant-numeric:tabular-nums}@media(max-width:480px){.oui-fig-donut{grid-template-columns:1fr}}.oui-fig-scatter{fill:var(--zeron-accent);fill-opacity:.85;stroke:var(--zeron-surface);stroke-width:1.5}.oui-fig-change{fill:color-mix(in srgb,var(--zeron-accent) 75%,#2dd4bf)}.oui-fig-multiples{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}.oui-fig-multiple{display:grid;gap:4px;padding:12px;border:1px solid var(--zeron-border);border-radius:8px}.oui-fig-multname{font-size:12px;color:var(--zeron-muted)}.oui-fig-multiple b{font-size:22px;font-variant-numeric:tabular-nums}.oui-fig-multiple svg{height:64px;max-height:none}.oui-fig-multaxis{font-size:11px;color:var(--zeron-muted)}.oui-fig-progress{display:grid;gap:10px}.oui-fig-progrow{display:grid;grid-template-columns:minmax(80px,30%) 1fr auto;gap:12px;align-items:center;font-size:13px}.oui-fig-progtrack{height:10px;border-radius:5px;background:var(--zeron-border);overflow:hidden}.oui-fig-progtrack span{display:block;height:100%;border-radius:5px;background:var(--zeron-accent)}.oui-fig-progtrack span.is-full{background:#6fcf97}.oui-fig-progvalue{font-variant-numeric:tabular-nums;font-weight:650;min-width:56px;text-align:right}.oui-checklist{display:grid;gap:14px;padding:4px 0}.oui-checklist header{display:flex;gap:12px;align-items:baseline;font-size:16px}.oui-check-title{font-weight:600}.oui-check-count{color:var(--zeron-muted);font-variant-numeric:tabular-nums;font-size:13px}.oui-check-group{display:grid;gap:8px}.oui-check-grouphead{display:grid;grid-template-columns:20px 1fr auto;align-items:center;gap:10px;font-size:15px}.oui-check-ring{width:16px;height:16px;border-radius:50%;background:conic-gradient(#6fcf97 var(--progress),var(--zeron-border) 0);-webkit-mask:radial-gradient(circle,transparent 5px,#000 6px);mask:radial-gradient(circle,transparent 5px,#000 6px)}.oui-checklist ul{list-style:none;margin:0;padding:0 0 0 30px;display:grid;gap:9px}.oui-checklist li{display:grid;grid-template-columns:22px 1fr;gap:10px;align-items:center;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--zeron-text)}.oui-checklist li.is-done span:last-child{color:var(--zeron-muted);text-decoration:line-through}.oui-check{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--zeron-muted);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}.oui-check.is-done{background:#6fcf97;border-color:#6fcf97;color:#101113}.oui-check.is-active{border-color:var(--zeron-accent);box-shadow:inset 0 0 0 3px var(--zeron-surface),inset 0 0 0 9px var(--zeron-accent)}`;

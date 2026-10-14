@@ -201,6 +201,14 @@ skipped before one you use.
 | `ridgeline` | several distributions | series over shared x labels |
 | `rose` | cyclical values such as months | one non-negative series |
 | `lines` | series over time | series over labels |
+| `area` | how shares shift over time | non-negative series, drawn as 100% |
+| `donut` | a whole split into a few parts | one non-negative series |
+| `paired` | before and after per item | exactly two series, before then after |
+| `diverging` | signed changes around zero | one series |
+| `scatter` | two measures per item | exactly two series, x then y; labels name points |
+| `change` | ratio vs a baseline across mixed units | two positive series, before then after; log scale |
+| `multiples` | several metrics with different units | two or more series, one small chart each |
+| `progress` | scores out of a maximum | one series no greater than `max` (default 100) |
 
 ```openui
 root = Stack([Figure("Turns by change", "waterfall", ["start", "fine", "hmm", "end"], [{name: "turns", values: [132, -35, 9.7]}], "Illustrative data")])
@@ -208,7 +216,8 @@ root = Stack([Figure("Turns by change", "waterfall", ["start", "fine", "hmm", "e
 
 Admission rejects data a kind cannot draw honestly: mismatched lengths,
 negative shares, invalid ranks, out-of-order gauge bands, sankey links to
-missing nodes. Layout math (treemap squarify, waffle apportioning, waterfall
+missing nodes, a wrong series count for two-series kinds, non-positive
+`change` values, and `progress` scores above `max`. Layout math (treemap squarify, waffle apportioning, waterfall
 steps, sankey bands, smooth curves) lives in `figure-layout.mjs` and is tested
 in `test/figure.test.mjs`. `Checklist(title, groups)` draws grouped tasks with
 done, active, and todo states and per-group progress.

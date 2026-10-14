@@ -91,6 +91,29 @@ test("each kind refuses data it cannot draw honestly", () => {
   ]) assert.throws(() => validateVisual(source), undefined, label);
 });
 
+test("the comparison kinds render their essentials", () => {
+  const cases = [
+    [figure("paired", ["p50", "p99"], [["before", [120, 410]], ["after", [95, 380]]]), /-25/],
+    [figure("diverging", ["a", "b"], [["delta", [12, -8]]]), /\+12/],
+    [figure("scatter", ["Gemini", "Grok", "Kimi"], [["p50", [120, 95, 210]], ["cost", [0.3, 0.2, 0.6]]]), /Kimi/],
+    [figure("change", ["Wall time", "Build units"], [["0.7.0", [468, 935]], ["0.7.1", [314, 40]]]), /23\.4× less/],
+    [figure("multiples", ["Mon", "Tue", "Wed"], [["Latency", [120, 95, 210]], ["Cost", [0.3, 0.2, 0.6]]]), /oui-fig-multiple/],
+    [figure("progress", ["Tests", "Lint"], [["score", [12, 7]]], `, null, null, null, 12`), /12\/12/],
+    [figure("area", ["Jul", "Aug", "Sep"], [["Sol", [50, 40, 2]], ["Opus 5.5", [0, 0, 51]], ["Other", [50, 60, 47]]]), /Opus 5\.5 51%/],
+    [figure("donut", ["ok", "sure", "this"], [["share", [40, 39, 21]]]), />40%</],
+  ];
+  for (const [source, expected] of cases) {
+    assert.doesNotThrow(() => validateVisual(source), source.slice(0, 90));
+    assert.match(render(source), expected, source.slice(0, 90));
+  }
+  for (const [label, source] of [
+    ["change needs positive values", figure("change", ["a"], [["before", [0]], ["after", [3]]])],
+    ["scatter needs exactly x and y", figure("scatter", ["a"], [["x", [1]]])],
+    ["progress cannot exceed max", figure("progress", ["a"], [["s", [13]]], `, null, null, null, 12`)],
+    ["multiples needs two series", figure("multiples", ["a"], [["s", [1]]])],
+  ]) assert.throws(() => validateVisual(source), undefined, label);
+});
+
 test("a checklist shows overall and per-group progress with struck-through done items", () => {
   const source = `root = Stack([Checklist("Todo", [{title: "Branch consolidation", items: [{text: "Verify build", state: "done"}, {text: "Merge lineages", state: "active"}, {text: "Delete losers", state: "todo"}]}])])`;
   validateVisual(source);

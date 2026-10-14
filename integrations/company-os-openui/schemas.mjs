@@ -126,12 +126,13 @@ export const pipelineSchema = z.object({
 });
 
 // Figure: one data shape (labels + named series) drawn as one of several chart kinds.
-export const figureKinds = ["columns", "lollipop", "waterfall", "treemap", "waffle", "heatmap", "gauge", "radar", "bump", "stacked", "sankey", "ridgeline", "rose", "lines"];
+export const figureKinds = ["columns", "lollipop", "waterfall", "treemap", "waffle", "heatmap", "gauge", "radar", "bump", "stacked", "sankey", "ridgeline", "rose", "lines", "paired", "diverging", "scatter", "change", "multiples", "progress", "area", "donut"];
 const figureLabel = z.string().min(1).max(40);
 const figureNumber = z.number().finite().min(-1e12).max(1e12);
 const figureSeries = z.object({ name: z.string().min(1).max(60), values: z.array(figureNumber).max(400) }).strict();
-const SINGLE_SERIES = new Set(["waterfall", "treemap", "waffle", "gauge", "rose", "lollipop"]);
-const NON_NEGATIVE = new Set(["treemap", "waffle", "heatmap", "radar", "rose", "stacked", "ridgeline"]);
+const SINGLE_SERIES = new Set(["waterfall", "treemap", "waffle", "gauge", "rose", "lollipop", "diverging", "progress", "donut"]);
+const TWO_SERIES = new Set(["paired", "scatter", "change"]);
+const NON_NEGATIVE = new Set(["treemap", "waffle", "heatmap", "radar", "rose", "stacked", "ridgeline", "progress", "area", "donut"]);
 export const figureSchema = z.object({
   title: interactiveText,
   kind: z.enum(figureKinds),
@@ -149,6 +150,10 @@ export const figureSchema = z.object({
   const { kind, labels, series } = value;
   if (series.reduce((sum, item) => sum + item.values.length, 0) > 2000) return issue("Figure has too many values");
   if (SINGLE_SERIES.has(kind) && series.length !== 1) return issue(`${kind} takes exactly one series`);
+  if (TWO_SERIES.has(kind) && series.length !== 2) return issue(`${kind} takes exactly two series (${kind === "scatter" ? "x then y" : "before then after"})`);
+  if (kind === "change" && series.some(item => item.values.some(v => v <= 0))) return issue("change compares positive values on a ratio scale");
+  if (kind === "multiples" && series.length < 2) return issue("multiples needs at least two series");
+  if (kind === "progress" && series[0].values.some(v => v > (value.max ?? 100))) return issue("progress scores cannot exceed max");
   if (NON_NEGATIVE.has(kind) && series.some(item => item.values.some(v => v < 0))) return issue(`${kind} values must not be negative`);
   if (kind === "sankey") {
     if (!value.links?.length || labels.length < 2) return issue("sankey needs nodes in labels and at least one link");
