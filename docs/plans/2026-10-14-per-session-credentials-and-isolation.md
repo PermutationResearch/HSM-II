@@ -268,14 +268,26 @@ products share the issuer and the gateway; each has its own wiring.
 | --- | --- | --- |
 | `.1` model-chosen container network | `fix/apple-container-host-env` | done; host-env read was already fixed on main (`6161ea9c`) |
 | `.2` child env allowlist, crash sweep | `fix/session-env-allowlist` | done |
-| `.3` desktop task credential lifecycle | desktop `feat/desktop-session-credentials` + root `feat/desktop-run-task-binding` | built on whole-tree snapshots of uncommitted work |
-| `.4` issuer and gateway | `feat/session-credential-issuer` | Claude Code lane only; claude-harness still uses the shared executor control token |
-| `.5` desktop on the issuer | `feat/session-credential-issuer` (route) + `feat/desktop-run-task-binding` (broker) | OpenRouter runs ask for a run-scoped token with their grant; subscription logins and the real HOME unchanged |
+| `.3` desktop task credential lifecycle | desktop `feat/desktop-session-credentials` + root `feat/desktop-run-task-binding` | built on whole-tree snapshots of uncommitted work; server revoke test not run (test Postgres I/O-starved) |
+| `.4` issuer and gateway | `feat/session-credential-issuer` | Claude Code lane only; claude-harness executor token split to `.9` |
+| `.5` desktop on the issuer | `feat/session-credential-issuer` (route) + `feat/desktop-run-task-binding` (broker) | OpenRouter runs get a run-scoped token with their grant; subscription logins and the real HOME unchanged |
 | `.6` GitHub App tokens | `feat/github-app-push-tokens` | code and fake-GitHub tests; no App registered yet |
 | `.7` env-var brokers | `chore/retire-env-var-brokers` | dead broker deleted, live one relabeled |
 | `.8` VM per session | none | spike only (above) |
 
-Each branch's verification is recorded in its commit message.
+Verification on 2026-10-14:
+
+- Rust, on `integrate/per-session-credentials` (.1 .2 .4 .5 .6 .7 merged on
+  origin/main 5fc8c22e): 25/25 new tests pass; `cargo check --bin hsm_creds`
+  passes.
+- Desktop `zeron-harness` lib tests for run_grant_file and device_refresh:
+  18/18 pass (after repairing a stale fixture in the snapshot, `58b4ad6b`).
+- claude-harness `npm test` 32/32; broker run-dir, session-credential and
+  provider-history scripts pass; TS and shell tests shown red with the fix
+  reverted.
+- Mutation-auth inventory: no findings beyond origin/main, which itself fails
+  with 24 pre-existing errors.
+- Not run: the `.3` server sqlx revoke test.
 
 ## Sources
 
