@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 
 import { EXTERNAL_IMAGE_BLOCKED_MARKER } from "../app/components/console/untrusted-markdown-components.ts";
 import { VISUAL_MARKDOWN_COMPONENTS } from "../app/components/console/visual/visual-markdown-components.tsx";
+import { VisualLinkProvider } from "../app/components/console/visual/visual-link.tsx";
 
 // Renders model text the way WorkspaceMarkdownBody, MarkdownWithSourceFootnotes,
 // and AgentWorkspacePanel do: remark-gfm plus the shared component map.
@@ -66,6 +67,20 @@ test("a viz-html fence is drawn with scripts off until the operator allows them"
   assert.match(html, />Run scripts once<\/button>/);
   assert.doesNotMatch(html, /<script>parent/, "the agent page is not inlined into the console");
   assert.doesNotMatch(html, /Mockup/, "the server render does not draw the page; the frame does, in the browser");
+});
+
+test("the scripts-off Settings link uses the host's link component", () => {
+  const text = fence("viz-html", "<h1>Mockup</h1>");
+  assert.match(render(text), /<a href="\/workspace\/settings"[^>]*>Settings<\/a>/, "without a host link it is a plain anchor");
+  const HostLink = ({ href, children }) => React.createElement("a", { href, "data-host-link": "" }, children);
+  const html = renderToStaticMarkup(
+    React.createElement(
+      VisualLinkProvider,
+      { value: HostLink },
+      React.createElement(ReactMarkdown, { remarkPlugins: [remarkGfm], components: VISUAL_MARKDOWN_COMPONENTS }, text),
+    ),
+  );
+  assert.match(html, /<a href="\/workspace\/settings" data-host-link="">Settings<\/a>/, html);
 });
 
 test("ordinary fences and the untrusted-markdown policy are unchanged", () => {
