@@ -550,6 +550,30 @@ async fn claim_recovery_execution(
     .await
 }
 
+/// Delay before a recovery execution whose attempt `attempt_count` failed
+/// transiently may be claimed again: 5 s, doubling, capped at 300 s.
+///
+/// The attempt number is the outbox's own `attempt_count`, which the claim
+/// increments, so an attempt whose lease expired after a crash counts too and
+/// a restart neither resets nor skips the schedule. Only this pending-retry
+/// delay changes; lease expiry still reclaims an abandoned `executing` row
+/// without backoff, and transient errors still retry without a ceiling.
+fn recovery_execution_retry_backoff_ms(attempt_count: i32) -> i64 {
+    use company_os_core::step_policy::{FailureClass, RetryPolicy};
+
+    let policy = RetryPolicy {
+        max_attempts: u32::MAX,
+        initial_backoff_ms: 5_000,
+        max_backoff_ms: 300_000,
+        backoff_multiplier: 2.0,
+        retryable: Some(vec![FailureClass::Transient]),
+    };
+    let next_attempt = u32::try_from(attempt_count.max(1))
+        .unwrap_or(1)
+        .saturating_add(1);
+    i64::try_from(policy.backoff_for(next_attempt)).unwrap_or(300_000)
+}
+
 fn recovery_execution_error_is_terminal(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Protocol(_) | sqlx::Error::RowNotFound => true,
@@ -654,7 +678,7 @@ async fn record_recovery_execution_error(
             r#"UPDATE company_recovery_execution_outbox
                   SET status=$3, lease_generation=NULL, lease_expires_at=NULL,
                       next_attempt_at=CASE WHEN $3='pending'
-                        THEN now()+make_interval(secs => LEAST(300,$4*5))
+                        THEN now()+($4::bigint * INTERVAL '1 millisecond')
                         ELSE next_attempt_at END,
                       last_error=$5, updated_at=now()
                 WHERE id=$1 AND status='executing' AND lease_generation=$2"#,
@@ -662,7 +686,7 @@ async fn record_recovery_execution_error(
         .bind(claim.id)
         .bind(claim.lease_generation)
         .bind(status)
-        .bind(claim.attempt_count)
+        .bind(recovery_execution_retry_backoff_ms(claim.attempt_count))
         .bind(&bounded)
         .execute(&mut *tx)
         .await?;
@@ -1836,6 +1860,60 @@ mod tests {
         .await
         .expect("fenced row");
         assert_eq!(fenced, ("executing".into(), replacement_generation, 2));
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn transient_execution_retries_back_off_exponentially_from_the_durable_attempt(
+        pool: sqlx::PgPool,
+    ) {
+        let failed = seed_failed_task(&pool, "replanner-exponential-retry").await;
+        propose_recovery(&pool, &failed).await.expect("propose");
+        let proposal_id = approve_and_enqueue(&pool, &failed, RecoveryAction::Retry).await;
+        let transient = sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "temporary database transport loss",
+        ));
+        let mut delays = Vec::new();
+        for _ in 0..8 {
+            sqlx::query(
+                "UPDATE company_recovery_execution_outbox SET next_attempt_at=now()-interval '1 second' WHERE proposal_task_id=$1",
+            )
+            .bind(proposal_id)
+            .execute(&pool)
+            .await
+            .expect("advance retry clock");
+            let claim = claim_recovery_execution(&pool)
+                .await
+                .expect("claim query")
+                .expect("claim");
+            record_recovery_execution_error(&pool, &claim, &transient)
+                .await
+                .expect("schedule retry");
+            let (attempt_count, delay_seconds): (i32, f64) = sqlx::query_as(
+                r#"SELECT attempt_count,
+                          EXTRACT(EPOCH FROM next_attempt_at - updated_at)::float8
+                     FROM company_recovery_execution_outbox WHERE proposal_task_id=$1"#,
+            )
+            .bind(proposal_id)
+            .fetch_one(&pool)
+            .await
+            .expect("retry row");
+            delays.push((attempt_count, delay_seconds));
+        }
+        assert_eq!(
+            delays,
+            vec![
+                (1, 5.0),
+                (2, 10.0),
+                (3, 20.0),
+                (4, 40.0),
+                (5, 80.0),
+                (6, 160.0),
+                (7, 300.0),
+                (8, 300.0),
+            ],
+            "the claim-counted attempt drives a doubling backoff capped at 300 s"
+        );
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]

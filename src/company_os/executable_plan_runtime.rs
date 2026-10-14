@@ -7,11 +7,14 @@
 //! `task_events`.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use company_os_core::step_policy::{AttemptDecision, FailureClass, RetryPolicy};
 use futures::future::{join_all, BoxFuture};
 use hsm_api_contract::{
-    canonical_input_digest, canonical_json_bytes, evaluate_plan_expression, CompanyOp,
-    CompanyOpReceipt, ExecutablePlanNode, ExecutablePlanV1, PlanEvaluationLimits,
-    PlanEvidenceArtifactKind, PlanStepEffectRef, PlanStepEvidenceV1, WorkspacePublishSemantics,
+    canonical_input_digest, canonical_json_bytes, evaluate_plan_expression,
+    plan_attempt_invocation_key, CompanyOp, CompanyOpReceipt, CompanyOpStatus, ExecutablePlanNode,
+    ExecutablePlanRetryPolicy, ExecutablePlanV1, PlanEvaluationLimits, PlanEvidenceArtifactKind,
+    PlanRetryableFailure, PlanStepEffectRef, PlanStepEvidenceV1, WorkspacePublishSemantics,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,8 +26,8 @@ use uuid::Uuid;
 
 use super::execution_log::{
     self, ExecutablePlanCheckpointV1, EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT,
-    EXECUTABLE_PLAN_STEP_RESULT_EVENT, EXECUTABLE_PLAN_SUSPENDED_EVENT,
-    EXECUTABLE_PLAN_TERMINAL_EVENT,
+    EXECUTABLE_PLAN_STEP_RESULT_EVENT, EXECUTABLE_PLAN_STEP_RETRY_SCHEDULED_EVENT,
+    EXECUTABLE_PLAN_SUSPENDED_EVENT, EXECUTABLE_PLAN_TERMINAL_EVENT,
 };
 use super::workspace_effect::{
     execute_workspace_effect, WorkspaceEffect, WorkspaceEffectAuthority, WorkspaceEffectReceipt,
@@ -57,6 +60,15 @@ pub trait ExecutablePlanEffectExecutor: Send + Sync {
         _plan_digest: &str,
     ) -> Result<ExecutablePlanV1, String> {
         Err("child-plan lookup is not configured".into())
+    }
+
+    /// Classify a CompanyOp receipt that settled as `Failed`, for the leaf's
+    /// declared retry policy. A retryable class asserts that the failed
+    /// operation had no effect; an adapter that cannot tell must settle the op
+    /// as `ReconciliationRequired`, which is never retried. The default calls
+    /// every failure permanent, so nothing retries unless an adapter opts in.
+    fn classify_company_op_failure(&self, _receipt: &CompanyOpReceipt) -> FailureClass {
+        FailureClass::Permanent
     }
 }
 
@@ -836,73 +848,146 @@ fn run_node<'a>(
             }
             ExecutablePlanNode::Call { node_id, call } => {
                 let args = evaluate(&call.arguments, &state.bindings, request.evaluator_limits)?;
-                let mut operation = call
-                    .materialize_company_op(args, Vec::new())
-                    .map_err(|error| NodeError::Contract(error.to_string()))?;
-                operation.op_id = derive_invocation_uuid(operation.op_id, &invocation_key);
-                operation
-                    .validate()
-                    .map_err(|error| NodeError::Contract(error.to_string()))?;
-                let op_id = operation.op_id;
-                if !begin_effect(
-                    pool,
-                    plan,
-                    request,
-                    &invocation_key,
-                    &serde_json::to_value(&operation)
-                        .map_err(|error| NodeError::Contract(error.to_string()))?,
-                )
-                .await?
-                {
-                    return Err(uncertain_started_effect(&invocation_key));
-                }
-                let receipt = executor
-                    .execute_company_op(operation)
-                    .await
-                    .map_err(|error| NodeError::Terminal {
-                        status: PlanTerminalStatus::ReconciliationRequired,
-                        message: error,
-                        output: Value::Null,
-                    })?;
-                let output = receipt.output.clone();
-                if let Some(binding) = &call.result_binding {
-                    state.bindings.insert(binding.clone(), output.clone());
-                }
-                let receipt_digest = canonical_input_digest(
-                    &serde_json::to_value(&receipt)
-                        .map_err(|error| NodeError::Contract(error.to_string()))?,
-                );
-                settle_effect(
-                    pool,
-                    plan,
-                    request,
-                    state,
-                    node_id,
-                    &invocation_key,
-                    PlanStepEffectRef::CompanyOp { op_id },
-                    PlanEvidenceArtifactKind::ToolResult,
-                    output.clone(),
-                    json!({"receipt": receipt, "output": output}),
-                    Some(receipt_digest),
-                    None,
-                )
-                .await?;
-                if !matches!(receipt.status, hsm_api_contract::CompanyOpStatus::Succeeded) {
-                    let status = if matches!(
-                        receipt.status,
-                        hsm_api_contract::CompanyOpStatus::ReconciliationRequired
-                    ) {
-                        PlanTerminalStatus::ReconciliationRequired
+                let retry = call.retry.as_ref().map(step_retry_policy);
+                // Attempts are counted from the durable retry records, so a
+                // resumed run continues the same count and honours the wait
+                // the failed attempt scheduled.
+                let (mut attempt, mut not_before) = match retry {
+                    Some(_) => last_scheduled_retry(pool, plan, request, &invocation_key)
+                        .await?
+                        .map_or((1, None), |(attempt, not_before)| {
+                            (attempt + 1, Some(not_before))
+                        }),
+                    None => (1, None),
+                };
+                loop {
+                    if let Some(not_before) = not_before.take() {
+                        wait_until(not_before).await;
+                    }
+                    // A leaf without a policy keeps its single original
+                    // identity. With one, every attempt is its own effect.
+                    let attempt_key = if retry.is_some() {
+                        plan_attempt_invocation_key(&invocation_key, attempt)
                     } else {
-                        PlanTerminalStatus::Failed
+                        invocation_key.clone()
                     };
-                    return Err(NodeError::Terminal {
-                        status,
-                        message: format!("CompanyOp {} settled as {:?}", op_id, receipt.status),
-                        output,
-                    });
+                    let mut operation = call
+                        .materialize_company_op(args.clone(), Vec::new())
+                        .map_err(|error| NodeError::Contract(error.to_string()))?;
+                    operation.op_id = derive_invocation_uuid(operation.op_id, &attempt_key);
+                    operation
+                        .validate()
+                        .map_err(|error| NodeError::Contract(error.to_string()))?;
+                    let op_id = operation.op_id;
+                    if !begin_effect(
+                        pool,
+                        plan,
+                        request,
+                        &attempt_key,
+                        &serde_json::to_value(&operation)
+                            .map_err(|error| NodeError::Contract(error.to_string()))?,
+                    )
+                    .await?
+                    {
+                        return Err(uncertain_started_effect(&attempt_key));
+                    }
+                    let receipt =
+                        executor
+                            .execute_company_op(operation)
+                            .await
+                            .map_err(|error| NodeError::Terminal {
+                                status: PlanTerminalStatus::ReconciliationRequired,
+                                message: error,
+                                output: Value::Null,
+                            })?;
+                    let output = receipt.output.clone();
+                    let receipt_digest = canonical_input_digest(
+                        &serde_json::to_value(&receipt)
+                            .map_err(|error| NodeError::Contract(error.to_string()))?,
+                    );
+                    let mut gave_up = None;
+                    // Only a plainly `Failed` receipt can retry. An adapter
+                    // error, `ReconciliationRequired`, or `VerificationFailed`
+                    // means the effect may have landed.
+                    if let (Some(policy), CompanyOpStatus::Failed) = (&retry, receipt.status) {
+                        let class = executor.classify_company_op_failure(&receipt);
+                        match policy.decide(attempt, class, None) {
+                            AttemptDecision::Retry {
+                                next_attempt,
+                                backoff_ms,
+                            } => {
+                                not_before = Some(
+                                    settle_retried_attempt(
+                                        pool,
+                                        plan,
+                                        request,
+                                        RetriedAttempt {
+                                            node_id,
+                                            invocation_key: &invocation_key,
+                                            attempt_key: &attempt_key,
+                                            attempt,
+                                            max_attempts: policy.max_attempts,
+                                            class,
+                                            backoff_ms,
+                                        },
+                                        op_id,
+                                        json!({"receipt": receipt, "output": output}),
+                                        output,
+                                        receipt_digest,
+                                    )
+                                    .await?,
+                                );
+                                attempt = next_attempt;
+                                continue;
+                            }
+                            AttemptDecision::GiveUp { reason } => {
+                                gave_up = Some(format!(
+                                    "; gave up after attempt {attempt} of {} ({}, {})",
+                                    policy.max_attempts,
+                                    class.as_str(),
+                                    reason.as_str()
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(binding) = &call.result_binding {
+                        state.bindings.insert(binding.clone(), output.clone());
+                    }
+                    settle_effect(
+                        pool,
+                        plan,
+                        request,
+                        state,
+                        node_id,
+                        &invocation_key,
+                        PlanStepEffectRef::CompanyOp { op_id },
+                        PlanEvidenceArtifactKind::ToolResult,
+                        output.clone(),
+                        json!({"receipt": receipt, "output": output}),
+                        Some(receipt_digest),
+                        None,
+                    )
+                    .await?;
+                    if !matches!(receipt.status, CompanyOpStatus::Succeeded) {
+                        let status =
+                            if matches!(receipt.status, CompanyOpStatus::ReconciliationRequired) {
+                                PlanTerminalStatus::ReconciliationRequired
+                            } else {
+                                PlanTerminalStatus::Failed
+                            };
+                        return Err(NodeError::Terminal {
+                            status,
+                            message: format!(
+                                "CompanyOp {} settled as {:?}{}",
+                                op_id,
+                                receipt.status,
+                                gave_up.unwrap_or_default()
+                            ),
+                            output,
+                        });
+                    }
+                    return Ok(NodeRun::Completed(output));
                 }
-                Ok(NodeRun::Completed(output))
             }
             ExecutablePlanNode::WorkspaceEffect {
                 node_id,
@@ -1780,12 +1865,149 @@ async fn begin_effect(
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn settle_effect(
+/// One failed attempt that the leaf's retry policy will retry.
+struct RetriedAttempt<'a> {
+    node_id: &'a str,
+    invocation_key: &'a str,
+    attempt_key: &'a str,
+    attempt: u32,
+    max_attempts: u32,
+    class: FailureClass,
+    backoff_ms: u64,
+}
+
+fn step_retry_policy(declared: &ExecutablePlanRetryPolicy) -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: u32::from(declared.max_attempts),
+        initial_backoff_ms: u64::from(declared.initial_backoff_ms),
+        max_backoff_ms: u64::from(declared.max_backoff_ms),
+        backoff_multiplier: f64::from(declared.backoff_multiplier),
+        retryable: declared.retryable.as_ref().map(|classes| {
+            classes
+                .iter()
+                .map(|class| match class {
+                    PlanRetryableFailure::Transient => FailureClass::Transient,
+                    PlanRetryableFailure::RateLimited => FailureClass::RateLimited,
+                    PlanRetryableFailure::Timeout => FailureClass::Timeout,
+                })
+                .collect()
+        }),
+    }
+}
+
+/// The latest retry this run scheduled for one leaf occurrence: the attempt
+/// that failed and when the next attempt may start.
+async fn last_scheduled_retry(
     pool: &PgPool,
     plan: &ExecutablePlanV1,
     request: &ExecutablePlanRunRequest,
-    state: &mut RuntimeState,
+    invocation_key: &str,
+) -> Result<Option<(u32, DateTime<Utc>)>, NodeError> {
+    let payload: Option<Value> = sqlx::query_scalar(
+        "SELECT payload FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type=$3
+         AND payload->>'runId'=$4 AND payload->>'planDigest'=$5 AND payload->>'invocationKey'=$6
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(plan.company_id)
+    .bind(request.task_id)
+    .bind(EXECUTABLE_PLAN_STEP_RETRY_SCHEDULED_EVENT)
+    .bind(request.run_id.to_string())
+    .bind(&plan.plan_digest)
+    .bind(invocation_key)
+    .fetch_optional(pool)
+    .await?;
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    let attempt = payload["attempt"]
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value >= 1);
+    let not_before = payload["notBefore"]
+        .as_str()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.with_timezone(&Utc));
+    match (attempt, not_before) {
+        (Some(attempt), Some(not_before)) => Ok(Some((attempt, not_before))),
+        _ => Err(NodeError::Contract(format!(
+            "retry record for invocation {invocation_key:?} is malformed"
+        ))),
+    }
+}
+
+async fn wait_until(not_before: DateTime<Utc>) {
+    let remaining = (not_before - Utc::now()).num_milliseconds();
+    if remaining > 0 {
+        // `num_milliseconds` truncates; one extra millisecond keeps the next
+        // attempt at or after the recorded time.
+        tokio::time::sleep(std::time::Duration::from_millis(remaining as u64 + 1)).await;
+    }
+}
+
+/// Settle a failed attempt that will be retried: its result, its evidence, and
+/// the retry record commit together. The retry record is what lets replay
+/// treat this failed receipt as superseded rather than as the leaf's outcome,
+/// and it is the durable attempt count a resumed run continues from. Returns
+/// when the next attempt may start.
+#[allow(clippy::too_many_arguments)]
+async fn settle_retried_attempt(
+    pool: &PgPool,
+    plan: &ExecutablePlanV1,
+    request: &ExecutablePlanRunRequest,
+    retried: RetriedAttempt<'_>,
+    op_id: Uuid,
+    artifact_output: Value,
+    node_output: Value,
+    receipt_digest: String,
+) -> Result<DateTime<Utc>, NodeError> {
+    let not_before = Utc::now()
+        + chrono::Duration::milliseconds(i64::try_from(retried.backoff_ms).unwrap_or(i64::MAX));
+    let mut tx = pool.begin().await?;
+    let (evidence, _) = append_step_settlement_tx(
+        &mut tx,
+        plan,
+        request,
+        retried.node_id,
+        retried.attempt_key,
+        PlanStepEffectRef::CompanyOp { op_id },
+        PlanEvidenceArtifactKind::ToolResult,
+        node_output,
+        artifact_output,
+        Some(receipt_digest),
+    )
+    .await?;
+    execution_log::append_tx(
+        &mut tx,
+        request.task_id,
+        plan.company_id,
+        EXECUTABLE_PLAN_STEP_RETRY_SCHEDULED_EVENT,
+        &request.actor,
+        json!({
+            "planDigest": plan.plan_digest,
+            "inputDigest": plan.input_digest,
+            "runId": request.run_id,
+            "nodeId": retried.node_id,
+            "invocationKey": retried.invocation_key,
+            "attemptInvocationKey": retried.attempt_key,
+            "attempt": retried.attempt,
+            "maxAttempts": retried.max_attempts,
+            "failureClass": retried.class.as_str(),
+            "backoffMs": retried.backoff_ms,
+            "notBefore": not_before.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "evidenceId": evidence.evidence_id,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(not_before)
+}
+
+/// Append one step result and the evidence row that references it.
+#[allow(clippy::too_many_arguments)]
+async fn append_step_settlement_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    plan: &ExecutablePlanV1,
+    request: &ExecutablePlanRunRequest,
     node_id: &str,
     invocation_key: &str,
     effect: PlanStepEffectRef,
@@ -1793,8 +2015,7 @@ async fn settle_effect(
     node_output: Value,
     artifact_output: Value,
     settled_receipt_digest: Option<String>,
-    workspace_receipt: Option<&WorkspaceEffectReceipt>,
-) -> Result<(), NodeError> {
+) -> Result<(PlanStepEvidenceV1, execution_log::ExecutionEventRow), NodeError> {
     let evidence_id = Uuid::new_v4();
     let artifact_value = json!({
         "schema": "hsm.company_os.plan_step_result.v1",
@@ -1804,27 +2025,13 @@ async fn settle_effect(
         "nodeId": node_id,
         "invocationKey": invocation_key,
         "effect": effect.clone(),
-        "nodeOutput": node_output.clone(),
+        "nodeOutput": node_output,
         "output": artifact_output,
         "evidenceId": evidence_id,
     });
     let artifact_bytes = canonical_json_bytes(&artifact_value);
-    // Keep the result and its evidence in one task-event transaction. A
-    // result without the evidence row is not a settled step: replay would be
-    // unable to prove which artifact the scheduler intended to reference.
-    let journal_identity = if workspace_receipt.is_some() {
-        workspace_publish_journal_identity(plan, request).map_err(NodeError::Contract)?
-    } else {
-        None
-    };
-    let mut tx = pool.begin().await?;
-    if let Some(identity) = &journal_identity {
-        workspace_publish_journal::lock_workspace_publish_journal_tx(&mut tx, identity)
-            .await
-            .map_err(NodeError::Contract)?;
-    }
     let result_row = execution_log::append_tx(
-        &mut tx,
+        tx,
         request.task_id,
         plan.company_id,
         EXECUTABLE_PLAN_STEP_RESULT_EVENT,
@@ -1857,12 +2064,57 @@ async fn settle_effect(
     .seal()
     .map_err(|error| NodeError::Contract(error.to_string()))?;
     execution_log::append_tx(
-        &mut tx,
+        tx,
         request.task_id,
         plan.company_id,
         EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT,
         &request.actor,
         serde_json::to_value(&evidence).map_err(|error| NodeError::Contract(error.to_string()))?,
+    )
+    .await?;
+    Ok((evidence, result_row))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn settle_effect(
+    pool: &PgPool,
+    plan: &ExecutablePlanV1,
+    request: &ExecutablePlanRunRequest,
+    state: &mut RuntimeState,
+    node_id: &str,
+    invocation_key: &str,
+    effect: PlanStepEffectRef,
+    artifact_kind: PlanEvidenceArtifactKind,
+    node_output: Value,
+    artifact_output: Value,
+    settled_receipt_digest: Option<String>,
+    workspace_receipt: Option<&WorkspaceEffectReceipt>,
+) -> Result<(), NodeError> {
+    // Keep the result and its evidence in one task-event transaction. A
+    // result without the evidence row is not a settled step: replay would be
+    // unable to prove which artifact the scheduler intended to reference.
+    let journal_identity = if workspace_receipt.is_some() {
+        workspace_publish_journal_identity(plan, request).map_err(NodeError::Contract)?
+    } else {
+        None
+    };
+    let mut tx = pool.begin().await?;
+    if let Some(identity) = &journal_identity {
+        workspace_publish_journal::lock_workspace_publish_journal_tx(&mut tx, identity)
+            .await
+            .map_err(NodeError::Contract)?;
+    }
+    let (evidence, result_row) = append_step_settlement_tx(
+        &mut tx,
+        plan,
+        request,
+        node_id,
+        invocation_key,
+        effect,
+        artifact_kind,
+        node_output.clone(),
+        artifact_output,
+        settled_receipt_digest,
     )
     .await?;
     if let (Some(identity), Some(receipt)) = (&journal_identity, workspace_receipt) {
@@ -3212,6 +3464,348 @@ mod tests {
             "uncertain started effects must never reach their adapter twice"
         );
         assert!(recovered.output.to_string().contains("never replayed"));
+    }
+
+    /// CompanyOp adapter that settles one scripted outcome per attempt and
+    /// records which materialized op it was asked to run, and when.
+    struct ScriptedCompanyOps {
+        outcomes: std::sync::Mutex<std::collections::VecDeque<Result<CompanyOpStatus, String>>>,
+        class: FailureClass,
+        calls: std::sync::Mutex<Vec<(Uuid, DateTime<Utc>)>>,
+    }
+
+    impl ScriptedCompanyOps {
+        fn new(
+            class: FailureClass,
+            outcomes: impl IntoIterator<Item = Result<CompanyOpStatus, String>>,
+        ) -> Self {
+            Self {
+                outcomes: std::sync::Mutex::new(outcomes.into_iter().collect()),
+                class,
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(Uuid, DateTime<Utc>)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ExecutablePlanEffectExecutor for ScriptedCompanyOps {
+        async fn execute_company_op(
+            &self,
+            operation: CompanyOp,
+        ) -> Result<CompanyOpReceipt, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((operation.op_id, Utc::now()));
+            let status = self
+                .outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(CompanyOpStatus::Failed))?;
+            let output = json!({"opId": operation.op_id});
+            Ok(CompanyOpReceipt {
+                schema: hsm_api_contract::COMPANY_OP_RECEIPT_SCHEMA.into(),
+                receipt_id: Uuid::new_v4(),
+                plan_digest: format!("sha256:{}", "c".repeat(64)),
+                op_id: operation.op_id,
+                kind: operation.kind,
+                status,
+                output_digest: canonical_input_digest(&output),
+                output,
+                authority_grant_digest: None,
+                occurred_at: Utc::now(),
+            })
+        }
+
+        async fn execute_workspace_effect(
+            &self,
+            _: WorkspaceEffect,
+        ) -> Result<WorkspaceEffectReceipt, String> {
+            Err("workspace effects are not used by this test executor".into())
+        }
+
+        fn classify_company_op_failure(&self, _: &CompanyOpReceipt) -> FailureClass {
+            self.class
+        }
+    }
+
+    fn retrying_call_plan(
+        company_id: Uuid,
+        task_id: Uuid,
+        retry: Option<ExecutablePlanRetryPolicy>,
+    ) -> ExecutablePlanV1 {
+        ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            company_id,
+            Some(task_id),
+            json!({}),
+            ExecutablePlanNode::Call {
+                node_id: "send".into(),
+                call: hsm_api_contract::ExecutablePlanCall {
+                    op_id: Uuid::new_v4(),
+                    capability: "github.issue.close".into(),
+                    effect: EffectClass::ExternalMutation,
+                    arguments: hsm_api_contract::PlanExpression::Object {
+                        fields: BTreeMap::new(),
+                    },
+                    result_binding: Some("sent".into()),
+                    retry,
+                },
+            },
+            WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .expect("retrying plan")
+    }
+
+    fn retry_policy(
+        max_attempts: u8,
+        initial_backoff_ms: u32,
+        max_backoff_ms: u32,
+        backoff_multiplier: u8,
+    ) -> Option<ExecutablePlanRetryPolicy> {
+        Some(ExecutablePlanRetryPolicy {
+            max_attempts,
+            initial_backoff_ms,
+            max_backoff_ms,
+            backoff_multiplier,
+            retryable: None,
+        })
+    }
+
+    async fn retry_records(pool: &PgPool, task_id: Uuid) -> Vec<Value> {
+        sqlx::query_scalar(
+            "SELECT payload FROM task_events WHERE task_id=$1
+             AND event_type='executable_plan_step_retry_scheduled' ORDER BY seq",
+        )
+        .bind(task_id)
+        .fetch_all(pool)
+        .await
+        .expect("retry records")
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn declared_retry_reruns_a_failed_call_with_capped_exponential_backoff(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_task(&pool, &format!("retry-plan-{}", Uuid::new_v4())).await;
+        // 5 ms, then 5*3=15 capped to 12, then 12.
+        let plan = retrying_call_plan(company_id, task_id, retry_policy(4, 5, 12, 3));
+        let request = ExecutablePlanRunRequest::new(task_id, Uuid::new_v4(), "worker:test");
+        let executor = ScriptedCompanyOps::new(
+            FailureClass::Transient,
+            [
+                Ok(CompanyOpStatus::Failed),
+                Ok(CompanyOpStatus::Failed),
+                Ok(CompanyOpStatus::Failed),
+                Ok(CompanyOpStatus::Succeeded),
+            ],
+        );
+
+        let result = execute_executable_plan(&pool, &plan, &request, &executor)
+            .await
+            .expect("retried plan");
+
+        assert_eq!(result.status, PlanTerminalStatus::Succeeded);
+        let calls = executor.calls();
+        assert_eq!(calls.len(), 4, "one adapter call per declared attempt");
+        assert_eq!(
+            calls
+                .iter()
+                .map(|(op, _)| *op)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            4,
+            "every attempt is a distinct materialized operation"
+        );
+        assert_eq!(
+            result.bindings["sent"],
+            json!({"opId": calls[3].0}),
+            "only the successful attempt binds its output"
+        );
+        let records = retry_records(&pool, task_id).await;
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record["attempt"].clone(), record["backoffMs"].clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (json!(1), json!(5)),
+                (json!(2), json!(12)),
+                (json!(3), json!(12)),
+            ],
+            "backoff grows exponentially and stops at the declared cap"
+        );
+        for (record, (_, called_at)) in records.iter().zip(&calls[1..]) {
+            let not_before = DateTime::parse_from_rfc3339(record["notBefore"].as_str().unwrap())
+                .unwrap()
+                .with_timezone(&Utc);
+            assert!(
+                *called_at >= not_before,
+                "an attempt started before its backoff elapsed"
+            );
+        }
+        let replayed = replay_executable_plan(&pool, &plan, task_id, request.run_id)
+            .await
+            .expect("replay")
+            .expect("history");
+        assert_eq!(
+            replayed.status, "succeeded",
+            "the event fold accepts failed attempts that a retry superseded"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn retry_attempts_survive_a_crash_without_reset_or_double_count(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_task(&pool, &format!("retry-crash-{}", Uuid::new_v4())).await;
+        let plan = retrying_call_plan(company_id, task_id, retry_policy(3, 20, 20, 2));
+        let request = ExecutablePlanRunRequest::new(task_id, Uuid::new_v4(), "worker:test");
+        let executor = ScriptedCompanyOps::new(FailureClass::Transient, []);
+        let second_attempt =
+            plan_attempt_invocation_key(&InvocationPath::root().key_for("send"), 2);
+        // The process dies after attempt 1 failed and its retry was recorded,
+        // before attempt 2 could claim its start.
+        sqlx::raw_sql(&format!(
+            "CREATE FUNCTION lose_second_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.event_type='executable_plan_effect_started'
+              AND NEW.payload->>'invocationKey'='{second_attempt}'
+            THEN RAISE EXCEPTION 'scheduler died'; END IF; RETURN NEW; END $$;
+            CREATE TRIGGER lose_second_attempt BEFORE INSERT ON task_events
+            FOR EACH ROW EXECUTE FUNCTION lose_second_attempt();"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            execute_executable_plan(&pool, &plan, &request, &executor).await,
+            Err(PlanRuntimeError::Persistence(_))
+        ));
+        assert_eq!(executor.calls().len(), 1);
+        sqlx::raw_sql(
+            "DROP TRIGGER lose_second_attempt ON task_events; DROP FUNCTION lose_second_attempt();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let resumed = resume_executable_plan(&pool, &plan, request, &executor)
+            .await
+            .expect("resume");
+
+        assert_eq!(resumed.status, PlanTerminalStatus::Failed);
+        assert_eq!(
+            executor.calls().len(),
+            3,
+            "resume continues at attempt 2 and stops at the ceiling of 3"
+        );
+        assert!(
+            resumed
+                .output
+                .to_string()
+                .contains("gave up after attempt 3 of 3"),
+            "{}",
+            resumed.output
+        );
+        let records = retry_records(&pool, task_id).await;
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| r["attempt"].clone())
+                .collect::<Vec<_>>(),
+            vec![json!(1), json!(2)]
+        );
+        let first_not_before =
+            DateTime::parse_from_rfc3339(records[0]["notBefore"].as_str().unwrap()).unwrap();
+        assert!(
+            executor.calls()[1].1 >= first_not_before,
+            "the resumed attempt honours the wait its predecessor scheduled"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn retry_never_reruns_an_attempt_whose_effect_may_have_landed(pool: PgPool) {
+        for (label, class, outcome, expected) in [
+            (
+                "adapter error without a receipt",
+                FailureClass::Transient,
+                Err("connection lost after dispatch".to_string()),
+                PlanTerminalStatus::ReconciliationRequired,
+            ),
+            (
+                "verification failure",
+                FailureClass::Transient,
+                Ok(CompanyOpStatus::VerificationFailed),
+                PlanTerminalStatus::Failed,
+            ),
+            (
+                "reconciliation-required receipt",
+                FailureClass::Transient,
+                Ok(CompanyOpStatus::ReconciliationRequired),
+                PlanTerminalStatus::ReconciliationRequired,
+            ),
+            (
+                "unclassified failure",
+                FailureClass::Permanent,
+                Ok(CompanyOpStatus::Failed),
+                PlanTerminalStatus::Failed,
+            ),
+        ] {
+            let (company_id, task_id) =
+                seed_task(&pool, &format!("retry-landed-{}", Uuid::new_v4())).await;
+            let plan = retrying_call_plan(company_id, task_id, retry_policy(3, 1, 1, 2));
+            let request = ExecutablePlanRunRequest::new(task_id, Uuid::new_v4(), "worker:test");
+            let executor = ScriptedCompanyOps::new(class, [outcome]);
+            let result = execute_executable_plan(&pool, &plan, &request, &executor)
+                .await
+                .expect(label);
+            assert_eq!(result.status, expected, "{label}");
+            assert_eq!(executor.calls().len(), 1, "{label} must not be retried");
+            assert!(retry_records(&pool, task_id).await.is_empty(), "{label}");
+        }
+
+        // A retryable failure whose settlement never committed is uncertain:
+        // resume must not dispatch that attempt again.
+        let (company_id, task_id) =
+            seed_task(&pool, &format!("retry-unsettled-{}", Uuid::new_v4())).await;
+        let plan = retrying_call_plan(company_id, task_id, retry_policy(3, 1, 1, 2));
+        let request = ExecutablePlanRunRequest::new(task_id, Uuid::new_v4(), "worker:test");
+        let executor = ScriptedCompanyOps::new(FailureClass::Transient, []);
+        let second_attempt =
+            plan_attempt_invocation_key(&InvocationPath::root().key_for("send"), 2);
+        sqlx::raw_sql(&format!(
+            "CREATE FUNCTION lose_second_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.event_type='executable_plan_step_result'
+              AND NEW.payload->>'invocationKey'='{second_attempt}'
+            THEN RAISE EXCEPTION 'settlement lost'; END IF; RETURN NEW; END $$;
+            CREATE TRIGGER lose_second_settlement BEFORE INSERT ON task_events
+            FOR EACH ROW EXECUTE FUNCTION lose_second_settlement();"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            execute_executable_plan(&pool, &plan, &request, &executor).await,
+            Err(PlanRuntimeError::Persistence(_))
+        ));
+        sqlx::raw_sql(
+            "DROP TRIGGER lose_second_settlement ON task_events; DROP FUNCTION lose_second_settlement();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let resumed = resume_executable_plan(&pool, &plan, request, &executor)
+            .await
+            .expect("resume");
+        assert_eq!(resumed.status, PlanTerminalStatus::ReconciliationRequired);
+        assert_eq!(
+            executor.calls().len(),
+            2,
+            "a dispatched attempt without settled evidence is never dispatched again"
+        );
     }
 
     #[test]
