@@ -6,6 +6,7 @@ import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 export default function OperatorLoginForm({ localLoginAvailable, keyLoginAvailable }: { localLoginAvailable: boolean; keyLoginAvailable: boolean }) {
   const [token, setToken] = useState("");
@@ -30,7 +31,11 @@ export default function OperatorLoginForm({ localLoginAvailable, keyLoginAvailab
       body: JSON.stringify({}),
     });
     if (!response.ok) {
-      throw new Error("This device could not be signed in. Ask your administrator to authorize it.");
+      const body: unknown = await response.json().catch(() => null);
+      const reason = isRecordValue(body) && isStringValue(body.error) ? body.error : "";
+      throw new Error(reason
+        ? `This device could not be signed in: ${reason}`
+        : "This device could not be signed in. Ask your administrator to authorize it.");
     }
   }
 

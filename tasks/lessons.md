@@ -45,7 +45,7 @@ Track repeated mistakes and the guardrails that prevent them.
 - **Root cause:** A conservative full Rust test-build guard was presented as a prerequisite for all work; an additional blanket 128 MiB floor then stopped tiny no-build fixes.
 - **Preventive rule:** Separate compilation, source edits, no-emit checks and temporary-fixture tests. Inspect each operation's actual disk use and maintain a task-specific reserve; do not bypass a build guard merely to run a large build, or turn that guard into a universal work blocker.
 - **Applied in files/areas:** `docs/plans/2026-09-08-omp2-execution-contracts.md`; resumed runner fixes use a 5 MiB new-data budget and 64 MiB reserve, with no compilation or downloads.
-- **Verification:** The current wrapper was inspected: its 24 GiB check is inside the `test` branch. The resumed reporter verification command is `node --test scripts/company-os-execution-contracts.test.mjs`; its new results must be recorded separately, not inferred from this rule.
+- **Verification:** The wrapper was inspected: its 24 GiB check was then inside the `test` branch (since replaced, see the 2026-09-03 root test link lesson). The resumed reporter verification command is `node --test scripts/company-os-execution-contracts.test.mjs`; its new results must be recorded separately, not inferred from this rule.
 
 ## 2026-09-03 — Opening the desktop is not build verification
 
@@ -723,12 +723,14 @@ a held drag beyond the visible window edge against a long rendered response.
   observed host-wide resource pressure and a crash. A persistent heap leak is
   not established by this evidence—the unsafe operation is the oversized test
   link under constrained resources.
-- Guardrail: `scripts/cargo-reliable.sh` now treats every `test` invocation as
-  resource-sensitive: one Cargo job, no incremental/debug test artifacts, the
-  existing macOS low-memory linker wrapper, and a 24 GiB free-space floor. It
-  exits before Cargo starts the link unless the operator explicitly sets
-  `HSM_CARGO_ALLOW_LOW_DISK_TEST=1`.
-- Verification: the shell syntax check passed; both a forced-risk probe and the
+- Guardrail: run root tests only through `scripts/cargo-reliable.sh`. Every
+  `test` gets one Cargo job, no incremental or debug artifacts, and the macOS
+  low-memory linker wrapper. Every compiling command refuses below
+  `HSM_CARGO_MIN_FREE_KIB` free (default 1.5 GiB) on the target volume, the
+  checkout's volume, and `/`. The original 24 GiB pre-test refusal and its
+  `HSM_CARGO_ALLOW_LOW_DISK_TEST` override were replaced on 2026-10-03
+  (cc9bccf64).
+- Verification (of the 2026-09-03 version): the shell syntax check passed; both a forced-risk probe and the
   real low-space `cargo test --lib --no-run` exited 78 before invoking Cargo;
   no target files were open, and `cargo clean` removed only 7.4 GiB of
   rebuildable `./target` artifacts. The full root test suite was not rerun.

@@ -361,6 +361,7 @@ pub mod signing_broker;
 mod snapshot_service;
 mod spend;
 pub(crate) mod spend_identity;
+pub mod spend_projection;
 pub(crate) mod sql_read_policy;
 pub mod state_first_runtime;
 pub mod step_events;

@@ -28,6 +28,9 @@ const AUTH_HOME = mkdtempSync(join(tmpdir(), "hsm-company-access-recovery-"));
 process.env.HSM_CONSOLE_URL = "http://company-os.test";
 process.env.OPERATOR_SECRET = OPERATOR_SECRET;
 process.env.HSM_COMPANY_OS_AUTH_HOME = AUTH_HOME;
+// Keep the device identity in AUTH_HOME. Without this, macOS writes it to the
+// one real Keychain item and replaces the developer's own device key.
+process.env.HSM_DEVICE_IDENTITY_BACKEND = "file";
 test.after(() => rmSync(AUTH_HOME, { recursive: true, force: true }));
 
 const {

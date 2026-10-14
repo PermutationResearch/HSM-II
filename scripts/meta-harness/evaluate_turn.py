@@ -991,7 +991,16 @@ async def main():
     if args.extra_notes:
         extra_notes = json.loads(args.extra_notes)
 
-    async with httpx.AsyncClient() as client:
+    import company_os_eval_auth
+    auth = company_os_eval_auth.load(args.company_id, HSM_BASE, NEXT_BASE)
+    if auth is None:
+        print(
+            "[eval] No eval principal; requests are unauthenticated. "
+            "Sign one in: node scripts/meta-harness/eval_principal.mjs login --company <id>",
+            file=sys.stderr, flush=True,
+        )
+
+    async with httpx.AsyncClient(auth=auth) as client:
         task_id = args.task_id
         if not task_id:
             print(f"[eval] Creating task for {args.persona}…", file=sys.stderr, flush=True)
@@ -1114,7 +1123,7 @@ async def main():
     if scorer and kpis and args.kpi_weight > 0 and not metrics.get("execution_rejected"):
         import kpi_verifier
         print("[eval] Running KPI verification…", file=sys.stderr, flush=True)
-        async with httpx.AsyncClient() as kpi_client:
+        async with httpx.AsyncClient(auth=auth) as kpi_client:
             kpi_score = await kpi_verifier.verify_kpis(
                 client=kpi_client,
                 api_base=args.api_base,

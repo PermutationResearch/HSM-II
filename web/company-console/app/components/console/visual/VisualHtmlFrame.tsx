@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { isJsonNumber, isJsonObject, isJsonValue, type JsonValue } from "@/app/lib/json-value";
 import {
@@ -17,6 +16,7 @@ import {
 } from "./visual-html-document";
 import { StreamedHtmlFrame, useSourceGrowing } from "./StreamedHtmlFrame";
 import { DARK_QUERY, readVisualHtmlTheme } from "./visual-html-theme";
+import { useVisualLink } from "./visual-link";
 
 const COLLAPSED_MAX_HEIGHT = 560;
 const MIN_HEIGHT = 48;
@@ -159,6 +159,7 @@ function SandboxedFrame({ source, expanded }: { source: string; expanded: boolea
  * reloaded on every token.
  */
 export function VisualHtmlFrame({ source }: { source: string }) {
+  const Link = useVisualLink();
   const enabled = useSyncExternalStore(subscribeVisualHtmlRendering, readVisualHtmlRendering, () => false);
   const [allowedOnce, setAllowedOnce] = useState(false);
   const [showSource, setShowSource] = useState(false);
