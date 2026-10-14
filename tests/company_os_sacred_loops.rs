@@ -103,6 +103,7 @@ async fn sacred_loop_memory_roundtrip() {
             },
             is_latest: None,
             ingest: None,
+            supersession: None,
         },
     )
     .await
