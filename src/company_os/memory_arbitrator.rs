@@ -102,18 +102,34 @@ impl MemoryWriteRequest {
     }
 }
 
-fn supersedes_edge_metadata(intent: Option<&SupersessionIntent>) -> serde_json::Value {
+/// Edge metadata keys that change what retrieval returns: a supersession's
+/// kind and effective time, and a reviewer's contradiction resolution. Only
+/// admission, the context-repo publish path, and reviewer resolution write
+/// them; the generic edge API may neither set nor overwrite them.
+pub(crate) const RESERVED_EDGE_METADATA_KEYS: &[&str] = &[
+    "supersession",
+    "effective_at",
+    "resolution",
+    "resolved_by",
+    "resolved_at",
+    "kept_memory_id",
+];
+
+pub(crate) fn supersedes_edge_metadata(
+    source: &str,
+    intent: Option<&SupersessionIntent>,
+) -> serde_json::Value {
     match intent {
         Some(SupersessionIntent::Change { effective_at }) => serde_json::json!({
-            "source": "memory_admission",
+            "source": source,
             "supersession": "change",
             "effective_at": effective_at.to_rfc3339(),
         }),
         Some(SupersessionIntent::Correction) => serde_json::json!({
-            "source": "memory_admission",
+            "source": source,
             "supersession": "correction",
         }),
-        None => serde_json::json!({ "source": "memory_admission" }),
+        None => serde_json::json!({ "source": source }),
     }
 }
 
@@ -509,6 +525,60 @@ struct WorkerMemoryEntry {
     written_by: Option<String>,
     writer_model: Option<String>,
     run_id: Option<Uuid>,
+    contested_with: Vec<Uuid>,
+}
+
+/// For each of `ids`, the other current memories it has an unresolved
+/// `contradicts` edge with. A reviewer resolves an edge by recording
+/// `metadata.resolution`; until then both claims are recalled and marked.
+pub(crate) async fn unresolved_contradictions<'e, E>(
+    executor: E,
+    company_id: Uuid,
+    ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, Vec<Uuid>>, sqlx::Error>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let mut contested: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(contested);
+    }
+    let pairs: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT edge.from_memory_id, edge.to_memory_id
+             FROM memory_edges AS edge
+             JOIN company_memory_entries AS newer
+               ON newer.company_id = edge.company_id AND newer.id = edge.from_memory_id
+             JOIN company_memory_entries AS older
+               ON older.company_id = edge.company_id AND older.id = edge.to_memory_id
+            WHERE edge.company_id = $1
+              AND edge.relation_type = 'contradicts'
+              AND NOT (edge.metadata ? 'resolution')
+              AND newer.is_latest AND older.is_latest
+              AND (edge.from_memory_id = ANY($2) OR edge.to_memory_id = ANY($2))
+            ORDER BY edge.created_at, edge.id"#,
+    )
+    .bind(company_id)
+    .bind(ids)
+    .fetch_all(executor)
+    .await?;
+    for (newer, older) in pairs {
+        for (memory, other) in [(newer, older), (older, newer)] {
+            if ids.contains(&memory) {
+                let others = contested.entry(memory).or_default();
+                if !others.contains(&other) {
+                    others.push(other);
+                }
+            }
+        }
+    }
+    Ok(contested)
+}
+
+pub(crate) fn contested_ids(contested: &BTreeMap<Uuid, Vec<Uuid>>, id: Uuid) -> Vec<String> {
+    contested
+        .get(&id)
+        .map(|others| others.iter().map(Uuid::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// The SQL already caps a recalled body at 400 characters; this bounds the
@@ -1467,7 +1537,7 @@ async fn admit_and_insert_memory_tx(
             .bind(effective_at)
             .execute(&mut **tx)
             .await?;
-            let edge_metadata = supersedes_edge_metadata(intent.as_ref());
+            let edge_metadata = supersedes_edge_metadata("memory_admission", intent.as_ref());
             for target in targets {
                 sqlx::query(
                     r#"INSERT INTO memory_edges (
@@ -2060,8 +2130,16 @@ async fn fetch_worker_memory_entries(
         .unwrap_or_default()
     };
 
+    let ids: Vec<Uuid> = rows.iter().map(|m| m.id).collect();
+    let contested = unresolved_contradictions(pool, company_id, &ids)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%company_id, %error, "worker memory contradiction lookup failed");
+            BTreeMap::new()
+        });
     rows.into_iter()
         .map(|m| WorkerMemoryEntry {
+            contested_with: contested.get(&m.id).cloned().unwrap_or_default(),
             id: m.id,
             title: m.title,
             body: m.body.trim().to_string(),
@@ -2107,6 +2185,7 @@ fn render_worker_memory_entries(
             writer_model: entry.writer_model.as_deref(),
             source: Some(entry.source.as_str()),
             run_id: entry.run_id.map(|r| r.to_string()),
+            contested_with: entry.contested_with.iter().map(Uuid::to_string).collect(),
         };
         let block = format!(
             "{}\n",
@@ -2167,6 +2246,7 @@ mod tests {
             written_by: None,
             writer_model: None,
             run_id: None,
+            contested_with: Vec::new(),
         };
         let first_block = format!(
             "<<<memory untrusted id=\"{first_id}\" written_by=\"unrecorded\" \
@@ -2201,6 +2281,7 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
                 written_by: Some("worker-1".into()),
                 writer_model: Some("model-x".into()),
                 run_id: Some(Uuid::nil()),
+                contested_with: Vec::new(),
             }],
             4096,
         );

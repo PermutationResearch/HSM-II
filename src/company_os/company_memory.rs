@@ -36,6 +36,8 @@ const MEMORY_GOVERNANCE_SCOPE: &str = "company_os:memory";
 
 #[path = "memory_consolidation_routes.rs"]
 mod memory_consolidation_routes;
+#[path = "memory_contradictions.rs"]
+mod memory_contradictions;
 #[path = "memory_review.rs"]
 mod memory_review;
 #[cfg(test)]
@@ -76,6 +78,7 @@ async fn enforce_memory_delegation_tx(
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .merge(memory_review::router())
+        .merge(memory_contradictions::router())
         .merge(memory_consolidation_routes::router())
         .route(
             "/api/company/companies/:company_id/memory",
@@ -414,6 +417,10 @@ async fn list_memory(
                 let rows = memory_review::annotate_rows(pool, company_id, rows)
                     .await
                     .map_err(db_err_json)?;
+                let rows =
+                    memory_contradictions::annotate_validity(pool, company_id, rows, q.valid_at)
+                        .await
+                        .map_err(db_err_json)?;
                 return Ok(Json(json!({
                     "entries": rows,
                     "evidence": evidence,
@@ -578,6 +585,9 @@ async fn list_memory(
         })?;
 
     let rows = memory_review::annotate_rows(pool, company_id, rows)
+        .await
+        .map_err(db_err_json)?;
+    let rows = memory_contradictions::annotate_validity(pool, company_id, rows, q.valid_at)
         .await
         .map_err(db_err_json)?;
     Ok(Json(json!({ "entries": rows, "scope_filter": mode })))
@@ -1311,6 +1321,34 @@ async fn delete_memory(
             Json(json!({ "error": "deleting memory requires an attested human assertion" })),
         ));
     }
+    // Deleting one side of an unresolved contradiction would make the conflict
+    // vanish without a recorded decision; the reviewer resolves it first.
+    let contested =
+        super::memory_arbitrator::unresolved_contradictions(&mut *tx, company_id, &[memory_id])
+            .await
+            .map_err(db_err_json)?;
+    if let Some(others) = contested.get(&memory_id) {
+        let refused = (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "this memory has an unresolved contradiction",
+                "reason_code": "memory_contradiction_unresolved",
+                "contested_with": others,
+                "detail": "resolve it through memory-contradictions/resolve before deleting",
+            })),
+        );
+        let _ = tx.rollback().await;
+        memory_contradictions::record_refusal(
+            pool,
+            company_id,
+            "memory_delete_refused",
+            "memory",
+            &memory_id.to_string(),
+            &refused,
+        )
+        .await;
+        return Err(refused);
+    }
     memory_review::archive_committed(&mut tx, company_id, memory_id, &actor).await?;
     let deletion = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"DELETE FROM company_memory_entries WHERE id=$1 AND company_id=$2
@@ -1479,6 +1517,7 @@ pub async fn fetch_shared_memory_addon(
     .bind(limit)
     .fetch_all(pool)
     .await?;
+    let rows = mark_contested_addon_rows(pool, company_id, rows).await?;
 
     Ok(render_memory_addon(
         "Company shared memory (injected: broadcast-first, then newest; size-capped)",
@@ -1498,6 +1537,22 @@ struct MemoryAddonRow {
     written_by: Option<String>,
     writer_model: Option<String>,
     run_id: Option<Uuid>,
+    #[sqlx(skip)]
+    contested_with: Vec<String>,
+}
+
+async fn mark_contested_addon_rows(
+    pool: &PgPool,
+    company_id: Uuid,
+    mut rows: Vec<MemoryAddonRow>,
+) -> Result<Vec<MemoryAddonRow>, sqlx::Error> {
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let contested =
+        super::memory_arbitrator::unresolved_contradictions(pool, company_id, &ids).await?;
+    for row in &mut rows {
+        row.contested_with = super::memory_arbitrator::contested_ids(&contested, row.id);
+    }
+    Ok(rows)
 }
 
 /// Render recalled memory rows as fenced data under `heading`, within `max_bytes`.
@@ -1521,6 +1576,7 @@ fn render_memory_addon(heading: &str, rows: &[MemoryAddonRow], max_bytes: usize)
             writer_model: row.writer_model.as_deref(),
             source: Some(row.source.as_str()),
             run_id: row.run_id.map(|r| r.to_string()),
+            contested_with: row.contested_with.clone(),
         };
         let render = |chars: usize| {
             format!(
@@ -1673,17 +1729,60 @@ async fn create_memory_edge(
         // hide verified memory from latest-only retrieval outside the review path. Same
         // rule patch_memory and delete_memory apply: verified memory refuses outright.
         memory_review::refuse_committed_patch(&mut tx, company_id, body.to_memory_id).await?;
+        // Retiring one side of a contested pair would end the contradiction
+        // without the human decision memory-contradictions/resolve requires.
+        if memory_contradictions::unresolved_between(
+            &mut tx,
+            company_id,
+            memory_id,
+            body.to_memory_id,
+        )
+        .await
+        .map_err(db_err_json)?
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "these memories have an unresolved contradiction",
+                    "detail": "a human owner or admin resolves it through memory-contradictions/resolve",
+                })),
+            ));
+        }
+    }
+    let reserved = super::memory_arbitrator::RESERVED_EDGE_METADATA_KEYS;
+    if let Some(key) = body
+        .metadata
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|object| reserved.iter().find(|key| object.contains_key(**key)))
+    {
+        // These keys decide as-of visibility and contradiction status; they
+        // come only from admission, publish, and reviewer resolution.
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!("edge metadata key '{key}' is reserved"),
+                "detail": "state a supersession on the memory write, or resolve a contradiction through memory-contradictions/resolve",
+            })),
+        ));
     }
     let meta = redact_value(&body.metadata.unwrap_or(json!({})));
+    // An upsert replaces caller metadata but keeps the reserved keys a
+    // governed path already recorded on this edge.
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO memory_edges (company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
            VALUES ($1, $2, $3, $4, $5, $6)
            ON CONFLICT (from_memory_id, to_memory_id, relation_type) DO UPDATE
-             SET confidence = EXCLUDED.confidence, metadata = EXCLUDED.metadata
+             SET confidence = EXCLUDED.confidence,
+                 metadata = EXCLUDED.metadata || COALESCE((
+                     SELECT jsonb_object_agg(kept.key, kept.value)
+                       FROM jsonb_each(memory_edges.metadata) AS kept
+                      WHERE kept.key = ANY($7::text[])), '{}'::jsonb)
            RETURNING id"#,
     )
     .bind(company_id).bind(memory_id).bind(body.to_memory_id)
     .bind(&body.relation_type).bind(body.confidence).bind(sqlx::types::Json(meta.clone()))
+    .bind(reserved)
     .fetch_one(&mut *tx).await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
@@ -1725,6 +1824,39 @@ async fn delete_memory_edge(
     let mut tx = pool.begin().await.map_err(db_err_json)?;
     let (actor, governance) =
         memory_mutation_guard_tx(&mut tx, company_id, &headers, "operator").await?;
+    let relation_type: Option<String> = sqlx::query_scalar(
+        "SELECT relation_type FROM memory_edges WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(edge_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+    if relation_type.as_deref() == Some("contradicts") {
+        // The edge is the record that two claims conflict; deleting it would
+        // settle the conflict, so only a human reviewer may.
+        if let Err(refused) = memory_contradictions::require_human_reviewer(
+            &mut tx,
+            company_id,
+            &actor,
+            &governance,
+            "deleting a memory contradiction",
+        )
+        .await
+        {
+            tx.rollback().await.map_err(db_err_json)?;
+            memory_contradictions::record_refusal(
+                pool,
+                company_id,
+                "memory_edge_delete_refused",
+                "memory_edge",
+                &edge_id.to_string(),
+                &refused,
+            )
+            .await;
+            return Err(refused);
+        }
+    }
     let deleted: Option<SqlxJson<Value>> = sqlx::query_scalar(
         "DELETE FROM memory_edges WHERE id=$1 AND company_id=$2 RETURNING to_jsonb(memory_edges)",
     )
@@ -1983,6 +2115,7 @@ pub async fn fetch_agent_memory_addon(
     .bind(limit)
     .fetch_all(pool)
     .await?;
+    let rows = mark_contested_addon_rows(pool, company_id, rows).await?;
 
     Ok(render_memory_addon(
         "Company agent memory (injected: newest only; size-capped)",
@@ -2371,6 +2504,7 @@ mod governance_adoption_tests {
                 actor: None,
                 entity_type: None,
                 entity_id: None,
+                supersession: None,
             }),
         )
         .await
@@ -2600,6 +2734,7 @@ mod governance_adoption_tests {
             actor: Some("memory-worker".into()),
             entity_type: None,
             entity_id: None,
+            supersession: None,
         };
 
         let denied = create_memory(
@@ -2766,6 +2901,7 @@ mod memory_addon_render_tests {
             written_by: Some("worker-1".into()),
             writer_model: None,
             run_id: None,
+            contested_with: Vec::new(),
         }
     }
 

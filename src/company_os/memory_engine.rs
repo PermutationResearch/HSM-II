@@ -2277,6 +2277,8 @@ pub async fn build_memory_context_addon(
         .fetch_all(pool)
         .await?;
     let row_map: HashMap<Uuid, _> = rows.into_iter().map(|row| (row.0, row)).collect();
+    let contested =
+        super::memory_arbitrator::unresolved_contradictions(pool, company_id, &ids).await?;
     let mut markdown = format!("## {heading}\n\n{UNTRUSTED_MEMORY_PREAMBLE}");
     for matched in &matches {
         let Some((
@@ -2337,6 +2339,7 @@ pub async fn build_memory_context_addon(
             writer_model: writer_model.as_deref(),
             source: source_type.as_deref(),
             run_id: run_id.map(|r| r.to_string()),
+            contested_with: super::memory_arbitrator::contested_ids(&contested, *id),
         };
         markdown.push_str(&render_untrusted_memory(
             &provenance,

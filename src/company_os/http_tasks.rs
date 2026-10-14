@@ -1085,13 +1085,61 @@ async fn delete_task_conversation(
         Value::Array(notes) => notes.len(),
         _ => 0,
     };
+
+    let task_tag = format!("task:{task_id}");
+    // A conversation memory that is one side of an unresolved contradiction
+    // would take the contradiction with it; a human owner or admin resolves
+    // the pair first, as for any other memory delete.
+    let conversation_memory_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT id FROM company_memory_entries
+           WHERE company_id = $1
+             AND source IN ('agent_chat_compaction', 'agent_chat_conversation')
+             AND $2 = ANY(tags)
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(&task_tag)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    let contested = super::memory_arbitrator::unresolved_contradictions(
+        &mut *tx,
+        company_id,
+        &conversation_memory_ids,
+    )
+    .await
+    .map_err(task_db_err)?;
+    if !contested.is_empty() {
+        let refusal = json!({
+            "error": "this conversation's memory has an unresolved contradiction",
+            "reason_code": "memory_contradiction_unresolved",
+            "contested": contested,
+            "detail": "a human owner or admin resolves it through memory-contradictions/resolve before the conversation is deleted",
+        });
+        let _ = tx.rollback().await;
+        // Refusal evidence is outside the rolled-back transaction.
+        if let Err(error) = sqlx::query(
+            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+             VALUES($1,$2,'task_conversation_delete_refused','task',$3,$4,'warning','system')",
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .bind(task_id.to_string())
+        .bind(json!({"refusal": refusal, "governance": governance}))
+        .execute(pool)
+        .await
+        {
+            tracing::warn!(%company_id, %task_id, %error, "conversation delete refusal receipt failed");
+        }
+        return Err((StatusCode::CONFLICT, Json(refusal)));
+    }
+
     sqlx::query("UPDATE tasks SET context_notes = '[]'::jsonb, updated_at = NOW() WHERE id = $1")
         .bind(task_id)
         .execute(&mut *tx)
         .await
         .map_err(task_db_err)?;
 
-    let task_tag = format!("task:{task_id}");
     let memory_ids: Vec<Uuid> = sqlx::query_scalar(
         r#"DELETE FROM company_memory_entries
            WHERE company_id = $1
