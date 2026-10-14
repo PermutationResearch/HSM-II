@@ -169,6 +169,9 @@ Spike on this Mac (macOS 26.5.1, Apple `container` 1.5.0, kata kernel
 | Warm start | about 2 s |
 | Disk per unpacked image | about 1.26 GiB (from a 3.5 MB Alpine image) |
 
+`container system start --app-root <path>` moves all container data, so
+images can live on an external volume instead of the internal disk.
+
 So `container network create --internal` gives default-deny egress with the
 host reachable, and no proxy is needed for that rule. The session gateway must
 also listen on the internal network's host address. Unpacked images are large
@@ -267,7 +270,7 @@ products share the issuer and the gateway; each has its own wiring.
 | `.2` child env allowlist, crash sweep | `fix/session-env-allowlist` | done |
 | `.3` desktop task credential lifecycle | desktop `feat/desktop-session-credentials` + root `feat/desktop-run-task-binding` | built on whole-tree snapshots of uncommitted work |
 | `.4` issuer and gateway | `feat/session-credential-issuer` | Claude Code lane only; claude-harness still uses the shared executor control token |
-| `.5` desktop on the issuer | not started | needs `.4` merged and a gateway listener on the VM network |
+| `.5` desktop on the issuer | `feat/session-credential-issuer` (route) + `feat/desktop-run-task-binding` (broker) | OpenRouter runs ask for a run-scoped token with their grant; subscription logins and the real HOME unchanged |
 | `.6` GitHub App tokens | `feat/github-app-push-tokens` | code and fake-GitHub tests; no App registered yet |
 | `.7` env-var brokers | `chore/retire-env-var-brokers` | dead broker deleted, live one relabeled |
 | `.8` VM per session | none | spike only (above) |

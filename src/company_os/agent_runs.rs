@@ -2604,6 +2604,18 @@ async fn patch_agent_run(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    if matches!(row.status.as_str(), "success" | "error" | "cancelled") {
+        // A settled run's model-provider session credentials die now, not at
+        // their expiry.
+        let revoked = super::session_gateway::issuer().revoke_run(row.id);
+        if revoked > 0 {
+            tracing::info!(
+                target: "hsm_worker_receipts",
+                %company_id, run_id = %row.id, revoked,
+                "session credentials revoked at run settlement"
+            );
+        }
+    }
     if matches!(row.status.as_str(), "error" | "cancelled") || finished {
         // Best-effort telemetry: the run update already committed above, so a
         // failure here must not fail the request, but it must not vanish
