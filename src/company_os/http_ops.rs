@@ -1640,6 +1640,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/capability-actions/finish",
     ),
+    // The broker's ACP recorder appends and reloads one principal's provider
+    // chat; the handler revalidates the live grant in its own transaction.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/conversation",
+    ),
     // The separate high-risk desktop surface prepares and durably claims an
     // exact frame/snapshot-bound effect, then re-takes the same task authority
     // lock immediately before input and holds it through settlement.
@@ -5125,9 +5130,8 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                 None
             };
 
-            let (mut run_status, agent_reply) = match EnhancedPersonalAgent::initialize(&home_bg)
-                .await
-            {
+            let init_result = EnhancedPersonalAgent::initialize_for_company(&home_bg).await;
+            let (mut run_status, agent_reply) = match init_result {
                 Ok(mut agent) => {
                     // Attach capture handle before execution
                     agent.sft_capture = sft_capture.clone();
@@ -7459,95 +7463,43 @@ pub(super) struct AuditSummary {
     pub(super) payload: Value,
 }
 
-pub(super) async fn load_company_audit_summary(hsmii_home: Option<&str>) -> AuditSummary {
-    let Some(home_str) = hsmii_home.map(str::trim).filter(|s| !s.is_empty()) else {
-        return AuditSummary {
-            available: false,
-            payload: json!({ "error": "company has no hsmii_home configured" }),
-        };
-    };
-    let path = StdPath::new(home_str)
-        .join("memory")
-        .join("task_trail.jsonl");
-    if !path.is_file() {
-        return AuditSummary {
-            available: false,
+/// Company audit summary read from Company OS records only.
+///
+/// It used to aggregate `<hsmii_home>/memory/task_trail.jsonl`, a file the
+/// agent home shares across every company. Company turns are recorded per run
+/// in Postgres (`agent_runs`, `task_events` tool receipts), so the summary is
+/// computed there and never mixes in another company's or a personal turn.
+pub(super) async fn load_company_audit_summary(pool: &PgPool, company_id: Uuid) -> AuditSummary {
+    let row: Result<(i64, i64, i64), sqlx::Error> = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*)::bigint FROM agent_runs
+               WHERE company_id = $1 AND started_at >= now() - interval '30 days'),
+             (SELECT count(*)::bigint FROM task_events
+               WHERE company_id = $1 AND event_type = 'tool_complete'
+                 AND created_at >= now() - interval '30 days'),
+             (SELECT count(*)::bigint FROM task_events
+               WHERE company_id = $1 AND event_type = 'tool_complete'
+                 AND payload->>'success' = 'false'
+                 AND created_at >= now() - interval '30 days')"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await;
+    match row {
+        Ok((runs, tool_calls, failed_tool_calls)) => AuditSummary {
+            available: true,
             payload: json!({
-                "path": path.display().to_string(),
-                "error": "task_trail.jsonl not found",
+                "source": "company_os",
+                "window_days": 30,
+                "runs": runs,
+                "tool_calls": tool_calls,
+                "failed_tool_calls": failed_tool_calls,
             }),
-        };
-    }
-    let raw = match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => raw,
-        Err(e) => {
-            return AuditSummary {
-                available: false,
-                payload: json!({
-                    "path": path.display().to_string(),
-                    "error": e.to_string(),
-                }),
-            };
-        }
-    };
-    let mut turns = 0usize;
-    let mut tool_prompt_tokens = 0f64;
-    let mut skill_prompt_tokens = 0f64;
-    let mut exposed_tools = 0f64;
-    let mut hidden_tools = 0f64;
-    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        turns += 1;
-        tool_prompt_tokens += v
-            .get("tool_prompt_tokens")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_tokens")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        skill_prompt_tokens += v
-            .get("skill_prompt_tokens")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("skill_prompt_tokens")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        exposed_tools += v
-            .get("tool_prompt_exposed_count")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_exposed_count")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        hidden_tools += v
-            .get("tool_prompt_hidden_count")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_hidden_count")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-    }
-    let denom = if turns == 0 { 1.0 } else { turns as f64 };
-    AuditSummary {
-        available: turns > 0,
-        payload: json!({
-            "path": path.display().to_string(),
-            "turns": turns,
-            "avg_tool_prompt_tokens": tool_prompt_tokens / denom,
-            "avg_skill_prompt_tokens": skill_prompt_tokens / denom,
-            "avg_exposed_tools": exposed_tools / denom,
-            "avg_hidden_tools": hidden_tools / denom,
-        }),
+        },
+        Err(error) => AuditSummary {
+            available: false,
+            payload: json!({ "source": "company_os", "error": error.to_string() }),
+        },
     }
 }
 
@@ -7579,6 +7531,60 @@ mod company_health_supervision_tests {
         assert!(health["worker_supervision"]["failing_workers"].is_array());
         assert!(health["worker_supervision"]["reasons"].is_array());
         assert!(health["worker_supervision"]["workers"].is_object());
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn company_audit_counts_only_that_companys_run_records(pool: PgPool) {
+        let mut seeded = Vec::new();
+        for slug in ["audit-scope-a", "audit-scope-b"] {
+            let company_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+            )
+            .bind(slug)
+            .fetch_one(&pool)
+            .await
+            .expect("seed company");
+            let task_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Audit','in_progress',1) RETURNING id",
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("seed task");
+            seeded.push((company_id, task_id));
+        }
+        let (company_a, task_a) = seeded[0];
+        let (company_b, task_b) = seeded[1];
+        let mut tx = pool.begin().await.expect("begin");
+        for (company_id, task_id, success) in [
+            (company_a, task_a, true),
+            (company_a, task_a, false),
+            (company_b, task_b, true),
+            (company_b, task_b, true),
+            (company_b, task_b, false),
+        ] {
+            crate::company_os::execution_log::append_tx(
+                &mut tx,
+                task_id,
+                company_id,
+                "tool_complete",
+                "worker-test",
+                json!({ "tool_name": "read", "success": success }),
+            )
+            .await
+            .expect("seed tool receipt");
+        }
+        tx.commit().await.expect("commit receipts");
+
+        let audit = load_company_audit_summary(&pool, company_a).await;
+        assert!(audit.available, "{}", audit.payload);
+        assert_eq!(audit.payload["source"], "company_os");
+        assert_eq!(
+            audit.payload["tool_calls"], 2,
+            "company B's receipts never count toward company A: {}",
+            audit.payload
+        );
+        assert_eq!(audit.payload["failed_tool_calls"], 1, "{}", audit.payload);
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]

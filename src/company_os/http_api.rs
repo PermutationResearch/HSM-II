@@ -61,6 +61,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(agent_runs::router())
         .merge(run_capability_actions::router())
         .merge(run_capability_evidence::router())
+        .merge(provider_conversation::router())
         .merge(run_capability_actions::approval_router())
         .merge(tool_call_approvals::router())
         .merge(approval_decisions::router())

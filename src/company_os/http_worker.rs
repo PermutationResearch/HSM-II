@@ -6833,7 +6833,7 @@ async fn execute_worker_inner_for_surface_timed(
                     // Serialize concurrent cold inits: acquire the permit, initialize, then drop it
                     // so the next worker can start initializing while this one executes its task.
                     let _init_permit = st_bg.worker_init_sem.acquire().await.ok();
-                    let init_result = EnhancedPersonalAgent::initialize(&st_bg.home).await;
+                    let init_result = EnhancedPersonalAgent::initialize_for_company(&st_bg.home).await;
                     drop(_init_permit);
 
                     let (iter_status, iter_tool_calls, iter_log, iter_reply) = match init_result {

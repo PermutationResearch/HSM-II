@@ -623,19 +623,34 @@ export function buildArgs(req: RunRequest, mcpConfigPath?: string): string[] {
   return args;
 }
 
-function buildClaudeCliEnv(req: RunRequest): NodeJS.ProcessEnv {
+/**
+ * Environment for a Claude CLI child working for Company OS.
+ *
+ * Company context lives in Company OS, so the CLI's own auto memory is off:
+ * it neither loads the operator's memory for this directory into a company
+ * turn nor writes company facts into it. The flag outranks every settings
+ * layer and is applied last so a request env cannot turn it back on.
+ */
+export function governedClaudeEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...(req.env ?? {}),
-    ...(req.resume_token ? { HSM_RESUME_TOKEN: req.resume_token } : {}),
-    ...(req.checkpoint_ref ? { HSM_CHECKPOINT_REF: req.checkpoint_ref } : {}),
+    ...base,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
   };
   delete env['HSM_EXECUTOR_CONTROL_TOKEN'];
   delete env['HSM_EXECUTOR_SOURCE_ADMIN_TOKEN'];
   delete env['HSM_COMPANY_API_BEARER_TOKEN'];
   delete env['HSM_COMPANY_API_TOKEN'];
   return env;
+}
+
+export function buildClaudeCliEnv(req: RunRequest): NodeJS.ProcessEnv {
+  return governedClaudeEnv({
+    ...process.env,
+    ...(req.env ?? {}),
+    ...(req.resume_token ? { HSM_RESUME_TOKEN: req.resume_token } : {}),
+    ...(req.checkpoint_ref ? { HSM_CHECKPOINT_REF: req.checkpoint_ref } : {}),
+  });
 }
 
 export function resolveClaudeCommand(): { cmd: string; argsPrefix: string[] } {

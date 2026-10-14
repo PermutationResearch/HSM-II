@@ -66,6 +66,7 @@ import {
 } from "@/app/lib/hsm-api-types";
 import { selectCompanyOsQualityContextForPrompt } from "@/app/lib/company-os-quality-context";
 import { hostBoundRuntimeModel } from "@/app/lib/host-bound-runtime-model.mjs";
+import { persistAgentRunFinalization, postTaskNote } from "@/app/lib/agent-run-finalization";
 export { planWorkflowEconomicsConversation, planWorkflowEconomicsFromNotes };
 export {
   buildContextWindowUsage,
@@ -811,11 +812,8 @@ async function postTaskActionNote(
   actor: string,
   failureContext: string,
 ): Promise<void> {
-  await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, actor }),
-  }).catch((error) => logBestEffortFailure(failureContext, error));
+  const written = await postTaskNote({ upstream: UPSTREAM, taskId, text, actor });
+  if (!written.ok) logBestEffortFailure(failureContext, written.detail);
 }
 
 async function executeCreateTaskAction(params: TaskActionExecution): Promise<TaskActionResult> {
@@ -4035,26 +4033,28 @@ async function finalizeTerminalWorker(params: {
     evidenceItemCount: params.observation.taskToolCalls,
     runMeta: params.observation.run?.meta ?? {},
   });
-  await fetch(
-    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        status: params.observation.status,
-        summary: params.summary,
-        finished_at: true,
-        meta: {
-          ...params.observation.run?.meta,
-          ...params.canonicalRunMeta,
-          execution_mode: finalMode,
-          execution_verified: params.state.sawWorkerEvidence && params.state.sawHighValueToolEvidence,
-          artifact_grade: grade.artifact_grade,
-          promotion_gate: grade.promotion_gate,
-        },
-      }),
+  const recorded = await persistAgentRunFinalization({
+    upstream: UPSTREAM,
+    companyId: params.companyId,
+    runId: params.runId,
+    body: {
+      status: params.observation.status,
+      summary: params.summary,
+      finished_at: true,
+      meta: {
+        ...params.observation.run?.meta,
+        ...params.canonicalRunMeta,
+        execution_mode: finalMode,
+        execution_verified: params.state.sawWorkerEvidence && params.state.sawHighValueToolEvidence,
+        artifact_grade: grade.artifact_grade,
+        promotion_gate: grade.promotion_gate,
+      },
     },
-  );
+  });
+  if (!recorded.ok) {
+    // The outcome is not in Company OS, so the turn is not finalized there.
+    logBestEffortFailure(`agent run ${params.runId} finalize write`, recorded.detail);
+  }
   const shouldMirror = params.persistAgentNote
     && params.observation.status === "success"
     && params.state.sawWorkerEvidence
@@ -4071,7 +4071,7 @@ async function finalizeTerminalWorker(params: {
     workerEvidence: params.state.sawWorkerEvidence,
     executionVerified: params.state.sawWorkerEvidence && params.state.sawHighValueToolEvidence,
     summary: params.summary,
-    finalized: true,
+    finalized: recorded.ok,
   };
 }
 
