@@ -562,8 +562,6 @@ test("agent chat harness response reads stay bounded", () => {
   );
 
   [
-    "web/company-console/app/lib/agent-chat-ax-gate.ts",
-    "web/company-console/app/lib/agent-chat-continual-stack.ts",
     "web/company-console/app/lib/agent-chat-temporal.ts",
     "web/company-console/app/lib/agent-chat-server.ts",
     "web/company-console/app/lib/agent-chat-stream-server.ts",
@@ -575,21 +573,11 @@ test("agent chat harness response reads stay bounded", () => {
   });
 });
 
-test("legacy AgentChat observability remains review-gated and unreachable from the live stream", () => {
-  const continual = read("web/company-console/app/lib/agent-chat-continual-stack.ts");
+test("the deleted Console observability loop stays out of the live stream", () => {
   const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
   const runtime = read("web/company-console/app/lib/agent-chat-runtime.ts");
   const runtimeBadge = read("web/company-console/app/components/console/AgentChatRuntimeBadge.tsx");
 
-  assert.match(continual, /AgentChatObservabilityInsight/, "continual stack must model observability insights");
-  assert.match(continual, /analyzeAgentChatPastRuns/, "continual stack must inspect past AgentChat runs");
-  assert.match(continual, /redundant_tool_calls/, "analysis must detect redundant tool calls");
-  assert.match(continual, /tool_error_loop/, "analysis must detect tool error loops");
-  assert.match(continual, /prompt_delta/, "analysis must produce prompt delta proposals");
-  assert.match(continual, /skill_proposal/, "analysis must produce skill proposals");
-  assert.match(continual, /review_required/, "analysis outputs must remain review-gated");
-  assert.match(continual, /agent_chat_observability\.v1/, "analysis artifacts must have a stable schema");
-  assert.match(continual, /observability:/, "Fil One payload must persist observability receipts");
   assert.doesNotMatch(
     streamServer,
     /finalizeAgentChatContinualStack|agent-chat-continual-stack|agent_observability/,

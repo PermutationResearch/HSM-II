@@ -229,7 +229,7 @@ stop_pid() {
 
 stop_repo_listeners() {
   local port label pid pids
-  for port in "$HSM_COMPANY_CONSOLE_PORT" "$HSM_CONSOLE_PORT" "${HSM_CLAUDE_HARNESS_PORT:-3848}" "${HSM_EXECUTOR_PORT:-3849}" "${HSM_AGENT_CHAT_HARNESS_PORT:-3850}"; do
+  for port in "$HSM_COMPANY_CONSOLE_PORT" "$HSM_CONSOLE_PORT" "${HSM_EXECUTOR_PORT:-3849}"; do
     pids="$(listener_pids "$port")"
     [[ -n "$pids" ]] || continue
     label="on port ${port}"

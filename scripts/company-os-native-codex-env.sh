@@ -48,7 +48,6 @@ fi
 export HSM_EXECUTE_WORKER_BACKEND="vendor_cli:codex"
 export HSM_EXECUTOR=1
 export HSM_OPERATOR_CLAUDE_CODE_MODE=0
-export HSM_CLAUDE_HARNESS_REQUIRED=0
 export HSM_VENDOR_CLI_SHIM_CMD="$_company_os_node_bin"
 export HSM_VENDOR_CLI_ARGS="${HSM_VENDOR_CLI_ARGS:-${_company_os_codex_root}/services/vendor-cli-shim/dist/index.js}"
 export HSM_VENDOR_CLI_EXEC_ALLOWLIST="${HSM_VENDOR_CLI_EXEC_ALLOWLIST:-$_company_os_node_bin}"

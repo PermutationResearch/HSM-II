@@ -54,26 +54,13 @@
 #   HSM_MEMORY_RERANK_LLAMACPP_URL — upstream rerank API (default http://127.0.0.1:1234/v1/rerank)
 #   See docs/company-os/QWEN3_LOCAL_MEMORY.md
 #
-# ── Optional Claude/Ax harness sidecar ────────────────────────────────────────
-#   HSM_CLAUDE_HARNESS=1          — start the TypeScript claude-harness service (port 3848)
-#                                   execute-worker will route tasks to claude -p --output-format stream-json
-#   HSM_CLAUDE_HARNESS_PORT       — default 3848 (claude-harness listen port)
-#   HSM_CLAUDE_MAX_TURNS          — default 30 (max agent turns for harness runs)
-#
 # ── Optional executor service (pi-executor code-execution model) ──────────────
-#   HSM_EXECUTOR=1                — start the executor service alongside the harness
+#   HSM_EXECUTOR=1                — start the executor service (RLM REPL and vendor CLI MCP)
 #                                   Provides execute(code)/resume(id) tools to the agent.
-#                                   Requires HSM_CLAUDE_HARNESS=1.
 #   HSM_EXECUTOR_PORT             — default 3849
 #   HSM_EXECUTOR_SOURCE_ADMIN_TOKEN — optional dedicated bearer for host-only source registration
 #   HSM_EXECUTOR_CONTROL_TOKEN      — optional dedicated bearer for executor lifecycle control
-#   HSM_AGENT_CHAT_HARNESS=1        — start extracted agent-chat harness (Console NDJSON proxy)
-#   HSM_AGENT_CHAT_HARNESS_PORT   — default 3850 (3850 avoids clash with executor on 3849)
-#   HSM_EXTRACTED_HARNESSES=1       — start claude-harness + agent-chat-harness (Ax /run-ax on 3848)
-#                                   These three sidecar flags are honored only from the launching
-#                                   shell; values in .env / Console .env.local are ignored.
 #   HSM_EXECUTOR_CWD              — working directory for executor sandbox (default: repo root)
-#   HSM_ELICITATION_CALLBACK_URL  — set automatically to harness elicit-notify endpoint
 #
 # Host bash/argv tools can opt into Anthropic `srt` with `HSM_SRT=1` (see repo `src/harness/srt_sandbox.rs`).
 # Stop: Ctrl+C (stops Next + hsm_console). Postgres container is left running (data kept).
@@ -118,40 +105,6 @@ assert_private_env_file() {
 CC="${CC:-$ROOT/web/company-console}"
 _explicit_unpublished_migrations="${HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS:-}"
 
-# Eval sidecars (claude-harness :3848, agent-chat-harness :3850) start only when
-# the launching shell asks for them. The env files below are shared with the
-# Console and the Rust binary, so a flag left in web/company-console/.env.local
-# booted two services the Company path never calls. Ignored flags are exported
-# as 0 so the binary's own dotenv pass cannot re-enable them.
-CALLER_OWNED_SIDECAR_FLAGS="HSM_EXTRACTED_HARNESSES HSM_CLAUDE_HARNESS HSM_AGENT_CHAT_HARNESS"
-capture_caller_sidecar_flags() {
-  local name
-  for name in $CALLER_OWNED_SIDECAR_FLAGS; do
-    if [[ -n "${!name+x}" ]]; then
-      printf -v "_caller_has_$name" '%s' 1
-      printf -v "_caller_value_$name" '%s' "${!name}"
-    else
-      printf -v "_caller_has_$name" '%s' 0
-    fi
-  done
-}
-restore_caller_sidecar_flags() {
-  local name has_var value_var
-  for name in $CALLER_OWNED_SIDECAR_FLAGS; do
-    has_var="_caller_has_$name"
-    value_var="_caller_value_$name"
-    if [[ "${!has_var}" == "1" ]]; then
-      export "$name=${!value_var}"
-    else
-      if [[ -n "${!name:-}" && "${!name}" != "0" ]]; then
-        echo "note: ignoring $name=${!name} from env files; eval sidecars start only when the launching shell sets it" >&2
-      fi
-      export "$name=0"
-    fi
-    unset "$has_var" "$value_var"
-  done
-}
-capture_caller_sidecar_flags
 # Env files come from the shared contract (config/env-files.txt), read by this
 # script, the br/bv opener, and the Rust binary alike. This list used to be
 # hardcoded per script: company-os-up.sh read two files and open-br-bv-tldraw.sh
@@ -195,7 +148,6 @@ if [[ -n "$_explicit_unpublished_migrations" ]]; then
   export HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS="$_explicit_unpublished_migrations"
 fi
 unset _explicit_unpublished_migrations
-restore_caller_sidecar_flags
 
 # Finite model-gateway ceilings for companies without a gateway policy row. The
 # developer path supplies the same defaults as the installer, Compose, and the
@@ -274,7 +226,6 @@ if [[ "${HSM_OPENROUTER_STACK:-0}" == "1" && -z "${HSM_COMPANY_OS_CHAT_PROVIDER_
   export HSM_LLM_PROVIDER_ORDER=openrouter
   export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
   export HSM_EXECUTOR="${HSM_EXECUTOR:-1}"
-  export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
   export HSM_OLLAMA_SKIP_PREWARM=1
   export HSM_MODEL_ROUTING_JSON="{\"low\":\"$_or_free\",\"medium\":\"$_or_free\",\"high\":\"$_or_free\"}"
   unset _or_free
@@ -375,8 +326,6 @@ export_qwen3_memory_defaults() {
   export HSM_MEMORY_RERANK_BRIDGE="${HSM_MEMORY_RERANK_BRIDGE:-0}"
   export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
   export HSM_CONSOLE_CODE_AGENT="${HSM_CONSOLE_CODE_AGENT:-hsm_native_worker}"
-  export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
-  export HSM_CLAUDE_HARNESS_URL="${HSM_CLAUDE_HARNESS_URL:-}"
   if [[ "${HSM_EXECUTE_WORKER_BACKEND}" == "rlm_repl" || "${HSM_CONSOLE_CODE_AGENT}" == "rlm_repl" ]]; then
     export HSM_EXECUTOR="${HSM_EXECUTOR:-1}"
   else
@@ -548,9 +497,7 @@ export HSM_TOOL_SANDBOX="${HSM_TOOL_SANDBOX:-docker}"
 # Execution backend:
 #   native (default): HSM-II native execute-worker loop using the selected chat provider
 #   codex: governed vendor_cli:codex lane using the local Codex subscription + executor MCP
-#   claude: executor + local Claude CLI path (the claude-harness sidecar is
-#           eval tooling that task execution refuses with 410; start it
-#           explicitly with HSM_CLAUDE_HARNESS=1)
+#   claude: executor + local Claude CLI path
 #   openrouter: compatibility label for explicit cloud/free-model runs
 export HSM_EXECUTION_BACKEND="${HSM_EXECUTION_BACKEND:-native}"
 export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
@@ -560,26 +507,13 @@ if [[ "${HSM_EXECUTION_BACKEND}" == "codex" ]]; then
 fi
 if [[ "${HSM_EXECUTION_BACKEND}" == "claude" ]]; then
   export HSM_OPERATOR_CLAUDE_CODE_MODE=1
-  # Nothing on the Company path calls the sidecar (execute answers 410), so the
-  # claude backend neither starts nor requires it unless a caller opts in.
-  export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
-  export HSM_CLAUDE_HARNESS_REQUIRED="${HSM_CLAUDE_HARNESS_REQUIRED:-0}"
-  if [[ "${HSM_CLAUDE_HARNESS}" != "1" ]]; then
-    export HSM_CLAUDE_HARNESS_URL=""
-  fi
   export HSM_EXECUTOR=1
   export HSM_CLAUDE_CLI_REQUIRE_LOCAL=1
 else
   export HSM_OPERATOR_CLAUDE_CODE_MODE=0
-  # Preserve explicit HSM_CLAUDE_HARNESS=1 for optional Ax/Claude sidecars.
-  export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
-  export HSM_CLAUDE_HARNESS_REQUIRED=0
   # Preserve HSM_EXECUTOR=1 when set (RLM REPL + executor for meta-harness on Ollama).
   export HSM_EXECUTOR="${HSM_EXECUTOR:-0}"
   export HSM_CLAUDE_CLI_REQUIRE_LOCAL=0
-  if [[ "${HSM_CLAUDE_HARNESS}" != "1" ]]; then
-    export HSM_CLAUDE_HARNESS_URL=""
-  fi
   if [[ "${HSM_OLLAMA_EVAL:-0}" == "1" ]]; then
     export HSM_HERMES_MAX_TURNS="${HSM_HERMES_MAX_TURNS:-4}"
   else
@@ -919,81 +853,6 @@ srt_sandbox_wanted() {
   return 1
 }
 
-start_claude_harness() {
-  local harness_dir="$ROOT/services/claude-harness"
-  if [[ "${HSM_CLAUDE_CLI_REQUIRE_LOCAL:-0}" == "1" ]]; then
-    if [[ -z "${HSM_CLAUDE_CLI_PATH:-}" ]] || [[ ! -f "${HSM_CLAUDE_CLI_PATH}" ]]; then
-      echo "error: HSM_CLAUDE_CLI_REQUIRE_LOCAL=1 but local Claude CLI path is unavailable." >&2
-      echo "  Expected: $ROOT/external/claude-code-from-npm/package/cli.js" >&2
-      echo "  Set HSM_CLAUDE_CLI_PATH explicitly if you moved it." >&2
-      exit 1
-    fi
-  fi
-  if [[ ! -d "$harness_dir/node_modules" ]]; then
-    echo "Installing claude-harness npm dependencies…"
-    (cd "$harness_dir" && npm ci --silent)
-  fi
-  local harness_port="${HSM_CLAUDE_HARNESS_PORT:-3848}"
-  echo "Starting claude-harness on http://127.0.0.1:${harness_port}…"
-  # Run from inside the harness dir so tsx resolves from its own node_modules.
-  (cd "$harness_dir" && HSM_CLAUDE_HARNESS_PORT="$harness_port" \
-    node_modules/.bin/tsx src/index.ts) \
-    >/tmp/hsm-claude-harness.log 2>&1 &
-  HARNESS_PID=$!
-  # Wait for harness health
-  local i
-  for i in $(seq 1 20); do
-    if command -v curl &>/dev/null && curl -sfS -m 1 "http://127.0.0.1:${harness_port}/health" &>/dev/null; then
-      export HSM_CLAUDE_HARNESS_URL="http://127.0.0.1:${harness_port}"
-      echo "claude-harness ready at ${HSM_CLAUDE_HARNESS_URL}"
-      return 0
-    fi
-    sleep 0.5
-  done
-  echo "warning: claude-harness did not respond on port ${harness_port}." >&2
-  export HSM_CLAUDE_HARNESS_URL=""
-  if [[ "${HSM_CLAUDE_HARNESS_REQUIRED:-0}" == "1" ]]; then
-    echo "error: HSM_CLAUDE_HARNESS_REQUIRED=1 and claude-harness is not healthy." >&2
-    echo "  Check: /tmp/hsm-claude-harness.log" >&2
-    tail -n 80 /tmp/hsm-claude-harness.log >&2 || true
-    exit 1
-  fi
-  return 0  # non-fatal
-}
-
-start_agent_chat_harness() {
-  local harness_dir="$ROOT/services/agent-chat-harness"
-  if [[ ! -d "$harness_dir/node_modules" ]]; then
-    echo "Installing agent-chat-harness npm dependencies…"
-    (cd "$harness_dir" && npm ci --silent)
-  fi
-  local harness_port="${HSM_AGENT_CHAT_HARNESS_PORT:-3850}"
-  echo "Starting agent-chat-harness on http://127.0.0.1:${harness_port}…"
-  (cd "$harness_dir" && HSM_AGENT_CHAT_HARNESS_PORT="$harness_port" \
-    HSM_COMPANY_CONSOLE_URL="${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}}" \
-    node_modules/.bin/tsx src/index.ts) \
-    >/tmp/hsm-agent-chat-harness.log 2>&1 &
-  AGENT_CHAT_HARNESS_PID=$!
-  local i
-  for i in $(seq 1 20); do
-    if command -v curl &>/dev/null && curl -sfS -m 1 "http://127.0.0.1:${harness_port}/health" &>/dev/null; then
-      export HSM_AGENT_CHAT_HARNESS_URL="http://127.0.0.1:${harness_port}"
-      echo "agent-chat-harness ready at ${HSM_AGENT_CHAT_HARNESS_URL}"
-      return 0
-    fi
-    sleep 0.5
-  done
-  echo "warning: agent-chat-harness did not respond on port ${harness_port}." >&2
-  export HSM_AGENT_CHAT_HARNESS_URL=""
-  if [[ "${HSM_AGENT_CHAT_HARNESS_REQUIRED:-0}" == "1" ]]; then
-    echo "error: HSM_AGENT_CHAT_HARNESS_REQUIRED=1 and agent-chat-harness is not healthy." >&2
-    echo "  Check: /tmp/hsm-agent-chat-harness.log" >&2
-    tail -n 80 /tmp/hsm-agent-chat-harness.log >&2 || true
-    exit 1
-  fi
-  return 0
-}
-
 start_executor() {
   local executor_dir="$ROOT/services/executor"
   if [[ ! -d "$executor_dir/node_modules" ]]; then
@@ -1002,12 +861,10 @@ start_executor() {
   fi
   local executor_port="${HSM_EXECUTOR_PORT:-3849}"
   local executor_cwd="${HSM_EXECUTOR_CWD:-$ROOT}"
-  local harness_port="${HSM_CLAUDE_HARNESS_PORT:-3848}"
   echo "Starting executor on http://127.0.0.1:${executor_port}…"
   (cd "$executor_dir" && \
     HSM_EXECUTOR_PORT="$executor_port" \
     HSM_EXECUTOR_CWD="$executor_cwd" \
-    HSM_ELICITATION_CALLBACK_URL="http://127.0.0.1:${harness_port}/elicit/notify" \
     node_modules/.bin/tsx src/index.ts) \
     >/tmp/hsm-executor.log 2>&1 &
   EXECUTOR_PID=$!
@@ -1126,27 +983,9 @@ if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" && "${HSM_OLLAMA_SKIP_PREWARM:-0}
 fi
 start_memory_rerank_bridge
 
-# Start claude-harness when HSM_CLAUDE_HARNESS=1
-if [[ "${HSM_EXTRACTED_HARNESSES:-0}" == "1" ]]; then
-  export HSM_CLAUDE_HARNESS=1
-  export HSM_AGENT_CHAT_HARNESS=1
-fi
-if [[ "${HSM_CLAUDE_HARNESS:-0}" == "1" ]]; then
-  start_claude_harness
-  # Start executor alongside the harness when HSM_EXECUTOR=1
-  if [[ "${HSM_EXECUTOR:-0}" == "1" ]]; then
-    start_executor
-  fi
-fi
-# RLM REPL executor without Claude harness (Ollama / OpenRouter meta-harness ideal path).
-if [[ "${HSM_EXECUTOR:-0}" == "1" && "${HSM_CLAUDE_HARNESS:-0}" != "1" ]]; then
+# RLM REPL / vendor CLI executor.
+if [[ "${HSM_EXECUTOR:-0}" == "1" ]]; then
   start_executor
-fi
-if [[ "${HSM_AGENT_CHAT_HARNESS:-0}" == "1" ]]; then
-  start_agent_chat_harness
-else
-  # A URL inherited from an env file must not advertise a harness that never started.
-  export HSM_AGENT_CHAT_HARNESS_URL=""
 fi
 
 # A selected native Codex path is a startup contract, not a best-effort
@@ -1184,8 +1023,6 @@ fi
 
 HSM_PID=""
 HSM_STARTED_AT=0
-HARNESS_PID=""
-AGENT_CHAT_HARNESS_PID=""
 EXECUTOR_PID=""
 BEADS_SYNC_PID=""
 BEADS_SYNC_STARTED_AT=0
@@ -1214,14 +1051,6 @@ stop_console() {
   local console_pid_file="${HSM_CONSOLE_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/hsm-console.pid}"
   if [[ -f "$console_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$console_pid_file")" == "${HSM_PID:-}" ]]; then
     rm -f "$console_pid_file"
-  fi
-  if [[ -n "${HARNESS_PID:-}" ]] && kill -0 "$HARNESS_PID" 2>/dev/null; then
-    kill "$HARNESS_PID" 2>/dev/null || true
-    wait "$HARNESS_PID" 2>/dev/null || true
-  fi
-  if [[ -n "${AGENT_CHAT_HARNESS_PID:-}" ]] && kill -0 "$AGENT_CHAT_HARNESS_PID" 2>/dev/null; then
-    kill "$AGENT_CHAT_HARNESS_PID" 2>/dev/null || true
-    wait "$AGENT_CHAT_HARNESS_PID" 2>/dev/null || true
   fi
   if [[ -n "${EXECUTOR_PID:-}" ]] && kill -0 "$EXECUTOR_PID" 2>/dev/null; then
     kill "$EXECUTOR_PID" 2>/dev/null || true
@@ -1748,23 +1577,13 @@ else
   echo "   • RTK projection:  fallback to raw output (${HSM_RTK_BIN} not found)"
 fi
 echo "   • Console launch:  ${HSM_CONSOLE_FALLBACK_MODE}"
-if [[ -n "${HSM_CLAUDE_HARNESS_URL:-}" ]]; then
-  echo "   • Claude harness:  ${HSM_CLAUDE_HARNESS_URL}  (POST /run, /run-ax, /optimize-ax)"
-  if [[ -n "${HSM_CLAUDE_CLI_PATH:-}" ]]; then
-    echo "   • Claude CLI:      ${HSM_CLAUDE_CLI_PATH}"
-  fi
-  if [[ -n "${HSM_EXECUTOR_URL:-}" ]]; then
-    echo "   • Executor:        ${HSM_EXECUTOR_URL}  (code-execution model — execute/resume tools)"
-  else
-    echo "   • Executor:        off  (HSM_EXECUTOR=1 to enable code-execution model)"
-  fi
-else
-  echo "   • Claude harness:  off  (HSM_CLAUDE_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)"
+if [[ -n "${HSM_CLAUDE_CLI_PATH:-}" ]]; then
+  echo "   • Claude CLI:      ${HSM_CLAUDE_CLI_PATH}"
 fi
-if [[ -n "${HSM_AGENT_CHAT_HARNESS_URL:-}" ]]; then
-  echo "   • Agent-chat harness: ${HSM_AGENT_CHAT_HARNESS_URL}  (Console NDJSON proxy)"
+if [[ -n "${HSM_EXECUTOR_URL:-}" ]]; then
+  echo "   • Executor:        ${HSM_EXECUTOR_URL}  (code-execution model — execute/resume tools)"
 else
-  echo "   • Agent-chat harness: off  (HSM_AGENT_CHAT_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)"
+  echo "   • Executor:        off  (HSM_EXECUTOR=1 to enable code-execution model)"
 fi
 if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]; then
   echo "   • Local model:     ${HSM_AGENT_CHAT_MODEL}"

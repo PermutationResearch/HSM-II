@@ -334,9 +334,7 @@
   },
   "sidecars": {
     "owns": [
-      "services/vendor-cli-shim/**",
-      "services/claude-harness/**",
-      "services/agent-chat-harness/**"
+      "services/vendor-cli-shim/**"
     ]
   },
   "agent-core": {

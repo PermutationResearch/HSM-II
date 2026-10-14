@@ -17,7 +17,6 @@ High meta-harness scores usually require **`forceWorkerDispatch`** so turns hit 
 |-----|-----------|---------|
 | **`NEXT_URL`** | `http://127.0.0.1:3050` | Company Console (Next) — meta-harness reads this |
 | **`HSM_URL`** / **`HSM_CONSOLE_URL`** | `http://127.0.0.1:3847` | Company OS (`hsm_console`) |
-| **`HSM_COMPANY_CONSOLE_URL`** | same idea | Next origin for **`services/agent-chat-harness`** HTTP driver |
 
 Meta-harness Python defaults align with **`evaluate_turn.py`** (`NEXT_URL`, `HSM_URL`).
 
@@ -43,7 +42,7 @@ Set to **`0`** only when intentionally testing **OpenRouter-only** conversationa
 
 ## Optional production temporal path (Console only)
 
-These apply to **`web/company-console`** conversational LLM — **not** `services/claude-harness`:
+These apply to **`web/company-console`** conversational LLM:
 
 | Env | Role |
 |-----|------|
@@ -55,11 +54,9 @@ These apply to **`web/company-console`** conversational LLM — **not** `service
 
 | Surface | Role |
 |---------|------|
-| **`services/claude-harness`** | Runs **Claude Code** CLI → **`CompletionEvent`** NDJSON; session files under **`HSM_CLAUDE_HARNESS_SESSION_DIR`**. **Does not** implement Console temporal two-pass. |
 | **`POST /api/agent-chat-reply/stream`** | **Operator chat** — worker + OpenRouter/Ollama + optional temporal passes. This is what **meta-harness** drives for Company OS scoring. |
-| **`services/agent-chat-harness`** | Thin **HTTP driver** on port **3849** → proxies **`/api/agent-chat-reply/stream`** and logs sessions. Every run requires an immutable `host_model_binding`; automation may use only an explicit Company-adopted fallback. |
 
-**LongMemEval / temporal reasoning benchmarks** line up with **OpenRouter + task memory + prompts** (and Rust **`hsm-longmemeval`**). **Claude harness** line up with **tool telemetry + execution shape** for meta-harness-style gates when execution backend is Claude — not the same code path as Console temporal env flags.
+**LongMemEval / temporal reasoning benchmarks** line up with **OpenRouter + task memory + prompts** (and Rust **`hsm-longmemeval`**).
 
 ## Regression smoke thresholds
 
@@ -93,5 +90,3 @@ bash scripts/agent-chat-endpoint-check.sh
 ## Related docs
 
 - **`docs/EVAL_AND_META_HARNESS.md`** — meta-harness vs eval binaries
-- **`services/claude-harness/README.md`** — Claude Code harness
-- **`services/agent-chat-harness/README.md`** — optional NDJSON driver

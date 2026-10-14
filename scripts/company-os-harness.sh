@@ -44,7 +44,7 @@ company_os_unified_harness_init "$REPO_ROOT"
 assert_ports_available() {
   local p listeners
   for p in "${HSM_COMPANY_CONSOLE_PORT:-3050}" "${HSM_CONSOLE_PORT:-3847}" \
-    "${HSM_CLAUDE_HARNESS_PORT:-3848}" "${HSM_EXECUTOR_PORT:-3849}"; do
+    "${HSM_EXECUTOR_PORT:-3849}"; do
     listeners="$(lsof -nP -iTCP:"$p" -sTCP:LISTEN -t 2>/dev/null || true)"
     if [[ -n "$listeners" ]]; then
       echo "error: port $p is already in use by pid(s): $listeners" >&2
@@ -57,14 +57,10 @@ assert_ports_available() {
 wait_for_stack() {
   local next_port="${HSM_COMPANY_CONSOLE_PORT:-3050}"
   local hsm_port="${HSM_CONSOLE_PORT:-3847}"
-  local harness_port="${HSM_CLAUDE_HARNESS_PORT:-3848}"
   for _ in $(seq 1 90); do
     local ok=1
     curl -sfS -m 3 "http://127.0.0.1:${hsm_port}/api/company/health" >/dev/null || ok=0
     curl -sfS -m 3 "http://127.0.0.1:${next_port}/api/agent-chat-runtime" >/dev/null || ok=0
-    if [[ "${HSM_CLAUDE_HARNESS:-0}" == "1" ]]; then
-      curl -sfS -m 3 "http://127.0.0.1:${harness_port}/health" >/dev/null || ok=0
-    fi
     if [[ "$ok" == "1" ]]; then
       return 0
     fi
@@ -155,7 +151,7 @@ case "$MODE" in
     ;;
   run)
     start_stack
-    local cand="iter_harness_$(date -u +%Y%m%dT%H%MZ)"
+    cand="iter_harness_$(date -u +%Y%m%dT%H%MZ)"
     run_meta_harness \
       --pack "$REPO_ROOT/docs/company-os/examples/company-eval-pack.example.yaml" \
       --candidate-id "$cand"

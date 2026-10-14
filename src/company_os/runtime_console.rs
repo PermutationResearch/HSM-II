@@ -70,9 +70,8 @@ fn optional_lane_status(id: &str) -> (&'static str, &'static str) {
             "off",
             "Opt-in with HSM_EXECUTOR=1 and HSM_CONSOLE_CODE_AGENT=rlm_repl",
         ),
-        // Task execution refuses claude_harness/ax_harness with 410, so no env
-        // setting makes this a usable lane; HSM_CLAUDE_HARNESS=1 only starts the
-        // standalone eval sidecar.
+        // Task execution refuses claude_harness/ax_harness with 410 and the
+        // sidecar is deleted, so no env setting makes this a usable lane.
         "claude_ax" => ("retired", execution_controller::LEGACY_HARNESS_REFUSAL),
         "openrouter"
             if std::env::var("HSM_AGENT_CHAT_PROVIDER").ok().as_deref() == Some("openrouter") =>

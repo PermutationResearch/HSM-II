@@ -291,16 +291,6 @@
           "evidence": [
             "scripts/company-os-five-loop-artifact.test.mjs"
           ]
-        },
-        {
-          "kind": "parity",
-          "argv": [
-            "bash",
-            "scripts/claude-harness-parity-audit.sh"
-          ],
-          "evidence": [
-            "scripts/claude-harness-parity-audit.sh"
-          ]
         }
       ]
     },
@@ -2684,48 +2674,6 @@
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
-        "replacement": null
-      },
-      "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
-        "usage_evidence": null
-      }
-    },
-    {
-      "id": "script:scripts/company-os-meta-harness-ax.sh",
-      "version": "1.0.0",
-      "path": "scripts/company-os-meta-harness-ax.sh",
-      "capability": "evaluation-meta-harness",
-      "classification": "compatibility-wrapper",
-      "owner": "hsm-eval",
-      "inputs": [
-        "command-line arguments and declared environment"
-      ],
-      "outputs": [
-        "stdout, stderr, and exit status"
-      ],
-      "side_effects": [
-        "delegated"
-      ],
-      "authority": "delegated",
-      "approval_class": "delegated",
-      "timeout": {
-        "mode": "delegated"
-      },
-      "retry_policy": {
-        "strategy": "implementation-managed",
-        "max_attempts": 1
-      },
-      "idempotency": {
-        "mode": "delegated",
-        "key_source": null
-      },
-      "receipt_schema": "none",
-      "test_tier": "not-applicable",
-      "deprecation": {
-        "status": "frozen-compatibility",
         "replacement": null
       },
       "migration": {

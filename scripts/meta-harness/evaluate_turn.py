@@ -48,29 +48,26 @@ def _meta_harness_force_worker() -> bool:
 
 def _meta_harness_execute_backend() -> str:
     """
-    `ax` — claude-harness POST /run-ax (typed Ax + Ollama; no Next worker poll).
     `smol_code` — Python CodeAgent + rlm-tools HTTP (fewer LLM steps than ReAct JSON).
     `agent_chat` (default) — Next /api/agent-chat-reply/stream + optional worker observe.
     """
     explicit = os.environ.get("HSM_META_HARNESS_EXECUTE", "").strip().lower()
-    if explicit in ("ax", "ax_harness", "run-ax", "run_ax"):
-        return "ax"
+    if explicit in ("ax", "ax_harness", "run-ax", "run_ax") or os.environ.get(
+        "HSM_META_HARNESS_AX", ""
+    ).strip().lower() in ("1", "true", "yes"):
+        raise SystemExit(
+            "HSM_META_HARNESS_EXECUTE=ax used the claude-harness sidecar, which was "
+            "removed; use agent_chat (default) or smol_code"
+        )
     if explicit in ("smol_code", "smolagents", "code_agent", "codeagent"):
         return "smol_code"
     if explicit in ("agent_chat", "next", "stream", ""):
         return "agent_chat"
-    legacy = os.environ.get("HSM_META_HARNESS_AX", "").strip().lower()
-    if legacy in ("1", "true", "yes"):
-        return "ax"
     return "agent_chat"
 
 
 NEXT_BASE = _base("NEXT_URL", "http://127.0.0.1:3050")
 HSM_BASE = _base("HSM_URL", _base("HSM_CONSOLE_URL", "http://127.0.0.1:3847"))
-HARNESS_BASE = _base(
-    "HSM_CLAUDE_HARNESS_URL",
-    f"http://127.0.0.1:{os.environ.get('HSM_CLAUDE_HARNESS_PORT', '3848')}",
-)
 
 
 def _operator_auth_headers() -> dict:
@@ -172,91 +169,6 @@ def _build_ax_task_text(prompt: str, extra_notes: Optional[List[dict]] = None) -
             parts.append(text)
     parts.append(prompt.strip())
     return "\n\n".join(p for p in parts if p)
-
-
-def _ax_completion_to_lines(event: dict) -> list[dict]:
-    """Map claude-harness CompletionEvent JSON to agent-chat-shaped NDJSON for score_turn."""
-    out: list[dict] = [{"type": "runtime", "payload": event}]
-    et = str(event.get("event_type") or "")
-    if et == "ax_turn_complete":
-        interaction = event.get("interaction")
-        if not isinstance(interaction, dict):
-            interaction = {}
-        answer = interaction.get("answer") or event.get("message") or ""
-        ship = str(interaction.get("ship") or "").strip().lower()
-        if event.get("success"):
-            out.append({
-                "type": "done",
-                "ok": True,
-                "finalized": ship == "approve",
-                "reply": answer if isinstance(answer, str) else str(answer),
-                "execution_mode": "ax_harness",
-                "worker_evidence": True,
-                "execution_verified": True,
-            })
-        else:
-            out.append({
-                "type": "error",
-                "message": str(event.get("message") or "ax_turn_complete failed"),
-                "execution_mode": "ax_harness",
-            })
-    return out
-
-
-async def stream_ax_harness_turn(
-    client: httpx.AsyncClient,
-    task_id: str,
-    prompt: str,
-    extra_notes: Optional[List[dict]] = None,
-) -> tuple:
-    """
-    POST claude-harness /run-ax (typed Ax turn). One Ollama round-trip; no Next worker telemetry.
-    """
-    task_text = _build_ax_task_text(prompt, extra_notes)
-    body: dict = {
-        "task_id": task_id,
-        "task": task_text,
-    }
-    provider = os.environ.get("HSM_AX_PROVIDER", "").strip()
-    if provider:
-        body["provider"] = provider
-    model = os.environ.get("HSM_AX_MODEL", "").strip() or os.environ.get("HSM_AGENT_CHAT_MODEL", "").strip()
-    if model:
-        body["model"] = model
-    ollama_url = os.environ.get("HSM_AX_OLLAMA_URL", "").strip() or os.environ.get("OLLAMA_URL", "").strip()
-    if ollama_url:
-        body["url"] = ollama_url.rstrip("/")
-
-    timeout_s = max(
-        120.0,
-        _env_int("HSM_META_HARNESS_AX_TIMEOUT_MS", 300_000, minimum=30_000, maximum=900_000) / 1000.0,
-    )
-    lines: list[dict] = []
-    t0 = time.monotonic()
-    url = f"{HARNESS_BASE.rstrip('/')}/run-ax"
-    control_token = os.environ.get("HSM_EXECUTOR_CONTROL_TOKEN", "").strip()
-    if not control_token:
-        raise RuntimeError("HSM_EXECUTOR_CONTROL_TOKEN is required for Ax harness execution")
-    async with client.stream(
-        "POST",
-        url,
-        json=body,
-        headers={"Authorization": f"Bearer {control_token}"},
-        timeout=timeout_s,
-    ) as resp:
-        resp.raise_for_status()
-        async for raw in resp.aiter_lines():
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                event = json.loads(raw)
-            except json.JSONDecodeError:
-                event = {"event_type": "ax_parse_error", "success": False, "message": raw, "ts_ms": 0}
-            lines.extend(_ax_completion_to_lines(event))
-
-    elapsed = time.monotonic() - t0
-    return lines, elapsed
 
 
 async def stream_smol_code_turn(
@@ -910,14 +822,7 @@ async def main():
             print(f"[eval] Task: {task_id}", file=sys.stderr, flush=True)
 
         execute_backend = _meta_harness_execute_backend()
-        if execute_backend == "ax":
-            print(
-                f"[eval] Ax harness turn via {HARNESS_BASE}/run-ax "
-                f"(provider={os.environ.get('HSM_AX_PROVIDER', 'auto')})…",
-                file=sys.stderr,
-                flush=True,
-            )
-        elif execute_backend == "smol_code":
+        if execute_backend == "smol_code":
             print(
                 f"[eval] Smol-style code agent via {HSM_BASE}/rlm-tools "
                 f"(model={os.environ.get('HSM_AGENT_CHAT_MODEL', 'ollama')})…",
@@ -930,11 +835,7 @@ async def main():
         lines, elapsed = [], 0.0
         for attempt in range(1, MAX_ATTEMPTS + 1):
             print(f"[eval] Streaming turn (attempt {attempt}/{MAX_ATTEMPTS})…", file=sys.stderr, flush=True)
-            if execute_backend == "ax":
-                lines, elapsed = await stream_ax_harness_turn(
-                    client, task_id, args.prompt, extra_notes
-                )
-            elif execute_backend == "smol_code":
+            if execute_backend == "smol_code":
                 lines, elapsed = await stream_smol_code_turn(
                     args.company_id, task_id, args.persona, args.prompt, extra_notes
                 )

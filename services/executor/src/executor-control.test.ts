@@ -113,54 +113,6 @@ test('Company OS launcher provisions the executor control bearer before child st
   );
 });
 
-test('localhost harnesses reject ambient sandbox authority and callers attach control', () => {
-  for (const relative of [
-    '../../claude-harness/src/server.ts',
-    '../../agent-chat-harness/src/server.ts',
-  ]) {
-    const server = readFileSync(new URL(relative, import.meta.url), 'utf8');
-    assert.match(server, /url !== '\/health'[^]*controlAuthorized\(req\.headers\.authorization\)/);
-    assert.match(server, /harness control unauthorized/);
-  }
-  for (const relative of [
-    '../../../web/company-console/app/lib/agent-chat-ax-gate.ts',
-    '../../../web/company-console/app/lib/agent-chat-continual-stack.ts',
-  ]) {
-    const caller = readFileSync(new URL(relative, import.meta.url), 'utf8');
-    assert.match(caller, /HSM_EXECUTOR_CONTROL_TOKEN/);
-    assert.match(caller, /Authorization:\s*`Bearer \$\{controlToken\}`/);
-  }
-});
-
-test('Claude executor mode does not expose host authority or ambient shell tools to the model', () => {
-  const runner = readFileSync(
-    new URL('../../claude-harness/src/runner.ts', import.meta.url),
-    'utf8',
-  );
-  assert.match(runner, /EXECUTOR_MODE_ALLOWED_TOOLS[^]*new Set[^]*'execute'/);
-  assert.doesNotMatch(runner, /new Set\(\['execute', 'resume'\]\)/);
-  assert.match(runner, /requestedTools\.filter\(\(tool\) => EXECUTOR_MODE_ALLOWED_TOOLS\.has\(tool\)\)/);
-  assert.match(runner, /delete env\['HSM_EXECUTOR_CONTROL_TOKEN'\]/);
-  assert.match(runner, /delete env\['HSM_EXECUTOR_SOURCE_ADMIN_TOKEN'\]/);
-  const executorDefaults = runner.slice(
-    runner.indexOf('if (mcpConfigPath)'),
-    runner.indexOf("} else if (req.allowed_tools", runner.indexOf('if (mcpConfigPath)')),
-  );
-  assert.doesNotMatch(executorDefaults, /'Bash'|'Read'|'WebFetch'/);
-});
-
-test('Python Ax meta-harness attaches the host control bearer', () => {
-  const evaluator = readFileSync(
-    new URL('../../../scripts/meta-harness/evaluate_turn.py', import.meta.url),
-    'utf8',
-  );
-  const axStart = evaluator.indexOf('async def stream_ax_harness_turn');
-  const nextFunction = evaluator.indexOf('\nasync def ', axStart + 1);
-  const axTurn = evaluator.slice(axStart, nextFunction);
-  assert.match(axTurn, /HSM_EXECUTOR_CONTROL_TOKEN/);
-  assert.match(axTurn, /headers=\{\"Authorization\": f\"Bearer \{control_token\}\"\}/);
-});
-
 test('executor MCP transport fails closed on non-success HTTP responses', () => {
   const responseModule = readFileSync(new URL('./mcp-response.ts', import.meta.url), 'utf8');
   assert.match(responseModule, /if \(!res\.ok\)/);

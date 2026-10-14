@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared Company OS harness profile — source from bash scripts only.
 # Canonical entry: scripts/company-os-harness.sh
 # Canonical doc:  config/COMPANY_OS_HARNESS.md
@@ -35,7 +36,6 @@ company_os_apply_base_harness_profile() {
   export HSM_META_HARNESS_EXECUTE="${HSM_META_HARNESS_EXECUTE:-agent_chat}"
   export HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS="${HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS:-0}"
   export HSM_CONTINUAL_HARNESS_LIVE="${HSM_CONTINUAL_HARNESS_LIVE:-1}"
-  export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
   export HSM_OLLAMA_SKIP_PREWARM="${HSM_OLLAMA_SKIP_PREWARM:-0}"
 }
 
@@ -103,7 +103,6 @@ Company OS unified harness
   chat model:     ${HSM_AGENT_CHAT_PROVIDER} / ${HSM_AGENT_CHAT_MODEL:-?}
   worker timeout: ${HSM_OPERATOR_WORKER_TIMEOUT_SEC:-?}s  telemetry_exec=${HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS:-?}ms
   react turns:    ${HSM_HERMES_MAX_TURNS:-?}  embed=${HSM_MEMORY_EMBED_ENABLED:-?}  rerank_bridge=${HSM_MEMORY_RERANK_BRIDGE}
-  ax sidecar:     HSM_CLAUDE_HARNESS=${HSM_CLAUDE_HARNESS} model=${HSM_AX_MODEL:-${HSM_AGENT_CHAT_MODEL:-?}} (optional, not scored)
   intel:          codegraph=${HSM_CODEGRAPH_ENABLED:-?} graphjin=${HSM_GRAPHJIN_ENABLED:-0} graphify=${HSM_GRAPHIFY_ENABLED:-?}
   unified doc:    config/COMPANY_OS_UNIFIED_STACK.md
   ollama eval:    HSM_OLLAMA_EVAL=${HSM_OLLAMA_EVAL:-0}  typed_controller=${HSM_TYPED_CONTROLLER_ENABLED:-?}  turn0_retries=${HSM_LLM_TURN0_RETRIES:-?}
