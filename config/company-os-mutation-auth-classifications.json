@@ -227,6 +227,19 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/session-credential",
+      "handler": "session_credential",
+      "classification": "specialized_auth",
+      "reason": "A governed run asks for its own model-provider session credential, authorised by its SIGNED, run-bound capability grant rather than a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists session-credential) and refuses a grant whose company, run or delegability does not match the path. The handler takes the canonical SCOPE_TASKS lock and re-verifies the same grant in its own tenant transaction through validate_live_grant_tx (signed grant, issuance receipt, the bound run still running, an active company_agents row). It writes nothing to the database: it reads the company provider credential and mints an in-memory session gateway token bound to this company, run and upstream, whose lifetime cannot exceed the grant's expiry. The company key is never returned.",
+      "evidence": [
+        "lock_mutation_authority_tx(",
+        "validate_live_grant_tx(",
+        "session_credential_upstream_unsupported",
+        "session_gateway::issuer().issue("
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/authorize",
       "handler": "authorize_action",
       "classification": "specialized_auth",
