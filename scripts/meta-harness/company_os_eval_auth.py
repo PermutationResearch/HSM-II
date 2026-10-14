@@ -13,6 +13,12 @@ attaches credentials per origin:
 
 Nothing else receives them. With no eval session on disk, `load()` returns
 None and requests go out as before.
+
+Fixture companies (golden_vertical.py) skip the device session: the eval runner
+created the disposable company, so it holds that company's bootstrap owner
+token in ${HSMII_HOME:-~/.hsmii}/eval-fixtures/<company id>.json (mode 0600).
+`load()` uses that file only when it names the same company and says
+`lifecycle: fixture`; owner authority never reaches an operating company.
 """
 
 from __future__ import annotations
@@ -75,12 +81,28 @@ class CompanyOsEvalAuth(httpx.Auth):
         yield request
 
 
+def fixture_path(company_id: str) -> Path:
+    return _auth_home() / "eval-fixtures" / f"{company_id.lower()}.json"
+
+
+def read_fixture(company_id: str) -> dict:
+    """The fixture state golden_vertical.py wrote, refused unless it is a fixture for this company."""
+    path = fixture_path(company_id)
+    state = json.loads(_read_private(path))
+    if state.get("lifecycle") != "fixture" or str(state.get("company_id", "")).lower() != company_id.lower():
+        raise RuntimeError(f"{path} is not a fixture credential for company {company_id}")
+    return state
+
+
 def load(company_id: str, hsm_base: str, next_base: str) -> CompanyOsEvalAuth | None:
     """Return auth for this company's eval principal, or None when no eval session exists.
 
     Raises when a session exists but cannot be used, so an eval never silently
     falls back to unauthenticated requests.
     """
+    if fixture_path(company_id).exists():
+        state = read_fixture(company_id)
+        return _with_host_credentials(state["principal_token"], state["company_id"], hsm_base, next_base)
     if not store_path().exists():
         return None
     proc = subprocess.run(
@@ -95,16 +117,24 @@ def load(company_id: str, hsm_base: str, next_base: str) -> CompanyOsEvalAuth | 
             f"eval principal is bound to company {access['company_id']}, not {company_id}; "
             "run eval_principal.mjs login --force --company <id>"
         )
+    return _with_host_credentials(access["access_token"], access["company_id"], hsm_base, next_base)
+
+
+def host_bearer() -> str:
     home = _auth_home()
-    bearer_file = Path(os.environ.get("HSM_COMPANY_API_BEARER_FILE") or home / "company-os-api.bearer")
+    return _read_private(Path(os.environ.get("HSM_COMPANY_API_BEARER_FILE") or home / "company-os-api.bearer"))
+
+
+def _with_host_credentials(access_token: str, company_id: str, hsm_base: str, next_base: str) -> CompanyOsEvalAuth:
+    home = _auth_home()
     operator = (os.environ.get("OPERATOR_SECRET") or os.environ.get("HSM_OPERATOR_SECRET") or "").strip()
     operator_file = home / "company-os-operator.secret"
     if not operator and operator_file.exists():
         operator = _read_private(operator_file)
     return CompanyOsEvalAuth(
-        access_token=access["access_token"],
-        company_id=access["company_id"],
-        transport_bearer=_read_private(bearer_file),
+        access_token=access_token,
+        company_id=company_id,
+        transport_bearer=host_bearer(),
         operator_secret=operator,
         hsm_base=hsm_base,
         next_base=next_base,

@@ -1,4 +1,5 @@
 import { OPENUI_PROMPT } from "@/app/lib/generated/openui-prompt";
+import { matchAgentForPersona } from "./agent-persona-match";
 /** Shared server-only helpers for Company OS operator chat and skill execution. */
 
 import { readFile, stat } from "node:fs/promises";
@@ -1567,6 +1568,7 @@ export async function querySentinelReputation(params: {
 
 export interface AgentRecord {
   id?: string;
+  name?: string;
   agent_ref?: string;
   title?: string;
   role?: string;
@@ -1607,6 +1609,7 @@ function parseAgentRecord(value: JsonValue): AgentRecord | null {
   const agentDir = isStringValue(paperclip?.agent_dir) ? paperclip.agent_dir : undefined;
   return {
     id: isStringValue(obj.id) ? obj.id : undefined,
+    name: isStringValue(obj.name) ? obj.name : undefined,
     agent_ref: isStringValue(obj.agent_ref) ? obj.agent_ref : undefined,
     title: isStringValue(obj.title) ? obj.title : undefined,
     role: isStringValue(obj.role) ? obj.role : undefined,
@@ -2636,13 +2639,7 @@ export async function resolveAgentForPersona(
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`, 2000),
   ]);
   const agents = parseAgentRecords(agentsData);
-  const me =
-    agents.find(
-      (a) =>
-        a.agent_ref === persona ||
-        a.title?.toLowerCase() === persona.toLowerCase() ||
-        (a.adapter_config?.paperclip?.agent_dir ?? "").includes(persona),
-    ) ?? agents.find((a) => a.title?.toLowerCase().includes(persona.toLowerCase()));
+  const me = matchAgentForPersona(agents, persona);
 
   const skills = parseSkillRecords(skillsData);
   const mySkillSlugs = me?.adapter_config?.paperclip?.skills ?? [];

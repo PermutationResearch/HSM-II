@@ -279,6 +279,48 @@ The loop drives the agent-chat tool surface. A golden step that names a tool
 which exists only on the external MCP server (`services/company-os-mcp-server`)
 can never be fixed by a prompt rule, so the loop reports it as skipped.
 
+#### Any vertical
+
+`scripts/meta-harness/golden_vertical.py` runs the same loop for any industry
+pack in `config/company-passport-industry-packs.v1.json`. Each starter-roster
+agent gets one golden task. The persona is its `template_id`, and the
+trajectory is the one the worker prompt's task patterns already require:
+
+| Shape | When | Golden trajectory |
+|---|---|---|
+| `approval` | the pack requires approval for external communications or customer messages, and the agent has an email connector | `company_memory_search` → `company_task_requires_human` → `finalize_response` |
+| `intake` | the agent has `task_management` | `company_memory_search` → `company_create_task` → `finalize_response` |
+| `review` | any other agent | `company_list_tasks` → `finalize_response`; it must never call `company_create_task` or `company_update_task` |
+
+Prompts are built only from pack fields, so a new pack needs no code change.
+
+`run` provisions a disposable company with `lifecycle: fixture`, hires the
+pack roster, and puts the roster under the owner. Company OS lets work be
+assigned only down a reporting line. Each AgentChat turn needs a host model
+binding, and unattended work may run only the company's adopted model.
+`provision` therefore adopts `--model`, which defaults to the runtime's
+`HSM_AGENT_CHAT_MODEL`. A new fixture has no parity evidence, so it passes
+`force: true`, and the server records the adoption as forced. `run` then sends
+the matching Company-adopted fallback binding through
+`evaluate_turn.py --host-model-binding-file`. The eval runner created the fixture, so
+it uses that company's bootstrap owner token from
+`${HSMII_HOME:-~/.hsmii}/eval-fixtures/<company id>.json` (mode 0600).
+`company_os_eval_auth.load()` accepts the file only for that company and only
+when it says `lifecycle: fixture`. `run --company-id` refuses any company it
+did not provision, so it never writes to an operating company.
+
+```bash
+python3 scripts/meta-harness/golden_vertical.py list
+python3 scripts/meta-harness/golden_vertical.py run --industry retail_ecommerce \
+  --out-dir runs/golden-retail --seeds 1 --discovery-only
+python3 scripts/meta-harness/golden_vertical.py run --industry retail_ecommerce \
+  --out-dir runs/golden-retail-loop --company-id <fixture uuid> --seeds 3
+```
+
+`--discovery-only` scores the baseline rollouts and proposes nothing. Without
+it, the run continues into `golden_loop.py`, and the result lands under
+`<out-dir>/loop`.
+
 
 ### Judge model contract
 

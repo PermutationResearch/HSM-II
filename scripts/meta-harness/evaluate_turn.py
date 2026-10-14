@@ -116,9 +116,14 @@ async def stream_turn(
     company_id: str,
     prompt: str,
     extra_notes: Optional[List[dict]] = None,
+    host_model_binding: Optional[dict] = None,
 ) -> tuple:
     """
     POST to /api/agent-chat-reply/stream, collect all NDJSON lines, return (lines, elapsed_s).
+
+    The console requires a host model binding on every turn; unattended evals send
+    the Company-adopted fallback for the company's active model. The server
+    validates it against live adoption.
     """
     notes = (extra_notes or []) + [
         {"actor": "operator", "text": prompt, "at": datetime.now(timezone.utc).isoformat()}
@@ -131,6 +136,8 @@ async def stream_turn(
     }
     if _meta_harness_force_worker():
         body["forceWorkerDispatch"] = True
+    if host_model_binding is not None:
+        body["hostModelBinding"] = host_model_binding
 
     lines: list[dict] = []
     t0 = time.monotonic()
@@ -858,6 +865,8 @@ async def main():
     ap.add_argument("--out", required=True, help="Path to write NDJSON log")
     ap.add_argument("--task-id", default="", help="Reuse existing task ID (skip creation)")
     ap.add_argument("--extra-notes", default="", help="JSON array of extra notes to prepend")
+    ap.add_argument("--host-model-binding-file", default="",
+                    help="JSON hsm.company_os.host_model_binding.v1 sent as hostModelBinding")
     # ── Company eval pack KPI args ────────────────────────────────────────────
     ap.add_argument(
         "--pack-task",
@@ -889,6 +898,9 @@ async def main():
     extra_notes: list[dict] = []
     if args.extra_notes:
         extra_notes = json.loads(args.extra_notes)
+    host_model_binding = (
+        json.loads(Path(args.host_model_binding_file).read_text()) if args.host_model_binding_file else None
+    )
 
     import company_os_eval_auth
     auth = company_os_eval_auth.load(args.company_id, HSM_BASE, NEXT_BASE)
@@ -940,7 +952,8 @@ async def main():
                 )
             else:
                 lines, elapsed = await stream_turn(
-                    client, task_id, args.persona, args.company_id, args.prompt, extra_notes
+                    client, task_id, args.persona, args.company_id, args.prompt, extra_notes,
+                    host_model_binding,
                 )
                 if execute_backend == "agent_chat":
                     observed_lines, observation_elapsed = await observe_pending_worker_completion(
