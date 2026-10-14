@@ -97,6 +97,7 @@ pub mod descriptive_statistics_tool;
 #[cfg(feature = "email-imap")]
 pub mod email_tools;
 pub mod git_tools;
+pub mod github_app;
 pub mod schema_catalog_tools;
 pub mod system_tools;
 pub mod text_tools;
