@@ -330,9 +330,9 @@
         "path": "src/database.rs",
         "decision": "retire",
         "owner": "legacy-runtime",
-        "migration": "Replace remaining callers or require explicit legacy-roodb before Gate 7.",
+        "migration": "MySQL/RooDB store, isolated behind legacy-roodb on 2026-07-25; removed with its last callers (the legacy src/main.rs, hypergraphd, and hsm_gepa binaries) in 565e6687 on 2026-10-05; rollback = git revert of 565e6687.",
         "retirement_gate": "hsm-th1.7",
-        "retire_by": "2027-09-30"
+        "status": "removed"
       },
       {
         "id": "bincode-snapshots",

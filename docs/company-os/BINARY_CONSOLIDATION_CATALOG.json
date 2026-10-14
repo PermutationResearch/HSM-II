@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 51,
+  "binary_count": 64,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -287,6 +287,71 @@
       "file": "tui_codex_demo.rs",
       "target": "demo",
       "notes": "Demo binary; move to examples or demo subcommand."
+    },
+    {
+      "file": "bench/workload.rs",
+      "target": "eval",
+      "notes": "company-os-workflow-benchmark (company-os-core [[bin]]): workflow benchmark workload; eval only, never a runtime entrypoint."
+    },
+    {
+      "file": "company-os-remote-execd.rs",
+      "target": "research",
+      "notes": "Prototype disposable-sandbox exec server for the typed command lane (company-os-remote-exec); research until a reviewed promotion, never the product runtime."
+    },
+    {
+      "file": "company_os_command_registry.rs",
+      "target": "ops",
+      "notes": "Typed validator for config/company-os-command-registry.v1.json, invoked by `scripts/company-os registry`."
+    },
+    {
+      "file": "crates/company-os-command-runner/src/main.rs",
+      "target": "ops",
+      "notes": "Canonical typed command admission, execution, and receipt runner for the scripts/ compatibility layer."
+    },
+    {
+      "file": "crates/company-os-credentials/src/main.rs",
+      "target": "ops",
+      "notes": "Typed Company OS credential and principal-binding resolution CLI."
+    },
+    {
+      "file": "crates/company-os-db-cli/src/main.rs",
+      "target": "ops",
+      "notes": "company-os-db: typed database backup and restore with a verified canonical role graph."
+    },
+    {
+      "file": "crates/company-os-pack-cli/src/main.rs",
+      "target": "ops",
+      "notes": "company-os pack CLI: offline validation, preview, testing, and redacted export for Company OS packs."
+    },
+    {
+      "file": "crates/company-os-provider-broker-cli/src/main.rs",
+      "target": "ops",
+      "notes": "Typed process adapter behind scripts/company-os-provider-broker; launches governed provider sessions."
+    },
+    {
+      "file": "crates/company-os-provider-evidence-cli/src/main.rs",
+      "target": "ops",
+      "notes": "Typed provider-readiness evidence adapter behind scripts/company-os-provider-evidence-recorder."
+    },
+    {
+      "file": "crates/companyos-device/src/daemon_main.rs",
+      "target": "daemon",
+      "notes": "companyos-daemon: local-first device-plane daemon for the employee control plane."
+    },
+    {
+      "file": "crates/companyos-device/src/main.rs",
+      "target": "ops",
+      "notes": "companyos: device-plane operator CLI paired with companyos-daemon."
+    },
+    {
+      "file": "crates/companyos-ida-broker/src/main.rs",
+      "target": "daemon",
+      "notes": "Optional local broker for shared headless IDA database hosts; not on the Company OS turn path."
+    },
+    {
+      "file": "crates/hsm-compaction-window-bench/src/main.rs",
+      "target": "eval",
+      "notes": "LongMemEval compaction-window bench over hsm-agent-context compaction; no LLM calls, eval only."
     }
   ],
   "retired_binaries": [
