@@ -1239,21 +1239,38 @@ tern.block.define("readiness", {
 	end,
 })
 
--- Self-heal. Under heavy machine load Tern disables a window hook or Carly
--- export that overruns its budget, and a failed window `load` drops every
--- palette action, until `tern plugin reload`. Tern logs each case as
+-- Self-heal. Under heavy machine load Tern disables a hook that overruns its
+-- budget until `tern plugin reload`: a window hook or Carly export (logged in
+-- tern.log; a failed window `load` drops every palette action) or a host hook
+-- (logged in tern-daemon.log). Each case reads
 -- `plugin hook exceeded its budget; disabled until reload plugin="companyos"`.
--- This half runs in the daemon, off the UI thread, so it watches the log and
--- reloads, at most once per 3 minutes and 6 times per hour; past the hourly
--- cap the machine is too loaded for a reload to help. Set
+-- A disabled host `process` hook also silences this watcher's own scan, so a
+-- scan whose callback never arrives counts as a disable too: on 2026-10-14 one
+-- slow callback at daemon start left the cockpit on "Checking…" for hours.
+-- Reloads happen at most once per 3 minutes and 6 times per hour; past the
+-- hourly cap the machine is too loaded for a reload to help. Set
 -- HSM_COMPANY_OS_TERN_SELF_HEAL=0 to turn it off.
 local HEAL_KEY = "self_heal"
 local HEAL_POLL_MS = 60000
 local HEAL_MIN_GAP_S = 180
 local HEAL_MAX_PER_HOUR = 6
-local HEAL_SCAN = [[date +%Y-%m-%dT%H:%M:%S; tail -c 262144 "$1" 2>/dev/null | grep 'plugin="companyos"' | grep 'disabled until reload' | tail -n 1]]
+local HEAL_SCAN_TIMEOUT_MS = 15000
+-- Past the scan's timeout, Tern has killed it and owes the callback.
+local HEAL_SCAN_LATE_MS = 45000
+local HEAL_SCAN = [[for f in "$@"; do tail -c 262144 "$f" 2>/dev/null; done | grep 'plugin="companyos"' | grep 'disabled until reload' | sort | tail -n 1]]
 
 type HealState = { handled: string, reloads: { number } }
+
+local function heal_now_stamp(): string?
+	local ok, stamp = pcall(os.date, "%Y-%m-%dT%H:%M:%S")
+	if ok and type(stamp) == "string" then
+		return stamp
+	end
+	return nil
+end
+
+-- When this VM loaded, on the log's local-time scale.
+local heal_loaded_stamp = heal_now_stamp()
 
 -- Seconds on a monotonic scale from a log timestamp's first 19 characters.
 -- Months count as 31 days: exact within a month, never decreasing across one.
@@ -1337,12 +1354,17 @@ local function heal_decide(now_stamp: string, disabled_stamp: string)
 		return
 	end
 	local state = read_heal_state()
+	if state == nil and disabled_stamp == now_stamp then
+		state = { handled = "", reloads = {} }
+	end
 	if state == nil then
 		-- First run: older log lines predate this watcher.
 		write_heal_state({ handled = disabled_stamp, reloads = {} })
 		return
 	end
-	if disabled_stamp == "" or disabled_stamp <= state.handled then
+	-- The reload or daemon start that began this VM cleared older disables.
+	if disabled_stamp == "" or disabled_stamp <= state.handled
+		or (heal_loaded_stamp ~= nil and disabled_stamp < (heal_loaded_stamp :: string)) then
 		return
 	end
 	local recent: { number } = {}
@@ -1368,27 +1390,40 @@ local function heal_decide(now_stamp: string, disabled_stamp: string)
 	pcall(tern.process.run, { tern_binary(), "plugin", "reload" }, { timeout_ms = 30000 }, function(_result: ProcessResult) end)
 end
 
+-- tern.now() when the pending scan started; nil once its callback ran.
+local heal_scan_since: number? = nil
+
 local function heal_tick()
 	tern.timer(HEAL_POLL_MS, heal_tick)
+	if heal_scan_since ~= nil and tern.now() - (heal_scan_since :: number) > HEAL_SCAN_LATE_MS then
+		local now_stamp = heal_now_stamp()
+		if now_stamp ~= nil then
+			tern.log.warn("companyos: process callbacks stopped arriving")
+			heal_decide(now_stamp, now_stamp)
+		end
+	end
 	local home = tern.getenv("HOME")
 	if home == nil or home == "" then
 		return
 	end
-	local log_path = home .. "/Library/Logs/Tern/tern.log"
-	local found, exists = pcall(tern.fs.exists, log_path)
-	if not found or not exists then
-		return
+	local logs = home .. "/Library/Logs/Tern/"
+	local started = pcall(
+		tern.process.run,
+		{ "/bin/sh", "-c", HEAL_SCAN, "sh", logs .. "tern.log", logs .. "tern-daemon.log" },
+		{ timeout_ms = HEAL_SCAN_TIMEOUT_MS },
+		function(result: ProcessResult)
+			heal_scan_since = nil
+			local now_stamp = heal_now_stamp()
+			if result.status ~= 0 or now_stamp == nil then
+				return
+			end
+			heal_decide(now_stamp, string.sub(trim(result.stdout), 1, 19))
+		end
+	)
+	-- A still-pending scan keeps its start time so a dead hook stays visible.
+	if started and heal_scan_since == nil then
+		heal_scan_since = tern.now()
 	end
-	pcall(tern.process.run, { "/bin/sh", "-c", HEAL_SCAN, "sh", log_path }, { timeout_ms = 15000 }, function(result: ProcessResult)
-		if result.status ~= 0 then
-			return
-		end
-		local now_stamp, rest = string.match(result.stdout, "^(%S+)\n?(.*)$")
-		if now_stamp == nil then
-			return
-		end
-		heal_decide(now_stamp, string.sub(trim(rest or ""), 1, 19))
-	end)
 end
 
 -- Start the status poller off the load path; load has its own 50 ms budget.
