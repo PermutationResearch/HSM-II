@@ -252,17 +252,6 @@
     },
     {
       "method": "POST",
-      "path": "/api/company/companies/:company_id/agent-runs/:run_id/interactions/:resume_token/respond",
-      "handler": "post_executor_elicitation_response",
-      "classification": "external_effect_no_db_mutation",
-      "reason": "Validates that the resume token is pending for the company-bound run and forwards the decision to the configured executor. The handler performs no Company OS DML; the only effect is the bounded authenticated executor request, so retaining a database authority lock across network I/O provides no serialization benefit.",
-      "evidence": [
-        "SELECT meta FROM agent_runs WHERE id = $1 AND company_id = $2",
-        ".post(endpoint)"
-      ]
-    },
-    {
-      "method": "POST",
       "path": "/api/company/companies/:company_id/agent-runs/:run_id/rewind-points",
       "handler": "post_run_rewind_point",
       "classification": "external_effect_no_db_mutation",

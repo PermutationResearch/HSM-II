@@ -1196,6 +1196,11 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // lane for decisions, rollbacks and retirements) before handing it back to the handler.
   ['tools_mutation_tx', ['src/company_os/world_http.rs']],
   ['human_decision_tx', ['src/company_os/world_http.rs']],
+  // Executor elicitation response: opens the tenant transaction, takes the
+  // human-approval lock, revalidates the device-authorized owner/admin, claims
+  // the pending item once under the run row lock and commits its receipt before
+  // the executor call. Its route is registered handler-owned.
+  ['claim_executor_elicitation_dispatch_tx', ['src/company_os/execution_controller.rs']],
   ['admit_apply_proposal', ['src/company_os/self_improvement.rs']],
   ['admit_call_tool', ['src/company_os/tool_catalog.rs']],
   ['admit_manual_trigger_delivery', ['src/company_os/trigger_delivery.rs']],
@@ -1339,6 +1344,23 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
       /role_is_owner_or_admin\s*\(/,
       /if let Some\(refusal\)/,
       /return Err\(refusal\)/,
+    ],
+  }],
+  // The elicitation claim proves the same human authority as human_decision_tx
+  // and commits its one-shot claim and receipt itself.
+  ['claim_executor_elicitation_dispatch_tx', {
+    site: 'src/company_os/execution_controller.rs',
+    params: [/&\s*sqlx::PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+      /HUMAN_APPROVAL_SCOPE/,
+      humanAuthorityProperty,
+      /role_is_owner_or_admin\s*\(/,
+      /FOR UPDATE/,
+      /record_governed_receipt_returning_id_tx\s*\(/,
+      /tx\s*\.\s*commit\s*\(/,
     ],
   }],
   ['admitted_tx', {
