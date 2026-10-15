@@ -160,25 +160,20 @@ call, settle), under the same run grant.
   summarized, zoomable and survive compaction like any other message, and carry
   the event's own timestamp. Existing Durable Object databases are upgraded in
   place (the `kind` CHECK is rebuilt by copy, in one transaction, on first open).
-- **World steward** (off by default). `PUT /agents/:name/world-steward {"enabled": true}`
+- **World steward** (off by default), an observer. `PUT /agents/:name/world-steward {"enabled": true}`
   (operator token, like every route) turns on an alarm-driven sweep, one per
   `WORLD_STEWARD_INTERVAL_MS` (default 60000). Each sweep, when a run grant is
-  bound: reads `GET .../world/events?limit=50` through the governed path (risk 0),
-  projects the events into memory, and queues one inbox turn per new
-  `call_failed` event asking the agent to inspect it and propose a repair with
-  `repairs_version_id` and `repair_of_error`, including the failing args as an
-  example. "New" means recorded after the steward was enabled and not queued
-  before (`pi_world_failures`); at most 3 turns are queued per sweep and the
-  rest wait for the next. A failure caused by the agent's own principal (the
-  principal in the grant claims, the run id, or `run:<run id>`) is projected into
-  memory but never queued, so the agent cannot loop on its own failures. Queued turns run through the normal inbox, so the
-  turn drain merges several into one turn. Status shows
-  `worldSteward {enabled, since, cursor, lastSweep, repairsQueued}`.
+  bound, pages `GET .../world/projection?after=<cursor>` through the governed
+  path (risk 0) and projects the events into memory, keyed `world:<event id>`.
+  The cursor and the projected messages commit together, and a retention gap or
+  malformed page keeps the cursor. The steward never queues repair turns: repair
+  work arrives only through admitted `/wake` runs. Turns queued by the earlier
+  design (`world-repair:*` inbox rows) are kept for review, never run. Status
+  shows `worldSteward {enabled, mode, since, cursor, lastSweep, cutover}`.
 - **What it cannot do:** accept, reject, roll back or retire a definition. Those
   are human-only in Company OS and no tool here reaches them. A repair is only a
-  proposal until a person accepts it. The steward only reads and queues turns; it
-  never proposes or calls anything itself, and without a bound run grant it does
-  nothing.
+  proposal until a person accepts it. The steward only reads; it never proposes
+  or calls anything itself, and without a bound run grant it does nothing.
 
 ## "Can hack itself": approval-gated self-modification
 
@@ -296,14 +291,16 @@ npm test            # vitest run in local workerd (@cloudflare/vitest-plugin)
 npm run typecheck
 ```
 
-The suite has 80 tests:
+The suite covers:
 
 - `memory.test.ts`: log, tree and view invariants, zoom reachability, byte-limit feedback, retry.
 - `do-sqlite.test.ts`: Pi Durable storage conformance on DO SQLite.
 - `agent.test.ts`: fresh-context turns, alarm compaction, waiting for memory, eviction, steering.
 - `governance.test.ts`: authorize, settle, approval, deny, grant secrecy, HTTP auth.
 - `self-update.test.ts`: approve, reject, unapproved allow, sandbox, rollback, auto-rollback, immutability.
-- `world.test.ts`: world tools (routes, authorize/settle, risks, 422), `world` memory messages and the kind migration, the world steward (once per failure, per-sweep cap, disabled/unbound, alarm) and its operator route.
+- `world.test.ts`: world tools (routes, authorize/settle, risks, 422), `world` memory messages and the kind migration, the world observer (projection paging, cursor safety, disabled/unbound, refusal) and its operator route.
+- `bot-identity.test.ts`, `approval-continuation.test.ts`: the company bot lane (`/wake`, UUID addressing, online authority checks) and durable human-approval continuation.
+- `optchat-contract.test.ts`: the shared OptChat contract.
 - `models.test.ts`: the provider seam, including that the Anthropic key comes only from the secret.
 
 **macOS with `node_modules` on an external volume:** macOS re-scans native
