@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_context_uses_only_current_reviewed_preference_for_its_human(pool: PgPool) {
     let company_id: Uuid =
         sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")

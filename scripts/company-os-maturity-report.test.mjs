@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { attestationPayload } from "./company-os-maturity-attestation.mjs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -288,3 +288,19 @@ test("market readiness fails closed through the nine-gap maturity verifier", () 
   assert.match(readiness, /--write "\$REPORT_DIR\/maturity-report\.json"/);
   assert.match(readiness, /--strict/);
 });
+
+
+test("signed matching proof cannot escape through a symlink", () => withEvidenceDir((evidenceDir) => withEvidenceDir((outside) => {
+  writePassingEvidence(evidenceDir);
+  const evidencePath = join(evidenceDir, "integrity_quality_separation.json");
+  const evidence = readJson(evidencePath);
+  const proof = "external proof with valid digest";
+  writeFileSync(join(outside, "proof.log"), proof);
+  symlinkSync(join(outside, "proof.log"), join(evidenceDir, "linked.log"));
+  evidence.checks[0].artifacts = [{path: "linked.log", sha256: sha256(proof)}];
+  writeFileSync(evidencePath, JSON.stringify(attest(evidence)));
+  const report = buildMaturityReport({rootDir: ROOT, evidenceDir, subject: SUBJECT, now: NOW});
+  const gate = report.gates.find(({id}) => id === "integrity_quality_separation");
+  assert.equal(gate.status, "fail");
+  assert.match(gate.reasons.join(" "), /escapes the evidence directory/);
+})));

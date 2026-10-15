@@ -45,3 +45,11 @@ test("renderer document has no network or host authority and escapes script term
   assert.equal((doc.match(/<\/script>/gi) ?? []).length, 2);
   assert.doesNotMatch(doc, /allow-same-origin|eval\(/);
 });
+
+test("OpenUI preserves existing visualization fences in the same assistant reply", () => {
+  const mixed = reply + '\n\n```viz-html\n<h1>Existing visual</h1>\n```';
+  const html = renderToStaticMarkup(React.createElement(WorkspaceMarkdownBody, { text: mixed }));
+  assert.match(html, /data-testid="openui-visual"/);
+  assert.match(html, /viz-root/);
+  assert.doesNotMatch(html, /language-viz-html/);
+});

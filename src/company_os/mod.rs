@@ -18,7 +18,6 @@ pub mod agent_chat_completion;
 mod agent_chat_continuation;
 pub mod agent_chat_queue;
 mod agent_chat_skill_routing;
-pub mod agent_definitions;
 pub mod agent_file_leases;
 mod agent_hooks;
 mod agent_oversight;
@@ -32,6 +31,8 @@ pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;
 pub mod chat_history;
+pub mod chat_memory;
+pub mod chat_memory_store;
 mod human_preferences;
 mod run_capability_actions;
 mod run_capability_evidence;
@@ -40,6 +41,7 @@ pub(crate) mod run_untrusted_ingest;
 mod summary_tree;
 #[cfg(feature = "asupersync-runtime")]
 pub use hsm_asupersync_runtime_adapter as asupersync_runtime_adapter;
+mod agent_app_auth;
 pub mod background_jobs;
 pub mod bead_correlation;
 pub(crate) mod bead_outbox;
@@ -64,9 +66,15 @@ pub mod colgrep_bridge;
 pub mod compaction_evidence;
 pub mod compaction_guidelines;
 pub(crate) mod company_capacity;
+pub(crate) mod company_erasure;
+#[cfg(test)]
+mod company_erasure_tests;
 mod company_memory;
+#[cfg(test)]
+pub(crate) use company_memory::attest_memory_human_for_tests;
 pub(crate) mod company_navigator;
 mod company_resilience;
+mod customer_agent_access;
 pub mod edit_format_selection;
 // `pub` (not `pub(crate)`): the hsm_console bin crate starts the canary daemon.
 pub mod company_skills;
@@ -98,6 +106,8 @@ mod session_projection;
 pub(crate) mod setup_readiness;
 pub mod skill_library;
 mod surfaces;
+// Living world: prompt-built definitions, checks, decisions and calls (family `living-world`).
+mod world_http;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
@@ -154,6 +164,7 @@ pub(crate) mod decision_evidence;
 mod decision_outcomes_http;
 pub mod desktop_control;
 pub mod detached_work;
+mod dev_session_leases;
 mod diagnostics_store;
 pub mod dialogue_api;
 pub mod dialogue_continuation;
@@ -212,6 +223,7 @@ pub mod gateway;
 mod gepa_service;
 pub mod goal_graph;
 pub(crate) mod integration_executor;
+mod operator_notice;
 pub mod workbench_store;
 // GOVERNANCE.md is generated and drift-checked by the test suite; it is not a
 // runtime route or authority dependency.
@@ -253,6 +265,7 @@ pub mod markdown_toc;
 pub(crate) mod memory_admission;
 pub mod memory_arbitrator;
 pub(crate) mod memory_communities;
+pub mod memory_consolidation;
 pub(crate) mod memory_engine;
 pub mod memory_jsonld;
 pub(crate) mod memory_ppr;
@@ -274,6 +287,7 @@ pub mod onboarding_contracts;
 mod outcome_quality;
 mod outside_agents;
 pub(crate) mod pack_registry;
+mod policy_rules;
 pub(crate) mod process_instances;
 pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.
@@ -338,6 +352,7 @@ pub mod runtime_policy_apply;
 mod runtime_policy_deltas;
 mod scenario_lab;
 pub mod schema_catalog;
+mod script_run;
 pub mod searxng;
 pub mod self_improvement;
 mod sentinel;
@@ -346,6 +361,7 @@ pub mod signing_broker;
 mod snapshot_service;
 mod spend;
 pub(crate) mod spend_identity;
+pub mod spend_projection;
 pub(crate) mod sql_read_policy;
 pub mod state_first_runtime;
 pub mod step_events;
@@ -369,6 +385,7 @@ mod trace_skill_promotion;
 pub mod trace_store;
 mod trace_stream;
 mod traces;
+mod trigger_check;
 mod trigger_delivery;
 pub mod ttsr;
 mod ttsr_runtime;

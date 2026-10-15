@@ -197,7 +197,7 @@ pub async fn persist_escalation_task(
 
     // governance event
     let actor = dri_agent_ref.unwrap_or("intelligence_layer");
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events
            (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, $2, 'escalation_carried_out', 'task', $3, $4, 'warning')"#,
@@ -214,17 +214,17 @@ pub async fn persist_escalation_task(
         "source_signal_pg_id": source_signal_pg_id,
     })))
     .execute(&mut *tx)
-    .await;
+    .await?;
 
     // update signal row if we have the pg id
     if let Some(sig_id) = source_signal_pg_id {
-        let _ = sqlx::query(
+        sqlx::query(
             "UPDATE intelligence_signals SET composed_task_id = $1, processed_at = now() WHERE id = $2",
         )
         .bind(task_id)
         .bind(sig_id)
         .execute(&mut *tx)
-        .await;
+        .await?;
     }
 
     tx.commit().await?;
@@ -459,8 +459,9 @@ pub struct PolicyDecision {
     pub reason: String,
 }
 
-/// Evaluate `policy_rules` for a given action_type (signal kind) and severity.
-/// Returns the most restrictive matching rule's decision.
+/// Evaluate `policy_rules` for a given action_type (signal kind) and severity
+/// through the shared evaluator (`policy_rules::evaluate`). Returns the most
+/// restrictive matching rule's decision, or `admin_required` when none matches.
 ///
 /// `decision_mode` values: "auto" (proceed), "admin_required" (create task with
 /// requires_human), "blocked" (do not compose).
@@ -483,49 +484,45 @@ pub async fn evaluate_policy(
         "low"
     };
 
-    let row: Option<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT id, decision_mode
-           FROM policy_rules
-           WHERE company_id = $1
-             AND action_type = $2
-             AND risk_level = $3
-           ORDER BY
-             CASE decision_mode
-               WHEN 'blocked' THEN 0
-               WHEN 'admin_required' THEN 1
-               ELSE 2
-             END
-           LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(action_type)
-    .bind(risk_level)
-    .fetch_optional(pool)
-    .await?;
-
-    Ok(match row {
-        Some((rule_id, ref mode)) if mode == "blocked" => PolicyDecision {
+    // Signals carry no amount: an amount-banded `auto` rule cannot approve
+    // them, and no matching rule means an administrator decides.
+    let evaluation =
+        super::policy_rules::evaluate(pool, company_id, action_type, risk_level, None).await?;
+    let rule_id = evaluation.matched_rule.as_ref().map(|rule| rule.id);
+    let rule_label = rule_id.map_or_else(|| "none".to_string(), |id| id.to_string());
+    Ok(match evaluation.decision_mode.as_str() {
+        "blocked" => PolicyDecision {
             allowed: false,
             requires_human: false,
             decision_mode: "blocked".into(),
-            rule_id: Some(rule_id),
-            reason: format!("Policy rule {rule_id} blocks {action_type} at {risk_level} risk"),
+            rule_id,
+            reason: format!("Policy rule {rule_label} blocks {action_type} at {risk_level} risk"),
         },
-        Some((rule_id, ref mode)) if mode == "admin_required" => PolicyDecision {
-            allowed: true,
-            requires_human: true,
-            decision_mode: "admin_required".into(),
-            rule_id: Some(rule_id),
-            reason: format!(
-                "Policy rule {rule_id} requires human approval for {action_type} at {risk_level} risk"
-            ),
-        },
-        _ => PolicyDecision {
+        "auto" => PolicyDecision {
             allowed: true,
             requires_human: false,
             decision_mode: "auto".into(),
-            rule_id: None,
-            reason: "No restrictive policy matched".into(),
+            rule_id,
+            reason: format!(
+                "Policy rule {rule_label} allows {action_type} at {risk_level} risk automatically"
+            ),
+        },
+        // `admin_required`, and any value the CHECK constraint might gain
+        // later, fails closed to a human decision.
+        _ => PolicyDecision {
+            allowed: true,
+            requires_human: true,
+            decision_mode: "admin_required".into(),
+            rule_id,
+            reason: if rule_id.is_some() {
+                format!(
+                    "Policy rule {rule_label} requires human approval for {action_type} at {risk_level} risk"
+                )
+            } else {
+                format!(
+                    "No policy rule matches {action_type} at {risk_level} risk; administrator approval required"
+                )
+            },
         },
     })
 }

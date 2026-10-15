@@ -28,11 +28,11 @@ pub(super) async fn load_outcomes(
     let outcomes = sqlx::query_as::<_, OutcomeRow>(
         r#"WITH observed AS (
                SELECT outcome.*
-                 FROM company_flywheel_exploration_outcomes($1,clock_timestamp()) outcome
+                 FROM company_flywheel_exploration_outcomes($1,now()) outcome
                  JOIN company_flywheel_exploration_decisions decision
                    ON decision.company_id=$1
                   AND decision.id=outcome.exploration_decision_id
-                WHERE decision.decision_time>=clock_timestamp()-make_interval(days=>$2)
+                WHERE decision.decision_time>=now()-make_interval(days=>$2)
            )
            SELECT count(*) FILTER (WHERE scorable AND score=1)::bigint AS positive_observed,
                   count(*) FILTER (WHERE scorable AND score=0)::bigint AS negative_observed,

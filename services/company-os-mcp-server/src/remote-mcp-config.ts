@@ -1,6 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 
+import type { AgentAppAuthConfig } from "./agent-app-auth.js";
 import { resolveConfig, type Env } from "./client.js";
+import type { CustomerAgentMcpConfig } from "./customer-agent-mcp.js";
 import { COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES } from "./tool-definitions.js";
 import { parseCompanyOsMcpToolScope } from "./tool-scope.js";
 
@@ -45,13 +47,8 @@ export type CompanyOsRemoteMcpConfig = {
   principalCompanyId: string;
   actor: string;
   approvalMode: "strict" | "permissive" | "bound";
-  inboundToken?: string;
-  oauth?: {
-    issuer: string;
-    jwksUri: string;
-    resource: string;
-    zeronRedirectUri?: string;
-  };
+  /** Shared operator bearer; empty when only per-person OAuth tokens are accepted. */
+  inboundToken: string;
   host: string;
   port: number;
   path: string;
@@ -64,7 +61,50 @@ export type CompanyOsRemoteMcpConfig = {
   allowMutations: boolean;
   allowedHosts: string[];
   allowedOrigins: string[];
+  /** Customer personal-agent endpoint; absent unless its issuer is configured. */
+  customerAgent?: CustomerAgentMcpConfig;
+  /** Per-person OAuth sign-in for outside agents; absent unless its issuer is configured. */
+  agentAppAuth?: AgentAppAuthConfig;
 };
+
+/** An absolute https URL (http only for loopback) with no query, fragment, or credentials. */
+function secureUrl(raw: string, label: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`${label} must be an absolute URL`);
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+    throw new Error(`${label} must use https (http only for loopback)`);
+  }
+  if (parsed.search || parsed.hash || parsed.username || parsed.password) {
+    throw new Error(`${label} must not carry a query, fragment, or credentials`);
+  }
+  return parsed;
+}
+
+/**
+ * Outside-agent OAuth is opt-in: it exists only when the Console issuer and
+ * this server's public URL are configured. The resource identifier is the
+ * MCP endpoint's public URL, which tokens must have been issued for.
+ */
+function resolveAgentAppAuthConfig(env: Env, path: string): AgentAppAuthConfig | undefined {
+  const issuerRaw = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER"]);
+  if (!issuerRaw) return undefined;
+  const publicUrl = requiredEnv(
+    firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL"]),
+    "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL (required with HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER)",
+  );
+  const issuer = secureUrl(issuerRaw, "HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER");
+  return {
+    issuer: issuer.toString().replace(/\/+$/, ""),
+    resource: new URL(path, secureUrl(publicUrl, "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL")).toString(),
+    path,
+    allowSharedToken: isTruthy(env.HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN),
+  };
+}
 
 function firstEnv(env: Env, keys: string[]): string | undefined {
   for (const key of keys) {
@@ -110,25 +150,58 @@ function normalizeCompanyId(value: string): string {
   return value.trim().toLowerCase();
 }
 
-export function httpsUrl(raw: string, label: string): URL {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error(`${label} must be an absolute HTTPS URL`);
+/**
+ * The customer personal-agent endpoint is opt-in: it exists only when the
+ * company's Console OAuth issuer and this server's public URL are configured,
+ * and the issuer must name the same company this bridge is bound to.
+ */
+function resolveCustomerAgentConfig(
+  env: Env,
+  companyId: string,
+  path: string,
+): CustomerAgentMcpConfig | undefined {
+  const issuerRaw = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_CUSTOMER_AGENT_ISSUER"]);
+  if (!issuerRaw) return undefined;
+  const publicUrl = requiredEnv(
+    firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL"]),
+    "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL (required with HSM_COMPANY_OS_REMOTE_MCP_CUSTOMER_AGENT_ISSUER)",
+  );
+  const secureUrl = (raw: string, label: string): URL => {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error(`${label} must be an absolute URL`);
+    }
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+      throw new Error(`${label} must use https (http only for loopback)`);
+    }
+    if (parsed.search || parsed.hash || parsed.username || parsed.password) {
+      throw new Error(`${label} must not carry a query, fragment, or credentials`);
+    }
+    return parsed;
+  };
+  const issuer = secureUrl(issuerRaw, "HSM_COMPANY_OS_REMOTE_MCP_CUSTOMER_AGENT_ISSUER");
+  const expectedIssuerPath = `/oauth/${normalizeCompanyId(companyId)}`;
+  if (issuer.pathname.replace(/\/+$/, "").toLowerCase() !== expectedIssuerPath) {
+    throw new Error(
+      `HSM_COMPANY_OS_REMOTE_MCP_CUSTOMER_AGENT_ISSUER must be the Console issuer for this company (…${expectedIssuerPath})`,
+    );
   }
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
-    throw new Error(`${label} must be an absolute HTTPS URL without credentials, query, or fragment`);
-  }
-  return url;
+  const customerPath = `${path.replace(/\/+$/, "")}/customer`;
+  return {
+    issuer: issuer.toString().replace(/\/+$/, ""),
+    resource: new URL(customerPath, secureUrl(publicUrl, "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL")).toString(),
+    path: customerPath,
+  };
 }
 
 export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): CompanyOsRemoteMcpConfig {
   const base = resolveConfig(env);
-  const inboundToken = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_TOKEN"]);
-  const oauthIssuer = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER"]);
-  if (Boolean(inboundToken) === Boolean(oauthIssuer)) {
-    throw new Error("Company OS remote MCP requires exactly one of HSM_COMPANY_OS_REMOTE_MCP_TOKEN or HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER");
+  const inboundTokenRaw = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_TOKEN"]);
+  if (!firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER"])) {
+    requiredEnv(inboundTokenRaw, "HSM_COMPANY_OS_REMOTE_MCP_TOKEN");
   }
   const companyId = requiredEnv(base.defaultCompanyId, "HSM_COMPANY_ID");
   const principalToken = requiredEnv(base.principalToken, "HSM_COMPANY_PRINCIPAL_TOKEN");
@@ -167,29 +240,13 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
   if (!path.startsWith("/") || path.includes("?") || path.includes("#") || path.length > 256) {
     throw new Error("HSM_COMPANY_OS_REMOTE_MCP_PATH must be an absolute path without query or fragment");
   }
-  let oauth: CompanyOsRemoteMcpConfig["oauth"];
-  if (oauthIssuer) {
-    httpsUrl(oauthIssuer, "HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER");
-    const jwksUri = httpsUrl(requiredEnv(firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI"]),
-      "HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI"), "HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI");
-    const resource = httpsUrl(requiredEnv(firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_RESOURCE"]),
-      "HSM_COMPANY_OS_REMOTE_MCP_RESOURCE"), "HSM_COMPANY_OS_REMOTE_MCP_RESOURCE");
-    if (resource.pathname !== path) {
-      throw new Error("HSM_COMPANY_OS_REMOTE_MCP_RESOURCE path must match HSM_COMPANY_OS_REMOTE_MCP_PATH");
-    }
-    const zeronRedirectUri = firstEnv(env, ["HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI"]);
-    if (zeronRedirectUri) {
-      let redirect: URL;
-      try { redirect = new URL(zeronRedirectUri); }
-      catch { throw new Error("HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI must be an absolute URL"); }
-      if (redirect.hash || redirect.username || redirect.password ||
-          !((redirect.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(redirect.hostname)) ||
-            (redirect.protocol === "https:" && redirect.hostname === resource.hostname))) {
-        throw new Error("HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI must be a loopback HTTP or same-host HTTPS URL");
-      }
-    }
-    oauth = { issuer: oauthIssuer, jwksUri: jwksUri.href, resource: resource.href, zeronRedirectUri };
-  }
+  // With per-person OAuth configured, the shared operator bearer is refused
+  // unless HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN=1 keeps it as a fallback.
+  const agentAppAuth = resolveAgentAppAuthConfig(env, path);
+  const inboundToken =
+    agentAppAuth && !agentAppAuth.allowSharedToken
+      ? ""
+      : requiredEnv(inboundTokenRaw, "HSM_COMPANY_OS_REMOTE_MCP_TOKEN");
   const allowedHosts = parseList(env.HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS, "HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS");
   const allowedOrigins = parseList(
     env.HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS,
@@ -209,7 +266,6 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     // human decision, so every mutation must cite a human-decided approval.
     approvalMode: "bound",
     inboundToken,
-    oauth,
     host,
     port,
     path,
@@ -252,6 +308,8 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     allowMutations,
     allowedHosts,
     allowedOrigins,
+    customerAgent: resolveCustomerAgentConfig(env, companyId, path),
+    agentAppAuth,
   };
 }
 
@@ -265,7 +323,7 @@ export function hasValidRemoteMcpBearer(
   expectedToken: string,
 ): boolean {
   const presented = extractBearerToken(authorization);
-  if (!presented) return false;
+  if (!presented || !expectedToken) return false;
   const presentedBytes = Buffer.from(presented);
   const expectedBytes = Buffer.from(expectedToken);
   if (presentedBytes.byteLength !== expectedBytes.byteLength) return false;

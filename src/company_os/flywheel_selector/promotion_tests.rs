@@ -241,7 +241,7 @@ fn every_major_stratum_regression_is_fail_closed() {
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn database_thresholds_are_fail_closed_at_every_declared_boundary(pool: PgPool) {
     assert!(database_failures(&pool, &passing_input()).await.is_empty());
 
@@ -446,7 +446,7 @@ async fn apply_control(
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn assessment_is_server_computed_and_approval_is_separate_and_expiring(pool: PgPool) {
     let (company_id, proposer, approver) = seed_company(&pool, "promotion-control-live").await;
     let mut unbound = target_policy_snapshot("policy-unbound-v1");
@@ -604,7 +604,7 @@ async fn assessment_is_server_computed_and_approval_is_separate_and_expiring(poo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn assessment_does_not_block_behind_another_tenants_gateway_writer(pool: PgPool) {
     let (assessed_company, proposer, _) =
         seed_company(&pool, "promotion-assessment-nonblocking").await;
@@ -705,7 +705,7 @@ async fn revoke_global_as_platform(pool: &PgPool) {
     tx.commit().await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn policy_company_and_global_kills_synchronously_force_deterministic_fallback(pool: PgPool) {
     let (first, first_owner, _) = seed_company(&pool, "promotion-kill-first").await;
     let (second, second_owner, _) = seed_company(&pool, "promotion-kill-second").await;
@@ -823,7 +823,7 @@ async fn policy_company_and_global_kills_synchronously_force_deterministic_fallb
     assert_eq!(receipt_count, 3);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn promotion_reads_and_run_spend_are_tenant_and_task_bound(pool: PgPool) {
     let (first, _, _) = seed_company(&pool, "promotion-tenant-first").await;
     let (second, second_owner, _) = seed_company(&pool, "promotion-tenant-second").await;

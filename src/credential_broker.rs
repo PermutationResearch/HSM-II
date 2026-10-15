@@ -23,11 +23,12 @@ pub const DEFAULT_TTL: Duration = Duration::from_secs(300); // 5 minutes
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// An active credential grant bound to a single agent.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CredentialGrant {
     pub grant_id: String,
     pub agent_id: String,
-    /// Env var name → plaintext secret. Cleared on revoke/expiry.
+    /// Env var name → plaintext secret. Best-effort zeroized on revoke/expiry;
+    /// clones already handed to a caller or subprocess cannot be recalled.
     pub env_vars: HashMap<String, String>,
     pub expires_at: Instant,
 }
@@ -39,6 +40,36 @@ impl CredentialGrant {
     pub fn remaining(&self) -> Duration {
         self.expires_at.saturating_duration_since(Instant::now())
     }
+}
+
+// Manual Debug impl: the derived one would dump every plaintext secret in
+// `env_vars` into any `{:?}` log line. Only the env var names and count are
+// shown.
+impl std::fmt::Debug for CredentialGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialGrant")
+            .field("grant_id", &self.grant_id)
+            .field("agent_id", &self.agent_id)
+            .field("env_var_names", &self.env_vars.keys().collect::<Vec<_>>())
+            .field("env_var_count", &self.env_vars.len())
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// Best-effort in-place zeroization of a secret string's backing bytes.
+/// `0x00` is valid single-byte UTF-8, so overwriting every byte preserves the
+/// `String` invariant. This is a defense-in-depth measure against the plaintext
+/// lingering in freed heap memory after a grant is revoked or expires; it does
+/// not defend against copies made earlier (e.g. into a subprocess's env block)
+/// nor against compiler/allocator behavior beyond a plain byte overwrite.
+fn zeroize_secret(secret: &mut String) {
+    // SAFETY: writing 0x00 to every byte keeps the buffer valid UTF-8.
+    let bytes = unsafe { secret.as_mut_vec() };
+    for index in 0..bytes.len() {
+        unsafe { std::ptr::write_volatile(bytes.as_mut_ptr().add(index), 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 #[derive(Debug)]
@@ -198,8 +229,15 @@ impl CredentialBroker {
     }
 
     /// Revoke a grant before its TTL expires (e.g. agent finished).
+    ///
+    /// Zeroizes the grant's secrets in place before dropping it, so the
+    /// plaintext doesn't linger in freed heap memory.
     pub fn revoke(&self, grant_id: &str) {
-        self.inner.lock().unwrap().grants.remove(grant_id);
+        if let Some(mut grant) = self.inner.lock().unwrap().grants.remove(grant_id) {
+            for secret in grant.env_vars.values_mut() {
+                zeroize_secret(secret);
+            }
+        }
     }
 
     /// Remove all expired grants from the in-memory table.
@@ -226,7 +264,16 @@ impl CredentialBroker {
 impl BrokerState {
     fn evict_expired(&mut self) {
         let now = Instant::now();
-        self.grants.retain(|_, g| g.expires_at > now);
+        // Zeroize each expired grant's secrets before it is dropped.
+        self.grants.retain(|_, g| {
+            let keep = g.expires_at > now;
+            if !keep {
+                for secret in g.env_vars.values_mut() {
+                    zeroize_secret(secret);
+                }
+            }
+            keep
+        });
     }
 }
 

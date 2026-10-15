@@ -10,11 +10,11 @@ if (!privatePath || !publicPath || extra.length || (option !== undefined && !che
 }
 
 for (const path of [privatePath, publicPath]) {
-  if (existsSync(path)) {
-    const metadata = lstatSync(path);
-    if (metadata.isSymbolicLink()) throw new Error(`refusing run-capability key symlink: ${path}`);
-    if (!metadata.isFile()) throw new Error(`refusing non-regular run-capability key file: ${path}`);
-  }
+  let metadata;
+  try { metadata = lstatSync(path); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (metadata?.isSymbolicLink()) throw new Error(`refusing run-capability key symlink: ${path}`);
+  if (metadata && !metadata.isFile()) throw new Error(`refusing non-regular run-capability key file: ${path}`);
 }
 
 if (existsSync(privatePath) !== existsSync(publicPath)) {

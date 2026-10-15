@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_candidate_cannot_extend_a_sealed_slate(pool: PgPool) {
     let (company_id, selected_task_id, other_task_id, decision_id) =
         selection_fixture(&pool, "flywheel-slate-seal-race").await;
@@ -126,7 +126,7 @@ async fn concurrent_candidate_cannot_extend_a_sealed_slate(pool: PgPool) {
     assert_eq!(candidate_count, 1, "the sealed slate cannot be extended");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn slate_header_rejects_a_decision_for_a_different_task(pool: PgPool) {
     let (company_id, decision_task_id, other_task_id, decision_id) =
         selection_fixture(&pool, "flywheel-slate-decision-task").await;

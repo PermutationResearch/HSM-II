@@ -75,12 +75,6 @@ nested tool arguments), bounded JSON bodies, rate limits, and optional Host /
 Origin allowlists. See the package README for the full environment-variable
 reference and the xAI Remote MCP request shape.
 
-For OAuth-capable remote clients, the bridge also supports an exclusive JWT
-resource-server mode with protected-resource discovery, audience and tenant
-validation, scoped tool admission, and a hosted Zeron Client ID Metadata
-Document. Configuration and the required authorization-server contract are in
-[Remote MCP OAuth and client metadata](./REMOTE_MCP_OAUTH_CIMD.md).
-
 Every tool call also returns the transport-neutral
 `hsm.company_os.result.v1` envelope in MCP `structuredContent`, with the
 canonical redacted response under `data`, explicit outcome/governance/
@@ -94,12 +88,35 @@ when no trusted origin is configured.
 
 For unattended bidirectional Beads settlement, the normal launcher also starts
 `scripts/company-os-beads-outbox-worker.mjs` when `.env.br-bv.local` contains a
-company id, active company principal token, and the server-only
-`HSM_BEADS_OUTBOX_EXECUTOR_TOKEN`. The launcher binds the executor credential to
-that exact company with `HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID`. Set
-`HSM_BEADS_OUTBOX_WORKER=0` only for diagnostics. The worker uses governed Beads
-commands, stable canonical readback, durable outbox receipts, and crash
-reconciliation; it does not retry an unknown external outcome.
+company id and the server-only `HSM_BEADS_OUTBOX_EXECUTOR_TOKEN`. The launcher
+binds the executor credential to that exact company with
+`HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID`. Set `HSM_BEADS_OUTBOX_WORKER=0` only for
+diagnostics. The worker uses governed Beads commands, stable canonical readback,
+durable outbox receipts, and crash reconciliation; it does not retry an unknown
+external outcome.
+
+The worker holds its own identity rather than a copied owner token
+(`docs/plans/2026-10-07-beads-outbox-worker-enrollment.md`):
+
+1. On first start it opens an enrollment request with the executor credential.
+   It logs a code, and the launcher prints where to approve it.
+2. An owner or admin approves the matching code once in **Workspace →
+   Governance → Beads outbox worker**.
+3. The worker then collects a 60-minute access token and a single-use rotating
+   refresh token. It keeps them in
+   `~/.hsmii/beads-outbox-worker/<company>.json` (mode 0600) and renews them
+   without a person.
+
+The enrolled `beads-outbox-worker-*` agent holds no delegations. It works only
+on the outbox executor lane, and only together with the host executor
+credential.
+
+To revoke the worker, deactivate its agent or revoke its tokens in Governance.
+The worker logs an `ALARM` and requests a new enrollment.
+
+`HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN` overrides enrollment, as
+break-glass for diagnostics only. The worker no longer reads the binding
+file's `HSM_PRINCIPAL_TOKEN`.
 
 ## Approval behavior
 

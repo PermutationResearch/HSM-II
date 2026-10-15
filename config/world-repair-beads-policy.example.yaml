@@ -1,0 +1,16 @@
+# Merge these transitions into the enrolled ledger's .beads/policy.yaml.
+# Preserve every existing requirement. Do not replace the company's policy.
+workflow:
+  gates:
+    "open -> closed":
+      require_if:
+        - {label: world-repair, gate: world_candidate_accepted}
+        - {label: world-repair, gate: world_regression_verified}
+        - {label: world-repair, gate: world_dependencies_verified}
+        - {label: world-repair, gate: world_completion_bound}
+    "in_progress -> closed":
+      require_if:
+        - {label: world-repair, gate: world_candidate_accepted}
+        - {label: world-repair, gate: world_regression_verified}
+        - {label: world-repair, gate: world_dependencies_verified}
+        - {label: world-repair, gate: world_completion_bound}

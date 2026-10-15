@@ -152,6 +152,38 @@ async fn probe(pool: &sqlx::PgPool) -> i64 {
   assert.equal(code, 0)
 })
 
+test('a statement ending a match arm is bounded at the arm comma', () => {
+  const ok = runOn(`
+async fn arms(tx: &mut sqlx::PgConnection, kind: &str) -> bool {
+    match kind {
+        "a" => sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM a WHERE x=$1 AND y=$2 AND z=$3)",
+        ).bind(1).bind(2).bind(3).fetch_one(&mut *tx).await.unwrap(),
+        "b" => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM b WHERE x=$1)")
+            .bind(1)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+        _ => false,
+    }
+}
+`)
+  assert.equal(ok.code, 0, ok.output)
+  const broken = runOn(`
+async fn arms(tx: &mut sqlx::PgConnection, kind: &str) -> bool {
+    match kind {
+        "a" => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM a WHERE x=$1 AND y=$2)")
+            .bind(1).fetch_one(&mut *tx).await.unwrap(),
+        "b" => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM b WHERE x=$1)")
+            .bind(1).fetch_one(&mut *tx).await.unwrap(),
+        _ => false,
+    }
+}
+`)
+  assert.equal(broken.code, 1, broken.output)
+  assert.match(broken.output, /highest placeholder is \$2 but the chain binds 1/)
+})
+
 test('match-arm commas end each fluent query without swallowing sibling arms', () => {
   const { code, output } = runOn(`
 async fn select(pool: &sqlx::PgPool, choice: bool) {

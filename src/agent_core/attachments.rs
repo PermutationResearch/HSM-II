@@ -26,12 +26,33 @@ pub struct Attachment {
     pub text_content: Option<String>,
 }
 
+/// Sniff an image mime type from magic bytes. Falls back to `image/png` for
+/// unrecognized data (matching the previous unconditional default).
+fn sniff_image_mime(data: &[u8]) -> &'static str {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if data.starts_with(b"\xFF\xD8\xFF") {
+        "image/jpeg"
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if data.len() >= 12 && data.starts_with(b"RIFF") && matches!(&data[8..12], b"WEBP") {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
 impl Attachment {
-    /// Create image attachment from bytes
+    /// Create image attachment from bytes.
+    ///
+    /// The mime type is sniffed from the leading magic bytes so JPEG/GIF/WebP data
+    /// isn't mislabelled as PNG; unrecognized data falls back to `image/png` (the
+    /// prior, unconditional default).
     pub fn image(name: impl Into<String>, data: Vec<u8>) -> Self {
+        let mime_type = sniff_image_mime(&data).to_string();
         Self {
             name: name.into(),
-            mime_type: "image/png".to_string(),
+            mime_type,
             attachment_type: AttachmentType::Image,
             data,
             text_content: None,
@@ -90,6 +111,17 @@ impl Attachment {
             .unwrap_or("unknown")
             .to_string();
 
+        // The symlink_metadata check above and this open are separate path lookups
+        // (check-then-open race); pass O_NOFOLLOW so a symlink swapped in between the
+        // two calls fails the open instead of being silently followed, matching the
+        // pattern used elsewhere in this codebase (e.g. harness/approval.rs, vcs_broker).
+        #[cfg(unix)]
+        let file = tokio::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .await?;
+        #[cfg(not(unix))]
         let file = tokio::fs::File::open(path).await?;
         let mut data = Vec::with_capacity(metadata.len() as usize);
         file.take(MAX_ATTACHMENT_BYTES.saturating_add(1))

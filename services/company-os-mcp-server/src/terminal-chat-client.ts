@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { activeCompanyAuthHome, readActiveCompanyBinding } from "./active-company-binding.js";
 import { CompanyOsMcpApiError, CompanyOsMcpClient, resolveConfig } from "./client.js";
-import type { CliAuthService } from "./cli-client.js";
+import { cliSessionReauthorizer, type CliAuthService } from "./cli-client.js";
 
 type Env = Record<string, string | undefined>;
 const GOVERNED_TERMINAL_API_BASE = "http://127.0.0.1:3847";
@@ -49,7 +49,15 @@ function localTransportBearer(env: Env, authHome: string, cliBound = false): str
 export async function resolveTerminalChatClient(
   authService: CliAuthService,
   env: Env = process.env,
-  options: { requireCliSession?: boolean } = {},
+  options: {
+    requireCliSession?: boolean;
+    /**
+     * Governed terminal chat (`companyos chat` and its proof) runs against the
+     * local Company OS host only, so it refuses a remote CLI session. Other
+     * CLI-bound callers (OMP MCP, `companyos mcp`) still accept one.
+     */
+    requireLocal?: boolean;
+  } = {},
 ): Promise<{ client: CompanyOsMcpClient; companyId: string; session?: { principal: string; scopes: string[] } }> {
   const localEnv = {
     ...env,
@@ -57,28 +65,22 @@ export async function resolveTerminalChatClient(
   };
   const binding = options.requireCliSession ? null : readActiveCompanyBinding(localEnv);
   let localBearer: string | undefined;
-  const accessOptions = {
-    requireLocal: options.requireCliSession,
-    localHost: () => {
-      // Admission, provider evidence, and settlement all target the managed
-      // Company OS runtime. Ignore ambient aliases that could point the CLI
-      // admission request at a different loopback service.
-      const apiBase = options.requireCliSession ? GOVERNED_TERMINAL_API_BASE : localHostOrigin(env);
-      localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv), options.requireCliSession);
-      return { apiBase, bearerToken: localBearer };
-    },
-  };
   let access: Awaited<ReturnType<CliAuthService["access"]>> | undefined;
+  const localHost = () => {
+    const apiBase = localHostOrigin(env);
+    localBearer = localTransportBearer(env, activeCompanyAuthHome(localEnv), options.requireCliSession);
+    return { apiBase, bearerToken: localBearer };
+  };
   try {
-    access = await authService.access(accessOptions);
+    access = await authService.access({ localHost, requireLocal: options.requireLocal });
   } catch (error) {
     if (options.requireCliSession || !(error instanceof Error) || error.message !== "Not logged in. Run `companyos login` first.") {
       throw error;
     }
   }
   if (access) {
-    if (options.requireCliSession && (!localBearer || access.apiBase !== GOVERNED_TERMINAL_API_BASE)) {
-      throw new Error("Governed OMP terminal chat requires a local CLI session on the managed Company OS host");
+    if (options.requireLocal && localBearer === undefined) {
+      throw new Error("Governed terminal chat requires a loopback Company OS CLI session. Run `companyos login` against the local Company OS host.");
     }
     if (!access.scopes?.includes("company_os:tools")) {
       throw new Error("Your Company OS CLI session needs the company_os:tools scope for AgentChat.");
@@ -86,26 +88,28 @@ export async function resolveTerminalChatClient(
     if (localBearer && binding && access.companyId !== binding.companyId) {
       throw new Error("The local CLI session belongs to a different company than Zeron's active company");
     }
-    const bound = access;
+    const client = new CompanyOsMcpClient({
+      apiBase: access.apiBase,
+      bearerToken: localBearer ?? access.accessToken,
+      principalToken: access.accessToken,
+      principalCompanyId: access.companyId,
+      defaultCompanyId: access.companyId,
+      actor: access.principal,
+    });
+    // A long-lived holder (the `companyos chat` launcher renewing its run
+    // grant) keeps working after another process sharing this CLI session
+    // refreshed and the host revoked the token it started with.
+    const remote = localBearer === undefined;
+    client.reauthorize = cliSessionReauthorizer(
+      authService,
+      access,
+      { localHost, requireLocal: options.requireLocal },
+      (accessToken) => (remote ? accessToken : localBearer ?? accessToken),
+    );
     return {
       companyId: access.companyId,
       session: { principal: access.principal, scopes: access.scopes },
-      client: new CompanyOsMcpClient({
-        apiBase: access.apiBase,
-        bearerToken: localBearer ?? access.accessToken,
-        principalToken: access.accessToken,
-        principalCompanyId: access.companyId,
-        defaultCompanyId: access.companyId,
-        actor: access.principal,
-        // A chat outlives one access token; renew it in place on a 401.
-        renewAuth: async (rejected) => {
-          const renewed = await authService.access({ ...accessOptions, rejectAccessToken: rejected.principalToken });
-          if (renewed.companyId !== bound.companyId || renewed.apiBase !== bound.apiBase) {
-            throw new Error("The Company OS CLI session changed during this chat; start the chat again.");
-          }
-          return { bearerToken: localBearer ?? renewed.accessToken, principalToken: renewed.accessToken };
-        },
-      }),
+      client,
     };
   }
   if (binding) {

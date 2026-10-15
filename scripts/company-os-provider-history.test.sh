@@ -15,10 +15,9 @@ mkdir -p "$TEST_TMP/home/protected"
 printf '%s\n' '{}' >"$TEST_TMP/home/protected/cli-refresh.json"
 chmod 700 "$TEST_TMP/home/protected"
 chmod 600 "$TEST_TMP/home/protected/cli-refresh.json"
-# A fake JWT whose payload carries only an expiry, which the auth bridge reads.
-fixture_access_token="test.$(printf '%s' '{"exp":4000000000}' | base64 | tr '+/' '-_' | tr -d '=\n').signature"
-printf '{"tokens":{"access_token":"%s","refresh_token":"private-refresh","account_id":"00000000-0000-4000-8000-000000000003"}}\n' "$fixture_access_token" >"$TEST_TMP/home/.codex/auth.json"
+printf '%s\n' '{"tokens":{"access_token":"e30.eyJleHAiOjQwMDAwMDAwMDB9.sig","refresh_token":"private-refresh","account_id":"00000000-0000-4000-8000-000000000003"}}' >"$TEST_TMP/home/.codex/auth.json"
 printf '%s\n' 'OPENROUTER_API_KEY=private-provider-secret' >"$TEST_TMP/provider.env"
+chmod 600 "$TEST_TMP/provider.env"
 printf '%s\n' 'export default function adapter() {}' >"$TEST_TMP/pi-mcp-adapter/index.ts"
 ln -s "$NODE" "$TEST_TMP/bin/node"
 cat >"$TEST_TMP/bin/adapter" <<'PY'
@@ -49,8 +48,7 @@ if binary == "codex-acp":
     directory.mkdir(exist_ok=True)
     archive = pathlib.Path(profile) / "archived_sessions"
     archive.mkdir(exist_ok=True)
-    # The store is shared across launches; like the real CLIs, never reuse a name.
-    archived_session = archive.resolve() / f"archived-{uuid.uuid4()}.jsonl"
+    archived_session = archive.resolve() / "archived.jsonl"
     archived_session.write_text(json.dumps({"type": "message", "id": "archived-evidence"}) + "\n")
     extra_sessions.append(str(archived_session))
 elif binary == "claude-agent-acp":
@@ -58,8 +56,9 @@ elif binary == "claude-agent-acp":
     directory = pathlib.Path(profile) / "projects" / "workspace"
     directory.mkdir(parents=True, exist_ok=True)
     children = directory / "parent" / "subagents"
+    # The project store is shared across launches, so a retry finds it.
     children.mkdir(parents=True, exist_ok=True)
-    child = children.resolve() / f"agent-{uuid.uuid4()}.jsonl"
+    child = children.resolve() / "agent-child.jsonl"
     child.write_text(json.dumps({"type": "message", "id": "child-evidence"}) + "\n")
     extra_sessions.append(str(child))
 elif "--session" in args:
@@ -135,44 +134,53 @@ import json, os, pathlib, stat, sys
 report = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert report["session"], "broker disabled or did not route persistent session storage"
 session = pathlib.Path(report["session"])
-history = pathlib.Path(sys.argv[2]) / ".hsmii/company-os"
-runs = history / "runs" / sys.argv[3] / sys.argv[4] / sys.argv[5]
+home = pathlib.Path(sys.argv[2])
+company_id, run_id, provider = sys.argv[3], sys.argv[4], sys.argv[5]
+# Each launch keeps its provenance under runs/; provider transcripts live in
+# one store per company, provider and workspace that every launch links to,
+# so a follow-up turn (a new run) can resume the previous session id.
+runs_root = home / ".hsmii/company-os/runs" / company_id / run_id / provider
+store_root = home / ".hsmii/company-os/sessions" / company_id / provider
+roots = (runs_root, store_root)
 assert session.is_file(), "session disappeared during broker/worktree cleanup"
-if runs in session.parents:
-    # Pi's session file belongs to its launch directory.
-    expected = runs
-    launch = next(parent for parent in session.parents if parent.name.startswith("launch-"))
-    manifest = json.loads((launch / "launch.json").read_text())
-else:
-    # Other providers write one transcript store per company, provider and
-    # workspace, which each launch links to so a later turn can resume it.
-    launches = [(json.loads((path / "launch.json").read_text()), path) for path in runs.glob("launch-*")]
-    manifest, launch = max(launches, key=lambda entry: entry[0]["created_at"])
-    expected = pathlib.Path(manifest["session_store"])
-    assert history / "sessions" / sys.argv[3] / sys.argv[5] in expected.parents, f"store outside operator history: {expected}"
-    assert expected in session.parents, f"session must live in authenticated operator history: {session}"
-    assert (launch / manifest["history"]).resolve() == expected / manifest["history"], "the launch must link to the shared store"
+assert any(root in session.parents for root in roots), f"session must live in authenticated operator history: {session}"
 events = [json.loads(line) for line in session.read_text().splitlines()]
 assert events[-1]["id"] == "retained-evidence", "intermediate work must survive cleanup"
 assert events[0]['cwd'].endswith('/worktree'), "history must record the admitted workspace"
 assert stat.S_IMODE(session.stat().st_mode) == 0o600
 for parent in session.parents:
-    if parent == pathlib.Path(sys.argv[2]): break
+    if parent == home: break
     assert stat.S_IMODE(parent.stat().st_mode) == 0o700, parent
 assert not pathlib.Path(report["agent"]).exists(), "credential profile must be cleaned up"
 for extra in report["extra_sessions"]:
     path = pathlib.Path(extra)
     assert path.is_file(), "archived or child transcript disappeared during cleanup"
-    assert expected in path.parents
+    assert any(root in path.parents for root in roots)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-assert manifest["provider"] == sys.argv[5]
-assert manifest["company_id"] == sys.argv[3] and manifest["run_id"] == sys.argv[4]
+if runs_root in session.parents:
+    launch = next(parent for parent in session.parents if parent.name.startswith("launch-"))
+else:
+    launches = [
+        launch for launch in runs_root.glob("launch-*")
+        if pathlib.Path(json.loads((launch / "launch.json").read_text())["session_store"]) in session.parents
+    ]
+    assert launches, "no launch links to the session store holding this transcript"
+    launch = launches[-1]
+manifest = json.loads((launch / "launch.json").read_text())
+assert manifest["provider"] == provider
+assert manifest["company_id"] == company_id and manifest["run_id"] == run_id
 assert (launch / manifest["history"]).exists()
-for path in [*runs.rglob("*"), *expected.rglob("*")]:
-    if path.is_file():
-        assert "private-refresh" not in path.read_text()
-        assert "private-provider-secret" not in path.read_text()
-        assert "private-claude-secret" not in path.read_text()
+store = pathlib.Path(manifest["session_store"])
+assert store_root in store.parents, f"session store outside operator history: {store}"
+for directory in manifest["history_directories"]:
+    link = launch / directory
+    assert link.is_symlink() and link.resolve() == (store / directory).resolve(), f"{link} must link to the shared store"
+for root in roots:
+    for path in root.rglob("*"):
+        if path.is_file():
+            assert "private-refresh" not in path.read_text()
+            assert "private-provider-secret" not in path.read_text()
+            assert "private-claude-secret" not in path.read_text()
 PY
 }
 

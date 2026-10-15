@@ -811,6 +811,7 @@ async fn post_fork(
         "operator",
     )
     .await?;
+    let fork_operation_id = format!("{new_session_id}:{}", event_id.0);
     let request_receipt_id = record_dialogue_intent_tx(
         &mut tx,
         company_id,
@@ -818,7 +819,7 @@ async fn post_fork(
         Some(&governance),
         FORK_RECEIPT_ACTION,
         session_id,
-        new_session_id,
+        &fork_operation_id,
         json!({
             "schema": "company_os.dialogue_fork_requested.v1",
             "source_session_id": session_id,
@@ -1150,7 +1151,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admitted_dialogue_mutations_bind_verified_identity_and_receipts(pool: sqlx::PgPool) {
         let home = tempfile::tempdir().expect("home");
         let company_id: Uuid = sqlx::query_scalar(
@@ -1366,7 +1367,7 @@ mod tests {
         assert!(governance_verified);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn company_scoped_ingest_round_trips_via_hsmii_home(pool: sqlx::PgPool) {
         let home = std::env::temp_dir().join(format!("hsm-dialogue-ingest-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("home");

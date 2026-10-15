@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exact_worker_replay_is_acknowledged_only_for_current_break_glass_generation(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-break-glass-worker-replay").await;
     let bead_id = "hsm-terminal-break-glass-worker-replay";

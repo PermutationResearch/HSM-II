@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { memoryTreeOpenUI } from "./memory-tree-visual.mjs";
 
 const MAX_BODY = 100_000;
 function reply(response, status, body) {
@@ -26,6 +27,12 @@ export async function listenHttp(runtime, { token, port = 8787, maxPending = 16 
     }
     if (request.method === "GET" && request.url === "/status") return reply(response, 200, runtime.status());
     if (request.method === "GET" && request.url === "/view") return reply(response, 200, { view: runtime.view() });
+    if (request.method === "GET" && request.url === "/memory/tree") {
+      const tree = runtime.memoryTree?.();
+      if (!tree) return reply(response, 404, { error: "This runtime has no chat memory." });
+      try { return reply(response, 200, { tree, openui: memoryTreeOpenUI(tree) }); }
+      catch (error) { return reply(response, 200, { tree, openui: null, error: error.message }); }
+    }
     if (request.method === "GET" && (request.url === "/agents" || request.url === "/schedules" || request.url.startsWith("/agents/"))) {
       try {
         if (request.url === "/agents") return reply(response, 200, { agents: await runtime.fleet() });

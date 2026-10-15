@@ -36,7 +36,9 @@ Report outcomes exactly as the evidence supports.
 - Console dev server: `npm --prefix web/company-console run dev`
 - Console build: `npm --prefix web/company-console run build`
 - Console tests: `npm --prefix web/company-console test`
+- Console typecheck: `npm --prefix web/company-console run typecheck` (red-squigglies runs it when Console TypeScript changes)
 - Rust check/test: `bash scripts/cargo-reliable.sh check --lib` and `bash scripts/cargo-reliable.sh test --lib`
+- Build queue: compiles through `cargo-reliable.sh` take turns machine-wide, one at a time; prefer it over raw `cargo` so builds do not swap the host. `bash scripts/build-queue.sh status` shows the line; `HSM_BUILD_QUEUE_TIMEOUT_SECS` bounds the wait.
 - Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`
 - Market-readiness gate: `bash scripts/company-os-market-readiness.sh`
 - Post-edit drift guard: `bash scripts/agent-red-squigglies.sh`
@@ -50,6 +52,7 @@ GitHub-hosted CI is billing-blocked, so local hooks are the gate. Runbook: `docs
 
 - `git commit` runs `.githooks/pre-commit`, which runs `.pre-commit-config.yaml` on staged files through `scripts/check-before-commit.sh`. The hooks are check-only and finish in about 2 s. `git push` runs `scripts/check-before-push.sh`, which also typechecks the console and each `services/*` package the branch touched.
 - Before committing, run `bash scripts/check-before-commit.sh` (staged files) or `bash scripts/check-before-commit.sh path/a.rs path/b.ts`. Before pushing, run `bash scripts/check-before-push.sh`, adding `--rust` for a gated `cargo check`.
+- `git commit` and `git push` run `scripts/check-before-commit.sh` (staged files) and `scripts/check-before-push.sh` (branch diff) on their own, through the dispatcher `scripts/install-git-hook-dispatch.sh` installs. Run either by hand for earlier feedback; `--rust` adds a gated `cargo check` to the push check.
 - Do not call pre-commit directly. A bare `pre-commit run` or `--from-ref` stashes other sessions' unstaged edits in this shared checkout. The wrapper always passes `--files` and retries runs that failed only because another session saved a file mid-run.
 - Never commit with `--no-verify` and never weaken a hook to get a commit through. Fix the cause, or report the failure with its output.
 - Keep commit-time hooks fast: no Rust compilation, no full test suites, no auto-fixers. Slower checks belong in `scripts/check-before-push.sh`.
@@ -63,7 +66,8 @@ Apply these rules when writing, reviewing, refactoring, or debugging tests.
 - Prefer plain assertions with contextual messages. Use mock frameworks or fluent DSLs only when they add signal.
 - Mock genuinely external or nondeterministic seams. If internal logic requires mocking, extract and test a pure core.
 - Every asynchronous production API needs an awaitable completion seam; tests must own and join spawned work.
-- Prove a new regression test fails without the fix: remove the fix, watch it go red, restore it. A test that passes either way is not coverage, and it reads as coverage forever.
+- Prove a new regression test fails without the fix: remove the fix, watch it go red, restore it. A test that passes either way is not coverage, and it reads as coverage forever. `scripts/regression-mutation-check.sh` replays committed proofs of this kind.
+- A filtered run that executes zero tests is not evidence. `scripts/cargo-reliable.sh test` exits 66 for it; for other runners, confirm the selected count is nonzero.
 
 ## Skills And Progressive Context
 
@@ -85,7 +89,9 @@ Fetch the relevant slice of context instead of loading the whole company.
 - **Read when changing voice input or FluidVoice/FreeFlow integration:** `config/FREEFLOW_COMPANY_OS.md`.
 - **Read when changing evaluation or meta-harness behavior:** `docs/EVAL_AND_META_HARNESS.md`.
 - **Read when adding or changing a decision engine behind `company_decision_solve`:** `docs/company-os/decision-engine.md`.
+- **Read when changing the living world (prompt-built definitions, `company_world_*` tools, the World page):** `docs/company-os/LIVING_WORLD.md`.
 - **Read when adding a Company OS route family, a `company_*` tool, an `hsm_console` boot hook, or a root Cargo feature:** `docs/company-os/PLUGIN_RING.md`. Product families are Cargo features behind `full`; the core chain never merges a family module directly.
+- **Read when changing token counting or a token budget:** `docs/company-os/TOKEN_COUNTING.md`. Count through `hsm_agent_context::TokenCounter`; do not hand-roll `len() / 4`.
 - **Read when investigating agent quality, latency, cost, or reliability:** `docs/company-os/agent-quality-observability-product.md`, `docs/company-os/trace-to-skill-promotion-contract.md`, and `docs/company-os/eval-pack-and-scoring-contract.md`.
 - **Read when working on the Agent OS principal-architect program:** `docs/agent-os-program/OPERATING_SUMMARY.md`.
 - **Read when changing the hosted handbook:** `docs-site/README.md`, `docs-site/sync-manifest.json`, and `docs-site/sync-docs.mjs`.
@@ -97,6 +103,7 @@ Fetch the relevant slice of context instead of loading the whole company.
 - Closed dependency targets remain satisfied historical prerequisites. Use governed `repair --json` to refresh the merge anchor.
 - Use `node scripts/verify-beads-ranking-consistency.mjs` for corrected doctor/ranking diagnostics.
 - Run `node scripts/beads-verification-gates.mjs drift <bead-id>` for drift and `record|capacity|claim-check` for evidence gates. Baseline updates are deliberate reviewed actions.
+- When an epic comes from a plan document, run `node scripts/beads-verification-gates.mjs transfer <epic-id> --plan <path>` before implementation and before closing the epic. Anchor rules: `docs/company-os/GOVERNED_BEADS_OPERATIONS.md`.
 
 ## Shared Working Tree
 

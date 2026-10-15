@@ -51,6 +51,204 @@ fn flow_uuid(flow: &Value, key: &str) -> Option<Uuid> {
         .and_then(|value| Uuid::parse_str(value.trim()).ok())
 }
 
+/// Run identity the request has already proven before effect preparation.
+///
+/// Review R10: approval admission reads a run's untrusted-input taint by run
+/// id, and that id used to come from the caller's `flow`. A tainted run could
+/// name another (clean) run, or omit the id, and consume an approval decided
+/// before the taint. The run is now derived server-side from these sources;
+/// a caller-supplied `flow.run_id` is only accepted when it names that run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AuthenticatedRunEvidence {
+    /// The run of a signature-, liveness- and action-receipt-verified run
+    /// capability grant (`VerifiedBoundMcpContext`).
+    pub run_capability_grant: Option<Uuid>,
+    /// The run of a verified, fence-active worker lease assertion.
+    pub worker_lease: Option<Uuid>,
+}
+
+impl AuthenticatedRunEvidence {
+    pub(crate) fn from_request(
+        company_id: Uuid,
+        bound: Option<&super::run_capability_actions::VerifiedBoundMcpContext>,
+        worker_lease: Option<&super::run_capability_grant::WorkerLeaseAssertion>,
+    ) -> Result<Self, HttpError> {
+        if bound.is_some_and(|bound| bound.company_id != company_id) {
+            return Err(run_binding_refused(
+                "run_grant_company_mismatch",
+                "the run capability grant belongs to another company",
+                None,
+            ));
+        }
+        if worker_lease.is_some_and(|claims| {
+            !super::run_capability_grant::worker_lease_assertion_matches_company(claims, company_id)
+        }) {
+            return Err(run_binding_refused(
+                "worker_lease_owner_mismatch",
+                "the worker lease assertion belongs to another company",
+                None,
+            ));
+        }
+        Ok(Self {
+            run_capability_grant: bound.map(|bound| bound.run_id),
+            worker_lease: worker_lease.map(|claims| claims.run_id),
+        })
+    }
+}
+
+/// The run an effect belongs to and how the server established it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RunBinding {
+    pub run_id: Option<Uuid>,
+    pub source: &'static str,
+}
+
+fn run_binding_refused(code: &'static str, error: &str, claimed: Option<Uuid>) -> HttpError {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": error,
+            "code": code,
+            "claimed_run_id": claimed,
+            "executed": false,
+        })),
+    )
+}
+
+/// Derive the authenticated run for one effect inside the authority
+/// transaction, in this order:
+///
+/// * a verified run capability grant names exactly one run;
+/// * else a verified worker lease names exactly one run;
+/// * else a company-agent principal acts within its own live runs. A claimed
+///   `flow.run_id` must be one of them; with no claim, the live run that first
+///   read untrusted content is chosen, so an omitted id cannot dodge the taint
+///   rule;
+/// * else (a person, the platform operator) there is no run, and a claimed run
+///   id cannot be authenticated and is refused.
+async fn authenticated_run_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    governance: &Value,
+    caller_flow: &Value,
+    evidence: AuthenticatedRunEvidence,
+) -> Result<RunBinding, HttpError> {
+    let claimed = flow_uuid(caller_flow, "run_id");
+    if caller_flow
+        .get("run_id")
+        .is_some_and(|value| !value.is_null())
+        && claimed.is_none()
+    {
+        return Err(run_binding_refused(
+            "run_id_invalid",
+            "flow.run_id is not a run id",
+            None,
+        ));
+    }
+    if let (Some(grant_run), Some(lease_run)) =
+        (evidence.run_capability_grant, evidence.worker_lease)
+    {
+        if grant_run != lease_run {
+            return Err(run_binding_refused(
+                "run_id_mismatch",
+                "the run capability grant and the worker lease name different runs",
+                claimed,
+            ));
+        }
+    }
+    let proven = evidence
+        .run_capability_grant
+        .map(|run_id| (run_id, "run_capability_grant"))
+        .or_else(|| evidence.worker_lease.map(|run_id| (run_id, "worker_lease")));
+    if let Some((run_id, source)) = proven {
+        if claimed.is_some_and(|claimed| claimed != run_id) {
+            return Err(run_binding_refused(
+                "run_id_mismatch",
+                "flow.run_id differs from the run this request is authenticated for",
+                claimed,
+            ));
+        }
+        return Ok(RunBinding {
+            run_id: Some(run_id),
+            source,
+        });
+    }
+    let agent_id: Option<Uuid> = match governance
+        .get("principal_token_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+    {
+        Some(token_id) => sqlx::query_scalar(
+            r#"SELECT principal_id FROM company_principal_tokens
+                WHERE company_id=$1 AND id=$2 AND principal_kind='company_agent'"#,
+        )
+        .bind(company_id)
+        .bind(token_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| super::db_err("governed effect run binding", error))?
+        .flatten(),
+        None => None,
+    };
+    let Some(agent_id) = agent_id else {
+        if claimed.is_some() {
+            return Err(run_binding_refused(
+                "run_id_not_authenticated",
+                "this principal does not act within a run; flow.run_id cannot be honoured",
+                claimed,
+            ));
+        }
+        return Ok(RunBinding {
+            run_id: None,
+            source: "principal_without_run",
+        });
+    };
+    // The untrusted-ingest ledger forces RLS; without the tenant context the
+    // taint ordering below would silently see no rows.
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| super::db_err("governed effect run binding", error))?;
+    let live_run: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT run.id
+             FROM agent_runs run
+             LEFT JOIN (
+                 SELECT run_id, min(first_seen_at) AS tainted_at
+                   FROM company_run_untrusted_ingest
+                  WHERE company_id = $1
+                  GROUP BY run_id
+             ) taint ON taint.run_id = run.id
+            WHERE run.company_id = $1
+              AND run.company_agent_id = $2
+              AND run.status = 'running'
+              AND ($3::uuid IS NULL OR run.id = $3)
+            ORDER BY taint.tainted_at ASC NULLS LAST, run.started_at DESC, run.id
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .bind(claimed)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| super::db_err("governed effect run binding", error))?;
+    match (claimed, live_run) {
+        (Some(_), None) => Err(run_binding_refused(
+            "run_id_mismatch",
+            "flow.run_id is not a live run of the authenticated agent",
+            claimed,
+        )),
+        (_, Some(run_id)) => Ok(RunBinding {
+            run_id: Some(run_id),
+            source: "agent_live_run",
+        }),
+        (None, None) => Ok(RunBinding {
+            run_id: None,
+            source: "agent_without_live_run",
+        }),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn admit_external_effect_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -61,6 +259,7 @@ async fn admit_external_effect_tx(
     input_digest: &str,
     args: &Value,
     caller_flow: &Value,
+    run_id: Option<Uuid>,
 ) -> Result<ExternalEffectApproval, HttpError> {
     let approval_key = external_effect_approval_key(company_id, tool_key, input_digest);
     let shown_args: String = super::work_package_governance::redact_value(args)
@@ -73,7 +272,7 @@ async fn admit_external_effect_tx(
         tx,
         company_id,
         actor,
-        flow_uuid(caller_flow, "run_id"),
+        run_id,
         flow_uuid(caller_flow, "task_id"),
         &approval_key,
         tool_key,
@@ -230,6 +429,7 @@ pub(crate) async fn prepare_catalog_effect(
     tool_key: &str,
     args: &Value,
     caller_flow: &Value,
+    run_evidence: AuthenticatedRunEvidence,
     required_scope: &str,
     effect_class: &str,
     descriptor_digest: &str,
@@ -248,6 +448,8 @@ pub(crate) async fn prepare_catalog_effect(
         required_scope,
     )
     .await?;
+    let run_binding =
+        authenticated_run_tx(&mut tx, company_id, &governance, caller_flow, run_evidence).await?;
 
     // This re-read is part of the authority transaction. A discovery result or
     // earlier catalog lookup is diagnostic only and cannot authorize dispatch.
@@ -380,6 +582,7 @@ pub(crate) async fn prepare_catalog_effect(
             &input_digest,
             args,
             caller_flow,
+            run_binding.run_id,
         )
         .await?
         {
@@ -402,6 +605,15 @@ pub(crate) async fn prepare_catalog_effect(
         flow = json!({"caller_flow": flow});
     }
     flow["governance"] = governance.clone();
+    // The stored run id is the server-derived one, never the caller's claim.
+    match run_binding.run_id {
+        Some(run_id) => flow["run_id"] = json!(run_id),
+        None => {
+            if let Some(object) = flow.as_object_mut() {
+                object.remove("run_id");
+            }
+        }
+    }
     flow["governed_effect"] = json!({
         "schema": "hsm.company_os.governed_effect.prepared.v1",
         "state": "prepared",
@@ -411,6 +623,8 @@ pub(crate) async fn prepare_catalog_effect(
         "descriptor_digest": descriptor_digest.clone(),
         "prepared_at": chrono::Utc::now().to_rfc3339(),
         "human_approval": human_approval,
+        "run_id": run_binding.run_id,
+        "run_binding": run_binding.source,
     });
 
     let inserted: Option<Uuid> = sqlx::query_scalar(
@@ -519,9 +733,15 @@ pub(crate) async fn bind_existing_catalog_effect_tx(
         &catalog_digest,
         descriptor_digest,
     ));
+    // Merge rather than replace: fields an earlier preparation recorded, such
+    // as the server-derived `run_id` and its `run_binding`, must survive a
+    // resume. A paused row never had them; it stays unbound.
     let updated = sqlx::query(
         r#"UPDATE company_tool_executions
-              SET flow=jsonb_set(flow,'{governed_effect}',$3::jsonb,true),updated_at=NOW()
+              SET flow=jsonb_set(
+                    flow,'{governed_effect}',
+                    COALESCE(flow->'governed_effect','{}'::jsonb)||$3::jsonb,true),
+                  updated_at=NOW()
             WHERE id=$1 AND company_id=$2 AND status IN ('paused_auth','paused_approval','running')"#,
     )
     .bind(execution_id)

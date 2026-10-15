@@ -222,6 +222,7 @@ async fn scorer_catalog() -> Json<Value> {
                 "purpose": "Did the agent pick the right tools (and not invent tool keys)?",
                 "kpis": {
                     "tool_sequence_contains": "list[str]",
+                    "tool_trajectory": "{steps: [{id?, tool, after?: [step id], optional?: bool}], forbidden?: list[str]} (optional)",
                     "no_hallucinated_tool_key": "bool"
                 }
             },
@@ -867,6 +868,7 @@ async fn list_kill_criteria(
     .await
     .map_err(map_db_err)?;
 
+    let firing_count = rows.iter().filter(|r| r.firing).count();
     let items: Vec<Value> = rows
         .into_iter()
         .map(|r| {
@@ -889,7 +891,7 @@ async fn list_kill_criteria(
         .collect();
     Ok(Json(json!({
         "criteria": items,
-        "firing_count": serde_json::Value::Null,
+        "firing_count": firing_count,
     })))
 }
 
@@ -1446,7 +1448,7 @@ mod verifier_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn eval_review_api_rejects_a_forged_operator_and_self_review(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('eval-verifier-auth','Eval Verifier Auth') RETURNING id",
@@ -1575,7 +1577,7 @@ mod verifier_tests {
             .expect("dataset hash")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn dataset_content_hash_pins_enabled_pack_content(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('dataset-hash-pin','Dataset Hash Pin') RETURNING id",
@@ -1710,7 +1712,7 @@ mod verifier_tests {
     /// Kill criteria were pre-registered, evaluated by one shell script that
     /// printed a warning, and read by no gate. An absolute standard nothing
     /// consults is a dashboard field, not a standard.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_firing_criterion_is_surfaced_to_the_gates_and_to_the_tick(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('kc-enforced','KC Enforced') RETURNING id",
@@ -1756,7 +1758,7 @@ mod verifier_tests {
         assert!(with_firing >= 1, "the tick must see the breach");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn kill_criteria_windows_are_scoped_to_the_current_dataset(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('kc-dataset-scope','KC Dataset Scope') RETURNING id",
@@ -1817,7 +1819,7 @@ mod verifier_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn promotion_gate_rejects_cross_dataset_comparisons(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('promo-dataset-scope','Promo Dataset Scope') RETURNING id",

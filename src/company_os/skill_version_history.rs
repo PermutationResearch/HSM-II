@@ -127,7 +127,7 @@ mod tests {
         .expect("seed skill")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn every_write_to_a_skill_leaves_a_version_row(pool: PgPool) {
         let company_id = company(&pool, "skill-versions-history").await;
         let skill_id = skill(&pool, company_id, "history").await;
@@ -195,7 +195,7 @@ mod tests {
         assert!(before.is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn version_rows_are_append_only(pool: PgPool) {
         let company_id = company(&pool, "skill-versions-append-only").await;
         let skill_id = skill(&pool, company_id, "append-only").await;
@@ -213,7 +213,7 @@ mod tests {
         assert!(error.to_string().contains("append-only"), "{error}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn retained_bodies_are_immutable_and_tenant_scoped(pool: PgPool) {
         let first = company(&pool, "skill-body-first").await;
         let second = company(&pool, "skill-body-second").await;

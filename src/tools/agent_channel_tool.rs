@@ -577,7 +577,7 @@ mod tests {
             .any(|p| p == "database:write"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn named_channel_send_read_roster_round_trip(pool: PgPool) {
         let scope = company(&pool).await;
         let alice = tool(&pool, "alice", &scope);
@@ -615,7 +615,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn direct_messages_are_private_to_the_two_principals(pool: PgPool) {
         let scope = company(&pool).await;
         let alice = tool(&pool, "alice", &scope);
@@ -654,7 +654,7 @@ mod tests {
     /// surface a model actually drives, and pins the *per-run* shape too: the
     /// operator's surrounding prose must survive, or redaction would be
     /// destroying context instead of scrubbing a token.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_pasted_credential_is_redacted_before_it_is_persisted(pool: PgPool) {
         let scope = company(&pool).await;
         let company_id = scope.company_id;
@@ -711,7 +711,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn broadcast_requires_the_explicit_capability(pool: PgPool) {
         let scope = company(&pool).await;
         let plain = tool(&pool, "worker-1", &scope);
@@ -728,7 +728,7 @@ mod tests {
         assert!(sent.success, "{:?}", sent.error);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn knowing_a_named_channel_does_not_self_grant_membership(pool: PgPool) {
         let scope = company(&pool).await;
         let alice = tool(&pool, "alice", &scope);
@@ -763,7 +763,7 @@ mod tests {
         assert_eq!(membership, 0, "lookup must not enroll the caller");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn model_scope_fields_cannot_override_constructor_scope(pool: PgPool) {
         let scope_a = company(&pool).await;
         let scope_b = company(&pool).await;
@@ -802,7 +802,7 @@ mod tests {
         assert!(parse(&other)["messages"].as_array().unwrap().is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn task_thread_carries_bead_scope_and_idempotent_resend(pool: PgPool) {
         let scope = company(&pool).await;
         let alice = tool(&pool, "alice", &scope);
@@ -848,7 +848,7 @@ mod tests {
     /// Request/reply round trip: the message_id a send returns is the
     /// correlation id, and await_reply resolves as soon as a peer answers it —
     /// including an answer that lands only after the await has started polling.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn await_reply_resolves_when_the_peer_answers(pool: PgPool) {
         let scope = company(&pool).await;
         let alice = tool(&pool, "alice", &scope);
@@ -894,7 +894,7 @@ mod tests {
 
     /// An unanswered await must end at the deadline AND leave a durable
     /// governance receipt — silence is a ledger fact, not a lost future.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_unanswered_await_times_out_with_a_durable_receipt(pool: PgPool) {
         let scope = company(&pool).await;
         let alice = tool(&pool, "alice", &scope);
@@ -933,7 +933,7 @@ mod tests {
 
     /// Awaiting on a channel the caller is not a member of is refused by the
     /// same access rule as read — a correlation id is not a capability.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_non_member_cannot_await_on_someone_elses_channel(pool: PgPool) {
         let scope = company(&pool).await;
         let alice = tool(&pool, "alice", &scope);

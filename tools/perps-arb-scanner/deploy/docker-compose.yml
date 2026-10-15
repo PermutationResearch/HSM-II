@@ -36,7 +36,7 @@ services:
 
   chain:
     build:
-      context: ../../../website-clones/robinhoodtrenches-clone
+      context: ../../../web/market-desk
       dockerfile: ../../tools/perps-arb-scanner/deploy/Dockerfile.chain
     restart: unless-stopped
     network_mode: "service:radar"

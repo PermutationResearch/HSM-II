@@ -1,0 +1,32 @@
+# Cloudflare Worker + Durable Object for the Company OS Pi Durable agent.
+# Deploy runbook: README.md "Deploy". Secrets are set with `wrangler secret put`,
+# never written here.
+name = "companyos-pi-durable"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[durable_objects.bindings]]
+name = "PI_AGENT"
+class_name = "PiAgent"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PiAgent"]
+
+# Dynamic Worker Loader: runs approved self-modifications in isolates with no
+# bindings and no network (globalOutbound: null).
+[[worker_loaders]]
+binding = "LOADER"
+
+[vars]
+# Historical operator agents are opt-in; new company bots use /wake.
+ALLOW_LEGACY_OPERATOR_AGENTS = "false"
+AGENT_NAME = "Pi"
+MODEL_PROVIDER = "anthropic"
+MODEL_ID = "claude-opus-5-5"
+COMPACTOR_MODEL_ID = "claude-sonnet-5-5"
+# Company OS API origin, e.g. https://companyos.example.com (empty: governed tools disabled).
+COMPANY_OS_API_BASE = ""
+# World steward: milliseconds between sweeps of the living-world ledger (minimum 1000, default 60000).
+WORLD_STEWARD_INTERVAL_MS = "60000"

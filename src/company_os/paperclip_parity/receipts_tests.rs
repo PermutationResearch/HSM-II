@@ -58,7 +58,7 @@ async fn principal_headers(pool: &PgPool, company_id: Uuid) -> HeaderMap {
     headers
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unified_receipts_mask_every_pending_run_payload(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('receipt-pending-mask','Receipt pending mask') RETURNING id",
@@ -178,6 +178,27 @@ async fn insert_terminal_receipt(
     previous_hash: &str,
     force_hash: Option<&str>,
 ) -> Uuid {
+    insert_terminal_receipt_at(
+        pool,
+        company_id,
+        task_id,
+        sequence,
+        previous_hash,
+        force_hash,
+        chrono::Utc::now(),
+    )
+    .await
+}
+
+async fn insert_terminal_receipt_at(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    sequence: i64,
+    previous_hash: &str,
+    force_hash: Option<&str>,
+    created_at: chrono::DateTime<chrono::Utc>,
+) -> Uuid {
     let id = Uuid::new_v4();
     let payload = json!({"schema":"company_os.terminal_receipt.v2","test":sequence});
     let computed: String = sqlx::query_scalar(
@@ -196,8 +217,8 @@ async fn insert_terminal_receipt(
     sqlx::query(
         r#"INSERT INTO company_terminal_receipts(
                id,company_id,sequence,task_id,run_id,terminal_generation,
-               terminal_state,receipt_kind,previous_hash,receipt_hash,payload
-           ) VALUES($1,$2,$3,$4,NULL,0,'done','terminal_settled',$5,$6,$7)"#,
+               terminal_state,receipt_kind,previous_hash,receipt_hash,payload,created_at
+           ) VALUES($1,$2,$3,$4,NULL,0,'done','terminal_settled',$5,$6,$7,$8)"#,
     )
     .bind(id)
     .bind(company_id)
@@ -206,6 +227,7 @@ async fn insert_terminal_receipt(
     .bind(previous_hash)
     .bind(receipt_hash)
     .bind(sqlx::types::Json(payload))
+    .bind(created_at)
     .execute(pool)
     .await
     .expect("insert terminal receipt");
@@ -224,7 +246,7 @@ async fn insert_terminal_receipt(
     id
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn receipt_show_and_verify_use_company_scoped_authoritative_terminal_evidence(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('receipt-verify-a','Receipt verify A') RETURNING id",
@@ -299,7 +321,7 @@ async fn receipt_show_and_verify_use_company_scoped_authoritative_terminal_evide
     assert_eq!(cross_company.0, StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn receipt_verify_reports_unsupported_families_and_detects_bad_terminal_hashes(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('receipt-verify-contract','Receipt verify contract') RETURNING id",
@@ -360,4 +382,86 @@ async fn receipt_verify_reports_unsupported_families_and_detects_bad_terminal_ha
     assert_eq!(invalid["verified"], false);
     assert_eq!(invalid["evidence"]["hash_matches"], false);
     assert_eq!(invalid["evidence"]["company_chain"]["valid"], false);
+}
+
+/// Regression: the unified timeline used to sort by comparing each item's `ts` field as a
+/// plain string, but the `governance` family's `ts` comes from a Postgres `created_at::text`
+/// cast (space-separated, e.g. "2024-06-01 23:00:00+00") while the `terminal` family embeds a
+/// `chrono::DateTime<Utc>` directly (RFC 3339, "T"-separated, e.g. "2024-06-01T00:05:00+00:00").
+/// Because `' ' < 'T'` in ASCII, any terminal-family timestamp sorted lexicographically ahead
+/// of any governance-family timestamp on the same calendar day, regardless of which one was
+/// actually more recent. This seeds a governance event late in the day and a terminal receipt
+/// early the same day -- the governance event is the more recent of the two -- and asserts the
+/// unified timeline (most-recent-first) puts it first.
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn unified_receipts_order_survives_mixed_ts_string_formats_on_the_same_day(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('receipt-ts-format-order','Receipt ts format order') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'ts format order task',1) RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let day_start = chrono::Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight is a valid time")
+        .and_utc();
+    // Same calendar day as the terminal receipt below, but 23h later in the day -- the more
+    // recent of the two.
+    let governance_ts = day_start + chrono::Duration::hours(23);
+    let governance_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,created_at)
+           VALUES($1,'test','observed','task',$2,'{}',$3) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .bind(governance_ts)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Same calendar day, but early in the day -- the earlier of the two.
+    let terminal_ts = day_start + chrono::Duration::minutes(5);
+    let terminal_id = insert_terminal_receipt_at(
+        &pool,
+        company_id,
+        task_id,
+        1,
+        &"0".repeat(64),
+        None,
+        terminal_ts,
+    )
+    .await;
+
+    let headers = principal_headers(&pool, company_id).await;
+    let state = ConsoleState::new("/tmp/hsm-receipt-ts-format-order".into(), Some(pool));
+    let response = receipts(State(state), Path(company_id), headers)
+        .await
+        .expect("load unified receipts")
+        .0;
+    let items = response["receipts"].as_array().expect("receipt array");
+
+    let governance_index = items
+        .iter()
+        .position(|item| item["id"] == format!("governance:{governance_id}"))
+        .expect("governance item present");
+    let terminal_index = items
+        .iter()
+        .position(|item| item["id"] == format!("terminal:{terminal_id}"))
+        .expect("terminal item present");
+    assert!(
+        governance_index < terminal_index,
+        "the governance event (23:00) is more recent than the terminal receipt (00:05) on the \
+         same day and must sort first in a most-recent-first timeline, regardless of the two \
+         families' different `ts` string formats: governance_index={governance_index}, \
+         terminal_index={terminal_index}"
+    );
 }

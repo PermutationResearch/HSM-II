@@ -162,7 +162,7 @@ async fn rejected_exploration_header(
     .expect_err("invalid propensity evidence must fail closed")
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exploration_header_rejects_malformed_normalization_and_zero_selected_support(
     pool: PgPool,
 ) {
@@ -245,7 +245,7 @@ async fn exploration_header_rejects_malformed_normalization_and_zero_selected_su
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn temporary_relation_cannot_hide_a_sealed_public_slate(pool: PgPool) {
     let (company_id, selected_task_id, other_task_id, decision_id) =
         selection_fixture(&pool, "flywheel-slate-temp-seal").await;
@@ -318,7 +318,7 @@ async fn temporary_relation_cannot_hide_a_sealed_public_slate(pool: PgPool) {
     attack.rollback().await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn temporary_candidates_cannot_forge_a_public_slate_header(pool: PgPool) {
     let (company_id, selected_task_id, _other_task_id, decision_id) =
         selection_fixture(&pool, "flywheel-slate-temp-candidates").await;
@@ -372,7 +372,7 @@ async fn temporary_candidates_cannot_forge_a_public_slate_header(pool: PgPool) {
     attack.rollback().await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exploration_header_rejects_incomplete_feature_and_unbound_context(pool: PgPool) {
     let (company_id, selected_task_id, other_task_id, decision_id) =
         selection_fixture(&pool, "flywheel-exploration-feature-context").await;
@@ -464,7 +464,7 @@ async fn exploration_header_rejects_incomplete_feature_and_unbound_context(pool:
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn randomized_exploration_recomputes_bound_draw_and_selected_bucket(pool: PgPool) {
     let (company_id, selected_task_id, other_task_id, decision_id) =
         selection_fixture(&pool, "flywheel-exploration-rng-binding").await;

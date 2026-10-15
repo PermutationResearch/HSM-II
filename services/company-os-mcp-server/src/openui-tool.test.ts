@@ -35,6 +35,8 @@ test("OpenUI MCP rejects tenant escape, operator operations, oversized bytes, an
     {operation:"compile",source,company_id:run,confirm:true},
     {operation:"submit",surface_id:run,confirm:true},
     {operation:"compile",source:"é".repeat(131073),confirm:true},
+    {operation:"publish",source,title:"x".repeat(161),run_id:run,idempotency_key:"once",confirm:true},
+    {operation:"publish",source,title:"é".repeat(81),run_id:run,idempotency_key:"once",confirm:true},
     {operation:"publish",source,title:"Hello",idempotency_key:"once",confirm:true},
     {operation:"publish",source,title:"Hello",run_id:run,confirm:true},
   ]) await assert.rejects(async()=>tool.handler(input));

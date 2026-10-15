@@ -8,6 +8,8 @@ import { declaredBodyTooLarge, readBoundedUtf8Body } from "@/app/lib/integration
 import { bindChatPrincipal, rateLimitFromRequest } from "@/app/lib/strict-security";
 import { EFFECTCRAFT_PLAN_PROMPT, parseEffectcraftPlan } from "@/app/lib/effectcraft-plan";
 
+import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
+
 export const maxDuration = 60;
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse();
@@ -15,11 +17,11 @@ export async function POST(req: NextRequest) {
   if (!(await rateLimitFromRequest(req, "effectcraft-plan")).ok) return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   const body = await readBoundedUtf8Body(req.body, 24 * 1024);
   if (!body.ok) return NextResponse.json({ error: "Request too large" }, { status: 413 });
-  let input: unknown;
+  let input: JsonValue;
   try { input = JSON.parse(body.text); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
-  if (!input || typeof input !== "object") return NextResponse.json({ error: "Invalid request" }, { status: 400 });
-  const { companyId, request, brief } = input as Record<string, unknown>;
-  if (typeof companyId !== "string" || typeof request !== "string" || !request.trim() || request.length > 2000 || typeof brief !== "string" || brief.length > 12000) return NextResponse.json({ error: "A company and a request are required; shorten the request or brief." }, { status: 400 });
+  if (!isRecordValue(input)) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  const { companyId, request, brief } = input;
+  if (!isStringValue(companyId) || !isStringValue(request) || !request.trim() || request.length > 2000 || !isStringValue(brief) || brief.length > 12000) return NextResponse.json({ error: "A company and a request are required; shorten the request or brief." }, { status: 400 });
   const binding = bindChatPrincipal(await resolveCompanyPrincipalSession(req), companyId);
   if (!binding.ok) return NextResponse.json({ error: binding.message }, { status: binding.status });
   try {

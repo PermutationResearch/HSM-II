@@ -1901,7 +1901,7 @@ mod tests {
         assert!(SubagentRole::parse("manager").is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn prepare_creates_child_task_and_is_idempotent(pool: PgPool) {
         let company_id = company(&pool, "subagent-prepare").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;
@@ -1965,7 +1965,7 @@ mod tests {
         assert_eq!(events, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn required_approval_is_exact_actor_bound_and_non_replayable(pool: PgPool) {
         let company_id = company(&pool, "subagent-approval").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;
@@ -2086,7 +2086,7 @@ mod tests {
         assert_eq!(receipt_approval, Some(approval_id));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn prepare_refuses_finished_or_foreign_parent(pool: PgPool) {
         let company_id = company(&pool, "subagent-refusals").await;
         let other_company = company(&pool, "subagent-refusals-other").await;
@@ -2130,7 +2130,7 @@ mod tests {
         assert!(error.contains("different company"), "{error}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn lifecycle_binds_exactly_and_settles_on_finished_child(pool: PgPool) {
         let company_id = company(&pool, "subagent-lifecycle").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;
@@ -2277,7 +2277,7 @@ mod tests {
         assert_eq!(payload["grant_receipt_id"], json!(grant_receipt_id));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn settlement_fails_closed_without_valid_latest_child_grant_receipt(pool: PgPool) {
         let company_id = company(&pool, "subagent-settlement-evidence").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;
@@ -2370,7 +2370,7 @@ mod tests {
         assert_eq!(terminal_events, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reconciliation_isolates_unreceipted_children_and_records_refusal_once(pool: PgPool) {
         let company_id = company(&pool, "subagent-reconcile-isolation").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;
@@ -2384,7 +2384,7 @@ mod tests {
                 SubagentRole::Reviewer,
                 directive,
                 "operator",
-                Some(directive),
+                None,
                 &SubagentSpawnLimits::default(),
             )
             .await
@@ -2473,7 +2473,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn tree_spend_budget_blocks_new_spawns(pool: PgPool) {
         let company_id = company(&pool, "subagent-tree-spend").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;
@@ -2547,7 +2547,7 @@ mod tests {
         .expect("uncapped tree spawns");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn spawn_ledger_identity_is_immutable_and_append_only(pool: PgPool) {
         let company_id = company(&pool, "subagent-ledger-guard").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;
@@ -2622,7 +2622,7 @@ mod tests {
             .expect("lifecycle transition still permitted");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn worker_claim_recovers_exact_identity_across_states(pool: PgPool) {
         let company_id = company(&pool, "subagent-worker-claim").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;
@@ -2704,7 +2704,7 @@ mod tests {
         assert!(error.contains("cannot be dispatched again"), "{error}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn depth_and_tree_budget_are_enforced(pool: PgPool) {
         let company_id = company(&pool, "subagent-budget").await;
         let parent_task = task(&pool, company_id, "parent", 1).await;

@@ -23,3 +23,6 @@ chrono = { version = "0.4", features = ["serde"] }
 [dev-dependencies]
 tokio-test = "0.4"
 mockito = "1.0"
+
+[lints]
+workspace = true

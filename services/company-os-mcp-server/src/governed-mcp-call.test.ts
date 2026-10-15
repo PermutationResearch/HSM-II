@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { CompanyOsMcpClient } from "./client.js";
 import { withGovernedMcpCall } from "./governed-mcp-call.js";
+import { COMPANY_OS_MCP_TOOL_RISK } from "./tool-definitions.js";
 import { writeRunGrantFile } from "./run-grant-file.js";
 
 const companyId = "083b7e62-ff0b-47aa-9c89-bf9e09ffd883";
@@ -31,7 +32,7 @@ test("Papercut capture fits the signed run ceiling without lowering remediation 
   });
   const client = new CompanyOsMcpClient({ apiBase: "http://127.0.0.1:3847", defaultCompanyId: companyId });
   for (const tool of ["company_os_papercut", "company_os_resolve_papercut", "company_os_promote_papercut"]) {
-    await withGovernedMcpCall(client, tool, {}, "governed", async () => "ok");
+    await withGovernedMcpCall(client, tool, {}, "governed", async () => "ok", COMPANY_OS_MCP_TOOL_RISK[tool]);
   }
   assert.deepEqual(risks, [0.6, 0.7, 0.7]);
 });
@@ -79,4 +80,39 @@ test("a governed MCP call presents the renewed grant once the session renews it"
     assert.equal(request.body.grant_payload, "renewed-payload");
     assert.equal(request.body.grant_signature, "renewed-signature");
   }
+});
+
+test("a governed MCP call declares the tool's risk, defaulting to 0.7", async (t) => {
+  const saved = { ...process.env };
+  t.after(() => {
+    process.env = saved;
+  });
+  Object.assign(process.env, {
+    HSM_COMPANY_OS_MCP_RUN_GRANT: "admission-payload",
+    HSM_COMPANY_OS_MCP_RUN_GRANT_SIGNATURE: "admission-signature",
+    COMPANY_OS_BROKER_RUN_ID: runId,
+    HSM_COMPANY_ID: companyId,
+  });
+  delete process.env.HSM_COMPANY_OS_RUN_GRANT_FILE;
+  const risks: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (input: URL | string, init: RequestInit = {}) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/authorize")) risks.push(body.risk_score);
+    const value = path.endsWith("/authorize")
+      ? { decision: "allow", binding_digest: "sha256:" + "b".repeat(64) }
+      : { settled: true };
+    return new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://127.0.0.1:3847",
+    bearerToken: "test-host-transport",
+    defaultCompanyId: companyId,
+  });
+
+  await withGovernedMcpCall(client, "company_os_world_propose", {}, "governed", async () => "ok", 0.5);
+  await withGovernedMcpCall(client, "company_os_create_task", {}, "governed", async () => "ok");
+  await withGovernedMcpCall(client, "company_os_world_inspect", {}, "read_only", async () => "ok", 0.5);
+
+  assert.deepEqual(risks, [0.5, 0.7, 0], "declared, default governed, and read-only risks");
 });

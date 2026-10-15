@@ -90,7 +90,7 @@ mod tests {
         .expect("seed company")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_manifest_is_recorded_with_its_omissions_and_digest(pool: PgPool) {
         let company_id = company(&pool, "manifest-ledger-record").await;
         let manifest = company_task_llm_context_manifest_with_sections(
@@ -132,7 +132,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn manifests_are_append_only(pool: PgPool) {
         let company_id = company(&pool, "manifest-ledger-append-only").await;
         let manifest = company_task_llm_context_manifest_with_sections(

@@ -405,7 +405,6 @@ npm run start:http
 
 Put the bridge behind an HTTPS reverse proxy before giving the URL to Grok.
 
-
 Default allowlist, read-only (16 tools, from `src/remote-mcp-config.ts`):
 
 ```text

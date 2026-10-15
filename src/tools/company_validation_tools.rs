@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use super::{Tool, ToolOutput};
 use crate::tools::company_os_tools::resolve_company_id_param;
+use crate::tools::company_tool_http::response_text_limited;
 
 pub const TOOL_VALIDATION_CLAIM: &str = "company_validation_claim";
 pub const TOOL_VALIDATION_HEARTBEAT: &str = "company_validation_heartbeat";
@@ -84,8 +85,12 @@ async fn governed_call(
     match apply_auth(req, params).send().await {
         Ok(resp) => {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            let text: String = text.chars().take(MAX_BODY_BYTES).collect();
+            let text = match response_text_limited(resp, MAX_BODY_BYTES).await {
+                Ok(text) => text,
+                Err(error) => {
+                    return ToolOutput::error(format!("{tool_name} response read failed: {error}"));
+                }
+            };
             let parsed: Value = serde_json::from_str(&text).unwrap_or(json!({ "raw": text }));
             // 409 Busy is a meaningful coordination outcome, not a hard error.
             if status.as_u16() == 409 {

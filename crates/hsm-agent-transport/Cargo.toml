@@ -24,3 +24,6 @@ tower = { version = "0.5", features = ["retry", "util"] }
 hsm-agent-runtime = { path = "../hsm-agent-runtime" }
 hsm-agent-tools = { path = "../hsm-agent-tools", features = ["schema"] }
 tokio = { version = "1.36", features = ["full", "test-util"] }
+
+[lints]
+workspace = true

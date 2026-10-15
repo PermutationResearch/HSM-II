@@ -1,30 +1,8 @@
 import React from 'react';
 import { defineComponent } from '@openuidev/react-lang';
-import { z } from 'zod/v4';
+import { catalogByName } from './catalog.mjs';
 
 const h = React.createElement;
-const text = z.string().min(1).max(8000);
-const id = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/);
-const point = z.object({
-  id, label: z.string().min(1).max(80),
-  x: z.number().finite().min(-100).max(100),
-  y: z.number().finite().min(-100).max(100),
-  z: z.number().finite().min(-100).max(100),
-}).strict();
-const edge = z.object({from: id, to: id}).strict();
-const props = z.object({
-  title: text,
-  points: z.array(point).min(2).max(40),
-  edges: z.array(edge).min(1).max(100),
-  caption: text,
-}).strict().superRefine((value, context) => {
-  const names = new Set(value.points.map(item => item.id));
-  if (names.size !== value.points.length) context.addIssue({code: 'custom', message: 'Duplicate point'});
-  if (value.edges.some(link => !names.has(link.from) || !names.has(link.to) || link.from === link.to)) {
-    context.addIssue({code: 'custom', message: 'Invalid edge'});
-  }
-});
-
 /** Perspective projection of a bounded wireframe; angles are in degrees. */
 export function projectSpatial(points, yaw, pitch) {
   const extent = Math.max(1, ...points.map(point => Math.hypot(point.x, point.y, point.z)));
@@ -78,9 +56,4 @@ function SpatialExplorerView({props: scene}) {
     h('p', {className: 'oui-caption'}, scene.caption));
 }
 
-export const SpatialExplorer = defineComponent({
-  name: 'SpatialExplorer',
-  description: 'Interactive 3D wireframe diagram with yaw and pitch controls. Define labeled points and edges from known geometry; state whether coordinates are illustrative. No assets, code, or network.',
-  props,
-  component: SpatialExplorerView,
-});
+export const SpatialExplorer = defineComponent({...catalogByName.get('SpatialExplorer'), component: SpatialExplorerView});

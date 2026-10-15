@@ -266,7 +266,7 @@ async fn completion(
         .bind(correlation_outcome).bind(completed_at).execute(pool).await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn later_direct_claim_closes_flywheel_decision_window(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-direct-boundary").await;
     link_bead_to_task(
@@ -335,7 +335,7 @@ async fn later_direct_claim_closes_flywheel_decision_window(pool: PgPool) {
     assert!(!detail.3 && detail.4);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn generic_completions_never_replace_exact_run_and_terminal_receipt_lineage(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-settlement-order").await;
     assert_eq!(
@@ -409,7 +409,7 @@ async fn generic_completions_never_replace_exact_run_and_terminal_receipt_lineag
     assert_eq!(outcomes.missing_censored, 2);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn completion_requires_matching_run_task_and_outcome(pool: PgPool) {
     let (company_id, first_task, state) = company_task(&pool, "dynamics-run-consistency").await;
     let second_task: Uuid = sqlx::query_scalar(
@@ -483,7 +483,7 @@ async fn completion_requires_matching_run_task_and_outcome(pool: PgPool) {
     assert_eq!(outcomes.missing_censored, 2);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exact_terminal_receipt_is_the_only_positive_outcome(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-definitive").await;
     let bead_id = "bead-definitive";
@@ -533,7 +533,7 @@ async fn exact_terminal_receipt_is_the_only_positive_outcome(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn retries_are_exact_attempts_and_settlement_is_not_reused(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-retry").await;
     let bead_id = "bead-retry";
@@ -601,7 +601,7 @@ async fn retries_are_exact_attempts_and_settlement_is_not_reused(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn reconciled_claim_retains_provenance_and_score(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-reconciled").await;
     let bead_id = "bead-reconciled";
@@ -638,7 +638,7 @@ async fn reconciled_claim_retains_provenance_and_score(pool: PgPool) {
     assert!(detail.3 && !detail.4);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn reopened_generation_is_censored_and_never_keeps_old_success(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-reopened").await;
     let bead_id = "bead-reopened";
@@ -684,7 +684,7 @@ async fn reopened_generation_is_censored_and_never_keeps_old_success(pool: PgPoo
     assert!(!detail.3 && detail.4);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn preregistered_half_open_claim_window_has_exact_boundary(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-window").await;
     let bead_id = "bead-window";
@@ -781,7 +781,7 @@ async fn preregistered_half_open_claim_window_has_exact_boundary(pool: PgPool) {
     assert_eq!(lineage_count, 0, "expired handoff is censored analytically");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn break_glass_is_ambiguous_until_exact_close_reconciliation(pool: PgPool) {
     const OWNER_TOKEN_HASH: &str =
         "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
@@ -923,7 +923,7 @@ async fn break_glass_is_ambiguous_until_exact_close_reconciliation(pool: PgPool)
     assert!(reconciled.3 && !reconciled.4);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn observational_run_cannot_consume_guided_claim_lineage(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-observational-run").await;
     assert_eq!(
@@ -968,7 +968,7 @@ async fn observational_run_cannot_consume_guided_claim_lineage(pool: PgPool) {
     assert_eq!(count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn failed_later_direct_claim_does_not_supersede_definitive_guided_claim(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-failed-direct").await;
     assert_eq!(
@@ -1017,7 +1017,7 @@ async fn failed_later_direct_claim_does_not_supersede_definitive_guided_claim(po
     assert_eq!((detail.0.as_str(), detail.2), ("mature", Some(1.0)));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn immutable_settlement_is_as_of_stable_and_projects_once(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-as-of-stable").await;
     let bead_id = "bead-as-of-stable";
@@ -1114,7 +1114,7 @@ async fn immutable_settlement_is_as_of_stable_and_projects_once(pool: PgPool) {
     assert_eq!(historical_again, historical);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn settlement_at_preregistered_horizon_remains_censored(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-late-settlement").await;
     let bead_id = "bead-late-settlement";
@@ -1172,7 +1172,7 @@ async fn settlement_at_preregistered_horizon_remains_censored(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn run_lineage_rejects_cross_company_substitution(pool: PgPool) {
     let (company_a, task_a, state_a) = company_task(&pool, "dynamics-lineage-tenant-a").await;
     let bead_id = "bead-tenant-a";

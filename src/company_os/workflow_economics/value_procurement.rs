@@ -188,9 +188,21 @@ pub fn summarize_procurement(events: &[ProcurementEvent]) -> ProcurementTimeline
         .filter(|event| !superseded.contains(&event.id))
         .collect();
     active.sort_by_key(|event| (event.occurred_at, event.id));
-    let ordering_valid = active
-        .windows(2)
-        .all(|pair| stage_rank(pair[0].stage) <= stage_rank(pair[1].stage));
+    // Signed and Rejected are mutually exclusive terminal outcomes of the same
+    // CommercialApproval branch point and share a stage_rank, so the pairwise
+    // rank check below cannot see a contradiction between them regardless of
+    // which one comes first; treat their coexistence as an ordering violation
+    // outright.
+    let has_contradictory_terminal_outcomes = active
+        .iter()
+        .any(|event| event.stage == ProcurementStage::Signed)
+        && active
+            .iter()
+            .any(|event| event.stage == ProcurementStage::Rejected);
+    let ordering_valid = !has_contradictory_terminal_outcomes
+        && active
+            .windows(2)
+            .all(|pair| stage_rank(pair[0].stage) <= stage_rank(pair[1].stage));
     let elapsed_seconds = if ordering_valid && active.len() >= 2 {
         Some(
             (active.last().unwrap().occurred_at - active.first().unwrap().occurred_at)
@@ -397,7 +409,7 @@ mod tests {
         assert_eq!(timeline.superseded_event_ids, vec![original.id]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn postgres_commercial_ledgers_enforce_tenancy_idempotency_and_evidence_authority(
         pool: sqlx::PgPool,
     ) {

@@ -215,7 +215,7 @@ fn admission(company_id: Uuid, actor: &str) -> super::super::http_api::VerifiedM
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_company_without_a_human_owner_suspends_its_agents(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     let agent_id = seed_agent(&pool, company_id, "model", "worker", Some("claude")).await;
@@ -238,7 +238,107 @@ async fn a_company_without_a_human_owner_suspends_its_agents(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn an_owner_membership_needs_a_live_identity_and_authorized_device(pool: PgPool) {
+    let company_id = seed_company(&pool).await;
+    let model_id = seed_agent(&pool, company_id, "model", "worker", Some("claude")).await;
+    let human_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO human_identities(display_name) VALUES('Owner') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let membership_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_human_memberships
+           (company_id,human_identity_id,role,status,approved_by_principal_kind,approved_by_principal_id)
+           VALUES($1,$2,'owner','active','company_agent',$3) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(human_id)
+    .bind(model_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        Some(Suspension::OversightVacant),
+        "a membership without an authorized device cannot oversee agents"
+    );
+
+    let device_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO human_devices
+           (human_identity_id,display_name,public_key_base64,key_thumbprint)
+           VALUES($1,'Owner device',$2,$3) RETURNING id"#,
+    )
+    .bind(human_id)
+    .bind(format!("{}=", "A".repeat(43)))
+    .bind("a".repeat(64))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let authorization_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_device_authorizations
+           (company_id,membership_id,device_id,approved_by_principal_kind,
+            approved_by_principal_id,approval_source)
+           VALUES($1,$2,$3,'company_agent',$4,'owner_approval') RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(membership_id)
+    .bind(device_id)
+    .bind(model_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        None
+    );
+
+    sqlx::query(
+        "UPDATE company_device_authorizations SET expires_at=now()-interval '1 second' WHERE id=$1",
+    )
+    .bind(authorization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        Some(Suspension::OversightVacant),
+        "an expired device grant cannot provide oversight"
+    );
+    sqlx::query("UPDATE company_device_authorizations SET expires_at=NULL WHERE id=$1")
+        .bind(authorization_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE human_devices SET status='revoked',revoked_at=now() WHERE id=$1")
+        .bind(device_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        Some(Suspension::OversightVacant),
+        "a revoked device cannot provide oversight"
+    );
+    sqlx::query("UPDATE human_devices SET status='active',revoked_at=NULL WHERE id=$1")
+        .bind(device_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE human_identities SET status='suspended' WHERE id=$1")
+        .bind(human_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        suspension(&pool, company_id, &[model_id]).await.unwrap(),
+        Some(Suspension::OversightVacant),
+        "a suspended identity cannot provide oversight"
+    );
+}
+
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_malfunction_flag_suspends_only_its_agent_until_lifted(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     seed_agent(&pool, company_id, "owner", "owner", None).await;
@@ -275,7 +375,7 @@ async fn a_malfunction_flag_suspends_only_its_agent_until_lifted(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn human_principals_are_never_suspended(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     seed_agent(&pool, company_id, "ops", "admin", None).await;
@@ -296,7 +396,7 @@ async fn human_principals_are_never_suspended(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_admin_flags_but_only_an_owner_lifts(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     let owner_id = seed_agent(&pool, company_id, "owner", "owner", None).await;
@@ -373,7 +473,7 @@ async fn an_admin_flags_but_only_an_owner_lifts(pool: PgPool) {
         "a refused lift leaves the agent suspended"
     );
 
-    lift_agent_malfunction(
+    let _ = lift_agent_malfunction(
         State(state.clone()),
         principal_headers(&owner_token, company_id),
         Path((company_id, model_id)),
@@ -397,11 +497,18 @@ async fn an_admin_flags_but_only_an_owner_lifts(pool: PgPool) {
     assert_eq!(lift_receipts, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn only_model_backed_agents_can_be_flagged(pool: PgPool) {
     let company_id = seed_company(&pool).await;
     let owner_id = seed_agent(&pool, company_id, "owner", "owner", None).await;
-    let human_id = seed_agent(&pool, company_id, "analyst", "worker", None).await;
+    // A human worker is declared; a worker merely lacking a runtime is a model.
+    let human_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,principal_kind) VALUES($1,'analyst','worker','human') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let owner_token = seed_token(&pool, company_id, "owner", owner_id).await;
     let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
     let refused = flag_agent_malfunction(
@@ -424,6 +531,50 @@ async fn only_model_backed_agents_can_be_flagged(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(flags, 0);
+}
+
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn a_worker_without_a_runtime_is_a_model_principal(pool: PgPool) {
+    let company_id = seed_company(&pool).await;
+    seed_agent(&pool, company_id, "owner", "owner", None).await;
+    let persona = seed_agent(&pool, company_id, "persona", "worker", None).await;
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        principal_is_model_driven_tx(&mut tx, company_id, "persona")
+            .await
+            .unwrap(),
+        "a missing runtime must not make an agent a human decider"
+    );
+    assert!(!principal_is_model_driven_tx(&mut tx, company_id, "owner")
+        .await
+        .unwrap());
+    let sql_twin: bool =
+        sqlx::query_scalar("SELECT company_principal_is_model_driven($1,'persona')")
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(
+        sql_twin,
+        "the SQL twin must agree with the Rust classification"
+    );
+    sqlx::query(
+        "INSERT INTO company_agent_malfunction_flags(company_id,agent_id,reason,flagged_by) VALUES($1,$2,'loops','owner')",
+    )
+    .bind(company_id)
+    .bind(persona)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            principal_suspension_tx(&mut tx, company_id, "persona")
+                .await
+                .unwrap(),
+            Some(Suspension::MalfunctionFlagged { .. })
+        ),
+        "a runtime-less model agent must be suspendable"
+    );
 }
 
 #[test]

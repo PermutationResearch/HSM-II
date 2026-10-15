@@ -44,7 +44,7 @@ fn episode_transition(
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn durable_records_are_coherent_reviewed_and_inert(pool: PgPool) {
     let company_id = Uuid::new_v4();
     sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'Dynamics test')")
@@ -215,7 +215,7 @@ async fn durable_records_are_coherent_reviewed_and_inert(pool: PgPool) {
             threshold_key: "remaining-requests".into(),
             threshold_version: "v3".into(),
             metric: "provider.quota.remaining".into(),
-            boundary_semantics: json!({"comparator":"lte"}),
+            boundary_semantics: json!({"operator":"<="}),
             observed_value: 1.0,
             boundary_value: 2.0,
             crossing: "crossed_down".into(),
@@ -507,7 +507,7 @@ async fn durable_records_are_coherent_reviewed_and_inert(pool: PgPool) {
     foreign_tx.rollback().await.expect("rollback foreign read");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approved_response_cannot_activate_without_a_separate_effective_policy(pool: PgPool) {
     let company_id = Uuid::new_v4();
     let proposal_id = Uuid::new_v4();

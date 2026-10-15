@@ -319,7 +319,7 @@ fn required_skill_parser_is_bounded_to_declared_skill_refs() {
     assert_eq!(skills, vec!["rust"]);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selector_excludes_blocked_human_and_capability_mismatched_work(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-selector','Flywheel Selector') RETURNING id",
@@ -365,7 +365,7 @@ async fn selector_excludes_blocked_human_and_capability_mismatched_work(pool: Pg
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selector_refuses_uuid_shaped_name_that_conflicts_with_an_agent_id(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-uuid-name-conflict','Flywheel UUID Name Conflict') RETURNING id",
@@ -403,7 +403,7 @@ async fn selector_refuses_uuid_shaped_name_that_conflicts_with_an_agent_id(pool:
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selector_refuses_implicit_uuid_shaped_owner_that_conflicts_with_an_agent_id(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-implicit-uuid-name-conflict','Flywheel Implicit UUID Name Conflict') RETURNING id",
@@ -440,7 +440,7 @@ async fn selector_refuses_implicit_uuid_shaped_owner_that_conflicts_with_an_agen
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selector_refuses_implicit_simple_uuid_owner_conflict(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-implicit-simple-uuid-conflict','Flywheel Implicit Simple UUID Conflict') RETURNING id",
@@ -508,7 +508,7 @@ async fn selector_refuses_implicit_simple_uuid_owner_conflict(pool: PgPool) {
     assert!(ranked.iter().all(|candidate| candidate.task_id != task_id));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selector_evaluates_the_assigned_active_agents_capabilities_by_default(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-owner-fit','Flywheel Owner Fit') RETURNING id",
@@ -548,7 +548,7 @@ async fn selector_evaluates_the_assigned_active_agents_capabilities_by_default(p
     assert_eq!(missing.capability_fit, "missing_required_skill");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selector_enforces_configured_capacity_and_budget_without_soft_scoring(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-constraints','Flywheel Constraints') RETURNING id",
@@ -654,7 +654,7 @@ async fn selector_enforces_configured_capacity_and_budget_without_soft_scoring(p
         .is_empty());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn bead_evidence_is_executor_attested_bounded_current_and_append_only(pool: PgPool) {
     use crate::company_os::bead_correlation::link_bead_to_task;
 
@@ -743,7 +743,7 @@ async fn bead_evidence_is_executor_attested_bounded_current_and_append_only(pool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('projection-health','Projection Health') RETURNING id",
@@ -953,7 +953,7 @@ async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: P
     .is_err());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selection_decision_is_atomic_idempotent_and_append_only(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-decision','Flywheel Decision') RETURNING id",
@@ -1148,7 +1148,7 @@ async fn selection_decision_is_atomic_idempotent_and_append_only(pool: PgPool) {
     .is_err());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selection_evidence_records_exact_total_and_explicit_top_k_truncation(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-truncation','Flywheel Truncation') RETURNING id",
@@ -1219,7 +1219,7 @@ async fn selection_evidence_records_exact_total_and_explicit_top_k_truncation(po
     assert_eq!(evidence["rule"]["omitted_count"], 5);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exploration_learner_is_read_only_and_rls_tenant_scoped(pool: PgPool) {
     let mut companies = Vec::new();
     for (slug, display_number) in [("learner-one", 1_i64), ("learner-two", 2_i64)] {
@@ -1293,7 +1293,7 @@ async fn exploration_learner_is_read_only_and_rls_tenant_scoped(pool: PgPool) {
     learner.rollback().await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selection_decision_rejects_cross_tenant_task_without_evidence(pool: PgPool) {
     let source_company: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-source','Flywheel Source') RETURNING id",
@@ -1344,7 +1344,7 @@ async fn selection_decision_rejects_cross_tenant_task_without_evidence(pool: PgP
     assert_eq!(receipts, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selection_decision_receipt_failure_rolls_back_the_decision(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-atomic','Flywheel Atomic') RETURNING id",

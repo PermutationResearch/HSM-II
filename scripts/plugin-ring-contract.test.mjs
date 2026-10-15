@@ -33,7 +33,10 @@ for (const family of families) {
 // Features that legitimately gate code in the composition files without being
 // product families: legacy, research and optional-integration toggles.
 const nonFamilyFeatures = new Set([
+  // Optional gRPC agent-substrate transport (prost/tonic); never part of `full`.
   "agent-substrate",
+  "legacy-roodb",
+  "legacy-binaries",
   "s3-object-storage",
   "otlp-telemetry",
   "wasm-tools",
@@ -178,23 +181,72 @@ test("company_os/mod.rs feature-gates every module listed in module_gates", () =
   }
 });
 
+// Index one past the `}` that closes the `{` at `open`.
+function closingBrace(source, open) {
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === "{") depth += 1;
+    if (source[index] === "}" && (depth -= 1) === 0) return index + 1;
+  }
+  assert.fail(`unbalanced brace at offset ${open}`);
+}
+
+// Bodies of every `fn register_all_tools*`: the public entry point is a wrapper
+// that delegates to the function that performs the `registry.register` calls.
+function registrationBodies(source) {
+  const bodies = [];
+  for (const match of source.matchAll(/\bfn (register_all_tools\w*)\s*\(/g)) {
+    const open = source.indexOf("{", match.index);
+    bodies.push({ name: match[1], body: source.slice(open, closingBrace(source, open)) });
+  }
+  return bodies;
+}
+
+// Features whose `#[cfg(feature = ...)]` covers `offset`: a gated `{ ... }`
+// block that contains it, or a gated statement that runs through it.
+function gatesCovering(body, offset) {
+  const gates = new Set();
+  for (const match of body.matchAll(/#\[cfg\(feature = "([A-Za-z0-9_-]+)"\)\]\s*/g)) {
+    const start = match.index + match[0].length;
+    const end = body[start] === "{" ? closingBrace(body, start) : body.indexOf(";", start) + 1;
+    if (start <= offset && offset < end) gates.add(match[1]);
+  }
+  return gates;
+}
+
 test("tool registrations and boot hooks gate on declared families", () => {
   const tools = read("src/tools/mod.rs");
-  const registerBody = tools.match(/pub fn register_all_tools[\s\S]*?\n}\n/);
-  assert.ok(registerBody, "register_all_tools not found");
-  for (const match of registerBody[0].matchAll(/#\[cfg\(feature = "([A-Za-z0-9_-]+)"\)\]/g)) {
-    assert.ok(
-      featureNames.has(match[1]) || nonFamilyFeatures.has(match[1]),
-      `register_all_tools gates on unknown feature ${match[1]}`,
-    );
+  const bodies = registrationBodies(tools);
+  assert.ok(
+    bodies.some(({ body }) => body.includes("registry.register(")),
+    "no register_all_tools* function performs registry.register calls",
+  );
+  for (const { name, body } of bodies) {
+    for (const match of body.matchAll(/#\[cfg\(feature = "([A-Za-z0-9_-]+)"\)\]/g)) {
+      assert.ok(
+        featureNames.has(match[1]) || nonFamilyFeatures.has(match[1]),
+        `${name} gates on unknown feature ${match[1]}`,
+      );
+    }
   }
   for (const family of families) {
     for (const tool of family.tools) {
-      assert.match(
-        registerBody[0],
-        new RegExp(`${tool}::new\\(\\)`),
+      const registrations = bodies.flatMap(({ name, body }) =>
+        [...body.matchAll(new RegExp(`\\b${tool}::new\\(\\)`, "g"))].map((match) => ({
+          name,
+          gates: gatesCovering(body, match.index),
+        })),
+      );
+      assert.ok(
+        registrations.length > 0,
         `${family.feature}: tool ${tool} is listed in the ring map but not registered`,
       );
+      for (const { name, gates } of registrations) {
+        assert.ok(
+          gates.has(family.feature),
+          `${family.feature}: ${name} registers ${tool} outside #[cfg(feature = "${family.feature}")]`,
+        );
+      }
     }
   }
   const console = read("src/bin/hsm_console.rs");

@@ -3,7 +3,6 @@
 //! Tracks current system state and scores skills by relevance to that state.
 
 use crate::agent::{AgentId, Role};
-use crate::skill::SkillLevel;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
@@ -103,8 +102,14 @@ impl ContextManager {
 
         // Boost skills that match current goals
         if let Some(last_goal) = context.current_goals.last() {
-            // Simple keyword matching (in production, use embeddings)
-            if skill_id.to_lowercase().contains(&last_goal.to_lowercase()) {
+            // Simple keyword matching (in production, use embeddings).
+            // Skill ids are short generated tokens (e.g. "gen_001") and goals
+            // are whole user messages, so this must check whether the goal
+            // text mentions the skill id, not the reverse — the reverse was
+            // always false for a real skill id, and trivially true for an
+            // empty goal.
+            if !skill_id.is_empty() && last_goal.to_lowercase().contains(&skill_id.to_lowercase())
+            {
                 score += 0.15;
             }
         }
@@ -170,57 +175,6 @@ impl ContextManager {
 impl Default for ContextManager {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// Scores skills by relevance to context
-pub struct RelevanceScorer;
-
-impl RelevanceScorer {
-    /// Score a skill's relevance to a goal
-    pub fn goal_relevance(skill: &crate::skill::Skill, goal: &str) -> f64 {
-        let goal_lower = goal.to_lowercase();
-        let title_lower = skill.title.to_lowercase();
-        let principle_lower = skill.principle.to_lowercase();
-
-        let mut score = 0.0;
-
-        // Title match
-        if title_lower.contains(&goal_lower) {
-            score += 0.4;
-        }
-
-        // Principle match
-        if principle_lower.contains(&goal_lower) {
-            score += 0.3;
-        }
-
-        // Applicability conditions match
-        for condition in &skill.when_to_apply {
-            if condition.predicate.to_lowercase().contains(&goal_lower) {
-                score += 0.1;
-            }
-        }
-
-        // Confidence bonus
-        score += skill.confidence * 0.2;
-
-        score.min(1.0)
-    }
-
-    /// Score skill level appropriateness for context
-    pub fn level_appropriateness(skill: &crate::skill::Skill, expertise_level: f64) -> f64 {
-        match skill.level {
-            SkillLevel::General => 0.8, // Always appropriate
-            SkillLevel::RoleSpecific(_) => 0.7,
-            SkillLevel::TaskSpecific(_) => {
-                if expertise_level > 0.7 {
-                    0.9 // High expertise benefits from specific skills
-                } else {
-                    0.5 // Low expertise may struggle with specific skills
-                }
-            }
-        }
     }
 }
 

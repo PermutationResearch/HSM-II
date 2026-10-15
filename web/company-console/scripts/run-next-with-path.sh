@@ -25,6 +25,15 @@ if [[ ! -f "$NEXT_CLI" ]]; then
   exit 1
 fi
 
+# Build the shared, pinned runtime before Next collects public release assets.
+# Generated third-party bundles are artifacts; authored source remains linted.
+case "${1:-}" in
+  build|dev)
+    # esbuild is a build-time dependency even when NODE_ENV is production.
+    npm --prefix "$ROOT/../../integrations/company-os-openui" ci --include=dev --no-audit --no-fund
+    npm --prefix "$ROOT/../../integrations/company-os-openui" run build
+    ;;
+esac
 if [[ "${1:-}" == "dev" || "${1:-}" == "build" ]]; then
   node "$SCRIPT_DIR/setup-effectcraft.mjs"
 fi

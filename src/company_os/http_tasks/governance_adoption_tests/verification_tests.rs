@@ -2,7 +2,7 @@ use super::*;
 
 use axum::extract::{Path, State};
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_verification_replays_all_present_projections_in_sync(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-verification-sync").await;
     let headers = principal_headers(&pool, company_id, "verification-reader", "worker").await;
@@ -41,7 +41,7 @@ async fn task_verification_replays_all_present_projections_in_sync(pool: PgPool)
     assert_eq!(body["evidence"]["run_snapshot"]["has_drift"], false);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_verification_reports_projection_drift_without_claiming_success(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-verification-drift").await;
     let baseline_state: String = sqlx::query_scalar(
@@ -85,7 +85,7 @@ async fn task_verification_reports_projection_drift_without_claiming_success(poo
     assert_eq!(body["evidence"]["state"]["replayed_state"], "blocked");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_verification_scopes_replay_failures_to_the_requested_task(pool: PgPool) {
     let (company_id, healthy_task_id) =
         test_company_and_task(&pool, "task-verification-isolation").await;
@@ -125,7 +125,7 @@ async fn task_verification_scopes_replay_failures_to_the_requested_task(pool: Pg
     assert_eq!(body["drift_kind"], "in_sync");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_verification_refuses_missing_or_foreign_principals(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-verification-tenant-a").await;
     let (other_company_id, _) = test_company_and_task(&pool, "task-verification-tenant-b").await;

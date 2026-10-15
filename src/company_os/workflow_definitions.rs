@@ -1173,7 +1173,7 @@ mod tests {
         (definition_id, version_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn definition_versions_are_immutable_and_archive_is_one_way(pool: PgPool) {
         let company_id = seed_company(&pool, "workflow-immutable").await;
         let (definition_id, version_id) =
@@ -1244,7 +1244,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_and_readonly_roles_are_tenant_isolated(pool: PgPool) {
         let first = seed_company(&pool, "workflow-tenant-a").await;
         let second = seed_company(&pool, "workflow-tenant-b").await;
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(forged_count, 0, "unsigned tenant GUC must not satisfy RLS");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn version_identity_is_idempotent_and_predecessors_cannot_cross_definitions(
         pool: PgPool,
     ) {
@@ -1339,7 +1339,7 @@ mod tests {
             .is_some_and(|error| error.is_foreign_key_violation()));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn execution_refs_resolve_exact_catalog_identity_and_refuse_drift(pool: PgPool) {
         let company_id = seed_company(&pool, "workflow-execution-ref").await;
         let (definition_id, version_id) =

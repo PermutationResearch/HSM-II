@@ -19,7 +19,7 @@ use crate::console::ConsoleState;
 use super::next_task_display_number_tx;
 use super::no_db;
 use super::run_capability_grant::{
-    issue_desktop_capability_grant_from_environment, RunCapabilityGrantRequest,
+    issue_task_capability_grant_from_environment, RunCapabilityGrantRequest,
     SignedRunCapabilityGrant,
 };
 use super::run_status::RunStatus;
@@ -33,6 +33,7 @@ use super::work_package_governance::redact_value;
 use super::workspace_attachment_paths_json;
 use super::TaskRow;
 pub(super) mod feedback_learning;
+mod world_builder_capability;
 
 /// Terminally classify `running` rows that no liveness mechanism can reach:
 /// no worker lease was ever taken (`worker_lease_expires_at IS NULL`), no
@@ -263,6 +264,7 @@ pub(crate) async fn reconcile_expired_host_runs(
              ) latest_grant ON true
             WHERE run.external_system IN ('zeron-desktop','companyos-terminal')
               AND run.status='running'
+              AND run.meta->>'execution_mode' IN ('worker','unattended')
               AND CASE
                     WHEN latest_grant.expires_at_unix IS NULL THEN
                       run.started_at + make_interval(secs => $1::double precision) < now()
@@ -315,6 +317,7 @@ pub(crate) async fn reconcile_expired_host_runs(
                       LIMIT 1
                  ) latest_grant ON true
                 WHERE run.company_id=$1 AND run.id=$2
+                  AND run.meta->>'execution_mode' IN ('worker','unattended')
                 FOR UPDATE OF run"#,
         )
         .bind(candidate.company_id)
@@ -455,58 +458,14 @@ fn canonicalize_public_backend(value: &mut Value) {
     }
 }
 
-/// Canonicalize caller-declared model identity into server-derived provenance.
-///
-/// The caller may name a model, but it cannot assert why that model is trusted.
-/// Matching the active parity-gated company model is derived from the ledger;
-/// every other concrete host selection remains ordinary, non-evidence-bearing
-/// `host_named` affinity. A null/`default` sentinel delegates selection to the
-/// already-admitted host adapter and never authorizes process-global fallback.
-#[cfg(test)]
-fn resolve_admitted_model_affinity(
-    meta: &mut Value,
-    active_company_model: Option<&str>,
-) -> Result<(), &'static str> {
-    let Some(object) = meta.as_object_mut() else {
-        return Err("agent run metadata must be an object");
-    };
-    if !object.contains_key("model") {
-        object.remove("model_source");
-        return Ok(());
-    }
-
-    let concrete_model = match object.get("model") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(model)) => {
-            let model = model.trim();
-            if model.is_empty() || model.eq_ignore_ascii_case("default") {
-                None
-            } else {
-                if model.len() > 256 || model.chars().any(char::is_whitespace) {
-                    return Err("model must be at most 256 non-whitespace characters");
-                }
-                Some(model.to_owned())
-            }
-        }
-        Some(_) => return Err("model must be a string or null"),
-    };
-
-    let source = match concrete_model.as_deref() {
-        Some(model) if active_company_model == Some(model) => "ledger_adopted",
-        Some(_) => "host_named",
-        None => "host_default",
-    };
-    object.insert(
-        "model".to_owned(),
-        concrete_model.map(Value::String).unwrap_or(Value::Null),
-    );
-    object.insert("model_source".to_owned(), Value::String(source.to_owned()));
-    Ok(())
-}
-
 fn sanitize_agent_run_meta_patch(meta: &Value) -> SqlxJson<Value> {
     let mut value = meta.clone();
     if let Some(object) = value.as_object_mut() {
+        // Approval pause accounting is written only by the verified Pi adapter.
+        object.remove("pi_approval_pause");
+        object.remove("pi_paused_ms");
+        object.remove("external_adapter");
+        object.remove("execution_mode");
         object.remove("task_lifecycle_authority");
         object.remove("result_classification");
         // Provider turns may append receipts, but model affinity is an
@@ -559,6 +518,32 @@ fn run_requires_attended_capability(row: &AgentRunRow) -> bool {
         row.meta.0.get("execution_mode").and_then(Value::as_str),
         Some("worker" | "unattended")
     )
+}
+
+/// Reuse the canonical signed issuance and immutable receipt for an admitted
+/// external Pi run. The caller owns the task/run transaction and seals policy
+/// before invoking this helper; credentials are provisioned separately.
+pub(crate) async fn issue_external_pi_capability_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    actor: &str,
+    role: &str,
+) -> Result<SignedRunCapabilityGrant, (StatusCode, Json<Value>)> {
+    let row = sqlx::query_as::<_, AgentRunRow>(
+        "SELECT id,company_id,task_id,company_agent_id,external_run_id,external_system,status,started_at::text,finished_at::text,summary,meta FROM agent_runs WHERE company_id=$1 AND id=$2 AND external_system='external_adapter' AND status='running' FOR UPDATE",
+    ).bind(company_id).bind(run_id).fetch_one(&mut **tx).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))
+    ))?;
+    issue_attended_run_capability_tx(
+        tx,
+        company_id,
+        &row,
+        actor,
+        &json!({"identity":{"role":role}}),
+        false,
+    )
+    .await
 }
 
 async fn issue_attended_run_capability_tx(
@@ -640,7 +625,15 @@ async fn issue_attended_run_capability_tx(
         && super::desktop_control::local_adapter::local_desktop_control_authorized(
             company_id, actor,
         );
-    let grant = issue_desktop_capability_grant_from_environment(
+    let world_builder_enabled = world_builder_capability::enabled_tx(tx, company_id, row.task_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
+    let grant = issue_task_capability_grant_from_environment(
         RunCapabilityGrantRequest {
             company_id,
             run_id: row.id,
@@ -683,6 +676,7 @@ async fn issue_attended_run_capability_tx(
                 },
         },
         desktop_control_enabled,
+        world_builder_enabled,
     )
     .map_err(|error| {
         (
@@ -1004,6 +998,7 @@ fn host_external_system_requires_binding(value: &str) -> bool {
             | "zeron"
             | "zeron_host"
             | "zeron_desktop"
+            | "zeron-desktop"
             | "companyos-terminal"
             | "zeron_harness"
             | "omp"
@@ -1282,6 +1277,16 @@ async fn post_agent_run(
         ));
     }
 
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    admission.require_company(company_id)?;
+
     if let Some(tid) = body.task_id {
         if !ensure_task_in_company(pool, company_id, tid)
             .await
@@ -1315,15 +1320,6 @@ async fn post_agent_run(
         }
     }
 
-    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-    admission.require_company(company_id)?;
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,
@@ -1395,6 +1391,37 @@ async fn post_agent_run(
                         })),
                     ));
                 }
+                // Idempotency must not become a way for a different principal to
+                // mint a live signed grant for a run it never admitted: only the
+                // principal recorded on the run's own `agent_run_created` event
+                // (or platform authority) may renew execution authority here.
+                let admitting_actor: Option<String> = sqlx::query_scalar(
+                    r#"SELECT actor FROM governance_events
+                        WHERE company_id=$1 AND action='agent_run_created'
+                          AND subject_type='agent_run' AND subject_id=$2
+                        ORDER BY created_at ASC,id ASC LIMIT 1"#,
+                )
+                .bind(company_id)
+                .bind(r.id.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?;
+                if !admission.platform_authority
+                    && admitting_actor.as_deref() != Some(actor.as_str())
+                {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error": "run_capability_grant_principal_mismatch",
+                            "message": "an idempotent retry may only renew execution authority for the principal that originally admitted this run",
+                        })),
+                    ));
+                }
                 Some(
                     issue_attended_run_capability_tx(
                         &mut tx,
@@ -1429,6 +1456,10 @@ async fn post_agent_run(
     let mut meta_v = body.meta.unwrap_or_else(|| json!({}));
     if !meta_v.is_object() {
         meta_v = json!({});
+    }
+    if let Some(object) = meta_v.as_object_mut() {
+        object.remove("pi_approval_pause");
+        object.remove("pi_paused_ms");
     }
     let mode_raw = meta_v
         .get("execution_mode")
@@ -2029,14 +2060,19 @@ async fn verify_agent_run(
             value
         })
         .unwrap_or_else(|| {
+            // `history_present` was just confirmed true by the EXISTS check
+            // above; a `None` row here means the projection function itself
+            // returned nothing for a run with real lifecycle history, which is
+            // a distinct failure from "no history at all" and must not be
+            // reported as one.
             json!({
                 "run_id": run_id,
                 "aggregate_version": Value::Null,
                 "projected_snapshot": Value::Null,
                 "replayed_snapshot": Value::Null,
-                "history_present": false,
+                "history_present": true,
                 "has_drift": true,
-                "drift_kind": "history_missing",
+                "drift_kind": "history_projection_missing",
             })
         })
     } else {
@@ -2216,18 +2252,15 @@ async fn resume_agent_run(
             "claimed"
         }
         ResumePhase::Complete => {
-            let Some(replacement_run_id) = body.replacement_run_id else {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "replacement_run_id is required to complete resume" })),
-                ));
-            };
             let Some(existing) = existing else {
                 return Err((
                     StatusCode::CONFLICT,
                     Json(json!({ "error": "resume claim is missing" })),
                 ));
             };
+            // A completed claim is an idempotent replay. Return its recorded
+            // replacement without revalidating caller-supplied input or
+            // requiring the successor row to remain present.
             if existing.get("state").and_then(Value::as_str) == Some("completed") {
                 let response = json!({
                     "ok": true,
@@ -2243,6 +2276,39 @@ async fn resume_agent_run(
                     )
                 })?;
                 return Ok(Json(response));
+            }
+            let Some(replacement_run_id) = body.replacement_run_id else {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "replacement_run_id is required to complete resume" })),
+                ));
+            };
+            if replacement_run_id == run_id {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "replacement_run_id must name a different run than the one being resumed",
+                    })),
+                ));
+            }
+            let replacement_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1 AND company_id=$2)",
+            )
+            .bind(replacement_run_id)
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": error.to_string() })),
+                )
+            })?;
+            if !replacement_exists {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "replacement_run_id not found in company" })),
+                ));
             }
             let mut claim = existing.clone();
             claim.insert("state".into(), json!("completed"));
@@ -2539,7 +2605,10 @@ async fn patch_agent_run(
         )
     })?;
     if matches!(row.status.as_str(), "error" | "cancelled") || finished {
-        let _ = self_improvement::record_failure_event(
+        // Best-effort telemetry: the run update already committed above, so a
+        // failure here must not fail the request, but it must not vanish
+        // silently either.
+        if let Err(error) = self_improvement::record_failure_event(
             pool,
             company_id,
             self_improvement::FailureInput {
@@ -2552,7 +2621,16 @@ async fn patch_agent_run(
                 source: "run_terminal",
             },
         )
-        .await;
+        .await
+        {
+            tracing::warn!(
+                target: "hsm.company_os.self_improvement",
+                %company_id,
+                run_id = %row.id,
+                error = %error,
+                "failed to record terminal run failure event for self-improvement"
+            );
+        }
     }
     Ok(Json(json!({ "run": row.public_projection() })))
 }
@@ -2729,7 +2807,7 @@ async fn post_promote_feedback_to_task(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    let (_, governance) = super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -2835,18 +2913,12 @@ async fn post_promote_feedback_to_task(
         ));
     }
 
-    let actor = row
-        .owner_persona
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("company_os");
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, $2, 'task_created', 'task', $3, $4, 'info')"#,
     )
     .bind(company_id)
-    .bind(actor)
+    .bind(&actor)
     .bind(row.id.to_string())
     .bind(SqlxJson(json!({
         "title": row.title,
@@ -2856,7 +2928,13 @@ async fn post_promote_feedback_to_task(
         "feedback_event_id": event_id,
     })))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     tx.commit().await.map_err(|e| {
         (
@@ -2950,7 +3028,7 @@ mod tests {
     mod verification_tests;
     mod worker_dispatch_lifecycle_tests;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn resume_claims_are_task_bound_and_reconcile_before_replay(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('resume-recovery-fixture','Resume recovery fixture') RETURNING id",
@@ -2970,11 +3048,21 @@ mod tests {
         )
         .bind(company_id)
         .bind(task_id)
-        .bind(SqlxJson(json!({"skill":"operator-chat","loop_state":"waiting_elicitation"})))
+        .bind(SqlxJson(json!({"skill":"operator-chat","loop_state":"waiting_elicitation","execution_mode":"llm_simulated","task_lifecycle_authority":"none","result_classification":"observational_nonterminal"})))
         .fetch_one(&pool)
         .await
         .unwrap();
-        let replacement_run_id = Uuid::new_v4();
+        // `ResumePhase::Complete` now requires the replacement run to be a
+        // real row in this company, so seed one instead of a bare random id.
+        let replacement_run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system,meta) VALUES($1,$2,'running','operator-chat',$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(SqlxJson(json!({"skill":"operator-chat","execution_mode":"llm_simulated","task_lifecycle_authority":"none","result_classification":"observational_nonterminal"})))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-resume-recovery-fixture"),
             Some(pool.clone()),
@@ -3170,51 +3258,6 @@ mod tests {
     }
 
     #[test]
-    fn admitted_model_affinity_is_server_derived_and_never_trusts_caller_source() {
-        let mut host_named = json!({
-            "runtime_surface": "zeron_desktop",
-            "provider": "omp",
-            "model": "openai-codex/gpt-5.5",
-            "model_source": "ledger_adopted"
-        });
-        resolve_admitted_model_affinity(&mut host_named, Some("anthropic/claude-opus-5"))
-            .expect("valid host selection");
-        assert_eq!(host_named["model_source"], "host_named");
-
-        let mut adopted = json!({
-            "runtime_surface": "zeron_desktop",
-            "provider": "omp",
-            "model": "anthropic/claude-opus-5",
-            "model_source": "host_named"
-        });
-        resolve_admitted_model_affinity(&mut adopted, Some("anthropic/claude-opus-5"))
-            .expect("active company model");
-        assert_eq!(adopted["model_source"], "ledger_adopted");
-
-        let mut host_default = json!({
-            "runtime_surface": "zeron_desktop",
-            "provider": "omp",
-            "model": null
-        });
-        resolve_admitted_model_affinity(&mut host_default, None).expect("host default sentinel");
-        assert_eq!(host_default["model_source"], "host_default");
-    }
-
-    #[test]
-    fn admitted_model_affinity_rejects_malformed_identity_without_exposing_credentials() {
-        let mut meta = json!({
-            "runtime_surface": "zeron_desktop",
-            "provider": "omp",
-            "model": "openai/gpt-5 secret",
-            "api_key": "must-not-appear"
-        });
-        let error = resolve_admitted_model_affinity(&mut meta, None)
-            .expect_err("whitespace-bearing model must be rejected");
-        assert_eq!(error, "model must be at most 256 non-whitespace characters");
-        assert!(!error.contains("must-not-appear"));
-    }
-
-    #[test]
     fn run_patch_cannot_rewrite_the_admitted_model_affinity_snapshot() {
         let sanitized = sanitize_agent_run_meta_patch(&json!({
             "receipt": "turn_nonterminal",
@@ -3406,6 +3449,10 @@ mod tests {
         assert!(!projected.meta.0.to_string().contains("secret"));
     }
 
+    // Static text guard, not a behavioral test: this only greps the source for
+    // the exact SQL fragment and cannot detect a wrong bound parameter or an
+    // unreachable branch. It catches an accidental deletion/edit of the
+    // fragment across its call sites, nothing about runtime behavior.
     #[test]
     fn agent_run_waiting_status_is_visible_in_every_operator_inbox_query() {
         let source = include_str!("agent_runs.rs");
@@ -3427,6 +3474,11 @@ mod tests {
         assert!(!production.contains("ar.status IN ('error', 'cancelled')"));
     }
 
+    // Static text guard, not a behavioral test: this only greps the source for
+    // the CAS clause and error string and cannot detect a wrong parameter
+    // binding (e.g. `$7` bound to the wrong value) or an unreachable conflict
+    // branch. It catches accidental deletion/edit of that text, nothing about
+    // runtime behavior.
     #[test]
     fn agent_run_patch_supports_compare_and_set_status_updates() {
         let source = include_str!("agent_runs.rs");
@@ -3443,7 +3495,7 @@ mod tests {
         assert!(production.contains("agent run status changed"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn generic_patch_cannot_mutate_a_task_bound_run_lifecycle(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('generic-run-terminal','Generic run terminal') RETURNING id",
@@ -3583,7 +3635,7 @@ mod tests {
         assert!(terminal_state.1.is_some());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn created_observational_task_run_can_finalize_once_without_lifecycle_authority(
         pool: sqlx::PgPool,
     ) {
@@ -3720,7 +3772,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_idempotent_retry_renews_only_a_live_runs_exact_grant(pool: sqlx::PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous_bearer = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3850,7 +3902,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_runtime_policy_selects_a_non_delegable_subagent_run_grant(pool: sqlx::PgPool) {
         let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous_bearer = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3981,7 +4033,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn desktop_orphan_reconciliation_uses_the_latest_grant_and_is_idempotent(
         pool: sqlx::PgPool,
     ) {
@@ -3992,21 +4044,21 @@ mod tests {
         .await
         .unwrap();
         let expired_run: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,meta) VALUES($1,'expired-desktop','zeron-desktop','running','{}') RETURNING id",
+            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,meta) VALUES($1,'expired-desktop','zeron-desktop','running','{\"execution_mode\":\"worker\"}') RETURNING id",
         )
         .bind(company_id)
         .fetch_one(&pool)
         .await
         .unwrap();
         let renewed_run: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,meta) VALUES($1,'renewed-desktop','zeron-desktop','running','{}') RETURNING id",
+            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,meta) VALUES($1,'renewed-desktop','zeron-desktop','running','{\"execution_mode\":\"worker\"}') RETURNING id",
         )
         .bind(company_id)
         .fetch_one(&pool)
         .await
         .unwrap();
         let missing_grant_run: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,started_at,meta) VALUES($1,'missing-grant-desktop','zeron-desktop','running',now()-interval '2 hours','{}') RETURNING id",
+            "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,started_at,meta) VALUES($1,'missing-grant-desktop','zeron-desktop','running',now()-interval '2 hours','{\"execution_mode\":\"worker\"}') RETURNING id",
         )
         .bind(company_id)
         .fetch_one(&pool)
@@ -4081,7 +4133,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_orphans_settle_on_grant_expiry_not_the_leaseless_window(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('terminal-orphans','Terminal orphans') RETURNING id",
@@ -4093,7 +4145,7 @@ mod tests {
             let pool = pool.clone();
             async move {
                 sqlx::query_scalar::<_, Uuid>(&format!(
-                    "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,started_at,meta) VALUES($1,$2,'companyos-terminal','running',{started},'{{}}') RETURNING id"
+                    "INSERT INTO agent_runs(company_id,external_run_id,external_system,status,started_at,meta) VALUES($1,$2,'companyos-terminal','running',{started},'{{\"execution_mode\":\"worker\"}}') RETURNING id"
                 ))
                 .bind(company_id)
                 .bind(external_run_id)
@@ -4186,7 +4238,7 @@ mod tests {
         assert_eq!(receipts, 2, "one governance receipt per reconciled run");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_run_list_paginates_in_stable_order(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('agent-run-pagination','Agent run pagination') RETURNING id",
@@ -4237,7 +4289,7 @@ mod tests {
         assert_eq!(second.0["offset"], 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn settlement_pending_is_masked_on_every_public_agent_run_response(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('pending-public-projection','Pending public projection') RETURNING id",
@@ -4372,7 +4424,7 @@ mod tests {
         assert!(stored.1 .0.get("pending_completion_note").is_some());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_run_reads_expose_lease_recovery_and_enforce_tenant_scope(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('agent-run-proof','Agent run proof') RETURNING id",

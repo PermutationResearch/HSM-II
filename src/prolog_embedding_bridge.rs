@@ -226,10 +226,8 @@ impl PrologEmbeddingBridge {
     }
 
     /// Extract facts from Prolog engine
-    fn extract_facts_from_engine(&self, _engine: &PrologEngine) -> Vec<Atom> {
-        // In a real implementation, we would access engine.facts directly
-        // For now, return empty - the engine will need to expose facts
-        vec![]
+    fn extract_facts_from_engine(&self, engine: &PrologEngine) -> Vec<Atom> {
+        engine.facts().to_vec()
     }
 
     /// Embed a Prolog atom as a vector

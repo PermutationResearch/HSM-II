@@ -37,7 +37,9 @@ impl LlmJudgeEvaluator {
 #[async_trait]
 impl Evaluator for LlmJudgeEvaluator {
     async fn evaluate(&self, artifact: &Artifact) -> anyhow::Result<EvalResult> {
-        let ollama = ollama_rs::Ollama::new("http://localhost".to_string(), 11434);
+        // Honor OLLAMA_HOST/OLLAMA_PORT instead of assuming localhost.
+        let ollama_config = crate::ollama_client::OllamaConfig::default();
+        let ollama = ollama_rs::Ollama::new(ollama_config.host, ollama_config.port);
 
         let system_prompt = format!(
             "You are a judge evaluator. Score the artifact 0-1 based on:\n{}",
@@ -169,8 +171,9 @@ impl Evaluator for CompositeEvaluator {
                     total_weight += weight;
                     all_feedback.push(result.feedback);
                 }
-                Err(_) => {
+                Err(e) => {
                     total_weight += weight;
+                    all_feedback.push(format!("evaluator failed (counted as 0): {}", e));
                 }
             }
         }

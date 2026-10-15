@@ -262,10 +262,7 @@ impl Tool for DiskUsageTool {
         let path = path.to_string_lossy().to_string();
 
         // Try df for filesystem info
-        let output = tokio::process::Command::new("df")
-            .args(["-h", &path])
-            .output()
-            .await;
+        let output = tokio_tool_cmd("df").args(["-h", &path]).output().await;
 
         match output {
             Ok(result) if result.status.success() => {
@@ -715,6 +712,10 @@ impl Tool for SearchFilesTool {
                         break;
                     }
 
+                    if crate::tools::security::deny_untrusted_workspace_path(&entry).is_err() {
+                        continue;
+                    }
+
                     if entry.is_file() {
                         let mut matches = true;
 
@@ -834,6 +835,65 @@ impl ArchiveExtractTool {
         }
         Ok(())
     }
+
+    /// Reject archives containing symlink members outright. `validate_archive_member_path`
+    /// only checks member names for `..`/absolute-path traversal; it cannot see entry
+    /// types, so a symlink member (e.g. `link -> /tmp`) followed by a nested path through
+    /// it (`link/pwned`) would otherwise pass name-only preflight and let the real
+    /// `unzip`/`tar` extraction write outside `destination` via the symlink (Zip Slip via
+    /// symlink). We use a verbose listing — where a Unix-style permission string starting
+    /// with `l` (e.g. `lrwxrwxrwx`) marks a symlink — purely to detect *any* symlink
+    /// member; safely resolving symlink targets is not attempted.
+    async fn reject_symlink_members(
+        archive_path: &std::path::Path,
+        extension: &str,
+    ) -> Result<(), String> {
+        let arch_s = archive_path.to_string_lossy().to_string();
+        let listing = match extension {
+            "zip" => tokio_tool_cmd("unzip")
+                .args(["-Zl", arch_s.as_str()])
+                .output()
+                .await
+                .map_err(|e| format!("failed to inspect zip: {e}"))?,
+            "gz" if arch_s.ends_with(".tar.gz") || arch_s.ends_with(".tgz") => {
+                tokio_tool_cmd("tar")
+                    .args(["-tvzf", arch_s.as_str()])
+                    .output()
+                    .await
+                    .map_err(|e| format!("failed to inspect tar.gz: {e}"))?
+            }
+            "tar" => tokio_tool_cmd("tar")
+                .args(["-tvf", arch_s.as_str()])
+                .output()
+                .await
+                .map_err(|e| format!("failed to inspect tar: {e}"))?,
+            "bz2" => tokio_tool_cmd("tar")
+                .args(["-tvjf", arch_s.as_str()])
+                .output()
+                .await
+                .map_err(|e| format!("failed to inspect tar.bz2: {e}"))?,
+            _ => return Ok(()),
+        };
+        if !listing.status.success() {
+            return Err("unable to inspect archive entries before extraction".to_string());
+        }
+        let text = String::from_utf8_lossy(&listing.stdout);
+        let has_symlink = text.lines().any(|line| {
+            let bytes = line.as_bytes();
+            bytes.len() > 10
+                && bytes[0] == b'l'
+                && bytes[1..10]
+                    .iter()
+                    .all(|b| matches!(b, b'r' | b'w' | b'x' | b's' | b'S' | b't' | b'T' | b'-'))
+        });
+        if has_symlink {
+            return Err(
+                "archive contains a symlink member, which is not permitted (Zip Slip risk)"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
@@ -893,6 +953,9 @@ impl Tool for ArchiveExtractTool {
         let dest_s = destination.to_string_lossy();
 
         if let Err(e) = Self::preflight_archive_members(archive_path, &extension).await {
+            return ToolOutput::error(format!("Archive traversal guard blocked extraction: {e}"));
+        }
+        if let Err(e) = Self::reject_symlink_members(archive_path, &extension).await {
             return ToolOutput::error(format!("Archive traversal guard blocked extraction: {e}"));
         }
 
@@ -986,13 +1049,23 @@ impl Tool for ArchiveCreateTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
-        let output = params.get("output").and_then(|v| v.as_str()).unwrap_or("");
+        let output_raw = params.get("output").and_then(|v| v.as_str()).unwrap_or("");
 
-        if output.is_empty() {
+        if output_raw.is_empty() {
             return ToolOutput::error("output path is required");
         }
 
-        let files = if let Some(arr) = params.get("files").and_then(|v| v.as_array()) {
+        // Unlike archive_extract (which resolves both `archive` and `destination` through
+        // resolve_tool_fs_path), this tool used to pass `output`/`files` straight to
+        // zip/tar with no workspace confinement, letting an agent archive arbitrary
+        // absolute paths (e.g. ~/.ssh) to an arbitrary destination.
+        let output_path = match crate::harness::resolve_tool_fs_path(output_raw) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::error(format!("output: {e}")),
+        };
+        let output = output_path.to_string_lossy().to_string();
+
+        let files_raw = if let Some(arr) = params.get("files").and_then(|v| v.as_array()) {
             arr.iter()
                 .filter_map(|v| v.as_str().map(|s| s.to_string()))
                 .collect::<Vec<_>>()
@@ -1004,8 +1077,16 @@ impl Tool for ArchiveCreateTool {
             return ToolOutput::error("files parameter is required");
         };
 
-        if files.is_empty() {
+        if files_raw.is_empty() {
             return ToolOutput::error("No files specified");
+        }
+
+        let mut files = Vec::with_capacity(files_raw.len());
+        for f in &files_raw {
+            match crate::harness::resolve_tool_fs_path(f) {
+                Ok(p) => files.push(p.to_string_lossy().to_string()),
+                Err(e) => return ToolOutput::error(format!("files: {e}")),
+            }
         }
 
         let format = params
@@ -1024,18 +1105,18 @@ impl Tool for ArchiveCreateTool {
 
         let result = match format.as_str() {
             "zip" => {
-                let mut args = vec!["-r", output];
-                args.extend(files.iter().map(|s| s.as_str()));
+                let mut args = vec!["-r".to_string(), output.clone(), "--".to_string()];
+                args.extend(files.iter().cloned());
                 tokio_tool_cmd("zip").args(&args).output().await
             }
             "tar" => {
-                let mut args = vec!["-cf", output];
-                args.extend(files.iter().map(|s| s.as_str()));
+                let mut args = vec!["-cf".to_string(), output.clone(), "--".to_string()];
+                args.extend(files.iter().cloned());
                 tokio_tool_cmd("tar").args(&args).output().await
             }
             "tar.gz" => {
-                let mut args = vec!["-czf", output];
-                args.extend(files.iter().map(|s| s.as_str()));
+                let mut args = vec!["-czf".to_string(), output.clone(), "--".to_string()];
+                args.extend(files.iter().cloned());
                 tokio_tool_cmd("tar").args(&args).output().await
             }
             _ => return ToolOutput::error(format!("Unsupported format: {}", format)),

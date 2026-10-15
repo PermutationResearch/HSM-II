@@ -41,7 +41,7 @@ async fn reject_analytics_inserts(pool: &PgPool, table: &str, trigger: &str) {
     .unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn production_runtime_role_binds_and_reads_tenant_lineage(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-runtime-role").await;
     assert_eq!(
@@ -98,7 +98,7 @@ async fn production_runtime_role_binds_and_reads_tenant_lineage(pool: PgPool) {
     role_pool.close().await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn failed_offer_capture_remains_an_explicit_censored_decision(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-offer-capture-fault").await;
     reject_analytics_inserts(
@@ -149,7 +149,7 @@ async fn failed_offer_capture_remains_an_explicit_censored_decision(pool: PgPool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn legacy_untrusted_effect_time_cannot_backfill_claim_lineage(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-legacy-effect").await;
     assert_eq!(
@@ -232,7 +232,7 @@ async fn legacy_untrusted_effect_time_cannot_backfill_claim_lineage(pool: PgPool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broken_analytics_storage_never_blocks_claim_terminal_or_reopen_authority(pool: PgPool) {
     let (claim_company, claim_task, claim_state) =
         company_task(&pool, "dynamics-fault-claim").await;
@@ -396,7 +396,7 @@ async fn broken_analytics_storage_never_blocks_claim_terminal_or_reopen_authorit
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exact_receipt_mismatch_or_broken_prefix_is_never_scorable(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-receipt-integrity").await;
     let bead_id = "bead-receipt-integrity";
@@ -485,7 +485,7 @@ async fn exact_receipt_mismatch_or_broken_prefix_is_never_scorable(pool: PgPool)
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn later_receipt_append_cannot_change_historical_scoreability(pool: PgPool) {
     let (company_id, task_id, state) = company_task(&pool, "dynamics-receipt-prefix").await;
     let bead_id = "bead-receipt-prefix";

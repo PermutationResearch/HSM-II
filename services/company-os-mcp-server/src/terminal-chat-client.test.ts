@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { persistActiveCompanyBinding } from "./active-company-binding.js";
 import { CompanyOsMcpClient } from "./client.js";
+import { CompanyOsCliAuth, PrivateFileCredentialStore } from "./cli-auth.js";
 import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
 import type { CliAuthService } from "./cli-client.js";
 
@@ -145,6 +146,80 @@ test("CLI-bound OMP ignores a stale ambient transport bearer", async () => {
   assert.equal(client.bearerToken, "current-host-bearer");
 });
 
+const GOVERNED_LOOPBACK_ERROR = /^Error: Governed terminal chat requires a loopback Company OS CLI session\. Run `companyos login` against the local Company OS host\.$/;
+
+test("governed terminal chat refuses a remote CLI session that other CLI-bound callers still accept", async () => {
+  const root = mkdtempSync(join(tmpdir(), "company-os-terminal-governed-remote-"));
+  const credentialPath = join(root, "Company OS", "cli-refresh.json");
+  mkdirSync(join(root, "Company OS"), { mode: 0o700 });
+  writeFileSync(join(root, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
+  const remoteCompany = "44444444-4444-4444-8444-444444444444";
+  writeFileSync(credentialPath, JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "https://company.example",
+    session_id: "session-1",
+    company_id: remoteCompany,
+    company_slug: "acme",
+    principal: "companyos-cli-remote",
+    scopes: ["company_os:tools", "company_os:tasks"],
+    refresh_token: "refresh-0",
+    refresh_expires_at: "2026-12-25T00:00:00Z",
+  }), { mode: 0o600 });
+  const requests: string[] = [];
+  const auth = new CompanyOsCliAuth({
+    credentialStore: new PrivateFileCredentialStore(credentialPath),
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: async (input) => {
+      requests.push(input.toString());
+      return Response.json({
+        token_type: "Bearer", access_token: "remote-access", expires_in: 3600,
+        refresh_token: "refresh-1", refresh_expires_at: "2026-12-25T00:00:00Z",
+        session_id: "session-1", company_id: remoteCompany, company_slug: "acme",
+        principal: "companyos-cli-remote", scopes: ["company_os:tools", "company_os:tasks"],
+      });
+    },
+  });
+  const env = { HSM_COMPANY_OS_AUTH_HOME: root };
+  try {
+    await assert.rejects(
+      resolveTerminalChatClient(auth, env, { requireCliSession: true, requireLocal: true }),
+      GOVERNED_LOOPBACK_ERROR,
+    );
+    assert.deepEqual(requests, [], "the governed path must not rotate a remote session");
+
+    // OMP MCP and `companyos mcp` resolve with requireCliSession only.
+    const { client, companyId: selected } = await resolveTerminalChatClient(auth, env, { requireCliSession: true });
+    assert.equal(client.apiBase, "https://company.example/api/cli-proxy");
+    assert.equal(client.bearerToken, "remote-access");
+    assert.equal(selected, remoteCompany);
+    assert.deepEqual(requests, ["https://company.example/api/cli-auth/token"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("governed terminal chat refuses remote access from an auth service that ignores requireLocal", async () => {
+  const authHome = mkdtempSync(join(tmpdir(), "company-os-terminal-governed-mock-"));
+  const auth: CliAuthService = {
+    ...noSavedSession(),
+    access: async () => ({
+      accessToken: "remote-cli-access",
+      apiBase: "https://company.example/api/cli-proxy",
+      companyId,
+      principal: "companyos-cli-remote",
+      scopes: ["company_os:tools"],
+    }),
+  };
+  try {
+    await assert.rejects(
+      resolveTerminalChatClient(auth, { HSM_COMPANY_OS_AUTH_HOME: authHome }, { requireCliSession: true, requireLocal: true }),
+      GOVERNED_LOOPBACK_ERROR,
+    );
+  } finally {
+    rmSync(authHome, { recursive: true, force: true });
+  }
+});
+
 test("terminal chat confirms the selected company name before a turn", async () => {
   const client = new CompanyOsMcpClient({
     apiBase: "http://127.0.0.1:3847",
@@ -175,44 +250,68 @@ test("terminal chat explains how to recover an expired selected principal", asyn
   await assert.rejects(() => verifyTerminalChatCompany(client, companyId), /signed-in owner or admin on an approved device/);
 });
 
-test("a long local chat renews its principal on a 401 and keeps the host transport bearer", async () => {
-  const authHome = mkdtempSync(join(tmpdir(), "company-os-terminal-renew-"));
-  const env = { HSM_COMPANY_OS_AUTH_HOME: authHome };
-  writeFileSync(join(authHome, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
-  const refused: Array<string | undefined> = [];
-  const auth: CliAuthService = {
-    ...noSavedSession(),
-    access: async (options) => {
-      refused.push(options?.rejectAccessToken);
-      const host = options?.localHost?.();
-      assert.ok(host, "renewal must refresh against the same local host");
-      return {
-        accessToken: options?.rejectAccessToken ? "renewed-principal" : "first-principal",
-        apiBase: host.apiBase,
-        companyId,
-        principal: "companyos-cli-test",
-        scopes: ["company_os:tools"],
-      };
-    },
+test("a launcher's client survives another process refreshing the shared CLI session", async () => {
+  const root = mkdtempSync(join(tmpdir(), "company-os-terminal-shared-session-"));
+  const credentialPath = join(root, "Company OS", "cli-refresh.json");
+  mkdirSync(join(root, "Company OS"), { mode: 0o700 });
+  const remoteCompany = "44444444-4444-4444-8444-444444444444";
+  writeFileSync(credentialPath, JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "https://company.example",
+    session_id: "session-1",
+    company_id: remoteCompany,
+    company_slug: "acme",
+    principal: "companyos-cli-remote",
+    scopes: ["company_os:tools", "company_os:tasks"],
+    refresh_token: "refresh-0",
+    refresh_expires_at: "2026-12-25T00:00:00Z",
+  }), { mode: 0o600 });
+  // Host semantics: one active access token per CLI session; each refresh
+  // rotates the refresh token and revokes the previous access token.
+  const host = { refresh: "refresh-0", access: "", serial: 0, agentRunTokens: [] as string[] };
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = input.toString();
+    if (url === "https://company.example/api/cli-auth/token") {
+      const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+      if (body.refresh_token !== host.refresh) {
+        return Response.json({ error: "invalid, expired, or revoked CLI refresh credential" }, { status: 401 });
+      }
+      host.serial += 1;
+      host.refresh = `refresh-${host.serial}`;
+      host.access = `access-${host.serial}`;
+      return Response.json({
+        token_type: "Bearer", access_token: host.access, expires_in: 3600,
+        refresh_token: host.refresh, refresh_expires_at: "2026-12-25T00:00:00Z",
+        session_id: "session-1", company_id: remoteCompany, company_slug: "acme",
+        principal: "companyos-cli-remote", scopes: ["company_os:tools", "company_os:tasks"],
+      });
+    }
+    const token = new Headers(init?.headers).get("x-hsm-principal-token") ?? "";
+    host.agentRunTokens.push(token);
+    if (token !== host.access) return Response.json({ error: "invalid principal token" }, { status: 401 });
+    return Response.json({ renewed: true });
   };
-  const presented: Array<[string | null, string | null]> = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (_input, init) => {
-    const headers = new Headers(init?.headers);
-    presented.push([headers.get("authorization"), headers.get("x-hsm-principal-token")]);
-    return headers.get("x-hsm-principal-token") === "renewed-principal"
-      ? Response.json({ company: { id: companyId, display_name: "Call It" } })
-      : Response.json({ error: "principal_token_invalid" }, { status: 401 });
-  };
+  const auth = () => new CompanyOsCliAuth({
+    credentialStore: new PrivateFileCredentialStore(credentialPath),
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl,
+  });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
   try {
-    const { client } = await resolveTerminalChatClient(auth, env);
-    assert.equal(await verifyTerminalChatCompany(client, companyId), "Call It");
+    const launcher = await resolveTerminalChatClient(auth(), { HSM_COMPANY_OS_AUTH_HOME: root }, { requireCliSession: true });
+    const original = launcher.client.principalToken;
+    // The MCP sidecar's token was rejected (expired), so it refreshed: the
+    // host revoked the launcher's token.
+    await auth().access({ rejectedAccessToken: original });
+    assert.notEqual(host.access, original);
+
+    const renewed = await launcher.client.post(`/api/company/companies/${remoteCompany}/agent-runs`, { renew: true });
+    assert.deepEqual(renewed, { renewed: true });
+    assert.deepEqual(host.agentRunTokens, [original, host.access]);
+    assert.equal(host.serial, 2, "the launcher adopts the sidecar's token instead of refreshing again");
   } finally {
-    globalThis.fetch = originalFetch;
+    globalThis.fetch = realFetch;
+    rmSync(root, { recursive: true, force: true });
   }
-  assert.deepEqual(refused, [undefined, "first-principal"]);
-  assert.deepEqual(presented, [
-    ["Bearer local-transport-bearer", "first-principal"],
-    ["Bearer local-transport-bearer", "renewed-principal"],
-  ]);
 });

@@ -56,7 +56,7 @@ function installTurnFetch(requests, bodyFactory) {
     if (url.endsWith("/models/active")) {
       return Response.json({ active_model: "openai/gpt-test" });
     }
-    if (url.endsWith("/tasks/task-1")) {
+    if (url.endsWith("/companies/company-1/tasks/task-1")) {
       return Response.json({ task: { id: "task-1", company_id: "company-1" } });
     }
     if (url.includes("/api/agent-chat-reply/stream")) {
@@ -118,7 +118,7 @@ test("session controller owns note persistence, stream settlement, and refresh",
     if (url.endsWith("/models/active")) {
       return Response.json({ active_model: "openai/gpt-test" });
     }
-    if (url.endsWith("/tasks/task-1")) {
+    if (url.endsWith("/companies/company-1/tasks/task-1")) {
       return Response.json({ task: { id: "task-1", company_id: "company-1" } });
     }
     if (url.includes("/api/agent-chat-reply/stream")) {
@@ -148,7 +148,7 @@ test("session controller owns note persistence, stream settlement, and refresh",
 
   assert.equal(requests.length, 3);
   assert.match(requests[0], /models\/active$/);
-  assert.match(requests[1], /companies\/company-1\/tasks\/task-1$/);
+  assert.match(requests[1], /companies\/company-1\/tasks\/task-1$/, "an existing task is verified, not re-noted");
   assert.match(requests[2], /agent-chat-reply\/stream$/);
   assert.equal(persisted.length, 2);
   assert.equal(persisted[1].at(-1).text, "Inspection complete.");

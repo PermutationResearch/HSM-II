@@ -79,6 +79,8 @@ pub struct ReviewContext<'a> {
     pub worker_reply: &'a str,
     /// Home directory for `EnhancedPersonalAgent::initialize`.
     pub home: &'a std::path::Path,
+    /// Workspace where the reviewed worker turn ran, when one was selected.
+    pub workspace_root: Option<&'a str>,
     /// Semaphore that serialises cold agent inits (same one the worker uses).
     pub worker_init_sem: &'a tokio::sync::Semaphore,
 }
@@ -151,9 +153,7 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
         timestamp: Utc::now(),
         attachments: Vec::new(),
         reply_to: None,
-        thread_workspace_root: std::env::current_dir()
-            .ok()
-            .map(|p| p.to_string_lossy().to_string()),
+        thread_workspace_root: ctx.workspace_root.map(str::to_owned),
     };
 
     // Reviewer gets a shorter timeout — it should only be verifying, not executing.
@@ -174,10 +174,15 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
     .await
     {
         Ok(reply) => {
+            // Byte-offset slicing (`&reply[..120]`) panics whenever byte 120
+            // falls inside a multi-byte character (em-dash, arrow, smart
+            // quote, etc. are common in LLM output). Take the first 120
+            // *characters* instead, which is always a valid boundary.
+            let reply_head = truncate_chars(&reply, 120);
             tracing::info!(
                 target: "hsm_ralph",
                 task_id = %ctx.task_id,
-                reply_head = %&reply[..reply.len().min(120)],
+                reply_head = %reply_head,
                 "Ralph reviewer reply received"
             );
             parse_verdict(&reply)
@@ -284,24 +289,20 @@ fn parse_verdict(response: &str) -> CompanyRalphVerdict {
             return CompanyRalphVerdict::Ship;
         }
 
-        if upper.starts_with("BLOCKED") {
+        // Case-sensitive on purpose: the prompt requires the bare verdict
+        // token in ALL CAPS ("BLOCKED", optionally "BLOCKED REASON: ..." or
+        // followed by a REASON: line). Matching on `upper` here would also
+        // catch an ordinary-case wrapped continuation line of REVISE feedback
+        // that happens to start with "blocked"/"Blocked" as an English word,
+        // reporting a terminal Blocked verdict instead of Revise.
+        if trimmed.starts_with("BLOCKED") {
             // Look for REASON: on the next line or inline
             let reason = lines
                 .get(i + 1)
                 .map(|l| l.trim())
                 .filter(|l| !l.is_empty())
-                .and_then(|l| {
-                    let u = l.to_uppercase();
-                    if u.starts_with("REASON:") {
-                        Some(
-                            l[l.to_uppercase().find("REASON:").unwrap() + 7..]
-                                .trim()
-                                .to_string(),
-                        )
-                    } else {
-                        None
-                    }
-                })
+                .and_then(|l| strip_label_prefix(l, "REASON:"))
+                .map(str::to_string)
                 .or_else(|| extract_inline(trimmed, "REASON:"))
                 .unwrap_or_else(|| {
                     "reviewer determined task cannot be completed as specified".to_string()
@@ -309,25 +310,17 @@ fn parse_verdict(response: &str) -> CompanyRalphVerdict {
             return CompanyRalphVerdict::Blocked { reason };
         }
 
-        if upper.starts_with("REVISE") {
+        // Same reasoning as BLOCKED above: case-sensitive so a BLOCKED
+        // REASON line that happens to start with "revise"/"Revise" in
+        // ordinary prose cannot be mistaken for the REVISE verdict token.
+        if trimmed.starts_with("REVISE") {
             // Look for FEEDBACK: on the next line or inline
             let feedback = lines
                 .get(i + 1)
                 .map(|l| l.trim())
                 .filter(|l| !l.is_empty())
-                .and_then(|l| {
-                    let u = l.to_uppercase();
-                    if u.starts_with("FEEDBACK:") {
-                        Some(
-                            l[l.to_uppercase().find("FEEDBACK:").unwrap() + 9..]
-                                .trim()
-                                .to_string(),
-                        )
-                    } else {
-                        // Multi-line feedback: collect until blank or verdict keyword
-                        None
-                    }
-                })
+                .and_then(|l| strip_label_prefix(l, "FEEDBACK:"))
+                .map(str::to_string)
                 .or_else(|| {
                     // Collect all lines after REVISE until end
                     let rest: Vec<&str> = lines[i + 1..].iter().map(|l| l.trim()).collect();
@@ -355,10 +348,36 @@ fn parse_verdict(response: &str) -> CompanyRalphVerdict {
     CompanyRalphVerdict::Revise { feedback }
 }
 
+/// First `max_chars` *characters* of `s`. Unlike byte-offset slicing
+/// (`&s[..n]`), this never panics on a multi-byte character straddling the
+/// cut point.
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+/// Byte offset in `line` of the first ASCII-case-insensitive match of the
+/// ASCII `label`. An ASCII byte never occurs inside a multi-byte UTF-8
+/// sequence, so the match and the byte just past it are char boundaries of
+/// `line`. Searching `line.to_uppercase()` instead yields offsets into a
+/// different string: uppercasing changes some characters' UTF-8 length
+/// (`ﬁ` → `FI` shrinks, `ΐ` → `Ϊ́` grows), so slicing `line` with those
+/// offsets leaks label bytes into the result, drops text, or panics.
+fn find_label(line: &str, label: &str) -> Option<usize> {
+    line.as_bytes()
+        .windows(label.len())
+        .position(|window| window.eq_ignore_ascii_case(label.as_bytes()))
+}
+
+/// Trimmed text after `label` when `line` starts with it (ASCII
+/// case-insensitive).
+fn strip_label_prefix<'a>(line: &'a str, label: &str) -> Option<&'a str> {
+    let head = line.get(..label.len())?;
+    head.eq_ignore_ascii_case(label)
+        .then(|| line[label.len()..].trim())
+}
+
 fn extract_inline(line: &str, label: &str) -> Option<String> {
-    let upper = line.to_uppercase();
-    let label_upper = label.to_uppercase();
-    let pos = upper.find(&label_upper)?;
+    let pos = find_label(line, label)?;
     let after = line[pos + label.len()..].trim();
     if after.is_empty() {
         None
@@ -492,5 +511,79 @@ mod tests {
                 feedback: "run the missing test".into(),
             }
         );
+    }
+
+    /// Regression test: the reviewer reply log line used to slice at a raw
+    /// byte offset (`&reply[..120]`), which panics whenever byte 120 falls
+    /// inside a multi-byte character — common in LLM output (em-dashes,
+    /// arrows, smart quotes, or any non-ASCII reply).
+    #[test]
+    fn truncate_chars_does_not_panic_on_multibyte_boundary() {
+        for text in ["中".repeat(150), "🙂".repeat(150), "é".repeat(150)] {
+            let head = truncate_chars(&text, 120);
+            assert_eq!(head.chars().count(), 120);
+        }
+    }
+
+    #[test]
+    fn truncate_chars_keeps_short_strings_whole() {
+        assert_eq!(truncate_chars("hi", 120), "hi");
+    }
+
+    /// Regression test: the inline `REASON:` offset used to be found in
+    /// `line.to_uppercase()` and then applied to `line`. `ΐ` (2 bytes)
+    /// uppercases to 6 bytes, pushing the offset past the real label: a short
+    /// reason panicked (byte index out of bounds) inside the spawned worker
+    /// task, and a longer one lost its first characters.
+    #[test]
+    fn blocked_inline_reason_survives_case_expanding_text() {
+        for (input, want) in [
+            ("BLOCKED ΐ REASON: x", "x"),
+            (
+                "BLOCKED ΐ REASON: needs the gmail_api connector",
+                "needs the gmail_api connector",
+            ),
+        ] {
+            match parse_verdict(input) {
+                CompanyRalphVerdict::Blocked { reason } => {
+                    assert_eq!(reason, want, "input: {input:?}");
+                }
+                other => panic!("expected Blocked for {input:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// Regression test, shrinking direction: `ﬁ` (3 bytes → `FI`) and `ı`
+    /// (2 bytes → `I`) moved the offset one byte early, so the label's `:`
+    /// leaked into the reason.
+    #[test]
+    fn blocked_inline_reason_survives_case_shrinking_text() {
+        for input in [
+            "BLOCKED conﬁg missing REASON: no API key",
+            "BLOCKED ıstanbul office REASON: no API key",
+        ] {
+            match parse_verdict(input) {
+                CompanyRalphVerdict::Blocked { reason } => {
+                    assert_eq!(reason, "no API key", "input: {input:?}");
+                }
+                other => panic!("expected Blocked for {input:?}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_labels_match_case_insensitively() {
+        match parse_verdict("BLOCKED reason: no gmail_api connector") {
+            CompanyRalphVerdict::Blocked { reason } => {
+                assert_eq!(reason, "no gmail_api connector");
+            }
+            other => panic!("expected Blocked, got {other:?}"),
+        }
+        match parse_verdict("REVISE\nFeedback: run the missing test") {
+            CompanyRalphVerdict::Revise { feedback } => {
+                assert_eq!(feedback, "run the missing test");
+            }
+            other => panic!("expected Revise, got {other:?}"),
+        }
     }
 }

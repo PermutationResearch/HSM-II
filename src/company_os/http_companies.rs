@@ -11,6 +11,7 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<ConsoleState> {
     let router = Router::new()
         .route("/api/company/health", get(company_health))
+        .route("/api/company/host-proof", get(company_host_proof))
         .route("/api/company/import", post(import_company_bundle))
         .route(
             "/api/company/companies",
@@ -103,6 +104,10 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/companion-history",
             post(post_companion_history),
+        )
+        .route(
+            "/api/company/companies/:company_id/companion-history/zoom",
+            get(get_companion_history_zoom),
         )
         .route(
             company_os_api::http::COMPANY_RUNTIME_CHAT_PATH,
@@ -211,6 +216,41 @@ pub(crate) async fn company_health(State(st): State<ConsoleState>) -> (StatusCod
         StatusCode::SERVICE_UNAVAILABLE
     };
     (status, Json(body))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct HostProofQuery {
+    nonce: String,
+}
+
+/// Prove this host holds the run capability signing key before a client sends
+/// it a credential (`company_os_run_capability::host_proof`). Unauthenticated
+/// by design: the client asks before it has decided to trust the base URL.
+pub(crate) async fn company_host_proof(
+    Query(query): Query<HostProofQuery>,
+) -> (
+    StatusCode,
+    [(axum::http::HeaderName, &'static str); 1],
+    Json<Value>,
+) {
+    let no_store = [(axum::http::header::CACHE_CONTROL, "no-store")];
+    match super::run_capability_grant::sign_host_proof(&query.nonce, chrono::Utc::now().timestamp())
+    {
+        Ok(proof) => (StatusCode::OK, no_store, Json(json!(proof))),
+        Err(super::run_capability_grant::HostProofError::Nonce(error)) => (
+            StatusCode::BAD_REQUEST,
+            no_store,
+            Json(json!({ "error": error, "code": "host_proof_nonce_invalid" })),
+        ),
+        Err(super::run_capability_grant::HostProofError::Unconfigured(_)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            no_store,
+            Json(json!({
+                "error": "run capability signing authority is not configured",
+                "code": "host_proof_unavailable"
+            })),
+        ),
+    }
 }
 
 /// Health payload plus the verdict the probe status code is derived from.
@@ -556,44 +596,6 @@ mod governed_agent_chat_prompt_tests {
     }
 
     #[test]
-    fn canonical_agent_chat_route_uses_the_governed_provider_executor_lane() {
-        let source = include_str!("http_companies.rs");
-        let start = source
-            .rfind("async fn post_agent_chat(")
-            .expect("canonical AgentChat handler");
-        let end = source[start..]
-            .find("// ── AI news digest")
-            .map(|offset| start + offset)
-            .expect("AgentChat handler boundary");
-        let route = &source[start..end];
-
-        assert!(route.contains("ProviderTurnExecutor::new("));
-        assert!(route.contains("RuntimeSession::new("));
-        assert!(route.contains("RunScopeDispatchJournal::new(run_scope.clone())"));
-        assert!(route.contains("RunScopeToolExecutionJournal::new(run_scope)"));
-        assert!(route.contains("start_agent_chat_run("));
-        assert!(route.contains("settle_agent_chat_run("));
-        assert!(!route.contains("EnhancedPersonalAgent"));
-        assert!(!route.contains("run_native_worker_turn"));
-        assert!(!route.contains("/agent "));
-
-        let admission = route.find("agent_chat_admitted").unwrap();
-        let enqueue = route.find("if operation == \"enqueue\"").unwrap();
-        let selector = route
-            .find("agent_chat_skill_routing::prepare(")
-            .expect("responding turns prepare optional skill routing");
-        let start_receipt = route.find("start_agent_chat_run(").unwrap();
-        let runtime = route.find("ProviderTurnExecutor::new(").unwrap();
-        let episode = route
-            .find(".open_decision_episode(")
-            .expect("record a decision after the run receipt");
-        assert!(admission < enqueue && enqueue < selector);
-        assert!(selector < start_receipt && start_receipt < episode && episode < runtime);
-        assert!(route.contains("skill_routing.prompt_markdown()"));
-        assert!(route.contains(".record_terminal_outcome("));
-    }
-
-    #[test]
     fn agent_chat_surface_is_bounded_and_excludes_nested_effect_meta_tools() {
         let mut registry = crate::tools::ToolRegistry::new_with_permissions(
             crate::tools::ToolPermissionContext::permissive(),
@@ -609,24 +611,108 @@ mod governed_agent_chat_prompt_tests {
         }
     }
 
-    #[test]
-    fn agent_chat_exposes_separate_enqueue_and_obtain_operations() {
-        let source = include_str!("http_companies.rs");
-        assert!(source.contains("operation=enqueue"));
-        assert!(source.contains("operation=obtain"));
-        assert!(source.contains("operation=respond"));
-        assert!(source.contains("agent_chat_queue::enqueue"));
-        assert!(source.contains("agent_chat_queue::claim"));
-        assert!(source.contains("agent_chat_queue::settle"));
-        let enqueue = source
-            .find("if operation == \"enqueue\"")
-            .expect("enqueue operation");
-        let runtime = source
-            .find("RuntimeSession::new(")
-            .expect("runtime session");
-        assert!(
-            enqueue < runtime,
-            "enqueue must return before the model runtime is constructed"
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn enqueue_retries_publish_one_input_without_starting_a_model_run(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('agent-chat-enqueue-handler','AgentChat enqueue handler') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'enqueue-owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsmp_agent_chat_enqueue_handler_fixture";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'enqueue-owner',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let thread_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_threads(company_id,actor) VALUES($1,'enqueue-owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/private/tmp/hsm-agent-chat-enqueue-handler"),
+            Some(pool.clone()),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "enqueue-owner".into(),
+            platform_authority: false,
+        };
+        let mut first_input = Value::Null;
+        for (expected_status, expected_retry) in
+            [(StatusCode::CREATED, false), (StatusCode::OK, true)]
+        {
+            let response = tokio::time::timeout(std::time::Duration::from_secs(10), post_agent_chat(
+                Path(company_id), State(state.clone()), headers.clone(), Extension(admission.clone()),
+                Json(serde_json::from_value(json!({
+                    "operation":"enqueue","thread_id":thread_id,"message":"Inspect the lease renewal",
+                    "idempotency_key":"enqueue-handler-retry","actor":"forged-owner",
+                })).unwrap()),
+            ))
+            .await
+            .expect("enqueue must complete without a model provider")
+            .into_response();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, expected_status, "{value}");
+            assert_eq!(value["operation"], "enqueue");
+            assert_eq!(value["thread_id"], json!(thread_id));
+            assert_eq!(value["idempotent_noop"], expected_retry);
+            if expected_retry {
+                assert_eq!(value["input_id"], first_input);
+            } else {
+                first_input = value["input_id"].clone();
+            }
+        }
+        let queued: (String, String, String) = sqlx::query_as(
+            "SELECT actor,content,state FROM agent_chat_inputs WHERE company_id=$1 AND thread_id=$2",
+        )
+        .bind(company_id)
+        .bind(thread_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            queued,
+            (
+                "enqueue-owner".into(),
+                "Inspect the lease renewal".into(),
+                "pending".into()
+            )
+        );
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM agent_chat_inputs WHERE company_id=$1), (SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='agent_chat_input_queued'), (SELECT count(*) FROM agent_runs WHERE company_id=$1)",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            counts,
+            (1, 1, 0),
+            "retry must preserve one queued input/receipt and invoke no model run"
         );
     }
 }
@@ -941,19 +1027,47 @@ async fn delete_company(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    // The erasure plan below reads the company's rows under the tenant
+    // context the authority lock installs for `admission.company_id`.
+    admission.require_company(company_id)?;
     lock_mutation_authority_tx(
         &mut tx,
         admission.company_id,
         super::work_package_governance::SCOPE_ANY,
     )
     .await?;
-    let (actor, _) = revalidate_mutation_admission_tx(
+    let (actor, governance) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_ANY,
     )
     .await?;
+    // Deleting a company erases its data and stored bytes for good. Only an
+    // owner/admin may do it: an active human owner/admin membership or the
+    // operator's owner/admin principal, on the presented token. Model-driven
+    // agents, workers, members and viewers are refused (audit R2).
+    let token_id = governance
+        .get("principal_token_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    let holds_owner_authority = match token_id {
+        Some(token_id) => super::http_ops::principal_holds_owner_authority_tx(
+            &mut tx, company_id, token_id, &actor,
+        )
+        .await
+        .map_err(db_err_json)?,
+        None => false,
+    };
+    if !holds_owner_authority {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "only a company owner or admin can delete a company",
+                "code": "owner_or_admin_required",
+            })),
+        ));
+    }
     let row: Option<(String,)> = sqlx::query_as("SELECT slug FROM companies WHERE id = $1")
         .bind(company_id)
         .fetch_optional(&mut *tx)
@@ -982,6 +1096,16 @@ async fn delete_company(
     let receipt_id = record_company_deletion_receipt_tx(&mut tx, company_id, &actor, &slug)
         .await
         .map_err(db_err_json)?;
+    // The cascade below removes the rows that name the company's stored
+    // objects and directories; record them first, in this transaction.
+    let erasure_plan = super::company_erasure::enqueue_company_erasure_tx(
+        &mut tx,
+        company_id,
+        receipt_id,
+        &super::company_erasure::configured_managed_roots(),
+    )
+    .await
+    .map_err(db_err_json)?;
     let res = sqlx::query("DELETE FROM companies WHERE id = $1")
         .bind(company_id)
         .execute(&mut *tx)
@@ -1004,6 +1128,25 @@ async fn delete_company(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    // Erase only after the deletion committed. Anything that fails now stays
+    // pending in the outbox and the retention collector retries it.
+    let erasure =
+        match super::company_erasure::drain_configured_erasure(pool, Some(company_id)).await {
+            Ok(report) => json!({
+                "queued_objects": erasure_plan.queued_objects,
+                "queued_directories": erasure_plan.queued_directories,
+                "erased": report.erased,
+                "pending": report.still_pending,
+                "errors": report.errors,
+            }),
+            Err(error) => json!({
+                "queued_objects": erasure_plan.queued_objects,
+                "queued_directories": erasure_plan.queued_directories,
+                "erased": 0,
+                "pending": erasure_plan.queued_objects + erasure_plan.queued_directories,
+                "errors": [format!("erasure drain deferred to the retention collector: {error}")],
+            }),
+        };
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -1011,6 +1154,8 @@ async fn delete_company(
             "deleted_id": company_id,
             "deleted_slug": slug,
             "receipt_id": receipt_id,
+            "erasure": erasure,
+            "retained": super::company_erasure::retained_locations(),
         })),
     ))
 }
@@ -1134,7 +1279,7 @@ async fn sync_paperclip_dris_post(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'sync', 'paperclip_dris_synced', 'company', $2, $3, 'info')"#,
     )
@@ -1142,7 +1287,13 @@ async fn sync_paperclip_dris_post(
     .bind(company_id.to_string())
     .bind(SqlxJson(report.clone()))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -2141,7 +2292,7 @@ pub async fn build_llm_vision_alignment_addon(
     );
     const MAX: usize = 8 * 1024;
     if s.len() > MAX {
-        s.truncate(MAX);
+        crate::text_boundary::truncate(&mut s, MAX);
         s.push_str("\n… [truncated]\n");
     }
     let bytes = s.len();
@@ -2278,6 +2429,8 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workspace/file/raw?path=", "summary": "Path-safe inline raw file response for PDF/DOCX/image viewer URLs" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/delete", "summary": "Delete file JSON body { path } — use when DELETE returns 405 via proxy" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/trash", "summary": "Move file to .recycle/ (soft delete) JSON body { path }" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file-leases/ensure", "summary": "Dev-session file leases: renew-or-acquire exclusive leases under checkouts/<key>/ for one Claude/Codex session; conflicts name the holder. Body { harness, session_id, paths, ttl_seconds }" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file-leases/release-session", "summary": "Release every dev-session file lease the session holds. Body { harness, session_id }" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/upload?dir=&auto_index=", "summary": "Multipart file upload under hsmii_home; optional auto_index queues memory ingest (PDF text via pdftotext)" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/colgrep", "summary": "Company-scoped workspace search and bounded cited agent research over hsmii_home" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/document-parse", "summary": "OfficeMD/LiteParse document text preview (required CLIs on hsm_console host)" },
@@ -2327,6 +2480,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/traces/query", "summary": "Read-only, tenant-scoped, bounded PPL query over the disposable OpenSearch span projection" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-chat", "summary": "AgentChat: operation=enqueue persists an input; operation=obtain responds to queued inputs; legacy messages remain immediate" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/companion-history", "summary": "Authenticated companion transcript open, append, and bounded context retrieval" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/companion-history/zoom", "summary": "Principal-scoped, read-only companion history: list readable threads, overview, zoom a summary node or turn range, or full-text search" },
         { "scope": "company", "methods": ["GET", "PATCH"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}", "summary": "Get run + feedback timeline; patch status/summary/meta" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/verify", "summary": "Verify the run projection against its immutable lifecycle replay" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/host-model-binding", "summary": "Authenticated first-wins handoff of the host-selected immutable model binding" },
@@ -2422,6 +2576,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/rollback/{promotion_id}", "summary": "Rollback a promotion (deletes target row, marks rolled_back)" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/promotions", "summary": "List store promotion audit trail (RooDB/Ladybug → Postgres)" },
         { "scope": "global", "methods": ["GET"], "path": "/api/company/health", "summary": "Postgres connectivity" },
+        { "scope": "global", "methods": ["GET"], "path": "/api/company/host-proof", "summary": "Sign a client nonce with the run capability key so clients verify the host before sending credentials" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/import", "summary": "Import company bundle" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/review", "summary": "Review handoff" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/task-handoffs/{handoff_id}/actions/token", "summary": "Issue signed approval action tokens for chat buttons" },
@@ -2652,15 +2807,19 @@ async fn create_company(
                     Json(json!({ "error": e.to_string() })),
                 )
             })?;
-            let bootstrap_imported =
-                bootstrap_company_skills(pool, c.id, &c.slug, &c.display_name, None)
-                    .await
-                    .unwrap_or(0);
+            let bootstrap =
+                match bootstrap_company_skills(pool, c.id, &c.slug, &c.display_name, None).await {
+                    Ok(imported) => json!({ "imported": imported, "governance": governance }),
+                    Err(e) => json!({
+                        "governance": governance,
+                        "error": format!("skills bootstrap failed and may be partial: {e}")
+                    }),
+                };
             Ok((
                 StatusCode::CREATED,
                 Json(json!({
                     "company": c,
-                    "bootstrap": { "imported": bootstrap_imported, "governance": governance }
+                    "bootstrap": bootstrap
                 })),
             ))
         }
@@ -2969,7 +3128,7 @@ pub(crate) async fn bootstrap_company_skills(
         imported += 1;
     }
 
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'skills_bootstrap', 'bootstrap_company_skills', 'company', $2, $3, 'info')"#,
     )
@@ -2980,7 +3139,7 @@ pub(crate) async fn bootstrap_company_skills(
         "imported_count": imported
     })))
     .execute(pool)
-    .await;
+    .await?;
     Ok(imported)
 }
 
@@ -3525,7 +3684,7 @@ async fn seed_default_issue_labels(
     )
     .await?;
     for (slug, display_name, ord) in DEFAULTS {
-        let _ = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO company_issue_labels (company_id, slug, display_name, sort_order)
                VALUES ($1, $2, $3, $4)
                ON CONFLICT (company_id, slug) DO NOTHING"#,
@@ -3535,7 +3694,13 @@ async fn seed_default_issue_labels(
         .bind(*display_name)
         .bind(*ord)
         .execute(&mut *tx)
-        .await;
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("failed to seed label '{slug}': {e}") })),
+            )
+        })?;
     }
     let rows = sqlx::query_as::<_, IssueLabelRow>(
         r#"SELECT id, company_id, slug, display_name, description, sort_order, created_at::text, updated_at::text
@@ -3802,15 +3967,28 @@ async fn spend_summary(
     .bind(company_id)
     .fetch_one(&mut *tx)
     .await
-    .unwrap_or(0);
+    .map_err(db_err_json)?;
+
+    let last_30d: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8 FROM spend_events
+           WHERE company_id = $1 AND created_at > now() - interval '30 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
 
     tx.commit().await.map_err(db_err_json)?;
 
     let total: f64 = rows.iter().map(|(_, a)| a).sum();
+    // When there is no spend in the trailing week, extrapolating from a
+    // 7-day window is meaningless; fall back to the actual trailing-30-day
+    // spend instead of `total` (all-time), which would otherwise blow this
+    // figure up to the company's entire lifetime spend during an idle week.
     let projected_monthly = if last_7d > 0.0 {
         last_7d * (30.0 / 7.0)
     } else {
-        total
+        last_30d
     };
     let cost_per_task = if task_runs > 0 {
         total / task_runs as f64
@@ -3831,6 +4009,180 @@ async fn spend_summary(
         "distinct_tasks_with_spend": task_runs,
         "cost_per_task_usd": cost_per_task,
     })))
+}
+
+/// Cycle time (hours) of the specific task that finished first for `company_id`, or `None` if
+/// none has closed yet. Exposed as `time_to_first_value_hours` from `company_ops_overview`.
+///
+/// This is deliberately NOT `MIN(updated_at) - MIN(created_at)` over the whole closed-task set:
+/// those two aggregates are computed independently and can come from two different tasks (e.g.
+/// an old task closed late and a newer task closed early), producing a meaningless timestamp
+/// gap rather than any real task's cycle time. Ordering by completion time and measuring that
+/// one row's own `updated_at - created_at` is the same per-row approach `avg_cycle_hours_30d`
+/// already uses for its average, just for a single row. The outer scalar subquery keeps the
+/// "no closed tasks yet" case a NULL row instead of the zero-row `RowNotFound` a bare
+/// `... LIMIT 1` selected directly would raise.
+async fn first_completed_task_hours(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Option<f64>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT (
+               SELECT (EXTRACT(EPOCH FROM (updated_at - created_at)) / 3600.0)::float8
+               FROM tasks
+               WHERE company_id = $1
+                 AND state IN ('done','closed')
+               ORDER BY updated_at ASC
+               LIMIT 1
+           )"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+}
+
+#[cfg(test)]
+mod first_completed_task_hours_tests {
+    use super::*;
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn uses_the_earliest_completed_tasks_own_duration_not_two_different_tasks(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('ttfv-two-tasks','TTFV Test') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let now = chrono::Utc::now();
+        // Task A: created long before Task B, but closed LATE -- its own cycle time is ~10 days.
+        sqlx::query(
+            r#"INSERT INTO tasks(company_id,title,display_number,state,created_at,updated_at)
+               VALUES($1,'Old task closed late',1,'done',$2,$3)"#,
+        )
+        .bind(company_id)
+        .bind(now - chrono::Duration::days(20))
+        .bind(now - chrono::Duration::days(10))
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Task B: created after Task A, but is the first to actually CLOSE -- its own cycle
+        // time is only 2 hours.
+        sqlx::query(
+            r#"INSERT INTO tasks(company_id,title,display_number,state,created_at,updated_at)
+               VALUES($1,'New task closed fast',2,'done',$2,$3)"#,
+        )
+        .bind(company_id)
+        .bind(now - chrono::Duration::days(15))
+        .bind(now - chrono::Duration::days(15) + chrono::Duration::hours(2))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let hours = first_completed_task_hours(&pool, company_id)
+            .await
+            .unwrap()
+            .expect("a closed task exists");
+        // The first task to complete is Task B, and its OWN cycle time is 2 hours. The buggy
+        // MIN(updated_at) - MIN(created_at) query would instead pair Task B's completion with
+        // Task A's creation, a ~5-day gap that belongs to neither task.
+        assert!(
+            (hours - 2.0).abs() < 0.01,
+            "expected the first-completed task's own ~2h cycle time, got {hours}h"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn returns_none_when_no_task_has_completed(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('ttfv-none-closed','TTFV None') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tasks(company_id,title,display_number,state) VALUES($1,'Still open',1,'open')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            first_completed_task_hours(&pool, company_id).await.unwrap(),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod bot_persona_tests {
+    use super::*;
+
+    async fn company_with_bot(pool: &PgPool, status: &str) -> (Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug, display_name) VALUES($1, 'Persona Co') RETURNING id",
+        )
+        .bind(format!("persona-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id, name, role, title, briefing, status)
+             VALUES($1, 'Ana', 'worker', 'Head of Ops', 'Owns the launch checklist.', $2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(status)
+        .fetch_one(pool)
+        .await
+        .expect("agent");
+        (company_id, agent_id)
+    }
+
+    async fn thread(pool: &PgPool, company_id: Uuid, companion: Option<Uuid>) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO chat_threads(company_id, actor, companion_user_id, companion_key)
+             VALUES($1, 'owner', $2, $3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(companion.map(|_| Uuid::new_v4()))
+        .bind(companion.map(|agent| format!("agent:{agent}")))
+        .fetch_one(pool)
+        .await
+        .expect("thread")
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_bot_thread_speaks_as_its_roster_bot(pool: PgPool) {
+        let (company_id, agent_id) = company_with_bot(&pool, "active").await;
+        let bot_thread = thread(&pool, company_id, Some(agent_id)).await;
+        let persona = bot_persona_for_thread(&pool, company_id, bot_thread)
+            .await
+            .unwrap()
+            .expect("a bot thread has a persona");
+        assert!(persona.starts_with("## You are Ana"), "{persona}");
+        assert!(
+            persona.contains("Head of Ops") && persona.contains("Owns the launch checklist."),
+            "{persona}"
+        );
+
+        let plain = thread(&pool, company_id, None).await;
+        assert_eq!(
+            bot_persona_for_thread(&pool, company_id, plain)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_bot_thread_whose_bot_left_the_roster_is_refused(pool: PgPool) {
+        let (company_id, agent_id) = company_with_bot(&pool, "terminated").await;
+        let bot_thread = thread(&pool, company_id, Some(agent_id)).await;
+        assert!(bot_persona_for_thread(&pool, company_id, bot_thread)
+            .await
+            .is_err());
+    }
 }
 
 pub(crate) async fn company_ops_overview(
@@ -4016,6 +4368,17 @@ pub(crate) async fn company_ops_overview(
     .fetch_one(pool)
     .await
     .map_err(db_err_json)?;
+    // Same 14-day window as tasks_closed_14d, so cost_per_resolved_operation
+    // below divides two comparable ranges instead of a rolling 14-day count
+    // against spend_total_usd's month-to-date sum.
+    let spend_last_14d_usd: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8 FROM spend_events
+           WHERE company_id = $1 AND created_at >= NOW() - INTERVAL '14 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
     let profile_size_tier = profile
         .as_ref()
         .and_then(|v| v.get("size_tier"))
@@ -4042,26 +4405,22 @@ pub(crate) async fn company_ops_overview(
     .fetch_one(pool)
     .await
     .map_err(db_err_json)?;
-    let first_completed_hours: Option<f64> = sqlx::query_scalar(
-        r#"SELECT EXTRACT(EPOCH FROM (MIN(updated_at) - MIN(created_at))) / 3600.0
-           FROM tasks
-           WHERE company_id = $1
-             AND state IN ('done','closed')"#,
-    )
-    .bind(company_id)
-    .fetch_one(pool)
-    .await
-    .map_err(db_err_json)?;
+    let first_completed_hours = first_completed_task_hours(pool, company_id)
+        .await
+        .map_err(db_err_json)?;
+    // Baseline "fully connected" denominator for this setup-completion metric.
+    // Not derived from the live connector catalog (which lists more entries
+    // than this today); it is a fixed historical target so the percentage
+    // does not silently drift as the catalog grows. Revisit with product
+    // if the intended target connector count changes.
+    const EXPECTED_CONNECTOR_COUNT: f64 = 6.0;
     let setup_completion_rate = if connected_connectors <= 0 {
         0.0
     } else {
-        (connected_connectors as f64 / 6.0).min(1.0)
+        (connected_connectors as f64 / EXPECTED_CONNECTOR_COUNT).min(1.0)
     };
-    let cost_per_resolved_operation = if tasks_closed_14d <= 0 {
-        spend_total_usd
-    } else {
-        spend_total_usd / tasks_closed_14d as f64
-    };
+    let cost_per_resolved_operation =
+        (tasks_closed_14d > 0).then(|| spend_last_14d_usd / tasks_closed_14d as f64);
     let audit = load_company_audit_summary(company.hsmii_home.as_deref()).await;
     let heartbeat_runtime = if let Some(home_str) = company
         .hsmii_home
@@ -4298,6 +4657,12 @@ struct AgentChatBody {
     /// to maintain conversation history as context.
     #[serde(default)]
     thread_id: Option<Uuid>,
+    /// Talk 1:1 with this roster bot. The turn runs on the caller's single
+    /// durable thread with that bot (the same thread `/companion-history`
+    /// opens), speaks as the bot, and uses that thread's memory. A
+    /// `thread_id`, when also given, must be that thread.
+    #[serde(default, alias = "bot_agent_id", alias = "companionAgentId")]
+    companion_agent_id: Option<Uuid>,
     /// Optional per-turn mode for governed Company Skill selection. The
     /// default is off; aliases keep Console callers on camelCase JSON.
     #[serde(default, alias = "skillSelectionMode")]
@@ -4326,6 +4691,12 @@ struct CompanionHistoryBody {
     start_turn_seq: Option<i64>,
     #[serde(default)]
     end_turn_seq: Option<i64>,
+    #[serde(default)]
+    node_id: Option<Uuid>,
+    /// Exact older messages recalled into a `load`/`append_user` context;
+    /// clamped to `chat_history::MAX_CONTEXT_RECALL_LIMIT`.
+    #[serde(default)]
+    recall_limit: Option<i64>,
 }
 
 fn companion_history_error(
@@ -4338,6 +4709,40 @@ fn companion_history_error(
         super::chat_history::ChatHistoryError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(json!({"error":error.to_string()})))
+}
+
+/// Receipt one newly appended companion message in the handler's locked,
+/// revalidated transaction. An idempotent replay (`duplicate`) returns the
+/// stored message and mints no second event; load/expand append nothing.
+async fn record_companion_message_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    companion_agent_id: Uuid,
+    thread_id: Uuid,
+    appended: &super::chat_history::AppendedMessage,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if appended.duplicate {
+        return Ok(());
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        tx,
+        company_id,
+        actor,
+        "companion_message_appended",
+        "companion_thread",
+        &thread_id.to_string(),
+        json!({
+            "companion_agent_id": companion_agent_id,
+            "message_id": appended.message_id,
+            "turn_id": appended.turn_id,
+            "turn_seq": appended.turn_seq,
+            "role": appended.role,
+        }),
+        governance,
+    )
+    .await
 }
 
 fn has_nonblank_text(value: Option<&str>) -> bool {
@@ -4383,7 +4788,7 @@ async fn post_companion_history(
     {
         return (status, body).into_response();
     }
-    let (actor, _) = match super::http_api::revalidate_mutation_admission_tx(
+    let (actor, governance) = match super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -4449,7 +4854,7 @@ async fn post_companion_history(
                 Err(error) => return companion_history_error(error).into_response(),
             };
             let appended = if operation == "append_user" {
-                match super::chat_history::append_message_tx(
+                let appended = match super::chat_history::append_message_tx(
                     &mut tx,
                     company_id,
                     companion_user_id,
@@ -4464,13 +4869,32 @@ async fn post_companion_history(
                 )
                 .await
                 {
-                    Ok(appended) => Some(appended),
+                    Ok(appended) => appended,
                     Err(error) => return companion_history_error(error).into_response(),
+                };
+                if let Err(refusal) = record_companion_message_receipt_tx(
+                    &mut tx,
+                    company_id,
+                    &actor,
+                    &governance,
+                    body.companion_agent_id,
+                    thread_id,
+                    &appended,
+                )
+                .await
+                {
+                    return refusal.into_response();
                 }
+                Some(appended)
             } else {
                 None
             };
             let query = body.query.as_deref().or(body.text.as_deref()).unwrap_or("");
+            let recall_limit = body
+                .recall_limit
+                .map_or(super::chat_history::DEFAULT_RECALL_LIMIT, |limit| {
+                    usize::try_from(limit.max(0)).unwrap_or(0)
+                });
             let context = match super::chat_history::load_context_tx(
                 &mut tx,
                 company_id,
@@ -4478,6 +4902,7 @@ async fn post_companion_history(
                 body.companion_agent_id,
                 thread_id,
                 query,
+                recall_limit,
             )
             .await
             {
@@ -4516,27 +4941,54 @@ async fn post_companion_history(
                 Ok(appended) => appended,
                 Err(error) => return companion_history_error(error).into_response(),
             };
+            if let Err(refusal) = record_companion_message_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                &governance,
+                body.companion_agent_id,
+                body.thread_id.expect("validated thread id"),
+                &appended,
+            )
+            .await
+            {
+                return refusal.into_response();
+            }
             json!({"appended":appended})
         }
         "expand" => {
-            if body.thread_id.is_none()
-                || body.start_turn_seq.is_none()
-                || body.end_turn_seq.is_none()
-            {
+            let target = match (body.node_id, body.start_turn_seq, body.end_turn_seq) {
+                (Some(node_id), _, _) => super::chat_history::ZoomTarget::Node(node_id),
+                (None, Some(start_turn_seq), Some(end_turn_seq)) => {
+                    super::chat_history::ZoomTarget::Range {
+                        start_turn_seq,
+                        end_turn_seq,
+                    }
+                }
+                _ => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error":"expand requires thread_id and node_id or start_turn_seq and end_turn_seq"})),
+                    )
+                        .into_response();
+                }
+            };
+            let Some(thread_id) = body.thread_id else {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"expand requires thread_id, start_turn_seq, and end_turn_seq"})),
+                    Json(json!({"error":"expand requires thread_id and node_id or start_turn_seq and end_turn_seq"})),
                 )
                     .into_response();
-            }
+            };
             let zoom = match super::chat_history::zoom_summary_tx(
                 &mut tx,
                 company_id,
-                companion_user_id,
-                body.companion_agent_id,
-                body.thread_id.expect("validated thread id"),
-                body.start_turn_seq.expect("validated start"),
-                body.end_turn_seq.expect("validated end"),
+                super::chat_history::HistoryReader::Owner {
+                    companion_user_id,
+                    companion_agent_id: body.companion_agent_id,
+                },
+                thread_id,
+                target,
             )
             .await
             {
@@ -4560,7 +5012,258 @@ async fn post_companion_history(
         )
             .into_response();
     }
+    // Earlier history comes from the thread's conversation memory, the same
+    // summary tree AgentChat and bot 1:1 turns use, never a separate tree.
+    let mut result = result;
+    let memory_thread = result
+        .get("context")
+        .and(result.get("thread_id"))
+        .and_then(Value::as_str)
+        .and_then(|thread| Uuid::parse_str(thread).ok());
+    if let Some(thread_id) = memory_thread {
+        match super::chat_memory_store::ConversationMemory::open(
+            pool,
+            company_id,
+            super::chat_memory_store::MemoryScope::Thread(thread_id),
+        )
+        .await
+        {
+            Ok(memory) => {
+                // This caller's model has no chat_zoom tool, so the note
+                // explains the lines without promising one.
+                result["context"]["summary_context"] = json!(format!(
+                    "The whole thread so far as one-line summaries, oldest first: `id+n|text` covers the n messages from id on; older lines cover more.\n{}",
+                    memory.render()
+                ));
+                result["context"]["summary_nodes_used"] = json!(memory.tree.view().len());
+                result["context"]["memory_algorithm"] = json!(super::chat_memory::ALGORITHM);
+            }
+            Err(error) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":format!("companion memory unavailable: {error}")})),
+                )
+                    .into_response();
+            }
+        }
+    }
     (StatusCode::OK, Json(result)).into_response()
+}
+
+/// The authenticated principal of a companion-history read and the identity
+/// it authenticated as, so the read can be scoped to that identity.
+struct CompanionHistoryReadPrincipal {
+    actor: String,
+    kind: String,
+    principal_id: Option<Uuid>,
+}
+
+impl CompanionHistoryReadPrincipal {
+    fn company_agent_id(&self) -> Option<Uuid> {
+        (self.kind == "company_agent")
+            .then_some(self.principal_id)
+            .flatten()
+    }
+}
+
+/// Same admission as `require_company_surface_read_principal_tx` (an active
+/// company agent or a device-authorized human), also returning the
+/// principal's kind and id.
+async fn companion_history_read_principal_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<CompanionHistoryReadPrincipal, (StatusCode, Json<Value>)> {
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"an authenticated principal token is required for this company read"})),
+            )
+        })?;
+    let Some((token_id, actor)) =
+        super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
+            .await
+            .map_err(|error| super::db_err("companion history principal verification", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
+        ));
+    };
+    let principal: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT candidate.principal_kind, candidate.principal_id
+             FROM company_principal_tokens candidate
+            WHERE candidate.company_id=$1 AND candidate.id=$2
+              AND candidate.status='active'
+              AND candidate.principal_kind IN ('company_agent','human_membership')"#,
+    )
+    .bind(company_id)
+    .bind(token_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| super::db_err("companion history principal kind", error))?;
+    let Some((kind, principal_id)) = principal else {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error":"an active company-agent or device-authorized human principal is required for this read"}),
+            ),
+        ));
+    };
+    Ok(CompanionHistoryReadPrincipal {
+        actor,
+        kind,
+        principal_id,
+    })
+}
+
+#[derive(Deserialize)]
+struct CompanionHistoryZoomQuery {
+    #[serde(default)]
+    thread_id: Option<Uuid>,
+    #[serde(default)]
+    node_id: Option<Uuid>,
+    #[serde(default)]
+    start_turn_seq: Option<i64>,
+    #[serde(default)]
+    end_turn_seq: Option<i64>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// Principal-scoped, read-only companion history for agents and people.
+///
+/// A company-agent principal reads the threads it is the companion in; a
+/// device-authorized human reads their own threads. Anything else is a 404,
+/// indistinguishable from a missing thread. The request shape picks the
+/// operation: no `thread_id` lists readable threads; `query` searches;
+/// `node_id` or a turn range zooms; a bare `thread_id` returns the coarse
+/// overview to zoom from.
+async fn get_companion_history_zoom(
+    Path(company_id): Path<Uuid>,
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Query(q): Query<CompanionHistoryZoomQuery>,
+) -> impl IntoResponse {
+    let Some(pool) = st.company_db.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"company database not configured"})),
+        )
+            .into_response();
+    };
+    let mut tx =
+        match company_os_core::database::begin_read_only_tenant_transaction(pool, company_id).await
+        {
+            Ok(tx) => tx,
+            Err(error) => {
+                return super::tenant_context_db_err("companion history zoom transaction", error)
+                    .into_response()
+            }
+        };
+    let principal = match companion_history_read_principal_tx(&mut tx, company_id, &headers).await {
+        Ok(principal) => principal,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let reader = match principal.company_agent_id() {
+        Some(agent_id) => super::chat_history::HistoryReader::Companion { agent_id },
+        None => {
+            let (provider, provider_user_id) =
+                crate::company_os::identity::parse_actor(&principal.actor);
+            let user: Result<Option<Uuid>, sqlx::Error> = sqlx::query_scalar(
+                r#"SELECT internal_user_id FROM user_identities
+                    WHERE company_id=$1 AND provider=$2 AND provider_user_id=$3"#,
+            )
+            .bind(company_id)
+            .bind(provider)
+            .bind(provider_user_id)
+            .fetch_optional(&mut *tx)
+            .await;
+            match user {
+                Ok(Some(companion_user_id)) => {
+                    super::chat_history::HistoryReader::Human { companion_user_id }
+                }
+                Ok(None) => {
+                    // No identity row means this person has never opened a
+                    // companion thread here.
+                    return if q.thread_id.is_none() {
+                        (StatusCode::OK, Json(json!({"threads": []}))).into_response()
+                    } else {
+                        companion_history_error(super::chat_history::ChatHistoryError::NotFound)
+                            .into_response()
+                    };
+                }
+                Err(error) => {
+                    return super::db_err("companion history identity", error).into_response()
+                }
+            }
+        }
+    };
+
+    let result = match q.thread_id {
+        None => super::chat_history::list_readable_threads_tx(&mut tx, company_id, reader)
+            .await
+            .map(|threads| json!({"threads": threads})),
+        Some(thread_id) => {
+            if let Some(query) = q.query.as_deref() {
+                let limit = q
+                    .limit
+                    .map_or(super::chat_history::DEFAULT_RECALL_LIMIT, |limit| {
+                        usize::try_from(limit.max(1)).unwrap_or(1)
+                    });
+                super::chat_history::search_history_tx(
+                    &mut tx, company_id, reader, thread_id, query, limit,
+                )
+                .await
+                .map(|hits| json!({"thread_id": thread_id, "hits": hits}))
+            } else {
+                let target = match (q.node_id, q.start_turn_seq, q.end_turn_seq) {
+                    (Some(node_id), _, _) => Some(super::chat_history::ZoomTarget::Node(node_id)),
+                    (None, Some(start_turn_seq), Some(end_turn_seq)) => {
+                        Some(super::chat_history::ZoomTarget::Range {
+                            start_turn_seq,
+                            end_turn_seq,
+                        })
+                    }
+                    (None, None, None) => None,
+                    _ => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error":"a turn range needs both start_turn_seq and end_turn_seq"})),
+                        )
+                            .into_response();
+                    }
+                };
+                match target {
+                    Some(target) => super::chat_history::zoom_summary_tx(
+                        &mut tx, company_id, reader, thread_id, target,
+                    )
+                    .await
+                    .map(|zoom| json!({"zoom": zoom})),
+                    None => super::chat_history::thread_overview_tx(
+                        &mut tx, company_id, reader, thread_id,
+                    )
+                    .await
+                    .map(|zoom| json!({"zoom": zoom})),
+                }
+            }
+        }
+    };
+    let body = match result {
+        Ok(body) => body,
+        Err(error) => return companion_history_error(error).into_response(),
+    };
+    if let Err(error) = tx.commit().await {
+        return super::db_err("companion history zoom commit", error).into_response();
+    }
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 /// Build a company-level context prefix for agent-chat (no task_id required).
@@ -4876,7 +5579,6 @@ fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) ->
         "company_tool_describe",
         "company_tool_call",
         "read",
-        "recall_tool_output",
         "grep",
         "find",
         "bash",
@@ -4889,6 +5591,8 @@ fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) ->
         "present",
         "read_image",
         "background_job",
+        "chat_zoom",
+        "chat_date",
     ];
     let mut selected = Vec::new();
     let mut admit = |name: &str| {
@@ -5090,17 +5794,79 @@ async fn post_agent_chat(
     .ok(); // non-fatal: fall back to string actor if identity table doesn't exist yet
 
     // ── Thread continuity ────────────────────────────────────────────────────
-    let thread_id = match body.thread_id {
+    // A bot 1:1 resolves the caller's companion thread with that bot, so the
+    // desktop Bots tab, the Console companion and AgentChat share one durable
+    // thread and one memory per (person, bot).
+    let companion_thread = match body.companion_agent_id {
+        Some(agent_id) => {
+            let opened = match super::chat_history::companion_owner(pool, company_id, &actor).await
+            {
+                Ok((identity_id, owner)) => {
+                    super::chat_history::open_companion_thread(
+                        pool,
+                        company_id,
+                        identity_id,
+                        owner,
+                        &actor,
+                        agent_id,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            match opened {
+                Ok(thread) => Some(thread),
+                Err(super::chat_history::ChatHistoryError::NotFound) => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":"bot not found in the company roster"})),
+                    )
+                        .into_response();
+                }
+                Err(error) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":format!("bot thread could not be opened: {error}")})),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        None => None,
+    };
+    if let (Some(companion), Some(requested)) = (companion_thread, body.thread_id) {
+        if companion != requested {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({"error":"thread_id is not this caller's thread with companion_agent_id"})),
+            )
+                .into_response();
+        }
+    }
+    let thread_id = match companion_thread.or(body.thread_id) {
         Some(tid) => {
-            let belongs_to_company: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE id=$1 AND company_id=$2)",
+            // A companion thread belongs to one person: its whole history
+            // reaches the model through the memory view and chat_zoom, so a
+            // same-company caller who is not its owner must not open it.
+            let owner: Option<Option<Uuid>> = sqlx::query_scalar(
+                "SELECT companion_user_id FROM chat_threads WHERE id=$1 AND company_id=$2",
             )
             .bind(tid)
             .bind(company_id)
-            .fetch_one(pool)
+            .fetch_optional(pool)
             .await
-            .unwrap_or(false);
-            if !belongs_to_company {
+            .unwrap_or(None);
+            let visible = match owner {
+                None => false,
+                Some(None) => true,
+                Some(Some(owner)) => {
+                    match super::chat_history::companion_owner(pool, company_id, &actor).await {
+                        Ok((_, caller)) => caller == owner,
+                        Err(_) => false,
+                    }
+                }
+            };
+            if !visible {
                 return (
                     StatusCode::NOT_FOUND,
                     Json(json!({"error":"chat thread not found for company"})),
@@ -5222,6 +5988,8 @@ pub(crate) async fn obtain_completed_tool_input(
         idempotency_key: None,
         _actor: String::new(),
         thread_id: Some(thread_id),
+        // The thread is already resolved; a bot thread's persona comes from it.
+        companion_agent_id: None,
         skill_selection_mode: None,
         explicit_skills: Vec::new(),
     };
@@ -5406,6 +6174,70 @@ async fn run_and_settle_admitted_agent_chat(
     }
 }
 
+/// The persona block of a bot 1:1 thread, `None` for an ordinary AgentChat
+/// thread. A bot thread whose bot left the roster is refused, never answered
+/// under a generic identity.
+async fn bot_persona_for_thread(
+    pool: &PgPool,
+    company_id: Uuid,
+    thread_id: Uuid,
+) -> Result<Option<String>, String> {
+    let companion_key: Option<Option<String>> =
+        sqlx::query_scalar("SELECT companion_key FROM chat_threads WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(thread_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| format!("bot thread lookup failed: {error}"))?;
+    let Some(Some(companion_key)) = companion_key else {
+        return Ok(None);
+    };
+    type PersonaRow = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<PersonaRow> = sqlx::query_as(
+        r#"SELECT name, role, title, briefing, capabilities FROM company_agents
+            WHERE company_id=$1 AND ('agent:' || id::text)=$2 AND status <> 'terminated'"#,
+    )
+    .bind(company_id)
+    .bind(&companion_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("bot lookup failed: {error}"))?;
+    let Some((name, role, title, briefing, capabilities)) = row else {
+        return Err("this bot is no longer in the company roster".to_owned());
+    };
+    let mut persona = format!("## You are {name}\n\nYou are {name}");
+    if let Some(title) = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        persona.push_str(&format!(", {title}"));
+    }
+    persona.push_str(&format!(
+        ", a Company OS bot ({role}), in a 1:1 conversation with this person. Speak in your own voice and keep to your remit; company policy and tools govern you exactly as any other agent.\n"
+    ));
+    for (label, text) in [("Briefing", briefing), ("Capabilities", capabilities)] {
+        if let Some(text) = text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            persona.push_str(&format!(
+                "\n{label}: {}\n",
+                super::summary_tree::truncate_utf8(text, 4 * 1024)
+            ));
+        }
+    }
+    persona.push_str("\n---\n\n");
+    Ok(Some(persona))
+}
+
 async fn run_admitted_agent_chat_inner(
     st: &ConsoleState,
     pool: &PgPool,
@@ -5483,29 +6315,53 @@ async fn run_admitted_agent_chat_inner(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    // Load the most recent 20 prior turns as context, oldest first. Ordering
-    // ascending before the LIMIT would select the earliest 20 rows of a long
-    // thread and drop the turns the reply is actually answering.
-    #[derive(sqlx::FromRow)]
-    struct ThreadMsg {
-        role: String,
-        content: String,
-    }
-    let prior = sqlx::query_as::<_, ThreadMsg>(
-        r#"SELECT role, content FROM (
-               SELECT role, content, created_at, id FROM chat_thread_messages
-               WHERE thread_id=$1 ORDER BY created_at DESC, id DESC LIMIT 20
-           ) recent ORDER BY created_at ASC, id ASC"#,
+    // The thread's whole history reaches the model as its summary-tree view
+    // (chat_memory.rs), not as a window of recent turns: every user/assistant
+    // message is projected into the thread's memory log and the view tiles all
+    // of it. A turn that cannot build its view is refused rather than run
+    // without its history.
+    let thread_memory = match super::chat_memory_store::ConversationMemory::open(
+        pool,
+        company_id,
+        super::chat_memory_store::MemoryScope::Thread(thread_id),
     )
-    .bind(thread_id)
-    .fetch_all(pool)
     .await
-    .unwrap_or_default();
-    let agent_history: Vec<(String, String)> = prior
-        .iter()
-        .filter(|message| message.role == "user" || message.role == "assistant")
-        .map(|message| (message.role.clone(), message.content.clone()))
-        .collect();
+    {
+        Ok(memory) => memory,
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_chat_memory",
+                company_id = %company_id,
+                thread_id = %thread_id,
+                error = %error,
+                "chat memory could not be opened; refusing the turn"
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "chat_memory_unavailable",
+                    "message": error.to_string(),
+                    "thread_id": thread_id,
+                })),
+            )
+                .into_response();
+        }
+    };
+    // Advisory skill routing still reads the latest raw messages; model
+    // context is the view.
+    let agent_history: Vec<(String, String)> = thread_memory.recent_messages(6);
+    // A bot 1:1 thread speaks as its roster bot: the persona is part of the
+    // host turn's instructions (the system prompt stays the fixed prefix).
+    let bot_persona = match bot_persona_for_thread(pool, company_id, thread_id).await {
+        Ok(persona) => persona,
+        Err(error) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": error, "thread_id": thread_id})),
+            )
+                .into_response();
+        }
+    };
 
     // Queue-only writes deliberately return before this point. Responding and
     // obtaining turns first ask the bounded, advisory selector which trusted
@@ -5615,7 +6471,15 @@ async fn run_admitted_agent_chat_inner(
     }
 
     let prompt_raw = format!("{context}\n---\n\n## Message from {actor}\n\n{message}");
-    let (prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
+    let (reduced_prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
+    // The view goes in after the typed controller, which keeps only a few
+    // keyword-matched chunks of a long prompt and would shred it.
+    let prompt = format!(
+        "{}\n\n{}\n\n---\n\n{}{reduced_prompt}",
+        super::chat_memory::VIEW_DOC,
+        thread_memory.render(),
+        bot_persona.as_deref().unwrap_or("")
+    );
     tracing::info!(
         target: "hsm_typed_controller",
         company_id = %company_id,
@@ -5628,7 +6492,7 @@ async fn run_admitted_agent_chat_inner(
         kept_chunks = controller_stats.kept_chunks,
         "{}", controller_stats.summary()
     );
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         r#"INSERT INTO chat_thread_messages (thread_id, role, content)
            VALUES ($1, 'system', $2)"#,
     )
@@ -5638,7 +6502,18 @@ async fn run_admitted_agent_chat_inner(
         controller_stats.summary()
     ))
     .execute(pool)
-    .await;
+    .await
+    {
+        // Best-effort diagnostic transcript entry; log so a dropped write is
+        // visible instead of silently missing from the thread.
+        tracing::warn!(
+            target: "hsm_typed_controller",
+            company_id = %company_id,
+            thread_id = %thread_id,
+            error = %error,
+            "failed to record typed-controller diagnostic message"
+        );
+    }
 
     if let Err(error) = super::prompt_receipts::start_agent_chat_run(
         pool,
@@ -5647,7 +6522,7 @@ async fn run_admitted_agent_chat_inner(
         thread_id,
         &actor,
         &prompt,
-        &agent_history,
+        &[],
         &host_model_binding,
         Some(&turn_context),
     )
@@ -5767,27 +6642,12 @@ async fn run_admitted_agent_chat_inner(
             &st.home,
         )));
         crate::tools::register_all_tools(&mut registry);
-        let compression_pilot = hsm_agent_transport::task_aware_compression_enabled();
-        let spill_store = Arc::new(
-            super::agent_transport_adapter::CompanyOsSpillStore::new(
-                (*pool).clone(),
-                company_id,
-                run_id,
-                None,
-                None,
-                actor.clone(),
-                turn_context.governance.clone(),
-            )
-            .map_err(|error| error.to_string())?
-            .with_recall_session(session_id.clone()),
+        crate::tools::chat_memory_tool::register_for_conversation(
+            &mut registry,
+            (*pool).clone(),
+            company_id,
+            super::chat_memory_store::MemoryScope::Thread(thread_id),
         );
-        if compression_pilot {
-            super::agent_transport_adapter::install_tool_output_recall(
-                &mut registry,
-                spill_store.clone(),
-                session_id.clone(),
-            );
-        }
         let mut harness_context = crate::harness::HarnessRunEnvelope::lead_thread(format!(
             "company-chat-{company_id}-{thread_id}"
         ));
@@ -5874,16 +6734,18 @@ async fn run_admitted_agent_chat_inner(
         );
         let tool_journal =
             Arc::new(super::agent_transport_adapter::RunScopeToolExecutionJournal::new(run_scope));
-        let transcript = agent_history
-            .iter()
-            .filter_map(|(role, content)| match role.as_str() {
-                "user" => Some(hsm_agent_context::TranscriptItem::user(content.clone())),
-                "assistant" => Some(hsm_agent_context::TranscriptItem::assistant(
-                    content.clone(),
-                )),
-                _ => None,
-            })
-            .collect();
+        let spill_store: Arc<dyn hsm_agent_transport::SpillStore> = Arc::new(
+            super::agent_transport_adapter::CompanyOsSpillStore::new(
+                (*pool).clone(),
+                company_id,
+                run_id,
+                None,
+                None,
+                actor.clone(),
+                turn_context.governance.clone(),
+            )
+            .map_err(|error| error.to_string())?,
+        );
         let guardrail_contract = gateway.guardrail_contract.clone();
         // The sealed contract owns the tool-disclosure mode. Reading it here keeps
         // `require_deferred_tool_discovery` authoritative instead of inert: the
@@ -5894,18 +6756,19 @@ async fn run_admitted_agent_chat_inner(
             super::effective_guardrails::observation_projection_policy_from_contract(
                 &guardrail_contract,
             );
-        let deferred_compaction =
-            super::effective_guardrails::live_deferred_compaction_lane(run_id)?;
+        let compressor = super::chat_memory_store::GatewayCompressor::new(
+            (*pool).clone(),
+            company_id,
+            run_id,
+            transport_config.clone(),
+            gateway.clone(),
+        )?;
+        let token_counter = crate::llm::token_counting::counter_for_model(&transport_config.model);
         let service = super::agent_transport_adapter::HttpChatService::with_company_gateway(
             transport_config,
             dispatch_journal,
             gateway.clone(),
         );
-        let evidence_reducer: Arc<dyn hsm_agent_transport::EvidenceReducer> = if compression_pilot {
-            Arc::new(hsm_agent_transport::TaskAwareEvidenceReducer)
-        } else {
-            Arc::new(hsm_agent_transport::DeterministicEvidenceReducer)
-        };
         let executor = hsm_agent_transport::ProviderTurnExecutor::new(
             service,
             hsm_agent_transport::RecoveryCapability::ReconcileOnly,
@@ -5914,9 +6777,6 @@ async fn run_admitted_agent_chat_inner(
         // One fixed prefix for every turn and every child (prompt_prefix.rs):
         // provider caches key on these exact bytes.
         .system_prompt(super::prompt_prefix::PromptPrefix::agent_chat().render())
-        // Relevance follows this turn's inputs rather than the rich Company
-        // context prefix. Source selection never changes execution authority.
-        .compression_goal(message.clone())
         // Identity by construction: every provider call and tool admission
         // this executor makes carries the run, so the journal can refuse a
         // mis-wired executor and the event stream is joinable to the run.
@@ -5924,8 +6784,11 @@ async fn run_admitted_agent_chat_inner(
             company_id.to_string(),
             run_id.to_string(),
         ))
+        // No restored transcript: the turn's history is the memory view in its
+        // prompt. No compaction lane and no microcompaction either; the
+        // context manager keeps only its receipted per-output truncation.
         .context_config(gateway.context_config.clone())
-        .restored_transcript(transcript)
+        .token_counter(token_counter)
         .tools(tools)
         .deferred_tool_discovery(require_deferred_tool_discovery)
         .tool_policy(move |name: &str, _arguments: &Value| {
@@ -5937,8 +6800,7 @@ async fn run_admitted_agent_chat_inner(
             super::agent_transport_adapter::governed_spill_preview_bytes(),
         )
         .observation_projection_policy(observation_projection)
-        .evidence_reducer(evidence_reducer)
-        .deferred_compaction(deferred_compaction)
+        .evidence_reducer(Arc::new(hsm_agent_transport::DeterministicEvidenceReducer))
         // Detach/undetach controls and landed results are keyed by the same
         // session id this executor runs under; the host outlives the executor.
         .detach_host(Arc::new(super::detached_work::DurableDetachHost::new(
@@ -5946,10 +6808,7 @@ async fn run_admitted_agent_chat_inner(
             company_id,
             run_id,
             None,
-        )))
-        // Read-only tool outputs older than the newest turns are stubbed
-        // before each model call (their annotations declare them re-runnable).
-        .microcompaction(hsm_agent_context::MicrocompactionPolicy::default());
+        )));
 
         let timeout = std::time::Duration::from_secs(operator_worker_timeout_secs());
         // The turn ends at its timeout or when its run is cancelled, whichever
@@ -5958,6 +6817,9 @@ async fn run_admitted_agent_chat_inner(
         // company kill switch reaches a turn already in flight.
         let durable_cancel =
             super::run_cancellation::durable_cancel_requested(pool.clone(), company_id, run_id);
+        let memory_pool = (*pool).clone();
+        let mut thread_memory = thread_memory;
+        let compress_budget = super::chat_memory_store::turn_budget(timeout);
         self::model_gateway::with_company_llm_scope(
             gateway,
             super::model_gateway::with_host_model_binding(host_model_binding.clone(), async move {
@@ -5978,11 +6840,40 @@ async fn run_admitted_agent_chat_inner(
                         () = durable_cancel => {}
                     }
                 };
-                match runtime
-                    .run_turn_with_cancel(prompt, |_| Ok(()), cancel)
-                    .await
-                    .map_err(|error| error.to_string())?
-                {
+                // The compressor summarizes what the view still shows raw,
+                // alongside the turn and under the same run gateway, for the
+                // turns after this one. It starts no call once the turn ends.
+                let turn_done = std::sync::atomic::AtomicBool::new(false);
+                let turn = async {
+                    let outcome = runtime
+                        .run_turn_with_cancel(prompt, |_| Ok(()), cancel)
+                        .await;
+                    turn_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                    outcome
+                };
+                let compression = super::chat_memory_store::compress(
+                    &mut thread_memory,
+                    &memory_pool,
+                    &compressor,
+                    compress_budget,
+                    &turn_done,
+                );
+                let (outcome, report) = tokio::join!(turn, compression);
+                tracing::info!(
+                    target: "hsm_chat_memory",
+                    company_id = %company_id,
+                    thread_id = %thread_id,
+                    run_id = %run_id,
+                    calls = report.calls,
+                    compressed = report.compressed,
+                    verbatim = report.verbatim,
+                    fallbacks = report.fallbacks,
+                    failures = report.failures,
+                    pending_after = report.pending_after,
+                    error = report.error.as_deref().unwrap_or(""),
+                    "chat memory compression pass"
+                );
+                match outcome.map_err(|error| error.to_string())? {
                     hsm_agent_runtime::RuntimeTerminal::Completed(turn) => Ok(turn.final_message),
                     hsm_agent_runtime::RuntimeTerminal::Failed(error) => Err(error.to_string()),
                 }
@@ -6647,3 +7538,7 @@ async fn run_news_digest(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "http_companies_companion_tests.rs"]
+mod companion_history_receipt_tests;

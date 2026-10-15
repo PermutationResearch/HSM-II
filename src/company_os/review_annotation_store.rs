@@ -955,7 +955,14 @@ pub async fn revise_annotation(
         .map_or(PersistenceAuthority::LiveFileLease, |artifact_id| {
             PersistenceAuthority::ReviewArtifact { artifact_id }
         });
-    revalidate_persistence_authority_tx(&mut tx, authority, &stored.annotation).await?;
+    if let Err(error) =
+        revalidate_persistence_authority_tx(&mut tx, authority, &stored.annotation).await
+    {
+        tx.rollback().await?;
+        author_authority_reconciliation_receipt(pool, acting_principal, &stored.annotation, &error)
+            .await?;
+        return Err(error.into());
+    }
 
     let changed = sqlx::query(
         "UPDATE company_os_review_annotations
@@ -1473,7 +1480,7 @@ mod tests {
         .unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn persisting_a_bound_annotation_authors_a_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1507,7 +1514,7 @@ mod tests {
         assert_eq!(listed[0].lifecycle, AnnotationLifecycle::Draft);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_identical_repost_collapses_and_does_not_double_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1528,7 +1535,7 @@ mod tests {
         assert_eq!(receipt_count(&pool, company_id).await, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_different_body_on_the_same_range_is_a_separate_annotation(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1548,7 +1555,7 @@ mod tests {
         assert_eq!(receipt_count(&pool, company_id).await, 2);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn annotations_are_tenant_isolated(pool: PgPool) {
         let alpha = company(&pool).await;
         synthetic_lease(&pool, alpha).await;
@@ -1572,7 +1579,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_different_revision_of_the_same_path_is_not_returned(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1598,7 +1605,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_idempotency_key_refuses_a_changed_request(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1623,7 +1630,7 @@ mod tests {
         assert_eq!(receipt_count(&pool, company_id).await, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn annotation_bodies_are_redacted_before_storage_and_replay_identity(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1650,7 +1657,7 @@ mod tests {
         assert!(stored.contains("[redacted]"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn draft_submission_is_durable_and_idempotent(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1691,7 +1698,7 @@ mod tests {
         assert_eq!(submitted_receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_submitted_annotation_refuses_a_different_submission_key(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1716,7 +1723,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn receipt_failure_rolls_back_annotation_creation(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1759,7 +1766,7 @@ mod tests {
         assert_eq!(rows, 0, "annotation must roll back with its receipt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stored_annotation_round_trips_for_revalidation(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1785,7 +1792,7 @@ mod tests {
         assert_eq!(stored.annotation, annotation);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn submitted_delivery_projects_the_canonical_recipient_ack(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1870,7 +1877,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn exact_delivery_replay_collapses_and_changed_request_refuses(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1949,7 +1956,7 @@ mod tests {
         assert_eq!(message_count, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn draft_delivery_is_refused_without_a_message(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -1988,7 +1995,7 @@ mod tests {
         assert_eq!(message_count, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn non_member_recipient_is_refused_without_a_message(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2030,7 +2037,7 @@ mod tests {
         assert_eq!(message_count, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unrelated_task_thread_is_refused_without_a_message(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2077,7 +2084,7 @@ mod tests {
         assert_eq!(message_count, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn broadcast_delivery_is_refused_without_a_message(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2122,7 +2129,7 @@ mod tests {
         assert_eq!(message_count, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn annotation_link_failure_rolls_back_channel_message_and_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2196,7 +2203,7 @@ mod tests {
         assert_eq!(send_receipts, 0, "the channel receipt must roll back too");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_delivery_cannot_be_cleared(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2250,7 +2257,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn acknowledgement_projection_requires_the_delivery_channel(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2318,7 +2325,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn submission_requires_the_annotation_principal_as_actor(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2337,7 +2344,7 @@ mod tests {
         assert!(error.to_string().contains("acting principal"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn delivery_requires_the_annotation_principal_as_actor(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2385,7 +2392,7 @@ mod tests {
         assert_eq!(message_count, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn matching_task_thread_is_refused_until_scoped_membership_is_governed(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2427,7 +2434,7 @@ mod tests {
             .contains("task-thread delivery is disabled"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_distinct_deliveries_share_one_gapless_channel(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2515,7 +2522,7 @@ mod tests {
         assert_eq!(linked, 2);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ordinary_send_and_annotation_delivery_share_one_global_lock_order(pool: PgPool) {
         let company_id = company(&pool).await;
         synthetic_lease(&pool, company_id).await;
@@ -2594,7 +2601,7 @@ mod tests {
         assert_eq!(linked, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn message_lock_barrier_ignores_another_company_across_send_paths(pool: PgPool) {
         let scoped_company = company(&pool).await;
         synthetic_lease(&pool, scoped_company).await;
@@ -2804,7 +2811,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_revoked_lease_refuses_annotation_creation_without_side_effects(pool: PgPool) {
         let company_id = company(&pool).await;
         let lease = live_lease(&pool, company_id, "reviewer-1").await;
@@ -2836,7 +2843,7 @@ mod tests {
         assert_eq!(severity, "warning");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_expired_lease_refuses_annotation_creation(pool: PgPool) {
         let company_id = company(&pool).await;
         let lease = live_lease(&pool, company_id, "reviewer-1").await;
@@ -2866,7 +2873,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_replaced_lease_is_aba_refused_at_creation(pool: PgPool) {
         let company_id = company(&pool).await;
         let lease = live_lease(&pool, company_id, "reviewer-1").await;
@@ -2902,7 +2909,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_revoked_lease_refuses_submission(pool: PgPool) {
         let company_id = company(&pool).await;
         let lease = live_lease(&pool, company_id, "reviewer-1").await;
@@ -2955,7 +2962,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_revoked_lease_refuses_delivery(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(

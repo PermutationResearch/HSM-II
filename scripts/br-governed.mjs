@@ -14,9 +14,13 @@ import {
 import { dirname, delimiter, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { issueFromShow, revisionFingerprint } from "./lib/bead-fingerprint.mjs";
 import { DependencyDag } from "./lib/dependency-dag.mjs";
+import { ensureWorldRepair } from "./lib/world-repair-bead.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+// Distinct from wrapper refusals (4) and br's own codes (3 = not found / nothing to do).
+const REVISION_CONFLICT_EXIT = 5;
 const REAL_BR = process.env.HSM_REAL_BR?.trim() || "br";
 const CLEAN_PATH = (process.env.PATH ?? "")
   .split(delimiter)
@@ -104,6 +108,76 @@ function rejectImplicitMutationTarget(args, commandIndex) {
   throw new Error(`br ${command} requires an explicit issue ID under governance; the bare form mutates the last-touched issue`);
 }
 
+// Optimistic concurrency for a single Bead. `--if-revision <fingerprint>`
+// refuses the write unless the target still has the revision fingerprint the
+// caller read; `--unconditional` states that the caller knowingly skips the
+// guard. Both are wrapper flags and are stripped before br runs.
+function takeRevisionGuard(rawArgs) {
+  const args = [];
+  let expected = null;
+  let unconditional = false;
+  for (let index = 0; index < rawArgs.length; index += 1) {
+    const arg = rawArgs[index];
+    if (arg === "--unconditional") {
+      unconditional = true;
+    } else if (arg === "--if-revision") {
+      expected = rawArgs[index + 1] ?? "";
+      index += 1;
+    } else if (arg.startsWith("--if-revision=")) {
+      expected = arg.slice("--if-revision=".length);
+    } else {
+      args.push(arg);
+    }
+  }
+  if (expected !== null && !/^[0-9a-f]{64}$/.test(expected)) {
+    throw new Error("--if-revision requires a lowercase SHA-256 revision fingerprint");
+  }
+  if (expected !== null && unconditional) {
+    throw new Error("--if-revision and --unconditional are mutually exclusive");
+  }
+  return { args, expected, unconditional };
+}
+
+function guardedTarget(args, commandIndex) {
+  const command = args[commandIndex];
+  const offset = ["update", "close", "reopen", "delete", "defer", "undefer"].includes(command) ? 1
+    : ["comments", "label", "dep", "gate"].includes(command) ? 2
+    : 0;
+  const target = offset ? args[commandIndex + offset] : null;
+  if (!target || target.startsWith("-")) {
+    throw new Error(
+      `--if-revision needs the target Bead immediately after \`br ${command}${offset === 2 ? " <subcommand>" : ""}\``,
+    );
+  }
+  return target;
+}
+
+function enforceRevisionGuard(target, expected) {
+  const shown = runBr(["show", target, "--json"]);
+  let issue = null;
+  try {
+    issue = issueFromShow(JSON.parse(shown.stdout));
+  } catch {
+    throw new Error(`br show ${target} returned invalid JSON while checking --if-revision`);
+  }
+  let actual = null;
+  if (shown.status === 0 && issue?.id === target) {
+    actual = revisionFingerprint(issue);
+  } else if (issue?.error?.code !== "ISSUE_NOT_FOUND") {
+    throw new Error(`br show ${target} failed while checking --if-revision: ${(shown.stderr || shown.stdout).trim()}`);
+  }
+  if (actual === expected) return;
+  const conflict = {
+    schema: "hsm.br_governed.revision_conflict.v1",
+    bead_id: target,
+    expected,
+    actual,
+  };
+  const error = new Error(`revision conflict on ${target}: expected ${expected}, found ${actual ?? "missing"}`);
+  error.revisionConflict = conflict;
+  throw error;
+}
+
 function rejectExplicitWorkspaceSelection(args) {
   if (args.some((arg) => (
     arg === "--db"
@@ -115,6 +189,24 @@ function rejectExplicitWorkspaceSelection(args) {
     throw new Error(
       "explicit workspace selection is not supported for governed mutations; select the workspace through the inherited environment",
     );
+  }
+}
+
+function enforceWorldRepairCloseGates(args, commandIndex) {
+  if (args[commandIndex] !== "close") return;
+  const values = new Set(["--reason", "-r", "--transition-comment", "--actor", "--lock-timeout", "--session", "--agent-name", "--harness", "--model", "--bypass-reason"]);
+  for (let index = commandIndex + 1; index < args.length; index += 1) {
+    const target = args[index];
+    if (values.has(target)) { index += 1; continue; }
+    if (target.startsWith("-")) continue;
+    const shown = runBr(["show", target, "--json", "--no-auto-import", "--no-auto-flush"]);
+    if (shown.status !== 0) continue; // Preserve ordinary br error handling.
+    const issue = issueFromShow(JSON.parse(shown.stdout));
+    if (!issue?.labels?.includes("world-repair") || issue.status === "closed") continue;
+    const gates = parseJson(runBr(["gate", "list", target, "--robot", "--no-auto-import", "--no-auto-flush"]), "world repair close gate preflight");
+    const transition = gates.gated_transitions?.find((row) => row.from === gates.current_status && row.to === "closed");
+    const required = ["world_candidate_accepted", "world_regression_verified", "world_dependencies_verified", "world_completion_bound"];
+    if (!transition || !Array.isArray(transition.gates) || required.some((name) => !transition.gates.some((gate) => gate.gate === name && gate.satisfied === true))) throw new Error("world repair close refused missing or unsatisfied required policy gates");
   }
 }
 
@@ -272,14 +364,40 @@ function maintainLedger() {
 }
 
 function fail(error) {
+  if (error?.revisionConflict) {
+    process.stderr.write(`${JSON.stringify(error.revisionConflict)}\n`);
+    process.stderr.write(`br-governed: ${error.message}\n`);
+    process.exit(REVISION_CONFLICT_EXIT);
+  }
   process.stderr.write(`br-governed: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(4);
 }
 
-const args = process.argv.slice(2);
+let args = process.argv.slice(2);
 let releaseMutationLock = () => {};
 try {
+  const guard = takeRevisionGuard(args);
+  args = guard.args;
+  if (args[0] === "ensure-world-repair") {
+    rejectExplicitWorkspaceSelection(args);
+    if (guard.expected !== null || guard.unconditional || args.length !== 3 || args[1] !== "--payload") throw new Error("usage: ensure-world-repair --payload <immutable JSON>");
+    const payload = JSON.parse(args[2]);
+    releaseMutationLock = acquireGovernedMutationLock();
+    const result = ensureWorldRepair(payload, runBr, (dependencyArgs) => {
+      refreshDependencySnapshot(dependencyArgs, 0);
+      rejectClosedBlockingTarget(dependencyArgs, 0);
+      rejectDependencyCycle(dependencyArgs, 0);
+    });
+    maintainLedger();
+    releaseMutationLock();
+    releaseMutationLock = () => {};
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    process.exit(0);
+  }
   if (args[0] === "repair") {
+    if (guard.expected !== null || guard.unconditional) {
+      throw new Error("--if-revision and --unconditional apply only to governed mutations");
+    }
     releaseMutationLock = acquireGovernedMutationLock();
     const result = maintainLedger();
     releaseMutationLock();
@@ -291,11 +409,19 @@ try {
   const commandIndex = primaryCommand(args);
   if (commandIndex < 0) throw new Error("a supported br command is required");
   const mutation = isMutation(args, commandIndex);
+  if ((guard.expected !== null || guard.unconditional) && !mutation) {
+    throw new Error("--if-revision and --unconditional apply only to governed mutations");
+  }
+  const guardTarget = guard.expected !== null ? guardedTarget(args, commandIndex) : null;
   if (mutation) {
     rejectImplicitMutationTarget(args, commandIndex);
     rejectExplicitWorkspaceSelection(args);
     releaseMutationLock = acquireGovernedMutationLock();
   }
+  // Checked under the governed lock so no other governed mutation can land
+  // between this read and the write below.
+  if (guardTarget) enforceRevisionGuard(guardTarget, guard.expected);
+  enforceWorldRepairCloseGates(args, commandIndex);
   refreshDependencySnapshot(args, commandIndex);
   rejectClosedBlockingTarget(args, commandIndex);
   rejectDependencyCycle(args, commandIndex);

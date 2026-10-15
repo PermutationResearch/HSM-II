@@ -10,6 +10,7 @@
 **Tech stack:** Rust/Axum/sqlx/PostgreSQL; `company-os-world` Lisp evaluator; Node scripts; Beads `br` and `bv`; Pi Durable/SQLite/Cloudflare local workerd; Company Console and Zeron.
 
 **Status:** Proposed implementation, researched 2026-10-10. No feature implementation, Beads mutation, commit, deployment, or acceptance run is performed by writing this plan.
+**Status:** Backend implementation and PostgreSQL acceptance passed on 2026-10-10 (6 repair tests, 24 existing HTTP tests, fault probes and claim recovery proof). Console browser acceptance passed. Full native build and isolated native UI smoke passed (synthetic API, no production review). Unattended Pi wake authorization and production enrollment/deployment remain pending.
 
 ---
 
@@ -604,3 +605,43 @@ Final delivery must include the implementation SHA, migration versions, operator
 - `node scripts/shared-tree-doctor.mjs --attribute`: exit 0, zero fatal findings, seven warnings for existing untracked migrations outside this plan.
 - `bash scripts/agent-red-squigglies.sh`: exit 0; TypeScript safety passed for 793 source files/11 strict tsconfigs; two shared-tree warnings about an already changed generated architecture file and onboarding/front-door changes outside this plan.
 - No implementation tests, real-provider calls, browser/desktop acceptance, cloud deployment, or Beads mutations ran for this planning task.
+
+
+### Implementation provenance — 2026-10-10
+
+Backend, publisher, Pi Durable, memory, and Console changes are in the managed worktree
+`/Users/cno/.codex/worktrees/world-beads-repair/hyper-stigmergic-morphogenesisII`, branch
+`codex/world-beads-repair-flywheel`, based on `3ddab5ec5abba36537eff37d4a554d07cb2d42c8`.
+The separate native desktop repository is in `/private/tmp/world-repair-desktop`, branch
+`codex/world-repair-surfaces`, based on `89137c6e00c1e3e798ee1b16977d3c54d5801d15`,
+with local implementation commit `255df05e`. A durable patch and exact native
+verification limits are in `artifacts/world-repair/`.
+The shared original checkout and its unrelated edits were preserved. No production
+ledger or shared database was changed by the acceptance fixtures.
+
+Tasks 1–20 have source implementations in progress; unattended Pi dispatch still requires its authorized wake prompt, which automatic approval review has blocked pending exact builder destination and private-context scope. Modules were grouped by responsibility
+rather than creating every illustrative filename in this plan: deterministic intake
+is in `world_repairs/mod.rs`, verification in `verification.rs`, and separate modules
+own publication, gates, reconciliation, projection, and outcome accounting. Task 21
+uses a disposable PostgreSQL server, public HTTP flows, an actual scripted external
+adapter and signed builder binding, plus separate real `br` ledgers for executor
+side effects. This layered test does not claim a live Pi model or hosted rollout.
+Task 22 provides the operations runbook and an opt-in supervised worker. Enabling
+production publishing/unattended policy and a staged customer rollout require the
+company operator's reviewed enrollment; they have not been performed.
+
+Review corrections include task-first lock ordering; exact immutable close operation
+proof bindings; policy snapshots held stable through settlement; bounded builder
+attempts and verifier resources; and gates that cannot downgrade a completed
+observation on replay. Identical enrollment and same-ledger pause/resume retain the
+original authority receipt and record a new review receipt. Workspace, ledger, or
+unattended authority changes refuse while repair work remains unresolved.
+
+Explicit `rebase_dependencies: true` on a reasoned human retry/eligible triage pins
+current accepted dependency heads for a fresh generation. Verification reproduces
+both the original failure and the reviewed dependency context before checking the
+candidate; a dependency-only disappearance is not repair success. Each retained
+occurrence is checked, up to the explicit resource limits; exceeding the limits
+pauses with a visible refusal rather than silently dropping examples.
+
+Backend, Console, and native build/UI evidence is recorded in `artifacts/world-repair/VERIFICATION.md`. Episode-specific destination-authorized Pi dispatch and production rollout remain on HOLD.

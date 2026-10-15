@@ -2,7 +2,7 @@ use serde_json::Value;
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn historical_worker_dispatch_rows_are_receipted_and_never_gain_authority(
     pool: sqlx::PgPool,
 ) {
@@ -215,7 +215,7 @@ async fn historical_worker_dispatch_rows_are_receipted_and_never_gain_authority(
     assert_eq!(replay, (0, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn delayed_retry_appends_truthful_stale_cancellation_receipt(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('worker-delayed-retry','Worker delayed retry') RETURNING id",
@@ -316,7 +316,7 @@ async fn delayed_retry_appends_truthful_stale_cancellation_receipt(pool: sqlx::P
     assert_eq!(receipt_count, 2);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn worker_dispatch_writer_must_be_explicitly_observational(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('worker-writer-boundary','Worker writer boundary') RETURNING id",

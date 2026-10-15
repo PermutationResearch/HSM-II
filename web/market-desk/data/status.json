@@ -1,0 +1,1 @@
+{"ok": true, "chain": "robinhood", "chain_id": 4663, "wallets": 108, "uptime": 3725, "source": "websocket", "lag_seconds": 0.1, "last_block": 54495537, "indexer_age": 0.5, "trades": 28809, "first_ts": 1787872060, "latency": {"n": 200, "median": 1.3, "p90": 1.8, "since": 1788543494}, "viewers": 1062, "last_ts": 1788548182, "server_ts": 1788548217}

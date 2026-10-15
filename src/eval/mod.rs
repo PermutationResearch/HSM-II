@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! ┌─────────────────────────────────────────────────────────┐
-//! │                   Eval Task Suite (20 tasks)            │
+//! │                   Eval Task Suite (19 tasks)            │
 //! │   SE×5  ·  DS×5  ·  Biz×5  ·  Research×2  ·  Stress×2 │
 //! └───────────────────┬─────────────────────────────────────┘
 //!                     │
@@ -155,3 +155,6 @@ pub use tasks::{
     load_eval_suite, suite_council_vs_single, suite_memory_retrieval, suite_tool_routing, EvalTask,
 };
 pub use trace::{BeliefRankEntry, HsmTurnTrace, RankedContextResult};
+
+#[cfg(test)]
+mod company_os_retrieval_acceptance;

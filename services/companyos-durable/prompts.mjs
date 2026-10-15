@@ -18,7 +18,9 @@ export const SCALE = "user: ship the onboarding fix today, not Friday; keep the 
 
 export const COMPACT = `You write the memory of companyos, an AI agent that works for one user in one
 endless chat, through tools. Each message has a kind: user (the user's words),
-talk (companyos's replies), tool (companyos's tool calls), echo (tool results).
+talk (companyos's replies), tool (companyos's tool calls), echo (tool results),
+world (a change or call recorded in the company's living world, copied from its
+Company OS ledger; not something companyos or the user said).
 
 Over the messages grows a binary tree of one-line summaries. First, each
 message is compressed alone into a line (a short message is its own
@@ -89,7 +91,10 @@ export const VIEW_DOC = `The view: the whole chat between companyos and the user
   id+n|text   the n messages from id on, summarized (newlines shown as spaces)
 
 A summary tags each item with its kind: user (the user's words), talk
-(companyos's replies), tool (companyos's tool calls), or echo (their results).
+(companyos's replies), tool (companyos's tool calls), echo (their results), or
+world (a living-world event copied from the Company OS ledger: a definition
+requested, proposed, accepted, rejected, rolled back or retired, or a call to
+one and its failure).
 A short message is its own line, word for word. Recent lines cover one
 message each; the older the messages, the more a line covers. A message
 not summarized yet shows as "(not summarized yet: zoom it)". No message

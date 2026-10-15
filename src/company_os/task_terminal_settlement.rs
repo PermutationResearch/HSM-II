@@ -272,6 +272,16 @@ async fn validate_locked_task_terminal_settlement_tx(
     {
         return Ok(Err(TerminalSettlementRefusal::RequiredCapabilityUnresolved));
     }
+    super::world_http::lock_repair_settlement_tx(tx, company_id, task_id).await?;
+    let repair_valid: bool = sqlx::query_scalar("SELECT company_world_repair_closeable($1,$2,$3) AND company_world_repair_gates_current($1,$2,$3)")
+        .bind(company_id)
+        .bind(task_id)
+        .bind(expected_run_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !repair_valid {
+        return Ok(Err(TerminalSettlementRefusal::ExternalCloseUnsettled));
+    }
     let links = terminal_link_evidence_tx(tx, company_id, task_id, expected_run_id).await?;
     if links.iter().any(|link| link.violation.is_some()) {
         return Ok(Err(TerminalSettlementRefusal::ExternalCloseUnsettled));
@@ -875,7 +885,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unlinked_tasks_keep_their_ordinary_terminal_path(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-unlinked").await;
         let mut tx = pool.begin().await.unwrap();
@@ -894,7 +904,7 @@ mod tests {
         assert_eq!(state, "done");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_settlement_rechecks_human_and_capability_gates(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-governance-gates").await;
         sqlx::query("UPDATE tasks SET requires_human=true WHERE id=$1")
@@ -938,7 +948,7 @@ mod tests {
         capability_tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn trigger_and_validator_refuse_a_link_without_close(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-missing-close").await;
         link_bead_to_task(
@@ -967,7 +977,7 @@ mod tests {
         tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn every_link_accepts_applied_and_reconciled_close_evidence(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-every-link").await;
         let run_id = successful_run(&pool, company_id, task_id).await;
@@ -1031,7 +1041,7 @@ mod tests {
         tx.commit().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn newer_pending_close_invalidates_older_applied_close(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-latest-close").await;
         let bead_id = "hsm-terminal-latest";
@@ -1064,7 +1074,7 @@ mod tests {
             .is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expected_run_rejects_another_successful_runs_close(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-wrong-run").await;
         let settled_run = successful_run(&pool, company_id, task_id).await;
@@ -1105,7 +1115,7 @@ mod tests {
         tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn external_origin_receipts_cannot_satisfy_terminal_settlement(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-external-origin").await;
         let run_id = successful_run(&pool, company_id, task_id).await;
@@ -1171,7 +1181,7 @@ mod tests {
         })
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn break_glass_is_receipted_append_only_and_not_reusable(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-break-glass").await;
         let owner_id: Uuid = sqlx::query_scalar(
@@ -1294,7 +1304,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_task_cannot_gain_a_new_link_even_inside_one_transaction(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-link-after-done").await;
         let mut tx = pool.begin().await.unwrap();
@@ -1332,7 +1342,7 @@ mod tests {
         tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn idempotency_advisory_lock_namespaces_do_not_collide(pool: PgPool) {
         let company_id = Uuid::new_v4();
         let key = "shared-user-idempotency-key";
@@ -1364,7 +1374,7 @@ mod tests {
         flywheel.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_context_is_trigger_owned_and_run_is_task_scoped(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "terminal-context-owned").await;
         let other_task_id: Uuid = sqlx::query_scalar(

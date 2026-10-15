@@ -356,6 +356,7 @@ fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
 fn terminal_size() -> (u16, u16) {
     // SAFETY: `winsize` is a plain C struct and ioctl writes to the supplied pointer.
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: TIOCGWINSZ writes one winsize through the pointer, a writable local.
     let result = unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, &mut size) };
     if result == 0 && size.ws_row > 0 && size.ws_col > 0 {
         (size.ws_row, size.ws_col)
@@ -372,18 +373,22 @@ struct RawTerminal {
 #[cfg(unix)]
 impl RawTerminal {
     fn enter() -> Result<Self, String> {
+        // SAFETY: isatty only inspects the descriptor number.
         if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1
+            // SAFETY: as above.
             || unsafe { libc::isatty(libc::STDOUT_FILENO) } != 1
         {
             return Err("interactive harness mode requires a terminal on stdin and stdout".into());
         }
         let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: original.as_mut_ptr() is valid for writes of one termios for the call.
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } == -1 {
             return Err(format!(
                 "read terminal mode: {}",
                 io::Error::last_os_error()
             ));
         }
+        // SAFETY: tcgetattr returned success above, so it fully initialized original.
         let original = unsafe { original.assume_init() };
         let mut raw = original;
         raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN | libc::ISIG);
@@ -392,6 +397,7 @@ impl RawTerminal {
         raw.c_cflag |= libc::CS8;
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
+        // SAFETY: raw is an initialized termios copied from the terminal's own settings.
         if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &raw) } == -1 {
             return Err(format!("set terminal mode: {}", io::Error::last_os_error()));
         }
@@ -402,6 +408,7 @@ impl RawTerminal {
 #[cfg(unix)]
 impl Drop for RawTerminal {
     fn drop(&mut self) {
+        // SAFETY: self.original is the initialized termios read in enter().
         let _ = unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.original) };
     }
 }

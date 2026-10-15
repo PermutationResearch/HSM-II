@@ -980,22 +980,6 @@ fn harness_endpoint_url(base: &Url, backend: &str) -> anyhow::Result<Url> {
         .map_err(|_| anyhow::anyhow!("failed to construct harness endpoint"))
 }
 
-fn harness_base_url() -> anyhow::Result<Option<Url>> {
-    let raw = std::env::var("HSM_CLAUDE_HARNESS_URL")
-        .ok()
-        .or_else(|| std::env::var("HSM_CLAUDE_HARNESS").ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    raw.as_deref().map(parse_harness_base_url).transpose()
-}
-
-fn harness_control_token() -> Option<String> {
-    std::env::var("HSM_EXECUTOR_CONTROL_TOKEN")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
 pub fn list_backends() -> Vec<ExecutionBackendInfo> {
     vec![
         ExecutionBackendInfo {
@@ -1071,48 +1055,49 @@ pub fn router() -> Router<ConsoleState> {
         )
 }
 
-async fn post_executor_elicitation_response(
-    State(st): State<ConsoleState>,
-    Path((company_id, run_id, resume_token)): Path<(Uuid, Uuid, String)>,
-    Json(body): Json<company_os_api::ExecutorElicitationResponseRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
-        return Err(no_db());
-    };
-    let meta = sqlx::query_scalar::<_, Value>(
-        "SELECT meta FROM agent_runs WHERE id = $1 AND company_id = $2",
-    )
-    .bind(run_id)
-    .bind(company_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("agent run lookup failed: {error}") })),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "agent run not found" })),
-        )
-    })?;
-    let token_is_pending = meta
-        .get("pending_interactions")
-        .and_then(Value::as_array)
-        .is_some_and(|items| {
-            items.iter().any(|item| {
-                item.get("resume_token").and_then(Value::as_str) == Some(resume_token.as_str())
-            })
-        });
-    if !token_is_pending {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "elicitation is not pending for this company run" })),
-        ));
-    }
+/// `dispatch_state` of a pending elicitation whose response a human decided
+/// and Company OS is delivering to the executor. Set in the claim transaction;
+/// an item carrying any `dispatch_state` is never dispatched again.
+const ELICITATION_DISPATCHING: &str = "dispatching";
+/// `dispatch_state` of a claimed elicitation whose delivery or settlement
+/// could not be proven. An operator reconciles it; nothing replays it.
+const ELICITATION_REQUIRES_RECONCILIATION: &str = "requires_reconciliation";
 
+fn elicitation_error(
+    status: StatusCode,
+    code: &'static str,
+    message: &str,
+) -> (StatusCode, Json<Value>) {
+    (
+        status,
+        Json(json!({ "error": message, "code": code, "reason_code": code })),
+    )
+}
+
+fn pending_interaction_items(meta: &Value) -> Vec<Value> {
+    meta.get("pending_interactions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn is_pending_elicitation(item: &Value, resume_token: &str) -> bool {
+    item.get("kind").and_then(Value::as_str) == Some("elicitation")
+        && item.get("resume_token").and_then(Value::as_str) == Some(resume_token)
+}
+
+fn elicitation_dispatch_claimed_by(item: &Value, claim_receipt_id: Uuid) -> bool {
+    item.get("dispatch_claim_receipt_id")
+        .and_then(Value::as_str)
+        == Some(claim_receipt_id.to_string().as_str())
+}
+
+/// The executor endpoint and control credential for one resume token. Resolved
+/// before the claim commits, so a misconfigured host refuses without leaving
+/// the pending item claimed.
+fn executor_elicitation_target(
+    resume_token: &str,
+) -> Result<(Url, String), (StatusCode, Json<Value>)> {
     let control_token = std::env::var("HSM_EXECUTOR_CONTROL_TOKEN")
         .ok()
         .map(|value| value.trim().to_string())
@@ -1152,22 +1137,161 @@ async fn post_executor_elicitation_response(
                 Json(json!({ "error": "executor URL cannot accept a path" })),
             )
         })?
-        .extend(["elicit", "respond", resume_token.as_str()]);
+        .extend(["elicit", "respond", resume_token]);
+    Ok((endpoint, control_token))
+}
 
-    let action = match body.action {
-        company_os_api::ExecutorElicitationAction::Accept => "accept",
-        company_os_api::ExecutorElicitationAction::Decline => "decline",
-    };
-    let mut payload = json!({ "action": action });
-    if let Some(text) = body.response_text.map(|value| value.trim().to_string()) {
-        if !text.is_empty() {
-            payload["content"] = json!({ "text": text });
-        }
+/// What the claim transaction committed: the revalidated human, the run's
+/// task, and the receipt that names this one dispatch.
+struct ElicitationDispatchClaim {
+    actor: String,
+    governance: Value,
+    task_id: Option<Uuid>,
+    claim_receipt_id: Uuid,
+}
+
+/// One tenant transaction: the canonical authority lock, revalidation of the
+/// same device-authorized human owner or admin, the run row lock, the one-shot
+/// claim on the pending item, and its receipt. Executor I/O happens only after
+/// this commits.
+async fn claim_executor_elicitation_dispatch_tx(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    resume_token: &str,
+    action: &str,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+) -> Result<ElicitationDispatchClaim, (StatusCode, Json<Value>)> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::db_err("elicitation claim", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::http_api::HUMAN_APPROVAL_SCOPE,
+    )
+    .await?;
+    // The central guard checked the role before it released its connection.
+    // Read it again under this lock so a demotion in between cannot decide.
+    let authority = super::tool_call_approvals::active_human_decider_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| super::db_err("elicitation human authority", error))?
+    .ok_or_else(super::tool_call_approvals::human_membership_required)?;
+    if !super::agent_oversight::role_is_owner_or_admin(&authority.role) {
+        return Err(elicitation_error(
+            StatusCode::FORBIDDEN,
+            "approval_owner_or_admin_required",
+            "an owner or admin human membership is required for this decision",
+        ));
     }
+    let current: Option<(Option<Uuid>, sqlx::types::Json<Value>)> = sqlx::query_as(
+        "SELECT task_id,meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("elicitation run lookup", error))?;
+    let Some((task_id, meta)) = current else {
+        return Err(elicitation_error(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "agent run not found",
+        ));
+    };
+    let mut pending = pending_interaction_items(&meta.0);
+    let Some(position) = pending
+        .iter()
+        .position(|item| is_pending_elicitation(item, resume_token))
+    else {
+        return Err(elicitation_error(
+            StatusCode::CONFLICT,
+            "run_interaction_not_pending",
+            "elicitation is not pending for this company run",
+        ));
+    };
+    if pending[position]
+        .get("dispatch_state")
+        .is_some_and(|state| !state.is_null())
+    {
+        return Err(elicitation_error(
+            StatusCode::CONFLICT,
+            "run_interaction_already_dispatched",
+            "this elicitation response was already dispatched or needs reconciliation",
+        ));
+    }
+    let claim_receipt_id = super::tool_catalog::record_governed_receipt_returning_id_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "run_elicitation_dispatch_claimed",
+        "agent_run",
+        &run_id.to_string(),
+        json!({
+            "schema": "company_os.run_elicitation_dispatch.v1",
+            "run_id": run_id,
+            "task_id": task_id,
+            "elicitation_execution_id": resume_token,
+            "action": action,
+            "decider_membership_id": authority.membership_id,
+            "decider_role": authority.role,
+        }),
+        &governance,
+    )
+    .await?;
+    pending[position]["dispatch_state"] = json!(ELICITATION_DISPATCHING);
+    pending[position]["dispatch_claim_receipt_id"] = json!(claim_receipt_id.to_string());
+    pending[position]["dispatch_action"] = json!(action);
+    sqlx::query("UPDATE agent_runs SET meta = meta || $3::jsonb WHERE id=$1 AND company_id=$2")
+        .bind(run_id)
+        .bind(company_id)
+        .bind(sqlx::types::Json(
+            json!({ "pending_interactions": pending }),
+        ))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| super::db_err("elicitation claim", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("elicitation claim commit", error))?;
+    Ok(ElicitationDispatchClaim {
+        actor,
+        governance,
+        task_id,
+        claim_receipt_id,
+    })
+}
+
+/// Why a committed claim could not be shown delivered.
+struct ElicitationDeliveryFailure {
+    reason: &'static str,
+    executor_status: Option<u16>,
+}
+
+async fn deliver_executor_elicitation_response(
+    endpoint: Url,
+    control_token: String,
+    payload: &Value,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<(), ElicitationDeliveryFailure> {
     let response = reqwest::Client::new()
         .post(endpoint)
         .bearer_auth(control_token)
-        .json(&payload)
+        .json(payload)
         .timeout(Duration::from_secs(15))
         .send()
         .await
@@ -1179,21 +1303,390 @@ async fn post_executor_elicitation_response(
                 error = %error,
                 "executor elicitation response failed"
             );
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": "executor elicitation response failed" })),
-            )
+            ElicitationDeliveryFailure {
+                reason: "executor_unreachable",
+                executor_status: None,
+            }
         })?;
     if !response.status().is_success() {
+        return Err(ElicitationDeliveryFailure {
+            reason: "executor_rejected",
+            executor_status: Some(response.status().as_u16()),
+        });
+    }
+    Ok(())
+}
+
+/// Second transaction, after the executor accepted: remove the item, move the
+/// run's human-wait state, and append the settlement receipt. It takes the run
+/// row lock but not the authority lock and does not revalidate the decider:
+/// the decision was authorized and receipted when the claim committed and the
+/// executor has applied it, so a later revocation or safe mode must not be
+/// able to strand an effect that already happened. The claim id fences it to
+/// exactly the dispatch this request made.
+async fn settle_executor_elicitation_delivery_tx(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    resume_token: &str,
+    action: &str,
+    claim: &ElicitationDispatchClaim,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::db_err("elicitation settlement", error))?;
+    let meta: Option<sqlx::types::Json<Value>> =
+        sqlx::query_scalar("SELECT meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(run_id)
+            .bind(company_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| super::db_err("elicitation settlement lookup", error))?;
+    let meta = meta.map(|meta| meta.0).unwrap_or(Value::Null);
+    let mut pending = pending_interaction_items(&meta);
+    let Some(position) = pending.iter().position(|item| {
+        is_pending_elicitation(item, resume_token)
+            && item.get("dispatch_state").and_then(Value::as_str) == Some(ELICITATION_DISPATCHING)
+            && elicitation_dispatch_claimed_by(item, claim.claim_receipt_id)
+    }) else {
+        return Err(elicitation_error(
+            StatusCode::CONFLICT,
+            "run_interaction_reconciliation_required",
+            "the dispatched elicitation changed before settlement",
+        ));
+    };
+    pending.remove(position);
+    let loop_state = meta
+        .get("loop_state")
+        .and_then(Value::as_str)
+        .unwrap_or("running");
+    let next_loop = if pending.is_empty()
+        && matches!(
+            loop_state,
+            "waiting_approval" | "waiting_elicitation" | "checkpointed"
+        ) {
+        "resuming"
+    } else {
+        loop_state
+    }
+    .to_string();
+    let needs_human = !pending.is_empty();
+    let summary = if action == "decline" {
+        "Elicitation declined"
+    } else {
+        "Elicitation response delivered"
+    };
+    sqlx::query(
+        "UPDATE agent_runs SET summary=$4, meta = meta || $3::jsonb WHERE id=$1 AND company_id=$2",
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(sqlx::types::Json(json!({
+        "pending_interactions": pending,
+        "needs_human": needs_human,
+        "loop_state": next_loop,
+        "pending_elicitation_checkpoint": Value::Null,
+    })))
+    .bind(summary)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("elicitation settlement state", error))?;
+    let receipt_id = super::tool_catalog::record_governed_receipt_returning_id_tx(
+        &mut tx,
+        company_id,
+        &claim.actor,
+        "run_elicitation_response_delivered",
+        "agent_run",
+        &run_id.to_string(),
+        json!({
+            "schema": "company_os.run_elicitation_dispatch.v1",
+            "run_id": run_id,
+            "task_id": claim.task_id,
+            "elicitation_execution_id": resume_token,
+            "action": action,
+            "claim_receipt_id": claim.claim_receipt_id,
+            "loop_state": next_loop,
+            "needs_human": needs_human,
+        }),
+        &claim.governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("elicitation settlement commit", error))?;
+    Ok(json!({
+        "ok": true,
+        "kind": "elicitation",
+        "action": action,
+        "run_id": run_id,
+        "loop_state": next_loop,
+        "needs_human": needs_human,
+        "pending_interactions": pending,
+        "claim_receipt_id": claim.claim_receipt_id,
+        "receipt_event_id": receipt_id,
+    }))
+}
+
+/// A claimed dispatch that cannot be shown delivered and settled: mark the item
+/// `requires_reconciliation` (it stays pending, so the run still needs a human)
+/// and append the receipt.
+async fn mark_executor_elicitation_for_reconciliation_tx(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    resume_token: &str,
+    claim: &ElicitationDispatchClaim,
+    reason: &str,
+    executor_status: Option<u16>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| super::db_err("elicitation reconciliation", error))?;
+    let meta: Option<sqlx::types::Json<Value>> =
+        sqlx::query_scalar("SELECT meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(run_id)
+            .bind(company_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| super::db_err("elicitation reconciliation lookup", error))?;
+    let mut pending = pending_interaction_items(&meta.map(|meta| meta.0).unwrap_or(Value::Null));
+    let claimed = pending.iter().position(|item| {
+        is_pending_elicitation(item, resume_token)
+            && elicitation_dispatch_claimed_by(item, claim.claim_receipt_id)
+    });
+    if let Some(position) = claimed {
+        pending[position]["dispatch_state"] = json!(ELICITATION_REQUIRES_RECONCILIATION);
+        pending[position]["reconciliation_reason"] = json!(reason);
+        sqlx::query("UPDATE agent_runs SET meta = meta || $3::jsonb WHERE id=$1 AND company_id=$2")
+            .bind(run_id)
+            .bind(company_id)
+            .bind(sqlx::types::Json(
+                json!({ "pending_interactions": pending, "needs_human": true }),
+            ))
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| super::db_err("elicitation reconciliation state", error))?;
+    }
+    super::tool_catalog::record_governed_receipt_returning_id_tx(
+        &mut tx,
+        company_id,
+        &claim.actor,
+        "run_elicitation_requires_reconciliation",
+        "agent_run",
+        &run_id.to_string(),
+        json!({
+            "schema": "company_os.run_elicitation_dispatch.v1",
+            "run_id": run_id,
+            "task_id": claim.task_id,
+            "elicitation_execution_id": resume_token,
+            "claim_receipt_id": claim.claim_receipt_id,
+            "reason": reason,
+            "executor_status": executor_status,
+            "item_marked": claimed.is_some(),
+        }),
+        &claim.governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("elicitation reconciliation commit", error))
+}
+
+/// Best-effort wrapper: if the marker cannot be written either, the item keeps
+/// its `dispatching` claim, which also refuses every replay.
+async fn mark_executor_elicitation_for_reconciliation(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    resume_token: &str,
+    claim: &ElicitationDispatchClaim,
+    reason: &str,
+    executor_status: Option<u16>,
+) {
+    if let Err((_, body)) = mark_executor_elicitation_for_reconciliation_tx(
+        pool,
+        company_id,
+        run_id,
+        resume_token,
+        claim,
+        reason,
+        executor_status,
+    )
+    .await
+    {
+        tracing::error!(
+            target: "hsm.execution_controller",
+            company_id = %company_id,
+            run_id = %run_id,
+            claim_receipt_id = %claim.claim_receipt_id,
+            error = %body.0,
+            "elicitation reconciliation marker failed; the dispatching claim still refuses replay"
+        );
+    }
+}
+
+/// Ledger a 4xx refusal of this route as a reason-coded governance receipt,
+/// then hand the refusal back unchanged. The receipt is evidence, not control
+/// flow; 5xx results are server failures and are not refusals.
+async fn record_elicitation_refusal(
+    st: &ConsoleState,
+    company_id: Uuid,
+    actor: &str,
+    run_id: Uuid,
+    refusal: (StatusCode, Json<Value>),
+) -> (StatusCode, Json<Value>) {
+    if refusal.0.is_client_error() {
+        super::http_worker::record_governance_refusal(
+            st,
+            company_id,
+            actor,
+            "run_elicitation_response_refused",
+            "agent_run",
+            run_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+    }
+    refusal
+}
+
+/// A human owner or admin answers one pending executor elicitation, once.
+///
+/// Admission is the human-approval lane: a principal that only holds tasks
+/// scope (an agent or a CLI session) is refused by the central guard. The
+/// claim commits with its receipt before the executor is called; settlement
+/// writes a second receipt. A claimed item is never dispatched again.
+async fn post_executor_elicitation_response(
+    State(st): State<ConsoleState>,
+    Path((company_id, run_id, resume_token)): Path<(Uuid, Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<company_os_api::ExecutorElicitationResponseRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let action = match body.action {
+        company_os_api::ExecutorElicitationAction::Accept => "accept",
+        company_os_api::ExecutorElicitationAction::Decline => "decline",
+    };
+    let mut payload = json!({ "action": action });
+    if let Some(text) = body.response_text.map(|value| value.trim().to_string()) {
+        if !text.is_empty() {
+            payload["content"] = json!({ "text": text });
+        }
+    }
+    if resume_token.is_empty()
+        || resume_token.len() > 128
+        || resume_token.chars().any(char::is_control)
+    {
+        let refusal = elicitation_error(
+            StatusCode::BAD_REQUEST,
+            "run_interaction_invalid",
+            "invalid resume token",
+        );
+        return Err(
+            record_elicitation_refusal(&st, company_id, &admission.actor, run_id, refusal).await,
+        );
+    }
+    if let Err(refusal) = admission.require_company(company_id) {
+        return Err(
+            record_elicitation_refusal(&st, company_id, &admission.actor, run_id, refusal).await,
+        );
+    }
+    let (endpoint, control_token) = executor_elicitation_target(&resume_token)?;
+    let claim = match claim_executor_elicitation_dispatch_tx(
+        pool,
+        company_id,
+        run_id,
+        &resume_token,
+        action,
+        &headers,
+        &admission,
+    )
+    .await
+    {
+        Ok(claim) => claim,
+        Err(refusal) => {
+            return Err(record_elicitation_refusal(
+                &st,
+                company_id,
+                &admission.actor,
+                run_id,
+                refusal,
+            )
+            .await);
+        }
+    };
+
+    if let Err(failure) =
+        deliver_executor_elicitation_response(endpoint, control_token, &payload, company_id, run_id)
+            .await
+    {
+        mark_executor_elicitation_for_reconciliation(
+            pool,
+            company_id,
+            run_id,
+            &resume_token,
+            &claim,
+            failure.reason,
+            failure.executor_status,
+        )
+        .await;
         return Err((
             StatusCode::BAD_GATEWAY,
             Json(json!({
-                "error": "executor rejected elicitation response",
-                "executor_status": response.status().as_u16(),
+                "error": "executor elicitation response could not be confirmed; it will not be replayed",
+                "code": "run_interaction_reconciliation_required",
+                "reason_code": failure.reason,
+                "executor_status": failure.executor_status,
+                "claim_receipt_id": claim.claim_receipt_id,
             })),
         ));
     }
-    Ok(Json(json!({ "ok": true, "run_id": run_id })))
+
+    match settle_executor_elicitation_delivery_tx(
+        pool,
+        company_id,
+        run_id,
+        &resume_token,
+        action,
+        &claim,
+    )
+    .await
+    {
+        Ok(settled) => Ok(Json(settled)),
+        Err((status, body)) => {
+            tracing::error!(
+                target: "hsm.execution_controller",
+                company_id = %company_id,
+                run_id = %run_id,
+                status = %status,
+                error = %body.0,
+                "executor accepted the elicitation response but settlement failed"
+            );
+            mark_executor_elicitation_for_reconciliation(
+                pool,
+                company_id,
+                run_id,
+                &resume_token,
+                &claim,
+                "settlement_failed",
+                None,
+            )
+            .await;
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "the executor accepted the response but the run could not be settled; it will not be replayed",
+                    "code": "run_interaction_reconciliation_required",
+                    "reason_code": "settlement_failed",
+                    "claim_receipt_id": claim.claim_receipt_id,
+                })),
+            ))
+        }
+    }
 }
 
 async fn get_execution_registry(
@@ -1415,152 +1908,6 @@ async fn post_controlled_execute(
             })),
         )),
     }
-}
-
-async fn dispatch_harness_backend(
-    st: &ConsoleState,
-    task_id: Uuid,
-    backend: &str,
-    body: &ControlledExecuteBody,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
-        return Err(no_db());
-    };
-    let base = harness_base_url()
-        .map_err(|error| {
-            tracing::error!(
-                target: "hsm.execution_controller",
-                error = %error,
-                "harness backend configuration rejected"
-            );
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": "invalid harness URL configuration" })),
-            )
-        })?
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "error": "HSM_CLAUDE_HARNESS_URL not set",
-                })),
-            )
-        })?;
-    let url = harness_endpoint_url(&base, backend).map_err(|error| {
-        tracing::error!(
-            target: "hsm.execution_controller",
-            backend,
-            error = %error,
-            "harness endpoint construction failed"
-        );
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "invalid harness URL configuration" })),
-        )
-    })?;
-    let control_token = harness_control_token().ok_or_else(|| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "HSM_EXECUTOR_CONTROL_TOKEN not set" })),
-        )
-    })?;
-
-    let (company_id, title, spec): (Uuid, String, Option<String>) =
-        sqlx::query_as("SELECT company_id, title, specification FROM tasks WHERE id = $1")
-            .bind(task_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| harness_task_lookup_http_error(task_id, error))?
-            .ok_or_else(|| {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": "task not found" })),
-                )
-            })?;
-
-    let actor = body.actor.as_deref().unwrap_or("execution-controller");
-    let task_text = body.prompt.clone().unwrap_or_else(|| {
-        format!(
-            "{}\n\n{}",
-            title,
-            spec.as_deref().unwrap_or("(no specification)")
-        )
-    });
-
-    let owner = global_harness_run_owner(pool.clone());
-    owner.wait_ready().await;
-    let run_id = start_harness_run(pool, task_id, company_id, backend, actor)
-        .await
-        .map_err(|error| harness_start_http_error(task_id, error))?;
-
-    let harness_url = url.to_string();
-    let payload = if backend == "ax_harness" {
-        json!({ "task_id": task_id.to_string(), "task": task_text })
-    } else {
-        json!({
-            "task_id": task_id.to_string(),
-            "prompt": format!("/agent\n\n{task_text}"),
-        })
-    };
-
-    let pool_bg = pool.clone();
-    let actor_owned = actor.to_string();
-    let backend_owned = backend.to_string();
-    let context = HarnessRunContext {
-        pool: pool_bg.clone(),
-        task_id,
-        company_id,
-        run_id,
-        backend: backend_owned.clone(),
-        actor: actor_owned.clone(),
-        owner_id: owner.inner.owner_id,
-    };
-    let future_backend = backend_owned.clone();
-    let future_owner_id = owner.inner.owner_id;
-    let future_actor = actor_owned.clone();
-    let future = Box::pin(async move {
-        drive_harness_run(
-            &url,
-            &payload,
-            &control_token,
-            &pool_bg,
-            task_id,
-            company_id,
-            run_id,
-            &future_backend,
-            future_owner_id,
-            &future_actor,
-        )
-        .await
-    });
-    let registration = register_owned_harness_run(&owner, context, future)
-        .await
-        .map_err(|error| {
-            tracing::error!(
-                target: "hsm.execution_controller",
-                %company_id,
-                %task_id,
-                %run_id,
-                backend = %backend_owned,
-                error = %error,
-                "harness execution registration failed"
-            );
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "failed to register harness execution" })),
-            )
-        })?;
-    drop(registration.abort_handle);
-    drop(registration.reaped);
-
-    Ok(Json(json!({
-        "started": true,
-        "backend": backend,
-        "controller": "company_os",
-        "task_id": task_id,
-        "run_id": run_id,
-        "harness_url": harness_url,
-    })))
 }
 
 fn harness_task_lookup_http_error(task_id: Uuid, error: sqlx::Error) -> (StatusCode, Json<Value>) {
@@ -2457,6 +2804,9 @@ async fn persist_harness_ndjson_bytes_for_backend(
 }
 
 #[cfg(test)]
+mod elicitation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::Bytes;
@@ -2611,7 +2961,7 @@ mod tests {
     /// through the controlled-execute route must answer HTTP 410 AND leave a
     /// durable reason-coded `dispatch_refused` receipt — not just hide the
     /// backend from the registry.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn retired_remote_daemon_dispatch_returns_gone_with_a_durable_refusal_receipt(
         pool: PgPool,
     ) {
@@ -2702,7 +3052,7 @@ mod tests {
             .expect("install controller receipt failure trigger");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_start_receipt_failure_rolls_back_run_creation(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-start-rollback").await;
         install_receipt_failure(&pool, "execution_start").await;
@@ -2749,7 +3099,7 @@ mod tests {
         assert_eq!((runs, receipts, next_event_seq), (0, 0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_stream_receipt_failure_propagates_and_stops_consumption(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-stream-failure").await;
         install_receipt_failure(&pool, "tool_failure").await;
@@ -2775,7 +3125,7 @@ mod tests {
         assert_eq!(events, vec!["tool_start"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_completion_receipt_failure_cannot_mark_run_success(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-complete-rollback").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -2826,7 +3176,7 @@ mod tests {
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_error_receipt_failure_is_returned_and_preserves_non_success(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-error-rollback").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -2871,7 +3221,7 @@ mod tests {
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_rejects_malformed_nonblank_middle_frame(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-malformed-middle").await;
         let ndjson = br#"{"event_type":"first"}
@@ -2895,7 +3245,7 @@ not-json
         assert_eq!(events, vec!["first"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_rejects_truncated_final_frame(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-truncated-tail").await;
         let ndjson = br#"{"event_type":"first"}
@@ -2917,7 +3267,7 @@ not-json
         assert_eq!(events, vec!["first"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_rejects_entirely_malformed_body(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-entirely-malformed").await;
 
@@ -2942,7 +3292,7 @@ not-json
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_rejects_empty_success_body(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-empty-body").await;
 
@@ -2962,7 +3312,7 @@ not-json
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_ndjson_accepts_valid_final_frame_without_newline(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-no-final-newline").await;
 
@@ -2986,7 +3336,7 @@ not-json
         assert_eq!(events, vec!["final_without_newline"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_invalid_or_empty_response_records_error_never_completion(pool: PgPool) {
         for (case, body) in [
             ("malformed", b"not-json".as_slice()),
@@ -3029,7 +3379,7 @@ not-json
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_success_commits_terminal_state_and_completion_receipt(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-success-ordering").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3083,7 +3433,7 @@ not-json
         assert_eq!(events, vec!["background_completion", "execution_complete"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_update_rejects_wrong_tenant_without_receipt(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-owner").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3124,7 +3474,7 @@ not-json
         assert_eq!(receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_update_rejects_already_terminal_without_duplicate(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-already-terminal").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3403,7 +3753,7 @@ not-json
         assert!(body.contains("tx.commit().await"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_start_records_owner_and_future_lease(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-start-lease").await;
 
@@ -3689,7 +4039,7 @@ not-json
         assert_eq!(events, vec!["execution_start"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_expired_orphan_is_reconciled_with_error_receipt(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-expired-orphan").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3723,7 +4073,7 @@ not-json
         assert_eq!(payload.0["error"], HARNESS_OWNER_LEASE_EXPIRED_ERROR_CODE);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_active_future_lease_is_not_reaped(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-active-lease").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3747,7 +4097,7 @@ not-json
         assert_eq!(status, "running");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_renewed_lease_is_not_reaped(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-renewed-lease").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3786,7 +4136,7 @@ not-json
         assert!(expires_at > chrono::Utc::now().timestamp_millis());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_reaper_rejects_stale_candidate_renewed_before_guarded_update(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-reaper-stale-candidate").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3835,7 +4185,7 @@ not-json
         assert_eq!(error_receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_renewal_rejects_wrong_owner(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-wrong-owner").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3900,7 +4250,7 @@ not-json
         .expect("run status must converge");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_start_is_idempotent_and_reaps_expired_orphan(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-startup-reap").await;
         let run_id = seed_run(&pool, company_id, task_id).await;
@@ -3932,7 +4282,7 @@ not-json
         first.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_heartbeats_registered_run_before_reaping(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-heartbeat").await;
         let run_id = start_harness_run(
@@ -3976,7 +4326,7 @@ not-json
         owner.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_aborts_matching_child_after_definitive_renewal_loss(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-renewal-loss").await;
         let run_id = start_harness_run(
@@ -4028,7 +4378,7 @@ not-json
         owner.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_reconciles_panic_after_worker_handle_is_dropped(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-panic").await;
         let run_id = start_harness_run(
@@ -4065,7 +4415,7 @@ not-json
         owner.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_reconciles_explicit_abort(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-abort").await;
         let run_id = start_harness_run(
@@ -4102,7 +4452,7 @@ not-json
         owner.shutdown().await.expect("shutdown test owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_owner_registration_failure_marks_run_error(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-owner-register-fail").await;
         let run_id = start_harness_run(
@@ -4138,7 +4488,7 @@ not-json
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_initial_task_lookup_db_error_is_sanitized_and_logged(pool: PgPool) {
         sqlx::query("ALTER TABLE tasks RENAME TO forced_lookup_failure_tasks")
             .execute(&pool)
@@ -4301,7 +4651,7 @@ not-json
         assert!(error.to_string().contains("frame after terminal"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_rejects_lone_tool_start(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-lone-tool").await;
         let error = persist_harness_ndjson_bytes_for_backend(
@@ -4324,7 +4674,7 @@ not-json
         assert_eq!(events, vec!["tool_start"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_accepts_run_terminal_without_newline(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-run-ok").await;
         persist_harness_ndjson_bytes_for_backend(
@@ -4339,7 +4689,7 @@ not-json
         .expect("valid /run terminal without newline completes");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_accepts_ax_terminal(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-ax-ok").await;
         persist_harness_ndjson_bytes_for_backend(
@@ -4356,7 +4706,7 @@ not-json
         .expect("valid /run-ax terminal completes");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_rejects_failed_terminal_without_persisting_it(
         pool: PgPool,
     ) {
@@ -4382,7 +4732,7 @@ not-json
         assert_eq!(stored, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_terminal_persistence_rejects_post_terminal_frame(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-post-data").await;
         let error = persist_harness_ndjson_bytes_for_backend(
@@ -4407,7 +4757,7 @@ not-json
         assert!(events.is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_live_event_is_rejected_after_lease_expiry_without_a_late_row(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-live-event-expired").await;
         let run_id = start_harness_run(
@@ -4451,7 +4801,7 @@ not-json
         assert_eq!(late_rows, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_live_event_is_rejected_after_reap_without_a_late_row(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-live-event-reaped").await;
         let run_id = start_harness_run(
@@ -4495,7 +4845,7 @@ not-json
         assert_eq!(events, vec!["execution_start", "execution_error"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_live_append_rechecks_expiry_after_waiting_on_identity_lock(pool: PgPool) {
         assert_blocked_harness_operation_rechecks_expiry_after_lock(
             pool,
@@ -4506,7 +4856,7 @@ not-json
         .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_renewal_rechecks_expiry_after_waiting_on_identity_lock(pool: PgPool) {
         assert_blocked_harness_operation_rechecks_expiry_after_lock(
             pool,
@@ -4517,7 +4867,7 @@ not-json
         .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_success_rechecks_expiry_after_waiting_on_identity_lock(pool: PgPool) {
         assert_blocked_harness_operation_rechecks_expiry_after_lock(
             pool,
@@ -4528,7 +4878,7 @@ not-json
         .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_error_rechecks_expiry_after_waiting_on_identity_lock(pool: PgPool) {
         assert_blocked_harness_operation_rechecks_expiry_after_lock(
             pool,
@@ -4539,7 +4889,7 @@ not-json
         .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_expiry_after_terminal_eof_rejects_success_and_terminal_proof(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-terminal-expiry-gap").await;
         let run_id = start_harness_run(
@@ -4596,7 +4946,7 @@ not-json
         assert_eq!(success_rows, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_rejects_stale_owner_success_after_expiry(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-stale-success").await;
         let run_id = start_harness_run(
@@ -4638,7 +4988,7 @@ not-json
         assert_eq!(status, "running");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_rejects_stale_renewal(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-stale-renew").await;
         let run_id = start_harness_run(
@@ -4672,7 +5022,7 @@ not-json
         assert!(matches!(error, sqlx::Error::RowNotFound));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_active_renewal_beats_concurrent_reaper(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-renew-race").await;
         let run_id = start_harness_run(
@@ -4723,7 +5073,7 @@ not-json
         assert_eq!(status, "running");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_reaper_then_rejects_old_terminal(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-reaper-wins").await;
         let run_id = start_harness_run(
@@ -4768,7 +5118,7 @@ not-json
         assert_eq!(completion_receipts, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn harness_lease_fence_rejects_wrong_backend_and_owner(pool: PgPool) {
         let (company_id, task_id) = seed_task(&pool, "harness-fence-wrong-identity").await;
         let run_id = start_harness_run(

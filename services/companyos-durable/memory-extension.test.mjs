@@ -45,7 +45,7 @@ async function openChat(t, { node = 64, gate, onError } = {}) {
     await link.catchUp(ctx, settled.answer);
     return settled;
   };
-  return { memory, requests, respond, ask, compressions, root };
+  return { memory, requests, respond, ask, compressions, root, link };
 }
 
 const texts = (message) => message.content.map(block => block.text);
@@ -128,6 +128,43 @@ test("transcript entries project to log messages without reasoning", () => {
     content: [{ type: "text", text: "x".repeat(50) }] }] };
   assert.match(entryMessages(result, 20)[0].text, /^error: x{10}\n\[… 30 characters cut …\]\nx{10}$/);
   assert.deepEqual(entryMessages({ id: 11, kind: "pi.system", model: [{ role: "system", content: "" }] }, 100), []);
+});
+
+test("user text, assistant text and tool-call arguments are capped like tool results", () => {
+  const big = "z".repeat(1000);
+  const user = { id: 1, kind: "pi.user", model: [{ role: "user", timestamp: 0, content: big }] };
+  const assistant = { id: 2, kind: "pi.assistant", model: [{ role: "assistant", timestamp: 0, content: [
+    { type: "text", text: big },
+    { type: "toolCall", id: "c1", name: "write", arguments: { path: "a", content: big } },
+    { type: "text", text: big },
+  ] }] };
+  const items = [...entryMessages(user, 100), ...entryMessages(assistant, 100)];
+  assert.deepEqual(items.map(m => m.kind), ["user", "talk", "tool", "talk"]);
+  for (const item of items) {
+    assert.ok(item.text.length < 200, `${item.kind} is ${item.text.length} characters`);
+    assert.match(item.text, /\[… \d+ characters cut …\]/, `${item.kind} carries the truncation note`);
+  }
+  assert.ok(items[2].text.startsWith('write {"path":"a"'), "the tool name and the start of its arguments survive");
+});
+
+test("a projection failure after an answer is reported and does not reject; the next run still projects", async (t) => {
+  const errors = [];
+  const { memory, requests, respond, root, link } = await openChat(t, { onError: error => errors.push(error.message) });
+  respond(fauxAssistantMessage("first answer"));
+  const settled = await (await root.submit({ type: "input", content: "first question" }, ctx)).wait(ctx);
+  assert.equal(settled.status, "done");
+
+  const append = memory.append.bind(memory);
+  memory.append = () => { throw new Error("database is locked"); };
+  assert.equal(await link.project(ctx, settled.answer), false, "the failure is reported to the caller as a value");
+  assert.deepEqual(errors, ["database is locked"]);
+  await assert.rejects(link.catchUp(ctx, settled.answer), /database is locked/, "catchUp itself stays strict");
+
+  memory.append = append;
+  requests.length = 0;
+  respond(fauxAssistantMessage("second answer"));
+  assert.equal((await (await root.submit({ type: "input", content: "second question" }, ctx)).wait(ctx)).status, "done");
+  assert.match(texts(requests[0][1])[0], /user: first question\n1\+1\|talk: first answer/, "the failed projection was retried before the next run");
 });
 
 test("tool gate screens a call across four dimensions and fails closed", async () => {

@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn prepared_close_cannot_settle_or_start_after_a_new_terminal_run(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-stale-prepared-close").await;
     let bead_id = "hsm-terminal-stale-prepared-close";

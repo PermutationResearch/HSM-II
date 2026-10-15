@@ -43,6 +43,7 @@ SH
 chmod +x "$fixture/fake-stack.sh"
 
 PATH="$fixture/bin:$PATH" \
+HSMII_HOME="$fixture/home" \
 HSM_AGENTCHAT_START_POSTGRES=0 \
 HSM_AGENTCHAT_STAY_RESIDENT=1 \
 HSM_AGENTCHAT_RESIDENT_FAILURE_THRESHOLD=1 \

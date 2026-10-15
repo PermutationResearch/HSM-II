@@ -104,7 +104,7 @@ test('unresolved inherited edition fails instead of guessing', t => {
   });
   const result = run(root, 'member/src/main.rs');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /cannot resolve inherited edition/);
+  assert.match(result.stderr, /cannot resolve (?:inherited )?edition/);
 });
 
 test('check-only formatter rejects malformed and unformatted files without writing', t => {

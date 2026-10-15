@@ -488,7 +488,7 @@ mod tests {
         assert!(validate_worker(Some("vendor_cli:not-installed"), None).is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn email_management_read_requires_a_company_bound_principal(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('email-read-auth','Email Read Auth') RETURNING id",

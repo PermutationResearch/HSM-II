@@ -64,7 +64,7 @@ pub(super) fn canonical_metric_source(metric: &str) -> Option<&'static str> {
         "provider.health_score" => Some("company_provider_observation_snapshots"),
         "quality.minimum_threshold_distance" => Some("company_threshold_registry"),
         "review.backlog_count" | "review.oldest_age_hours" => Some("company_tasks"),
-        "run.failed_24h_count" | "run.terminal_7d_count" => Some("company_run_lifecycle_events"),
+        "run.failed_24h_count" | "run.terminal_7d_count" => Some("agent_runs"),
         "skill.active_agent_count" | "skill.declared_agent_count" => Some("company_agents"),
         "task.blocked_count"
         | "task.dependency_blocked_count"
@@ -266,10 +266,8 @@ async fn reconcile_policy(
     .max();
     let cooldown_clear = latest_opened_at
         .is_none_or(|opened| as_of - opened >= Duration::seconds(policy.cooldown_seconds));
-    let should_open = persisted
-        && cooldown_clear
-        && open_count < i64::from(policy.max_open_episodes)
-        && policy.missing_evidence_behavior == "do_not_open";
+    let should_open =
+        persisted && cooldown_clear && open_count < i64::from(policy.max_open_episodes);
 
     let mut episode_id = state.as_ref().and_then(|prior| prior.last_episode_id);
     let mut episode_opened_at = state
@@ -382,16 +380,22 @@ async fn reconcile_company(pool: &PgPool, company_id: Uuid) -> Result<u64, sqlx:
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
+    // Acquire without waiting before the first tenant read fixes the REPEATABLE
+    // READ snapshot. A contended company can be retried on the next tick.
+    let locked: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtext('hsm.company-overshoot-detector.v1'),hashtext($1::text))",
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !locked {
+        tx.rollback().await?;
+        return Ok(0);
+    }
     sqlx::query("SELECT company_set_tenant_context($1)")
         .bind(company_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext('hsm.company-overshoot-detector.v1'),hashtext($1::text))",
-    )
-    .bind(company_id)
-    .execute(&mut *tx)
-    .await?;
     let policies = load_active_policies(&mut tx, company_id).await?;
     if policies.is_empty() {
         tx.commit().await?;
@@ -429,19 +433,34 @@ pub(crate) async fn reconcile_overshoot_observations(
             "overshoot detector company limit must be between 1 and 1000".into(),
         ));
     }
-    let company_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT company_id
-             FROM company_overshoot_detector_policies
-            WHERE effective_at<=transaction_timestamp()
-              AND expires_at>transaction_timestamp()
-            ORDER BY company_id LIMIT $1"#,
-    )
-    .bind(company_limit)
-    .fetch_all(pool)
-    .await?;
+    // `company_overshoot_detector_policies` has FORCE ROW LEVEL SECURITY scoped to
+    // company_id=app_current_company_id() (see
+    // migrations/20260824020000__governed_overshoot_detector_policies.sql), and this discovery
+    // query runs on the bare pool before any per-company tenant context exists (a single tenant
+    // context cannot answer a cross-tenant "which companies have an active policy" question
+    // anyway). Discover candidate companies through `companies`, which has RLS disabled, the
+    // same pattern `control_liveness::canary_tick` and `http_ops`'s admin sweeps use; the
+    // "active policy" filter itself still runs correctly, tenant-scoped, inside
+    // `reconcile_company` -> `load_active_policies` after `company_set_tenant_context`.
+    let company_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM companies ORDER BY id LIMIT $1")
+            .bind(company_limit)
+            .fetch_all(pool)
+            .await?;
     let mut appended = 0;
     for company_id in company_ids {
-        appended += reconcile_company(pool, company_id).await?;
+        // A single company's error must not abort overshoot detection for
+        // every company ordered after it on this tick; log with the company
+        // id and keep reconciling the rest of the batch.
+        match reconcile_company(pool, company_id).await {
+            Ok(count) => appended += count,
+            Err(error) => tracing::warn!(
+                target: "hsm.company_resilience",
+                %company_id,
+                %error,
+                "overshoot detector reconciliation failed for company"
+            ),
+        }
     }
     Ok(appended)
 }
@@ -450,7 +469,7 @@ pub(crate) async fn reconcile_overshoot_observations(
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approved_persistent_detector_opens_only_observed_evidence(pool: PgPool) {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
@@ -638,5 +657,63 @@ mod tests {
         .await
         .expect("prove operational authority remains unchanged");
         assert_eq!(authority_counts, (1, 1, 0, 0, 0, 0));
+    }
+
+    /// Regression for the discovery query in `reconcile_overshoot_observations`: it used to
+    /// run `SELECT DISTINCT company_id FROM company_overshoot_detector_policies ...` on the
+    /// bare pool. That table is FORCE RLS-gated on `company_id=app_current_company_id()`, and
+    /// no per-company tenant context exists (or can exist, for a query spanning every tenant)
+    /// before a company is even chosen, so under the real `hsm_company_runtime` role that
+    /// query always returned zero rows -- the detector silently reconciled nothing, every
+    /// tick. The default sqlx::test connection role is privileged enough to bypass RLS, which
+    /// is why `approved_persistent_detector_opens_only_observed_evidence` above did not catch
+    /// this. This test pins both halves under the real runtime role: the old query returns
+    /// nothing, and the fixed query (discovering companies through `companies`, which has RLS
+    /// disabled, same as `control_liveness::canary_tick`) finds the company.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn discovery_query_is_not_blocked_by_forced_rls_without_tenant_context(pool: PgPool) {
+        let company_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'RLS discovery test')",
+        )
+        .bind(company_id)
+        .bind(format!("overshoot-rls-discovery-{company_id}"))
+        .execute(&pool)
+        .await
+        .expect("insert company");
+
+        let mut tx = pool.begin().await.expect("begin tx");
+        sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+            .execute(&mut *tx)
+            .await
+            .expect("assume the runtime role the reconciler actually runs as");
+
+        let via_policies_table: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT company_id
+                 FROM company_overshoot_detector_policies
+                WHERE effective_at<=transaction_timestamp()
+                  AND expires_at>transaction_timestamp()
+                ORDER BY company_id LIMIT $1"#,
+        )
+        .bind(10_i64)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("query the RLS-gated table");
+        assert!(
+            via_policies_table.is_empty(),
+            "sanity check: without a per-company tenant context, the old discovery query is \
+             blocked by FORCE ROW LEVEL SECURITY and returns nothing for every tenant"
+        );
+
+        let via_companies_table: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM companies ORDER BY id LIMIT $1")
+                .bind(10_i64)
+                .fetch_all(&mut *tx)
+                .await
+                .expect("query the RLS-disabled companies table");
+        assert!(
+            via_companies_table.contains(&company_id),
+            "the fixed discovery query must find the company with no tenant context set"
+        );
     }
 }

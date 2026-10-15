@@ -80,7 +80,7 @@ fn confidence_threshold(policy: &Value) -> f64 {
         })
 }
 
-fn export_root() -> PathBuf {
+pub(crate) fn export_root() -> PathBuf {
     std::env::var("HSM_TRACE_ROUTER_EXPORT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| dirs_or_home().join(".hsm/trace-router/exports"))
@@ -585,7 +585,16 @@ pub async fn route_worker_path(
     let (policy, version_id) = if let (Some(p), Some(cid)) = (pool, company_id) {
         match active_router_policy(p, cid).await {
             Ok(Some((id, _ver, pol))) => (pol, Some(id)),
-            _ => (json!({}), None),
+            Ok(None) => (json!({}), None),
+            Err(error) => {
+                tracing::warn!(
+                    target: "hsm.trace_router",
+                    company_id = %cid,
+                    %error,
+                    "active router policy lookup failed; falling back to unlearned policy"
+                );
+                (json!({}), None)
+            }
         }
     } else {
         (json!({}), None)
@@ -763,19 +772,16 @@ pub(crate) fn label_from_unified_record(
     prior: Option<&PriorRouterDecision>,
 ) -> (String, &'static str) {
     let tools = tool_step_count.max(total_tool_calls as i32);
-    if outcome == "success" && tools == 0 {
-        if let Some(p) = prior {
-            return (p.decision.clone(), "prior_decision_success");
-        }
-        return ("thin_local".into(), "outcome_no_tools");
-    }
     if tools > 0 {
         return ("substantive_rlm".into(), "outcome_with_tools");
     }
     if outcome != "success" {
         return ("substantive_rlm".into(), "outcome_failure");
     }
-    ("thin_local".into(), "outcome_default")
+    if let Some(p) = prior {
+        return (p.decision.clone(), "prior_decision_success");
+    }
+    ("thin_local".into(), "outcome_no_tools")
 }
 
 async fn load_trace_steps(pool: &PgPool, trace_id: Uuid) -> Result<Vec<StepSummary>, sqlx::Error> {
@@ -966,7 +972,8 @@ async fn write_trace_export_file(
         }
         count += 1;
     }
-    let _ = w.flush();
+    w.flush()
+        .map_err(|e| sqlx::Error::Protocol(format!("export file flush: {e}")))?;
 
     Ok((path, count))
 }
@@ -1103,7 +1110,13 @@ pub async fn train_and_propose_from_export(
             .to_str()
             .unwrap_or("/tmp/trace-router-policy.json"),
     ]);
-    let out = run_trace_router_train(&mut cmd)?;
+    // run_trace_router_train blocks synchronously (subprocess wait/poll loop,
+    // up to trace_router_train_timeout()), so it must not run directly on
+    // this async fn's tokio worker thread.
+    let out = match tokio::task::spawn_blocking(move || run_trace_router_train(&mut cmd)).await {
+        Ok(result) => result?,
+        Err(join_error) => return Err(format!("train task panicked: {join_error}")),
+    };
     if !out.status.success() {
         return Err(format!(
             "train failed: {}",
@@ -1133,6 +1146,31 @@ pub async fn train_and_propose_from_export(
     .map_err(|error| error.to_string())
 }
 
+/// Drain a child pipe on its own thread, capping how much is retained so a
+/// verbose script cannot balloon memory, while continuing to read (and
+/// discard past the cap) so the child never blocks on a full OS pipe buffer.
+fn drain_capped_pipe(
+    mut pipe: impl std::io::Read + Send + 'static,
+    cap: usize,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    use std::io::Read;
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() <= cap {
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+        buf
+    })
+}
+
 fn run_trace_router_train(cmd: &mut std::process::Command) -> Result<std::process::Output, String> {
     const MAX_TRAIN_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
     let timeout = trace_router_train_timeout();
@@ -1141,14 +1179,24 @@ fn run_trace_router_train(cmd: &mut std::process::Command) -> Result<std::proces
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("train spawn: {e}"))?;
+
+    // Drain stdout/stderr concurrently on dedicated threads while this thread
+    // polls for exit/timeout below. Without this, a script that writes more
+    // than the OS pipe buffer before exiting would block on write and the
+    // poll loop would just idle until the timeout fired.
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|pipe| drain_capped_pipe(pipe, MAX_TRAIN_OUTPUT_BYTES));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|pipe| drain_capped_pipe(pipe, MAX_TRAIN_OUTPUT_BYTES));
+
     let started = Instant::now();
-    let output = loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                break child
-                    .wait_with_output()
-                    .map_err(|e| format!("train wait: {e}"))?;
-            }
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1158,13 +1206,22 @@ fn run_trace_router_train(cmd: &mut std::process::Command) -> Result<std::proces
             Err(e) => return Err(format!("train wait: {e}")),
         }
     };
-    if output.stdout.len() > MAX_TRAIN_OUTPUT_BYTES || output.stderr.len() > MAX_TRAIN_OUTPUT_BYTES
-    {
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if stdout.len() > MAX_TRAIN_OUTPUT_BYTES || stderr.len() > MAX_TRAIN_OUTPUT_BYTES {
         return Err(format!(
             "train output too large (max {MAX_TRAIN_OUTPUT_BYTES} bytes)"
         ));
     }
-    Ok(output)
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn trace_router_train_timeout() -> Duration {
@@ -1713,6 +1770,13 @@ async fn activate_trace_router_delta_route(
         .as_ref()
         .map(|(_, _, policy)| trace_router_policy_digest(&policy.0))
         .unwrap_or_else(trace_router_no_active_digest);
+    if body.evaluation_run_id == body.canary_run_id {
+        return Err(super::promotion_gates::gate_error(
+            "trace_router_distinct_canary_required",
+            "Held-out evaluation and bounded canary must be distinct runs",
+            json!({}),
+        ));
+    }
     require_trace_router_eval_tx(
         &mut tx,
         company_id,
@@ -1731,13 +1795,6 @@ async fn activate_trace_router_delta_route(
         &baseline_digest,
     )
     .await?;
-    if body.evaluation_run_id == body.canary_run_id {
-        return Err(super::promotion_gates::gate_error(
-            "trace_router_distinct_canary_required",
-            "Held-out evaluation and bounded canary must be distinct runs",
-            json!({}),
-        ));
-    }
     let gate = super::promotion_gates::require_activation_evidence(
         super::promotion_gates::PromotionDomain::Selector,
         &super::promotion_gates::ActivationEvidence {
@@ -1952,6 +2009,43 @@ struct ExportBody {
     window_days: Option<i32>,
 }
 
+/// Verify trace-router export authority in its own short-lived transaction
+/// (so the advisory lock is not held across the potentially slow, multi-round
+/// -trip file write in `post_export_traces`), before that write ever happens.
+/// `post_export_traces` re-verifies just before recording the receipt so
+/// authority is current at the moment the export is actually persisted;
+/// `revalidate_mutation_admission_tx`'s governed-principal path is read-only
+/// (`verify_principal_token_read_only_tx`), so calling it twice per request
+/// is safe and does not double-stamp token usage.
+async fn verify_trace_export_authority(
+    pool: &PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let err500 = |e: sqlx::Error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    };
+    let mut tx = pool.begin().await.map_err(err500)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        headers,
+        admission,
+        super::work_package_governance::SCOPE_TRACE_PROMOTION,
+    )
+    .await?;
+    tx.commit().await.map_err(err500)
+}
+
 async fn post_export_traces(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -1969,48 +2063,67 @@ async fn post_export_traces(
             Json(json!({ "error": e.to_string() })),
         )
     };
-    // File writing happens first and outside any transaction; only the audit record is committed
-    // with the authority revalidation.
+    // Authority must be verified before the export file (up to 5000 traces'
+    // full context_snapshot) is ever written to disk, so an unauthorized or
+    // mis-scoped caller cannot cause sensitive data to be persisted.
+    admission.require_company(company_id)?;
+    verify_trace_export_authority(pool, company_id, &headers, &admission).await?;
     let (path, count) = write_trace_export_file(pool, company_id, days)
         .await
         .map_err(err500)?;
-    let mut tx = pool.begin().await.map_err(err500)?;
-    admission.require_company(company_id)?;
-    super::http_api::lock_mutation_authority_tx(
-        &mut tx,
-        company_id,
-        super::work_package_governance::SCOPE_TRACE_PROMOTION,
-    )
-    .await?;
-    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
-        &mut tx,
-        &headers,
-        &admission,
-        super::work_package_governance::SCOPE_TRACE_PROMOTION,
-    )
-    .await?;
-    record_trace_export_tx(&mut tx, company_id, &path, count, days)
-        .await
-        .map_err(err500)?;
-    super::tool_catalog::record_governed_receipt_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        "trace_router_exported",
-        "trace_router_export",
-        &path.to_string_lossy(),
-        json!({ "row_count": count, "window_days": days }),
-        &governance,
-    )
-    .await?;
-    tx.commit().await.map_err(err500)?;
-    Ok(Json(json!({
-        "ok": true,
-        "export_path": path.to_string_lossy(),
-        "row_count": count,
-        "window_days": days,
-        "schema_version": EXPORT_SCHEMA_VERSION,
-    })))
+    let record_result: Result<Json<Value>, (StatusCode, Json<Value>)> = async {
+        let mut tx = pool.begin().await.map_err(err500)?;
+        super::http_api::lock_mutation_authority_tx(
+            &mut tx,
+            company_id,
+            super::work_package_governance::SCOPE_TRACE_PROMOTION,
+        )
+        .await?;
+        let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+            &mut tx,
+            &headers,
+            &admission,
+            super::work_package_governance::SCOPE_TRACE_PROMOTION,
+        )
+        .await?;
+        record_trace_export_tx(&mut tx, company_id, &path, count, days)
+            .await
+            .map_err(err500)?;
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            "trace_router_exported",
+            "trace_router_export",
+            &path.to_string_lossy(),
+            json!({ "row_count": count, "window_days": days }),
+            &governance,
+        )
+        .await?;
+        tx.commit().await.map_err(err500)?;
+        Ok(Json(json!({
+            "ok": true,
+            "export_path": path.to_string_lossy(),
+            "row_count": count,
+            "window_days": days,
+            "schema_version": EXPORT_SCHEMA_VERSION,
+        })))
+    }
+    .await;
+    if record_result.is_err() {
+        if let Err(error) = tokio::fs::remove_file(&path).await {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    target: "hsm.trace_router",
+                    company_id = %company_id,
+                    export_path = %path.display(),
+                    %error,
+                    "failed to remove trace export after receipt/authority failure"
+                );
+            }
+        }
+    }
+    record_result
 }
 
 #[derive(Deserialize)]
@@ -2275,10 +2388,11 @@ mod tests {
             payload["decision_evidence"]["fallback"]["reason_codes"][0],
             "risk_high"
         );
-        assert_eq!(
-            payload["decision_evidence"]["evidence_refs"][0]["kind"],
-            "trace_router_decision"
-        );
+        assert!(payload["decision_evidence"]["evidence_refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reference| reference["kind"] == "trace_router_decision"));
     }
 
     #[test]

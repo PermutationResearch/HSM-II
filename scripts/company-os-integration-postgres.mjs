@@ -114,6 +114,7 @@ export async function verifyPostgres({ checkout, out, manifest, checks, gate, as
       const result = { ...env, APP_ENV: 'development', HSM_COMPANY_OS_IGNORE_ENV_FILES: '1',
         HSM_COMPANY_OS_AUTO_MIGRATE: '0', HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS: manifest.migrations.map(row => row.version).join(','),
         HSM_INTEGRATION_DATABASE_KIND: database === 'integration_fresh' ? 'fresh' : 'upgrade',
+        HSM_INTEGRATION_FIXTURE_PG_SOCKET: sockets,
         HSM_CONSOLE_PORT: String(apiPort), HSM_CONSOLE_URL: `http://127.0.0.1:${apiPort}`,
         HSM_COMPANY_CONSOLE_PORT: String(consolePort), HSM_COMPANY_CONSOLE_URL: `http://127.0.0.1:${consolePort}`,
         PGHOST: '127.0.0.1', PGUSER: 'company_runtime_login', PGDATABASE: database, PGPASSWORD: passwords.RUNTIME };
@@ -130,7 +131,9 @@ export async function verifyPostgres({ checkout, out, manifest, checks, gate, as
     }
     function check(check, database) {
       assertUnchanged();
-      execute(`${database} ${check.kind}: ${check.name}`, check.argv, { env: laneEnv(database) });
+      execute(`${database} ${check.kind}: ${check.name}`, check.argv, {
+        env: laneEnv(database), timeout: check.timeout_ms ?? 600000,
+      });
       assertUnchanged();
     }
     createDatabase('integration_fresh');

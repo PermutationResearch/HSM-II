@@ -27,17 +27,41 @@ else
   )
 fi
 
-if [[ "${#CHANGED_FILES[@]}" -eq 0 ]]; then
-  echo "agent red-squigglies: no changed files"
-  exit 0
-fi
-
 WARNINGS=0
 
 warn() {
   WARNINGS=$((WARNINGS + 1))
   printf 'agent red-squiggle: %s\n' "$*"
 }
+
+finish() {
+  if [[ "$WARNINGS" -eq 0 ]]; then
+    echo "agent red-squigglies: PASS"
+    exit 0
+  fi
+  echo "agent red-squigglies: $WARNINGS warning(s)"
+  if [[ "$STRICT" == "1" ]]; then
+    exit 1
+  fi
+  exit 0
+}
+
+# --- duplicate migration versions ---
+# Checked on every run, before the empty-diff exit and not only when
+# migrations/ changed: a merge or rebase brings in another branch's migration
+# without it ever appearing in this diff, and a clean merge leaves no diff.
+# One directory listing; see scripts/migration-version-guard.mjs for why a
+# duplicate takes down every sqlx test and every migrated database.
+MIGRATIONS_DIR="${HSM_RED_SQUIGGLES_MIGRATIONS_DIR:-migrations}"
+if ! migration_guard_output="$(node scripts/migration-version-guard.mjs --dir "$MIGRATIONS_DIR" 2>&1)"; then
+  warn "${migration_guard_output%%$'\n'*} — renumber the migration that is not on origin/main."
+fi
+
+if [[ "${#CHANGED_FILES[@]}" -eq 0 ]]; then
+  echo "agent red-squigglies: no changed files"
+  [[ "$WARNINGS" -eq 0 ]] && exit 0
+  finish
+fi
 
 is_changed() {
   local pattern="$1"
@@ -195,6 +219,32 @@ if [[ "$SOURCE_CHANGED" == "1" && "$TEST_CHANGED" == "0" ]]; then
   warn "Source changed without a nearby test change. Check the repo's test mirror convention before declaring done."
 fi
 
+# Console type errors. No local gate ran tsc for the Console, so a TS2531 in
+# app/lib/hsm-queries.ts reached main (b73a67a6, fixed in 20068b00). Runs only
+# when a file tsc reads changed. tsconfig is incremental: a warm run takes a
+# few seconds, a cold one (no tsconfig.tsbuildinfo yet) roughly 30-40s.
+CONSOLE_TYPECHECK_PATTERN='^web/company-console/(.*\.(ts|tsx)|tsconfig\.json|package(-lock)?\.json)$'
+if is_changed "$CONSOLE_TYPECHECK_PATTERN"; then
+  CONSOLE_TYPECHECK_CMD=()
+  if [[ -n "${HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK:-}" ]]; then
+    CONSOLE_TYPECHECK_CMD=("$HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK")
+  elif [[ -f web/company-console/node_modules/typescript/bin/tsc ]]; then
+    CONSOLE_TYPECHECK_CMD=(npm --prefix web/company-console run --silent typecheck)
+  fi
+  if [[ "${#CONSOLE_TYPECHECK_CMD[@]}" -eq 0 ]]; then
+    warn "Console TypeScript changed but the typecheck could not run: web/company-console/node_modules is missing. Install it, then run npm --prefix web/company-console run typecheck."
+  elif ! CONSOLE_TYPECHECK_OUTPUT="$("${CONSOLE_TYPECHECK_CMD[@]}" 2>&1)"; then
+    warn "Console typecheck failed (npm --prefix web/company-console run typecheck):"
+    # Here-strings, not pipes: under pipefail an early-exiting reader would
+    # SIGPIPE the writer and abort the script.
+    if grep -q 'error TS' <<< "$CONSOLE_TYPECHECK_OUTPUT"; then
+      grep -m 20 'error TS' <<< "$CONSOLE_TYPECHECK_OUTPUT" | sed 's/^/  /'
+    else
+      tail -20 <<< "$CONSOLE_TYPECHECK_OUTPUT" | sed 's/^/  /'
+    fi
+  fi
+fi
+
 # Generated files should be regenerated from source inputs.
 #
 # A generator that ships a --check mode can prove its output is reproducible
@@ -245,6 +295,23 @@ if is_changed '^\.beads/(issues\.jsonl|beads\.db)$'; then
   fi
 fi
 
+# Lessons and notes cite the Bead version they came from
+# (`bead:<id>@<fingerprint>`). When the cited Bead was reworded, re-scoped, or
+# reopened since, the lesson needs a second look.
+for f in "${CHANGED_FILES[@]}"; do
+  [[ "$f" == *.md && -f "$f" ]] || continue
+  rg -q 'bead:[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{12}' "$f" 2>/dev/null || continue
+  BEAD_CITE_STATUS=0
+  BEAD_CITE_OUTPUT="$(${HSM_RED_SQUIGGLES_BEAD_CITE:-node scripts/bead-cite.mjs} check "$f" 2>&1)" || BEAD_CITE_STATUS=$?
+  if [[ "$BEAD_CITE_STATUS" -eq 1 ]]; then
+    while IFS= read -r line; do
+      [[ "$line" == *": stale "* || "$line" == *": missing "* ]] && warn "Cited Bead changed since the citation; re-check the lesson. $line"
+    done <<< "$BEAD_CITE_OUTPUT"
+  elif [[ "$BEAD_CITE_STATUS" -ne 0 ]]; then
+    warn "Could not check Bead citations in $f: ${BEAD_CITE_OUTPUT##*$'\n'}"
+  fi
+done
+
 # Product path should not leak lab/runtime internals.
 BEGINNER_PATTERN='^(README\.md|docs/QUICKSTART\.md|docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH\.md|docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE\.md|web/company-console/app/workspace/start/|web/company-console/app/components/workspace/FirstRunOnboarding\.tsx)'
 LAB_TERMS='native_hermes|claude-harness|agent-chat-harness|3848|3850|Power Mode'
@@ -278,12 +345,4 @@ if git diff --unified=0 HEAD -- "${CHANGED_FILES[@]}" 2>/dev/null | rg -n '^\+.*
   fi
 fi
 
-if [[ "$WARNINGS" -eq 0 ]]; then
-  echo "agent red-squigglies: PASS"
-  exit 0
-fi
-
-echo "agent red-squigglies: $WARNINGS warning(s)"
-if [[ "$STRICT" == "1" ]]; then
-  exit 1
-fi
+finish

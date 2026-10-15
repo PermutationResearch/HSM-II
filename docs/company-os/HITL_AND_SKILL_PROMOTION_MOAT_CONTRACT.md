@@ -19,9 +19,16 @@ a different policy revision, or a higher risk band.
 the same safe context fields. The override event persists that score, derived
 band, normalized shape, digest, and binding status. Only fully bound shapes
 train preferences; three consecutive same-direction overrides are still
-required to flip a shape-specific preference. Detached signatures and WebAuthn
+required to flip a shape-specific preference. A flip that narrows autonomy
+(`auto`→`ask`, `ask`→`always_ask`) applies at once and is receipted
+`hitl_autonomy_narrowed`. A flip that widens it is only proposed: a
+human-owned preference queues a `hitl_preference_flip` approval for its owner
+(receipted `hitl_autonomy_widening_proposed`) and the stored mode does not
+change until that owner approves. Detached signatures and WebAuthn
 ceremonies cover the score and normalized shape identity as well as the human
-decision.
+decision. Each override response and `hitl_override_recorded` receipt names
+its `attestation` (`signature`, `webauthn`, or `principal_token`) and the
+detached signature's `signing_key_id`.
 
 Legacy preference rows remain visible as `legacy-unbound`, but never authorize
 autonomous proceed.

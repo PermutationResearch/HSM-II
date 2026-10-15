@@ -27,7 +27,45 @@ async fn test_pool() -> Option<PgPool> {
     if !sacred_loops_enabled() {
         return None;
     }
-    connect_optional().await.ok().flatten()
+    Some(
+        connect_optional()
+            .await
+            .expect("enabled sacred loops must connect to the explicit test database")
+            .expect("enabled sacred loops require a configured test database"),
+    )
+}
+
+#[test]
+fn enabled_sacred_loops_refuse_missing_database_in_the_public_test_runner() {
+    let home = tempfile::tempdir().expect("private sacred-loop configuration");
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "sacred_loop_agent_chat_task_create",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HOME", home.path())
+        .env("HSMII_HOME", home.path())
+        .env("HSM_SACRED_LOOPS_TEST", "1")
+        .env("HSM_COMPANY_OS_IGNORE_ENV_FILES", "1")
+        .env("HSM_COMPANY_OS_AUTO_MIGRATE", "0")
+        .output()
+        .expect("run and join the selected sacred-loop subprocess");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("running 1 test"),
+        "selected count: {stdout}"
+    );
+    assert!(
+        !output.status.success(),
+        "an enabled suite without its database must fail, not report skipped success: {stdout}"
+    );
+    assert!(
+        stderr.contains("enabled sacred loops require a configured test database"),
+        "configuration failure: {stderr}"
+    );
 }
 
 async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {

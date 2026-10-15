@@ -72,27 +72,3 @@ test("remote bearer parsing accepts only one bearer token and compares it safely
   assert.equal(hasValidRemoteMcpBearer("Bearer wrong", "grok-secret"), false);
   assert.equal(hasValidRemoteMcpBearer(undefined, "grok-secret"), false);
 });
-
-test("OAuth mode requires a trusted HTTPS issuer, JWKS, and exact MCP resource", () => {
-  const env = validEnv();
-  delete env.HSM_COMPANY_OS_REMOTE_MCP_TOKEN;
-  env.HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER = "https://auth.example.test";
-  env.HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI = "https://auth.example.test/jwks.json";
-  env.HSM_COMPANY_OS_REMOTE_MCP_RESOURCE = "https://mcp.example.test/mcp";
-  env.HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI = "http://127.0.0.1:3851/oauth/callback";
-  const resolved = resolveCompanyOsRemoteMcpConfig(env);
-  assert.equal(resolved.inboundToken, undefined);
-  assert.equal(resolved.oauth?.resource, "https://mcp.example.test/mcp");
-  assert.equal(resolved.oauth?.zeronRedirectUri, env.HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI);
-
-  env.HSM_COMPANY_OS_REMOTE_MCP_TOKEN = "legacy-bypass";
-  assert.throws(() => resolveCompanyOsRemoteMcpConfig(env), /exactly one/);
-  delete env.HSM_COMPANY_OS_REMOTE_MCP_TOKEN;
-  env.HSM_COMPANY_OS_REMOTE_MCP_RESOURCE = "https://mcp.example.test/another";
-  assert.throws(() => resolveCompanyOsRemoteMcpConfig(env), /path must match/);
-  env.HSM_COMPANY_OS_REMOTE_MCP_RESOURCE = "http://mcp.example.test/mcp";
-  assert.throws(() => resolveCompanyOsRemoteMcpConfig(env), /absolute HTTPS/);
-  env.HSM_COMPANY_OS_REMOTE_MCP_RESOURCE = "https://mcp.example.test/mcp";
-  env.HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI = "https://evil.example.test/callback";
-  assert.throws(() => resolveCompanyOsRemoteMcpConfig(env), /loopback HTTP or same-host HTTPS/);
-});

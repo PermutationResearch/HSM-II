@@ -147,7 +147,7 @@ mod tests {
         .expect("seed execution")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unsettled_prepared_effects_are_classified_never_resolved(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug, display_name) VALUES ('interrupted-effects', 'Interrupted effects') RETURNING id",
@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(receipts, 2);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_window_shorter_than_a_worker_turn_is_refused(pool: sqlx::PgPool) {
         assert!(reconcile_interrupted_prepared_effects(&pool, 600, 20)
             .await

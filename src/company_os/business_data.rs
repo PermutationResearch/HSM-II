@@ -39,6 +39,9 @@ const SYNC_MODES: &[&str] = &[
     "connector",
 ];
 const SYNC_STATUSES: &[&str] = &["queued", "running", "succeeded", "partial", "failed"];
+/// Entity lists the Console CRM shows people as account activity.
+const CRM_ACTIVITY_ENTITY_KINDS: &[&str] = &["orders", "invoices", "tickets"];
+
 const ENTITY_KINDS: &[&str] = &[
     "customers",
     "products",
@@ -154,15 +157,26 @@ pub fn router() -> Router<ConsoleState> {
 async fn get_business_data_summary(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    fetch_business_data_summary(pool, company_id)
+    // Same-tenant read gate as the sibling `list_entities`: this surfaces sources,
+    // config_summary, sync errors/actors and analytics connection_ref, so it needs a
+    // verified company read principal, not just proof the company exists.
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
-        .map(Json)
-        .map_err(|e| db_err("business_data.summary", e))
+        .map_err(|error| db_err("business_data.summary_begin", error))?;
+    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    let summary = fetch_business_data_summary_tx(&mut tx, company_id)
+        .await
+        .map_err(|e| db_err("business_data.summary", e))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("business_data.summary_commit", error))?;
+    Ok(Json(summary))
 }
 
 async fn upsert_business_source(
@@ -206,6 +220,19 @@ async fn upsert_business_source(
         super::work_package_governance::SCOPE_VALIDATION,
     )
     .await?;
+    if let Some(connector_id) = body.connector_id {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_connectors WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(connector_id)
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| db_err("business_data.upsert_source.verify_connector", e))?;
+        if !owned {
+            return Err(bad_request("connector_id does not belong to this company"));
+        }
+    }
     let source = upsert_source_row_tx(
         &mut tx,
         company_id,
@@ -224,7 +251,7 @@ async fn upsert_business_source(
         &actor,
         "business_source_upserted",
         "business_source",
-        &source["id"].to_string(),
+        source["id"].as_str().unwrap_or("unknown"),
         json!({
             "source_kind": source["source_kind"],
             "status": source["status"],
@@ -285,6 +312,9 @@ async fn record_sync_run(
     .await?;
     let source_id = match body.source_id {
         Some(source_id) => {
+            // The caller can name any UUID here; without this check a source from
+            // another tenant would bind this sync run's ingested rows to it (and a
+            // later delete of that foreign source would cascade into this tenant).
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM company_business_sources WHERE company_id=$1 AND id=$2)",
             )
@@ -348,7 +378,7 @@ async fn record_sync_run(
     let ingested_counts = ingest_records(&mut tx, company_id, source_id, &records).await?;
     let entity_counts = merge_counts(
         body.entity_counts.unwrap_or_else(|| json!({})),
-        ingested_counts,
+        ingested_counts.clone(),
     );
     let sync_run = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"
@@ -379,7 +409,12 @@ async fn record_sync_run(
         sqlx::query(
             r#"
             UPDATE company_business_sources
-            SET status = CASE WHEN $3 = 'failed' THEN 'error' ELSE status END,
+            SET status = CASE
+                    WHEN $3 = 'failed' THEN 'error'
+                    WHEN $3 = 'succeeded' THEN 'healthy'
+                    WHEN $3 = 'partial' THEN 'degraded'
+                    ELSE status
+                END,
                 last_sync_at = now(),
                 updated_at = now()
             WHERE company_id = $1 AND id = $2
@@ -393,14 +428,13 @@ async fn record_sync_run(
         .map_err(|e| db_err("business_data.record_sync.source_touch", e))?;
     }
 
-    let sync_run_id = sync_run["id"].to_string();
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         company_id,
         &actor,
         "business_data_sync_completed",
         "business_data_sync_run",
-        &sync_run_id,
+        sync_run["id"].as_str().unwrap_or("unknown"),
         json!({
             "source_kind": source_kind,
             "status": status,
@@ -453,7 +487,8 @@ async fn record_sync_run(
         StatusCode::CREATED,
         Json(json!({
             "sync_run": sync_run,
-            "ingested_counts": entity_counts,
+            "ingested_counts": ingested_counts,
+            "entity_counts": entity_counts,
             "auto_refresh": auto_refresh
         })),
     ))
@@ -534,14 +569,13 @@ async fn upsert_business_definition(
     .await
     .map_err(|e| db_err("business_data.definition", e))?
     .0;
-    let definition_id = definition["id"].to_string();
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         company_id,
         &actor,
         "business_definition_upserted",
         "business_definition",
-        &definition_id,
+        definition["id"].as_str().unwrap_or("unknown"),
         json!({
             "term_key": definition["term_key"],
             "status": definition["status"],
@@ -558,8 +592,6 @@ async fn upsert_business_definition(
     Ok(Json(json!({ "definition": definition })))
 }
 
-/// Compute and persist the deterministic quality checks. Shared by the manual
-/// `/quality/run` endpoint and the post-sync auto-refresh in `record_sync_run`.
 /// Gathering half of `compute_quality_checks`: reads only, persists nothing, so a handler-owned route
 /// can run it BEFORE opening its transaction and then persist on that transaction.
 async fn gather_quality_checks(
@@ -636,6 +668,8 @@ async fn gather_quality_checks(
     Ok(checks)
 }
 
+/// Compute and persist the deterministic quality checks. Shared by the manual
+/// `/quality/run` endpoint and the post-sync auto-refresh in `record_sync_run`.
 async fn compute_quality_checks(
     pool: &sqlx::PgPool,
     company_id: Uuid,
@@ -717,8 +751,6 @@ async fn run_quality_checks(
     Ok(Json(json!({ "checks": checks, "summary": summary })))
 }
 
-/// Compute and persist the analytics signals. Shared by the manual
-/// `/analytics/run` endpoint and the post-sync auto-refresh in `record_sync_run`.
 /// Gathering half of `compute_analytics_signals`: reads only, persists nothing, so a handler-owned route
 /// can run it BEFORE opening its transaction and then persist on that transaction.
 async fn gather_analytics_signals(
@@ -726,21 +758,7 @@ async fn gather_analytics_signals(
     company_id: Uuid,
 ) -> Result<Vec<AnalyticsSignal>, sqlx::Error> {
     let metrics = load_quality_metrics(pool, company_id).await?;
-    let order_revenue = load_order_revenue(pool, company_id).await?;
     let signals = vec![
-        analytics_signal(
-            "forecast",
-            "orders",
-            "next_30d_revenue",
-            order_revenue * 1.08,
-            0.66,
-            json!({
-                "method": "baseline_growth_from_canonical_orders",
-                "current_order_revenue": order_revenue,
-                "assumption": "8% growth placeholder until a warehouse/forecast model is configured",
-                "requires_live_data": metrics.orders > 0
-            }),
-        ),
         analytics_signal(
             "anomaly",
             "tickets",
@@ -773,6 +791,8 @@ async fn gather_analytics_signals(
     Ok(signals)
 }
 
+/// Compute and persist the analytics signals. Shared by the manual
+/// `/analytics/run` endpoint and the post-sync auto-refresh in `record_sync_run`.
 async fn compute_analytics_signals(
     pool: &sqlx::PgPool,
     company_id: Uuid,
@@ -921,14 +941,13 @@ async fn upsert_analytics_store(
     .await
     .map_err(|e| db_err("business_data.analytics_store", e))?
     .0;
-    let store_id = store["id"].to_string();
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         company_id,
         &actor,
         "analytics_store_upserted",
         "analytics_store_config",
-        &store_id,
+        store["id"].as_str().unwrap_or("unknown"),
         json!({
             "engine": store["engine"],
             "status": store["status"],
@@ -957,12 +976,21 @@ async fn list_entities(
     let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("business_data.entities_begin", error))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    if CRM_ACTIVITY_ENTITY_KINDS.contains(&entity_kind.as_str()) {
+        super::http_ops::require_company_crm_read_principal_tx(&mut tx, company_id, &headers)
+            .await?;
+    } else {
+        super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    }
     super::enterprise_context::ensure_entity_read_permitted_tx(&mut tx, company_id, &entity_kind)
         .await?;
     let sql = match entity_kind.as_str() {
         "customers" => {
-            "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, email, segment, status, lifetime_value, updated_at FROM company_customers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
+            // Ingest and intake write the canonical external identity to `external_ref`
+            // (see `resolve_canonical_customer`), not the legacy `external_id` column, so
+            // this aliases it back to `external_id` for a listing shape consistent with
+            // the other entity kinds below.
+            "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_ref AS external_id, name, email, segment, status, lifetime_value, updated_at FROM company_customers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
         }
         "products" => {
             "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, sku, name, category, status, unit_price, inventory_on_hand, updated_at FROM company_products WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
@@ -1141,6 +1169,7 @@ async fn fetch_business_data_summary(
             SELECT id, signal_kind, entity_kind, metric_key, value, confidence, payload, created_at
             FROM company_analytics_signals
             WHERE company_id = $1
+              AND metric_key <> 'next_30d_revenue'
             ORDER BY created_at DESC
             LIMIT 50
         ) x
@@ -1171,7 +1200,143 @@ async fn fetch_business_data_summary(
                 }
             ]
         },
-        "analytics_signals": analytics_signals
+        "analytics_signals": analytics_signals,
+        "unavailable_analytics_signals": [{
+            "metric_key": "next_30d_revenue",
+            "status": "unavailable",
+            "reason": "No forecasting model is configured; no revenue forecast was computed."
+        }]
+    }))
+}
+
+/// Same shape as `fetch_business_data_summary`, bound to a caller-owned transaction so the GET
+/// handler can run it inside the same read-only, tenant-scoped, principal-checked transaction
+/// that admitted the request, instead of falling back to the unauthenticated pool.
+async fn fetch_business_data_summary_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<Value, sqlx::Error> {
+    let counts = load_entity_counts_tx(tx, company_id).await?;
+    let sources = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, source_kind, name, status, sync_mode, last_sync_at, config_summary, updated_at
+            FROM company_business_sources
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 50
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let sync_runs = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.created_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, source_id, source_kind, status, entity_counts, actor, error, started_at, finished_at, created_at
+            FROM company_data_sync_runs
+            WHERE company_id = $1
+            ORDER BY created_at DESC
+            LIMIT 25
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let definitions = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, term_key, title, definition, owner, source, tags, status, updated_at
+            FROM company_business_definitions
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 50
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let quality_checks = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, entity_kind, check_key, title, severity, status, result, last_run_at, updated_at
+            FROM company_data_quality_checks
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 50
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let analytics_stores = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, engine, status, connection_ref, config, updated_at
+            FROM company_analytics_store_configs
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 12
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let analytics_signals = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.created_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, signal_kind, entity_kind, metric_key, value, confidence, payload, created_at
+            FROM company_analytics_signals
+            WHERE company_id = $1
+              AND metric_key <> 'next_30d_revenue'
+            ORDER BY created_at DESC
+            LIMIT 50
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    Ok(json!({
+        "status": "ready",
+        "scope": "company_intelligence_data_layer_v1",
+        "sync_surfaces": ["crm", "erp", "finance", "orders", "inventory", "support"],
+        "canonical_entities": counts,
+        "sources": sources,
+        "sync_runs": sync_runs,
+        "definitions": definitions,
+        "quality_checks": quality_checks,
+        "analytics_store": {
+            "operational_store": "postgres",
+            "configured_lanes": analytics_stores,
+            "recommended_lanes": [
+                {
+                    "engine": "duckdb",
+                    "use": "local analytical marts, scenario notebooks, reproducible eval snapshots"
+                },
+                {
+                    "engine": "clickhouse",
+                    "use": "high-volume events, product telemetry, support/order time-series"
+                }
+            ]
+        },
+        "analytics_signals": analytics_signals,
+        "unavailable_analytics_signals": [{
+            "metric_key": "next_30d_revenue",
+            "status": "unavailable",
+            "reason": "No forecasting model is configured; no revenue forecast was computed."
+        }]
     }))
 }
 
@@ -1227,6 +1392,12 @@ async fn upsert_source_tx(
     sync_mode: &str,
     config_summary: Value,
 ) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    // The only caller is the sourceless branch of `record_sync_run`, auto-creating (or
+    // touching) the default source for a sync that named no source_id. On conflict this
+    // must not overwrite `sync_mode`/`config_summary`: a name/kind collision with a
+    // source an operator already configured (via `upsert_business_source`) would
+    // otherwise silently rewrite their sync_mode to "connector" and discard their
+    // config_summary on every such sync. `status` still tracks the latest sync outcome.
     sqlx::query_scalar::<_, Uuid>(
         r#"
         INSERT INTO company_business_sources
@@ -1235,8 +1406,6 @@ async fn upsert_source_tx(
         ON CONFLICT (company_id, source_kind, name) DO UPDATE SET
             connector_id = COALESCE(EXCLUDED.connector_id, company_business_sources.connector_id),
             status = EXCLUDED.status,
-            sync_mode = EXCLUDED.sync_mode,
-            config_summary = EXCLUDED.config_summary,
             updated_at = now()
         RETURNING id
         "#,
@@ -1647,7 +1816,6 @@ struct QualityMetrics {
     customers_missing_email: i64,
     products: i64,
     products_inventory_missing_or_negative: i64,
-    orders: i64,
     open_high_priority_tickets: i64,
     unpaid_invoices: i64,
 }
@@ -1717,17 +1885,15 @@ async fn load_quality_metrics(
         customers_missing_email,
         products,
         products_inventory_missing_or_negative,
-        orders,
         open_high_priority_tickets,
         unpaid_invoices,
-    ) = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(
+    ) = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(
         r#"
         SELECT
             (SELECT COUNT(*)::bigint FROM company_customers WHERE company_id = $1),
             (SELECT COUNT(*)::bigint FROM company_customers WHERE company_id = $1 AND (email IS NULL OR trim(email) = '')),
             (SELECT COUNT(*)::bigint FROM company_products WHERE company_id = $1),
             (SELECT COUNT(*)::bigint FROM company_products WHERE company_id = $1 AND (inventory_on_hand IS NULL OR inventory_on_hand < 0)),
-            (SELECT COUNT(*)::bigint FROM company_orders WHERE company_id = $1),
             (SELECT COUNT(*)::bigint FROM company_tickets WHERE company_id = $1 AND lower(COALESCE(status, 'open')) NOT IN ('closed','resolved','done') AND lower(COALESCE(priority, '')) IN ('high','urgent','critical')),
             (SELECT COUNT(*)::bigint FROM company_invoices WHERE company_id = $1 AND lower(COALESCE(status, 'unpaid')) IN ('unpaid','overdue','past_due'))
         "#,
@@ -1740,29 +1906,15 @@ async fn load_quality_metrics(
         customers_missing_email,
         products,
         products_inventory_missing_or_negative,
-        orders,
         open_high_priority_tickets,
         unpaid_invoices,
     })
 }
 
-async fn load_order_revenue(pool: &PgPool, company_id: Uuid) -> Result<f64, sqlx::Error> {
-    sqlx::query_scalar::<_, f64>(
-        r#"
-        SELECT COALESCE(SUM(total_amount), 0)::double precision
-        FROM company_orders
-        WHERE company_id = $1
-          AND lower(COALESCE(status, 'completed')) NOT IN ('cancelled','refunded','void')
-        "#,
-    )
-    .bind(company_id)
-    .fetch_one(pool)
-    .await
-}
-
-/// Transaction-bound core of `upsert_quality_check`, so an admitted route can commit this work in
-/// the same transaction that revalidated its authority. `upsert_quality_check` remains a pool
-/// wrapper so every existing caller is unchanged.
+/// Persists one quality check row on the caller's transaction. The only caller is
+/// `persist_compute_quality_checks_tx`, used both by the pool-based `compute_quality_checks`
+/// and by handler-owned routes (`run_quality_checks`, `record_sync_run`) committing on the
+/// transaction that revalidated mutation authority. There is no separate pool-only wrapper.
 async fn upsert_quality_check_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -1794,19 +1946,24 @@ async fn upsert_quality_check_tx(
     Ok(())
 }
 
-/// Transaction-bound core of `insert_analytics_signal`, so an admitted route can commit this work in
-/// the same transaction that revalidated its authority. `insert_analytics_signal` remains a pool
-/// wrapper so every existing caller is unchanged.
+/// Persists one analytics signal row on the caller's transaction. The only caller is
+/// `persist_compute_analytics_signals_tx`, used both by the pool-based `compute_analytics_signals`
+/// and by handler-owned routes (`run_analytics_signals`, `record_sync_run`) committing on the
+/// transaction that revalidated mutation authority. There is no separate pool-only wrapper.
 async fn insert_analytics_signal_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     signal: &AnalyticsSignal,
 ) -> Result<(), sqlx::Error> {
+    // `window_start` is left NULL: the metrics behind every signal here (ticket/inventory
+    // counts from `load_quality_metrics`) are
+    // all-time aggregates with no date predicate, so stamping a fixed 30-day start would
+    // misstate what was actually measured. `window_end` records when it was computed.
     sqlx::query(
         r#"
         INSERT INTO company_analytics_signals
             (company_id, signal_kind, entity_kind, metric_key, value, confidence, window_start, window_end, payload)
-        VALUES ($1,$2,$3,$4,$5,$6,now() - interval '30 days', now(), $7)
+        VALUES ($1,$2,$3,$4,$5,$6,NULL,now(),$7)
         "#,
     )
     .bind(company_id)
@@ -2027,7 +2184,7 @@ mod sync_auto_refresh_tests {
         )
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn successful_sync_refreshes_quality_and_analytics_automatically(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('sync-auto-refresh', 'Sync Auto Refresh') RETURNING id",
@@ -2088,13 +2245,24 @@ mod sync_auto_refresh_tests {
         .fetch_one(&pool)
         .await
         .expect("signal rows");
-        assert!(
-            signal_rows >= 3,
-            "analytics signals persist without a manual run"
+        assert_eq!(signal_rows, 2, "both measured analytics signals persist");
+        let metric_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT metric_key FROM company_analytics_signals WHERE company_id=$1 ORDER BY metric_key",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .expect("persisted metric keys");
+        assert_eq!(
+            metric_keys,
+            [
+                "high_priority_support_load",
+                "inventory_attention_candidates"
+            ]
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_sync_skips_the_auto_refresh(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('sync-failed-skip', 'Sync Failed Skip') RETURNING id",
@@ -2183,6 +2351,10 @@ mod customer_identity_tests {
     async fn sync(
         pool: &PgPool,
         company_id: Uuid,
+        auth: (
+            HeaderMap,
+            Extension<super::super::http_api::VerifiedMutationAdmission>,
+        ),
         source_kind: Option<&str>,
         records: Value,
     ) -> StatusCode {
@@ -2190,7 +2362,7 @@ mod customer_identity_tests {
             std::path::PathBuf::from("/tmp/hsm-customer-identity-test"),
             Some(pool.clone()),
         );
-        let (headers, admission) = mutation_auth(pool, company_id).await;
+        let (headers, admission) = auth;
         let (status, Json(_)) = record_sync_run(
             State(state),
             headers,
@@ -2225,7 +2397,7 @@ mod customer_identity_tests {
     /// The defect this guards: `company_customers` once carried two disjoint
     /// identities, so the same customer arriving through the governed path and
     /// through a connector became two canonical rows that nothing reconciled.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn connector_ingest_binds_to_the_existing_governed_customer(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('customer-identity', 'Customer Identity') RETURNING id",
@@ -2249,6 +2421,7 @@ mod customer_identity_tests {
         let status = sync(
             &pool,
             company_id,
+            mutation_auth(&pool, company_id).await,
             Some("crm"),
             json!({"customers": [{
                 "external_id": "crm-77",
@@ -2313,8 +2486,14 @@ mod customer_identity_tests {
 
     /// Before the split, a sourceless ingest wrote rows whose unique key contained a
     /// NULL, so no two rows ever conflicted and every replay appended another copy.
-    #[sqlx::test(migrations = "./migrations")]
-    async fn repeated_sourceless_ingest_does_not_multiply_customers(pool: PgPool) {
+    ///
+    /// Note on what this actually exercises: `record_sync_run` never leaves `source_id`
+    /// as NULL internally — a request with no `source_id` still resolves to the
+    /// deterministically upserted default source before `ingest_records` runs. So the
+    /// dedup this proves goes through the `(company_id, source_id, external_id)` mirror
+    /// bind in `resolve_canonical_customer`, not through a literal NULL `source_id`.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn repeated_sync_without_explicit_source_does_not_multiply_customers(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('customer-replay', 'Customer Replay') RETURNING id",
         )
@@ -2322,10 +2501,11 @@ mod customer_identity_tests {
         .await
         .expect("seed company");
 
+        let auth = mutation_auth(&pool, company_id).await;
         let records = json!({"customers": [{"external_id": "erp-9", "name": "Acme Ltd"}]});
         for _ in 0..3 {
             assert_eq!(
-                sync(&pool, company_id, None, records.clone()).await,
+                sync(&pool, company_id, auth.clone(), None, records.clone()).await,
                 StatusCode::CREATED
             );
         }

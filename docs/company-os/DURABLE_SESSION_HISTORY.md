@@ -20,6 +20,18 @@ from governed OMP/Pi launches.
 | Governed OMP broker | `~/.hsmii/company-os/runs/<company>/<run>/omp/launch-<unique>/sessions/` | Grant-bound company/run plus a distinct launch attempt; provider owns individual session filenames |
 | Governed Codex broker | `~/.hsmii/company-os/runs/<company>/<run>/codex/launch-<unique>/{sessions,archived_sessions}/` | Grant-bound company/run plus a distinct launch attempt; provider owns rollout IDs |
 | Governed Claude Code broker | `~/.hsmii/company-os/runs/<company>/<run>/claude-code/launch-<unique>/projects/` | Grant-bound company/run plus a distinct launch attempt; includes child transcript files |
+| Governed OMP broker | `~/.hsmii/company-os/sessions/<company>/omp/<workspace-hash>/sessions/`, linked from `runs/<company>/<run>/omp/launch-<unique>/sessions` | One store per company, provider and workspace; each launch keeps its own provenance; provider owns session filenames |
+| Governed Codex broker | `~/.hsmii/company-os/sessions/<company>/codex/<workspace-hash>/{sessions,archived_sessions}/`, linked from each launch directory | Same store rule; provider owns rollout IDs |
+| Governed Claude Code broker | `~/.hsmii/company-os/sessions/<company>/claude-code/<workspace-hash>/projects/`, linked from each launch directory | Same store rule; includes child transcript files |
+
+Every Company OS chat turn is a separate run, and a follow-up turn resumes the
+previous one by asking the provider to load that exact session id. So
+transcripts for OMP, Codex and Claude Code live in one store per company,
+provider and workspace (`<workspace-hash>` is the first 24 hex characters of
+the workspace path's SHA-256), and each launch directory links its history
+directories to it. A per-launch store made every follow-up turn fail with
+"session not found". A session is loaded only when its id is requested
+explicitly; `launch.json` records the `session_store` it linked.
 
 The broker captures the operator's home before credential isolation changes
 `HOME`. OMP's temporary profile links only its session directory to persistent
@@ -72,6 +84,11 @@ Worktree removal does not authorize history deletion. Local history is sensitive
 user data: directories/files are private, and backups and deliberate retention
 remain separate operations. This does not protect against loss of the user's
 entire data directory, nor does it restore uncommitted workspace files.
+
+AgentChat threads, bot 1:1 threads and bot-team rooms keep their summary-tree
+memory in Postgres beside their transcripts (`conversation_memory_log`,
+`conversation_memory_nodes`), so it shares the conversation's tenant, erasure
+and retention and never depends on a checkout; see [CHAT_MEMORY.md](CHAT_MEMORY.md).
 
 Report-and-zoom references use stable company/run identity and precise event
 boundaries, not a worktree path. Hierarchical summaries remain derived views over

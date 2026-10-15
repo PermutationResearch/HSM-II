@@ -12,10 +12,10 @@ registerHooks({
       return { url: "data:text/javascript,export {};", shortCircuit: true };
     }
     // Node's ESM resolver requires the extension, while Next's supported
-    // application import is `next/server`. Keep contract tests able to load
-    // the same source without changing production imports.
-    if (specifier === "next/server") {
-      return nextResolve("next/server.js", context);
+    // application imports are `next/server` and `next/link`. Keep contract
+    // tests able to load the same source without changing production imports.
+    if (specifier === "next/server" || specifier === "next/link") {
+      return nextResolve(`${specifier}.js`, context);
     }
     const isAlias = specifier.startsWith("@/");
     const isRelative = specifier.startsWith("./") || specifier.startsWith("../");

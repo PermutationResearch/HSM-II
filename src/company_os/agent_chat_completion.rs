@@ -5,7 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::agent_chat_continuation::{self, ContinuationAuthority};
-use super::run_execution_events::{append_guarded_idempotent_tx, AppendRunEventBody};
+use super::run_execution_events::{append_trusted_detached_idempotent_tx, TrustedDetachedEvent};
 use crate::console::ConsoleState;
 
 const REFUSED: &str = "authored_agent_chat_continuation_refused";
@@ -53,6 +53,17 @@ async fn prepare(
     run: Uuid,
 ) -> Result<Option<(Uuid, ContinuationAuthority)>, sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company).await?;
+    // Take the company-wide mutation authority lock before any row lock, in
+    // the same order HTTP mutation handlers use it (see agent_runs.rs), so
+    // this sweep's row lock below cannot deadlock against a concurrent
+    // handler that already holds the advisory lock and wants this row.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await
+    .map_err(|(_, body)| sqlx::Error::Protocol(body.0.to_string()))?;
     // Operator chat has no task, so its canonical lock order starts here.
     let source: Option<(String, Value)> = sqlx::query_as(
         "SELECT status,meta FROM agent_runs WHERE company_id=$1 AND id=$2 AND external_system='operator-chat' AND task_id IS NULL FOR UPDATE",
@@ -96,28 +107,8 @@ async fn prepare(
         )
         .await
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
-        append_guarded_idempotent_tx(
-            &mut tx,
-            run,
-            company,
-            None,
-            &AppendRunEventBody {
-                event_type: "tool_result_delivery_claimed".into(),
-                phase: Some("completed".into()),
-                lane: Some("detached_tool".into()),
-                backend: Some("company_os".into()),
-                model: None,
-                tool_name: tool,
-                duration_ms: None,
-                error_code: None,
-                fallback_reason: None,
-                payload: Some(
-                    json!({"idempotency_key":format!("detached-claim:{landing}"),
-                "landing_event_id":landing,"delivery":"queued_input","input_id":input.input_id}),
-                ),
-            },
-        )
-        .await?;
+        let event = TrustedDetachedEvent::queued_claim(landing, input.input_id, tool.clone());
+        append_trusted_detached_idempotent_tx(&mut tx, run, company, None, &event).await?;
         // Typed uncertainty must retain its reconciliation boundary when the
         // journal result becomes chat input. Never invite an automatic replay.
         if let Some(reason) = automatic_result_refusal(&status, &payload["result"]) {
@@ -184,9 +175,12 @@ async fn tick(state: &ConsoleState) -> Result<(), sqlx::Error> {
         .fetch_all(pool)
         .await?;
     for company in companies {
-        super::background_jobs::reconcile_orphans(pool, company)
-            .await
-            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+        // One company's reconcile failure must not abort the sweep for every
+        // other tenant, nor block the AgentChat continuation processing
+        // below: log and move on to the next company.
+        if let Err(error) = super::background_jobs::reconcile_orphans(pool, company).await {
+            tracing::warn!(%company, %error, "background job orphan reconciliation failed");
+        }
     }
     let parents: Vec<(Uuid,Uuid)> = sqlx::query_as(
         "SELECT DISTINCT event.company_id,event.run_id FROM run_execution_events event
@@ -206,7 +200,17 @@ async fn tick(state: &ConsoleState) -> Result<(), sqlx::Error> {
          ORDER BY event.company_id,event.run_id LIMIT 16",
     ).bind(REFUSED).fetch_all(pool).await?;
     for (company, source) in parents {
-        if let Some((thread, authority)) = prepare(pool, company, source).await? {
+        // A persistently-erroring source must not starve every other run
+        // behind it in this bounded, ordered discovery batch: log and skip
+        // to the next one instead of aborting the whole tick.
+        let prepared = match prepare(pool, company, source).await {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                tracing::warn!(%company, %source, %error, "AgentChat completion prepare failed");
+                continue;
+            }
+        };
+        if let Some((thread, authority)) = prepared {
             let response = super::http_companies::obtain_completed_tool_input(
                 state, company, thread, authority,
             )

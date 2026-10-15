@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn prepare_is_idempotent_and_mints_one_receipt(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "bead-outbox-idempotent").await;
     link_bead_to_task(
@@ -46,7 +46,7 @@ async fn prepare_is_idempotent_and_mints_one_receipt(pool: PgPool) {
     assert_eq!(events, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn direct_outbox_insert_cannot_fabricate_applied_evidence(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "bead-outbox-direct-applied").await;
     link_bead_to_task(

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 const REPO = resolve(import.meta.dirname, "..");
 const SCRIPT = resolve(REPO, "scripts/agent-red-squigglies.sh");
@@ -19,17 +19,46 @@ const REQUIRED_TEST_IDS = [
   "latest-proof-output",
 ];
 
+function withFakeTypecheck(body, run) {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-tsc-"));
+  const fake = resolve(dir, "typecheck");
+  writeFileSync(fake, `#!/usr/bin/env bash\n${body}\n`);
+  chmodSync(fake, 0o700);
+  try {
+    return run(fake);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function runRedSquigglies(evidencePath) {
-  return execFileSync("bash", [SCRIPT], {
-    cwd: REPO,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      AGENT_RED_SQUIGGLES_CHANGED_FILES:
-        "web/company-console/app/components/workspace/FirstRunOnboarding.tsx\nweb/company-console/scripts/product-surface-contract.test.mjs",
-      AGENT_BROWSER_HARNESS_EVIDENCE: evidencePath,
-    },
-  });
+  return withFakeTypecheck("exit 0", (typecheck) =>
+    execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES:
+          "web/company-console/app/components/workspace/FirstRunOnboarding.tsx\nweb/company-console/scripts/product-surface-contract.test.mjs",
+        AGENT_BROWSER_HARNESS_EVIDENCE: evidencePath,
+        HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK: typecheck,
+      },
+    }),
+  );
+}
+
+function runConsoleTypecheck(changedFiles, typecheckBody) {
+  return withFakeTypecheck(typecheckBody, (typecheck) =>
+    execFileSync("bash", [SCRIPT], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: changedFiles,
+        HSM_RED_SQUIGGLES_CONSOLE_TYPECHECK: typecheck,
+      },
+    }),
+  );
 }
 
 function runBeadsRedSquigglies(doctorChecks, verifierStatus = 0) {
@@ -190,6 +219,32 @@ test("clean text file does not squiggle for NUL", () => {
   }
 });
 
+test("Console type error squiggles with the tsc diagnostic", () => {
+  const output = runConsoleTypecheck(
+    "web/company-console/tsconfig.json",
+    "echo \"app/lib/hsm-queries.ts(42,7): error TS2531: Object is possibly 'null'.\"; exit 2",
+  );
+
+  assert.match(output, /Console typecheck failed/);
+  assert.match(output, /error TS2531/, "the tsc diagnostic must reach the agent");
+  assert.match(output, /1 warning/);
+});
+
+test("clean Console typecheck stays silent", () => {
+  const output = runConsoleTypecheck("web/company-console/tsconfig.json", "exit 0");
+
+  assert.match(output, /PASS/);
+});
+
+test("Console typecheck does not run for changes tsc never reads", () => {
+  const output = runConsoleTypecheck(
+    "web/company-console/scripts/product-surface-contract.test.mjs\ndocs/company-os/README.md",
+    "echo 'error TS9999: must not run'; exit 2",
+  );
+
+  assert.match(output, /PASS/);
+});
+
 test("stale eval-scheduler heartbeat squiggles (hsm-scheduled-workflow-health-alarm-1ss)", () => {
   const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-hb-"));
   const heartbeat = resolve(dir, "heartbeat");
@@ -228,4 +283,104 @@ test("fresh eval-scheduler heartbeat stays silent", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// changedFiles "\n" is a non-empty override that lists no files: the clean
+// tree a merge leaves behind, without depending on this checkout's git state.
+function runWithMigrations(files, { changedFiles = "target/migration-fixture-probe.txt", args = [] } = {}) {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-migrations-"));
+  for (const name of files) writeFileSync(resolve(dir, name), "SELECT 1;\n");
+  try {
+    return execFileSync("bash", [SCRIPT, ...args], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AGENT_RED_SQUIGGLES_CHANGED_FILES: changedFiles,
+        HSM_RED_SQUIGGLES_MIGRATIONS_DIR: dir,
+      },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("duplicate migration version squiggles even when migrations/ is not in the diff", () => {
+  const output = runWithMigrations([
+    "20261001100000__human_only_decisions.sql",
+    "20261001100000__trigger_delivery_state.sql",
+  ]);
+  assert.match(output, /duplicate migration version 20261001100000/);
+});
+
+function runBeadCitationCheck(noteText, citeBody, strict = false) {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-red-squigglies-cite-"));
+  const note = resolve(dir, "lessons.md");
+  const fake = resolve(dir, "bead-cite");
+  writeFileSync(note, noteText);
+  writeFileSync(fake, `#!/usr/bin/env bash\n${citeBody}\n`);
+  chmodSync(fake, 0o700);
+  try {
+    return spawnSync("bash", [SCRIPT, ...(strict ? ["--strict"] : [])], {
+      cwd: REPO,
+      encoding: "utf8",
+      env: { ...process.env, AGENT_RED_SQUIGGLES_CHANGED_FILES: note, HSM_RED_SQUIGGLES_BEAD_CITE: fake },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a stale Bead citation in a changed note is a warning, and fails only under --strict", () => {
+  const stale = 'echo "lessons.md:3: stale bead:hsm-x@0123456789ab — now bead:hsm-x@ba9876543210 (open)"; exit 1';
+  const note = "- **Source bead:** bead:hsm-x@0123456789ab\n";
+
+  const relaxed = runBeadCitationCheck(note, stale);
+  assert.equal(relaxed.status, 0, relaxed.stderr);
+  assert.match(relaxed.stdout, /Cited Bead changed since the citation.*stale bead:hsm-x@0123456789ab/);
+
+  const strict = runBeadCitationCheck(note, stale, true);
+  assert.equal(strict.status, 1);
+});
+
+test("notes without Bead citations never invoke the citation check", () => {
+  const result = runBeadCitationCheck("No citations here.\n", "echo invoked; exit 2");
+  assert.doesNotMatch(result.stdout, /citation/i);
+});
+
+test("distinct migration versions stay silent", () => {
+  const output = runWithMigrations([
+    "20261001100000__human_only_decisions.sql",
+    "20261006010000__trigger_delivery_state.sql",
+  ]);
+  assert.doesNotMatch(output, /duplicate migration version/);
+});
+
+test("duplicate migration version squiggles on a clean tree after a merge", () => {
+  const output = runWithMigrations(
+    ["20261001100000__human_only_decisions.sql", "20261001100000__trigger_delivery_state.sql"],
+    { changedFiles: "\n" },
+  );
+  assert.match(output, /duplicate migration version 20261001100000/);
+  assert.match(output, /1 warning/);
+});
+
+test("--strict fails a clean tree that has a duplicate migration version", () => {
+  assert.throws(
+    () =>
+      runWithMigrations(
+        ["20261001100000__human_only_decisions.sql", "20261001100000__trigger_delivery_state.sql"],
+        { changedFiles: "\n", args: ["--strict"] },
+      ),
+    (error) => error.status === 1 && /duplicate migration version/.test(error.stdout),
+  );
+});
+
+test("a clean tree with distinct migration versions still reports no changed files", () => {
+  const output = runWithMigrations(
+    ["20261001100000__human_only_decisions.sql", "20261006010000__trigger_delivery_state.sql"],
+    { changedFiles: "\n" },
+  );
+  assert.match(output, /no changed files/);
+  assert.doesNotMatch(output, /warning/);
 });

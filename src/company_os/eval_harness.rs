@@ -581,7 +581,7 @@ mod tests {
         trace_id
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn step_storage_failure_cannot_pass_evaluation(pool: PgPool) {
         let (company_id, pack_id) = seed_eval_pack(&pool, "eval-step-storage-error").await;
         let _ = seed_target_trace(&pool, company_id, pack_id).await;
@@ -597,7 +597,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn pack_without_target_traces_fails_for_missing_evidence(pool: PgPool) {
         let (company_id, pack_id) = seed_eval_pack(&pool, "eval-no-targets").await;
 
@@ -614,7 +614,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn target_trace_without_steps_fails_for_missing_evidence(pool: PgPool) {
         let (company_id, pack_id) = seed_eval_pack(&pool, "eval-no-steps").await;
         let _ = seed_target_trace(&pool, company_id, pack_id).await;
@@ -640,6 +640,11 @@ mod tests {
         .execute(pool)
         .await
         .expect("seed step");
+        sqlx::query("UPDATE agent_run_traces SET trace_complete=true WHERE id=$1")
+            .bind(trace_id)
+            .execute(pool)
+            .await
+            .expect("complete the persisted fixture trace");
     }
 
     fn claim_context(git_head: &str) -> EvalClaimContext {
@@ -656,7 +661,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn passing_eval_publishes_proof_and_exact_repeat_reuses_it(pool: PgPool) {
         let (company_id, pack_id) = seed_eval_pack(&pool, "eval-claim-reuse").await;
         let trace_id = seed_target_trace(&pool, company_id, pack_id).await;
@@ -703,7 +708,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proof_reuse_is_refused_across_git_drift(pool: PgPool) {
         let (company_id, pack_id) = seed_eval_pack(&pool, "eval-claim-drift").await;
         let trace_id = seed_target_trace(&pool, company_id, pack_id).await;
@@ -736,7 +741,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failing_eval_releases_claim_without_proof(pool: PgPool) {
         // Pack with no target traces → missing-evidence failure.
         let (company_id, pack_id) = seed_eval_pack(&pool, "eval-claim-fail").await;

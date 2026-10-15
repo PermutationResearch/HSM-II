@@ -1,52 +1,11 @@
 import React from 'react';
 import { defineComponent } from '@openuidev/react-lang';
-import { z } from 'zod/v4';
+import { catalogByName } from './catalog.mjs';
+import { formulaLiteral, formulaOperators } from './schemas.mjs';
 
 const h = React.createElement;
-const id = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,31}$/);
-const text = z.string().min(1).max(8000);
-const number = z.number().finite().min(-1e9).max(1e9);
-const operators = new Set(['+', '-', '*', '/', 'min', 'max']);
-const literal = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
-
-function validateTokens(tokens, names) {
-  let depth = 0;
-  for (const token of tokens) {
-    const boundedLiteral = literal.test(token) && Number.isFinite(Number(token)) && Math.abs(Number(token)) <= 1e9;
-    if ((token.startsWith('@') && names.has(token.slice(1))) || boundedLiteral) {
-      depth++;
-    } else if (operators.has(token) && depth >= 2) {
-      depth--;
-    } else {
-      return false;
-    }
-  }
-  return depth === 1;
-}
-
-const props = z.object({
-  title: text,
-  inputs: z.array(z.object({
-    id, label: text, initial: number, min: number, max: number,
-    step: z.number().finite().positive().max(1e9),
-  }).strict()).min(1).max(8),
-  outputs: z.array(z.object({
-    label: text,
-    tokens: z.array(z.string().min(1).max(32)).min(1).max(48),
-    format: z.enum(['number', 'currency', 'percent']),
-    currency: z.enum(['USD', 'CAD', 'EUR', 'GBP']).optional(),
-  }).strict()).min(1).max(8),
-  caption: text,
-}).strict().superRefine((value, context) => {
-  const names = new Set(value.inputs.map(input => input.id));
-  if (names.size !== value.inputs.length) context.addIssue({code: 'custom', message: 'Duplicate input'});
-  for (const input of value.inputs) {
-    if (input.min > input.initial || input.initial > input.max) context.addIssue({code: 'custom', message: 'Initial value outside range'});
-  }
-  for (const output of value.outputs) {
-    if (!validateTokens(output.tokens, names)) context.addIssue({code: 'custom', message: 'Invalid formula'});
-  }
-});
+const operators = formulaOperators;
+const literal = formulaLiteral;
 
 /** Evaluate a bounded postfix arithmetic expression. Generated text is never code. */
 export function evaluateFormula(tokens, values) {
@@ -103,9 +62,4 @@ function FormulaToolView({props: tool}) {
     h('p', {className: 'oui-text oui-caption'}, tool.caption));
 }
 
-export const FormulaTool = defineComponent({
-  name: 'FormulaTool',
-  description: 'Local interactive arithmetic tool. Output tokens use postfix notation: @input, numeric constants, then + - * / min max. No code, network call, or action. State data source and assumptions in caption.',
-  props,
-  component: FormulaToolView,
-});
+export const FormulaTool = defineComponent({...catalogByName.get('FormulaTool'), component: FormulaToolView});

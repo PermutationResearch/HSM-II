@@ -1042,7 +1042,7 @@ export type HsmCompanyOpsOverview = {
     time_to_first_value_hours?: number | null;
     setup_completion_rate: number;
     template_adoption_events_30d: number;
-    cost_per_resolved_operation: number;
+    cost_per_resolved_operation: number | null;
   };
   integration_status: JsonObject;
 };
@@ -1067,6 +1067,8 @@ export type HsmCompanyConnector = {
 };
 
 export type HsmConnectorTemplate = {
+  support_class?: "core" | "supported_optional" | "preview" | "unavailable";
+  support_reason?: string;
   key: string;
   label: string;
   category: string;

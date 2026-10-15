@@ -102,7 +102,7 @@ fn wait_deadlines_are_bounded_and_never_implicit_infinite_waits() {
     assert!(wait_deadline(Some(7 * 24 * 60 * 60 + 1)).is_err());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn canonical_child_task_releases_capacity_and_reconciles_once(pool: PgPool) {
     let source = r#"---
 name: Sequential runtime proof
@@ -530,7 +530,7 @@ version: 1
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn authored_wait_resumes_and_settles_from_the_canonical_predicate(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('workflow-wait-proof','Workflow wait proof') RETURNING id",
@@ -655,7 +655,7 @@ version: 1
     assert_eq!(evidence_events, 2);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn expired_authored_wait_fails_its_frame_before_the_root_run(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('workflow-wait-expiry','Workflow wait expiry') RETURNING id",

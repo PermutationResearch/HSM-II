@@ -100,6 +100,13 @@ pub fn resolve_desktop_agent_binding(
 
 /// Read a protected credential or selector file after checking its ownership,
 /// regular-file shape, and owner-only mode.
+#[cfg_attr(
+    unix,
+    expect(
+        unsafe_code,
+        reason = "effective uid for the credential file owner check"
+    )
+)]
 pub fn private_file(path: &Path) -> Result<String> {
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("inspect protected file {}", path.display()))?;
@@ -111,6 +118,7 @@ pub fn private_file(path: &Path) -> Result<String> {
         if metadata.permissions().mode() & 0o777 != 0o600 {
             bail!("protected credential file must have mode 600");
         }
+        // SAFETY: geteuid takes no arguments and cannot fail.
         if metadata.uid() != unsafe { libc::geteuid() } {
             bail!("protected credential file is owned by another user");
         }

@@ -16,6 +16,13 @@
 //! `pg_catalog` and holds every one of them to the invariant, including tables
 //! that do not exist yet.
 //!
+//! THE FORWARD GUARD. Migration 20261013010200 gave every raising BEFORE DELETE
+//! guard on a cascaded table the shared `company_erasure_cascade_permits`
+//! exception. The checks above start from functions that already mention the
+//! exemption, so they cannot see a guard that lost it; the forward guard walks
+//! every raising guard on a cascaded table instead, so a later
+//! `CREATE OR REPLACE` that drops the exception fails here.
+//!
 //! Run: `DATABASE_URL=postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os \
 //!       cargo test --test company_os_append_only_erasure`
 
@@ -71,6 +78,104 @@ async fn cascade_reachable_from_companies(pool: &PgPool) -> Vec<String> {
     .into_iter()
     .map(|row| row.get::<String, _>("table_name"))
     .collect()
+}
+
+/// Raising BEFORE DELETE row-trigger functions on tables the company cascade
+/// reaches whose body carries neither `pg_trigger_depth() > 1` nor a call to
+/// `company_erasure_cascade_permits`, as `(table, function)` pairs.
+///
+/// Unlike [`depth_exempt_tables`] this does not start from functions that
+/// already mention the exemption, so a guard that never had one, or a later
+/// `CREATE OR REPLACE` that dropped it, is found.
+async fn unexempted_cascaded_delete_guards(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query(
+        r#"WITH RECURSIVE cascade_edge AS (
+               SELECT con.conrelid AS child, con.confrelid AS parent
+                 FROM pg_constraint con
+                WHERE con.contype = 'f' AND con.confdeltype = 'c'
+           ),
+           reachable(oid) AS (
+               SELECT e.child FROM cascade_edge e
+                WHERE e.parent = 'public.companies'::regclass
+               UNION
+               SELECT e.child FROM cascade_edge e JOIN reachable r ON e.parent = r.oid
+           )
+           SELECT DISTINCT c.relname::text AS table_name,
+                  p.oid::regprocedure::text AS function_name,
+                  p.prosrc
+             FROM pg_trigger t
+             JOIN reachable r ON r.oid = t.tgrelid
+             JOIN pg_class c ON c.oid = t.tgrelid
+             JOIN pg_proc p ON p.oid = t.tgfoid
+             JOIN pg_language l ON l.oid = p.prolang AND l.lanname = 'plpgsql'
+            WHERE NOT t.tgisinternal
+              AND (t.tgtype & 1) = 1      -- FOR EACH ROW
+              AND (t.tgtype & 2) = 2      -- BEFORE
+              AND (t.tgtype & 8) = 8      -- DELETE
+              AND p.prosrc ~* '\mraise\M'
+            ORDER BY 1, 2"#,
+    )
+    .fetch_all(pool)
+    .await
+    .expect("cascaded delete guard query")
+    .into_iter()
+    .filter_map(|row| {
+        let body: String = row.get("prosrc");
+        let normalised = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let exempt = normalised.contains("pg_trigger_depth() > 1")
+            || normalised.contains("company_erasure_cascade_permits(");
+        (!exempt).then(|| (row.get("table_name"), row.get("function_name")))
+    })
+    .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn every_raising_delete_guard_on_a_cascaded_table_admits_company_erasure(pool: PgPool) {
+    // Known positive first: a guard written today the way most ledgers were
+    // written before 20261013010200 must be reported, or an empty result
+    // below proves nothing about the query.
+    sqlx::raw_sql(
+        r#"CREATE TABLE erasure_probe_unguarded (
+               id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+               company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE);
+           CREATE FUNCTION erasure_probe_forbid_mutation() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'erasure_probe_unguarded is append-only';
+           END $$;
+           CREATE TRIGGER erasure_probe_append_only
+               BEFORE UPDATE OR DELETE ON erasure_probe_unguarded
+               FOR EACH ROW EXECUTE FUNCTION erasure_probe_forbid_mutation();"#,
+    )
+    .execute(&pool)
+    .await
+    .expect("seed an unguarded probe ledger");
+    let with_probe = unexempted_cascaded_delete_guards(&pool).await;
+    assert!(
+        with_probe
+            .iter()
+            .any(|(table, _)| table == "erasure_probe_unguarded"),
+        "the detector missed a raising guard with no erasure exception: {with_probe:?}"
+    );
+    sqlx::raw_sql(
+        "DROP TABLE erasure_probe_unguarded; DROP FUNCTION erasure_probe_forbid_mutation();",
+    )
+    .execute(&pool)
+    .await
+    .expect("drop probe ledger");
+
+    // Every real guard admits the company's own cascade. A migration that
+    // re-creates one of them without `company_erasure_cascade_permits` (or a
+    // trigger-depth check) makes companies that used it undeletable again.
+    let unexempted = unexempted_cascaded_delete_guards(&pool).await;
+    assert!(
+        unexempted.is_empty(),
+        "BEFORE DELETE guards on cascaded tables raise without a company erasure \
+         exception; deleting a company with rows there fails. Prepend \
+         `IF TG_OP = 'DELETE' THEN IF public.company_erasure_cascade_permits(OLD.company_id) \
+         THEN RETURN OLD; END IF; END IF;` (or `pg_trigger_depth() > 1` for tables without \
+         company_id): {unexempted:#?}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

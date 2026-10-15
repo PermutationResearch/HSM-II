@@ -2,7 +2,7 @@ use super::*;
 
 use axum::extract::{Path, State};
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn run_verification_replays_the_immutable_lifecycle_projection(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('run-verification-sync','Run verification sync') RETURNING id",
@@ -46,7 +46,7 @@ async fn run_verification_replays_the_immutable_lifecycle_projection(pool: sqlx:
     assert_eq!(body["evidence"]["lifecycle"]["has_drift"], false);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn run_verification_reports_lifecycle_projection_drift(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('run-verification-drift','Run verification drift') RETURNING id",
@@ -106,7 +106,7 @@ async fn run_verification_reports_lifecycle_projection_drift(pool: sqlx::PgPool)
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn run_verification_refuses_missing_or_foreign_principals(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('run-verification-tenant-a','Run verification tenant a') RETURNING id",

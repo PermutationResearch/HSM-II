@@ -65,7 +65,7 @@ test('documented CLI performs only authenticated reads and keeps check mode byte
   await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
   try {
     const child = spawn(process.execPath, [resolve(import.meta.dirname, 'sync-br-bv-company-os.mjs'), '--check-binding'], {
-      env: { ...process.env, HSM_BR_BV_BINDING_FILE: f.binding, HSM_COMPANY_OS_WORKSPACE_ROOT: f.workspace,
+      env: { ...process.env, HOME: f.workspace, HSM_COMPANY_OS_AUTH_HOME: f.workspace, HSMII_HOME: f.workspace, HSM_BR_BV_BINDING_FILE: f.binding, HSM_COMPANY_OS_WORKSPACE_ROOT: f.workspace,
         HSM_COMPANY_ID: companyId, HSM_PRINCIPAL_TOKEN: selectedToken, HSM_COMPANY_API_BEARER_TOKEN: bearer,
         HSM_CONSOLE_URL: `http://127.0.0.1:${server.address().port}` },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -210,4 +210,47 @@ test('existing synchronization owner prevents refresh before any remote request'
   assert.equal(result.code, 'binding_locked')
   assert.equal(remote.calls.length, 0)
   assert.equal(readFileSync(`${f.binding}.sync.lock`, 'utf8'), `${process.pid}\n`)
+})
+
+
+test('documented refresh CLI preserves local authority unless the selected principal passes', async t => {
+  for (const principalStatus of [200, 401]) {
+    const f = fixture(t), requests = []
+    const server = createServer((request, response) => {
+      requests.push({ path: request.url, method: request.method, headers: request.headers })
+      response.setHeader('content-type', 'application/json')
+      const principal = request.url.endsWith('/principal-session')
+      response.statusCode = principal ? principalStatus : 200
+      response.end(JSON.stringify(request.url.endsWith('/health') ? { ok: true }
+        : principal ? principalStatus === 200 ? { ok: true, company_id: companyId, principal: 'owner' }
+          : { error: selectedToken }
+          : { company: { id: companyId, hsmii_home: f.workspace } }))
+    })
+    await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
+    try {
+      const child = spawn(process.execPath, [resolve(import.meta.dirname, 'sync-br-bv-company-os.mjs'), '--refresh-binding'], {
+        env: { ...process.env, HOME: f.workspace, HSM_COMPANY_OS_AUTH_HOME: f.workspace, HSMII_HOME: f.workspace,
+          HSM_BR_BV_BINDING_FILE: f.binding, HSM_COMPANY_OS_WORKSPACE_ROOT: f.workspace,
+          HSM_COMPANY_ID: companyId, HSM_PRINCIPAL_TOKEN: selectedToken,
+          HSM_COMPANY_API_BEARER_TOKEN: bearer, HSM_CONSOLE_URL: `http://127.0.0.1:${server.address().port}` },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      let stdout = '', stderr = ''
+      child.stdout.on('data', chunk => { stdout += chunk })
+      child.stderr.on('data', chunk => { stderr += chunk })
+      const [code] = await once(child, 'exit')
+      const result = JSON.parse(stdout)
+      assert.equal(code, principalStatus === 200 ? 0 : 1, stderr)
+      assert.equal(result.status, principalStatus === 200 ? 'verified' : 'failed')
+      assert.equal(result.refreshed, principalStatus === 200)
+      assert.equal(result.transport, 'verified')
+      if (principalStatus === 401) assert.equal(result.check, 'principal')
+      assert.ok(requests.every(request => request.method === 'GET'))
+      assert.equal(requests[0].headers['x-hsm-principal-token'], undefined)
+      assert.equal(requests[1].headers['x-hsm-principal-token'], selectedToken)
+      assert.equal(readFileSync(f.binding, 'utf8'), principalStatus === 200 ? f.contents.replace(oldToken, selectedToken) : f.contents)
+      assert.equal(existsSync(`${f.binding}.sync.lock`), false)
+      assert.ok(!stdout.includes(selectedToken) && !stderr.includes(selectedToken))
+    } finally { await new Promise(resolveClose => server.close(resolveClose)) }
+  }
 })

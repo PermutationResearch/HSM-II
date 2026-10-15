@@ -133,8 +133,8 @@ export interface ProviderLaunch {
   /** Native tools the CLI must refuse, so mutations cannot bypass re-entry. */
   disallowedNativeTools: string[];
   /**
-   * MCP tools the CLI may call — the executor's own surface (`execute`,
-   * `resume`), NOT the run's granted capability names.
+   * MCP tools the CLI may call — the executor's `execute` surface,
+   * NOT the run's granted capability names.
    *
    * The distinction matters: the CLI calls `execute` with code that calls into
    * the tool registry, and the run authority's capability set is enforced

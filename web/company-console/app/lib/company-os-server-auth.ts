@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isStringValue } from "@/app/lib/json-value";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { bindCompanyTaskActor } from "@/app/lib/company-task-authority";
 import { normalizeCompanyId } from "@/app/lib/proxy-safety";
@@ -145,7 +146,7 @@ export async function companyOsServerFetch(
 
     let body = init.body;
     if (session?.taskPrincipal && principalRequest
-        && typeof body === "string" && headers.get("content-type")?.includes("application/json")) {
+        && isStringValue(body) && headers.get("content-type")?.includes("application/json")) {
       const target = new URL(input instanceof Request ? input.url : input.toString(), COMPANY_OS_UPSTREAM);
       const path = target.pathname.slice("/api/company/".length).split("/").map(decodeURIComponent);
       const boundBody = bindCompanyTaskActor(body, method, path, session.taskPrincipal);
@@ -158,7 +159,7 @@ export async function companyOsServerFetch(
   const response = await attempt();
   // Principal admission rejects before any side effect, so one retry with a
   // freshly exchanged task credential is safe. Only replayable bodies retry.
-  const replayable = init.body === undefined || init.body === null || typeof init.body === "string";
+  const replayable = init.body === undefined || init.body === null || isStringValue(init.body);
   if (response.status !== 401 || !session?.refreshTask || !principalRequest || !replayable
       || (input instanceof Request && input.body !== null)) {
     return response;

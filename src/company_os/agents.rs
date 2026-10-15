@@ -10,7 +10,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -75,6 +75,9 @@ pub struct CompanyAgentRow {
     pub capabilities: Option<String>,
     pub reports_to: Option<Uuid>,
     pub adapter_type: Option<String>,
+    /// Internal-only provider configuration; it may contain credentials and
+    /// is omitted from serialized roster/profile responses.
+    #[serde(skip_serializing)]
     pub adapter_config: SqlxJson<Value>,
     pub budget_monthly_cents: Option<i32>,
     pub briefing: Option<String>,
@@ -157,24 +160,49 @@ async fn authorize_agent_lifecycle_tx(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    let authority: Option<(String, String)> = sqlx::query_as(
-        // A model-backed agent (adapter_type set) never carries owner/admin
-        // authority, whatever its role says (review finding AG-3).
-        r#"SELECT role,status FROM company_agents
+    let human = super::tool_call_approvals::active_human_decider_authority_tx(
+        tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("agent lifecycle human authority", error))?;
+    let authorized = if let Some(human) = human {
+        super::agent_oversight::role_is_owner_or_admin(&human.role)
+    } else if super::agent_oversight::legacy_agent_authority_token_tx(
+        tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("agent lifecycle legacy token", error))?
+    {
+        let authority: Option<(String, String)> = sqlx::query_as(
+            // A model-backed agent (adapter_type set) never carries owner/admin
+            // authority, whatever its role says (review finding AG-3).
+            r#"SELECT role,status FROM company_agents
            WHERE company_id=$1 AND name=$2 AND adapter_type IS NULL
            FOR UPDATE"#,
-    )
-    .bind(company_id)
-    .bind(&actor)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| db_err("agent lifecycle authority", error))?;
-    if !authority.is_some_and(|(role, status)| {
-        status == "active" && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
-    }) {
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| db_err("agent lifecycle authority", error))?;
+        authority.is_some_and(|(role, status)| {
+            status == "active" && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
+        })
+    } else {
+        false
+    };
+    if !authorized {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"active owner or admin authority required"})),
+            Json(json!({"error":"active owner or admin authority required",
+                "code":"approval_owner_or_admin_required",
+                "reason_code":"approval_owner_or_admin_required"})),
         ));
     }
     // Lock the complete workforce identity set in one stable order. This makes
@@ -241,11 +269,18 @@ fn default_agent_limit() -> i64 {
 async fn list_agents(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Query(q): Query<ListAgentsQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    // Runtime configuration makes this roster an operator read: preserve the
+    // existing company-agent lane and admit only live owner/admin human devices.
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("agent roster read transaction", error))?;
+    super::http_ops::require_company_crm_read_principal_tx(&mut tx, company_id, &headers).await?;
     let limit = q.limit.clamp(1, 500);
     let offset = q.offset.max(0);
     let rows = sqlx::query_as::<_, CompanyAgentRow>(
@@ -259,7 +294,7 @@ async fn list_agents(
     .bind(company_id)
     .bind(limit)
     .bind(offset)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -267,6 +302,9 @@ async fn list_agents(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("agent roster read commit", error))?;
     let agents: Vec<AgentListItem> = rows
         .into_iter()
         .map(|agent| AgentListItem {
@@ -383,11 +421,13 @@ fn adapter_config_with_skill_refs(
 /// Paperclip roster + `company_skills` + Markdown instruction files discoverable on disk.
 async fn get_agent_inventory(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let agent = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                   adapter_config, budget_monthly_cents, briefing, status, sort_order,
@@ -514,7 +554,6 @@ async fn get_agent_inventory(
             "title": agent.title,
             "capabilities": agent.capabilities,
             "adapter_type": agent.adapter_type,
-            "adapter_config": agent.adapter_config.0.clone(),
             "briefing_preview": briefing_preview,
         },
         "roster_skill_refs": roster_refs,
@@ -547,7 +586,14 @@ fn temperature_restricted_context_mode() -> bool {
     let model = std::env::var("DEFAULT_LLM_MODEL")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    model.contains("o1") || model.contains("o3")
+    let model_family = model
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .split(|ch| ch == '-' || ch == ':')
+        .next()
+        .unwrap_or_default();
+    matches!(model_family, "o1" | "o3" | "o4")
 }
 
 fn normalize_stig_notes_json(v: &Value) -> Vec<Value> {
@@ -632,11 +678,13 @@ fn build_operator_thread_digest(
 /// Stigmergic `context_notes` on tasks owned by or checked out to this roster agent (operator rail).
 async fn get_agent_operator_thread(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let agent = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                   adapter_config, budget_monthly_cents, briefing, status, sort_order,
@@ -760,6 +808,34 @@ async fn create_agent(
             Json(json!({ "error": "role cannot be empty" })),
         ));
     }
+    let privileged_role = matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin");
+    // Only an owner/admin row may lack a runtime: that is a human principal.
+    // Any other agent is a model and must say which runtime runs it.
+    if !privileged_role
+        && body
+            .adapter_type
+            .as_deref()
+            .map_or(true, |adapter| adapter.trim().is_empty())
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "adapter_type is required for a {role} agent (e.g. {})",
+                    super::adapter_protocol::HSM_NATIVE_WORKER_ID
+                ),
+                "code": "adapter_type_required",
+            })),
+        ));
+    }
+    // The database guard permits privileged roles only through its definer
+    // routine. Insert ordinary data first, then assign an owner/admin through
+    // that routine in this same transaction.
+    let insert_role = if privileged_role {
+        "worker"
+    } else {
+        role.as_str()
+    };
     let mut tx = pool
         .begin()
         .await
@@ -801,6 +877,7 @@ async fn create_agent(
         &mut tx,
         company_id,
         &actor,
+        &governance,
         super::agent_oversight::AgentStanding {
             role: "",
             status,
@@ -845,7 +922,7 @@ async fn create_agent(
     )
     .bind(company_id)
     .bind(&name)
-    .bind(&role)
+    .bind(insert_role)
     .bind(&body.title)
     .bind(&body.capabilities)
     .bind(body.reports_to)
@@ -858,7 +935,55 @@ async fn create_agent(
     .fetch_one(&mut *tx)
     .await;
     match row {
-        Ok(r) => {
+        Ok(mut r) => {
+            if privileged_role {
+                // Same credential-bound setter as `patch_agent`: the runtime
+                // lane may not call the legacy UUID-only
+                // `company_agent_role_set`, and the wrapper re-binds the
+                // actor UUID to the presented principal token.
+                let actor_token_hash = headers
+                    .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(super::work_package_governance::hash_principal_token)
+                    .ok_or_else(|| {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({
+                                "code": "principal_token_required",
+                                "error": "A principal token is required for privileged role changes",
+                            })),
+                        )
+                    })?;
+                let actor_id: Uuid = sqlx::query_scalar(
+                    "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND adapter_type IS NULL AND lower(role) IN ('owner','admin')",
+                )
+                .bind(company_id)
+                .bind(&actor)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| db_err("create company agent authority", error))?;
+                r.role = sqlx::query_scalar(
+                    "SELECT company_agent_role_set_authenticated($1,$2,$3,$4,$5)",
+                )
+                .bind(company_id)
+                .bind(actor_id)
+                .bind(r.id)
+                .bind(&role)
+                .bind(actor_token_hash)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| db_err("create company agent authority", error))?;
+                r.updated_at = sqlx::query_scalar(
+                    "SELECT updated_at::text FROM company_agents WHERE company_id=$1 AND id=$2",
+                )
+                .bind(company_id)
+                .bind(r.id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| db_err("read created company agent", error))?;
+            }
             super::tool_catalog::record_governed_receipt_tx(
                 &mut tx,
                 company_id,
@@ -1015,8 +1140,8 @@ async fn hire_pack(
         }
         let row = sqlx::query_as::<_, CompanyAgentRow>(
             r#"INSERT INTO company_agents (
-                   company_id, name, role, title, capabilities, briefing, sort_order
-               ) VALUES ($1,$2,'worker',$3,$4,$5,$6)
+                   company_id, name, role, title, capabilities, briefing, sort_order, adapter_type
+               ) VALUES ($1,$2,'worker',$3,$4,$5,$6,$7)
                RETURNING id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                          adapter_config, budget_monthly_cents, briefing, status, sort_order,
                          created_at::text, updated_at::text"#,
@@ -1027,6 +1152,7 @@ async fn hire_pack(
         .bind(&entry.capabilities)
         .bind(&entry.briefing)
         .bind(index as i32)
+        .bind(super::adapter_protocol::HSM_NATIVE_WORKER_ID)
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| db_err("hire pack roster", error))?;
@@ -1097,13 +1223,13 @@ pub struct PatchAgentBody {
     pub expected_updated_at: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub title: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub capabilities: Option<Value>,
     #[serde(default, deserialize_with = "present_patch_value")]
     pub reports_to: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub adapter_type: Option<Value>,
     #[serde(default)]
     pub adapter_config: Option<Value>,
@@ -1113,7 +1239,7 @@ pub struct PatchAgentBody {
     pub skill_refs: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present_patch_value")]
     pub budget_monthly_cents: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub briefing: Option<Value>,
     #[serde(default)]
     pub status: Option<String>,
@@ -1163,8 +1289,21 @@ async fn patch_agent(
         .begin()
         .await
         .map_err(|error| db_err("patch company agent", error))?;
-    let (actor, governance) =
-        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+    let (actor, governance) = match authorize_agent_lifecycle_tx(
+        &mut tx, &headers, &admission, company_id,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err(error) => {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(%company_id, %agent_id, %rollback, "agent patch authority refusal rollback failed");
+            }
+            record_agent_authority_refusal(pool, company_id, agent_id, &admission.actor, &error)
+                .await;
+            return Err(error);
+        }
+    };
 
     let current: Option<CompanyAgentRow> = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
@@ -1375,10 +1514,10 @@ async fn patch_agent(
     let mut status = current.status.clone();
     if let Some(s) = &body.status {
         let t = s.trim();
-        if t.is_empty() {
+        if !matches!(t, "active" | "paused" | "terminated") {
             return Err((
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "status cannot be empty" })),
+                Json(json!({ "error": "status must be active, paused, or terminated" })),
             ));
         }
         status = t.to_string();
@@ -1392,6 +1531,7 @@ async fn patch_agent(
         &mut tx,
         company_id,
         &actor,
+        &governance,
         super::agent_oversight::AgentStanding {
             role: &current.role,
             status: &current.status,
@@ -1463,6 +1603,21 @@ async fn patch_agent(
     }
 
     if role != current.role && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin") {
+        let actor_token_hash = headers
+            .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(super::work_package_governance::hash_principal_token)
+            .ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "code": "principal_token_required",
+                        "error": "A principal token is required for privileged role changes",
+                    })),
+                )
+            })?;
         let actor_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL",
         )
@@ -1471,14 +1626,17 @@ async fn patch_agent(
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| db_err("patch company agent authority", error))?;
-        sqlx::query_scalar::<_, String>("SELECT company_agent_role_set($1,$2,$3,$4)")
-            .bind(company_id)
-            .bind(actor_id)
-            .bind(agent_id)
-            .bind(&role)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| db_err("patch company agent authority", error))?;
+        sqlx::query_scalar::<_, String>(
+            "SELECT company_agent_role_set_authenticated($1,$2,$3,$4,$5)",
+        )
+        .bind(company_id)
+        .bind(actor_id)
+        .bind(agent_id)
+        .bind(&role)
+        .bind(actor_token_hash)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("patch company agent authority", error))?;
     }
 
     let row = sqlx::query_as::<_, CompanyAgentRow>(
@@ -1577,8 +1735,21 @@ pub(super) async fn flag_agent_malfunction(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("flag agent malfunction", error))?;
-    let (actor, governance) =
-        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+    let (actor, governance) = match authorize_agent_lifecycle_tx(
+        &mut tx, &headers, &admission, company_id,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err(error) => {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(%company_id, %agent_id, %rollback, "malfunction authority refusal rollback failed");
+            }
+            record_agent_authority_refusal(pool, company_id, agent_id, &admission.actor, &error)
+                .await;
+            return Err(error);
+        }
+    };
     let mut response = super::agent_oversight::flag_malfunction_tx(
         &mut tx,
         company_id,
@@ -1623,11 +1794,29 @@ pub(super) async fn lift_agent_malfunction(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| db_err("lift agent malfunction", error))?;
-    let (actor, governance) =
-        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
-    let owner = super::agent_oversight::is_active_human_owner_tx(&mut tx, company_id, &actor)
-        .await
-        .map_err(|error| db_err("lift agent malfunction", error))?;
+    let (actor, governance) = match authorize_agent_lifecycle_tx(
+        &mut tx, &headers, &admission, company_id,
+    )
+    .await
+    {
+        Ok(authority) => authority,
+        Err(error) => {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(%company_id, %agent_id, %rollback, "malfunction authority refusal rollback failed");
+            }
+            record_agent_authority_refusal(pool, company_id, agent_id, &admission.actor, &error)
+                .await;
+            return Err(error);
+        }
+    };
+    let owner = super::agent_oversight::active_human_owner_authority_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        &governance,
+    )
+    .await
+    .map_err(|error| db_err("lift agent malfunction human authority", error))?;
     if !owner {
         if let Err(error) = tx.rollback().await {
             tracing::warn!(%company_id, %agent_id, %error, "malfunction lift refusal rollback failed");
@@ -1658,6 +1847,30 @@ pub(super) async fn lift_agent_malfunction(
         .await
         .map_err(|error| db_err("lift agent malfunction", error))?;
     Ok(Json(response))
+}
+
+async fn record_agent_authority_refusal(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_id: Uuid,
+    actor: &str,
+    error: &(StatusCode, Json<Value>),
+) {
+    if error.0.is_client_error() {
+        let (_, Json(body)) = error;
+        let reason = body["reason_code"]
+            .as_str()
+            .unwrap_or("agent_lifecycle_authority_refused");
+        record_agent_update_refusal(
+            pool,
+            company_id,
+            agent_id,
+            actor,
+            &json!({"admission_actor":actor}),
+            reason,
+        )
+        .await;
+    }
 }
 
 async fn record_agent_update_refusal(
@@ -1964,7 +2177,17 @@ fn build_org_forest(agents: Vec<CompanyAgentRow>) -> Vec<OrgNode> {
             direct_reports: dr,
         })
     }
-    let roots = children.get(&None).cloned().unwrap_or_default();
+    // Agents whose manager is absent from this active forest (including a
+    // terminated manager filtered by org_chart) remain visible as roots.
+    let roots = agents
+        .iter()
+        .filter(|agent| {
+            agent
+                .reports_to
+                .map_or(true, |manager_id| !by_id.contains_key(&manager_id))
+        })
+        .map(|agent| agent.id)
+        .collect::<Vec<_>>();
     roots
         .into_iter()
         .filter_map(|rid| walk(rid, &by_id, &children))
@@ -1974,10 +2197,12 @@ fn build_org_forest(agents: Vec<CompanyAgentRow>) -> Vec<OrgNode> {
 async fn org_chart(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let rows = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                   adapter_config, budget_monthly_cents, briefing, status, sort_order,
@@ -2042,7 +2267,7 @@ pub struct AgentRunProfile {
     pub matched_agent_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub adapter_config: Value,
     /// Append to system (or developer) message for the worker LLM.
     pub system_context_addon: String,
@@ -2142,36 +2367,106 @@ fn run_profile_from_row(row: &CompanyAgentRow, matched_as: &str) -> AgentRunProf
     }
 }
 
-/// Load an active `company_agents` row through the shared ambiguity-safe
-/// name/UUID resolver, then hydrate the profile by immutable identity.
+enum ActiveAgentResolution {
+    Resolved(CompanyAgentRow),
+    Ambiguous,
+    Missing,
+}
+
+struct ActiveAgentCandidate {
+    agent: CompanyAgentRow,
+    matched_name: bool,
+    exact_name: bool,
+    matched_id: bool,
+}
+
+async fn resolve_active_agent_snapshot(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_ref: &str,
+) -> Result<ActiveAgentResolution, sqlx::Error> {
+    let requested = agent_ref.trim();
+    if requested.is_empty() {
+        return Ok(ActiveAgentResolution::Missing);
+    }
+    let requested_id = Uuid::parse_str(requested).ok();
+    let rows = sqlx::query(
+        r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
+                  adapter_config, budget_monthly_cents, briefing, status, sort_order,
+                  created_at::text, updated_at::text,
+                  lower(name)=lower($2) AS matched_name,
+                  name=$2 AS exact_name,
+                  ($3::uuid IS NOT NULL AND id=$3) AS matched_id
+           FROM company_agents
+           WHERE company_id=$1 AND status='active'
+             AND (lower(name)=lower($2) OR id=$3)
+           ORDER BY CASE WHEN name=$2 THEN 0 ELSE 1 END,id"#,
+    )
+    .bind(company_id)
+    .bind(requested)
+    .bind(requested_id)
+    .fetch_all(pool)
+    .await?;
+    let mut candidates = Vec::with_capacity(rows.len());
+    for row in rows {
+        candidates.push(ActiveAgentCandidate {
+            matched_name: row.try_get("matched_name")?,
+            exact_name: row.try_get("exact_name")?,
+            matched_id: row.try_get("matched_id")?,
+            agent: CompanyAgentRow::from_row(&row)?,
+        });
+    }
+
+    let name_matches = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.matched_name)
+        .collect::<Vec<_>>();
+    let name_index = match name_matches.as_slice() {
+        [] => None,
+        [(index, _)] => Some(*index),
+        _ => match name_matches
+            .iter()
+            .find(|(_, candidate)| candidate.exact_name)
+        {
+            Some((index, _)) => Some(*index),
+            None => return Ok(ActiveAgentResolution::Ambiguous),
+        },
+    };
+    let id_index = candidates.iter().position(|candidate| candidate.matched_id);
+    let resolved_index = match (name_index, id_index) {
+        (Some(by_name), Some(by_id)) if by_name != by_id => {
+            return Ok(ActiveAgentResolution::Ambiguous);
+        }
+        (Some(by_name), _) => Some(by_name),
+        (None, Some(by_id)) => Some(by_id),
+        (None, None) => None,
+    };
+    Ok(match resolved_index {
+        Some(index) => ActiveAgentResolution::Resolved(candidates.swap_remove(index).agent),
+        None => ActiveAgentResolution::Missing,
+    })
+}
+
+/// Load an active `company_agents` row through one ambiguity-safe name/UUID
+/// snapshot. Ambiguous references remain unresolved.
 pub async fn load_active_agent_by_name_ci(
     pool: &PgPool,
     company_id: Uuid,
     name: &str,
 ) -> Result<Option<CompanyAgentRow>, sqlx::Error> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Ok(None);
-    }
-    let Some(identity) =
-        super::spend_identity::resolve_active_spend_agent(pool, company_id, name).await?
-    else {
-        return Ok(None);
-    };
-    sqlx::query_as::<_, CompanyAgentRow>(
-        r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
-                  adapter_config, budget_monthly_cents, briefing, status, sort_order,
-                  created_at::text, updated_at::text
-           FROM company_agents
-           WHERE company_id = $1 AND status = 'active' AND id = $2"#,
+    Ok(
+        match resolve_active_agent_snapshot(pool, company_id, name).await? {
+            ActiveAgentResolution::Resolved(agent) => Some(agent),
+            ActiveAgentResolution::Ambiguous | ActiveAgentResolution::Missing => None,
+        },
     )
-    .bind(company_id)
-    .bind(identity.id)
-    .fetch_optional(pool)
-    .await
 }
 
-/// Resolve persona: `checkout_ref` first (checked-out worker id), then task `owner_persona`.
+/// Resolve an active checked-out agent first, then fall back to the task's
+/// owner persona if the checkout reference is missing or no longer resolves.
+/// An ambiguous case-folded checkout remains unresolved instead of silently
+/// changing the execution identity to the owner.
 pub async fn resolve_run_profile_for_task(
     pool: &PgPool,
     company_id: Uuid,
@@ -2180,12 +2475,13 @@ pub async fn resolve_run_profile_for_task(
 ) -> Result<AgentRunProfile, sqlx::Error> {
     let cr = checkout_ref.trim();
     if !cr.is_empty() {
-        return Ok(
-            match load_active_agent_by_name_ci(pool, company_id, cr).await? {
-                Some(row) => run_profile_from_row(&row, "checkout_ref"),
-                None => empty_run_profile(),
-            },
-        );
+        match resolve_active_agent_snapshot(pool, company_id, cr).await? {
+            ActiveAgentResolution::Resolved(agent) => {
+                return Ok(run_profile_from_row(&agent, "checkout_ref"));
+            }
+            ActiveAgentResolution::Ambiguous => return Ok(empty_run_profile()),
+            ActiveAgentResolution::Missing => {}
+        }
     }
     if let Some(p) = owner_persona.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(row) = load_active_agent_by_name_ci(pool, company_id, p).await? {
@@ -2346,8 +2642,12 @@ async fn get_task_llm_context(
     // The task ID is not company-addressed, so the transport bearer alone does
     // not prove the caller may read this company's assembled context. Bind the
     // read to the task row's company principal before touching any context
-    // source (review finding: cross-tenant llm-context IDOR).
-    super::http_ops::require_company_read_principal(pool, t.company_id, &headers).await?;
+    // source (review finding: cross-tenant llm-context IDOR). The company's
+    // agents and its device-authorized human owners and admins read it (the
+    // Console task rail and AgentChat fetch it under a human session); plain
+    // members and viewers do not.
+    super::http_ops::require_company_owner_admin_read_principal(pool, t.company_id, &headers)
+        .await?;
     let checkout_ref = t.checked_out_by.as_deref().unwrap_or("");
     let profile =
         resolve_run_profile_for_task(pool, t.company_id, checkout_ref, t.owner_persona.as_deref())
@@ -2358,19 +2658,29 @@ async fn get_task_llm_context(
                     Json(json!({ "error": e.to_string() })),
                 )
             })?;
-    let company_context_markdown: Option<String> =
-        sqlx::query_scalar("SELECT context_markdown FROM companies WHERE id = $1")
-            .bind(t.company_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?;
+    // `fetch_optional` alone only covers "no row"; `companies.context_markdown`
+    // and `.hsmii_home` are nullable columns with no default, and decoding a
+    // NULL column value directly as `String` fails with a decode error
+    // (sqlx 0.8.6 `PgValueRef::as_str` returns UnexpectedNullError on NULL).
+    // Decode as `Option<String>` (row-present-but-NULL) inside the
+    // `fetch_optional` (row-absent) `Option`, then flatten: both "no company
+    // row" and "row with a NULL column" mean "nothing configured" here,
+    // matching the established `Option<Option<String>>` pattern above.
+    let company_context_markdown: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT context_markdown FROM companies WHERE id = $1",
+    )
+    .bind(t.company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .flatten();
     let hsmii_home: Option<String> =
-        sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
+        sqlx::query_scalar::<_, Option<String>>("SELECT hsmii_home FROM companies WHERE id = $1")
             .bind(t.company_id)
             .fetch_optional(pool)
             .await
@@ -2379,7 +2689,8 @@ async fn get_task_llm_context(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": e.to_string() })),
                 )
-            })?;
+            })?
+            .flatten();
     let hsmii_home_for_task = hsmii_home.clone();
     let company_identity: Option<(String, SqlxJson<Value>)> =
         sqlx::query_as("SELECT display_name, metadata FROM companies WHERE id = $1")
@@ -2996,7 +3307,9 @@ mod authority_lifecycle_tests {
             title: None,
             capabilities: None,
             reports_to: None,
-            adapter_type: None,
+            // Owner/admin rows are human; every other agent names a runtime.
+            adapter_type: (!matches!(role, "owner" | "admin"))
+                .then(|| super::super::adapter_protocol::HSM_NATIVE_WORKER_ID.to_string()),
             adapter_config: None,
             skill_refs: None,
             budget_monthly_cents: None,
@@ -3043,7 +3356,7 @@ mod authority_lifecycle_tests {
     /// is refused with a receipt; clearing it under a non-privileged role and
     /// then promoting through the role path reaches the same end state. The
     /// privileged-role trigger refuses the same write from the runtime role.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn clearing_a_model_backed_admins_adapter_requires_the_promotion_path(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let seed_model_admin = |name: &'static str| {
@@ -3093,14 +3406,14 @@ mod authority_lifecycle_tests {
 
         // Positive control: the same clear under a non-privileged role passes,
         // and the promotion then goes through company_agent_role_set.
-        patch(PatchAgentBody {
+        let _ = patch(PatchAgentBody {
             role: Some("worker".into()),
             adapter_type: Some(Value::Null),
             ..PatchAgentBody::default()
         })
         .await
         .expect("clear the adapter while the agent holds a non-privileged role");
-        patch(PatchAgentBody {
+        let _ = patch(PatchAgentBody {
             role: Some("admin".into()),
             ..PatchAgentBody::default()
         })
@@ -3146,7 +3459,7 @@ mod authority_lifecycle_tests {
         assert_eq!(demoted.rows_affected(), 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn builder_create_saves_paused_status_and_narrow_skills_together(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let mut body = create_body("weekly-assistant", "worker");
@@ -3184,7 +3497,35 @@ mod authority_lifecycle_tests {
         assert_eq!(receipt, "paused");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_non_owner_agent_cannot_be_created_without_a_runtime(pool: PgPool) {
+        let (state, company_id, token, admission) = builder_fixture(&pool).await;
+        for adapter_type in [None, Some("  ".to_string())] {
+            let mut body = create_body("no-runtime", "worker");
+            body.adapter_type = adapter_type;
+            let refused = create_agent(
+                State(state.clone()),
+                principal_headers(&token, company_id),
+                Path(company_id),
+                Extension(admission.clone()),
+                Json(body),
+            )
+            .await
+            .expect_err("a worker without a runtime would be classified as a human");
+            assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+            assert_eq!(refused.1 .0["code"], "adapter_type_required");
+        }
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_agents WHERE company_id=$1 AND name='no-runtime'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, 0);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn builder_agent_revision_fence_preserves_newer_edit_and_receipts_conflict(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let (_, Json(created)) = create_agent(
@@ -3258,7 +3599,7 @@ mod authority_lifecycle_tests {
         assert_eq!(legacy["agent"]["title"], "Unversioned client update");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn builder_can_clear_budget_and_manager_with_explicit_null(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let owner_id = sqlx::query_scalar::<_, Uuid>(
@@ -3306,7 +3647,7 @@ mod authority_lifecycle_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn hire_pack_materializes_roster_atomically_and_idempotently(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -3370,6 +3711,28 @@ mod authority_lifecycle_tests {
         .await
         .unwrap();
         assert!(briefing.unwrap_or_default().contains("Rin"));
+        let roster: Vec<String> = pack
+            .starter_roster
+            .iter()
+            .map(|entry| entry.template_id.clone())
+            .collect();
+        let kinds: Vec<(Option<String>, String)> = sqlx::query_as(
+            "SELECT DISTINCT adapter_type, principal_kind FROM company_agents \
+             WHERE company_id=$1 AND name = ANY($2)",
+        )
+        .bind(company_id)
+        .bind(&roster)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kinds,
+            vec![(
+                Some(super::super::adapter_protocol::HSM_NATIVE_WORKER_ID.to_string()),
+                "model".to_string()
+            )],
+            "pack hires are model agents on the native runtime"
+        );
 
         let created_receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 \
@@ -3418,7 +3781,7 @@ mod authority_lifecycle_tests {
         assert_eq!(summary_after, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn workforce_authority_is_transactional_and_tasks_scope_cannot_escalate(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -3658,7 +4021,9 @@ mod authority_lifecycle_tests {
         action: &str,
     ) -> String {
         sqlx::query_scalar(
-            "SELECT payload->>'reason_code' FROM governance_events
+            "SELECT CASE WHEN action='company_agent_update_refused'
+                      THEN payload->>'reason_code'
+                      ELSE payload #>> '{detail,reason_code}' END FROM governance_events
              WHERE company_id=$1 AND action=$2 AND subject_id=$3
              ORDER BY created_at DESC LIMIT 1",
         )
@@ -3692,7 +4057,7 @@ mod authority_lifecycle_tests {
         .unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_is_not_remaining_authority_for_owner_demotion(pool: PgPool) {
         let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
         let owner_id = agent_id_named(&pool, company_id, "owner").await;
@@ -3731,13 +4096,13 @@ mod authority_lifecycle_tests {
 
         // Control: the same agent without an adapter IS remaining authority.
         clear_model_admin_adapter(&pool, company_id).await;
-        demote()
+        let _ = demote()
             .await
             .expect("a human admin remains, so the owner may step down");
         assert_eq!(agent_role_and_adapter(&pool, owner_id).await.0, "worker");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_is_not_remaining_authority_for_owner_deletion(pool: PgPool) {
         let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
         let owner_id = agent_id_named(&pool, company_id, "owner").await;
@@ -3770,7 +4135,7 @@ mod authority_lifecycle_tests {
 
     /// Wiring the last human owner to a model adapter removes its authority as
     /// surely as demoting it, even though `role` never changes.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn wiring_the_last_human_authority_to_a_model_adapter_is_refused(pool: PgPool) {
         let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
         let owner_id = agent_id_named(&pool, company_id, "owner").await;
@@ -3809,7 +4174,7 @@ mod authority_lifecycle_tests {
 
         // Control: once another human admin exists, the same patch is allowed.
         clear_model_admin_adapter(&pool, company_id).await;
-        wire_owner()
+        let _ = wire_owner()
             .await
             .expect("a human admin remains, so the owner may be wired to an adapter");
         assert_eq!(
@@ -3839,7 +4204,7 @@ mod authority_lifecycle_tests {
     /// still unfinished while the lock is held and finishes once it is
     /// released — a test that merely ran two futures concurrently would prove
     /// nothing, because it could not tell contention from luck.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authorized_lifecycle_changes_survive_concurrent_revocation(pool: PgPool) {
         // The company authority lock, byte-identical to lock_mutation_authority_tx.
         // If that statement ever changes, this test stops contending and the
@@ -4061,7 +4426,7 @@ mod authority_lifecycle_tests {
 
     /// Member-reserved tier: an admin keeps ordinary lifecycle authority but
     /// cannot grant owner/admin, change an owner's standing, or rebind a model.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_admin_cannot_take_member_reserved_agent_actions(pool: PgPool) {
         let (state, company_id, owner_token, owner_admission) = builder_fixture(&pool).await;
         let (admin_token, admin_admission) = seed_admin(&pool, company_id).await;
@@ -4178,7 +4543,7 @@ mod authority_lifecycle_tests {
 
         // Positive controls: skill curation stays an admin action, and the
         // owner takes the reserved one.
-        patch(
+        let _ = patch(
             admin_token.clone(),
             admin_admission.clone(),
             worker_id,
@@ -4189,7 +4554,7 @@ mod authority_lifecycle_tests {
         )
         .await
         .expect("assigning skills is not a model binding change");
-        patch(
+        let _ = patch(
             owner_token.clone(),
             owner_admission.clone(),
             worker_id,
@@ -4204,7 +4569,7 @@ mod authority_lifecycle_tests {
 
     /// Succession: with no active human owner, an admin may install a human
     /// agent as owner and nothing else.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_admin_installs_an_owner_only_during_a_vacancy(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -4238,7 +4603,7 @@ mod authority_lifecycle_tests {
             .await
             .expect_err("succession grants owner only");
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
-        promote("owner")
+        let _ = promote("owner")
             .await
             .expect("an admin may restore an owner during a vacancy");
         let mut tx = pool.begin().await.unwrap();
@@ -4251,7 +4616,7 @@ mod authority_lifecycle_tests {
 
     /// Review finding X2: pausing an agent must reach its live runs, not only
     /// future dispatch. Another agent's run is untouched.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn pausing_an_agent_requests_cancel_of_its_live_runs_only(pool: PgPool) {
         let (state, company_id, token, admission) = builder_fixture(&pool).await;
         let seed_agent = |name: &'static str| {
@@ -4343,5 +4708,53 @@ mod authority_lifecycle_tests {
             json!([paused_run]),
             "the receipt names the cancelled runs"
         );
+    }
+
+    /// Regression test: `companies.context_markdown` and `.hsmii_home` are
+    /// nullable columns with no default. `get_task_llm_context` used to
+    /// decode them directly as `String` inside `fetch_optional`, which fails
+    /// to decode a NULL column value (sqlx 0.8.6 `PgValueRef::as_str`
+    /// returns `UnexpectedNullError`), so GET .../tasks/:id/llm-context
+    /// returned 500 for every company that had never set either value.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn llm_context_succeeds_for_a_company_with_no_context_markdown_or_hsmii_home(
+        pool: PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("null-context-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // context_markdown and hsmii_home are deliberately left unset (NULL).
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'a task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // The handler now requires a read principal of the task's company.
+        let (token, _admission) = seed_admin(&pool, company_id).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/agent-llm-context-null-columns"),
+            Some(pool.clone()),
+        );
+
+        let result = get_task_llm_context(
+            State(state),
+            Path(task_id),
+            Query(LlmContextQuery::default()),
+            principal_headers(&token, company_id),
+        )
+        .await;
+
+        if let Err((status, Json(body))) = result {
+            panic!(
+                "expected llm-context to succeed for a company with null \
+                 context_markdown/hsmii_home, got {status}: {body}"
+            );
+        }
     }
 }

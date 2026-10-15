@@ -60,7 +60,7 @@ fn assert_blocked_without_database_error(
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn production_auto_dispatch_mixed_edges_do_not_deadlock(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('auto-mixed-edge-deadlock','Auto mixed edge deadlock') RETURNING id",

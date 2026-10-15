@@ -10,8 +10,9 @@
 //! opt in explicitly like the agent-channel receipts do.
 //!
 //! Jobs do not survive a server restart: a row still `scheduled` or `running`
-//! whose owner lease expired is reconciled to `lost` by [`reconcile_orphans`], never
-//! re-run.
+//! whose owner lease expired is reconciled from an exact landing event when
+//! available, or to `lost` when the execution outcome is uncertain; jobs are
+//! never re-run.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -568,6 +569,10 @@ pub async fn reconcile_orphans(pool: &PgPool, company_id: Uuid) -> Result<u64, B
     .await?;
     let mut settled = 0;
     for row in &rows {
+        sqlx::query("SAVEPOINT background_job_orphan")
+            .execute(&mut *tx)
+            .await?;
+        let row_result = async {
         // Match the global task -> run -> job order used by cancellation.
         super::run_execution_events::ensure_append_allowed_tx(
             &mut tx,
@@ -586,7 +591,7 @@ pub async fn reconcile_orphans(pool: &PgPool, company_id: Uuid) -> Result<u64, B
         .fetch_optional(&mut *tx)
         .await?;
         if still_expired.is_none() {
-            continue;
+            return Ok::<bool, sqlx::Error>(false);
         }
         // An exact landing may have committed while the job's completion
         // receipt was unavailable. Recover that output instead of replacing
@@ -640,7 +645,27 @@ pub async fn reconcile_orphans(pool: &PgPool, company_id: Uuid) -> Result<u64, B
             },
         )
         .await?;
-        settled += 1;
+        Ok::<bool, sqlx::Error>(true)
+        }
+        .await;
+        match row_result {
+            Ok(did_settle) => {
+                sqlx::query("RELEASE SAVEPOINT background_job_orphan")
+                    .execute(&mut *tx)
+                    .await?;
+                settled += u64::from(did_settle);
+            }
+            Err(error) => {
+                sqlx::query("ROLLBACK TO SAVEPOINT background_job_orphan")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("RELEASE SAVEPOINT background_job_orphan")
+                    .execute(&mut *tx)
+                    .await?;
+                tracing::warn!(company_id = %company_id, job_id = %row.id, error = %error,
+                    "skipping background job orphan that could not be reconciled");
+            }
+        }
     }
     tx.commit().await?;
     Ok(settled)
@@ -700,7 +725,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn create_records_the_job_state_and_one_creation_receipt(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-create").await;
         let immediate = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -723,7 +748,7 @@ mod tests {
             .is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_terminal_job_never_transitions_again(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-terminal").await;
         let job = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -767,7 +792,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_run_holds_at_most_the_active_job_limit(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-limit").await;
         for _ in 0..MAX_ACTIVE_JOBS_PER_RUN {
@@ -796,7 +821,7 @@ mod tests {
         create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cancelling_the_run_settles_every_active_job_with_a_receipt(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-cancel-run").await;
         let running = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -846,7 +871,7 @@ mod tests {
         assert_eq!(untouched.state, BackgroundJobState::Landed);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn only_expired_owned_jobs_are_marked_lost_not_rerun(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-orphans").await;
         let live = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -874,7 +899,7 @@ mod tests {
         assert_eq!(live_row.state, BackgroundJobState::Running);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_or_foreign_owners_cannot_renew_or_finish_jobs(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-owner-fence").await;
         let job = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
@@ -911,7 +936,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn completion_survives_restart_with_its_delivery_receipt(pool: PgPool) {
         use hsm_agent_transport::DetachedWorkHost;
         let (company_id, run_id) = seed_run(&pool, "bg-completion-atomic").await;

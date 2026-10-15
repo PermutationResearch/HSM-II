@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+process.env.RPC_DISABLED='1'; process.env.DEMO_MODE='0'; process.env.CAPTURE_DB_PATH=''; process.env.ISSUER_REGISTRY_PATH=''; process.env.RPC_WS_URL='';
+const { indexBlock, dashboardPayload, rememberMetadata } = await import('../server.mjs');
+const receipt=JSON.parse(readFileSync(new URL('./fixtures/ozzy-sell-0x467f2fc5.receipt.json',import.meta.url),'utf8'));
+for (const [token,symbol,decimals] of [['0xd85c0c5f5a81a1527bb90f225ceacfbcb590c7d9','OZZY',18],['0x5fc5360d0400a0fd4f2af552add042d716f1d168','USDG',6],['0x0bd7d308f8e1639fab988df18a8011f41eacad73','WETH',18]]) rememberMetadata(token,{symbol,decimals,resolved:true});
+const transfers=receipt.logs.filter(l=>l.topics[0]==='0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef');
+const swaps=receipt.logs.filter(l=>l.topics[0]==='0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f');
+indexBlock(Number(receipt.blockNumber),{ts:Math.floor(Date.now()/1000),estimated:false},transfers,swaps,new Map());
+const result=dashboardPayload();
+assert.ok(result.tape.length>0,'streamed canonical V4 swaps must appear without waiting for HTTP verification');
+assert.ok(result.tape.every(f=>f.pool_verified===false && f.wallet_settlement_verified===false),'stream observations never become confirmed accounting');
+assert.equal(result.traders.length,0,'provisional pool legs cannot invent wallet accounting');
+assert.ok(result.live_activity.swaps>0,'recent provisional observations count as live activity');
+console.log('stream-ingestion: provisional stream visible, isolated from wallet accounting');

@@ -134,7 +134,7 @@ fn held_out() -> HeldOutReviewEval {
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool: PgPool) {
     let artifact = seed_artifact(&pool).await;
     let owner_token = seed_owner(&pool, artifact.company_id).await;
@@ -328,7 +328,7 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool: PgPool) {
     let artifact = seed_artifact(&pool).await;
     let owner_token = seed_owner(&pool, artifact.company_id).await;
@@ -459,7 +459,7 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
     drop(class_tx);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn policy_decisions_have_an_exact_replay_key(pool: PgPool) {
     let columns: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM information_schema.columns
@@ -472,7 +472,7 @@ async fn policy_decisions_have_an_exact_replay_key(pool: PgPool) {
     assert_eq!(columns, 1, "policy decisions require a durable replay key");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: PgPool) {
     let artifact = seed_artifact(&pool).await;
     let owner_token = seed_owner(&pool, artifact.company_id).await;
@@ -735,7 +735,7 @@ async fn explicit_outcomes_drive_human_versioned_promotion_and_rollback(pool: Pg
     assert_eq!(task_state, "open");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unsupported_candidate_persists_refusal_but_cannot_promote(pool: PgPool) {
     let artifact = seed_artifact(&pool).await;
     let owner_token = seed_owner(&pool, artifact.company_id).await;

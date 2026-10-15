@@ -266,7 +266,7 @@ mod tests {
         assert!(first.starts_with("sha256:"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn registry_is_idempotent_and_tenant_scoped(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",

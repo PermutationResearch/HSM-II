@@ -69,7 +69,9 @@ export function projectWorkspaceReadiness(input: WorkspaceReadinessInput): Works
     const age = observed?.evidence ? Date.parse(input.checkedAt) - Date.parse(observed.evidence.observedAt) : NaN;
     const fresh = Number.isFinite(age) && age >= -30_000 && age <= 300_000 && !!observed?.evidence?.source;
     const status = fresh ? observed!.status : "unknown";
-    return { id, label, status, message: observed?.evidence && !fresh ? "Observation is stale or has an invalid timestamp; refresh this check" : observed?.message ?? "Not observed in this context", ...(observed?.evidence ? { evidence: observed.evidence } : {}) };
+    const check: ReadinessObservation & { id: ReadinessId; label: string } = { id, label, status, message: observed?.evidence && !fresh ? "Observation is stale or has an invalid timestamp; refresh this check" : observed?.message ?? "Not observed in this context" };
+    if (observed?.evidence) check.evidence = observed.evidence;
+    return check;
   });
   const recovery = input.recovery ?? [];
   const runtimeReady = checks[0].status === "verified" && !recovery.some((item) => item.status === "failed");

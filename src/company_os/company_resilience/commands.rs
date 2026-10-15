@@ -292,6 +292,28 @@ fn require_object(value: &Value, field: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Manual threshold crossings are read back by `thresholds::append_observation`
+/// to compute the prior side/distance for the same owner/key/version as
+/// authoritative crossings, and `records.rs` derives `distance` from this same
+/// field. Accepting an object with no valid `operator` lets a typo (e.g.
+/// `comparator`) pass validation, then either silently sign-invert the
+/// reported distance or abort reconciliation with a `Protocol` error the next
+/// time that key is observed.
+fn require_threshold_operator(boundary_semantics: &Value) -> Result<(), ApiError> {
+    let operator = boundary_semantics.get("operator").and_then(Value::as_str);
+    match operator.map(super::threshold_semantics::ComparisonOperator::parse) {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(error)) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":format!("boundarySemantics.operator: {error}")})),
+        )),
+        None => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"boundarySemantics.operator must be '>=' or '<='"})),
+        )),
+    }
+}
+
 fn require_enum(value: &str, field: &str, allowed: &[&str]) -> Result<(), ApiError> {
     if !allowed.contains(&value.trim()) {
         return Err((
@@ -314,6 +336,50 @@ fn require_same_request(stored: &Value, requested: &Value) -> Result<(), ApiErro
         ));
     }
     Ok(())
+}
+
+/// Compare an approval's JSON number with an integer policy field while
+/// accepting equivalent integral float spellings such as `1.0`. Values above
+/// the exact-integer range of f64 must use JSON's integer representation so
+/// distinct large integers cannot compare equal after rounding.
+fn json_integer_equals(value: Option<&Value>, expected: i64) -> bool {
+    value.is_some_and(|value| {
+        value.as_i64() == Some(expected)
+            || value.as_f64().is_some_and(|number| {
+                number.is_finite()
+                    && number.fract() == 0.0
+                    && number.abs() <= 9_007_199_254_740_992.0
+                    && expected.unsigned_abs() <= 9_007_199_254_740_992
+                    && number == expected as f64
+            })
+    })
+}
+
+/// Map `company_record_resilience_episode_transition`'s client-facing
+/// SQLSTATEs to the matching HTTP status instead of collapsing every failure
+/// into `db_err`'s generic 500: 40001 is a stale `expectedVersion`, 23514 is
+/// an illegal transition or unsupported kind, and 23505 is an idempotency key
+/// already bound to a different episode. Anything else still goes to `db_err`.
+fn record_episode_db_err(error: sqlx::Error) -> ApiError {
+    let code = error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .map(|code| code.into_owned());
+    match code.as_deref() {
+        Some("40001") => (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"resilience episode version conflict: expectedVersion is stale"})),
+        ),
+        Some("23514") => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid resilience episode transition or kind"})),
+        ),
+        Some("23505") => (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"idempotency key is already bound to a different resilience episode"})),
+        ),
+        _ => db_err("record resilience episode", error),
+    }
 }
 
 async fn record_episode(
@@ -351,7 +417,7 @@ async fn record_episode(
     .bind(key)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| db_err("record resilience episode", error))?;
+    .map_err(record_episode_db_err)?;
     Ok(row.0)
 }
 
@@ -466,6 +532,7 @@ async fn record_threshold_crossing(
     body: ThresholdCrossing,
 ) -> Result<Value, ApiError> {
     require_object(&body.boundary_semantics, "boundarySemantics")?;
+    require_threshold_operator(&body.boundary_semantics)?;
     require_enum(
         &body.crossing,
         "crossing",
@@ -590,7 +657,7 @@ async fn record_output_attribution(
             "resourceKind",
             &[
                 "agent", "tool", "provider", "model", "skill", "human", "memory", "money", "time",
-                "quota",
+                "quota", "artifact",
             ],
         )?;
         if resource
@@ -652,14 +719,17 @@ async fn propose_response(
         ));
     }
     let mut unique_actions = std::collections::BTreeSet::new();
+    let mut bounded_actions = Vec::with_capacity(body.bounded_actions.len());
     for action in &body.bounded_actions {
         require_enum(action, "boundedActions", &allowed_actions)?;
-        if !unique_actions.insert(action.trim()) {
+        let trimmed = action.trim().to_string();
+        if !unique_actions.insert(trimmed.clone()) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"boundedActions must be unique"})),
             ));
         }
+        bounded_actions.push(trimmed);
     }
     let request_payload = idempotency_payload(actor, &body);
     let existing: Option<(Uuid, String, SqlxJson<Value>)> = sqlx::query_as(
@@ -694,7 +764,7 @@ async fn propose_response(
     .bind(SqlxJson(body.expected_effect))
     .bind(SqlxJson(body.rollback_criterion))
     .bind(SqlxJson(body.observation_window))
-    .bind(SqlxJson(body.bounded_actions))
+    .bind(SqlxJson(bounded_actions))
     .bind(actor)
     .bind(&key)
     .bind(SqlxJson(request_payload.clone()))
@@ -899,25 +969,66 @@ async fn register_overshoot_detector_policy(
     )
     .await
     .map_err(|error| db_err("revalidate overshoot detector approval owner", error))?;
-    let expected_approval = json!({
-        "schema":"company_overshoot_detector_policy_approval.v1",
-        "policyId":body.policy_id,
-        "detectorKey":body.detector_key,
-        "version":body.version,
-        "name":body.name,
-        "affectedCapacityDimensions":body.affected_capacity_dimensions,
-        "conditions":body.conditions,
-        "persistenceSeconds":body.persistence_seconds,
-        "sampleIntervalSeconds":body.sample_interval_seconds,
-        "freshnessSeconds":body.freshness_seconds,
-        "cooldownSeconds":body.cooldown_seconds,
-        "maxOpenEpisodes":body.max_open_episodes,
-        "missingEvidenceBehavior":body.missing_evidence_behavior,
-        "resolutionConditions":body.resolution_conditions,
-        "effectiveAt":body.effective_at,
-        "expiresAt":body.expires_at
-    });
-    if !independently_approved || !active_owner_decider || approval_payload.0 != expected_approval {
+    // Semantic comparison, not raw serde_json::Value equality: an approval
+    // that writes an equivalent timestamp format (+00:00 vs Z, different
+    // precision) or an integer boundary (1 vs 1.0) must still match, the same
+    // way register_response_policy's exact_approval check does below.
+    let exact_approval = approval_payload.0.get("schema").and_then(Value::as_str)
+        == Some("company_overshoot_detector_policy_approval.v1")
+        && approval_payload
+            .0
+            .get("policyId")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            == Some(body.policy_id)
+        && approval_payload.0.get("detectorKey").and_then(Value::as_str)
+            == Some(body.detector_key.as_str())
+        && json_integer_equals(approval_payload.0.get("version"), body.version)
+        && approval_payload.0.get("name").and_then(Value::as_str) == Some(body.name.as_str())
+        && approval_payload.0.get("affectedCapacityDimensions")
+            == Some(&json!(body.affected_capacity_dimensions))
+        && approval_payload.0.get("conditions") == Some(&json!(body.conditions))
+        && json_integer_equals(
+            approval_payload.0.get("persistenceSeconds"),
+            body.persistence_seconds,
+        )
+        && json_integer_equals(
+            approval_payload.0.get("sampleIntervalSeconds"),
+            body.sample_interval_seconds,
+        )
+        && json_integer_equals(
+            approval_payload.0.get("freshnessSeconds"),
+            body.freshness_seconds,
+        )
+        && json_integer_equals(
+            approval_payload.0.get("cooldownSeconds"),
+            body.cooldown_seconds,
+        )
+        && json_integer_equals(
+            approval_payload.0.get("maxOpenEpisodes"),
+            i64::from(body.max_open_episodes),
+        )
+        && approval_payload
+            .0
+            .get("missingEvidenceBehavior")
+            .and_then(Value::as_str)
+            == Some(body.missing_evidence_behavior.as_str())
+        && approval_payload.0.get("resolutionConditions") == Some(&json!(body.resolution_conditions))
+        && approval_payload
+            .0
+            .get("effectiveAt")
+            .and_then(Value::as_str)
+            .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+            .map(|time| time.with_timezone(&Utc))
+            == Some(body.effective_at)
+        && approval_payload
+            .0
+            .get("expiresAt")
+            .and_then(Value::as_str)
+            .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+            .map(|time| time.with_timezone(&Utc))
+            == Some(body.expires_at);
+    if !independently_approved || !active_owner_decider || !exact_approval {
         return Err((
             StatusCode::PRECONDITION_FAILED,
             Json(
@@ -1028,13 +1139,16 @@ async fn register_response_policy(
             Json(json!({"error":"allowedActions must be unique"})),
         ));
     }
-    if body.allowed_actions.len() > body.max_alerts_per_proposal as usize
-        || body.expires_at <= body.effective_at
+    // maxAlertsPerProposal caps how many of this policy's allowedActions a
+    // single proposal activation may use (enforced in activate_bounded_actions
+    // below); it must not also cap the size of allowedActions itself, or a
+    // policy could never allow more actions than its own per-proposal cap.
+    if body.expires_at <= body.effective_at
         || body.expires_at > body.effective_at + chrono::Duration::days(365)
     {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":"policy action and effective-time bounds are invalid"})),
+            Json(json!({"error":"policy effective-time bounds are invalid"})),
         ));
     }
     let request_payload = idempotency_payload(actor, &body);
@@ -1551,7 +1665,6 @@ async fn post_command(
     };
     let subject_id = result
         .get("proposalId")
-        .or_else(|| result.get("episode_id"))
         .or_else(|| result.get("id"))
         .or_else(|| result.get("snapshotId"))
         .or_else(|| result.get("thresholdCrossingId"))

@@ -32,6 +32,8 @@ pub struct CompoundingEpoch {
     pub avg_recall_score: f64,
     pub avg_cold_score: f64,
     pub total_tokens: usize,
+    /// Provider-reported total. `None` means at least one call lacked prompt usage.
+    #[serde(default)]
     pub total_prompt_tokens: Option<usize>,
     pub total_llm_calls: u32,
     pub avg_latency_ms: f64,
@@ -297,8 +299,8 @@ pub async fn run_compounding(
 ///
 /// `total_tokens` / `total_llm_calls` are attributed per epoch by diffing
 /// `agent.llm.usage_snapshot()` (real LLM round-trips and completion tokens
-/// counted in `OllamaClient`, excluding degraded fallbacks), so quality, cost,
-/// and skill/experience growth are all measured on this path.
+/// counted in `OllamaClient`, excluding degraded fallbacks). Prompt tokens are
+/// reported only when every successful provider call supplied that usage.
 pub async fn run_compounding_agent(
     agent: &mut EnhancedPersonalAgent,
     tasks: &[EvalTask],
@@ -317,7 +319,7 @@ pub async fn run_compounding_agent(
         let mut total_turns = 0usize;
         let mut latency_sum_ms: u64 = 0;
         let epoch_start = Instant::now();
-        let (calls_before, tokens_before) = agent.llm.usage_snapshot();
+        let usage_before = agent.llm.detailed_usage_snapshot();
 
         for task in tasks {
             for turn in &task.turns {
@@ -367,16 +369,30 @@ pub async fn run_compounding_agent(
         } else {
             0.0
         };
-        let (calls_after, tokens_after) = agent.llm.usage_snapshot();
-        let epoch_calls = calls_after.saturating_sub(calls_before);
-        let epoch_tokens = tokens_after.saturating_sub(tokens_before);
+        let usage_after = agent.llm.detailed_usage_snapshot();
+        let epoch_calls = usage_after.calls.saturating_sub(usage_before.calls);
+        let epoch_tokens = usage_after
+            .completion_tokens
+            .saturating_sub(usage_before.completion_tokens);
+        let unknown_prompt_calls = usage_after
+            .prompt_unknown_calls
+            .saturating_sub(usage_before.prompt_unknown_calls);
+        let epoch_prompt_tokens = if unknown_prompt_calls == 0 {
+            Some(
+                usage_after
+                    .prompt_tokens
+                    .saturating_sub(usage_before.prompt_tokens) as usize,
+            )
+        } else {
+            None
+        };
         series.push(CompoundingEpoch {
             epoch,
             avg_keyword_score: mean(&kw_scores),
             avg_recall_score: mean(&recall_scores),
             avg_cold_score: mean(&cold_scores),
             total_tokens: epoch_tokens as usize,
-            total_prompt_tokens: None,
+            total_prompt_tokens: epoch_prompt_tokens,
             total_llm_calls: epoch_calls as u32,
             avg_latency_ms,
             error_rate: if total_turns > 0 {

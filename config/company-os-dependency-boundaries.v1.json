@@ -102,7 +102,7 @@
     {
       "path": "scripts/company-os",
       "sha256": "b3f12705a3d8201b203618616e39afb7460098df26eef31a2abcd9f1da381494",
-      "reason": "Reviewed 2026-10-08: launcher additions delegate operator verbs and run pause/resume to the existing operator CLI and map to the read-only source inventory. No policy or execution implementation added. Public launcher routing tests and map tests pass; wrapper remains frozen pending operation-level migration."
+      "reason": "launcher compatibility branches await operation-level migration; reviewed 2026-10-08: map execs its Node read adapter, operator verbs forward to the operator CLI, and run pause/resume forward without building the Rust runtime"
     },
     {
       "path": "scripts/company-os-meta-harness-ax.sh",

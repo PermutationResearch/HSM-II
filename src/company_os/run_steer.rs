@@ -29,6 +29,7 @@
 //! through the steer endpoint's own authority checks.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use axum::{
@@ -53,7 +54,6 @@ pub const MAX_STEER_BYTES: usize = 16 * 1024;
 /// flooding caller cannot grow host memory; a full queue refuses rather than
 /// blocks the HTTP handler.
 const STEER_QUEUE_DEPTH: usize = 16;
-pub(crate) const INTERNAL_CANCEL_QUEUED_SENTINEL: &str = "\u{0000}hsm:cancel_queued";
 
 /// A live run and whether its worker can actually act on guidance.
 ///
@@ -68,6 +68,11 @@ struct LiveRun {
     registration_id: Uuid,
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
     cancel_queued: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Bumped by `cancel_queued`. Every [`SteerInput`] stamps the generation
+    /// live at the moment it was enqueued (see [`SteerInput::generation`]);
+    /// [`SteerReceiver`] silently discards any input whose stamp predates the
+    /// current generation instead of delivering it to the worker.
+    cancel_generation: Arc<AtomicU64>,
 }
 
 /// One worker input. Rule controls carry an acknowledgment that the worker
@@ -78,15 +83,21 @@ pub struct SteerInput {
     rule_ack: Option<oneshot::Sender<Result<(), RuleInterventionError>>>,
     rule_commit: Option<(Uuid, Uuid, u64)>,
     _delivery_guard: Option<OwnedMutexGuard<()>>,
+    /// `LiveRun::cancel_generation` as observed at the moment this input was
+    /// enqueued. [`SteerReceiver`] discards the input instead of delivering
+    /// it once a later `cancel_queued` has advanced the run's generation
+    /// past this value.
+    generation: u64,
 }
 
 impl SteerInput {
-    fn plain(text: String) -> Self {
+    fn plain(text: String, generation: u64) -> Self {
         Self {
             text,
             rule_ack: None,
             rule_commit: None,
             _delivery_guard: None,
+            generation,
         }
     }
 
@@ -117,6 +128,15 @@ impl SteerInput {
         if let Some(ack) = self.rule_ack {
             let _ = ack.send(result);
         }
+    }
+
+    /// Resolve this input as discarded by a `cancel_queued` request instead
+    /// of delivering it to the worker. Plain steer text carries no
+    /// acknowledgment, so this is a no-op for it; a rule intervention's
+    /// caller learns its intervention will not be applied, the same outcome
+    /// it would see from any other queue-closing failure.
+    fn discard_as_cancelled(self) {
+        self.acknowledge(Err(RuleInterventionError::SessionClosed));
     }
 }
 
@@ -227,6 +247,47 @@ impl Drop for SteerSession {
     }
 }
 
+/// Receiver returned by [`register`] / [`register_with_cancel`]. It wraps the
+/// raw channel so `cancel_queued` can discard already-queued input by
+/// generation instead of relying on FIFO delivery order: a plain
+/// `mpsc::Receiver` would still hand the consumer everything queued ahead of
+/// a cancellation marker before ever observing it, so the "already queued"
+/// input it was supposed to discard would be delivered anyway.
+pub struct SteerReceiver {
+    inner: mpsc::Receiver<SteerInput>,
+    cancel_generation: Arc<AtomicU64>,
+}
+
+impl SteerReceiver {
+    /// Await the next input that was not discarded by a `cancel_queued`
+    /// request issued at-or-after it was enqueued. Stale input is resolved
+    /// via [`SteerInput::discard_as_cancelled`] and skipped transparently, so
+    /// a caller sees exactly the same `Some(input)` / `None` shape a plain
+    /// `mpsc::Receiver::recv` would have produced.
+    pub async fn recv(&mut self) -> Option<SteerInput> {
+        loop {
+            let input = self.inner.recv().await?;
+            if input.generation < self.cancel_generation.load(Ordering::Acquire) {
+                input.discard_as_cancelled();
+                continue;
+            }
+            return Some(input);
+        }
+    }
+
+    /// Non-blocking variant with the same discard behavior as [`Self::recv`].
+    pub fn try_recv(&mut self) -> Result<SteerInput, mpsc::error::TryRecvError> {
+        loop {
+            let input = self.inner.try_recv()?;
+            if input.generation < self.cancel_generation.load(Ordering::Acquire) {
+                input.discard_as_cancelled();
+                continue;
+            }
+            return Ok(input);
+        }
+    }
+}
+
 /// Registers `run_id` as live and returns the receiver its run loop drains.
 ///
 /// `accepts_steer` records whether this run's worker can act on a mid-run turn.
@@ -236,7 +297,7 @@ impl Drop for SteerSession {
 /// A second registration for the same run replaces the first: a re-dispatched
 /// attempt is the live one, and the superseded loop's sender simply closes.
 #[must_use]
-pub fn register(run_id: Uuid, accepts_steer: bool) -> (SteerSession, mpsc::Receiver<SteerInput>) {
+pub fn register(run_id: Uuid, accepts_steer: bool) -> (SteerSession, SteerReceiver) {
     register_with_cancel(run_id, accepts_steer, Arc::new(|| false))
 }
 
@@ -247,9 +308,11 @@ pub fn register_with_cancel(
     run_id: Uuid,
     accepts_steer: bool,
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> (SteerSession, mpsc::Receiver<SteerInput>) {
+) -> (SteerSession, SteerReceiver) {
     let (sender, rx) = mpsc::channel(STEER_QUEUE_DEPTH);
-    let sender_for_queue_cancel = sender.clone();
+    let cancel_generation = Arc::new(AtomicU64::new(0));
+    let cancel_generation_for_receiver = Arc::clone(&cancel_generation);
+    let cancel_generation_for_queue_cancel = Arc::clone(&cancel_generation);
     let registration_id = Uuid::new_v4();
     lock().insert(
         run_id,
@@ -259,13 +322,16 @@ pub fn register_with_cancel(
             rule_revision: 0,
             registration_id,
             cancel,
+            // Bumping the generation takes effect immediately and cannot fail
+            // on a full queue the way enqueuing one more message could: any
+            // input already stamped with an older generation is discarded by
+            // `SteerReceiver` the next time it is dequeued, regardless of how
+            // many other messages are queued ahead of or behind it.
             cancel_queued: Arc::new(move || {
-                sender_for_queue_cancel
-                    .try_send(SteerInput::plain(
-                        INTERNAL_CANCEL_QUEUED_SENTINEL.to_owned(),
-                    ))
-                    .is_ok()
+                cancel_generation_for_queue_cancel.fetch_add(1, Ordering::AcqRel);
+                true
             }),
+            cancel_generation,
         },
     );
     (
@@ -273,7 +339,10 @@ pub fn register_with_cancel(
             run_id,
             registration_id,
         },
-        rx,
+        SteerReceiver {
+            inner: rx,
+            cancel_generation: cancel_generation_for_receiver,
+        },
     )
 }
 
@@ -329,10 +398,13 @@ impl std::fmt::Display for QueuedCancelError {
 
 impl std::error::Error for QueuedCancelError {}
 
-/// Enqueues an internal, non-user sentinel that tells the live worker to
-/// discard already queued steering/input messages. The sentinel cannot be
-/// supplied through the public steer endpoint because control characters are
-/// rejected there.
+/// Advances the run's cancel generation so [`SteerReceiver`] discards
+/// already queued steering/input messages instead of delivering them.
+///
+/// This does not enqueue anything: it takes effect immediately and for every
+/// input already sitting in the queue, regardless of how many are ahead of
+/// each other, so it cannot be defeated by FIFO ordering or refused because
+/// the queue happens to be full.
 pub fn cancel_queued(run_id: Uuid) -> Result<bool, QueuedCancelError> {
     let callback = {
         let registry = lock();
@@ -362,8 +434,9 @@ fn deliver_while_ordered(run_id: Uuid, text: &str) -> Result<(), SteerError> {
     if !live.accepts_steer {
         return Err(SteerError::Unsupported);
     }
+    let generation = live.cancel_generation.load(Ordering::Acquire);
     live.sender
-        .try_send(SteerInput::plain(trimmed.to_string()))
+        .try_send(SteerInput::plain(trimmed.to_string(), generation))
         .map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => SteerError::QueueFull,
             mpsc::error::TrySendError::Closed(_) => SteerError::SessionClosed,
@@ -445,12 +518,14 @@ pub async fn deliver_rule_intervention(
             });
         }
         let revision = live.rule_revision.saturating_add(1);
+        let generation = live.cancel_generation.load(Ordering::Acquire);
         live.sender
             .try_send(SteerInput {
                 text: intervention.render_for_worker(revision),
                 rule_ack: Some(ack_tx),
                 rule_commit: Some((run_id, live.registration_id, revision)),
                 _delivery_guard: Some(boundary),
+                generation,
             })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => RuleInterventionError::QueueFull,
@@ -1436,16 +1511,27 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn live_run_can_request_queued_input_cancellation() {
+        // Regression: `cancel_queued` used to enqueue a trailing sentinel on
+        // the same FIFO channel, so whatever was already queued ahead of it
+        // (like "queued guidance" here) was still delivered to the worker
+        // before the sentinel -- and therefore before cancellation -- was
+        // ever observed. The fix discards already-queued input by generation
+        // instead, so the first thing the run loop actually receives after a
+        // `cancel_queued` must be whatever was sent *after* it, never the
+        // input that was supposed to be cancelled.
         let run = Uuid::new_v4();
         let (_session, mut rx) = register(run, true);
         deliver(run, "queued guidance")
             .await
             .expect("queued guidance");
         assert_eq!(cancel_queued(run), Ok(true));
-        assert_eq!(rx.recv().await.as_deref(), Some("queued guidance"));
+        deliver(run, "guidance after cancel")
+            .await
+            .expect("guidance after cancel");
         assert_eq!(
             rx.recv().await.as_deref(),
-            Some(INTERNAL_CANCEL_QUEUED_SENTINEL)
+            Some("guidance after cancel"),
+            "input queued before cancel_queued must be discarded, not delivered"
         );
     }
 
@@ -1489,7 +1575,7 @@ mod tests {
     /// The durable half of the design: guidance sent while no run is live
     /// stays pending, and the next run's drain claims it exactly once, with
     /// send and delivery as separate task-ledger facts.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_nudge_to_a_parked_task_is_claimed_by_the_next_run(pool: sqlx::PgPool) {
         let (company_id, task_id) = nudge_task(&pool).await;
         let nudge_id = send_nudge(
@@ -1537,7 +1623,7 @@ mod tests {
 
     /// The authority claim is verified against the spawn ledger, not trusted:
     /// a run that never spawned this task cannot nudge it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_unrelated_run_cannot_claim_parent_authority(pool: sqlx::PgPool) {
         let (company_id, task_id) = nudge_task(&pool).await;
         let refused = send_nudge(
@@ -1562,7 +1648,7 @@ mod tests {
 
     /// Bounded pending: beyond the cap the sender is refused loudly rather
     /// than guidance being silently dropped or state growing unbounded.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn pending_nudges_are_bounded_per_task(pool: sqlx::PgPool) {
         let (company_id, task_id) = nudge_task(&pool).await;
         for index in 0..MAX_PENDING_NUDGES_PER_TASK {
@@ -1590,7 +1676,7 @@ mod tests {
     }
 
     /// Redaction happens before the insert: the store never holds the secret.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_nudge_body_is_redacted_before_it_is_stored(pool: sqlx::PgPool) {
         let (company_id, task_id) = nudge_task(&pool).await;
         let secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -1792,7 +1878,7 @@ mod tests {
         assert_eq!(live_rx.recv().await.as_deref(), Some("still live"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn handler_revalidates_the_admitted_principal_before_delivery(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('run-steer-admission','Run steer admission') RETURNING id",

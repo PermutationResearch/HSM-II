@@ -2228,7 +2228,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn trust_generation_grants_kill_switch_and_quota_gate_tool_side_effects(pool: PgPool) {
         let company_id = company(&pool).await;
         let run_id: Uuid = sqlx::query_scalar(
@@ -2429,7 +2429,7 @@ mod tests {
         }));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_active_hostcall_drains_when_its_run_kill_switch_activates(pool: PgPool) {
         let company_id = company(&pool).await;
         let run_id: Uuid = sqlx::query_scalar(
@@ -2551,7 +2551,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn exec_mediation_exact_grant_quota_and_host_owned_parameters_gate_sandbox(pool: PgPool) {
         let company_id = company(&pool).await;
         let run_id: Uuid = sqlx::query_scalar(
@@ -2693,7 +2693,7 @@ mod tests {
         assert!(!receipts.contains("RAW_SHELL_ESCAPE"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn active_exec_drains_when_its_run_kill_switch_activates(pool: PgPool) {
         let company_id = company(&pool).await;
         let run_id: Uuid = sqlx::query_scalar(
@@ -2782,7 +2782,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn session_read_uses_host_owned_company_scoped_active_dialogue_window(pool: PgPool) {
         let home = tempfile::tempdir().unwrap();
         let company_id = company(&pool).await;
@@ -2951,7 +2951,7 @@ mod tests {
         assert!(!serialized.contains("DIALOGUE_RECENT_TWO"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ui_and_event_requests_surface_atomically_with_quota_and_redacted_receipts(
         pool: PgPool,
     ) {
@@ -3123,7 +3123,7 @@ mod tests {
         assert!(serialized.contains("extension.ready/v1"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admitted_extension_publishes_one_manifest_declared_surface_idempotently(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id: Uuid = sqlx::query_scalar(
@@ -3134,21 +3134,11 @@ mod tests {
         .await
         .unwrap();
         let run_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs(company_id,status,external_system) VALUES($1,'running','extension-surface-test') RETURNING id",
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system,meta) VALUES($1,$2,'running','extension-surface-test','{\"task_lifecycle_authority\":\"none\"}') RETURNING id",
         )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            r#"INSERT INTO agent_runs_stored
-                   (id,company_id,task_id,external_system,status,started_at,meta)
-               VALUES($1,$2,$3,'extension-surface-test','running',now(),'{}'::jsonb)"#,
-        )
-        .bind(run_id)
         .bind(company_id)
         .bind(task_id)
-        .execute(&pool)
+        .fetch_one(&pool)
         .await
         .unwrap();
 
@@ -3241,7 +3231,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn guarded_http_rejects_ssrf_before_consuming_quota_or_receipting(pool: PgPool) {
         let company_id = company(&pool).await;
         let run_id: Uuid = sqlx::query_scalar(
@@ -3305,7 +3295,7 @@ mod tests {
         assert_eq!(receipts, 0, "SSRF refusal occurs before admission receipt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn http_origin_grant_quota_and_redacted_receipts_gate_transport(pool: PgPool) {
         let company_id = company(&pool).await;
         let run_id: Uuid = sqlx::query_scalar(

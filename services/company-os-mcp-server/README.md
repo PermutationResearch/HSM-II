@@ -2,6 +2,43 @@
 
 Dedicated stdio MCP server for the Company OS HTTP API.
 
+## Register with your coding agents
+
+```bash
+npx @hsm/company-os-mcp-server@0.1.0 setup
+```
+
+`setup` detects the coding agents installed for your user (Claude Code, Claude
+Desktop, Codex, Cursor, Gemini CLI, Windsurf), preselects them, asks for the
+Company OS API base (default `http://127.0.0.1:3847`), shows the exact files it
+will change, and writes only after you confirm. Each agent gets one
+`company-os` stdio entry pinned to the release you ran, so re-running `setup`
+from a newer release re-pins it. Unchanged entries are not rewritten.
+
+- User-level configs only. Project-scoped configuration stays with `connect`.
+- Other servers and settings in each file are kept. A config that is not
+  plain JSON is left untouched and reported as failed; the other agents still
+  configure.
+- Claude Code is registered through `claude mcp add-json -s user` when the
+  `claude` CLI is installed, because Claude Code rewrites `~/.claude.json`
+  while it runs.
+- No credential is written. The entry carries only `HSM_COMPANY_API_BASE` (and
+  `HSMII_HOME` when set); host credentials come from Passport commissioning.
+- `setup` does not start Company OS. It probes `/api/company/health` and
+  reports whether the API answered, but configures agents either way.
+
+Non-interactive use (CI, scripts, no TTY):
+
+```bash
+npx @hsm/company-os-mcp-server@0.1.0 setup --dry-run                 # show the plan, write nothing
+npx @hsm/company-os-mcp-server@0.1.0 setup --yes --agents cursor,codex --api-base http://127.0.0.1:3847
+```
+
+`--agents` takes `detected` (default), `all`, or a comma-separated list of
+`claude-code`, `claude-desktop`, `codex`, `cursor`, `gemini`, `windsurf`. The
+JSON report on stdout lists each agent's path, action and status; the command
+exits nonzero if any agent failed.
+
 ## One-command companion connection
 
 After the package is published, connect the current project to a model-free
@@ -287,13 +324,6 @@ header and is never forwarded to Company OS; the server adds only its own API
 and company principal credentials. Every session is bound to the configured
 company, and a request containing another `company_id` is refused.
 
-OAuth-capable remote clients can instead use the exclusive JWT resource-server
-mode. It publishes protected-resource discovery, validates issuer, signature,
-audience, tenant and scopes, and can serve a Zeron Client ID Metadata Document
-from the configured public MCP origin. See
-[Remote MCP OAuth and client metadata](../../docs/company-os/REMOTE_MCP_OAUTH_CIMD.md)
-for the configuration and authorization-server requirements.
-
 The default remote allowlist is read-only:
 
 ```text
@@ -342,6 +372,36 @@ listener. Non-loopback binds must also set
 is available through `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS`. The bridge
 also enforces bounded JSON bodies and a per-source fixed-window request limit.
 
+### Per-person OAuth sign-in for outside agents
+
+Instead of one shared token, the bridge can let each person sign their own
+agent in (MCP authorization, revision 2026-07-28). Set:
+
+```bash
+HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER=https://console.example.com
+HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL=https://mcp.example.com
+```
+
+The bridge then:
+
+- serves `/.well-known/oauth-protected-resource<path>` naming the Console as
+  its authorization server, and answers 401 with
+  `WWW-Authenticate: Bearer resource_metadata="…"`;
+- verifies each bearer through the host's agent-app introspection, and only
+  accepts tokens issued for exactly `PUBLIC_URL + PATH`;
+- runs each MCP session as that person's isolated `agent-app-*` session, with
+  only the scopes they approved, and refuses that session id to anyone else.
+
+The agent registers nothing in advance: its `client_id` is the URL of its
+Client ID Metadata Document. A company owner or admin approves it on the
+Console's `/agent-oauth/authorize` page. Sessions end when that person's
+access, device or membership lapses, when the agent revokes, or when an
+authorization code is replayed.
+
+With OAuth configured the shared `HSM_COMPANY_OS_REMOTE_MCP_TOKEN` is refused.
+Set `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN=1` to keep it as an operator
+fallback. Startup logs which mode is active.
+
 ### Result presentation contract
 
 Every MCP tool call returns both forms of the same disposable projection:
@@ -380,11 +440,10 @@ are navigation only and grant no authority.
 
 Remote Grok MCP bridge settings:
 
-- `HSM_COMPANY_OS_REMOTE_MCP_TOKEN`: inbound bearer token for the legacy shared-token mode; omit it in OAuth mode.
-- `HSM_COMPANY_OS_REMOTE_MCP_OAUTH_ISSUER`: trusted HTTPS OAuth issuer; enables OAuth mode when the shared token is absent.
-- `HSM_COMPANY_OS_REMOTE_MCP_OAUTH_JWKS_URI`: trusted HTTPS JWKS URL for validating signed access tokens.
-- `HSM_COMPANY_OS_REMOTE_MCP_RESOURCE`: public HTTPS MCP endpoint URL used as the required token audience.
-- `HSM_COMPANY_OS_ZERON_OAUTH_REDIRECT_URI`: exact desktop callback URI; enables the public Zeron CIMD route when set.
+- `HSM_COMPANY_OS_REMOTE_MCP_TOKEN`: inbound bearer token issued to the Grok connector; required unless per-person OAuth is configured.
+- `HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER`: optional Console issuer origin; enables per-person OAuth sign-in (requires `HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL`).
+- `HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL`: this bridge's public origin; the OAuth resource is this origin plus the MCP path.
+- `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN`: set to `1` to keep accepting the shared token alongside OAuth.
 - `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`: optional comma-separated remote allowlist; absent means the read-only default above.
 - `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS`: set to `1` only when intentionally adding non-read-only tools.
 - `HSM_COMPANY_OS_REMOTE_MCP_HOST`: listener host; defaults to `127.0.0.1`.
@@ -545,6 +604,21 @@ Company OS enforces discover -> describe -> call for catalog tools:
 3. `company_os_call_tool`
 
 `company_os_call_tool` defaults to `dry_run=true`; non-dry-run calls require `confirm=true` in strict mode.
+
+## Living world
+
+The living world holds the behaviour a company adds by prompting
+(`docs/company-os/LIVING_WORLD.md`):
+
+- `company_os_world_inspect` and `company_os_world_history` are read-only.
+- `company_os_world_propose` records a definition for an owner or admin to
+  accept; it cannot accept it.
+- `company_os_world_call` runs an accepted definition (or a read-only
+  expression) with no model in the loop.
+- `company_os_world_request` asks for a capability; Company OS creates a task
+  whose run may use only the living-world tools.
+
+The three mutating tools need `confirm=true` in strict mode.
 
 ## Remote HTTP MCP bounds and refusal receipts
 

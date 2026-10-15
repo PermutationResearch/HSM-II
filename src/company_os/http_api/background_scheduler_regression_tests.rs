@@ -18,10 +18,17 @@ async fn seed_scheduler_task(pool: &PgPool, slug: &str, state: &str) -> (Uuid, U
     .fetch_one(pool)
     .await
     .expect("seed task");
+    sqlx::query(
+        "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,8,100)",
+    )
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .expect("seed bounded scheduler capacity");
     (company_id, task_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn auto_dispatch_claim_rolls_back_when_its_receipt_fails(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "dispatch-claim-receipt-failure", "open").await;
@@ -65,7 +72,7 @@ async fn auto_dispatch_claim_rolls_back_when_its_receipt_fails(pool: PgPool) {
     assert_eq!(runs, 0, "run creation must roll back with the receipt");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn auto_dispatch_claim_rechecks_dependency_and_human_gates(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "dispatch-admission-gates", "open").await;
@@ -116,7 +123,7 @@ async fn auto_dispatch_claim_rechecks_dependency_and_human_gates(pool: PgPool) {
     assert!(admitted.is_some());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn auto_dispatch_terminal_transition_rolls_back_when_receipt_fails(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "dispatch-terminal-receipt-failure", "in_progress").await;
@@ -167,7 +174,7 @@ async fn auto_dispatch_terminal_transition_rolls_back_when_receipt_fails(pool: P
     assert_eq!(task_state, "in_progress");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn linked_auto_dispatch_success_stops_at_close_pending(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "dispatch-linked-close-pending", "open").await;
@@ -237,7 +244,7 @@ async fn linked_auto_dispatch_success_stops_at_close_pending(pool: PgPool) {
     assert_eq!(completions, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn cancelled_auto_dispatch_cannot_settle_a_task_after_native_takeover(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "dispatch-cancelled-by-native", "in_progress").await;
@@ -262,7 +269,7 @@ async fn cancelled_auto_dispatch_cannot_settle_a_task_after_native_takeover(pool
     assert_eq!(task_state, "in_progress");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn stale_auto_dispatch_replays_its_staged_terminal_outcome(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "dispatch-stale-staged-outcome", "in_progress").await;
@@ -299,7 +306,7 @@ async fn stale_auto_dispatch_replays_its_staged_terminal_outcome(pool: PgPool) {
     assert_eq!(context_notes.0, note);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn stale_auto_dispatch_without_an_outcome_is_failed_and_reopened(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "dispatch-stale-missing-outcome", "in_progress").await;
@@ -330,7 +337,7 @@ async fn stale_auto_dispatch_without_an_outcome_is_failed_and_reopened(pool: PgP
     assert_eq!(task_state, "open");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn sla_enqueue_database_failure_is_not_reported_as_success(pool: PgPool) {
     let (_company_id, task_id) =
         seed_scheduler_task(&pool, "sla-enqueue-storage-failure", "open").await;
@@ -348,7 +355,7 @@ async fn sla_enqueue_database_failure_is_not_reported_as_success(pool: PgPool) {
     assert!(result.is_err(), "enqueue failure must propagate");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn automation_done_bookkeeping_database_failure_is_explicit(pool: PgPool) {
     sqlx::query("DROP TABLE automation_jobs CASCADE")
         .execute(&pool)
@@ -359,7 +366,7 @@ async fn automation_done_bookkeeping_database_failure_is_explicit(pool: PgPool) 
     assert!(result.is_err(), "done bookkeeping failure must propagate");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn dead_letter_insert_failure_does_not_partially_update_job(pool: PgPool) {
     let (company_id, _task_id) = seed_scheduler_task(&pool, "dead-letter-atomicity", "open").await;
     let job_id: Uuid = sqlx::query_scalar(
@@ -399,7 +406,7 @@ async fn dead_letter_insert_failure_does_not_partially_update_job(pool: PgPool) 
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn hard_stop_budget_database_failure_is_not_treated_as_zero_usage(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('budget-db-failure','Budget DB Failure') RETURNING id",
@@ -432,7 +439,7 @@ async fn hard_stop_budget_database_failure_is_not_treated_as_zero_usage(pool: Pg
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_monthly_budget_excludes_prior_month_spend(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('budget-month-window','Budget Month Window') RETURNING id",
@@ -475,7 +482,7 @@ async fn runtime_monthly_budget_excludes_prior_month_spend(pool: PgPool) {
     assert_eq!(unresolved_events, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_role_hard_stop_refuses_unresolved_agent_spend(pool: PgPool) {
     let home = tempfile::tempdir().expect("operations config home");
     let config_dir = home.path().join("config");
@@ -523,7 +530,7 @@ budgets:
     assert_eq!(body.0["code"], "agent_spend_identity_unresolved");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_role_hard_stop_survives_agent_rename(pool: PgPool) {
     let home = tempfile::tempdir().expect("operations config home");
     let config_dir = home.path().join("config");
@@ -586,7 +593,7 @@ budgets:
     assert_eq!(body.0["role_id"], "budget-role");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_agent_budget_cannot_be_skipped_by_uuid_named_peer(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('runtime-agent-budget-uuid-peer','Runtime Agent Budget UUID Peer') RETURNING id",
@@ -623,7 +630,7 @@ async fn runtime_agent_budget_cannot_be_skipped_by_uuid_named_peer(pool: PgPool)
     assert_eq!(body.0["error"], "agent monthly budget exhausted");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn ops_overview_uses_current_month_spend(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('ops-month-window','Ops Month Window') RETURNING id",
@@ -651,7 +658,7 @@ async fn ops_overview_uses_current_month_spend(pool: PgPool) {
     assert_eq!(body["spend"]["total_usd"], json!(3.0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn ops_overview_reports_unattributed_spend_without_null_decode_failure(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('ops-unattributed-spend','Ops Unattributed Spend') RETURNING id",
@@ -677,7 +684,7 @@ async fn ops_overview_reports_unattributed_spend_without_null_decode_failure(poo
     assert_eq!(body["spend"]["by_agent_ref"][0]["agent_ref"], "unknown");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn company_dashboard_identifies_its_authoritative_service(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('dashboard-service-contract','Dashboard Service Contract') RETURNING id",
@@ -696,7 +703,7 @@ async fn company_dashboard_identifies_its_authoritative_service(pool: PgPool) {
     assert_eq!(body["service"], "company-os");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn dashboard_recent_completions_exclude_cancelled_tasks(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('dashboard-completion-semantics','Dashboard Completion Semantics') RETURNING id",
@@ -733,7 +740,7 @@ async fn dashboard_recent_completions_exclude_cancelled_tasks(pool: PgPool) {
     assert_eq!(body["completed_last_24h"], json!(1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn ops_overview_database_failure_is_not_reported_as_zero(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('ops-db-failure','Ops DB Failure') RETURNING id",
@@ -757,7 +764,7 @@ async fn ops_overview_database_failure_is_not_reported_as_zero(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn stale_task_recovery_database_failure_is_not_reported_as_zero(pool: PgPool) {
     sqlx::query("DROP TABLE tasks CASCADE")
         .execute(&pool)
@@ -768,7 +775,7 @@ async fn stale_task_recovery_database_failure_is_not_reported_as_zero(pool: PgPo
     assert!(result.is_err(), "recovery query failure must propagate");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn goal_coverage_query_failure_does_not_write_a_false_zero_snapshot(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('coverage-db-failure','Coverage Failure') RETURNING id",
@@ -796,7 +803,7 @@ async fn goal_coverage_query_failure_does_not_write_a_false_zero_snapshot(pool: 
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn goal_completion_rolls_back_when_its_governance_receipt_fails(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('goal-receipt-failure','Goal Receipt Failure') RETURNING id",
@@ -879,7 +886,7 @@ async fn seed_running_automation_job(
     .expect("seed running automation job")
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn automation_jobs_stuck_running_are_retried_then_dead_lettered(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies (slug, display_name) VALUES ('automation-reclaim', 'Automation reclaim') RETURNING id",

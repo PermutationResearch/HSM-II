@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::no_db;
+use super::policy_rules::PolicyRuleRow;
 use super::work_package_governance::{
     governance_context_tx, redact_value, resolve_admin_principal_tx, with_governance, SCOPE_POLICY,
 };
@@ -46,19 +47,6 @@ pub(crate) struct GovRow {
     /// (caller-posted). Surfaced so operators can tell receipts from claims.
     origin: String,
     created_at: String,
-}
-
-#[derive(sqlx::FromRow, Serialize)]
-struct PolicyRuleRow {
-    id: Uuid,
-    company_id: Uuid,
-    action_type: String,
-    risk_level: String,
-    amount_min: Option<f64>,
-    amount_max: Option<f64>,
-    decision_mode: String,
-    created_at: String,
-    updated_at: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -296,6 +284,9 @@ pub(crate) async fn require_policy_admin_tx(
 ) -> Result<(String, Option<Value>), (StatusCode, Json<Value>)> {
     let (actor, auth) =
         resolve_admin_principal_tx(tx, company_id, headers, claimed, "operator").await?;
+    // Authority principals are humans: a row wired to a model adapter carries
+    // no owner/admin authority whatever its `role` says (review finding AG-3,
+    // same predicate as `http_ops::admit_company_mutation_guard`).
     let is_admin: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
@@ -505,51 +496,19 @@ async fn evaluate_policy(
         ));
     };
 
-    let matched = sqlx::query_as::<_, PolicyRuleRow>(
-        r#"SELECT id, company_id, action_type, risk_level,
-                  amount_min::float8 as amount_min, amount_max::float8 as amount_max,
-                  decision_mode, created_at::text, updated_at::text
-           FROM policy_rules
-           WHERE company_id = $1
-             AND action_type = $2
-             AND risk_level = $3
-             AND ($4::float8 IS NULL OR amount_min IS NULL OR amount_min <= $4::float8)
-             AND ($4::float8 IS NULL OR amount_max IS NULL OR amount_max >= $4::float8)
-           ORDER BY
-             CASE decision_mode
-               WHEN 'blocked' THEN 0
-               WHEN 'admin_required' THEN 1
-               ELSE 2
-             END,
-             amount_min DESC NULLS LAST,
-             created_at
-           LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(action.clone())
-    .bind(risk)
-    .bind(body.amount)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-
-    if let Some(rule) = matched {
-        return Ok(Json(json!({
-            "decision_mode": rule.decision_mode,
-            "matched_rule": rule,
-            "reason": "matched_company_rule"
-        })));
-    }
+    let evaluation = super::policy_rules::evaluate(pool, company_id, &action, risk, body.amount)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
 
     Ok(Json(json!({
-        "decision_mode": "admin_required",
-        "matched_rule": Value::Null,
-        "reason": "no_matching_rule_default_admin_required",
+        "decision_mode": evaluation.decision_mode,
+        "matched_rule": evaluation.matched_rule,
+        "reason": evaluation.reason,
         "action_type": action,
         "risk_level": risk,
     })))
@@ -617,7 +576,7 @@ mod governance_boundary_tests {
     }
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn direct_governance_event_redacts_caller_payload_before_persistence(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('gov-boundary-redaction', 'Governance Boundary') RETURNING id",
@@ -691,7 +650,7 @@ mod governance_boundary_tests {
         assert_eq!(stored.0, response["event"]["payload"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn caller_posted_events_are_marked_external_not_system(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('gov-forgery', 'Governance Forgery') RETURNING id",
@@ -762,7 +721,7 @@ mod authority_hardening_tests {
     use super::*;
     use axum::extract::{Path, State};
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn caller_posts_cannot_use_the_receipt_namespace(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('gov-reserved-ns', 'Gov Reserved NS') RETURNING id",
@@ -796,7 +755,7 @@ mod authority_hardening_tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn policy_rules_require_admin_authority_and_leave_receipts(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('policy-rule-auth', 'Policy Rule Auth') RETURNING id",
@@ -895,5 +854,68 @@ mod authority_hardening_tests {
         .await;
         let (status, _) = denied.expect_err("claimed actor refused once tokens exist");
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// Review finding AG-3: a model-backed agent's `role` is a job title. An
+    /// authenticated agent wired to an adapter whose role reads `admin` must not
+    /// pass `require_policy_admin_tx`, the gate every policy-rule write uses.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn model_backed_admin_cannot_create_policy_rules(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('policy-rule-model-admin', 'Policy Rule Model Admin') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id, name, role, status, adapter_type) VALUES ($1, 'model-admin', 'admin', 'active', 'claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed model-backed admin");
+        let token = "hsm_pt_policy_rule_model_admin";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id, principal, token_hash, created_by, principal_kind, principal_id) VALUES ($1, 'model-admin', $2, 'test', 'company_agent', $3)",
+        )
+        .bind(company_id)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(token))
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .expect("seed principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-policy-rule-model-admin-test"),
+            Some(pool.clone()),
+        );
+
+        let denied = post_policy_rule(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(PostPolicyRuleBody {
+                action_type: "spend".to_string(),
+                risk_level: "high".to_string(),
+                amount_min: None,
+                amount_max: None,
+                decision_mode: "auto".to_string(),
+                actor: Some("model-admin".to_string()),
+            }),
+        )
+        .await;
+        let (status, _) = denied.expect_err("a model-backed agent carries no admin authority");
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let rules: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM policy_rules WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("rule count");
+        assert_eq!(rules, 0, "a refused caller must not have written a rule");
     }
 }

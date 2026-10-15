@@ -986,6 +986,13 @@ pub async fn list_reconciliation_required(
 
 #[cfg(test)]
 mod tests {
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    use openssl::{
+        ec::{EcGroup, EcKey},
+        nid::Nid,
+        pkey::PKey,
+    };
+
     use super::*;
     use crate::company_os::extension_trust::{
         canonical_manifest_hash, grant_capabilities, mint_capability_token, register_extension,
@@ -1000,7 +1007,7 @@ mod tests {
         // A reviewed-snapshot lane can point these tests at a committed migration
         // tree via `HSM_COMMITTED_MIGRATIONS_DIR`. Unset, the crate's own
         // `migrations/` is the reviewed set, so the suite runs unattended like
-        // every other `#[sqlx::test(migrations = "./migrations")]` case here.
+        // every other `#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]` case here.
         let migrations = std::env::var("HSM_COMMITTED_MIGRATIONS_DIR")
             .unwrap_or_else(|_| format!("{}/migrations", env!("CARGO_MANIFEST_DIR")));
         sqlx::migrate::Migrator::new(std::path::Path::new(&migrations))
@@ -1154,7 +1161,7 @@ mod tests {
         assert!(validate_envelope(&effect).is_err());
     }
 
-    fn universal_manifest(human_approval: &str) -> Value {
+    fn universal_manifest(human_approval: &str, effect: EffectClass) -> Value {
         json!({
             "apiVersion": "hsm.extension.manifest.v1",
             "kind": "Extension",
@@ -1170,7 +1177,7 @@ mod tests {
                 "entrypoint": "https://connector.example.test/hsm",
                 "capabilities": [{
                     "id": "crm.customer.update",
-                    "effect": "external_mutation",
+                    "effect": effect,
                     "idempotencyRequired": true,
                     "verificationRequired": true
                 }],
@@ -1185,10 +1192,11 @@ mod tests {
         })
     }
 
-    async fn trusted_effect_authority_with_task(
+    async fn trusted_effect_authority_for_effect(
         pool: &PgPool,
         human_approval: &str,
         task: Option<(&str, bool)>,
+        effect: EffectClass,
     ) -> (Uuid, CapabilityTokenContext, CapabilityToken) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
@@ -1197,7 +1205,7 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
-        let manifest = universal_manifest(human_approval);
+        let manifest = universal_manifest(human_approval, effect);
         let hash = canonical_manifest_hash(&manifest);
         let staged = register_extension(pool, company_id, &manifest, &hash, false, &[])
             .await
@@ -1243,7 +1251,7 @@ mod tests {
             context,
             &[CapabilityGrant {
                 capability: "crm.customer.update".into(),
-                effect: EffectClass::ExternalMutation,
+                effect,
                 resources: vec![ExtensionResourceScope::Exact {
                     resource_type: "crm.customer".into(),
                     resource_id: "customer-1".into(),
@@ -1257,7 +1265,7 @@ mod tests {
             pool,
             company_id,
             "crm.customer.update",
-            EffectClass::ExternalMutation,
+            effect,
             hsm_api_contract::extension_policy::AuthoritativePolicyDecision::Allow,
             None,
             "operator",
@@ -1266,6 +1274,20 @@ mod tests {
         .await
         .unwrap();
         (staged.id, context, token)
+    }
+
+    async fn trusted_effect_authority_with_task(
+        pool: &PgPool,
+        human_approval: &str,
+        task: Option<(&str, bool)>,
+    ) -> (Uuid, CapabilityTokenContext, CapabilityToken) {
+        trusted_effect_authority_for_effect(
+            pool,
+            human_approval,
+            task,
+            EffectClass::ExternalMutation,
+        )
+        .await
     }
 
     async fn trusted_effect_authority(
@@ -1308,6 +1330,178 @@ mod tests {
             decision,
             reason_codes: reason_codes.iter().map(|reason| (*reason).into()).collect(),
         }
+    }
+
+    async fn seed_externally_verified_effect_approval(
+        pool: &PgPool,
+        context: CapabilityTokenContext,
+        effect: &ExtensionEffect,
+        challenge: &ExtensionPolicyChallenge,
+        advice_digest: &str,
+    ) -> Uuid {
+        let principal = format!("test-human-{}", Uuid::new_v4());
+        let credential_id = format!("test-credential-{}", Uuid::new_v4());
+        let user_unique_id = Uuid::new_v4();
+
+        // Use the production ES256 registry entry point, including DER/curve
+        // validation and key-id derivation. This fixture owns no authenticator
+        // private key after the public key has been registered.
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let ec_key = EcKey::generate(&group).unwrap();
+        let public_key = PKey::from_ec_key(ec_key).unwrap();
+        let public_key_der_base64 = BASE64.encode(public_key.public_key_to_der().unwrap());
+        let mut connection = pool.acquire().await.unwrap();
+        let (signing_key_id, key_id) =
+            super::super::event_signatures::register_webauthn_signing_key_tx(
+                &mut *connection,
+                context.company_id,
+                &principal,
+                "human",
+                None,
+                &public_key_der_base64,
+                &principal,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        drop(connection);
+
+        // company_webauthn_credentials_guard requires these four serialized
+        // projection fields to exactly equal the relational columns.
+        let passkey = json!({
+            "cred": {
+                "cred_id": credential_id.clone(),
+                "counter": 0,
+                "backup_eligible": false,
+                "backup_state": false
+            }
+        });
+        sqlx::query(
+            r#"INSERT INTO company_webauthn_credentials(
+               company_id,signing_key_id,principal,user_unique_id,
+               credential_id,passkey,counter,backup_eligible,backup_state
+           ) VALUES($1,$2,$3,$4,$5,$6,0,false,false)"#,
+        )
+        .bind(context.company_id)
+        .bind(signing_key_id)
+        .bind(&principal)
+        .bind(user_unique_id)
+        .bind(&credential_id)
+        .bind(SqlxJson(passkey))
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let signing_payload = super::super::webauthn_api::extension_effect_approval_signing_payload(
+            challenge.challenge_id,
+            effect.operation_id,
+            context.principal_id,
+            &challenge.input_digest,
+            advice_digest,
+            "approved",
+        );
+        let payload_digest = super::super::event_signatures::payload_digest(&signing_payload);
+        let ceremony_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_webauthn_ceremonies(
+               company_id,principal,user_unique_id,kind,payload_digest,
+               challenge,state,rp_id,origin,expires_at,created_by,consumed_at
+           ) VALUES(
+               $1,$2,$3,'authentication',$4,$5,'{}'::jsonb,
+               'localhost','http://localhost',clock_timestamp()+interval '5 minutes',
+               $2,clock_timestamp()
+           ) RETURNING id"#,
+        )
+        .bind(context.company_id)
+        .bind(&principal)
+        .bind(user_unique_id)
+        .bind(&payload_digest)
+        .bind(format!("test-challenge-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        sqlx::query_scalar(
+            r#"INSERT INTO company_extension_effect_human_approvals(
+               company_id,challenge_id,operation_id,effect_principal_id,
+               policy_input_digest,policy_advice_digest,principal,decision,
+               webauthn_key_id,webauthn_credential_id,webauthn_counter,
+               webauthn_ceremony_id,webauthn_payload_digest,webauthn_response
+           ) VALUES(
+               $1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,0,$10,$11,'{}'::jsonb
+           ) RETURNING approval_id"#,
+        )
+        .bind(context.company_id)
+        .bind(challenge.challenge_id)
+        .bind(effect.operation_id)
+        .bind(context.principal_id)
+        .bind(&challenge.input_digest)
+        .bind(advice_digest)
+        .bind(&principal)
+        .bind(&key_id)
+        .bind(&credential_id)
+        .bind(ceremony_id)
+        .bind(payload_digest)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn prepare_approved_effect(
+        pool: &PgPool,
+        context: CapabilityTokenContext,
+        extension_row_id: Uuid,
+        token: &CapabilityToken,
+        advice: &[ExtensionPolicyAdvice],
+        effect: ExtensionEffect,
+    ) -> Result<ExtensionEffectOperation, ExtensionEffectError> {
+        // These are the real challenge and advice-binding paths. The challenge
+        // snapshots the core, tenant, manifest, task, token and effect identity.
+        let challenge =
+            preview_effect_policy(pool, context, extension_row_id, token, effect.clone()).await?;
+        let advice_digest = super::super::extension_policy::bind_effect_policy_advice(
+            pool,
+            context,
+            extension_row_id,
+            token,
+            challenge.challenge_id,
+            advice,
+        )
+        .await?;
+        let approval_id = seed_externally_verified_effect_approval(
+            pool,
+            context,
+            &effect,
+            &challenge,
+            &advice_digest,
+        )
+        .await;
+
+        // Real authorization recomposes policy and invokes the database-owned
+        // issuer; it must observe the exact approved evidence seeded above.
+        let authorization = super::super::extension_policy::authorize_effect_policy(
+            pool,
+            context,
+            extension_row_id,
+            token,
+            challenge.challenge_id,
+            advice,
+            None,
+        )
+        .await?;
+        assert_eq!(authorization.human_approval_id, Some(approval_id));
+
+        // Real prepare revalidates authority, policy identity, task state, core
+        // decision and the live WebAuthn evidence chain before consuming it.
+        prepare_effect_operation_with_authorization(
+            pool,
+            context,
+            extension_row_id,
+            token,
+            authorization.authorization_id,
+            effect,
+        )
+        .await
     }
 
     #[sqlx::test(migrations = false)]
@@ -1361,13 +1555,62 @@ mod tests {
         assert_eq!(receipt["raw_effect_data_excluded"], true);
     }
 
+    async fn assert_sensitive_core_refusal(pool: PgPool, effect_class: EffectClass) {
+        migrate_reviewed_snapshot(&pool).await;
+        let (extension_row_id, context, token) =
+            trusted_effect_authority_for_effect(&pool, "policy_controlled", None, effect_class)
+                .await;
+        let mut effect = prepared(context);
+        effect.effect = effect_class;
+        let operation_id = effect.operation_id;
+        let error =
+            prepare_effect_operation(&pool, &pool, context, extension_row_id, &token, &[], effect)
+                .await
+                .expect_err("tenant allow cannot authorize a sensitive effect without a human");
+        assert!(
+            matches!(error, ExtensionEffectError::Refused(_)),
+            "{error:?}"
+        );
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM company_extension_effect_operations WHERE company_id=$1), (SELECT count(*) FROM company_extension_effect_events WHERE company_id=$1)",
+        )
+        .bind(context.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            counts,
+            (0, 0),
+            "refusal must precede durable effect mutation"
+        );
+        let receipt: Value = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='authored_extension_effect_policy_refused' AND subject_id=$2",
+        )
+        .bind(context.company_id)
+        .bind(operation_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("sensitive core policy refusal receipt");
+        assert_eq!(receipt["policy_decision"], "require_human_approval");
+        assert_eq!(receipt["policy_contributors"], json!(["core"]));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn external_write_requires_human_even_when_tenant_and_manifest_allow(pool: PgPool) {
+        assert_sensitive_core_refusal(pool, EffectClass::ExternalMutation).await;
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn communication_requires_human_even_when_tenant_and_manifest_allow(pool: PgPool) {
+        assert_sensitive_core_refusal(pool, EffectClass::CommunicationEffect).await;
+    }
+
     #[sqlx::test(migrations = false)]
     async fn allowed_prepare_persists_policy_digests_in_receipt(pool: PgPool) {
         migrate_reviewed_snapshot(&pool).await;
         let (extension_row_id, context, token) =
             trusted_effect_authority(&pool, "policy_controlled").await;
-        let operation = prepare_effect_operation(
-            &pool,
+        let operation = prepare_approved_effect(
             &pool,
             context,
             extension_row_id,
@@ -1376,7 +1619,7 @@ mod tests {
             prepared(context),
         )
         .await
-        .expect("neutral authoritative policy allows prepare");
+        .expect("exact approved authoritative policy allows prepare");
         let receipt: Value = sqlx::query_scalar(
             "SELECT payload FROM governance_events WHERE company_id=$1 AND id=$2",
         )
@@ -1407,8 +1650,7 @@ mod tests {
         let effect = prepared(context);
         let policy_input_digest =
             current_policy_input_digest(&pool, context, extension_row_id, &effect).await;
-        prepare_effect_operation(
-            &pool,
+        prepare_approved_effect(
             &pool,
             context,
             extension_row_id,
@@ -1425,8 +1667,7 @@ mod tests {
             ExtensionPolicyAdviceDecision::Abstain,
             &[],
         )];
-        let error = prepare_effect_operation(
-            &pool,
+        let error = prepare_approved_effect(
             &pool,
             context,
             extension_row_id,
@@ -1503,17 +1744,12 @@ mod tests {
         )
         .await;
 
-        let error = prepare_effect_operation(
-            &pool,
-            &pool,
-            context,
-            extension_row_id,
-            &token,
-            &[],
-            prepared(context),
-        )
-        .await
-        .expect_err("terminal task authority must deny a new effect");
+        let effect = prepared(context);
+        let operation_id = effect.operation_id;
+        let error =
+            prepare_effect_operation(&pool, &pool, context, extension_row_id, &token, &[], effect)
+                .await
+                .expect_err("terminal task authority must deny a new effect");
         assert!(
             matches!(error, ExtensionEffectError::Refused(_)),
             "terminal task must be refused, got: {error:?}"
@@ -1526,6 +1762,22 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(operation_count, 0);
+        let receipt: Value = sqlx::query_scalar(
+            r#"SELECT payload
+                 FROM governance_events
+                WHERE company_id=$1
+                  AND action='authored_extension_effect_policy_refused'
+                  AND subject_id=$2"#,
+        )
+        .bind(context.company_id)
+        .bind(operation_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("terminal task policy refusal receipt");
+        assert_eq!(receipt["policy_decision"], "deny");
+        assert!(receipt["policy_contributors"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("task"))));
     }
 
     #[sqlx::test(migrations = false)]

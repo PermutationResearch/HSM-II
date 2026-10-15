@@ -339,18 +339,38 @@ impl BeadsLedger {
         let beads = self.beads.read().unwrap();
         let mut ready = Vec::new();
 
+        // A `depends_on` edge points from the dependent bead to its blocker,
+        // so a bead's own `depends_on` targets are its blockers. A `blocks`
+        // edge instead points from the blocker to the bead it blocks, so a
+        // bead's own `blocks` targets are beads it blocks, not beads that
+        // block it — build the reverse index to find the actual blockers.
+        let mut blockers_via_blocks: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (id, bead) in beads.iter() {
+            for edge in &bead.typed_edges {
+                if edge.edge_type == "blocks" {
+                    blockers_via_blocks
+                        .entry(edge.target_id.clone())
+                        .or_default()
+                        .push(id.clone());
+                }
+            }
+        }
+
         for bead in beads.values() {
             if bead.state != BeadState::Open {
                 continue;
             }
 
             // Check if blocked by dependencies
-            let blocked_by: Vec<String> = bead
+            let mut blocked_by: Vec<String> = bead
                 .typed_edges
                 .iter()
-                .filter(|e| e.edge_type == "blocks" || e.edge_type == "depends_on")
+                .filter(|e| e.edge_type == "depends_on")
                 .map(|e| e.target_id.clone())
                 .collect();
+            if let Some(blockers) = blockers_via_blocks.get(&bead.id) {
+                blocked_by.extend(blockers.iter().cloned());
+            }
 
             let blocking_beads: Vec<&Bead> = blocked_by
                 .iter()

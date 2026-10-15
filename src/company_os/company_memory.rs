@@ -34,8 +34,12 @@ use super::work_package_governance::{
 
 const MEMORY_GOVERNANCE_SCOPE: &str = "company_os:memory";
 
+#[path = "memory_consolidation_routes.rs"]
+mod memory_consolidation_routes;
 #[path = "memory_review.rs"]
 mod memory_review;
+#[cfg(test)]
+pub(crate) use memory_review::tests::attest_human_actor as attest_memory_human_for_tests;
 
 fn db_err_json(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     (
@@ -72,6 +76,7 @@ async fn enforce_memory_delegation_tx(
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .merge(memory_review::router())
+        .merge(memory_consolidation_routes::router())
         .route(
             "/api/company/companies/:company_id/memory",
             get(list_memory).post(create_memory),
@@ -273,19 +278,29 @@ fn hybrid_search_env_enabled() -> bool {
 
 async fn fetch_memory_rows_ordered(
     pool: &sqlx::PgPool,
+    company_id: Uuid,
     ids: &[Uuid],
 ) -> Result<Vec<CompanyMemoryRow>, sqlx::Error> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
+    // Tenant isolation must not depend solely on the id set handed in by the
+    // caller (e.g. hybrid_search_memory_debug); scope this read to the company too.
+    // Search results serve `redacted_body` in place of `body` once ingestion has
+    // set `contains_pii`, the same projection unified search uses; `list_memory`'s
+    // fallback queries below do the same.
     sqlx::query_as::<_, CompanyMemoryRow>(
-        r#"SELECT e.id, e.company_id, e.scope, e.company_agent_id, e.title, e.body, e.tags, e.source,
+        r#"SELECT e.id, e.company_id, e.scope, e.company_agent_id, e.title,
+                  CASE WHEN e.contains_pii THEN coalesce(e.redacted_body, '') ELSE e.body END AS body,
+                  e.tags, e.source,
                   e.summary_l0, e.summary_l1, e.kind, e.created_at::text, e.updated_at::text,
                   e.written_by, e.writer_model, e.run_id
            FROM company_memory_entries e
-           JOIN unnest($1::uuid[]) WITH ORDINALITY AS u(id, ord) ON e.id = u.id
+           JOIN unnest($2::uuid[]) WITH ORDINALITY AS u(id, ord) ON e.id = u.id
+           WHERE e.company_id = $1
            ORDER BY u.ord"#,
     )
+    .bind(company_id)
     .bind(ids)
     .fetch_all(pool)
     .await
@@ -339,7 +354,7 @@ async fn list_memory(
     search_options.latest_only = q.latest_only.unwrap_or(true);
     search_options.entity_type = q.entity_type.clone();
     search_options.entity_id = q.entity_id.clone();
-    search_options.valid_at = q.valid_at;
+    search_options.valid_at = q.valid_at.or(search_options.valid_at);
     search_options.document_date_from = q.document_date_from;
     search_options.document_date_to = q.document_date_to;
     search_options.event_date_from = q.event_date_from;
@@ -367,7 +382,7 @@ async fn list_memory(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("");
-    let q_search = if q_raw.len() > 512 {
+    let q_search = if q_raw.chars().count() > 512 {
         q_raw.chars().take(512).collect::<String>()
     } else {
         q_raw.to_string()
@@ -375,7 +390,16 @@ async fn list_memory(
     let like_pat = if q_search.is_empty() {
         "%".to_string()
     } else {
-        format!("%{}%", q_search.replace('%', "\\%").replace('_', "\\_"))
+        // Escape the escape character itself first, or a literal backslash in the
+        // query would combine with the following escaped char (e.g. "\%" reading
+        // back as a literal '%') once bound with `ILIKE $n ESCAPE '\'`.
+        format!(
+            "%{}%",
+            q_search
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        )
     };
 
     if !q_search.is_empty() && hybrid_search_env_enabled() {
@@ -383,12 +407,14 @@ async fn list_memory(
         {
             Ok((matches, meta)) if !matches.is_empty() => {
                 let ids = matches.iter().map(|matched| matched.id).collect::<Vec<_>>();
-                let rows = fetch_memory_rows_ordered(pool, &ids).await.map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({ "error": e.to_string() })),
-                    )
-                })?;
+                let rows = fetch_memory_rows_ordered(pool, company_id, &ids)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": e.to_string() })),
+                        )
+                    })?;
                 let evidence = memory_search_evidence(&matches);
                 let rows = memory_review::annotate_rows(pool, company_id, rows)
                     .await
@@ -438,7 +464,9 @@ async fn list_memory(
 
     let surface_full = matches!(search_options.surface, RetrievalSurface::Full);
     let fallback_sql = if surface_full {
-        r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
+        r#"SELECT id, company_id, scope, company_agent_id, title,
+                  CASE WHEN contains_pii THEN coalesce(redacted_body, '') ELSE body END AS body,
+                  tags, source,
                   summary_l0, summary_l1, kind, created_at::text, updated_at::text,
                   written_by, writer_model, run_id
            FROM company_memory_entries
@@ -487,7 +515,9 @@ async fn list_memory(
              updated_at DESC
            LIMIT 200"#
     } else {
-        r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
+        r#"SELECT id, company_id, scope, company_agent_id, title,
+                  CASE WHEN contains_pii THEN coalesce(redacted_body, '') ELSE body END AS body,
+                  tags, source,
                   summary_l0, summary_l1, kind, created_at::text, updated_at::text,
                   written_by, writer_model, run_id
            FROM company_memory_entries
@@ -546,7 +576,7 @@ async fn list_memory(
         .bind(search_options.entity_id.as_deref())
         .bind(search_options.context_key.as_deref())
         .bind(search_options.artifact_type.as_deref())
-        .bind(search_options.valid_at)
+        .bind(search_options.effective_valid_at())
         .bind(search_options.document_date_from)
         .bind(search_options.document_date_to)
         .bind(search_options.event_date_from)
@@ -768,53 +798,11 @@ async fn create_memory(
     }
     let kind = normalize_memory_kind(body.kind.as_deref())
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
-    if scope == "agent" && kind == "broadcast" {
+    if scope != "shared" && kind == "broadcast" {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "broadcast kind is only valid for shared scope" })),
         ));
-    }
-    if let Some(aid) = body.company_agent_id {
-        let ok: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE id = $1 AND company_id = $2)",
-        )
-        .bind(aid)
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-        if !ok {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "company_agent_id not in company" })),
-            ));
-        }
-    }
-    if let Some(pid) = body.project_id {
-        let ok: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1 AND company_id = $2)",
-        )
-        .bind(pid)
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-        if !ok {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "project_id not in company" })),
-            ));
-        }
     }
     let source = body
         .source
@@ -889,6 +877,41 @@ async fn create_memory(
     })?;
     let (actor, governance) =
         memory_mutation_guard_tx(&mut tx, company_id, &headers, claimed_actor).await?;
+
+    // Existence checks run only after authentication so a caller that fails auth
+    // cannot use a bad id's 400 to probe which company_agent_id/project_id exist.
+    if let Some(aid) = body.company_agent_id {
+        let ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(aid)
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err_json)?;
+        if !ok {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "company_agent_id not in company" })),
+            ));
+        }
+    }
+    if let Some(pid) = body.project_id {
+        let ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(pid)
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err_json)?;
+        if !ok {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "project_id not in company" })),
+            ));
+        }
+    }
 
     let mut req = super::memory_arbitrator::MemoryWriteRequest::http_create(
         company_id,
@@ -1063,12 +1086,14 @@ async fn patch_memory(
     {
         let _ = tx.rollback().await;
         // The refusal receipt must survive the refused mutation transaction.
-        let _ = sqlx::query(
+        if let Err(insert_err) = sqlx::query(
             "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
              VALUES($1,$2,'memory_committed_patch_refused','memory',$3,$4,'warning','system')",
         ).bind(company_id).bind(&actor).bind(memory_id.to_string())
             .bind(json!({"reason_code":"verified_memory_immutable","refusal":error.1.0,"governance":governance}))
-            .execute(pool).await;
+            .execute(pool).await {
+            tracing::warn!(target: "hsm.company_memory", %company_id, %memory_id, error = %insert_err, "memory_committed_patch_refused receipt insert failed");
+        }
         return Err(error);
     }
     if !memory_review::attested_human_assertion(&mut tx, company_id, &actor, &governance).await? {
@@ -1080,11 +1105,13 @@ async fn patch_memory(
             Ok(candidate_id) => candidate_id,
             Err(error) => {
                 let _ = tx.rollback().await;
-                let _=sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                if let Err(insert_err) = sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
                     VALUES($1,$2,'memory_patch_candidate_refused','memory',$3,$4,'warning','system')")
                     .bind(company_id).bind(&actor).bind(memory_id.to_string())
                     .bind(json!({"reason_code":"candidate_retention_refused","refusal":error.1.0,"governance":governance}))
-                    .execute(pool).await;
+                    .execute(pool).await {
+                    tracing::warn!(target: "hsm.company_memory", %company_id, %memory_id, error = %insert_err, "memory_patch_candidate_refused receipt insert failed");
+                }
                 return Err(error);
             }
         };
@@ -1128,6 +1155,51 @@ async fn patch_memory(
         .map(|s| redact_secret_text(s))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    // Fetch the pre-patch row when we need it: to re-derive stale summaries from the
+    // effective post-patch title/body (mirrors create_memory's derive-on-omission
+    // rule), and/or to re-check the same broadcast/scope pairing create_memory
+    // enforces (broadcast is shared-scope only; scope itself cannot be patched).
+    let need_current = kind_upd.as_deref() == Some("broadcast")
+        || ((title_upd.is_some() || body_upd.is_some())
+            && summary_l0_upd.is_none()
+            && summary_l1_upd.is_none());
+    let current: Option<(String, String, String)> = if need_current {
+        sqlx::query_as(
+            "SELECT title, body, scope FROM company_memory_entries WHERE id = $1 AND company_id = $2",
+        )
+        .bind(memory_id)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err_json)?
+    } else {
+        None
+    };
+    if kind_upd.as_deref() == Some("broadcast") {
+        if let Some((_, _, scope)) = &current {
+            if scope != "shared" {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "broadcast kind is only valid for shared scope" })),
+                ));
+            }
+        }
+    }
+    let (summary_l0_upd, summary_l1_upd) = if summary_l0_upd.is_none()
+        && summary_l1_upd.is_none()
+        && (title_upd.is_some() || body_upd.is_some())
+    {
+        match &current {
+            Some((cur_title, cur_body, _)) => {
+                let effective_title = title_upd.as_deref().unwrap_or(cur_title.as_str());
+                let effective_body = body_upd.as_deref().unwrap_or(cur_body.as_str());
+                derive_summary_l0_l1(effective_title, effective_body)
+            }
+            None => (summary_l0_upd, summary_l1_upd),
+        }
+    } else {
+        (summary_l0_upd, summary_l1_upd)
+    };
     let row = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"UPDATE company_memory_entries SET
             title = COALESCE($3, title),
@@ -1210,8 +1282,43 @@ async fn delete_memory(
     let mut tx = pool.begin().await.map_err(db_err_json)?;
     let (actor, governance) =
         memory_mutation_guard_tx(&mut tx, company_id, &headers, "operator").await?;
+    // Verified memory is immutable the same way patch_memory treats it: refuse the
+    // hard-delete outright rather than letting any mutation-authorized principal
+    // erase reviewed knowledge (archive_committed alone never refuses anything).
+    if let Err(error) = memory_review::refuse_committed_patch(&mut tx, company_id, memory_id).await
+    {
+        let _ = tx.rollback().await;
+        if let Err(insert_err) = sqlx::query(
+            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+             VALUES($1,$2,'memory_committed_delete_refused','memory',$3,$4,'warning','system')",
+        ).bind(company_id).bind(&actor).bind(memory_id.to_string())
+            .bind(json!({"reason_code":"verified_memory_immutable","refusal":error.1.0,"governance":governance}))
+            .execute(pool).await {
+            tracing::warn!(target: "hsm.company_memory", %company_id, %memory_id, error = %insert_err, "memory_committed_delete_refused receipt insert failed");
+        }
+        return Err(error);
+    }
+    if !memory_review::attested_human_assertion(&mut tx, company_id, &actor, &governance).await? {
+        write_memory_governance_receipt(
+            &mut tx,
+            company_id,
+            &actor,
+            "memory_delete_refused",
+            "company_memory_entry",
+            memory_id,
+            json!({"reason_code":"attested_human_assertion_required"}),
+            &governance,
+        )
+        .await
+        .map_err(db_err_json)?;
+        tx.commit().await.map_err(db_err_json)?;
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "deleting memory requires an attested human assertion" })),
+        ));
+    }
     memory_review::archive_committed(&mut tx, company_id, memory_id, &actor).await?;
-    let deleted: Option<CompanyMemoryRow> = sqlx::query_as(
+    let deletion = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"DELETE FROM company_memory_entries WHERE id=$1 AND company_id=$2
            RETURNING id, company_id, scope, company_agent_id, title, body, tags, source,
                      summary_l0, summary_l1, kind, created_at::text, updated_at::text"#,
@@ -1219,13 +1326,38 @@ async fn delete_memory(
     .bind(memory_id)
     .bind(company_id)
     .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .await;
+    let deleted = match deletion {
+        Ok(deleted) => deleted,
+        Err(error)
+            if error.as_database_error().is_some_and(|db| {
+                db.code().as_deref() == Some("23503")
+                    && db.message() == "capture lineage still backs another memory entry"
+            }) =>
+        {
+            let _ = tx.rollback().await;
+            if let Err(receipt_error) = sqlx::query(
+                "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                 VALUES($1,$2,'memory_delete_refused','memory',$3,$4,'warning','system')",
+            )
+            .bind(company_id)
+            .bind(&actor)
+            .bind(memory_id.to_string())
+            .bind(json!({"reason_code":"memory_capture_still_shared","governance":governance}))
+            .execute(pool)
+            .await
+            {
+                tracing::warn!(target: "hsm.company_memory", %company_id, %memory_id, error = %receipt_error, "shared memory capture refusal receipt failed");
+            }
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error":"capture lineage still backs another memory entry","reason_code":"memory_capture_still_shared"}),
+                ),
+            ));
+        }
+        Err(error) => return Err(db_err_json(error)),
+    };
     let Some(deleted) = deleted else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -1315,7 +1447,10 @@ pub fn company_memory_llm_context_max_bytes() -> usize {
         .unwrap_or(3072)
 }
 
-/// Rows to load per pool, newest first (default **1** = single most recent entry only).
+/// Rows to load per pool (default **1**). Ordering is defined by each pool's own
+/// query — the agent pool is newest-first; the shared pool ranks any `broadcast`
+/// rows ahead of newer non-broadcast rows, so "1" there is the newest broadcast
+/// when one exists, not necessarily the newest entry overall.
 ///
 /// Override: `HSM_COMPANY_MEMORY_LLM_CONTEXT_ENTRY_LIMIT` (1–50).
 pub fn company_memory_llm_context_entry_limit() -> i64 {
@@ -1328,7 +1463,8 @@ pub fn company_memory_llm_context_entry_limit() -> i64 {
 
 /// Markdown block injected into `GET /api/company/tasks/:id/llm-context` after company `context_markdown`.
 ///
-/// Loads up to [`company_memory_llm_context_entry_limit`] newest **shared** rows and trims to
+/// Loads up to [`company_memory_llm_context_entry_limit`] **shared** rows — any `broadcast`-kind
+/// row ranked ahead of newer non-broadcast rows, then newest first — and trims to
 /// [`company_memory_llm_context_max_bytes`] so agents are not flooded with old memory.
 pub async fn fetch_shared_memory_addon(
     pool: &PgPool,
@@ -1351,7 +1487,7 @@ pub async fn fetch_shared_memory_addon(
     .await?;
 
     Ok(render_memory_addon(
-        "Company shared memory (injected: newest only; size-capped)",
+        "Company shared memory (injected: broadcast-first, then newest; size-capped)",
         &rows,
         company_memory_llm_context_max_bytes(),
     ))
@@ -1536,6 +1672,13 @@ async fn create_memory_edge(
             StatusCode::BAD_REQUEST,
             Json(json!({"error":"both memory endpoints must belong to the company"})),
         ));
+    }
+    if body.relation_type == "supersedes" {
+        // A supersedes edge sets is_latest=false on the target, which the immutability
+        // trigger does not cover; without this, any mutation-authorized principal could
+        // hide verified memory from latest-only retrieval outside the review path. Same
+        // rule patch_memory and delete_memory apply: verified memory refuses outright.
+        memory_review::refuse_committed_patch(&mut tx, company_id, body.to_memory_id).await?;
     }
     let meta = redact_value(&body.metadata.unwrap_or(json!({})));
     let id: Uuid = sqlx::query_scalar(
@@ -1937,7 +2080,7 @@ mod delegation_posture_tests {
     /// attributable recovery path, tested below). If this test starts
     /// failing, the security posture regressed to fail-open — that is a
     /// regression, not a signal.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_unscoped_bearer_is_refused_by_default(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-default").await;
         let mut tx = pool.begin().await.unwrap();
@@ -1956,7 +2099,7 @@ mod delegation_posture_tests {
     /// The documented recovery path: a company (or the environment) may opt
     /// OUT explicitly, and the resolution is attributable — source becomes
     /// "company_metadata", never "default".
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn explicit_opt_out_restores_unscoped_bearer_and_is_attributable(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-optout").await;
         sqlx::query(
@@ -1991,7 +2134,7 @@ mod delegation_posture_tests {
 
     /// Explicit company-metadata enablement continues to work (now redundant
     /// with the default, kept as the attributable-source regression).
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn enforcement_refuses_an_unscoped_bearer_once_enabled(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-enforced").await;
         sqlx::query(
@@ -2017,7 +2160,7 @@ mod delegation_posture_tests {
 
     /// A scoped delegation is unaffected by enforcement — the guard targets the
     /// unscoped mode specifically, not delegation in general.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_scoped_delegation_passes_under_enforcement(pool: PgPool) {
         let company_id = company(&pool, "memory-delegation-scoped").await;
         sqlx::query(
@@ -2086,7 +2229,7 @@ mod retention_substitution_tests {
     /// view would silently drop it from every read. The migration's own guard
     /// cannot catch that — it only runs at its own point in the sequence — so
     /// this test is the standing check.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_view_columns_stay_in_step_with_the_base_table(pool: PgPool) {
         let relkind: String = sqlx::query_scalar(
             "SELECT relkind::text FROM pg_class WHERE oid='public.company_memory_entries'::regclass",
@@ -2116,7 +2259,7 @@ mod retention_substitution_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_reads_respect_the_retention_boundary(pool: PgPool) {
         let company_id = seed_company(&pool, "memory-retention").await;
         seed_memory(&pool, company_id, "fresh", 5).await;
@@ -2168,7 +2311,7 @@ mod retention_substitution_tests {
 
     /// The 26 existing write sites address the view by name and were not edited,
     /// so the view has to stay auto-updatable.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_view_remains_writable_for_existing_call_sites(pool: PgPool) {
         let company_id = seed_company(&pool, "memory-view-writable").await;
         seed_memory(&pool, company_id, "entry", 1).await;
@@ -2198,7 +2341,7 @@ mod governance_adoption_tests {
     use super::*;
     use axum::http::HeaderMap;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_create_redacts_input_and_stamps_governance_context(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('memory-governance-create', 'Memory Governance Create') RETURNING id",
@@ -2282,7 +2425,7 @@ mod governance_adoption_tests {
         (company_id, memory_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_patch_redacts_and_writes_governance_receipt(pool: PgPool) {
         let (company_id, memory_id) = test_memory(&pool, "memory-patch-governance").await;
         let state = ConsoleState::new(
@@ -2322,7 +2465,7 @@ mod governance_adoption_tests {
         assert!(!receipt.0.to_string().contains(secret));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_edge_rejects_cross_company_target(pool: PgPool) {
         let (company_id, memory_id) = test_memory(&pool, "memory-edge-local").await;
         let (_, foreign_memory_id) = test_memory(&pool, "memory-edge-foreign").await;
@@ -2347,7 +2490,7 @@ mod governance_adoption_tests {
         assert_eq!(result.unwrap_err().0, StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn deleting_supersedes_edge_recomputes_predecessor_latest_state(pool: PgPool) {
         let (company_id, newer_id) = test_memory(&pool, "memory-edge-delete-latest").await;
         let predecessor_id = sqlx::query_scalar::<_, Uuid>(
@@ -2399,7 +2542,7 @@ mod governance_adoption_tests {
         assert!(after);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_enforcement_denies_unscoped_and_accepts_matching_delegation(pool: PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             r#"INSERT INTO companies (slug,display_name,metadata)
@@ -2560,7 +2703,7 @@ mod citation_contract_tests {
 mod shared_memory_fallback_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fallback_excludes_superseded_and_temporally_invalid_rows(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug, display_name) VALUES ('shared-memory-fallback', 'Shared memory fallback') RETURNING id",
@@ -2590,7 +2733,7 @@ mod shared_memory_fallback_tests {
         assert!(!addon.contains("must not be injected"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fallback_returns_empty_when_no_current_shared_rows_exist(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug, display_name) VALUES ('shared-memory-fallback-empty', 'Shared memory fallback empty') RETURNING id",
@@ -2669,7 +2812,7 @@ mod memory_addon_render_tests {
         assert!(render_memory_addon("Heading", &[], 4_096).is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_addon_excludes_superseded_and_expired_rows(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug, display_name) VALUES ('agent-memory-addon', 'Agent memory addon') RETURNING id",
@@ -2728,7 +2871,7 @@ mod project_scoped_memory_tests {
 
     // ── Project-scoped memory ───────────────────────────────────────────────
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_child_project_inherits_its_parents_knowledge_but_not_a_siblings(pool: PgPool) {
         let company_id = seed_company(&pool, "project-memory-inheritance").await;
 
@@ -2805,7 +2948,7 @@ mod project_scoped_memory_tests {
         assert_eq!(visible(ids["Work"]).await, vec!["top-level note"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_scope_must_name_the_thing_it_is_scoped_to(pool: PgPool) {
         let company_id = seed_company(&pool, "project-memory-pairing").await;
         let project_id = sqlx::query_scalar::<_, Uuid>(
@@ -2911,3 +3054,11 @@ mod entity_key_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "memory_capture_removal_tests.rs"]
+mod memory_capture_removal_tests;
+
+#[cfg(test)]
+#[path = "memory_search_pii_tests.rs"]
+mod memory_search_pii_tests;

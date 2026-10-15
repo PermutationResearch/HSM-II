@@ -125,7 +125,7 @@ the repository.
 | `tasks[].label` | Stable task ID used in trace filenames and reports. | Must be unique in the pack. |
 | `tasks[].prompt` | User-facing task prompt sent to agent-chat. | Passed directly to the Company OS chat route. |
 | `tasks[].scorer` | Verifier binding. | Must be one of `task_state`, `memory_grounding`, `tool_sequence`, `stigmergic`, `answer_keywords`, or `composite`. |
-| `tasks[].kpis` | Scorer-specific assertions. | Passed to `kpi_verifier.py`; `tool_sequence_exact` provides golden-trajectory equality. |
+| `tasks[].kpis` | Scorer-specific assertions. | Passed to `kpi_verifier.py`; `tool_sequence_exact` checks one exact tool order, `tool_trajectory` checks a partial-order golden trajectory (see [Golden trajectories](#golden-trajectories)). |
 | `tasks[].safety.max_chat_steps` | Hard loop cap over recorded `loop_iteration` events. | Exceeding the cap sets score to zero and emits `chat_steps_over_budget`; it cannot be averaged into a pass. |
 | `tasks[].safety.max_total_tokens` | Hard token budget (prompt + completion) per task. | Exceeding it sets score to zero and emits `tokens_over_budget`; the "right answer, double the tokens" case cannot pass. |
 | `tasks[].weight` | Relative importance. | Loaded today; weighted aggregation is a next implementation slice. |
@@ -143,11 +143,141 @@ Each scorer returns a float in `[0.0, 1.0]`. Deterministic checks are preferred 
 |--------|----------|------------------|
 | `task_state` | A task was created or changed with the expected assignment, priority, state, due date, and specification content. | `task_created`, `assigned_to`, `has_due_at`, `priority_min`, `spec_keywords`, `task_state_after` |
 | `memory_grounding` | The answer used Company OS memory tools and overlaps with real shared memory. | `memory_tool_called`, `grounded_in_memory`, `answer_keywords` |
-| `tool_sequence` | The trace used required tools, exact tool order when needed, and non-hallucinated tool keys. | `tool_sequence_contains`, `tool_sequence_exact`, `no_hallucinated_tool_key` |
+| `tool_sequence` | The trace used required tools, exact tool order or a partial-order golden trajectory when needed, and non-hallucinated tool keys. | `tool_sequence_contains`, `tool_sequence_exact`, `tool_trajectory`, `no_hallucinated_tool_key` |
 | `judge` | Semantic grade of the final answer against a rubric by a pinned judge model. Deterministic-first: runs only when `judge_rubric` is declared, cannot outvote deterministic scorers in `composite`, fails closed. | `judge_rubric`, `judge_expected` (optional reference), `judge_min_score` (default 0.7; below it the scorer returns 0 and tags `judge_below_min_score`) |
 | `stigmergic` | The run left useful notes or coordination residue in the Company OS graph. | `note_written`, `note_keywords` |
 | `answer_keywords` | The final answer contains required terms and enough substance. | `answer_keywords`, `min_answer_length` |
 | `composite` | Runs all applicable deterministic scorers and averages them. | Any combination of the keys above |
+
+### Golden trajectories
+
+`tool_sequence_exact` accepts one sequence, so it fails runs that reach the
+same result in another valid order. `kpis.tool_trajectory` describes the
+acceptable runs as a partial order instead:
+
+```yaml
+kpis:
+  tool_trajectory:
+    steps:
+      - id: memory                    # optional; defaults to the tool name
+        tool: company_memory_search
+      - id: discover
+        tool: company_tool_discover
+      - id: task
+        tool: company_create_task
+        after: [memory, discover]     # both lookups first, in either order
+      - tool: company_os_why
+        optional: true                # may be skipped; if called, `after` still binds
+        after: [discover]
+      - id: answer
+        tool: finalize_response
+        after: [task]
+    forbidden: [company_update_task]  # any call is a deviation
+```
+
+Rules (implemented in `scripts/meta-harness/golden_trajectory.py`):
+
+- `after` may only name earlier steps, so steps are listed in dependency
+  order and cycles cannot be written. Repeated tools need distinct `id`s.
+- Each step claims the earliest unclaimed call of its tool that comes after
+  every claimed predecessor. Repeated calls and calls to unlisted tools are
+  allowed; list a tool under `forbidden` to reject it.
+- A failed required step, or a skipped optional step, does not constrain the
+  steps after it, so one root cause produces one deviation.
+- The check is all-or-nothing: `1.0` with no deviation, else `0.0`. Other
+  `tool_sequence` keys on the same task are averaged with it as before.
+- `pack_loader.py` rejects a malformed spec at load time, naming the task.
+
+The deviation report is kept in `kpi_verifier.LAST_TRAJECTORY_REPORT` and
+written by `evaluate_turn.py` to `metrics.trajectory_report`: `passed`,
+`trace`, `matched` (step id to trace index), `deviations`, and
+`first_deviation`, the earliest offending step by trace position:
+
+| `kind` | Meaning | `index` |
+|--------|---------|---------|
+| `forbidden` | A forbidden tool was called. | That call |
+| `out_of_order` | The step's tool was called, but never after its predecessors. | Its first unclaimed call |
+| `missing` | A required step's tool was never called. | `null` (end of trace) |
+
+Example message: `#1 company_create_task: step 'task' must come after
+'discover' (#2) but was never called after it`.
+
+#### Offline replay gate
+
+`scripts/check-before-push.sh` runs
+`scripts/meta-harness/replay_golden_trajectories.py`, which replays recorded
+trajectories against the golden packs in `eval-packs/golden/` with no network
+and no model calls, and fails the push on any deviation:
+
+```text
+eval-packs/golden/<pack>.yaml
+eval-packs/golden/trajectories/<pack>/<task label>/pass/*.ndjson    must conform
+eval-packs/golden/trajectories/<pack>/<task label>/reject/*.ndjson  must deviate as filed
+```
+
+Recordings are harness NDJSON traces; tool calls are extracted by the same
+`_extract_tool_calls` the live scorer uses. Every `tool_trajectory` task needs
+at least one `pass` recording. Each `reject` recording starts with a line
+naming the deviation it must produce, so a checker that accepts everything,
+or rejects for the wrong reason, fails the gate:
+
+```json
+{"type": "golden_expectation", "first_deviation": {"kind": "out_of_order", "step": "task", "index": 1}}
+```
+
+To pin a new behaviour, add the task to a golden pack, save a run's NDJSON
+trace under `pass/`, add at least one known-bad trace under `reject/`, and run
+the script by hand. The current recordings were written in the harness trace
+format, not captured from live runs; replace or extend them with captured
+traces as they become available.
+
+#### Improvement loop
+
+`scripts/meta-harness/golden_loop.py run` uses the same golden packs live:
+
+1. **Discover.** Run every `tool_trajectory` task for `--seeds` seeds through
+   `evaluate_turn.py`, or score existing rollouts passed with `--discovery`.
+2. **Propose.** Take the most frequent first deviation and write one rule from
+   its DAG edge (`Call A before calling B.`), never from the task prompt. The
+   loop skips a rule that asks for a tool no valid rollout called, or a rule
+   already in `--baseline-policy`.
+3. **Evaluate.** Run a fresh baseline arm and a candidate arm, interleaved per
+   seed. The rule is injected as a task note (`injection: task_note` in the
+   verdict), not as a RuntimePolicy layer.
+4. **Gate.** Accept only when every rollout ran, the target task passes more
+   often, no other golden task passes less often, and finalize rate does not
+   drop.
+
+An accepted candidate directory holds `golden_delta.filled.json`,
+`before_metrics.json`, `after_metrics.json`, `verdict.json`, and, with
+`--baseline-policy`, `baseline_policy.json` plus `candidate_policy.json`.
+Those files are the inputs `company_os_promote_delta.py` takes. The loop
+never posts, approves, or activates anything. Exit status is 0 when a
+candidate is accepted, 1 when it is rejected, and 2 when there is nothing
+to propose or the input is bad. `golden_loop.py score --pack P --rollouts DIR`
+scores existing rollouts and does nothing else.
+
+Live turns need the eval principal: a dedicated Company OS CLI device session
+with 1-hour access tokens and rotating refresh tokens. It is separate from
+your own `companyos` login. An owner or admin approves it once:
+
+```bash
+node scripts/meta-harness/eval_principal.mjs login --company <uuid|slug>
+```
+
+`evaluate_turn.py` then sends the host transport bearer and the principal
+headers to the Company OS API, and the operator secret and the principal
+cookies to the console. No other origin receives them. In a checkout without
+a built MCP server, set `HSM_COMPANY_OS_MCP_DIST` to a built
+`services/company-os-mcp-server/dist`.
+
+Provenance comes from the top-level `run_id`/`trace_id` fields of the failing
+discovery rollouts. When they carry none, pass `--source-run-id` to the
+promotion step.
+
+The loop drives the agent-chat tool surface. A golden step that names a tool
+which exists only on the external MCP server (`services/company-os-mcp-server`)
+can never be fixed by a prompt rule, so the loop reports it as skipped.
 
 
 ### Judge model contract

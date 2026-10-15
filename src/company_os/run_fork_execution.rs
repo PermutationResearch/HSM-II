@@ -820,13 +820,18 @@ fn require_actor(actor: &str) -> Result<&str, String> {
     }
 }
 
+// `branch_task_id` is deliberately not a parameter here: on the retry path
+// (the only caller, below) it is read from `intent` itself, since the task is
+// created once and then only ever loaded back from this same row. There is no
+// independently computed value to check it against, unlike every other field
+// here, which the caller recomputes fresh from the current fork/branch
+// context before comparing it to what was persisted.
 fn validate_intent(
     intent: &IntentRow,
     fork_id: Uuid,
     branch_id: Uuid,
     parent_run_id: Uuid,
     parent_task_id: Uuid,
-    branch_task_id: Uuid,
     fork_point_sequence: i64,
     parent_event_count: i64,
     parent_history_digest: &str,
@@ -835,7 +840,6 @@ fn validate_intent(
         || intent.branch_id != branch_id
         || intent.parent_run_id != parent_run_id
         || intent.parent_task_id != parent_task_id
-        || intent.branch_task_id != branch_task_id
         || intent.fork_point_sequence != fork_point_sequence
         || intent.parent_event_count != parent_event_count
         || intent.parent_history_digest != parent_history_digest
@@ -984,7 +988,6 @@ pub async fn prepare_branch_execution(
                 branch_id,
                 parent_run_id,
                 parent_task_id,
-                existing.branch_task_id,
                 fork_point_sequence,
                 parent_event_count,
                 &parent_history_digest,
@@ -1832,7 +1835,7 @@ mod tests {
         assert!(error.contains("governed workspace slug"), "{error}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bound_branch_capability_is_exact_and_idempotent(pool: PgPool) {
         let company_id = company(&pool, "bound-branch-capability").await;
         let parent_task: Uuid = sqlx::query_scalar(
@@ -2037,7 +2040,7 @@ mod tests {
         assert!(error.to_string().contains("exact canonical run binding"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn preparation_is_idempotent_and_binding_requires_exact_canonical_identity(pool: PgPool) {
         let company_id = company(&pool, "fork-execution-preparation").await;
         let parent_task: Uuid = sqlx::query_scalar(
@@ -2353,7 +2356,7 @@ mod tests {
         assert_eq!(terminal_receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn mismatched_generation_stays_dispatching_then_fails_once(pool: PgPool) {
         let company_id = company(&pool, "fork-execution-failure").await;
         let parent_task: Uuid = sqlx::query_scalar(
@@ -2449,7 +2452,7 @@ mod tests {
         .expect("failure retry"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn dispatching_retry_is_refused_after_gate_settlement(pool: PgPool) {
         let company_id = company(&pool, "fork-execution-gate-fence").await;
         let parent_task: Uuid = sqlx::query_scalar(

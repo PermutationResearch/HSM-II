@@ -20,6 +20,34 @@ pub(crate) async fn active_human_decider_authority_tx(
     actor: &str,
     governance: &Value,
 ) -> Result<Option<HumanDecisionAuthority>, sqlx::Error> {
+    human_decider_authority_tx(tx, company_id, actor, governance, true).await
+}
+
+/// A standing grant remains valid after the issuance credential naturally
+/// expires. Explicit credential revocation and every durable human/device
+/// authority check still invalidate it; this cannot authorize a new human write.
+pub(crate) async fn standing_grant_issuer_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+) -> Result<Option<HumanDecisionAuthority>, sqlx::Error> {
+    Ok(
+        human_decider_authority_tx(tx, company_id, actor, governance, false)
+            .await?
+            .filter(|authority| {
+                super::super::agent_oversight::role_is_owner_or_admin(&authority.role)
+            }),
+    )
+}
+
+async fn human_decider_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    require_unexpired_token: bool,
+) -> Result<Option<HumanDecisionAuthority>, sqlx::Error> {
     let Some(token_id) = governance
         .get("principal_token_id")
         .and_then(Value::as_str)
@@ -39,36 +67,15 @@ pub(crate) async fn active_human_decider_authority_tx(
         .bind(company_id)
         .execute(&mut **tx)
         .await?;
+    // Protected lookup preserves the authority-row locks without granting the
+    // runtime direct write access to human identity or principal-token tables.
     sqlx::query_as::<_, (Uuid, Uuid, String)>(
-        r#"SELECT membership.id, identity.id, membership.role
-             FROM company_principal_tokens token
-             JOIN company_human_memberships membership
-               ON membership.company_id=token.company_id
-              AND membership.id=token.principal_id
-             JOIN human_identities identity
-               ON identity.id=membership.human_identity_id
-             JOIN company_device_authorizations authorization
-               ON authorization.company_id=token.company_id
-              AND authorization.id=token.device_authorization_id
-              AND authorization.membership_id=membership.id
-             JOIN human_devices device
-               ON device.id=authorization.device_id
-              AND device.human_identity_id=membership.human_identity_id
-            WHERE token.company_id=$1 AND token.id=$2
-              AND token.principal=$3 AND token.principal_kind='human_membership'
-              AND token.status='active'
-              AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
-              AND token.authorization_version=membership.authorization_version
-              AND membership.status='active' AND identity.status='active'
-              AND authorization.status='active'
-              AND (authorization.expires_at IS NULL OR authorization.expires_at>clock_timestamp())
-              AND device.status='active'
-            LIMIT 1
-            FOR SHARE OF token,membership,identity,authorization,device"#,
+        "SELECT membership_id, human_identity_id, role FROM company_human_decider_authority_lock($1,$2,$3,$4)",
     )
     .bind(company_id)
     .bind(token_id)
     .bind(actor)
+    .bind(require_unexpired_token)
     .fetch_optional(&mut **tx)
     .await
     .map(|authority| {

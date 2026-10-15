@@ -519,7 +519,7 @@ mod tests {
         })
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn full_router_requires_transport_plus_bound_daemon_identity(pool: sqlx::PgPool) {
         let env_guard =
             crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
@@ -668,7 +668,7 @@ mod tests {
         drop(env_guard);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn receipt_failure_rolls_back_daemon_dml_and_credential_stamp(pool: sqlx::PgPool) {
         let env_guard =
             crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;

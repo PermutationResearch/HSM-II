@@ -139,7 +139,7 @@ async fn assert_fresh_approval_required(
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn owner_reserved_grant_requires_current_owner_authority(pool: PgPool) {
     let (company_id, run_id, request_id, membership_id) = approved_call(&pool, true).await;
     sqlx::query("UPDATE company_human_memberships SET role='member' WHERE company_id=$1 AND id=$2")
@@ -158,7 +158,7 @@ async fn owner_reserved_grant_requires_current_owner_authority(pool: PgPool) {
     .await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn human_grant_is_invalid_when_membership_is_revoked(pool: PgPool) {
     let (company_id, run_id, request_id, membership_id) = approved_call(&pool, false).await;
     sqlx::query(

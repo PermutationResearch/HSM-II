@@ -298,7 +298,7 @@ mod tests {
             .bind(company_id).fetch_one(pool).await.unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn desktop_agent_exchange_issues_task_worker_without_replacing_cli(pool: sqlx::PgPool) {
         let fixture = fixture(&pool).await;
         let cli_access = mint_principal_token();
@@ -399,7 +399,7 @@ mod tests {
         runtime.close().await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn desktop_agent_exchange_refuses_revoked_devices_and_non_admins(pool: sqlx::PgPool) {
         let fixture = fixture(&pool).await;
         let app = super::super::router().with_state(ConsoleState::new(
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(workers, 0, "refused requests must issue no worker");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn desktop_agent_exchange_binds_empty_body_proof_to_exact_path(pool: sqlx::PgPool) {
         let fixture = fixture(&pool).await;
         let app = super::super::router().with_state(ConsoleState::new(
@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(refusal_count(&pool, fixture.company_id).await, 2);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn desktop_agent_exchange_rejects_replayed_device_proof(pool: sqlx::PgPool) {
         let fixture = fixture(&pool).await;
         let app = super::super::router().with_state(ConsoleState::new(
@@ -520,7 +520,7 @@ mod tests {
                 .unwrap();
         assert_eq!(tokens, 1, "a replay must not mint a second token");
     }
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn owner_device_worker_assigns_work_until_its_human_loses_owner_authority(
         pool: sqlx::PgPool,
     ) {

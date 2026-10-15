@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { trustPresentation } from "@/app/lib/run-story-trust";
 import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/app/components/ui/badge";
 import { Skeleton } from "@/app/components/ui/skeleton";
@@ -12,7 +13,7 @@ import { RunStoryNodeTree } from "@/app/components/console/RunStoryNodeTree";
 import { RunStoryOperatorVocabulary } from "@/app/components/console/RunStoryOperatorVocabulary";
 import { RunStoryRawEvidence } from "@/app/components/console/RunStoryRawEvidence";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
-import { evidenceLabel, fetchOperatorVocabulary, fetchRunStory, frameForSelection, partialStoryWindows, resolveStoryEvidence, type RunStory, type RunStoryEvidenceRef, type RunTrustAxis } from "@/app/lib/run-story";
+import { evidenceLabel, fetchOperatorVocabulary, fetchRunStory, frameForSelection, partialStoryWindows, resolveStoryEvidence, type RunStory, type RunStoryEvidenceRef, type RunTrustAxis, type RunTrustVerdict } from "@/app/lib/run-story";
 
 function statusVariant(outcome: string): "default" | "secondary" | "destructive" | "outline" {
   // Lifecycle success is deliberately neutral. Only the two independent trust
@@ -55,6 +56,25 @@ function EvidenceDetails({ story, refs }: { story: RunStory; refs: RunStoryEvide
       </details>
     </li>;
   })}</ul>;
+}
+
+export function TrustVerdictPanel({ verdict }: { verdict: RunTrustVerdict }) {
+  const trust = trustPresentation(verdict);
+  return (
+        <section className="mt-4" aria-labelledby="run-trust-verdict-title" data-testid="run-trust-verdict">
+          <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 id="run-trust-verdict-title" className="text-sm font-medium text-foreground">Two-part trust verdict</h2>
+              <p className="mt-1 text-xs text-muted-foreground">A truthful settlement and a good result are different claims.</p>
+            </div>
+            <p className="max-w-xl text-xs text-muted-foreground">{trust.recommendation}</p>
+          </div>
+          <div className="grid gap-2 md:grid-cols-2">
+            <TrustAxisCard title="Execution integrity" axis={trust.executionIntegrity} />
+            <TrustAxisCard title="Outcome quality" axis={trust.outcomeQuality} />
+          </div>
+        </section>
+  );
 }
 
 export function VerifiedRunTimeline({ runId, companyId }: { runId: string; companyId: string }) {
@@ -109,19 +129,7 @@ export function VerifiedRunTimeline({ runId, companyId }: { runId: string; compa
             <div><dt className="text-muted-foreground">Terminal</dt><dd className="text-foreground">{story.run.terminal ? "yes" : "no"}</dd></div>
           </dl>
         </div>
-        <section className="mt-4" aria-labelledby="run-trust-verdict-title" data-testid="run-trust-verdict">
-          <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 id="run-trust-verdict-title" className="text-sm font-medium text-foreground">Two-part trust verdict</h2>
-              <p className="mt-1 text-xs text-muted-foreground">A truthful settlement and a good result are different claims.</p>
-            </div>
-            <p className="max-w-xl text-xs text-muted-foreground">{story.trust.recommendation}</p>
-          </div>
-          <div className="grid gap-2 md:grid-cols-2">
-            <TrustAxisCard title="Execution integrity" axis={story.trust.execution_integrity} />
-            <TrustAxisCard title="Outcome quality" axis={story.trust.outcome_quality} />
-          </div>
-        </section>
+        <TrustVerdictPanel verdict={story.trust} />
         {story.projection.degraded ? <p role="note" className="mt-3 border-l-2 border-amber-300/60 pl-3 text-xs text-amber-100">Degraded projection: {story.projection.reasons.join(", ")}</p> : null}
         {partialWindows.length > 0 ? <div role="note" className="mt-3 border-l-2 border-amber-300/60 pl-3 text-xs text-amber-100" data-testid="run-story-partial">
           <p>This story is a bounded view. Some evidence is outside the returned page:</p>

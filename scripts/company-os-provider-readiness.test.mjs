@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, dirname } from 'node:path';
+import { spawn } from 'node:child_process';
 import { collectProviderReadiness, discoverCodex } from './company-os-provider-readiness.mjs';
 
 const companyId = '083b7e62-ff0b-47aa-9c89-bf9e09ffd883';
@@ -65,9 +66,34 @@ test('live app-server protocol refreshes identity, paginates models and joins it
   try {
     const executable = resolve(home, 'codex'), stopped = resolve(home, 'stopped');
     await writeFile(executable, `#!${process.execPath}\nconst fs=require('node:fs');\nconst readline=require('node:readline');\nprocess.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(stopped)},'joined');process.exit(0)});\nreadline.createInterface({input:process.stdin}).on('line',line=>{\nconst f=JSON.parse(line);if(!f.id)return;\nif(process.env.HSM_PRINCIPAL_TOKEN)throw new Error('Company credential leaked');\nlet result={};\nif(f.method==='account/read'){if(f.params.refreshToken!==true)throw new Error('No refresh');result={account:{type:'chatgpt',email:'owner@example.com'}};}\nif(f.method==='account/rateLimits/read')result={rateLimits:{primary:{usedPercent:45}}};\nif(f.method==='model/list')result=f.params.cursor?{data:[{model:'second'}],nextCursor:null}:{data:[{model:'first'}],nextCursor:'next'};\nconsole.log(JSON.stringify({id:f.id,result}));\n});\n`, { mode: 0o700 });
-    const result = await discoverCodex({ CODEX_EXECUTABLE: executable, PATH: dirname(process.execPath), HSM_PRINCIPAL_TOKEN: 'must-not-reach-provider' });
+    const spawnProvider = (selected, argv, options) => {
+      assert.equal(selected, executable);
+      assert.deepEqual(argv, ['app-server']);
+      assert.equal(options.env.HOME, home);
+      assert.equal(options.env.PATH, dirname(process.execPath));
+      assert.equal(options.env.HSM_PRINCIPAL_TOKEN, undefined);
+      assert.equal(options.env.OPENAI_API_KEY, undefined);
+      return spawn(process.execPath, [executable, ...argv], options);
+    };
+    const result = await discoverCodex({ HOME: home, CODEX_EXECUTABLE: executable,
+      PATH: dirname(process.execPath), HSM_PRINCIPAL_TOKEN: 'must-not-reach-provider',
+      OPENAI_API_KEY: 'must-not-reach-provider' }, spawnProvider, { timeoutMs: 5000 });
     assert.deepEqual(result.models.map(model => model.model), ['first', 'second']);
     assert.equal(result.identity.account.email, 'owner@example.com');
+    assert.equal(await readFile(stopped, 'utf8'), 'joined');
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('a silent provider fails at the five-second deadline and joins its real child', { timeout: 10000 }, async () => {
+  const home = await mkdtemp(resolve(tmpdir(), 'provider-timeout-'));
+  try {
+    const executable = resolve(home, 'codex'), stopped = resolve(home, 'stopped');
+    await writeFile(executable, `const fs=require('node:fs');\nprocess.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(stopped)},'joined');process.exit(0)});\nprocess.stdin.resume();setInterval(()=>{},1000);\n`, { mode: 0o700 });
+    const spawnProvider = (_selected, argv, options) => spawn(process.execPath, [executable, ...argv], options);
+    const started = Date.now();
+    await assert.rejects(discoverCodex({ HOME: home, CODEX_EXECUTABLE: executable,
+      PATH: dirname(process.execPath) }, spawnProvider, { timeoutMs: 5000 }), /preflight unavailable/);
+    assert(Date.now() - started >= 4900 && Date.now() - started < 8000, 'the explicit fixture deadline must stay bounded');
     assert.equal(await readFile(stopped, 'utf8'), 'joined');
   } finally { await rm(home, { recursive: true, force: true }); }
 });

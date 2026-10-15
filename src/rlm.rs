@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use futures_util::StreamExt;
@@ -15,10 +16,6 @@ const MAX_RLM_OLLAMA_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 fn tool_prompt_cap_from_env() -> usize {
     crate::tools::model_visible_tool_cap_from_env(DEFAULT_RLM_TOOL_PROMPT_CAP)
-}
-
-fn approx_tokens_from_chars(chars: usize) -> usize {
-    chars.div_ceil(4)
 }
 
 /// Configuration for the bidding system
@@ -73,6 +70,8 @@ pub struct OllamaHandle {
 pub struct EmbeddingCache {
     cache: HashMap<String, Vec<f32>>,
     max_size: usize,
+    hits: AtomicU64,
+    misses: AtomicU64,
 }
 
 impl EmbeddingCache {
@@ -80,11 +79,19 @@ impl EmbeddingCache {
         Self {
             cache: HashMap::new(),
             max_size,
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
         }
     }
 
     pub fn get(&self, key: &str) -> Option<&Vec<f32>> {
-        self.cache.get(key)
+        let result = self.cache.get(key);
+        if result.is_some() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+        }
+        result
     }
 
     pub fn insert(&mut self, key: String, embedding: Vec<f32>) {
@@ -94,6 +101,21 @@ impl EmbeddingCache {
             }
         }
         self.cache.insert(key, embedding);
+    }
+
+    /// Successful `get` lookups since this cache was created.
+    pub fn hits(&self) -> u64 {
+        self.hits.load(Ordering::Relaxed)
+    }
+
+    /// Missed `get` lookups since this cache was created.
+    pub fn misses(&self) -> u64 {
+        self.misses.load(Ordering::Relaxed)
+    }
+
+    fn restore_stats(&mut self, hits: u64, misses: u64) {
+        self.hits.store(hits, Ordering::Relaxed);
+        self.misses.store(misses, Ordering::Relaxed);
     }
 }
 
@@ -460,7 +482,7 @@ impl RLM {
             "rlm tool prompt budget: exposed={} hidden={} approx_tokens={}",
             visible_tool_count,
             hidden_tools,
-            approx_tokens_from_chars(available_tools.iter().map(|s| s.len()).sum())
+            hsm_agent_context::approx_tokens(available_tools.iter().map(|s| s.len()).sum())
         );
 
         let prompt = format!(
@@ -713,8 +735,8 @@ impl RLM {
             Role::Architect => self.architect_handler(intent).await,
             Role::Catalyst => self.catalyst_handler(intent).await,
             Role::Chronicler => self.chronicler_handler(intent).await,
-            Role::Critic => self.architect_handler(intent).await,
-            Role::Explorer => self.catalyst_handler(intent).await,
+            Role::Critic => self.critic_handler(intent).await,
+            Role::Explorer => self.explorer_handler(intent).await,
             Role::Coder => self.coder_handler(intent).await,
         };
 
@@ -813,14 +835,28 @@ impl RLM {
         self.llm_driven_tool_dispatch(intent, Role::Coder).await
     }
 
+    async fn critic_handler(&mut self, intent: &str) -> anyhow::Result<Vec<Context>> {
+        // Skeptical analysis: dispatch with Role::Critic so LLM-driven
+        // selection (and the heuristic fallback's unsafe/unwrap/panic grep)
+        // actually run under the Critic role instead of Architect's.
+        self.llm_driven_tool_dispatch(intent, Role::Critic).await
+    }
+
+    async fn explorer_handler(&mut self, intent: &str) -> anyhow::Result<Vec<Context>> {
+        // Broad exploration: dispatch with Role::Explorer so LLM-driven
+        // selection (and the heuristic fallback's find *.rs) actually run
+        // under the Explorer role instead of Catalyst's.
+        self.llm_driven_tool_dispatch(intent, Role::Explorer).await
+    }
+
     pub fn save_state(&self) -> RLMState {
         RLMState {
             bid_config: self.bid_config.clone(),
             conversation_history: self.living_prompt.context_window.clone(),
             sub_agents: self.sub_agents.clone(),
             living_prompt: self.living_prompt.clone(),
-            embedding_cache_hits: 0,
-            embedding_cache_misses: 0,
+            embedding_cache_hits: self.embedding_cache.hits(),
+            embedding_cache_misses: self.embedding_cache.misses(),
         }
     }
 
@@ -828,6 +864,8 @@ impl RLM {
         self.bid_config = state.bid_config;
         self.living_prompt = state.living_prompt;
         self.sub_agents = state.sub_agents;
+        self.embedding_cache
+            .restore_stats(state.embedding_cache_hits, state.embedding_cache_misses);
     }
 
     /// Hindsight CARA-inspired reflection: analyze history to generate insights and beliefs.

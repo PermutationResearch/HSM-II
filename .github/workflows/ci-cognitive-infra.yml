@@ -90,6 +90,9 @@ jobs:
         run: node scripts/shared-tree-doctor.mjs
       - name: Shared-tree doctor self-proof
         run: node --test scripts/shared-tree-doctor.test.mjs
+      - name: Plan-to-Beads transfer audit self-proof
+        if: ${{ !cancelled() }}
+        run: node --test scripts/plan-transfer.test.mjs
       - name: Company command migration ratchet
         if: ${{ !cancelled() }}
         run: node scripts/command-ratchet.mjs

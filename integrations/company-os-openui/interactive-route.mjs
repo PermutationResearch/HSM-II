@@ -1,24 +1,8 @@
 import React from 'react';
 import { defineComponent } from '@openuidev/react-lang';
-import { z } from 'zod/v4';
+import { catalogByName } from './catalog.mjs';
 
 const h = React.createElement;
-const text = z.string().min(1).max(8000);
-const stop = z.object({
-  id: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/),
-  label: z.string().min(1).max(120),
-  latitude: z.number().finite().min(-90).max(90),
-  longitude: z.number().finite().min(-180).max(180),
-  category: z.string().min(1).max(60),
-  summary: z.string().max(500),
-  suggested: z.boolean(),
-}).strict();
-const props = z.object({
-  title: text,
-  stops: z.array(stop).min(1).max(20),
-  caption: text,
-}).strict().refine(value => new Set(value.stops.map(item => item.id)).size === value.stops.length, 'Duplicate stop');
-
 /** Coordinates are projected to a padded viewport; the line is not a road route. */
 export function routeCoordinates(stops) {
   if (!stops.length) return [];
@@ -85,9 +69,4 @@ function RouteExplorerView({props: route}) {
     h('p', {className: 'oui-caption'}, 'Straight connections show stop order; they are not travel directions. Changes stay in this view.'));
 }
 
-export const RouteExplorer = defineComponent({
-  name: 'RouteExplorer',
-  description: 'Editable local itinerary with coordinate map, categories, and optional suggested stops. Provide sourced coordinates. Connections are illustrative, never travel directions. No images or network requests.',
-  props,
-  component: RouteExplorerView,
-});
+export const RouteExplorer = defineComponent({...catalogByName.get('RouteExplorer'), component: RouteExplorerView});

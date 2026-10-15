@@ -701,6 +701,19 @@ mod tests {
             bind_branch_run(pool, company_id, branch_id, run_id, "choice-runtime")
                 .await
                 .unwrap();
+            sqlx::query(
+                "INSERT INTO spend_events(company_id,task_id,run_id,run_fork_branch_id,budget_scope,kind,amount,unit,meta) SELECT $1,$2,$3,$4,branch.budget_scope,'llm_output_tokens',0.0100::numeric,'usd',$5 FROM company_os_run_fork_branches branch WHERE branch.company_id=$1 AND branch.id=$4",
+            )
+            .bind(company_id).bind(task_id).bind(run_id).bind(branch_id)
+            .bind(sqlx::types::Json(json!({
+                "model":"choice-fixture", "completion_tokens":100,
+                "price_per_1k_output_tokens_usd":0.1,
+                "pricing_source":"explicit_test_fixture",
+                "run_identity_source":"gateway_scope",
+                "branch_identity_source":"gateway_scope",
+                "budget_scope_source":"gateway_scope"
+            })))
+            .execute(pool).await.unwrap();
             sqlx::query("UPDATE tasks SET terminal_run_id=$2,state='close_pending' WHERE id=$1")
                 .bind(task_id)
                 .bind(run_id)
@@ -827,7 +840,7 @@ mod tests {
             .all(|contract| !contract.requires_run_fork));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn database_contract_catalog_matches_the_rust_boundary(pool: PgPool) {
         for class in ChoiceClass::ALL {
             let stored: Value =
@@ -840,7 +853,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approvals_are_separate_per_class_identity_bound_and_authority_free(pool: PgPool) {
         let company_id = company(&pool, "choice-class-controls").await;
         let (proposer_id, _, proposer_headers) = admin(&pool, company_id, "choice-proposer").await;
@@ -987,7 +1000,7 @@ mod tests {
         assert!(rewrite.is_err(), "policy evidence must be append-only");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn consequential_and_decomposition_policies_require_a_settled_isolated_fork(
         pool: PgPool,
     ) {
@@ -1193,8 +1206,7 @@ mod tests {
             .await
             .expect_err("branches cloned from different parents are not paired evidence");
         assert!(
-            mixed_parent.contains("settled run spend attribution evidence")
-                || mixed_parent.contains("settlement or isolated workspace evidence"),
+            mixed_parent.contains("fork branches lack definitive workspace and terminal evidence"),
             "{mixed_parent}"
         );
 
@@ -1209,11 +1221,17 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(spend_evidence.as_array().map(Vec::len), Some(2));
-        assert!(spend_evidence
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|branch| branch["known"] == json!(true)));
+        for branch_id in &proven.branch_ids {
+            let branch = spend_evidence
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|branch| branch["branchId"] == json!(branch_id))
+                .expect("finalized snapshot contains the exact branch");
+            assert_eq!(branch["spendEventCount"], json!(1));
+            assert_eq!(branch["spendTotalAmount"].as_f64(), Some(0.01));
+            assert_eq!(branch["spendDigest"].as_str().map(str::len), Some(64));
+        }
 
         let duplicate = select_winner_authenticated(
             &pool,
@@ -1289,7 +1307,7 @@ mod tests {
         assert!(stored.2["runForkEvidenceDigest"].is_string());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn policy_identity_and_controls_are_tenant_scoped_and_revocable(pool: PgPool) {
         let company_a = company(&pool, "choice-tenant-a").await;
         let company_b = company(&pool, "choice-tenant-b").await;
@@ -1381,7 +1399,7 @@ mod tests {
         assert_eq!(controls, vec!["approve", "revoke"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn all_six_classes_have_independent_promotions_and_readonly_tenant_visibility(
         pool: PgPool,
     ) {

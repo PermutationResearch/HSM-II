@@ -1,18 +1,8 @@
 import React from "react";
 import { defineComponent } from "@openuidev/react-lang";
-import { z } from "zod/v4";
+import { catalogByName } from "./catalog.mjs";
 
 const h = React.createElement;
-const seats = z.number().int().min(1).max(100000);
-const props = z.object({
-  title: z.string().max(8000),
-  initialSeats: seats,
-  minSeats: seats,
-  maxSeats: seats,
-  unitPrice: z.number().finite().min(0).max(1000000),
-  currency: z.enum(["USD", "CAD", "EUR", "GBP"]),
-  caption: z.string().max(8000).describe("Price source, billing period, and whether illustrative"),
-}).refine(p => p.minSeats <= p.initialSeats && p.initialSeats <= p.maxSeats, { message: "Initial seats must be within the range" });
 
 function Calculator({ props }) {
   const [selected, setSelected] = React.useState(props.initialSeats);
@@ -31,8 +21,5 @@ function Calculator({ props }) {
 }
 
 export const PricingCalculator = defineComponent({
-  name: "PricingCalculator",
-  description: "Local seat slider and price estimate. No model call or purchase. Always identify the source and billing period in caption.",
-  props,
-  component: Calculator,
+  ...catalogByName.get("PricingCalculator"), component: Calculator,
 });

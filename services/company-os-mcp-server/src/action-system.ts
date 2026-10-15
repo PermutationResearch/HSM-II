@@ -21,13 +21,48 @@ export type CompanyOsActionInput =
   | { action: "workspace.start" }
   | { action: "command.dispatch"; command: RegisteredCommandInput };
 
-export type CompanyOsActionAdapters = {
-  refreshCockpit: () => Promise<unknown>;
-  /** Only a trusted local operator host supplies this capability. */
-  startWorkspace?: () => Promise<{ runtime_ready: boolean; workspace_url: string }>;
-  dispatchCommand: (input: RegisteredCommandInput) => Promise<unknown>;
+/** JSON observations are transport data; their owner supplies a narrower type. */
+export type CompanyOsActionValue =
+  | string | number | boolean | null
+  | CompanyOsActionValue[]
+  | { [key: string]: CompanyOsActionValue };
+
+export type CompanyOsWorkspaceReady = {
+  runtime_ready: boolean;
+  workspace_url: string;
 };
-export type CompanyOsActionCompletion = {
+
+export type CompanyOsCommandReceipt = {
+  execution_id: string;
+  status: "succeeded" | "replayed";
+};
+export type CompanyOsCommandDispatchResponse = {
+  schema: "hsm.company_os.command_dispatch.v1";
+  executionId: string;
+  status: "succeeded" | "replayed";
+  receipt: CompanyOsCommandReceipt;
+};
+
+/** Parse the host-owned command receipt contract before trusting completion. */
+function isCommandDispatchResponse<TResponse>(value: TResponse): value is TResponse & CompanyOsCommandDispatchResponse {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  if (!("schema" in value) || value.schema !== "hsm.company_os.command_dispatch.v1"
+      || !("executionId" in value) || typeof value.executionId !== "string"
+      || !("status" in value) || (value.status !== "succeeded" && value.status !== "replayed")
+      || !("receipt" in value)) return false;
+  const receipt = value.receipt;
+  if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt)) return false;
+  return "execution_id" in receipt && receipt.execution_id === value.executionId
+    && "status" in receipt && receipt.status === value.status;
+}
+
+export type CompanyOsActionAdapters<TObservation = CompanyOsActionValue, TCommandResponse = CompanyOsActionValue> = {
+  refreshCockpit: () => Promise<TObservation>;
+  /** Only a trusted local operator host supplies this capability. */
+  startWorkspace?: () => Promise<CompanyOsWorkspaceReady>;
+  dispatchCommand: (input: RegisteredCommandInput) => Promise<TCommandResponse>;
+};
+export type CompanyOsActionCompletion<TData = CompanyOsActionValue> = {
   schema: "hsm.company_os.action_completion.v1";
   operationId: string;
   action: CompanyOsActionId;
@@ -35,28 +70,23 @@ export type CompanyOsActionCompletion = {
   evidence: "snapshot_observed" | "runtime_ready" | "command_receipted" | "failure";
   /** An action completion never implies a successful model reply. */
   chatReplyVerified: false;
-  data?: unknown;
+  data?: TData;
   error?: string;
 };
-export type CompanyOsActionHandle = {
+export type CompanyOsActionHandle<TData = CompanyOsActionValue> = {
   operationId: string;
   action: CompanyOsActionId;
   /** Process-local awaitable handle; durable commands keep their host receipt IDs. */
-  completion: Promise<CompanyOsActionCompletion>;
+  completion: Promise<CompanyOsActionCompletion<TData>>;
 };
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : undefined;
-}
-
-export function invokeCompanyOsAction(
+export function invokeCompanyOsAction<TObservation, TCommandResponse>(
   input: CompanyOsActionInput,
-  adapters: CompanyOsActionAdapters,
-): CompanyOsActionHandle {
+  adapters: CompanyOsActionAdapters<TObservation, TCommandResponse>,
+): CompanyOsActionHandle<TObservation | TCommandResponse | CompanyOsWorkspaceReady> {
   const operationId = globalThis.crypto.randomUUID();
   const base = { schema: "hsm.company_os.action_completion.v1" as const, operationId, action: input.action, chatReplyVerified: false as const };
-  const completion = Promise.resolve().then(async (): Promise<CompanyOsActionCompletion> => {
+  const completion = Promise.resolve().then(async (): Promise<CompanyOsActionCompletion<TObservation | TCommandResponse | CompanyOsWorkspaceReady>> => {
     try {
       switch (input.action) {
         case "cockpit.refresh":
@@ -69,11 +99,7 @@ export function invokeCompanyOsAction(
         }
         case "command.dispatch": {
           const data = await adapters.dispatchCommand(input.command);
-          const response = record(data);
-          const receipt = record(response?.receipt);
-          if (response?.schema !== "hsm.company_os.command_dispatch.v1" || typeof response.executionId !== "string" ||
-              receipt?.execution_id !== response.executionId || receipt.status !== response.status ||
-              !["succeeded", "replayed"].includes(String(response.status))) {
+          if (!isCommandDispatchResponse(data)) {
             return { ...base, status: "failed", evidence: "failure", data, error: "command did not return a successful terminal host receipt" };
           }
           return { ...base, status: "succeeded", evidence: "command_receipted", data };
@@ -89,17 +115,24 @@ export function invokeCompanyOsAction(
 }
 
 /** All remote surfaces retain the same authoritative dispatch request. */
-export function registeredCommandRequest(input: RegisteredCommandInput, surface: "cli" | "mcp" | "console") {
+export type RegisteredCommandRequest = {
+  operation: string;
+  args: string[];
+  surface: "cli" | "mcp" | "console";
+  idempotency_key?: string;
+  approval_id?: string;
+  task_id?: string;
+  run_id?: string;
+};
+
+export function registeredCommandRequest(input: RegisteredCommandInput, surface: RegisteredCommandRequest["surface"]): RegisteredCommandRequest {
   const operation = input.operation.trim();
   if (!operation) throw new Error("operation is required for command dispatch");
   const idempotencyKey = input.idempotency_key?.trim();
-  return {
-    operation,
-    args: input.args ?? [],
-    surface,
-    ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
-    ...(input.approval_id ? { approval_id: input.approval_id } : {}),
-    ...(input.task_id ? { task_id: input.task_id } : {}),
-    ...(input.run_id ? { run_id: input.run_id } : {}),
-  };
+  const request: RegisteredCommandRequest = { operation, args: input.args ?? [], surface };
+  if (idempotencyKey) request.idempotency_key = idempotencyKey;
+  if (input.approval_id) request.approval_id = input.approval_id;
+  if (input.task_id) request.task_id = input.task_id;
+  if (input.run_id) request.run_id = input.run_id;
+  return request;
 }

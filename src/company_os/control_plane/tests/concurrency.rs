@@ -149,7 +149,7 @@ fn assert_one_accepts_one_conflicts(results: &[(StatusCode, Value); 2]) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn cross_work_command_identities_serialize_to_exact_conflicts(pool: PgPool) {
     let first = seed_claimable_work(&pool, "control-v2-command-race").await;
     let second = add_claimable_task(&pool, &first, "control-v2-command-race-2", 2).await;
@@ -204,7 +204,7 @@ async fn cross_work_command_identities_serialize_to_exact_conflicts(pool: PgPool
     assert_eq!((outbox_count, command_count), (2, 2));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn offer_version_is_compared_after_policy_lock_wait(pool: PgPool) {
     let fixture = seed_claimable_work(&pool, "control-v2-policy-race").await;
     let offer = claim_offer(&pool, &fixture).await;
@@ -275,7 +275,7 @@ async fn offer_version_is_compared_after_policy_lock_wait(pool: PgPool) {
     assert_eq!((outbox_count, command_count), (0, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn global_command_id_collision_is_a_conflict_not_a_database_error(pool: PgPool) {
     let first = seed_claimable_work(&pool, "control-v2-global-command-a").await;
     let second = seed_claimable_work(&pool, "control-v2-global-command-b").await;
@@ -356,7 +356,7 @@ async fn global_command_id_collision_is_a_conflict_not_a_database_error(pool: Pg
     assert_eq!((outbox_count, command_count), (1, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn control_and_direct_claims_share_task_key_policy_lock_order(pool: PgPool) {
     let control = seed_claimable_work(&pool, "control-v2-cross-lane-lock").await;
     let direct = add_claimable_task(&pool, &control, "control-v2-cross-lane-lock-direct", 2).await;

@@ -91,6 +91,8 @@ pub mod background_job_tool;
 pub mod browser_tools;
 pub mod browser_use_tool;
 pub mod calculation_tools;
+/// Conversation-scoped durable memory reads.
+pub mod chat_memory_tool;
 pub mod descriptive_statistics_tool;
 #[cfg(feature = "email-imap")]
 pub mod email_tools;
@@ -98,6 +100,7 @@ pub mod git_tools;
 pub mod schema_catalog_tools;
 pub mod system_tools;
 pub mod text_tools;
+pub mod world_tools;
 
 pub use coding_primitives_tools::{
     CompanyUriResolveTool, DapBridgeRequestTool, EditPreviewCreateTool, EditResolveApplyTool,
@@ -128,6 +131,10 @@ pub use scored_tool_router::{
 pub use shell_tools::{BashTool, FindTool, GrepTool};
 pub use tool_permissions::ToolPermissionContext;
 pub use web_search::WebSearchTool;
+pub use world_tools::{
+    CompanyWorldCallTool, CompanyWorldHistoryTool, CompanyWorldInspectTool,
+    CompanyWorldProposeTool, CompanyWorldRepairTool,
+};
 
 // Browser tools
 pub use browser_tools::{
@@ -212,15 +219,15 @@ pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
     CompanyAgentMailOverdueTool, CompanyAgentMailReadTool, CompanyAgentMailSendTool,
     CompanyAgentRunFeedbackTool, CompanyBeadsInsightTool, CompanyBrowserSnapshotCaptureTool,
-    CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyIntegrationDiscoverTool,
-    CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
-    CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
-    CompanyMemorySearchTool, CompanyOcrExtractTool, CompanyOperatingContextTool,
-    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
-    CompanyRetrievalProgramRunTool, CompanyScenarioRunTool, CompanySensorParkRunTool,
-    CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool, CompanyToolCallTool,
-    CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
-    CompanyWebRunTool, CompanyWebSearchTool, CompanyWidebandSearchTool,
+    CompanyChatHistoryZoomTool, CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool,
+    CompanyIntegrationDiscoverTool, CompanyIntegrationImportTool, CompanyListTasksTool,
+    CompanyMemoryAppendTool, CompanyMemoryConsolidateTool, CompanyMemoryIngestFileTool,
+    CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool, CompanyMemorySearchTool,
+    CompanyOcrExtractTool, CompanyOperatingContextTool, CompanyPersonaSidecarStatusTool,
+    CompanyPromoteFeedbackToTaskTool, CompanyRetrievalProgramRunTool, CompanyScenarioRunTool,
+    CompanySensorParkRunTool, CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool,
+    CompanyToolCallTool, CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool,
+    CompanyUpdateTaskTool, CompanyWebRunTool, CompanyWebSearchTool, CompanyWidebandSearchTool,
     CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
 pub use company_papercut::CompanyPapercutTool;
@@ -390,6 +397,7 @@ impl ToolAnnotations {
     /// Derive the policy metadata used by both descriptor projection and live
     /// registry enforcement. Unknown names fail closed as unclassified mutations.
     pub fn for_tool(tool_name: &str, params_or_schema: &Value) -> Self {
+        let tool_name = company_os_run_capability::canonical_world_tool_name(tool_name);
         let is_schema = params_or_schema.get("type").and_then(Value::as_str) == Some("object")
             && params_or_schema
                 .get("properties")
@@ -508,6 +516,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_agent_mail_inbox"
         | "company_agent_mail_read"
         | "company_agent_mail_overdue"
+        | "company_chat_history_zoom"
         | "company_tool_discover"
         | "company_tool_describe"
         | "company_schema_catalog"
@@ -516,6 +525,10 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_sql_query"
         | "company_schema_evolution"
         | "company_validation_claims_list"
+        | "company_world_inspect"
+        | "company_world_history"
+        | "chat_zoom"
+        | "chat_date"
         // Compute-only: returns a DecisionProof with proposed, unexecuted actions.
         | "company_decision_solve" => "read_only",
         "env" => {
@@ -614,6 +627,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_update_task"
         | "company_os_application"
         | "company_memory_append"
+        | "company_memory_consolidate"
         | "company_papercut"
         | "company_run_feedback_append"
         | "company_promote_feedback_to_task"
@@ -646,6 +660,11 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_validation_heartbeat"
         | "company_validation_complete"
         | "company_validation_fail"
+        // Living world: a proposal and a repair record a version row; a call may
+        // write world state. Accepting a definition is a human-only route.
+        | "company_world_propose"
+        | "company_world_repair"
+        | "company_world_call"
         // Parks the caller's OWN run on a sensor predicate. It writes
         // agent_runs.status and a run_wait_conditions row, so it is a database
         // mutation; the route it posts to resolves the acting agent from the
@@ -689,7 +708,10 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "skill_md_read"
             | "skill_resource_read"
             | "worktree_swarm_plan"
-            | "edit_preview_create" => {
+            | "edit_preview_create"
+            | "read_operations"
+            | "list_tickets"
+            | "skills_list" => {
                 vec!["filesystem:read"]
             }
             "present" => vec!["filesystem:read"],
@@ -705,6 +727,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_agent_mail_inbox"
             | "company_agent_mail_read"
             | "company_agent_mail_overdue"
+            | "company_chat_history_zoom"
             | "company_tool_discover"
             | "company_tool_describe"
             | "company_schema_catalog"
@@ -1038,6 +1061,35 @@ mod descriptor_tests {
     struct LegacyTool;
 
     #[test]
+    fn world_broker_alias_annotations_preserve_canonical_effect_and_permissions() {
+        for (canonical, alias) in [
+            ("company_world_propose", "company_os_world_propose"),
+            ("company_world_history", "company_os_world_history"),
+            ("company_world_repair", "company_os_world_repair"),
+            ("company_world_call", "company_os_world_call"),
+            ("company_world_inspect", "company_os_world_inspect"),
+        ] {
+            let expected = ToolAnnotations::for_tool(canonical, &json!({}));
+            let actual = ToolAnnotations::for_tool(alias, &json!({}));
+            assert_eq!(actual.effect, expected.effect, "effect differs for {alias}");
+            assert_eq!(
+                actual.permissions, expected.permissions,
+                "permissions differ for {alias}"
+            );
+            assert_eq!(
+                actual.approval, expected.approval,
+                "approval differs for {alias}"
+            );
+        }
+        assert_eq!(
+            ToolAnnotations::for_tool("company_os_world_accept", &json!({}))
+                .effect
+                .as_deref(),
+            Some("unclassified_mutation")
+        );
+    }
+
+    #[test]
     fn failed_tool_telemetry_is_bounded() {
         let output = ToolOutput::error("x".repeat(1_200));
         let (success, message) = output.completion_telemetry();
@@ -1163,6 +1215,7 @@ mod descriptor_tests {
             "company_delegate_subagent",
             "company_update_task",
             "company_memory_append",
+            "company_memory_consolidate",
             "company_papercut",
             "company_run_feedback_append",
             "company_promote_feedback_to_task",
@@ -1171,6 +1224,9 @@ mod descriptor_tests {
             "company_snapshot_session_run",
             "company_agent_mail_send",
             "company_agent_mail_ack",
+            "company_world_propose",
+            "company_world_repair",
+            "company_world_call",
         ] {
             assert_eq!(
                 ToolAnnotations::for_tool(name, &json!({}))
@@ -1188,11 +1244,14 @@ mod descriptor_tests {
             "company_agent_mail_inbox",
             "company_agent_mail_read",
             "company_agent_mail_overdue",
+            "company_chat_history_zoom",
             "company_persona_sidecar_status",
             "company_tool_discover",
             "company_tool_describe",
             "company_schema_search",
             "company_sql_query",
+            "company_world_inspect",
+            "company_world_history",
             "skills_list",
             "skill_md_read",
             "skill_resource_read",
@@ -1378,8 +1437,23 @@ mod descriptor_tests {
     }
 }
 
-/// Register all 60+ tools in a registry
+/// Register all 60+ tools with the standard workspace implementations.
 pub fn register_all_tools(registry: &mut ToolRegistry) {
+    register_all_tools_with_file_tools(
+        registry,
+        std::sync::Arc::new(ReadTool),
+        std::sync::Arc::new(WriteTool),
+        std::sync::Arc::new(EditTool),
+    );
+}
+
+/// Register all 60+ tools in a registry using the supplied workspace tools.
+pub(crate) fn register_all_tools_with_file_tools(
+    registry: &mut ToolRegistry,
+    read: std::sync::Arc<dyn Tool>,
+    write: std::sync::Arc<dyn Tool>,
+    edit: std::sync::Arc<dyn Tool>,
+) {
     use std::sync::Arc;
 
     // Core tools
@@ -1387,9 +1461,9 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(FirecrawlScrapeTool::new()));
     registry.register(Arc::new(CompanyWebExtractTool::new()));
     registry.register(Arc::new(WebFetchTool::new()));
-    registry.register(Arc::new(ReadTool));
-    registry.register(Arc::new(WriteTool));
-    registry.register(Arc::new(EditTool));
+    registry.register(read);
+    registry.register(write);
+    registry.register(edit);
     registry.register(Arc::new(BashTool));
     registry.register(Arc::new(AppleContainerSandboxExecTool::new()));
     #[cfg(feature = "agent-substrate")]
@@ -1466,6 +1540,14 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
         registry.register(Arc::new(CompanyValidationFailTool::new()));
         registry.register(Arc::new(CompanyValidationClaimsListTool::new()));
     }
+    #[cfg(feature = "living-world")]
+    {
+        registry.register(Arc::new(CompanyWorldInspectTool::new()));
+        registry.register(Arc::new(CompanyWorldHistoryTool::new()));
+        registry.register(Arc::new(CompanyWorldProposeTool::new()));
+        registry.register(Arc::new(CompanyWorldRepairTool::new()));
+        registry.register(Arc::new(CompanyWorldCallTool::new()));
+    }
     registry.register(Arc::new(CompanyToolDescribeTool::new()));
     registry.register(Arc::new(CompanyToolCallTool::new()));
     registry.register(Arc::new(CompanyToolsBatchTool::new()));
@@ -1485,6 +1567,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     ));
     registry.register(Arc::new(CompanyMemorySearchTool::new()));
     registry.register(Arc::new(CompanyMemoryAppendTool::new()));
+    registry.register(Arc::new(CompanyMemoryConsolidateTool::new()));
     registry.register(Arc::new(CompanyMemoryIngestFileTool::new()));
     registry.register(Arc::new(CompanyMemoryIngestWebTool::new()));
     registry.register(Arc::new(CompanyMemoryListArtifactsTool::new()));
@@ -1525,6 +1608,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyAgentMailSendTool::new()));
     registry.register(Arc::new(CompanyAgentMailAckTool::new()));
     registry.register(Arc::new(CompanyAgentMailOverdueTool::new()));
+    registry.register(Arc::new(CompanyChatHistoryZoomTool::new()));
     registry.register(Arc::new(WebhookSendTool::new()));
     registry.register(Arc::new(JsonParseTool::new()));
     registry.register(Arc::new(JsonValidateTool::new()));

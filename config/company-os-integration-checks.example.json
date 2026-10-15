@@ -3,6 +3,7 @@
     {
       "name": "Rust library compiles",
       "kind": "build",
+      "timeout_ms": 1800000,
       "argv": ["bash", "scripts/cargo-reliable.sh", "check", "--lib"]
     },
     {

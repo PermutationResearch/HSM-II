@@ -689,7 +689,10 @@ async fn governed_write_locked(
             expected_file_digest,
         )
         .await
-        .map_err(anyhow::Error::msg)?;
+        .map_err(|message| RevisionError {
+            code: "pre_write_guard_refused",
+            message,
+        })?;
     }
     let ops = whole_file_ops(&snapshot, split_content_lines(content));
     if ops.is_empty() {
@@ -968,7 +971,7 @@ async fn governed_edit_locked(
     )?;
     if !current.contains(old_string) {
         let preview: String = old_string.chars().take(50).collect();
-        edit_receipt(
+        if let Err(receipt_error) = edit_receipt(
             pool,
             company_id,
             Some(lease),
@@ -977,7 +980,17 @@ async fn governed_edit_locked(
             "edit_refused",
             json!({ "reason": format!("old string not found: {preview:?}") }),
         )
-        .await?;
+        .await
+        {
+            tracing::warn!(
+                target: "hsm.workspace_hashline",
+                company_id = %company_id,
+                run_id = ?run_id,
+                path = %path,
+                error = %receipt_error,
+                "failed to record old-string-missing workspace edit refusal"
+            );
+        }
         return Err(anyhow!("old string not found in file: {preview:?}"));
     }
 
@@ -999,7 +1012,10 @@ async fn governed_edit_locked(
             expected_file_digest,
         )
         .await
-        .map_err(anyhow::Error::msg)?;
+        .map_err(|message| RevisionError {
+            code: "pre_write_guard_refused",
+            message,
+        })?;
     }
     let ops = minimal_replace_op(&snapshot, &current, old_string, new_string)?;
     let request = EditRequest {
@@ -1099,7 +1115,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn leased_edit_round_trip_publishes_atomically_with_proof(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1138,7 +1154,7 @@ mod tests {
         release(&pool, company_id, &lease.fence).await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_writer_from_old_snapshot_is_refused_and_receipted(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1167,7 +1183,7 @@ mod tests {
             .contains(&"edit_refused".to_owned()));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn successor_lease_invalidates_predecessor_snapshots(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1191,7 +1207,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn shared_lease_can_snapshot_but_not_write(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1212,7 +1228,7 @@ mod tests {
     /// Acceptance: lease expiry/revocation must stop an in-flight editor. A
     /// snapshot taken under a live lease becomes unusable the moment the lease
     /// expires — the edit is refused before any byte is written.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_lease_cannot_publish_an_edit(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1251,7 +1267,7 @@ mod tests {
     /// file or the whole new one — never a truncated/torn intermediate. This
     /// asserts the invariant that makes that true: no partial content is ever
     /// observable at the published path, and no temp residue is left behind.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn publish_is_atomic_and_leaves_no_temp_residue(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1283,7 +1299,7 @@ mod tests {
         assert!(residue.is_empty(), "temp residue left behind: {residue:?}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn symlink_escape_is_refused_at_the_boundary(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1340,7 +1356,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_write_creates_file_and_auto_releases_lease(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1373,7 +1389,7 @@ mod tests {
         assert_eq!(active_lease_count(&pool, company_id, "src/new.rs").await, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_write_overwrites_and_preserves_crlf_convention(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1403,7 +1419,7 @@ mod tests {
         assert_eq!(active_lease_count(&pool, company_id, "f.txt").await, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_edit_is_str_replace_equivalent_but_receipted(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1435,7 +1451,7 @@ mod tests {
         assert_eq!(active_lease_count(&pool, company_id, "m.rs").await, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_edit_missing_old_string_is_refused_and_leaves_file_untouched(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1467,7 +1483,7 @@ mod tests {
         assert_eq!(active_lease_count(&pool, company_id, "m.rs").await, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_edit_is_refused_when_another_agent_holds_the_lease(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1508,7 +1524,7 @@ mod tests {
         release(&pool, company_id, &held.fence).await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_write_creates_missing_parent_directories(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1533,7 +1549,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn explicit_parent_variant_refuses_missing_parent_without_creating_it(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1563,7 +1579,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_edit_of_one_line_in_a_large_file_uses_a_minimal_op(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1598,7 +1614,7 @@ mod tests {
         assert!(result.contains("line 249\nline 250 CHANGED\nline 251\n"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_edit_spanning_two_lines_replaces_only_that_span(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1624,7 +1640,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refused_write_to_new_path_leaves_no_residual_file(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();
@@ -1649,7 +1665,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_stale_revision_is_refused_even_without_a_run_contract(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id: Uuid = sqlx::query_scalar("INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Revision task',1) RETURNING id")
@@ -1691,7 +1707,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_write_respects_native_publication_guard(pool: PgPool) {
         let company_id = company(&pool).await;
         let root = tempfile::tempdir().unwrap();

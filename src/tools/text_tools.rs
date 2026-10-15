@@ -23,7 +23,7 @@ impl Tool for TextReplaceTool {
     }
 
     fn description(&self) -> &str {
-        "Replace text in a string. Supports regex if regex=true."
+        "Replace text in a string (literal match only; regex is not implemented)."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -31,7 +31,7 @@ impl Tool for TextReplaceTool {
             ("text", "Source text", true),
             ("search", "Text to search for", true),
             ("replace", "Replacement text", true),
-            ("regex", "Use regex matching (default: false)", false),
+            ("regex", "Use regex matching (not implemented; must be false/omitted)", false),
             ("all", "Replace all occurrences (default: true)", false),
         ])
     }
@@ -50,20 +50,28 @@ impl Tool for TextReplaceTool {
             return ToolOutput::error("search parameter is required");
         }
 
-        let result = if use_regex {
-            // Simple regex replace (limited support)
-            if replace_all {
-                text.split(&search).collect::<Vec<_>>().join(replace)
-            } else {
-                text.replacen(search, replace, 1)
-            }
-        } else if replace_all {
+        if use_regex {
+            // No regex engine is wired up here; silently falling back to a literal
+            // split/join (the previous behavior) would match a pattern like `\d+`
+            // almost never and pass it off as regex support. Fail honestly instead.
+            return ToolOutput::error(
+                "text_replace: regex=true is not implemented; omit `regex` or pass regex=false for literal replacement",
+            );
+        }
+
+        let result = if replace_all {
             text.replace(search, replace)
         } else {
             text.replacen(search, replace, 1)
         };
 
-        let count = text.matches(search).count();
+        // `all=false` only ever replaces the first occurrence, so at most one
+        // replacement can have happened regardless of how many times `search` appears.
+        let count = if replace_all {
+            text.matches(search).count()
+        } else {
+            usize::from(text.contains(search))
+        };
 
         ToolOutput::success(result).with_metadata(serde_json::json!({
             "replacements": count,
@@ -390,24 +398,27 @@ impl Tool for TextTruncateTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        if text.len() <= length {
+        // `length` counts characters: byte offsets would split multi-byte
+        // characters and panic.
+        let total = text.chars().count();
+        if total <= length {
             return ToolOutput::success(text.to_string());
         }
 
-        let result = if from_end {
-            if ellipsis && length > 3 {
-                format!("{}...", &text[..length - 3])
-            } else {
-                text[..length].to_string()
-            }
-        } else if ellipsis && length > 3 {
-            format!("...{}", &text[text.len() - length + 3..])
+        let keep = if ellipsis && length > 3 { length - 3 } else { length };
+        let kept: String = if from_end {
+            text.chars().take(keep).collect()
         } else {
-            text[text.len() - length..].to_string()
+            text.chars().skip(total - keep).collect()
+        };
+        let result = match (ellipsis && length > 3, from_end) {
+            (true, true) => format!("{kept}..."),
+            (true, false) => format!("...{kept}"),
+            (false, _) => kept,
         };
 
         ToolOutput::success(result).with_metadata(serde_json::json!({
-            "original_length": text.len(),
+            "original_length": total,
             "truncated": true,
         }))
     }
@@ -508,7 +519,7 @@ impl TextDiffTool {
         Self
     }
 
-    fn compute_diff(&self, old: &str, new: &str) -> Vec<String> {
+    fn compute_diff(&self, old: &str, new: &str, context: usize) -> Vec<String> {
         let old_lines: Vec<&str> = old.lines().collect();
         let new_lines: Vec<&str> = new.lines().collect();
 
@@ -536,7 +547,38 @@ impl TextDiffTool {
             }
         }
 
-        result
+        let changed: Vec<usize> = result
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| {
+                (line.starts_with("+") || line.starts_with("-")).then_some(index)
+            })
+            .collect();
+        if changed.is_empty() {
+            return result;
+        }
+
+        let mut keep = vec![false; result.len()];
+        for index in changed {
+            let start = index.saturating_sub(context);
+            let end = index.saturating_add(context).min(result.len().saturating_sub(1));
+            keep[start..=end].fill(true);
+        }
+
+        let mut filtered = Vec::new();
+        let mut skipped = false;
+        for (line, keep_line) in result.into_iter().zip(keep) {
+            if keep_line {
+                if skipped {
+                    filtered.push("...".to_string());
+                    skipped = false;
+                }
+                filtered.push(line);
+            } else {
+                skipped = true;
+            }
+        }
+        filtered
     }
 }
 
@@ -562,7 +604,12 @@ impl Tool for TextDiffTool {
         let old_text = params.get("old").and_then(|v| v.as_str()).unwrap_or("");
         let new_text = params.get("new").and_then(|v| v.as_str()).unwrap_or("");
 
-        let diff = self.compute_diff(old_text, new_text);
+        let context = params
+            .get("context")
+            .and_then(Value::as_u64)
+            .unwrap_or(3)
+            .min(usize::MAX as u64) as usize;
+        let diff = self.compute_diff(old_text, new_text, context);
 
         let changed_lines = diff
             .iter()

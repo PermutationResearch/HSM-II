@@ -86,7 +86,7 @@ async fn poll_once(
     decisions
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn parking_releases_the_slot_and_a_queued_run_starts_before_resume(pool: sqlx::PgPool) {
     // The acceptance criterion: saturate the lane, park one run, and show a
     // queued run starting BEFORE the parked run resumes.
@@ -136,8 +136,8 @@ async fn parking_releases_the_slot_and_a_queued_run_starts_before_resume(pool: s
     assert_eq!(parked_events, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn a_satisfied_predicate_resumes_the_run_exactly_once(pool: sqlx::PgPool) {
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn a_satisfied_predicate_resumes_exactly_once_per_park(pool: sqlx::PgPool) {
     let (company_id, task_id) = seed(&pool, "poller-resume").await;
     let run_id = start_run(&pool, company_id, task_id).await;
     park(
@@ -168,9 +168,108 @@ async fn a_satisfied_predicate_resumes_the_run_exactly_once(pool: sqlx::PgPool) 
     .await
     .unwrap();
     assert_eq!(resumed, 1);
+    // The same durable run may park again for the next workflow frame. Its
+    // immutable wait stream must continue after the prior deletion tombstone.
+    park(
+        &pool,
+        company_id,
+        run_id,
+        task_id,
+        Utc::now() + chrono::Duration::hours(1),
+    )
+    .await
+    .expect("the resumed run parks again");
+    assert_eq!(run_status(&pool, run_id).await, "deferred");
+
+    let projected: sqlx::types::Json<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(condition) FROM run_wait_conditions condition WHERE run_id=$1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("second live wait projection");
+    let (replayed, replay_version, replay_deleted): (Option<sqlx::types::Json<Value>>, i64, bool) =
+        sqlx::query_as(
+            "SELECT snapshot,aggregate_version,deleted FROM company_replay_wait_condition($1,$2)",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("replay second park");
+    assert_eq!(replay_version, 3);
+    assert!(!replay_deleted);
+    assert_eq!(replayed.expect("live replay snapshot").0, projected.0);
+
+    let history: Vec<(
+        i64,
+        String,
+        Option<sqlx::types::Json<Value>>,
+        Option<sqlx::types::Json<Value>>,
+    )> = sqlx::query_as(
+        r#"SELECT aggregate_version,event_type,from_snapshot,snapshot
+                 FROM company_wait_condition_events
+                WHERE company_id=$1 AND run_id=$2
+                ORDER BY aggregate_version"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_all(&pool)
+    .await
+    .expect("continuous wait history after re-park");
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0].0, 1);
+    assert_eq!(history[0].1, "run_wait_condition_baseline.v1");
+    assert!(history[0].2.is_none());
+    assert!(history[0].3.is_some());
+    assert_eq!(history[1].0, 2);
+    assert_eq!(history[1].1, "run_wait_condition_deleted.v1");
+    assert!(history[1].2.is_some());
+    assert!(history[1].3.is_none());
+    assert_eq!(history[2].0, 3);
+    assert_eq!(history[2].1, "run_wait_condition_changed.v1");
+    assert!(history[2].2.is_none());
+    assert_eq!(
+        history[2].3.as_ref().map(|value| &value.0),
+        Some(&projected.0)
+    );
+
+    assert_eq!(
+        poll_once(&pool, &PredicateVerdict::Satisfied, Utc::now()).await,
+        vec![WaitDecision::Resume]
+    );
+    assert_eq!(run_status(&pool, run_id).await, "running");
+    assert!(
+        poll_once(&pool, &PredicateVerdict::Satisfied, Utc::now())
+            .await
+            .is_empty(),
+        "the second resumed condition must not linger"
+    );
+
+    let resumed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_execution_events WHERE run_id=$1 AND phase=$2",
+    )
+    .bind(run_id)
+    .bind(PHASE_RESUMED)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(resumed, 2);
+    let (snapshot, replay_version, replay_deleted): (Option<sqlx::types::Json<Value>>, i64, bool) =
+        sqlx::query_as(
+            "SELECT snapshot,aggregate_version,deleted FROM company_replay_wait_condition($1,$2)",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("replay second deletion");
+    assert!(snapshot.is_none());
+    assert_eq!(replay_version, 4);
+    assert!(replay_deleted);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_crash_between_park_and_resume_neither_double_resumes_nor_strands(pool: sqlx::PgPool) {
     // Crash injection: the run advances (a new owner appends an event) while
     // the condition sleeps. The replayed decision must decline rather than
@@ -221,7 +320,7 @@ async fn a_crash_between_park_and_resume_neither_double_resumes_nor_strands(pool
     assert_eq!(remaining, 0, "an abandoned condition must not strand");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_failing_predicate_reschedules_under_backoff_without_resuming(pool: sqlx::PgPool) {
     let (company_id, task_id) = seed(&pool, "poller-backoff").await;
     let run_id = start_run(&pool, company_id, task_id).await;
@@ -279,7 +378,7 @@ async fn a_failing_predicate_reschedules_under_backoff_without_resuming(pool: sq
     assert_eq!(count, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn passing_the_deadline_ends_the_run_with_a_distinct_error_code(pool: sqlx::PgPool) {
     let (company_id, task_id) = seed(&pool, "poller-deadline").await;
     let run_id = start_run(&pool, company_id, task_id).await;
@@ -315,7 +414,7 @@ async fn passing_the_deadline_ends_the_run_with_a_distinct_error_code(pool: sqlx
     assert_eq!(code.as_deref(), Some(WAIT_DEADLINE_EXPIRED_CODE));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn expired_wait_frame_lookup_needs_only_runtime_select_privilege(pool: sqlx::PgPool) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL ROLE hsm_company_runtime")
@@ -337,7 +436,7 @@ async fn expired_wait_frame_lookup_needs_only_runtime_select_privilege(pool: sql
     tx.rollback().await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn only_a_running_run_can_be_parked(pool: sqlx::PgPool) {
     // Fails closed: a run that is not running has no slot to release, and
     // forcing it into 'deferred' from an unknown state could park a settling
@@ -364,7 +463,7 @@ async fn only_a_running_run_can_be_parked(pool: sqlx::PgPool) {
     assert_eq!(run_status(&pool, run_id).await, "error");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn settlement_pending_rejects_sensor_event_without_event_or_sequence_side_effect(
     pool: sqlx::PgPool,
 ) {
@@ -405,7 +504,7 @@ async fn settlement_pending_rejects_sensor_event_without_event_or_sequence_side_
     assert_eq!(state, (0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_task_state_sensor_resumes_only_once_the_task_reaches_the_state(pool: sqlx::PgPool) {
     // End-to-end through poll_tick: real evaluation against the ledger, not an
     // injected verdict. The run must stay parked until the watched task
@@ -455,7 +554,7 @@ async fn a_task_state_sensor_resumes_only_once_the_task_reaches_the_state(pool: 
     assert_eq!(run_status(&pool, run_id).await, "running");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_predicate_with_no_evaluator_in_this_lane_fails_closed(pool: sqlx::PgPool) {
     // http_probe needs egress policy this lane does not own. It must reschedule
     // as unevaluable, never resume on a permissive default.
@@ -489,7 +588,7 @@ async fn a_predicate_with_no_evaluator_in_this_lane_fails_closed(pool: sqlx::PgP
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_probe_host_outside_the_egress_allowlist_is_refused(pool: sqlx::PgPool) {
     // The probe evaluator authorizes against the company's EXISTING web-run
     // egress allowlist. With no policy row configured the default is deny, so
@@ -559,7 +658,7 @@ async fn a_probe_host_outside_the_egress_allowlist_is_refused(pool: sqlx::PgPool
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_parked_run_is_not_double_dispatched_and_its_task_is_not_reaped(pool: sqlx::PgPool) {
     // Two guards in http_api.rs ask "does this task already have a live run?"
     // by testing status='running'. A parked run is live but not running, so
@@ -610,7 +709,7 @@ async fn a_parked_run_is_not_double_dispatched_and_its_task_is_not_reaped(pool: 
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_workspace_artifact_sensor_sees_the_file_and_refuses_a_symlink_escape(
     pool: sqlx::PgPool,
 ) {
@@ -756,7 +855,7 @@ async fn probe_verdict(
     verdict
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn the_probe_transport_resolves_status_against_a_real_endpoint(pool: sqlx::PgPool) {
     let (company_id, task_id) = seed(&pool, "poller-probe-transport").await;
     sqlx::query(
@@ -817,7 +916,7 @@ async fn the_probe_transport_resolves_status_against_a_real_endpoint(pool: sqlx:
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_park_request_cannot_reach_another_agents_or_another_tenants_run(pool: sqlx::PgPool) {
     // The security property behind park_own_run_tx. A company tool receives
     // run_id as a caller-supplied parameter, so without this binding any agent
@@ -901,7 +1000,7 @@ async fn a_park_request_cannot_reach_another_agents_or_another_tenants_run(pool:
     let _ = task_b;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn the_owner_park_to_poller_resume_seam_holds_end_to_end(pool: sqlx::PgPool) {
     // Each layer is tested in isolation above; this covers the SEAM between
     // them, which is where a park that an owner requested could fail to be
@@ -1004,7 +1103,7 @@ async fn park_operator_hold(
     parked
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unavailable_operator_pause_is_refused_receipted_and_non_mutating(pool: sqlx::PgPool) {
     use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
     use axum::extract::{Extension, Path, State};
@@ -1097,7 +1196,7 @@ async fn poll_evaluated(pool: &sqlx::PgPool, now: DateTime<Utc>) -> Vec<WaitDeci
     decisions
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_operator_hold_parks_until_released_then_resumes_through_the_poller(pool: sqlx::PgPool) {
     let (company_id, task_id) = seed(&pool, "poller-hold").await;
     let run_id = start_run(&pool, company_id, task_id).await;
@@ -1159,7 +1258,7 @@ async fn an_operator_hold_parks_until_released_then_resumes_through_the_poller(p
     assert_eq!(payload["hold"]["reason"], json!("hold for review"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_expired_operator_hold_resumes_instead_of_failing(pool: sqlx::PgPool) {
     let (company_id, task_id) = seed(&pool, "poller-hold-expiry").await;
     let run_id = start_run(&pool, company_id, task_id).await;

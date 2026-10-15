@@ -1,0 +1,24 @@
+import { officialEntries } from './official-fixture.mjs';
+import assert from 'node:assert/strict';
+import { composeVerdict } from '../verify.mjs';
+import { composeStocks } from '../stocks.mjs';
+const token = '0x' + 'a'.repeat(40);
+const metadata = { resolved: true, symbol: 'AMC', name: 'AMC • Robinhood Token', decimals: 18 };
+const equity = { equity: true, ui_multiplier_text: '1', oracle_paused: false };
+const spoof = composeVerdict({ token, metadata, equity, feed: { name: 'AMC / USD', proxy: '0xfeed' }, oracle: { usd_approx: 3 } });
+assert.notEqual(spoof.verdict, 'verified-equity', 'a copycat interface and matching ticker/feed cannot authenticate an issuer');
+assert.equal(spoof.price.oracle, null, 'a ticker match cannot attach an issuer oracle to an unauthenticated contract');
+const legacy = composeStocks({ issuers: [{ address: token, ...metadata, proved_at: 1 }], metadata: new Map([[token, metadata]]), equity: new Map([[token, equity]]) });
+assert.equal(legacy.rows.length, 0, 'legacy interface-proven records must not retain verified admission');
+assert.equal(legacy.candidates[0].token, token, 'legacy observations remain inspectable as candidates');
+assert.equal(legacy.coverage.verified_contracts, 0);
+console.log('issuer authentication: copycat interface/feed and legacy records fail closed');
+
+const testimony = officialEntries([{address:token,symbol:'AMC',name:'AMC',decimals:18}])[0];
+assert.equal(composeVerdict({token, metadata, issuer:testimony}).verdict, 'verified-equity', 'official identity does not require a working oracle or compatible interface');
+assert.notEqual(composeVerdict({token:'0x'+'b'.repeat(40),metadata,equity,issuer:testimony}).verdict,'verified-equity','official testimony for one address cannot authenticate another');
+assert.notEqual(composeVerdict({token,metadata,equity,issuer:{...testimony,chain_id:1}}).verdict,'verified-equity','same address on a different chain is not membership');
+assert.notEqual(composeVerdict({token,metadata,equity,issuer:{...testimony,fetched_at:1}}).verdict,'verified-equity','expired testimony cannot authenticate');
+const admitted = composeStocks({authenticatedIssuers:[testimony],metadata:new Map([[token,metadata]])});
+assert.equal(admitted.rows[0].token,token,'officially listed contracts appear even without observed trades');
+assert.equal(admitted.rows[0].trade_price_usd,null,'official identity does not create a price');

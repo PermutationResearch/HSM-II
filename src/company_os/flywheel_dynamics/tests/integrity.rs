@@ -98,7 +98,7 @@ async fn complete_bead(
         .execute(pool).await.unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concentration_normalizes_agent_case_and_uses_selected_slates_for_skill_share(
     pool: PgPool,
 ) {
@@ -150,7 +150,7 @@ async fn concentration_normalizes_agent_case_and_uses_selected_slates_for_skill_
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn generic_completions_remain_censored_across_handoffs_beads_and_repeated_decisions(
     pool: PgPool,
 ) {
@@ -233,7 +233,7 @@ async fn generic_completions_remain_censored_across_handoffs_beads_and_repeated_
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn report_sanitizes_database_failures(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('dynamics-db-error','Dynamics DB Error') RETURNING id",

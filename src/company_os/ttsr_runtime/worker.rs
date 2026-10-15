@@ -633,18 +633,32 @@ async fn run_execution(
                     }
                     Ok(Err(error)) => {
                         drop(execution);
-                        let _ = ledger.record_failure_text(
+                        if let Err(ledger_error) = ledger.record_failure_text(
                             &invocation,
                             "TTSR execution authority was lost before terminal settlement",
-                        ).await;
+                        ).await {
+                            tracing::warn!(
+                                target: "hsm_ttsr",
+                                session_id = %invocation.session_id,
+                                error = %ledger_error,
+                                "failed to record TTSR execution-authority-lost failure to ledger"
+                            );
+                        }
                         return Err(error);
                     }
                     Err(_) => {
                         drop(execution);
-                        let _ = ledger.record_failure_text(
+                        if let Err(ledger_error) = ledger.record_failure_text(
                             &invocation,
                             "TTSR execution heartbeat timed out before lease renewal",
-                        ).await;
+                        ).await {
+                            tracing::warn!(
+                                target: "hsm_ttsr",
+                                session_id = %invocation.session_id,
+                                error = %ledger_error,
+                                "failed to record TTSR heartbeat-timeout failure to ledger"
+                            );
+                        }
                         return Err("TTSR execution heartbeat timed out".to_owned());
                     }
                 }

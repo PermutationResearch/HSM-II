@@ -32,6 +32,15 @@ into it and are not written as business truth.
 - An approval is never granted in the desktop. When policy requires one, the app
   shows **Authorization required** with the options **Review in Company OS** and
   **Cancel governed work**. The signed decision returns through Company OS.
+- A governed tool call that needs approval is never granted in the desktop. The
+  app shows **Authorization required** with the options **Review in Company OS**
+  and **Cancel governed work**. The signed decision returns through Company OS.
+- Two decisions are made natively, each with a two-step confirm and decided by
+  Company OS, which checks the person's authority in the same request: workflow
+  approvals (digest-bound, offered only when the server says this channel may
+  decide) and living-world proposals on the **World** page (owner or admin; a
+  state-writing proposal written by a person needs someone else to accept it).
+  See [LIVING_WORLD_INTEGRATION.md](LIVING_WORLD_INTEGRATION.md).
 - Sessions and their local records survive an app restart. Company OS remains
   the record for company tasks, approvals, evidence, and outcomes.
 - If the app stops safely with **Authorization required**, ask the Company OS
@@ -64,6 +73,39 @@ exists. [Start here](./COMPANY_OS_START_HERE.md) describes the desktop as a nati
 preview, "not a verified public App Store or notarized-download release". The
 release evidence procedure is in
 [Desktop release runbook](./DESKTOP_RELEASE_RUNBOOK.md).
+
+### Release blockers (2026-10-07 review)
+
+Until each of these is fixed and proven on a clean machine, do not describe the
+desktop as working out of the box:
+
+- **Packaged (Docker) install cannot connect.** The installer keeps the API
+  bearer only in `~/.hsm-ii/.env`. It writes neither the bearer nor the
+  run-capability verifying key to the desktop's credentials home, and the
+  compose stack configures no run-capability signing key. Console device
+  enrolment outside macOS is development-only.
+- **No release signing key is pinned yet.** On the desktop branch, the updater
+  refuses unsigned manifests, unverified releases, artifacts without a sha256,
+  and non-HTTPS feeds. Release builds trust no key until the CI-custody key is
+  pinned, so a release build cannot update at all until then.
+- **Server identity needs a matching server.** On the desktop branch, no
+  credential is sent until the host signs a nonce at
+  `GET /api/company/host-proof` with its run-capability key. Cleartext bases
+  other than loopback are refused, and credentialed clients never follow
+  redirects. A server without this route fails the check; the route ships on
+  this branch.
+- **Credentials are plain files with full authority.** The person's credentials
+  are plain mode-600 files, and one RPC token file guards the local engine. Any
+  same-user agent can read that token and act as the person, including
+  answering permission prompts. On the desktop branch, children no longer
+  inherit credential environment variables, and the device relay refuses
+  Company OS, terminal and project-action methods. Keychain storage, a UI-only
+  decision capability and agent sandboxing are still open.
+
+The source-checkout connect path (one credentials home, desktop-agent run
+admission, recovery messages that say what is actually wrong) is fixed on the
+desktop's `claude/nifty-lamport-bnjuci` branch. A live connection has not been
+verified yet. See the fork's `COMPANY_OS_FORK.md` → "Connecting to a company".
 
 ### Run it from a source checkout
 
@@ -120,6 +162,14 @@ Home opens on "What needs you today?" with the tabs **Today**, **Bots**,
   **Sessions**, and **Tasks**. Chatting with a bot opens a durable local 1:1
   chat. In group rooms, each visible agent reply comes from a Company OS task run
   for that room member.
+  **Sessions**, and **Tasks**. Chatting with a bot currently opens a local 1:1
+  model chat that writes no Company OS history. The server side now offers the
+  durable path: a governed AgentChat turn on the person's thread with that bot
+  (`/agent-chat` with `companion_agent_id`), remembered through the company's
+  conversation memory. The desktop client still has to switch to it. In group
+  rooms, each visible agent reply comes from a Company OS task run for that room
+  member, which reads the room's memory. See
+  [CHAT_MEMORY.md](CHAT_MEMORY.md#desktop-client-contract).
 - **Beads** and **Traces** show the task graph and the tenant-scoped trace
   explorer (flight-recorder table, span drill-down, and fleet questions).
 

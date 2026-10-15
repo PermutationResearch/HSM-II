@@ -237,10 +237,12 @@ pub fn router() -> Router<ConsoleState> {
 async fn list_conditions(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let rows: Vec<(String, String, Option<String>, Option<i64>, String, bool)> = sqlx::query_as(
         r#"SELECT condition_key, reason, source, min_streak, action, armed
              FROM company_ccir_conditions
@@ -510,7 +512,7 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn armed_ccir_trips_raises_posture_and_receipts(pool: PgPool) {
         let company_id = seed_company(&pool, "ccir-trip-lockdown").await;
         arm_directly(
@@ -568,7 +570,7 @@ mod tests {
         assert_eq!(again[0].posture_change, None);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn advise_trips_receipt_without_touching_posture(pool: PgPool) {
         let company_id = seed_company(&pool, "ccir-advise").await;
         arm_directly(
@@ -598,7 +600,7 @@ mod tests {
         assert_eq!(posture_level(&pool, company_id).await, None);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn disarmed_condition_never_trips(pool: PgPool) {
         let company_id = seed_company(&pool, "ccir-disarmed").await;
         arm_directly(
@@ -622,7 +624,7 @@ mod tests {
         assert_eq!(posture_level(&pool, company_id).await, None);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn ungoverned_arm_and_ingest_are_refused(pool: PgPool) {
         use axum::body::{to_bytes, Body};
         use axum::http::{Method, Request};
@@ -654,8 +656,7 @@ mod tests {
                 streak_envelope(3).to_json(),
             ),
         ] {
-            let response = router()
-                .with_state(state.clone())
+            let response = crate::console::console_router(state.clone())
                 .oneshot(
                     Request::builder()
                         .method(method)

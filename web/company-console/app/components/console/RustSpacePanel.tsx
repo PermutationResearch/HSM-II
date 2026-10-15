@@ -28,6 +28,9 @@ function formatBytes(value: number | null | undefined): string {
   return `${amount.toFixed(amount >= 10 ? 1 : 2)} ${units[unit]}`;
 }
 
+const RUST_SPACE_FORBIDDEN =
+  "Only a company owner or admin, or the host operator, can view this host’s Rust storage.";
+
 function useRustSpace(apiBase: string, companyId: string | null) {
   return useQuery({
     queryKey: ["hsm", "runtime", "rust-space", apiBase, companyId],
@@ -36,6 +39,9 @@ function useRustSpace(apiBase: string, companyId: string | null) {
         `${apiBase}/api/company/companies/${companyId}/runtime/rust-space`,
         { cache: "no-store" },
       );
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(RUST_SPACE_FORBIDDEN);
+      }
       if (!response.ok) throw new Error(`Rust space inventory ${response.status}`);
       return parseRustSpaceReport(await readInventoryResponse(response));
     },
@@ -47,7 +53,7 @@ function useRustSpace(apiBase: string, companyId: string | null) {
 export function RustSpacePanel() {
   const { companyId } = useWorkspace();
   const apiBase = getConsoleApiBase();
-  const { data, isLoading, isError, refetch, isFetching } = useRustSpace(apiBase, companyId);
+  const { data, error, isLoading, isError, refetch, isFetching } = useRustSpace(apiBase, companyId);
   const [reviewedAt, setReviewedAt] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
@@ -67,7 +73,11 @@ export function RustSpacePanel() {
   if (isError || !data) {
     return (
       <section className="space-y-3 py-4">
-        <p className="text-sm text-destructive">Could not load the Rust storage inventory.</p>
+        <p className="text-sm text-destructive">
+          {error instanceof Error && error.message === RUST_SPACE_FORBIDDEN
+            ? RUST_SPACE_FORBIDDEN
+            : "Could not load the Rust storage inventory."}
+        </p>
         <button type="button" onClick={() => void refetch()} className="text-sm underline underline-offset-4">
           Try again
         </button>
@@ -159,7 +169,8 @@ export function RustSpacePanel() {
         {data.cleanup.available ? (
           <div className="mt-3 max-w-3xl space-y-3">
             <p className="text-sm text-muted-foreground">
-              Cargo reports about <span className="font-mono text-foreground">{formatBytes(data.cleanup.estimated_bytes)}</span> in this workspace’s target directory.
+              This workspace’s target directory uses {data.cleanup.estimate === "lower_bound" ? "at least " : "about "}
+              <span className="font-mono text-foreground">{formatBytes(data.cleanup.estimated_bytes)}</span> by Company OS’s own scan.
               `cargo clean` removes generated build artifacts; it keeps source files, downloaded crates, and Rust toolchains.
             </p>
             {!isReviewed ? (

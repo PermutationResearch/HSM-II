@@ -331,6 +331,9 @@ async fn dispatch_inner(
             check_candidate(&program, &checks)?;
             let state =
                 candidate_state(&program, world.as_ref(), initial_state, migration.as_ref())?;
+            if let Some(previous) = &world {
+                application_workflows::validate_workflows(&program, &previous.workflows)?;
+            }
             return Ok(
                 json!({"accepted":true,"checksPassed":checks.len(),"candidateState":state,"valueVersion":expected_version,"mutated":false}),
             );

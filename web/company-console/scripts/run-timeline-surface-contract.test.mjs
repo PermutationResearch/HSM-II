@@ -12,6 +12,7 @@ function read(path) {
 const CHART = "app/components/console/RunTimelineChart.tsx";
 const RUN_DETAIL = "app/components/console/RunStoryEvidenceRail.tsx";
 const RUNS_INDEX = "app/workspace/runs/page.tsx";
+const RUNS_EXPLORER = "app/components/workspace/VerifiedRunExplorer.tsx";
 
 /**
  * Surface contract for the time-proportional run views
@@ -106,8 +107,10 @@ test("the run story evidence rail renders the Gantt and discloses server truncat
 });
 
 test("the runs index renders the cross-run grid with its own degraded state", () => {
+  // 2b9b1323 moved the index body into VerifiedRunExplorer: the page owns the
+  // loading/degraded/unscoped states, the explorer owns the cross-run grid.
   const source = read(RUNS_INDEX);
-  const explorer = read("app/components/workspace/VerifiedRunExplorer.tsx");
+  const explorer = read(RUNS_EXPLORER);
   const states = /runsQuery\.isLoading \?([\s\S]*?)\) : runsQuery\.error \?([\s\S]*?)\) : !companySlug/.exec(source);
 
   assert.match(source, /import \{ VerifiedRunExplorer \}/);

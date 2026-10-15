@@ -87,6 +87,10 @@ struct StorySnapshotRow {
     artifact_total: i64,
     bead_correlations: SqlxJson<Value>,
     bead_total: i64,
+    /// Governed tool effects bound to this run, each with its governance
+    /// receipts (review R11).
+    effects: SqlxJson<Value>,
+    effect_total: i64,
     terminal_run_receipts: SqlxJson<Value>,
     quality_verdict: Option<SqlxJson<Value>>,
 }
@@ -206,6 +210,45 @@ struct TrustVerdict {
     execution_integrity: TrustAxis,
     outcome_quality: TrustAxis,
     recommendation: &'static str,
+    quality_evidence: QualityEvidenceBinding,
+}
+
+/// Recorded evidence provenance; verification comes from the database snapshot,
+/// never from a client clock or a newly invented evaluation timestamp.
+#[derive(Debug, Serialize)]
+struct QualityEvidenceBinding {
+    evaluated_at: Option<String>,
+    expires_at: Option<String>,
+    eval_run_id: Option<String>,
+    scorer_version: Option<String>,
+    dataset_content_hash: Option<String>,
+    instrument_verified: Option<bool>,
+    freshness_verified: Option<bool>,
+}
+
+fn quality_evidence_binding(verdict: Option<&Value>) -> QualityEvidenceBinding {
+    let payload = verdict.and_then(|value| value.get("payload"));
+    let instrument = payload.and_then(|value| value.get("instrument"));
+    let text = |value: Option<&Value>, key: &str| {
+        value
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+    };
+    QualityEvidenceBinding {
+        evaluated_at: text(payload, "evaluated_at"),
+        expires_at: text(payload, "expires_at"),
+        eval_run_id: text(instrument, "eval_run_id"),
+        scorer_version: text(instrument, "scorer_version"),
+        dataset_content_hash: text(instrument, "dataset_content_hash"),
+        instrument_verified: verdict
+            .and_then(|value| value.get("instrument_verified"))
+            .and_then(Value::as_bool),
+        freshness_verified: verdict
+            .and_then(|value| value.get("freshness_verified"))
+            .and_then(Value::as_bool),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -605,7 +648,11 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
                             'status',branch_frame.status,'parent_frame_id',branch_frame.parent_frame_id,
                             'iteration_index',branch_frame.iteration_index,
                             'composition_child_index',branch_frame.composition_child_index,
-                            'output_digest',CASE WHEN run.status='settlement_pending'
+                            'output_digest',CASE WHEN EXISTS(
+                                SELECT 1 FROM agent_runs branch_frame_run
+                                 WHERE branch_frame_run.company_id=branch.company_id
+                                   AND branch_frame_run.id=branch.branch_run_id
+                                   AND branch_frame_run.status='settlement_pending')
                                 THEN NULL ELSE branch_frame.output_digest END)
                             ORDER BY branch_frame.node_order,branch_frame.attempt)
                           FROM company_workflow_frames branch_frame
@@ -749,7 +796,12 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
                                           AND terminal.run_id=branch_complete_run.id
                                           AND terminal.task_id=branch_complete_task.id
                                           AND terminal.receipt_kind='terminal_settled')),
-                            'artifacts',CASE WHEN run.status='settlement_pending' THEN '[]'::jsonb
+                            'artifacts',CASE WHEN EXISTS(
+                                SELECT 1 FROM agent_runs branch_artifact_run
+                                 WHERE branch_artifact_run.company_id=branch.company_id
+                                   AND branch_artifact_run.id=branch.branch_run_id
+                                   AND branch_artifact_run.status='settlement_pending')
+                              THEN '[]'::jsonb
                               ELSE COALESCE((SELECT jsonb_agg(jsonb_build_object(
                                 'id',branch_artifact.id,'artifact_type',branch_artifact.artifact_type,
                                 'content_type',branch_artifact.content_type,
@@ -811,6 +863,50 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        ) bounded_beads),'[]'::jsonb) AS bead_correlations,
        (SELECT count(*) FROM bead_task_correlations correlation
          WHERE correlation.company_id=$1 AND (correlation.run_id=$2 OR correlation.task_id=run.task_id)) AS bead_total,
+       -- Governed effects bound to this run (review R11). Since R10 the run is
+       -- the server-derived governed_effect.run_id, labelled by run_binding;
+       -- only rows prepared before that derivation fall back to the caller's
+       -- flow.run_id, and they are labelled caller_claimed_legacy.
+       COALESCE((SELECT jsonb_agg(value ORDER BY created_at, id) FROM (
+           SELECT jsonb_build_object(
+                    'execution_id',execution.id,
+                    'tool_key',execution.tool_key,
+                    'status',execution.status,
+                    'effect_class',execution.flow->'governed_effect'->>'effect_class',
+                    'input_digest',execution.flow->'governed_effect'->>'input_digest',
+                    'descriptor_digest',execution.flow->'governed_effect'->>'descriptor_digest',
+                    'settlement',execution.flow->'governed_effect'->>'state',
+                    'approval_request_id',execution.flow->'governed_effect'->'human_approval'->>'approval_request_id',
+                    'approved_by',execution.flow->'governed_effect'->'human_approval'->>'decided_by',
+                    'run_binding',COALESCE(execution.flow->'governed_effect'->>'run_binding','caller_claimed_legacy'),
+                    'idempotency_key',execution.idempotency_key,
+                    'created_at',execution.created_at,
+                    'updated_at',execution.updated_at,
+                    'receipts',COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                                   'id',receipt.id,'action',receipt.action,
+                                   'actor',receipt.actor,'created_at',receipt.created_at)
+                                   ORDER BY receipt.created_at,receipt.id)
+                              FROM governance_events receipt
+                             WHERE receipt.company_id=$1
+                               AND receipt.subject_type='tool_execution'
+                               AND receipt.subject_id=execution.id::text),'[]'::jsonb)
+                  ) AS value,
+                  execution.created_at,
+                  execution.id
+             FROM company_tool_executions execution
+            WHERE execution.company_id=$1
+              AND execution.flow->'governed_effect' IS NOT NULL
+              AND CASE WHEN execution.flow->'governed_effect'->'run_binding' IS NOT NULL
+                       THEN execution.flow->'governed_effect'->>'run_id'
+                       ELSE execution.flow->>'run_id' END = $2::text
+            ORDER BY execution.created_at, execution.id LIMIT $5
+       ) bounded_effects),'[]'::jsonb) AS effects,
+       (SELECT count(*) FROM company_tool_executions execution
+          WHERE execution.company_id=$1
+              AND execution.flow->'governed_effect' IS NOT NULL
+              AND CASE WHEN execution.flow->'governed_effect'->'run_binding' IS NOT NULL
+                       THEN execution.flow->'governed_effect'->>'run_id'
+                       ELSE execution.flow->>'run_id' END = $2::text) AS effect_total,
        COALESCE((SELECT jsonb_agg(value ORDER BY seq) FROM (
            SELECT jsonb_build_object(
                     'id',event.id,
@@ -1148,6 +1244,7 @@ fn build_trust_verdict(
         execution_integrity,
         outcome_quality,
         recommendation,
+        quality_evidence: quality_evidence_binding(quality_verdict),
     }
 }
 
@@ -1222,6 +1319,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
     let artifacts = json_array(row.artifacts.0);
     let spend_events = json_array(row.spend_events.0);
     let bead_correlations = json_array(row.bead_correlations.0);
+    let effects = json_array(row.effects.0);
     if settlement_pending {
         mask_pending_results(&mut frames, &mut events);
     }
@@ -1326,6 +1424,10 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
             "bead_correlations",
             window(bead_correlations.len(), RECEIPT_LIMIT, row.bead_total),
         ),
+        (
+            "effects",
+            window(effects.len(), RECEIPT_LIMIT, row.effect_total),
+        ),
     ]);
 
     let completeness = windows.clone();
@@ -1386,6 +1488,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
             "subagents":subagents,
             "artifacts":artifacts,
             "bead_correlations":bead_correlations,
+            "effects":effects,
         }),
         conclusions,
         claim_checks,
@@ -1889,6 +1992,8 @@ mod tests {
             artifact_total: 0,
             bead_correlations: SqlxJson(json!([])),
             bead_total: 0,
+            effects: SqlxJson(json!([])),
+            effect_total: 0,
             terminal_run_receipts: SqlxJson(json!([])),
             quality_verdict: None,
         }
@@ -2034,6 +2139,41 @@ mod tests {
         assert_eq!(
             mismatched.trust.outcome_quality.reason_codes,
             vec!["quality_instrument_revision_mismatch"]
+        );
+    }
+
+    #[test]
+    fn public_trust_binding_preserves_recorded_provenance_and_unknown_missing_evidence() {
+        let row = settled_snapshot("pass");
+        let recorded = row.quality_verdict.as_ref().unwrap().0["payload"].clone();
+        let story = serde_json::to_value(build_story(Uuid::new_v4(), row).unwrap()).unwrap();
+        let binding = &story["trust"]["quality_evidence"];
+        assert_eq!(binding["evaluated_at"], recorded["evaluated_at"]);
+        assert_eq!(binding["expires_at"], recorded["expires_at"]);
+        assert_eq!(
+            binding["eval_run_id"],
+            recorded["instrument"]["eval_run_id"]
+        );
+        assert_eq!(
+            binding["scorer_version"],
+            recorded["instrument"]["scorer_version"]
+        );
+        assert_eq!(
+            binding["dataset_content_hash"],
+            recorded["instrument"]["dataset_content_hash"]
+        );
+        assert_eq!(binding["instrument_verified"], json!(true));
+        assert_eq!(binding["freshness_verified"], json!(true));
+
+        let mut missing = settled_snapshot("pass");
+        missing.quality_verdict = None;
+        let missing = serde_json::to_value(build_story(Uuid::new_v4(), missing).unwrap()).unwrap();
+        assert!(missing["trust"]["quality_evidence"]["evaluated_at"].is_null());
+        assert!(missing["trust"]["quality_evidence"]["instrument_verified"].is_null());
+        assert!(missing["trust"]["quality_evidence"]["freshness_verified"].is_null());
+        assert_eq!(
+            missing["trust"]["outcome_quality"]["state"],
+            "not_evaluated"
         );
     }
 
@@ -2281,7 +2421,107 @@ mod tests {
         (company_id, task_id, run_id)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    /// Review R11: the run story did not join the governed effects a run
+    /// caused, so an operator could not follow a run to its external effects
+    /// and their approval/settlement receipts. The join uses the server-derived
+    /// run (R10), so a caller-chosen `flow.run_id` cannot attach an effect to
+    /// another run's story.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn run_story_joins_the_runs_governed_effects_and_their_receipts(pool: PgPool) {
+        let (company_id, _task_id, run_id) =
+            seed_company_task_run(&pool, "run-story-effects", "running").await;
+        let other_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,status) VALUES($1,'running') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let effect = |flow: Value, key: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    r#"INSERT INTO company_tool_executions(company_id,tool_key,status,args,flow,idempotency_key)
+                       VALUES($1,'gmail.send','success','{}'::jsonb,$2,$3) RETURNING id"#,
+                )
+                .bind(company_id)
+                .bind(SqlxJson(flow))
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let governed = |stored_run: Uuid, bound_run: Uuid| {
+            json!({
+                "run_id": stored_run,
+                "governed_effect": {
+                    "state": "committed",
+                    "effect_class": "external_mutation",
+                    "input_digest": "sha256:input",
+                    "descriptor_digest": "sha256:descriptor",
+                    "human_approval": {"approval_request_id": Uuid::new_v4(), "decided_by": "operator:alice"},
+                    "run_id": bound_run,
+                    "run_binding": "agent_live_run"
+                }
+            })
+        };
+        let execution_id = effect(governed(run_id, run_id), "story-effect-1").await;
+        effect(governed(other_run, other_run), "story-effect-other").await;
+        // A bound effect whose top-level flow.run_id names this run is still
+        // joined by its server-derived run, which is another one.
+        effect(governed(run_id, other_run), "story-effect-forged").await;
+        // A pre-R10 row has only the caller's flow.run_id.
+        let legacy_id = effect(
+            json!({
+                "run_id": run_id,
+                "governed_effect": {"state": "committed", "effect_class": "external_mutation"}
+            }),
+            "story-effect-legacy",
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity) VALUES($1,'mail-agent','authored_tool_effect_prepared','tool_execution',$2,'{}'::jsonb,'info')",
+        )
+        .bind(company_id)
+        .bind(execution_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let snapshot = load_story_snapshot(&mut tx, company_id, run_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let story = build_story(company_id, snapshot).unwrap();
+        let effects = story.receipts["effects"]
+            .as_array()
+            .expect("effects section");
+        assert_eq!(effects.len(), 2, "only this run's effects: {effects:?}");
+        let bound = effects
+            .iter()
+            .find(|effect| effect["execution_id"] == json!(execution_id))
+            .expect("the bound effect is joined");
+        assert_eq!(bound["effect_class"], "external_mutation");
+        assert_eq!(bound["settlement"], "committed");
+        assert_eq!(bound["approved_by"], "operator:alice");
+        assert_eq!(bound["run_binding"], "agent_live_run");
+        assert_eq!(
+            bound["receipts"][0]["action"], "authored_tool_effect_prepared",
+            "{effects:?}"
+        );
+        let legacy = effects
+            .iter()
+            .find(|effect| effect["execution_id"] == json!(legacy_id))
+            .expect("the legacy effect is joined");
+        assert_eq!(legacy["run_binding"], "caller_claimed_legacy");
+        assert_eq!(story.projection.windows["effects"].authoritative_total, 2);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn worker_usage_is_deduplicated_and_gateway_accounting_takes_precedence(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "run-story-vendor-usage", "running").await;
@@ -2336,7 +2576,7 @@ mod tests {
         assert_eq!(story.economics["usage"]["cache_usage_known_completions"], 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_query_joins_workflow_economics_and_exact_approval(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "run-story-workflow", "running").await;
@@ -2458,7 +2698,7 @@ mod tests {
             .any(|action| action.id == "decide_approval"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_query_projects_the_exact_git_commit_bound_to_the_run(pool: PgPool) {
         use crate::company_os::vcs_workspace_ledger::{
             begin_vcs_workspace_intent, complete_vcs_workspace_intent, record_vcs_rewind_point,
@@ -2575,7 +2815,7 @@ mod tests {
         assert_eq!(story.receipts["rewind_points"][0]["backend"], "git");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_query_refuses_cross_company_and_masks_bounded_pending_events(pool: PgPool) {
         let (company_id, task_id, run_id) =
             seed_company_task_run(&pool, "run-story-pending", "settlement_pending").await;
@@ -2621,5 +2861,136 @@ mod tests {
         assert!(!story.run.terminal);
         assert!(story.run.summary.is_none());
         assert_ne!(company_id, other_company_id);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn fork_branch_masking_follows_the_branchs_own_run_status_not_the_parents(pool: PgPool) {
+        // Parent run is already settled; its own branch is still
+        // settlement_pending. Masking must key off the branch's run, so the
+        // branch's own pre-settlement output_digest and artifacts stay
+        // withheld even though the parent run is not pending.
+        let (company_id, _parent_task_id, parent_run_id) =
+            seed_company_task_run(&pool, "run-story-fork-mask", "success").await;
+        let branch_task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Branch task','in_progress',2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let branch_run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,summary,meta)
+               VALUES($1,$2,'settlement_pending','branch summary',
+                      '{"verified_run_status":"succeeded"}'::jsonb) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(branch_task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let definition_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_workflow_definitions(company_id,slug,created_by) VALUES($1,'fork-branch','test') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let version_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_workflow_definition_versions(
+                   company_id,definition_id,version,source_text,source_hash,
+                   definition_hash,compiled_ir,created_by
+               ) VALUES($1,$2,1,'source',$3,$4,$5,'test') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(definition_id)
+        .bind(format!("sha256:{}", "a".repeat(64)))
+        .bind(format!("sha256:{}", "b".repeat(64)))
+        .bind(SqlxJson(json!({
+            "schema":"hsm.company_os.workflow_definition.v2",
+            "name":"Fork branch",
+            "version":1,
+            "root":{"kind":"sequence","id":"root","children":[]}
+        })))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_workflow_frames(
+                   company_id,workflow_run_id,workflow_task_id,workflow_definition_id,
+                   workflow_definition_version_id,definition_version,definition_hash,
+                   node_id,node_kind,node_order,attempt,status,output_digest
+               ) VALUES($1,$2,$3,$4,$5,1,$6,'implement','task',0,1,'succeeded',$7)"#,
+        )
+        .bind(company_id)
+        .bind(branch_run_id)
+        .bind(branch_task_id)
+        .bind(definition_id)
+        .bind(version_id)
+        .bind(format!("sha256:{}", "b".repeat(64)))
+        .bind(format!("sha256:{}", "c".repeat(64)))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_blob_artifacts(
+                   company_id,artifact_type,fil_one_bucket,fil_one_key,byte_size,content_type,run_id
+               ) VALUES($1,'result','bucket','branch-artifact-key',12,'text/plain',$2)"#,
+        )
+        .bind(company_id)
+        .bind(branch_run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let fork_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_os_run_forks(company_id,parent_run_id,fork_point_sequence,created_by) VALUES($1,$2,0,'test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(parent_run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let branch_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_os_run_fork_branches(
+                   company_id,fork_id,label,workspace_slug,budget_scope,state
+               ) VALUES($1,$2,'branch-a','workspace-fork-branch-a','budget-fork-branch-a','executing') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(fork_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        crate::company_os::run_fork::bind_branch_run(
+            &pool,
+            company_id,
+            branch_id,
+            branch_run_id,
+            "test",
+        )
+        .await
+        .unwrap();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let snapshot = load_story_snapshot(&mut tx, company_id, parent_run_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let story = build_story(company_id, snapshot).unwrap();
+
+        let branch = &story.receipts["forks"][0]["branches"][0];
+        assert!(
+            branch["branch_frames"][0]["output_digest"].is_null(),
+            "branch is settlement_pending, so its own output_digest must stay withheld \
+             even though the parent run ({parent_run_id}) already settled: {branch:?}"
+        );
+        assert_eq!(
+            branch["evidence_pack"]["artifacts"],
+            json!([]),
+            "branch is settlement_pending, so its own artifacts must stay withheld \
+             even though the parent run already settled: {branch:?}"
+        );
     }
 }

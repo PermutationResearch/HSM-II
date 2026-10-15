@@ -7,7 +7,7 @@ use super::*;
 /// separate `company_os:assignments` delegation the plain worker below
 /// needs, because `assignment_mutation_guard_tx`'s owner/admin bypass
 /// excludes model-backed agents.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_model_backed_admin_cannot_bypass_assignment_delegation(pool: PgPool) {
     let (company_id, _) = test_company_and_task(&pool, "model-admin-assignment-scope").await;
     let headers = governed_task_headers(&pool, company_id, "model-admin").await;
@@ -60,7 +60,7 @@ async fn a_model_backed_admin_cannot_bypass_assignment_delegation(pool: PgPool) 
     assert_eq!(created.1["task"]["checked_out_by"], "model-admin");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn task_scope_alone_cannot_assign_work(pool: PgPool) {
     let (company_id, _) = test_company_and_task(&pool, "assignment-scope-required").await;
     let headers = governed_task_headers(&pool, company_id, "manager").await;
@@ -113,7 +113,7 @@ async fn task_scope_alone_cannot_assign_work(pool: PgPool) {
 
 /// The desktop-worker chart exemption is narrow: an ordinary agent holding the
 /// assignment grant is still bounded by its own subtree.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn assignment_grant_does_not_lift_the_chart_bound_for_ordinary_agents(pool: PgPool) {
     let (company_id, _) = test_company_and_task(&pool, "assignment-chart-bound").await;
     let headers = governed_task_headers(&pool, company_id, "manager").await;

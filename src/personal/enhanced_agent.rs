@@ -213,10 +213,6 @@ fn model_routing_enabled() -> bool {
         .unwrap_or(true)
 }
 
-fn approx_tokens_from_chars(chars: usize) -> usize {
-    chars.div_ceil(4)
-}
-
 fn llm_turn0_max_attempts() -> u32 {
     let from_env = std::env::var("HSM_LLM_TURN0_RETRIES")
         .ok()
@@ -540,10 +536,13 @@ fn build_visible_tool_lines(
     let is_company_os = prompt.contains("## Your execution identity");
     let excluded_for_company_os: &[&str] = &[
         "rlm_process",
-        "rlm_query",
+        "rlm_trajectory",
         "morphogenesis",
         "email_draft",
         "council_deliberate",
+        "browser_use_run",
+        "browser_navigate",
+        "browser_wait",
     ];
 
     for scored in &ranked_tools {
@@ -1224,12 +1223,14 @@ impl EnhancedPersonalAgent {
         }) else {
             return;
         };
-        let _ = crate::personal::ops_config::record_heartbeat_tick(
+        if let Err(e) = crate::personal::ops_config::record_heartbeat_tick(
             &self.base_path,
             &cfg,
             status,
             message,
-        );
+        ) {
+            warn!(target: "hsm_heartbeat", "failed to persist heartbeat status ({status}): {e}");
+        }
     }
 
     fn memory_journal_enabled(&self) -> bool {
@@ -1334,12 +1335,12 @@ impl EnhancedPersonalAgent {
     }
 
     /// Markdown block from [`BusinessPack`] + active persona (`HSM_BUSINESS_PERSONA` or config).
-    fn business_prompt_addon(&self) -> String {
-        self.business_prompt_addon_for_persona(None)
+    async fn business_prompt_addon(&self) -> String {
+        self.business_prompt_addon_for_persona(None).await
     }
 
     /// Same as [`Self::business_prompt_addon`], with optional per-turn persona from the prompt router.
-    fn business_prompt_addon_for_persona(&self, persona_override: Option<&str>) -> String {
+    async fn business_prompt_addon_for_persona(&self, persona_override: Option<&str>) -> String {
         let persona = persona_override
             .map(|s| s.to_string())
             .or_else(|| {
@@ -1363,7 +1364,7 @@ impl EnhancedPersonalAgent {
                 bound_file_paths = ?files,
                 "injecting business pack into prompt"
             );
-            return pack.render_prompt_addon(pid);
+            return pack.render_prompt_addon(pid).await;
         }
         String::new()
     }
@@ -1415,7 +1416,7 @@ impl EnhancedPersonalAgent {
             - Do **not** output JSON, code blocks containing only `{{...}}`, or `tool` / `read_file` calls — you cannot run tools here; MEMORY.md context is already in the system prompt when configured.\n",
             self.living_prompt.render(),
             self.persistent_memory_addon(),
-            self.business_prompt_addon(),
+            self.business_prompt_addon().await,
         );
         let user = format!("--- Inbound message ---\n\n{inbound}\n\n---\nDraft my reply.");
         self.ensure_host_model_binding()?;
@@ -1452,7 +1453,7 @@ impl EnhancedPersonalAgent {
             "{}{}{}\n{}{}",
             self.living_prompt.render(),
             self.persistent_memory_addon(),
-            self.business_prompt_addon(),
+            self.business_prompt_addon().await,
             tools_help,
             "## Task\nDraft a professional email reply. Do not invent legal/financial facts; use tool output when you read messages or policies.\n"
         );
@@ -2117,8 +2118,8 @@ impl EnhancedPersonalAgent {
                     .record_promise(RecordPromiseParams {
                         promiser: agent_id,
                         beneficiary: None,
-                        task_key: msg.content[..msg.content.len().min(80)].to_string(),
-                        summary: response.content[..response.content.len().min(120)].to_string(),
+                        task_key: crate::text_boundary::prefix(&msg.content, 80).to_string(),
+                        summary: crate::text_boundary::prefix(&response.content, 120).to_string(),
                         sensitivity: DataSensitivity::Public,
                         promised_at: now_ts,
                         due_by: None,
@@ -2170,7 +2171,7 @@ impl EnhancedPersonalAgent {
                     "AutoContext: {} playbooks, {} hints matched for '{}'",
                     ac_ctx.playbooks.len(),
                     ac_ctx.hints.len(),
-                    &msg.content[..msg.content.len().min(50)]
+                    crate::text_boundary::prefix(&msg.content, 50)
                 );
             }
 
@@ -2184,7 +2185,7 @@ impl EnhancedPersonalAgent {
                 && self.agent_metrics.total_messages_processed > 0
                 && self.agent_metrics.total_messages_processed % 20 == 0
             {
-                let scenario = msg.content[..msg.content.len().min(100)].to_string();
+                let scenario = crate::text_boundary::prefix(&msg.content, 100).to_string();
                 match self
                     .autocontext
                     .tick(&scenario, &mut self.tool_registry, &self.llm)
@@ -2218,11 +2219,12 @@ impl EnhancedPersonalAgent {
                     coherence_delta: response.confidence - 0.5,
                 }
             };
-            let desc = msg.content[..msg.content.len().min(200)].to_string();
+            let desc = crate::text_boundary::prefix(&msg.content, 200).to_string();
             let (exp_l0, exp_l1) = crate::memory::derive_hierarchy(&desc);
             let exp = Experience {
                 id: self.world.experiences.len(),
                 description: desc,
+                skill_ids: response.skills_used.clone(),
                 context: format!(
                     "council={} skills={:?} confidence={:.2}",
                     response.council_used, response.skills_used, response.confidence
@@ -2589,7 +2591,7 @@ impl EnhancedPersonalAgent {
             .and_then(|s| s.parse().ok())
             .unwrap_or(10);
 
-        info!("Agent Loop: {}", &task[..task.len().min(80)]);
+        info!("Agent Loop: {}", crate::text_boundary::prefix(&task, 80));
         context.skills_accessed.push("hermes_agentic".to_string());
 
         // Build tool schema list for the system prompt
@@ -2603,8 +2605,9 @@ impl EnhancedPersonalAgent {
             ));
         }
         let tools_description = tool_lines.join("\n");
-        context.tool_prompt_tokens = approx_tokens_from_chars(tools_description.len());
-        context.skill_prompt_tokens = approx_tokens_from_chars(
+        let prompt_counter = crate::llm::token_counting::counter_for_model(self.llm.model());
+        context.tool_prompt_tokens = prompt_counter.count_text(&tools_description);
+        context.skill_prompt_tokens = prompt_counter.count_bytes(
             context
                 .skills_accessed
                 .iter()
@@ -2699,7 +2702,17 @@ impl EnhancedPersonalAgent {
                 harness_run: None,
                 idempotency_key: None,
             };
-            let _ = self.tool_registry.execute(call).await;
+            let result = self.tool_registry.execute(call).await;
+            if !result.output.success {
+                return Err(anyhow::anyhow!(
+                    "finalize_response failed for operator meta-intent shortcut: {}",
+                    result
+                        .output
+                        .error
+                        .as_deref()
+                        .unwrap_or("unspecified tool error")
+                ));
+            }
             tools_executed.push("finalize_response".to_string());
             let suffix = format!(
                 "\n\n---\n*Hermes: capability reply in {:.1}s*",
@@ -2725,7 +2738,17 @@ impl EnhancedPersonalAgent {
                 harness_run: None,
                 idempotency_key: None,
             };
-            let _ = self.tool_registry.execute(call).await;
+            let result = self.tool_registry.execute(call).await;
+            if !result.output.success {
+                return Err(anyhow::anyhow!(
+                    "finalize_response failed for collaborative-planning-intent shortcut: {}",
+                    result
+                        .output
+                        .error
+                        .as_deref()
+                        .unwrap_or("unspecified tool error")
+                ));
+            }
             tools_executed.push("finalize_response".to_string());
             let suffix = format!(
                 "\n\n---\n*Hermes: collaborative planning reply in {:.1}s*",
@@ -3972,7 +3995,7 @@ impl EnhancedPersonalAgent {
         // Build enriched prompt with RLM LivingPrompt context
         let enriched_prompt = self.living_prompt.render();
         let mem = self.persistent_memory_addon();
-        let biz = self.business_prompt_addon();
+        let biz = self.business_prompt_addon().await;
         let council_prompt = format!(
             "{}{}{}\n\n## Council Decision\nMode: {:?}\nOutcome: {}\nConfidence: {:.2}\nAgents: {:?}\n\nBased on the council's deliberation above, provide a helpful response to the user's query:\n{}",
             enriched_prompt,
@@ -4096,8 +4119,9 @@ impl EnhancedPersonalAgent {
             ));
         }
         let tools_description = tool_lines.join("\n");
-        context.tool_prompt_tokens = approx_tokens_from_chars(tools_description.len());
-        context.skill_prompt_tokens = approx_tokens_from_chars(
+        let prompt_counter = crate::llm::token_counting::counter_for_model(self.llm.model());
+        context.tool_prompt_tokens = prompt_counter.count_text(&tools_description);
+        context.skill_prompt_tokens = prompt_counter.count_bytes(
             context
                 .skills_accessed
                 .iter()
@@ -4187,7 +4211,9 @@ impl EnhancedPersonalAgent {
             .as_ref()
             .map(|r| r.route(&msg.content))
             .unwrap_or_default();
-        let biz = self.business_prompt_addon_for_persona(route_hit.persona_key.as_deref());
+        let biz = self
+            .business_prompt_addon_for_persona(route_hit.persona_key.as_deref())
+            .await;
 
         let mut prefetch_block = String::new();
         let prefetch_on = std::env::var("HSM_MEMORY_PREFETCH")
@@ -4269,9 +4295,11 @@ impl EnhancedPersonalAgent {
         // Generate response with tool-aware prompt
         let start = Instant::now();
         let tier_policy = crate::harness::TierPolicy::from_env();
+        let token_counter = crate::llm::token_counting::counter_for_model(self.llm.model());
         let tier_chat = crate::company_os::model_gateway::active_context_history_limits(
             &system_prompt,
             &msg.content,
+            token_counter.as_ref(),
         )
         .map_or_else(
             || tier_policy.clip_chat_pairs(&self.chat_history),
@@ -4280,6 +4308,7 @@ impl EnhancedPersonalAgent {
                     &self.chat_history,
                     token_budget,
                     min_recent_pairs,
+                    token_counter.as_ref(),
                 )
             },
         );

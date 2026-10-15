@@ -189,3 +189,33 @@ the company to that state.
   authority.
 - No environment variable can skip runtime-policy verification or activation
   evidence gates.
+
+## Observed rollout and manual restoration
+
+Activation freezes all enabled company kill criteria (one to 100), their explicit
+scorer revisions, metric/comparator/threshold/window, and the current dataset
+content hash in immutable version evidence. Policy and evidence content cannot
+be edited after version creation. Each version UUID identifies one activation
+generation. Current criterion edits apply only to future activations.
+
+`POST /api/company/companies/{company_id}/runtime-policy/versions/{version_id}/monitor`
+accepts `expected_candidate_digest` and `expected_baseline_digest`. It chooses
+latest persisted postactivation evaluation windows itself. Rows must explicitly
+bind `runtime_policy` / `rollout`, this generation UUID, candidate, baseline,
+and the frozen scorer. Missing outcomes, NULL metrics, incomplete windows or a
+changed dataset produce `unknown`. Complete consecutive breaches produce
+`firing`. Append-only observations retain actual run IDs, metric values and
+criterion revisions. Neither state changes live policy automatically.
+
+Restoration requires an authenticated human with the existing owner/admin
+permission-change authority, a nonempty `reason`, and exact
+`expected_candidate_digest` / `expected_baseline_digest`. The active response
+provides these fields and the version ID in `rollback_binding`; the console
+uses that binding automatically. Old unbound requests fail closed. Before
+restoring, the handler locks and recomputes the original baseline's content
+digest. Agent-owner authority, stale bindings and unavailable/altered baselines
+are refused with attributable governance receipts. Version content and rollout
+history remain intact.
+
+These lifecycle regressions exercise synthetic governed fixtures; they are not
+customer workload quality benchmarks or live provider conformance evidence.

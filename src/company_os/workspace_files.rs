@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
@@ -37,7 +38,9 @@ const WORKSPACE_MUTATION_LEASE_TTL_SECONDS: i64 = 15 * 60;
 const WORKSPACE_MUTATION_SUBJECT: &str = "workspace_path";
 type WorkspaceApiError = (StatusCode, Json<Value>);
 
-async fn authorize_workspace_mutation_tx(
+/// Principal + `SCOPE_WORKSPACE_FILES` governance check shared by workspace
+/// mutations and dev-session leases (`dev_session_leases`).
+pub(super) async fn authorize_workspace_mutation_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
@@ -537,7 +540,16 @@ async fn get_workspace_colgrep_status(
         return Err(no_db());
     };
     let _home = resolve_company_home(pool, company_id).await?;
-    Ok(Json(super::colgrep_bridge::workspace_search_status()))
+    let status = tokio::task::spawn_blocking(super::colgrep_bridge::workspace_search_status)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "workspace search status probe task failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "workspace search status probe failed" })),
+            )
+        })?;
+    Ok(Json(status))
 }
 
 async fn post_workspace_colgrep(
@@ -563,14 +575,27 @@ async fn post_workspace_colgrep(
     })?;
     match out {
         Ok(v) => Ok(Json(v)),
-        Err(e) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": e,
-                "backend": super::colgrep_bridge::workspace_search_backend_name(),
-                "available": super::colgrep_bridge::workspace_search_available()
-            })),
-        )),
+        Err(e) => {
+            let available = match tokio::task::spawn_blocking(
+                super::colgrep_bridge::workspace_search_available,
+            )
+            .await
+            {
+                Ok(available) => available,
+                Err(error) => {
+                    tracing::warn!(%error, "workspace search availability probe task failed");
+                    false
+                }
+            };
+            Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": e,
+                    "backend": super::colgrep_bridge::workspace_search_backend_name(),
+                    "available": available
+                })),
+            ))
+        }
     }
 }
 
@@ -881,12 +906,27 @@ async fn get_workspace_file_raw(
             Json(json!({ "error": format!("file larger than {MAX_RAW_BYTES} bytes") })),
         ));
     }
-    let bytes = std::fs::read(&file_abs).map_err(|e| {
+    let mut file = std::fs::File::open(&file_abs).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let mut bytes = Vec::with_capacity(MAX_READ_BYTES.min(meta.len() as usize));
+    Read::take(&mut file, MAX_READ_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    if bytes.len() > MAX_READ_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": format!("file larger than {MAX_READ_BYTES} bytes") })),
+        ));
+    }
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime_from_workspace_path(&file_abs))
@@ -954,18 +994,24 @@ async fn get_workspace_file(
             Json(json!({ "error": "not a file", "path": q.path })),
         ));
     }
+    let meta = std::fs::metadata(&file_abs).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if meta.len() > MAX_READ_BYTES as u64 {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": format!("file larger than {MAX_READ_BYTES} bytes") })),
+        ));
+    }
     let bytes = std::fs::read(&file_abs).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    if bytes.len() > MAX_READ_BYTES {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": format!("file larger than {MAX_READ_BYTES} bytes") })),
-        ));
-    }
     let path_disp = rel_display(&home_canon, &file_abs);
     match std::str::from_utf8(&bytes) {
         Ok(text) => Ok(Json(json!({
@@ -1246,7 +1292,11 @@ async fn post_trash_workspace_file(
         let flat = if flat.is_empty() {
             "unnamed".to_string()
         } else if flat.len() > 180 {
-            format!("{}…{}", &flat[..120], flat.len())
+            format!(
+                "{}…{}",
+                crate::text_boundary::prefix(&flat, 120),
+                flat.len()
+            )
         } else {
             flat
         };
@@ -1503,6 +1553,10 @@ async fn put_workspace_file(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        // Binary content (images, PDFs, etc.) arrives base64-encoded; it is
+        // intentionally not gated by MAX_WRITE_BYTES (sized for plain-text
+        // edits) and instead uses the larger MAX_UPLOAD_BYTES check below,
+        // matching the multipart upload endpoint's limit for binary payloads.
         base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|_| {
@@ -1976,7 +2030,7 @@ mod governance_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn enforced_workspace_put_requires_an_authenticated_principal(pool: PgPool) {
         let root =
             std::env::temp_dir().join(format!("hsm-workspace-governance-{}", Uuid::new_v4()));
@@ -2017,7 +2071,7 @@ mod governance_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn scoped_workspace_put_writes_system_governance_receipt(pool: PgPool) {
         assert!(
             known_scopes().contains(&"company_os:workspace_files"),
@@ -2116,7 +2170,7 @@ mod governance_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admitted_workspace_delete_transports_release_leases_and_receipt_verified_actor(
         pool: PgPool,
     ) {
@@ -2253,7 +2307,7 @@ mod governance_tests {
         assert_eq!((acquired, released, active), (3, 3, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admitted_workspace_mutation_family_releases_every_path_lease(pool: PgPool) {
         let home = tempfile::tempdir().expect("workspace root");
         let company_id: Uuid = sqlx::query_scalar(

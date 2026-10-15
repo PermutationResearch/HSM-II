@@ -15,6 +15,7 @@
 //   node main.mjs            # chat loop
 //   echo "fix the test" | node main.mjs   # one-shot from stdin
 
+import { worldCommand } from "./world.mjs";
 import { installFleetShortcut } from "./fleet-view.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createInterface } from "node:readline/promises";
@@ -24,7 +25,8 @@ import { exportSession, importSession, recoverImport } from "./transfer.mjs";
 
 async function runChat(config) {
   const session = await openNodeRuntime(config, BACKGROUND_CONTEXT, process.env, event => {
-    if (event.type === "failure") console.error(`companyos: summary failed, retrying: ${event.error.message}`);
+    if (event.type === "failure") console.error(`companyos: summary failed (attempt ${event.attempt}/${event.attempts}), retrying: ${event.error.message}`);
+    if (event.type === "fallback") console.error(`companyos: summary replaced by a bounded cut after repeated failures`);
     if (event.type === "waiting") console.error(`companyos: summarizing ${event.pending} line(s) of memory before answering…`);
   });
   const { root, memory } = session;
@@ -74,7 +76,7 @@ async function runChat(config) {
         if (t === "") continue;
         if (t === "/exit" || t === "/quit") break;
         if (t === "/help") {
-          console.log("/exit  quit · /agents  live fleet · /schedules  scheduled jobs · /memory  memory status · /view  what the agent sees · /help  this · anything else goes to the agent");
+          console.log("/exit  quit · /agents  live fleet · /schedules  scheduled jobs · /memory  memory status · /view  what the agent sees · /world  accepted living-world definitions (read-only) · /help  this · anything else goes to the agent");
           continue;
         }
         if (t === "/agents") {
@@ -83,6 +85,7 @@ async function runChat(config) {
         }
         if (t === "/schedules") { console.log(JSON.stringify(await session.scheduler.list(root.id, BACKGROUND_CONTEXT), null, 2)); continue; }
         if (t === "/memory") { console.log(memoryStatus()); continue; }
+        if (t === "/world") { console.log(await worldCommand({ settings: session.world })); continue; }
         if (t === "/view") { console.log(memory.render()); continue; }
         const settled = await submit(t);
         if (settled.status === "done") process.stdout.write("\n" + (settled.text.trim() || "(no text answer)") + "\n");

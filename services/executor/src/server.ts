@@ -84,6 +84,13 @@ import type {
   ToolSource,
 } from './types.js';
 import { PersistentPythonSessionRegistry, PythonSessionError } from './python-sessions.js';
+import {
+  runCapabilities,
+  runEvidenceRecord,
+  runScopedExecuteRequest,
+  type RunCapability,
+} from './run-capabilities.js';
+import type { ExecutorToolResultPayload } from './mcp-response.js';
 
 const PORT = parseInt(process.env['HSM_EXECUTOR_PORT'] ?? '3849', 10);
 const HOST = process.env['HSM_EXECUTOR_HOST'] ?? '127.0.0.1';
@@ -172,6 +179,7 @@ async function notifyElicitation(payload: unknown): Promise<void> {
 async function handleExecute(
   req: http.IncomingMessage,
   res: http.ServerResponse,
+  runCapability?: RunCapability,
 ): Promise<void> {
   const body = await readBody(req);
   let execReq: ExecuteRequest;
@@ -182,13 +190,42 @@ async function handleExecute(
     return;
   }
 
-  const result = await runExecutionWithEvidence(
-    execReq,
-    (scopedRequest, evidenceToken, terminalSignal, recordSandbox, recordCleanup) =>
-      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox, recordCleanup),
-    executionEvidence,
-    { terminalAbortSupported: sandboxSupportsHostTermination() },
-  );
+  if (runCapability) {
+    try {
+      execReq = runScopedExecuteRequest(execReq, runCapability);
+    } catch {
+      json(res, 400, { code: 'run_execution_contract', error: 'run execution accepts code only' });
+      return;
+    }
+  } else if (!execReq || typeof execReq.code !== 'string') {
+    json(res, 400, { code: 'invalid_execution', error: 'code is required' });
+    return;
+  } else if (execReq.timeout !== undefined &&
+      (!Number.isSafeInteger(execReq.timeout) || execReq.timeout < 1 || execReq.timeout > 120_000)) {
+    json(res, 400, { code: 'invalid_timeout', error: 'timeout must be 1..120000 milliseconds' });
+    return;
+  }
+
+  // A run-token execution is journaled by the executor itself; the caller
+  // never writes its own evidence (see run-capabilities.ts).
+  runCapability?.evidence.begin();
+  let result: Awaited<ReturnType<typeof runExecutionWithEvidence>>;
+  try {
+    result = await runExecutionWithEvidence(
+      execReq,
+      (scopedRequest, evidenceToken, terminalSignal, recordSandbox, recordCleanup) =>
+        executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox, recordCleanup),
+      executionEvidence,
+      { terminalAbortSupported: sandboxSupportsHostTermination() },
+    );
+  } catch (error) {
+    runCapability?.evidence.abandon();
+    throw error;
+  }
+  if (runCapability) {
+    const delivered = JSON.parse(JSON.stringify(result)) as ExecutorToolResultPayload;
+    runCapability.evidence.finish(runEvidenceRecord(runCapability, delivered));
+  }
 
   if (result.status === 'waiting_for_interaction' && result.interaction) {
     // Store for re-run
@@ -393,17 +430,46 @@ export function startServer(): http.Server {
     const method = req.method ?? 'GET';
 
     try {
-      if (
-        routeRequiresExecutorControl(method, url) &&
-        !executorControlAuthorized(req.headers.authorization)
-      ) {
-        json(res, 401, { error: 'executor control unauthorized' });
+      const hostControl = executorControlAuthorized(req.headers.authorization);
+      const runCapability = method === 'POST' && url === '/execute'
+        ? runCapabilities.authorize(req.headers.authorization)
+        : undefined;
+      if (routeRequiresExecutorControl(method, url) && !hostControl && !runCapability) {
+        json(res, 401, { code: 'executor_control_unauthorized', error: 'executor control unauthorized' });
         return;
       }
 
       // POST /execute
       if (method === 'POST' && url === '/execute') {
-        await handleExecute(req, res);
+        await handleExecute(req, res, runCapability);
+      } else if (method === 'POST' && url === '/runs/register') {
+        try {
+          const body = JSON.parse(await readBody(req));
+          runCapabilities.register(body);
+          json(res, 201, { registered: true });
+        } catch (error) {
+          json(res, 400, { code: 'invalid_run_capability', error: error instanceof Error ? error.message : String(error) });
+        }
+      } else if (method === 'POST' && url === '/runs/revoke') {
+        const body = JSON.parse(await readBody(req)) as { token?: string };
+        if (!body.token || !/^[0-9a-f]{64}$/i.test(body.token)) {
+          json(res, 400, { code: 'invalid_run_capability', error: 'run token is invalid' });
+          return;
+        }
+        runCapabilities.revoke(body.token);
+        json(res, 200, { revoked: true });
+      } else if (method === 'POST' && url === '/runs/close') {
+        const body = JSON.parse(await readBody(req)) as { token?: string };
+        if (!body.token || !/^[0-9a-f]{64}$/i.test(body.token)) {
+          json(res, 400, { code: 'invalid_run_capability', error: 'run token is invalid' });
+          return;
+        }
+        const evidence = runCapabilities.close(body.token);
+        if (!evidence) {
+          json(res, 404, { code: 'unknown_run_capability', error: 'run capability is unknown, expired, or closed' });
+          return;
+        }
+        json(res, 200, evidence);
       } else if (method === 'POST' && url === '/shell/run') {
         await handleShellRun(req, res);
       } else if (method === 'POST' && url === '/shell/session/close') {

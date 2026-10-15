@@ -65,12 +65,8 @@ export function hasCompanyHttpClient(source) {
 }
 
 const companyDomainDependencies = new Map([
-  // Domain pilot mapping uses the pure solver (decision-engine.md), while
-  // pack/company-op contracts share envelopes below both core and HTTP.
   ["company-os-core", ["anyhow", "chrono", "company-os-decision-engine", "hsm-api-contract", "serde", "serde_json", "sha2", "sqlx", "uuid"]],
-  // decision_episodes.rs owns transport clock/identity request contracts.
   ["company-os-api", ["chrono", "company-os-core", "hsm-api-contract", "serde", "serde_json", "uuid"]],
-  // The downward solver edge must stay pure: no database, I/O or product layer.
   ["company-os-decision-engine", ["serde", "serde_json", "sha2"]],
 ]);
 

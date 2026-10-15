@@ -2,6 +2,13 @@
 
 This document turns the principle into an implementation contract for HSM-II Company OS.
 
+> **Scope note (2026-10-08).** This is the operational repair loop for
+> production incidents. It is not Company OS's definition of a software
+> factory. A software factory here means the company develops the product
+> while it runs, inside the product, without an external vendor tool: see
+> [LIVING_WORLD.md](LIVING_WORLD.md). The incident chain below is one thing a
+> company can run on that substrate.
+
 It is intentionally concrete: data model, agent roles, API flow, task transitions, and acceptance gates.
 
 ## Contents
@@ -14,7 +21,7 @@ It is intentionally concrete: data model, agent roles, API flow, task transition
 - [6) State machine gates](#6-state-machine-gates)
 - [7) Data model extension (small, explicit)](#7-data-model-extension-small-explicit)
 - [8) Rollout milestones](#8-rollout-milestones)
-- [9) Acceptance tests (software factory readiness)](#9-acceptance-tests-software-factory-readiness)
+- [9) Acceptance tests (self-operating loop readiness)](#9-acceptance-tests-self-operating-loop-readiness)
 - [10) Immediate implementation checklist](#10-immediate-implementation-checklist)
 
 ---
@@ -293,7 +300,7 @@ Exit criteria:
 
 ---
 
-## 9) Acceptance tests (software factory readiness)
+## 9) Acceptance tests (self-operating loop readiness)
 
 A company has "self-operating software" only when these pass:
 

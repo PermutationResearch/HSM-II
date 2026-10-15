@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Live Hyperliquid perpetual fills, tracked positions, and large book changes from Hyperliquidated.">
+  <title>robinhoodtrenches — Hyperliquid</title>
+  <link rel="stylesheet" href="/fonts/fonts.css?v=8">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="win98.css?v=8">
+  <link rel="stylesheet" href="instrument.css?v=8">
+  <link rel="stylesheet" href="hyperliquid.css?v=11">
+  <link rel="stylesheet" href="hyperliquid-explorer.css?v=4">
+</head>
+<body>
+<div class="desktop">
+  <nav class="desktop-icons" aria-label="Desktop">
+    <a class="desktop-icon" href="/"><span class="glyph" aria-hidden="true">📟</span><span class="label">Robinhood Tape</span></a>
+    <a class="desktop-icon selected" href="/hyperliquid" aria-current="page"><span class="glyph" aria-hidden="true">⌁</span><span class="label">Hyperliquid</span></a>
+    <a class="desktop-icon" href="/stocks"><span class="glyph" aria-hidden="true">🏦</span><span class="label">Stock Screener</span></a>
+    <a class="desktop-icon" href="/portfolio"><span class="glyph" aria-hidden="true">🧮</span><span class="label">Portfolio Lab</span></a>
+    <a class="desktop-icon" href="/account"><span class="glyph" aria-hidden="true">👛</span><span class="label">Wallet</span></a>
+    <a class="desktop-icon" href="/api/status"><span class="glyph" aria-hidden="true">📈</span><span class="label">Status</span></a>
+  </nav>
+  <div class="window console-window" id="hyper-window">
+    <div class="title-bar"><div class="title-bar-icon">HL</div><div class="title-bar-text">robinhoodtrenches — Hyperliquid Perpetuals</div><div class="title-bar-controls"><button type="button" data-win="min" aria-label="Minimize">_</button><button type="button" data-win="max" aria-label="Maximize">▢</button><span aria-hidden="true">✕</span></div></div>
+    <div class="menu-bar"><span aria-hidden="true">File</span><span aria-hidden="true">Edit</span><span aria-hidden="true">View</span><a href="https://hyperliquidated.dev/about" target="_blank" rel="noopener noreferrer">Source guide ↗</a></div>
+    <nav class="venue-switch" aria-label="Market view">
+      <span class="venue-switch-label">MARKET</span>
+      <a href="/">Robinhood Chain <small>tokens · 4663</small></a>
+      <a href="/hyperliquid" aria-current="page">Hyperliquid <small>perpetuals</small></a>
+    </nav>
+    <div class="window-body console hyper-console">
+      <header class="hyper-hero">
+        <div><span class="hyper-eyebrow">HYPERLIQUID / MARKET WORKSPACE</span><h1>Follow the evidence.</h1><p>Live fills, tracked book changes, and daily research in one read-only view.</p></div>
+        <div class="hyper-hero-actions"><a class="hyper-primary-link" href="https://hyperliquidated.dev/" target="_blank" rel="noopener noreferrer">Source tape ↗</a><a href="https://hyperliquidated.dev/markets" target="_blank" rel="noopener noreferrer">Markets ↗</a></div>
+      </header>
+      <nav class="hyper-workspace-nav" aria-label="Hyperliquid sections"><a href="#hyper-forecast-panel">Daily watch</a><a href="#radar">Market radar</a><a href="#tape">Live tape</a><a href="#moves">Book moves</a><a href="#books">Open books</a></nav>
+      <main class="hyper-main">
+        <details class="hyper-forecast-panel" id="hyper-forecast-panel" open>
+          <summary><span class="hyper-forecast-summary-icon">✦</span><span><strong>Daily forecast watch</strong><small>Open the full bullish and bearish source lists</small></span><span id="hyper-forecast-summary-status">Loading…</span><span class="hyper-forecast-chevron" aria-hidden="true">⌄</span></summary>
+          <div class="hyper-forecast-body"><div class="hyper-forecast-intro"><div><span class="hyper-kicker">01 / DAILY RESEARCH</span><h2 id="hyper-forecast-heading">Today’s pairs to investigate</h2><p>Original pair names and signed scores from Real Trading Research (<a href="https://stats.scottphillipstrading.com/forecast/" target="_blank" rel="noopener noreferrer">source page ↗</a>). The source calls them bullish and bearish; it does not define the score as a return, probability, or trading instruction.</p></div><div><p id="hyper-forecast-retrieved">Checking source…</p></div></div><div class="hyper-forecast-columns"><section aria-labelledby="hyper-forecast-bullish-heading"><div class="hyper-forecast-list-head is-bullish"><h3 id="hyper-forecast-bullish-heading">Bullish</h3><span id="hyper-forecast-bullish-count">—</span></div><div id="hyper-forecast-bullish" class="hyper-forecast-list"><p>Loading…</p></div></section><section aria-labelledby="hyper-forecast-bearish-heading"><div class="hyper-forecast-list-head is-bearish"><h3 id="hyper-forecast-bearish-heading">Bearish</h3><span id="hyper-forecast-bearish-count">—</span></div><div id="hyper-forecast-bearish" class="hyper-forecast-list"><p>Loading…</p></div></section></div><p class="hyper-forecast-foot">Scroll each list to see all pairs. The source says daily rollover starts at 00:00 UTC and may take five minutes. The time above is when this app retrieved the page, not a source-issued publication timestamp. Times on this page use the desktop time zone shown beside them (Start → Settings); the source states its rollover in UTC. Only exact coin/USDT symbol matches get a live tape shortcut.</p></div>
+        </details>
+        <section class="hyper-brief" aria-labelledby="hyper-brief-heading">
+          <div class="hyper-brief-main"><span class="hyper-kicker">DESK GUIDE / START HERE</span><h2 id="hyper-brief-heading">First, find the active market.</h2><p id="hyper-brief-explanation">Waiting for enough retained fills to highlight a coin.</p><button type="button" id="hyper-brief-action" disabled>Inspect fills →</button></div>
+          <ol class="hyper-brief-steps"><li><span>01</span><strong>Scan activity</strong><small>Ranked by observed fill USD</small></li><li><span>02</span><strong>Read the flow</strong><small>Compare reported buy and sell sides</small></li><li><span>03</span><strong>Check evidence</strong><small>Position effect and source freshness</small></li></ol>
+        </section>
+        <section class="hyper-radar" id="radar" aria-labelledby="hyper-radar-heading">
+          <div class="hyper-radar-heading"><div><span class="hyper-kicker">02 / MARKET RADAR</span><h2 id="hyper-radar-heading">Where to look now</h2><p>Coins ranked by observed fill size in the retained tape (fills reported by Hyperliquidated, not the whole market). Select one to inspect its trades.</p></div><span id="hyper-radar-status">Waiting for live fills</span></div>
+          <div class="hyper-radar-grid">
+            <div class="hyper-radar-list" id="hyper-radar-list"><p class="hyper-radar-empty">Reading the tape…</p></div>
+            <aside class="hyper-radar-aside" aria-label="Daily and live context"><span class="hyper-radar-aside-kicker">DAILY × LIVE</span><strong id="hyper-radar-overlap-count">—</strong><p id="hyper-radar-overlap-text">Checking daily forecast symbols against the live tape.</p><div id="hyper-radar-overlaps" class="hyper-radar-overlaps"></div><p class="hyper-radar-caveat">A symbol match is a research prompt, not confirmation that the two sources cover the same market or that price will move.</p></aside>
+          </div>
+          <p class="hyper-radar-method">Activity covers up to <span id="hyper-radar-cap">—</span> retained fills of <span id="hyper-radar-min">—</span> or more, as reported by Hyperliquidated; it is not market-wide coverage. Blue is buy volume and coral is sell volume, each by the side the source reports, which may not identify who initiated the trade. Flagged bots are excluded unless shown in the tape filters. These fills do not measure new long or short positions. Source lag and gaps apply.</p>
+        </section>
+        <section class="hyper-section hyper-tape-section" id="tape" aria-labelledby="tape-heading">
+          <h2 id="tape-heading" class="hyper-visually-hidden">Hyperliquid live fills</h2>
+          <div class="hyper-flow-board" id="hyper-flow-board">
+            <div class="hyper-flow-lead"><div class="hyper-flow-head"><span class="hyper-flow-index">03 / TAPE PULSE</span><span id="hyper-flow-scope">Retained fills</span></div><strong id="hyper-flow-total">—</strong><span class="hyper-flow-caption">Reported buy/sell volume in the retained view</span><div class="hyper-flow-split" id="hyper-flow-split" role="img" aria-label="Buy and sell volume share"><span id="hyper-flow-buy-bar"></span><span id="hyper-flow-sell-bar"></span></div><div class="hyper-flow-legend"><span><i class="is-buy"></i> REPORTED BUY <strong id="hyper-flow-buy">—</strong></span><span><i class="is-sell"></i> REPORTED SELL <strong id="hyper-flow-sell">—</strong></span></div></div>
+            <div class="hyper-flow-timeline"><div class="hyper-flow-head"><span id="hyper-flow-chart-title">VOLUME THROUGH THE RETAINED SPAN</span><span id="hyper-flow-span">—</span></div><div class="hyper-chart-modes" role="group" aria-label="Flow chart view"><button type="button" data-chart-mode="volume" aria-pressed="true">Buy / sell</button><button type="button" data-chart-mode="net" aria-pressed="false">Net flow</button></div><div id="hyper-flow-chart" class="hyper-flow-chart" aria-label="Buy and sell volume over the retained span"></div><div class="hyper-flow-axis"><span id="hyper-flow-from">—</span><span id="hyper-flow-to">—</span></div><p id="hyper-flow-chart-note" class="hyper-flow-chart-note">Each bar is reported fill volume in a time slice. Hover or focus for time and amounts.</p></div>
+            <div class="hyper-flow-largest"><div class="hyper-flow-head"><span>LARGEST PRINT</span><span>ONE FILL</span></div><strong id="hyper-flow-largest-usd">—</strong><span id="hyper-flow-largest-coin">Waiting for fills</span><small id="hyper-flow-largest-note">From this retained view</small></div>
+          </div>
+          <div class="hyper-tape-guide"><div><span class="hyper-kicker">LIVE FILLS / INVESTIGATE</span><h3>Follow the prints</h3><p>Filter to a coin, compare the reported sides, then read the position evidence on each row.</p></div><div class="hyper-side-tabs" role="group" aria-label="Filter reported side"><button type="button" data-tape-side="all" aria-pressed="true">All fills</button><button type="button" data-tape-side="buy" aria-pressed="false">Buy</button><button type="button" data-tape-side="sell" aria-pressed="false">Sell</button></div></div>
+          <div class="hyper-tape-toolbar">
+            <label>Minimum size <select id="hyper-tape-min"><option value="10000">$10k+</option><option value="25000">$25k+</option><option value="50000">$50k+</option><option value="100000">$100k+</option><option value="250000">$250k+</option></select></label>
+            <label>Coin or wallet <input id="hyper-tape-search" type="search" placeholder="BTC, ETH, 0x…" autocomplete="off"></label>
+            <label class="hyper-tape-check"><input id="hyper-tape-bots" type="checkbox"> Show flagged bots</label>
+            <button type="button" id="hyper-tape-clear">Clear filters</button>
+            <button type="button" id="hyper-tape-follow" aria-pressed="true">● Following</button>
+          </div>
+          <div class="hyper-tape-status"><strong id="hyper-tape-state" role="status" aria-atomic="true">Connecting to fills…</strong><span id="hyper-tape-age">Latest fill —</span><span id="hyper-tape-context">Position effects —</span><span id="hyper-tape-count">—</span></div>
+          <div class="hyper-tape-scroll"><table class="hyper-tape-table"><thead><tr><th scope="col" id="hyper-tape-zone">Time</th><th scope="col">Side</th><th scope="col">Coin</th><th scope="col">Fill USD</th><th scope="col">Price</th><th scope="col">Wallet</th><th scope="col" title="Based only on a reported position effect, not on the fill side">Position bias</th></tr></thead><tbody id="hyper-tape-rows"><tr><td colspan="7" class="hyper-tape-empty">Reading public fills…</td></tr></tbody></table></div>
+          <p class="hyper-method">BUY / SELL is the side reported by Hyperliquidated; it may not identify who initiated the fill. Position bias comes from Hyperliquid's own fill record for the trade id (its direction and the position before the fill): Bullish for an opened or added long or a flip to long, Bearish for an opened or added short or a flip to short, Long exit or Short exit for a cut or closed position, and Pending while the lookup runs. Without that record it falls back to the source's report. It describes one wallet's position action, not a price forecast. “Source anchor” is the source's claim of a position read and “Source inferred” is only the source's running net; neither is verified here. The tape is a retained selection, not the whole market. The local bridge keeps at most <span id="hyper-cap-rows">—</span> recent fills and does not store them on disk.</p>
+        </section>
+        <section class="hyper-section hyper-explorer-section" id="moves" aria-labelledby="moves-heading">
+          <div class="hyper-section-head"><div><span class="hyper-kicker">04 / POSITION CHANGES</span><h2 id="moves-heading">Large book moves</h2></div><p>Compare source reported changes across tracked wallets · last 24 hours</p></div>
+          <div class="hyper-strip"><span id="hyper-state">Loading tracked books…</span><span id="hyper-read">Source read —</span><button type="button" id="hyper-refresh">Refresh books</button></div>
+          <div class="hyper-explorer-toolbar">
+            <label>Find coin or wallet<input id="hyper-events-search" type="search" placeholder="BTC, ETH, 0x…" autocomplete="off"></label>
+            <label>Move<select id="hyper-events-kind"><option value="all">All moves</option><option value="BUILDING">Building</option><option value="OFFLOADING">Offloading</option><option value="OPENED">Opened</option><option value="CLOSED">Closed</option><option value="FLIPPED">Flipped</option></select></label>
+            <label>Order<select id="hyper-events-sort"><option value="recent">Latest read</option><option value="largest">Largest change</option></select></label>
+            <span id="hyper-events-count" class="hyper-explorer-count">—</span>
+          </div>
+          <div class="hyper-data-scroll"><table class="hyper-data-table hyper-events-table"><thead><tr><th scope="col">Coin / move</th><th scope="col">Change</th><th scope="col">Position</th><th scope="col">Tracked wallet</th><th scope="col">Later read</th><th scope="col">Read gap</th><th scope="col">Investigate</th></tr></thead><tbody id="hyper-events"><tr><td colspan="7" class="hyper-data-empty">Reading large book changes…</td></tr></tbody></table></div>
+          <p class="hyper-method">Only moves above Hyperliquidated’s stored thresholds appear. Each change happened between two source reads; “Later read” is when the second read occurred, not an exact trade time. The current tape may not contain fills from that interval.</p>
+        </section>
+        <section class="hyper-section hyper-explorer-section" id="books" aria-labelledby="books-heading">
+          <div class="hyper-section-head"><div><span class="hyper-kicker">05 / EXPOSURE</span><h2 id="books-heading">Open books being watched</h2></div><p>Largest tracked books by one-sided notional · last venue read</p></div>
+          <div class="hyper-explorer-toolbar"><label>Find wallet or coin<input id="hyper-books-search" type="search" placeholder="Wallet, BTC, ETH…" autocomplete="off"></label><label>Order<select id="hyper-books-sort"><option value="gross">Largest gross</option><option value="net">Largest net</option><option value="recent">Latest read</option></select></label><span id="hyper-books-count" class="hyper-explorer-count">—</span></div>
+          <div class="hyper-data-scroll"><table class="hyper-data-table hyper-books-table"><thead><tr><th scope="col">Tracked wallet</th><th scope="col">Gross</th><th scope="col">Long / short split</th><th scope="col">Net</th><th scope="col">Largest position</th><th scope="col">Last read</th></tr></thead><tbody id="hyper-books"><tr><td colspan="6" class="hyper-data-empty">Reading open positions…</td></tr></tbody></table></div>
+          <p class="hyper-method">Bars split each wallet’s own long and short notional. This is a selection of tracked wallets, not total venue positioning or a ranking of returns.</p>
+        </section>
+      </main>
+      <footer class="hyper-footer">Data: <a href="https://hyperliquidated.dev/" target="_blank" rel="noopener noreferrer">Hyperliquidated ↗</a> · read-only public API · no orders or wallet keys · gaps and stale reads stay visible</footer>
+    </div>
+    <div class="status-bar"><span>Read-only</span><span>Hyperliquid perpetuals · third-party tracked data</span><span id="win-status">position monitor</span></div>
+  </div>
+</div>
+<div class="taskbar"><button type="button" class="start" id="start-button" aria-haspopup="true" aria-expanded="false" aria-controls="start-menu"><span class="flag"><i></i><i></i><i></i><i></i></span>Start</button><div class="tasks"><a class="task" href="/">📟 <span class="label">Robinhood Tape</span></a><a class="task active" href="/hyperliquid">⌁ <span class="label">Hyperliquid</span></a></div><div class="tray"><span id="clock">--:--:-- NYC</span></div></div>
+<nav class="start-menu" id="start-menu" aria-label="Start menu" hidden><div class="band">Robinhood 98</div><ul><li><a href="/">📟 Robinhood Tape</a></li><li><a href="/hyperliquid">⌁ Hyperliquid</a></li><li><a href="/stocks">🏦 Stock Screener</a></li><li><a href="/portfolio">🧮 Portfolio Lab</a></li><li><a href="/verify">🔍 Verify Token</a></li><li><a href="/account">👛 Wallet</a></li><li><a href="/api/status">📈 Status (JSON)</a></li></ul></nav>
+<script src="shell.js"></script>
+<script src="hyperliquid.js?v=13"></script>
+</body>
+</html>

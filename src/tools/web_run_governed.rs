@@ -280,7 +280,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refusal_happens_before_any_wire_traffic(pool: PgPool) {
         let (address, state) = fixture().await;
         let company_id = company(&pool).await;
@@ -334,7 +334,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fan_out_splits_budget_and_flags_uncited_verticals(pool: PgPool) {
         let (address, state) = fixture().await;
         let company_id = company(&pool).await;
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(ids, vec!["req-0", "req-1", "req-2"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_api_error_inside_a_200_is_flagged_and_does_not_blame_verticals(pool: PgPool) {
         let (address, _state) = fixture().await;
         let company_id = company(&pool).await;
@@ -411,7 +411,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn consented_input_egress_is_receipted_before_the_wire(pool: PgPool) {
         let (address, state) = fixture().await;
         let company_id = company(&pool).await;

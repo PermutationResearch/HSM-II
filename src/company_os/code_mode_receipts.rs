@@ -288,11 +288,11 @@ mod tests {
         .expect("company")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn explicit_state_checkpoints_persist_and_refuse_stale_session_claims(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title) VALUES($1,'Checkpoint task') RETURNING id",
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Checkpoint task',1) RETURNING id",
         )
         .bind(company_id)
         .fetch_one(&pool)
@@ -371,7 +371,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refusals_are_warnings_and_executions_are_info(pool: PgPool) {
         let company_id = company(&pool).await;
         let sink = GovernanceDispatchReceipts::new(pool.clone(), company_id);
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(bash.1["call_id"], 7);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn every_refusal_variant_projects_a_distinct_warning(pool: PgPool) {
         let company_id = company(&pool).await;
         let sink = GovernanceDispatchReceipts::new(pool.clone(), company_id);
@@ -464,7 +464,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn call_arguments_are_never_persisted(pool: PgPool) {
         // A refused call's arguments are exactly where a pasted secret would
         // be; the receipt records the decision, not the payload.

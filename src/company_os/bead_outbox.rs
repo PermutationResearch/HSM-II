@@ -1,8 +1,8 @@
 //! Durable intent/outcome journal for non-atomic `br` claim/close operations.
 //!
 //! The executor lives outside Postgres, so an operation is never retried from
-//! an ambiguous `prepared` state. It must be observed and settled as `applied`
-//! or `reconciliation_required`.
+//! an ambiguous `prepared` state. It must be observed and settled as `applied`,
+//! `refused`, or `reconciliation_required`.
 
 use axum::{
     extract::{Extension, Path, Query, State},
@@ -26,6 +26,8 @@ use super::{
     },
 };
 use crate::console::ConsoleState;
+
+mod enrollment;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
@@ -268,6 +270,15 @@ async fn prepare_operation_tx(
             .await?
             .ok_or_else(|| "task_not_found".to_string())?;
 
+    if request.operation == Operation::Close {
+        super::world_http::lock_repair_settlement_tx(tx, request.company_id, request.task_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let valid:bool=sqlx::query_scalar("SELECT company_world_repair_closeable($1,$2,$3) AND company_world_repair_gates_current($1,$2,$3)").bind(request.company_id).bind(request.task_id).bind(request.run_id).fetch_one(&mut **tx).await.map_err(|e|e.to_string())?;
+        if !valid {
+            return Err("world_repair_verification_stale: close prepare/replay requires current immutable proof".into());
+        }
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
         .bind(request.company_id.to_string())
         .bind(format!("bead_outbox:{key}"))
@@ -279,9 +290,26 @@ async fn prepare_operation_tx(
     if let Some(existing) = sqlx::query_as::<_, OutboxOperation>("SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND idempotency_key=$2")
         .bind(request.company_id).bind(key).fetch_optional(&mut **tx).await.map_err(|e| e.to_string())? {
         if existing.request_hash != hash { return Err("idempotency key is bound to a different Beads operation".into()); }
+        if request.operation == Operation::Close {
+            let current:bool=sqlx::query_scalar("SELECT company_world_repair_operation_current($1,$2)").bind(request.company_id).bind(existing.id).fetch_one(&mut **tx).await.map_err(|e|e.to_string())?;
+            if !current {return Err("world_repair_verification_stale: prepared operation proof is stale".into());}
+        }
         return Ok((existing, false));
     }
     if request.operation == Operation::Close {
+        super::world_http::lock_repair_settlement_tx(tx, request.company_id, request.task_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let closeable: bool = sqlx::query_scalar("SELECT company_world_repair_closeable($1,$2,$3) AND company_world_repair_gates_current($1,$2,$3)")
+            .bind(request.company_id)
+            .bind(request.task_id)
+            .bind(request.run_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !closeable {
+            return Err("world_repair_verification_required: current accepted regression and canonical verifier receipt required".into());
+        }
         let linked = exact_link_exists_tx(tx, request.company_id, bead_id, request.task_id).await?;
         if !linked {
             return Err("operation refused: bead is not linked to this Company OS task".into());
@@ -350,6 +378,9 @@ async fn prepare_operation_tx(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| error.to_string())?;
+    if request.operation == Operation::Close {
+        sqlx::query("INSERT INTO company_world_repair_close_bindings(company_id,operation_id,episode_id,generation,verification_id,report_sha256,run_id) SELECT e.company_id,$2,e.id,e.generation,e.verification_id,v.report_sha256,e.verifier_run_id FROM company_world_repair_episodes e JOIN company_world_repair_verifications v ON v.company_id=e.company_id AND v.id=e.verification_id WHERE e.company_id=$1 AND e.task_id=$3 AND e.verifier_run_id=$4 ON CONFLICT DO NOTHING").bind(request.company_id).bind(operation_id).bind(request.task_id).bind(request.run_id).execute(&mut **tx).await.map_err(|e|e.to_string())?;
+    }
     Ok((row, created))
 }
 
@@ -405,6 +436,45 @@ pub async fn begin_execution(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| error.to_string())?;
+    let operation:Option<(Uuid,String)>=sqlx::query_as("SELECT task_id,operation FROM company_bead_outbox_operations WHERE company_id=$1 AND id=$2").bind(company_id).bind(operation_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if let Some((task, kind)) = operation {
+        lock_task_context_tx(&mut tx, company_id, task).await?;
+        if kind == "claim" {
+            super::world_http::lock_repair_settlement_tx(&mut tx, company_id, task)
+                .await
+                .map_err(|e| e.to_string())?;
+            let current: bool =
+                sqlx::query_scalar("SELECT company_world_repair_claim_current($1,$2)")
+                    .bind(company_id)
+                    .bind(operation_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            if !current {
+                return Err(
+                    "world_repair_claim_stale: current reviewed builder/policy binding required"
+                        .into(),
+                );
+            }
+        }
+        if kind == "close" {
+            super::world_http::lock_repair_settlement_tx(&mut tx, company_id, task)
+                .await
+                .map_err(|e| e.to_string())?;
+            let valid: bool =
+                sqlx::query_scalar("SELECT company_world_repair_operation_current($1,$2)")
+                    .bind(company_id)
+                    .bind(operation_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            if !valid {
+                return Err(
+                    "world_repair_verification_stale: external execution/replay refused".into(),
+                );
+            }
+        }
+    }
     let (attempt_id, created): (Option<Uuid>, bool) = sqlx::query_as(
         r#"SELECT attempt_id,created
            FROM company_executor_begin_outbox($1,$2,$3,$4,$5)"#,
@@ -420,9 +490,9 @@ pub async fn begin_execution(
     let Some(attempt_id) = attempt_id else {
         tx.commit()
             .await
-            .map_err(|error| format!("authority refusal receipt commit failed: {error}"))?;
+            .map_err(|error| format!("commit executor refusal transaction failed: {error}"))?;
         return Err(
-            "randomized canary claim authority recheck failed and exploration was auto-disabled"
+            "randomized canary claim execution was refused because an exploration kill control is active"
                 .into(),
         );
     };
@@ -497,6 +567,71 @@ pub async fn settle_execution(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| error.to_string())?;
+    let context: Option<(Uuid,Option<Uuid>,String)> = sqlx::query_as("SELECT task_id,run_id,operation FROM company_bead_outbox_operations WHERE company_id=$1 AND id=$2").bind(company_id).bind(operation_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if let Some((task, run, operation)) = context {
+        lock_task_context_tx(&mut tx, company_id, task).await?;
+        if operation == "claim" {
+            super::world_http::lock_repair_settlement_tx(&mut tx, company_id, task)
+                .await
+                .map_err(|e| e.to_string())?;
+            if matches!(
+                observation.classification.as_str(),
+                "applied" | "lost_success"
+            ) {
+                let current: bool =
+                    sqlx::query_scalar("SELECT company_world_repair_claim_current($1,$2)")
+                        .bind(company_id)
+                        .bind(operation_id)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                if !current {
+                    return Err("world_repair_claim_stale: external readback cannot settle stale builder authority".into());
+                }
+            }
+        }
+        if operation == "close" {
+            super::world_http::lock_repair_settlement_tx(&mut tx, company_id, task)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        if operation == "close"
+            && matches!(
+                observation.classification.as_str(),
+                "applied" | "lost_success"
+            )
+        {
+            let valid: bool =
+                sqlx::query_scalar("SELECT company_world_repair_operation_current($1,$2)")
+                    .bind(company_id)
+                    .bind(operation_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            if !valid {
+                return Err(
+                    "world_repair_verification_stale: immutable close binding changed".into(),
+                );
+            }
+        }
+        if operation == "close"
+            && matches!(
+                observation.classification.as_str(),
+                "applied" | "lost_success"
+            )
+        {
+            let valid: bool = sqlx::query_scalar("SELECT company_world_repair_closeable($1,$2,$3) AND company_world_repair_gates_current($1,$2,$3)")
+                .bind(company_id)
+                .bind(task)
+                .bind(run)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !valid {
+                return Err("world_repair_verification_stale: external close requires reconciliation and governed reopen".into());
+            }
+        }
+    }
     let (status, recorded): (String, bool) = sqlx::query_as(
         r#"SELECT status,recorded FROM company_executor_settle_outbox(
                $1,$2,$3,$4,$5,$6,$7
@@ -650,6 +785,23 @@ pub(crate) fn trusted_executor_for_company(headers: &HeaderMap, company_id: Uuid
         == Some(company_id)
 }
 
+/// Read-only credential precheck before contending on a canonical task scope.
+/// Mutation callers must still authenticate_executor_tx after taking that scope.
+pub(crate) async fn precheck_executor_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if !trusted_executor_for_company(headers, company_id) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "company-bound Beads executor credential required",
+        ));
+    }
+    super::work_package_governance::precheck_company_agent_principal_tx(tx, company_id, headers)
+        .await
+}
+
 pub(crate) async fn authenticate_executor_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -745,6 +897,44 @@ async fn post_prepare(
     ))
 }
 
+// Called only after the effect transaction has returned and rolled back.
+async fn record_operation_refusal(
+    st: &ConsoleState,
+    pool: &PgPool,
+    company_id: Uuid,
+    operation_id: Uuid,
+    error: String,
+) -> (StatusCode, Json<Value>) {
+    let refusal = api_error(StatusCode::CONFLICT, error);
+    if let Ok(mut tx) = company_os_core::database::begin_tenant_transaction(pool, company_id).await
+    {
+        let task: Option<Uuid> = sqlx::query_scalar(
+            "SELECT task_id FROM company_bead_outbox_operations WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(operation_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .ok()
+        .flatten();
+        drop(tx);
+        if let Some(task_id) = task {
+            super::http_worker::record_dispatch_refusal(
+                st,
+                company_id,
+                task_id,
+                None,
+                hsm_agent_runtime::RuntimeSurface::Console,
+                refusal.0,
+                &refusal.1 .0,
+                Some(json!({"operation_id":operation_id,"boundary":"beads_outbox"})),
+            )
+            .await;
+        }
+    }
+    refusal
+}
+
 async fn post_observe(
     State(st): State<ConsoleState>,
     Path((company_id, operation_id)): Path<(Uuid, Uuid)>,
@@ -755,9 +945,12 @@ async fn post_observe(
     let Some(pool) = st.company_db_executor.as_ref() else {
         return Err(no_db());
     };
-    let (row, recorded) = settle_execution(pool, company_id, operation_id, body)
-        .await
-        .map_err(|e| api_error(StatusCode::CONFLICT, e))?;
+    let (row, recorded) = match settle_execution(pool, company_id, operation_id, body).await {
+        Ok(result) => result,
+        Err(error) => {
+            return Err(record_operation_refusal(&st, pool, company_id, operation_id, error).await)
+        }
+    };
     Ok(Json(
         json!({"operation":row,"recorded":recorded,"executor":executor.actor}),
     ))
@@ -782,9 +975,12 @@ async fn post_reconcile(
     let Some(pool) = st.company_db_reconciliation.as_ref() else {
         return Err(no_db());
     };
-    let (row, recorded) = settle_execution(pool, company_id, operation_id, body)
-        .await
-        .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    let (row, recorded) = match settle_execution(pool, company_id, operation_id, body).await {
+        Ok(result) => result,
+        Err(error) => {
+            return Err(record_operation_refusal(&st, pool, company_id, operation_id, error).await)
+        }
+    };
     Ok(Json(
         json!({"operation":row,"recorded":recorded,"reconciled":true,"executor":executor.actor}),
     ))
@@ -800,7 +996,7 @@ async fn post_begin(
     let Some(pool) = st.company_db_executor.as_ref() else {
         return Err(no_db());
     };
-    let (attempt, created) = begin_execution(
+    let (attempt, created) = match begin_execution(
         pool,
         company_id,
         operation_id,
@@ -809,7 +1005,12 @@ async fn post_begin(
         &body.executor_version,
     )
     .await
-    .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return Err(record_operation_refusal(&st, pool, company_id, operation_id, error).await)
+        }
+    };
     let mut status_tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -877,11 +1078,18 @@ async fn require_operator(
             "authenticated owner/admin principal required",
         ));
     }
+    // The enrolled outbox worker reads its own queue, but only on the executor
+    // lane: its token alone, without the host executor credential, reads nothing.
+    let executor_lane = trusted_executor_for_company(headers, company_id);
     let authorized: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
+        r#"SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'
+             AND ((lower(role) IN ('owner','admin') AND adapter_type IS NULL)
+                  OR ($3 AND role='worker' AND adapter_type=$4)))"#,
     )
     .bind(company_id)
     .bind(&principal)
+    .bind(executor_lane)
+    .bind(enrollment::WORKER_ADAPTER)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -951,7 +1159,7 @@ async fn get_operations(
     let rows: Vec<OutboxOperation> = sqlx::query_as(
         r#"SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash
            FROM company_bead_outbox_operations
-           WHERE company_id=$1 AND ($2::text IS NULL OR status=$2) AND ($3::text IS NULL OR operation=$3)
+           WHERE company_id=$1 AND ($2::text IS NULL OR status=$2) AND ($3::text IS NULL OR operation=$3) AND (status NOT IN ('prepared','executing') OR operation<>'close' OR company_world_repair_operation_current(company_id,id))
            ORDER BY created_at DESC,id DESC LIMIT $4"#,
     )
     .bind(company_id)
@@ -1037,6 +1245,7 @@ async fn get_operation_detail(
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        .merge(enrollment::router())
         .route(
             "/api/company/companies/:company_id/beads/outbox",
             get(get_operations),
@@ -1189,7 +1398,7 @@ mod tests {
     #[path = "preparation_integrity_tests.rs"]
     mod preparation_integrity_tests;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn claim_replay_survives_active_task_but_new_claim_is_refused(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-active-claim").await;
         for bead_id in ["hsm-claim-replay", "hsm-claim-new"] {
@@ -1255,7 +1464,7 @@ mod tests {
         assert_eq!(receipt_count, 1, "replay and refusal must mint no receipt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn embedded_claim_replay_survives_active_task_without_a_receipt(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-embedded-replay").await;
         link_bead_to_task(
@@ -1312,7 +1521,7 @@ mod tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn execution_boundaries_lost_success_and_duplicates_converge(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-execution").await;
         link_bead_to_task(
@@ -1460,7 +1669,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn typed_failures_are_refused_and_audited(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-refusals").await;
         for (index, classification) in [
@@ -1532,7 +1741,7 @@ mod tests {
         assert_eq!(events, 4);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn operator_queries_are_authenticated_bounded_and_tenant_scoped(pool: PgPool) {
         use crate::company_os::work_package_api::bootstrap_owner_principal;
         use crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER;
@@ -1641,7 +1850,7 @@ mod tests {
     /// refused by `require_operator` exactly like a worker would be, even
     /// though the identical token setup for a human admin succeeds (see
     /// `operator_queries_are_authenticated_bounded_and_tenant_scoped`).
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_query_operator_endpoints(pool: PgPool) {
         use crate::company_os::work_package_governance::{
             hash_principal_token, PRINCIPAL_TOKEN_HEADER,
@@ -1732,7 +1941,7 @@ mod tests {
         assert_eq!(allowed["principal"], "model-admin");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn executor_header_requires_company_principal_and_derives_attempt_identity(pool: PgPool) {
         use crate::company_os::work_package_api::bootstrap_owner_principal;
         use crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER;
@@ -1860,7 +2069,7 @@ mod tests {
     /// calls such fields untrusted display hints, which means they must not be able to rebind an
     /// execution key already bound to a derived identity — otherwise a caller could reuse another
     /// executor's key by varying its own label.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn caller_version_label_cannot_rebind_a_bound_execution_key(pool: PgPool) {
         let (state, company_id, operation_id, headers) =
             executor_lane(&pool, "bead-outbox-label-rebind").await;
@@ -1916,7 +2125,7 @@ mod tests {
     /// `BeginBody` nor `ExecutionObservation` carries an identity field, and the event records
     /// `attempt_id` rather than an identity string — so event identity is a server-side reference
     /// to the derived one. This pins that binding, which a reading of the SQL alone would not.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_event_identity_resolves_to_the_derived_executor(pool: PgPool) {
         let (state, company_id, operation_id, headers) =
             executor_lane(&pool, "bead-outbox-event-identity").await;
@@ -1982,7 +2191,7 @@ mod tests {
 
     /// A legitimate retry — same credential, same key, same label — must converge on the one
     /// registered identity rather than minting a second attempt.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn legitimate_retry_preserves_exactly_one_registered_identity(pool: PgPool) {
         let (state, company_id, operation_id, headers) =
             executor_lane(&pool, "bead-outbox-retry-identity").await;
@@ -2023,7 +2232,7 @@ mod tests {
     /// The executor header alone is not authority: identity comes from a registered principal, so
     /// revoking or expiring that principal must close the lane even though the executor credential
     /// still verifies. Both are checked, because they fail through different columns.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoked_principal_cannot_begin_an_attempt(pool: PgPool) {
         for (slug, invalidate) in [
             (
@@ -2072,7 +2281,7 @@ mod tests {
         assert_eq!(attempts, 0, "{slug} must leave no attempt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn close_lifecycle_completes_with_a_single_connection_pool(pool: PgPool) {
         use std::time::Duration;
 
@@ -2165,7 +2374,7 @@ mod tests {
         single_connection_pool.close().await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn close_settlement_rechecks_the_exact_link(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-close-link-recheck").await;
         let bead_id = "hsm-outbox-close-link-recheck";
@@ -2251,7 +2460,7 @@ mod tests {
         assert!(error.contains("exact bead/task link"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn applied_close_replay_survives_an_unresolved_sibling_close(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-sibling-close-replay").await;
         let bead_a = "hsm-outbox-sibling-close-a";
@@ -2321,7 +2530,7 @@ mod tests {
         assert_eq!((results, applied_events, receipts), (1, 1, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn terminal_receipt_failure_rolls_back_close_and_all_projections(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-terminal-receipt-rollback").await;
         let bead_id = "hsm-outbox-terminal-receipt-rollback";
@@ -2412,7 +2621,7 @@ mod tests {
         assert_eq!((results, terminal_events, receipts), (0, 0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_identical_final_close_records_once_and_replays_once(pool: PgPool) {
         use std::time::Duration;
 
@@ -2487,7 +2696,7 @@ mod tests {
         assert_eq!((results, applied_events, receipts), (1, 1, 1));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn close_requires_exact_successful_run_gates_and_supports_reconciliation(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-close").await;
         let missing = prepare(

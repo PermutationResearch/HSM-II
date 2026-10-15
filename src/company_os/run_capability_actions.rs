@@ -5,9 +5,14 @@
 //! principal, run, revocation state, approval policy, and grant bounds. Only
 //! bounded metadata and digests are written to `governance_events`.
 
+mod identity;
+mod mcp_transport;
+mod refusal;
+pub(crate) use refusal::record_bound_mcp_refusal;
+
 use axum::{
     extract::{Extension, Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -17,8 +22,8 @@ use sqlx::{types::Json as SqlxJson, Row};
 use uuid::Uuid;
 
 use company_os_run_capability::{
-    eligible_native_action, native_action_binding_digest, sha256_digest, BaselineDecision,
-    EligibleNativeAction as EligibleAction, NativeActionIntent, ACTION_SCHEMA,
+    canonical_world_tool_name, eligible_native_action, native_action_binding_digest, sha256_digest,
+    BaselineDecision, EligibleNativeAction as EligibleAction, NativeActionIntent, ACTION_SCHEMA,
 };
 
 use crate::console::ConsoleState;
@@ -34,15 +39,24 @@ pub(crate) const RUN_CAPABILITY_SIGNATURE_HEADER: &str = "x-hsm-run-capability-s
 const RUN_ACTION_ID_HEADER: &str = "x-hsm-run-action-id";
 const RUN_TOOL_NAME_HEADER: &str = "x-hsm-run-tool-name";
 
+/// Identity derived from a signature- and ledger-validated broker action.
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedBoundMcpContext {
+    pub company_id: Uuid,
+    pub run_id: Uuid,
+    pub task_id: Option<Uuid>,
+}
+
 /// An ordinary MCP HTTP request carries the exact allowed action and grant.
 /// Check both again at the host boundary immediately before its route runs.
 pub(crate) async fn validate_bound_mcp_request(
     state: &ConsoleState,
     headers: &HeaderMap,
+    method: &Method,
     path: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
+) -> Result<Option<VerifiedBoundMcpContext>, (StatusCode, Json<Value>)> {
     if capability_path_identity(path).is_some() {
-        return Ok(());
+        return Ok(None);
     }
     let bound = [
         RUN_CAPABILITY_GRANT_HEADER,
@@ -53,7 +67,7 @@ pub(crate) async fn validate_bound_mcp_request(
     .iter()
     .any(|name| headers.contains_key(*name));
     if !bound {
-        return Ok(());
+        return Ok(None);
     }
     let field = |name: &str| {
         headers
@@ -97,12 +111,24 @@ pub(crate) async fn validate_bound_mcp_request(
             .map_err(|message| {
                 error(StatusCode::UNAUTHORIZED, "run_capability_invalid", message)
             })?;
-    if !path.starts_with("/api/company/")
-        || !claims
-            .scopes
-            .iter()
-            .any(|scope| scope == "company_os:tools")
-    {
+    let signed_tool = claims
+        .mcp_tools
+        .iter()
+        .any(|tool| canonical_world_tool_name(tool) == canonical_world_tool_name(tool_name));
+    let required_scope = mcp_transport::required_scope(method, path, tool_name);
+    let transport_allowed = path.starts_with("/api/company/")
+        && required_scope
+            .is_some_and(|required| claims.scopes.iter().any(|scope| scope == required));
+    // A human one-shot approval can admit an exact tool outside the signed
+    // ceiling, but it never changes the grant's HTTP transport scope.
+    if !signed_tool && !transport_allowed {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "run_capability_http_action",
+            "request tool is outside the signed grant",
+        ));
+    }
+    if !transport_allowed {
         return Err(error(
             StatusCode::FORBIDDEN,
             "run_capability_http_scope",
@@ -140,8 +166,8 @@ pub(crate) async fn validate_bound_mcp_request(
         true,
     )
     .await?;
-    let receipt: Option<SqlxJson<Value>> = sqlx::query_scalar(
-        "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 AND NOT EXISTS (SELECT 1 FROM governance_events settled WHERE settled.company_id=$1 AND settled.action='run_capability_action_settled' AND settled.subject_type='run_capability_action' AND settled.subject_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1"
+    let receipt = sqlx::query(
+        "SELECT id,payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 AND NOT EXISTS (SELECT 1 FROM governance_events settled WHERE settled.company_id=$1 AND settled.action='run_capability_action_settled' AND settled.subject_type='run_capability_action' AND settled.subject_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1"
     ).bind(claims.company_id).bind(action_id.to_string())
         .fetch_optional(&mut *tx).await
         .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, "run_capability_http_receipt", failure.to_string()))?;
@@ -152,8 +178,11 @@ pub(crate) async fn validate_bound_mcp_request(
             "action was not authorized",
         )
     })?;
-    if receipt.0.get("grant_id").and_then(Value::as_str)
-        != Some(claims.grant_id.to_string().as_str())
+    let receipt_id: Uuid = receipt.get("id");
+    let receipt: SqlxJson<Value> = receipt.get("payload");
+    if receipt.0.get("kind").and_then(Value::as_str) != Some("mcp")
+        || receipt.0.get("grant_id").and_then(Value::as_str)
+            != Some(claims.grant_id.to_string().as_str())
         || receipt.0.get("run_id").and_then(Value::as_str)
             != Some(claims.run_id.to_string().as_str())
         || receipt.0.get("tool_name").and_then(Value::as_str) != Some(tool_name)
@@ -164,6 +193,47 @@ pub(crate) async fn validate_bound_mcp_request(
             "action receipt contradicts request",
         ));
     }
+    if !signed_tool {
+        // Trust the consumption link created by consume_one_shot_grant in
+        // the same transaction as this allowed receipt, not a JSON flag.
+        let consumed_approval: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                SELECT 1 FROM company_approval_requests approval
+                JOIN governance_events allowed ON allowed.id=approval.consumed_receipt_id
+                WHERE approval.company_id=$1 AND allowed.company_id=$1 AND allowed.id=$2
+                  AND allowed.action='run_capability_action_allowed'
+                  AND allowed.subject_type='run_capability_action' AND allowed.subject_id=$3
+                  AND approval.action_type='native_action' AND approval.status='consumed'
+                  AND approval.consumed_at IS NOT NULL AND approval.decided_by<>$4
+                  AND approval.id::text=allowed.payload#>>'{approval,approval_request_id}'
+                  AND approval.subject_id=allowed.payload#>>'{approval,semantic_digest}'
+                  AND approval.request_payload->>'semantic_digest'=approval.subject_id
+                  AND approval.request_payload->>'schema'='hsm.company_os.native_action_approval_request.v1'
+                  AND approval.request_payload->>'company_id'=approval.company_id::text
+                  AND approval.request_payload->>'run_id'=allowed.payload->>'run_id'
+                  AND approval.request_payload->>'principal'=$4
+                  AND approval.request_payload->>'kind'='mcp'
+                  AND approval.request_payload->>'tool_name'=allowed.payload->>'tool_name'
+                  AND approval.decided_by=allowed.payload#>>'{approval,decided_by}'
+                  AND allowed.payload#>>'{approval,source}'='native_action_doorbell'
+                  AND allowed.payload#>>'{approval,one_shot}'='true'
+            )"#,
+        )
+        .bind(claims.company_id)
+        .bind(receipt_id)
+        .bind(action_id.to_string())
+        .bind(&claims.principal)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, "run_capability_http_receipt", failure.to_string()))?;
+        if !consumed_approval {
+            return Err(error(
+                StatusCode::FORBIDDEN,
+                "run_capability_http_action",
+                "request tool is outside the signed grant and has no consumed exact approval",
+            ));
+        }
+    }
     tx.commit().await.map_err(|failure| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -171,7 +241,11 @@ pub(crate) async fn validate_bound_mcp_request(
             failure.to_string(),
         )
     })?;
-    Ok(())
+    Ok(Some(VerifiedBoundMcpContext {
+        company_id: claims.company_id,
+        run_id: claims.run_id,
+        task_id: claims.task_id,
+    }))
 }
 
 // One-shot human approval doorbell (hsm-denial-one-shot-grant-dwsc). A
@@ -201,8 +275,8 @@ fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let company_id = Uuid::parse_str(segments[3]).ok()?;
     let run_id = Uuid::parse_str(segments[5]).ok()?;
     let terminal_read = segments.len() == 9 && matches!(segments[8], "settle" | "status");
-    let authorization =
-        segments.len() == 8 && matches!(segments[7], "authorize" | "events" | "finish");
+    let authorization = segments.len() == 8
+        && matches!(segments[7], "authorize" | "events" | "finish" | "identity");
     (authorization || terminal_read).then_some((company_id, run_id, terminal_read))
 }
 
@@ -264,6 +338,7 @@ pub(crate) fn run_capability_transport_authorized(headers: &HeaderMap, path: &st
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        .route("/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/identity", get(identity::identity))
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/authorize",
             post(authorize_action),
@@ -1192,13 +1267,34 @@ async fn decide_native_action_approval(
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+    let revalidated = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
-    .await?;
+    .await;
+    let (actor, governance) = match revalidated {
+        Ok(value) => value,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                let refusal_actor = admission.actor.clone();
+                drop(tx);
+                super::http_worker::record_governance_refusal(
+                    &state,
+                    company_id,
+                    &refusal_actor,
+                    "native_action_approval_decision_refused",
+                    "native_action_approval",
+                    approval_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     let receipt = match decide_native_action_approval_tx(
         &mut tx,
         company_id,
@@ -1256,12 +1352,34 @@ fn issuance_matches_claims(issuance: &Value, claims: &RunCapabilityClaims) -> bo
         "workspace_roots": claims.workspace_roots,
         "command_prefixes": claims.command_prefixes,
         "egress_domains": claims.egress_domains,
+        "native_tools": claims.native_tools,
         "allow_subagents": claims.allow_subagents,
         "risk_ceiling": claims.risk_ceiling,
         "issued_at_unix": claims.issued_at_unix,
         "expires_at_unix": claims.expires_at_unix,
         "delegable": claims.delegable,
     });
+    // The signer omits these when unset, and issuance receipts spell "unset"
+    // either as an absent key or as null. Unset must stay unset, and a set
+    // budget ceiling or guardrail digest must match the receipt exactly.
+    let optional_claims_match = [
+        (
+            "budget_monthly_cents",
+            claims.budget_monthly_cents.map(|value| json!(value)),
+        ),
+        (
+            "guardrail_contract_digest",
+            claims
+                .guardrail_contract_digest
+                .as_ref()
+                .map(|value| json!(value)),
+        ),
+    ]
+    .into_iter()
+    .all(|(key, value)| issuance.get(key).filter(|recorded| !recorded.is_null()) == value.as_ref());
+    if !optional_claims_match {
+        return false;
+    }
     if let Some(expected) = expected.as_object_mut() {
         for (key, value) in [
             (
@@ -1570,6 +1688,79 @@ async fn authorize_action(
                 baseline: BaselineDecision::Ask,
             };
             let digest = action_digest(company_id, run_id, &claims, &body, &fallback);
+            // The denied action's own receipt is immutable: a retry that reuses
+            // the same action_id (e.g. after a client-side timeout) must replay
+            // the original decision instead of minting a fresh audit row.
+            let existing_denial = sqlx::query(
+                r#"SELECT id,payload
+                   FROM governance_events
+                   WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
+                     AND action='run_capability_action_denied'
+                   ORDER BY created_at,id LIMIT 1"#,
+            )
+            .bind(company_id)
+            .bind(RECEIPT_SUBJECT)
+            .bind(body.action_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error_value| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "run_capability_receipt_lookup_failed",
+                    error_value.to_string(),
+                )
+            })?;
+            if let Some(row) = existing_denial {
+                let existing_payload: SqlxJson<Value> = row.get("payload");
+                if existing_payload
+                    .0
+                    .get("binding_digest")
+                    .and_then(Value::as_str)
+                    != Some(digest.as_str())
+                {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "run_capability_action_replay_conflict",
+                        "action id was already bound to a different native action",
+                    ));
+                }
+                tx.commit().await.map_err(|error_value| {
+                    error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "run_capability_commit_failed",
+                        error_value.to_string(),
+                    )
+                })?;
+                let receipt_id: Uuid = row.get("id");
+                let existing_reason = existing_payload
+                    .0
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| reason.clone());
+                let mut response = json!({
+                    "action_id": body.action_id,
+                    "decision": "deny",
+                    "binding_digest": digest,
+                    "reason": existing_reason,
+                    "receipt_event_id": receipt_id,
+                    "idempotent": true,
+                });
+                if let Some(approval_request_id) = existing_payload
+                    .0
+                    .get("approval_request_id")
+                    .and_then(Value::as_str)
+                {
+                    response["approval_request_id"] = json!(approval_request_id);
+                    response["approval"] = json!({
+                        "decide_path": format!(
+                            "/api/company/companies/{company_id}/native-action-approvals/{approval_request_id}/decision"
+                        ),
+                        "retry": "after a separate human approves this exact denied action, re-run the same tool call once",
+                    });
+                }
+                return Ok((StatusCode::OK, Json(response)));
+            }
             // Ceiling denials of the bounded action kinds arm the one-shot
             // doorbell: a separate human can approve this exact action once,
             // and the identical retry (a fresh action_id) consumes the grant.
@@ -2295,7 +2486,7 @@ mod tests {
     /// A signed grant outlives its run's admission, so `authorize` re-reads
     /// the principal's oversight: a flagged model-backed principal is refused
     /// with a receipt even though its grant is otherwise valid.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_suspended_grant_principal_is_refused_new_actions(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -2518,7 +2709,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authorization_receipts_bind_approval_replay_and_monotonic_sequence(
         pool: sqlx::PgPool,
     ) {
@@ -2744,9 +2935,22 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(receipts.len(), 2);
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM governance_events WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3 ORDER BY created_at,id",
+        ).bind(fixture.company_id).bind(RECEIPT_SUBJECT).bind(action_id.to_string())
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            actions,
+            [
+                "run_capability_action_authorization_requested",
+                "native_action_grant_issued",
+                "run_capability_action_allowed",
+            ]
+        );
+        assert_eq!(receipts.len(), 3);
         assert_eq!(receipts[0].0["receipt_sequence"], 1);
         assert_eq!(receipts[1].0["receipt_sequence"], 2);
+        assert_eq!(receipts[2].0["receipt_sequence"], 3);
 
         match previous {
             Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
@@ -2770,7 +2974,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn doorbell_mints_one_shot_grant_consumed_only_by_exact_retry(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -2932,7 +3136,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn doorbell_grant_is_digest_bound_and_expires_unconsumed(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3070,7 +3274,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn live_grant_validation_refuses_cross_tenant_missing_mismatched_and_expired_grants(
         pool: sqlx::PgPool,
     ) {
@@ -3224,7 +3428,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_grant_can_only_settle_an_exact_previously_allowed_action(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3328,7 +3532,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn denial_status_returns_the_exact_signed_receipt_without_mutating_it(
         pool: sqlx::PgPool,
     ) {
@@ -3535,7 +3739,7 @@ mod tests {
     /// A run that read untrusted content cannot have a mutating action
     /// auto-allowed by the role/risk default; it goes to the human doorbell,
     /// whose request shows the taint.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_tainted_run_cannot_auto_allow_a_mutating_native_action(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3603,7 +3807,7 @@ mod tests {
     /// A doorbell grant a person decided before the run read untrusted
     /// content is not consumed by the run afterwards: it is expired and the
     /// action returns to a fresh doorbell that shows the taint.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_doorbell_grant_decided_before_taint_is_not_consumed(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3721,7 +3925,7 @@ mod tests {
     /// token bound to a model-backed agent under another name, and a token
     /// bound to a runtime agent binding are refused; a human membership
     /// principal decides it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn only_human_principals_decide_a_native_action_doorbell(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3815,8 +4019,7 @@ mod tests {
             drop(tx);
             assert_eq!(refused.0, StatusCode::FORBIDDEN, "{actor}");
             assert_eq!(
-                refused.1 .0["code"],
-                super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN,
+                refused.1 .0["code"], "approval_human_membership_required",
                 "{actor}"
             );
             assert!(
@@ -3881,7 +4084,7 @@ mod tests {
 
     /// Through the operator route, a model-backed decider is refused with a
     /// governance receipt rather than reaching the human-only trigger (500).
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_doorbell_route_receipts_a_model_driven_decider(pool: sqlx::PgPool) {
         let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
@@ -3996,10 +4199,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
-        assert_eq!(
-            refused.1 .0["code"],
-            super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
-        );
+        assert_eq!(refused.1 .0["code"], "approval_human_membership_required");
         let receipt: SqlxJson<Value> = sqlx::query_scalar(
             "SELECT payload FROM governance_events WHERE company_id=$1 AND action='native_action_approval_decision_refused' AND subject_id=$2",
         )
@@ -4008,10 +4208,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("decider refusal receipt");
-        assert_eq!(
-            receipt.0["reason"],
-            super::super::agent_oversight::REASON_DECIDER_NOT_HUMAN
-        );
+        assert_eq!(receipt.0["reason"], "approval_human_membership_required");
         let status: String = sqlx::query_scalar(
             "SELECT status FROM company_approval_requests WHERE company_id=$1 AND id=$2",
         )
@@ -4097,5 +4294,37 @@ mod tests {
         assert!(issuance_matches_claims(&issuance, &claims));
         issuance["workspace_roots"] = json!(["/"]);
         assert!(!issuance_matches_claims(&issuance, &claims));
+    }
+
+    #[test]
+    fn issuance_receipt_binds_native_tools_budget_and_guardrail_digest() {
+        let unset = claims();
+        let mut claims = claims();
+        claims.budget_monthly_cents = Some(500);
+        claims.guardrail_contract_digest = Some(format!("sha256:{}", "a".repeat(64)));
+        let issued = serde_json::to_value(&claims).unwrap();
+        assert!(issuance_matches_claims(&issued, &claims));
+
+        let mut widened_tools = claims.clone();
+        widened_tools.native_tools.push("bash".into());
+        assert!(
+            !issuance_matches_claims(&issued, &widened_tools),
+            "a grant carrying native tools the issuance never recorded must not match"
+        );
+        let mut raised_budget = claims.clone();
+        raised_budget.budget_monthly_cents = Some(50_000);
+        assert!(!issuance_matches_claims(&issued, &raised_budget));
+        let mut dropped_budget = claims.clone();
+        dropped_budget.budget_monthly_cents = None;
+        assert!(!issuance_matches_claims(&issued, &dropped_budget));
+        let mut other_guardrail = claims.clone();
+        other_guardrail.guardrail_contract_digest = Some(format!("sha256:{}", "b".repeat(64)));
+        assert!(!issuance_matches_claims(&issued, &other_guardrail));
+
+        // Unset optional claims match a receipt that records them as null.
+        let mut issued_unset = serde_json::to_value(&unset).unwrap();
+        issued_unset["budget_monthly_cents"] = Value::Null;
+        issued_unset["guardrail_contract_digest"] = Value::Null;
+        assert!(issuance_matches_claims(&issued_unset, &unset));
     }
 }

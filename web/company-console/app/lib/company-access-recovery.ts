@@ -31,3 +31,14 @@ export async function retrySafeCompanyReadAfterUnauthorized(input: {
   await input.refreshCredential();
   return { response: await input.retryRequest(), retried: true };
 }
+
+/**
+ * Whether a failed company principal exchange means this device has lost access
+ * to the selected company, so the selection must be dropped instead of retried.
+ * 401/403 are revoked access; 404 is a company that no longer exists; any other
+ * 4xx except 408/429 cannot succeed on retry. 5xx (and network failures, which
+ * callers map to 503) are transient and keep the saved selection.
+ */
+export function companyAccessWasLost(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}

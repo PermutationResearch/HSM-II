@@ -2,7 +2,7 @@ use serde_json::Value;
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn exact_trace_and_no_evidence_receive_distinct_receipted_dispositions(pool: sqlx::PgPool) {
     let company: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('canonical-history','Canonical history') RETURNING id",
@@ -66,7 +66,7 @@ async fn exact_trace_and_no_evidence_receive_distinct_receipted_dispositions(poo
     assert_eq!(replay, (0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn conflicting_trace_evidence_fails_closed(pool: sqlx::PgPool) {
     let company: Uuid=sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('canonical-conflict','Canonical conflict') RETURNING id",

@@ -132,12 +132,7 @@ async fn fetch_correlation_tx(
     .await
 }
 
-/// Link a bead to a Company OS task. Exact-request idempotent: an existing link
-/// is returned only when its provenance and resolved creator also match; a
-/// tuple replay with changed evidence is refused. A new link mints an
-/// `authored_bead_link` receipt in the same transaction and binds it to the
-/// row, so even the link itself is receipt-backed.
-/// The link itself, on a caller-owned transaction. hsm-i8b4: `post_link` has to
+/// Link a bead to a Company OS task on a caller-owned transaction. `post_link` has to
 /// perform this write inside the same transaction that took the canonical
 /// authority lock, or the lock is released before the DML it is meant to
 /// serialize. Callers that own no transaction keep using [`link_bead_to_task`].
@@ -185,15 +180,9 @@ pub async fn link_bead_to_task(
     Ok(outcome)
 }
 
-/// Stamp a bead completion from a finished run. Atomic and idempotent: the
-/// `authored_bead_completion` receipt and the completion row commit together
-/// or not at all; a duplicate stamp returns the existing completion and mints
-/// no second receipt. Refused when the run is not finished, has no task, or
-/// its task was never linked to the bead — a completion that does not trace
-/// back to a link is not evidence.
-/// Transaction-bound core of `stamp_completion`, so an admitted route can stamp inside the same
-/// transaction that took the authority lock and revalidated its admission. The caller is
-/// responsible for having set the tenant context, which `begin_correlation_transaction` does.
+/// Transaction-bound core of `stamp_completion`. An admitted route can stamp
+/// inside the same transaction that took the authority lock and revalidated
+/// its admission. The caller is responsible for having set the tenant context.
 async fn stamp_completion_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -201,6 +190,17 @@ async fn stamp_completion_tx(
     run_id: Uuid,
     created_by: &str,
 ) -> Result<(BeadCorrelation, bool), CorrelationError> {
+    let task: Option<Uuid> =
+        sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten();
+    if let Some(task) = task {
+        super::task_admission::lock_task_admission_scope_tx(tx, company_id, task).await?;
+        super::world_http::lock_repair_settlement_tx(tx, company_id, task).await?;
+    }
     let result = sqlx::query(
         r#"SELECT correlation_id,created
              FROM company_runtime_stamp_bead_completion($1,$2,$3,$4)"#,
@@ -245,6 +245,7 @@ pub(crate) async fn stamp_linked_successes_tx(
     run_id: Uuid,
     created_by: &str,
 ) -> Result<u32, sqlx::Error> {
+    super::world_http::lock_repair_settlement_tx(tx, company_id, task_id).await?;
     let inserted: i32 =
         sqlx::query_scalar("SELECT company_runtime_stamp_linked_successes($1,$2,$3,$4)")
             .bind(company_id)
@@ -399,17 +400,9 @@ struct PendingStamp {
     run_id: Uuid,
 }
 
-/// Stamp every finished-but-unstamped run on a linked task, across all
-/// companies. Run completion happens on several execution paths (worker,
-/// RLM, external adapter, HTTP); rather than hooking each call site, this
-/// sweep converges the ledger after the fact — the same idempotent
-/// `stamp_completion` used by the API, so duplicate sweeps are harmless.
-/// Per-row failures are logged and skipped (fail-soft, daemon-scheduler
-/// mold). Returns how many completions were stamped.
-/// Selects linked correlations whose run has finished but which carry no completion stamp yet.
-/// `company_id` is `None` only for the background sweep, which is a platform-wide job; a
-/// company-scoped HTTP caller must pass its own company so it cannot drive another tenant's
-/// reconciliation.
+/// Select linked correlations whose run has an eligible terminal status and
+/// no completion stamp yet. `company_id` is `None` only for the platform-wide
+/// background sweep; an HTTP caller must pass its own company.
 async fn pending_completion_stamps(
     pool: &PgPool,
     company_id: Option<Uuid>,
@@ -421,6 +414,7 @@ async fn pending_completion_stamps(
              ON run.company_id = link.company_id AND run.task_id = link.task_id
            WHERE link.phase = 'linked'
              AND run.finished_at IS NOT NULL
+             AND run.status IN ('success','error','cancelled')
              AND ($1::uuid IS NULL OR link.company_id = $1)
              AND NOT EXISTS (
                  SELECT 1 FROM bead_task_correlations done
@@ -552,14 +546,9 @@ pub fn router() -> Router<ConsoleState> {
         )
 }
 
-/// On-demand sweep (the background reconciler covers steady state). The
-/// sweep is global and idempotent; tenant isolation is enforced per-row by
-/// the correlation constraints, so exposing it per-company is safe.
-/// Reconciles only the company named in the path. This route previously discarded its path
-/// company and swept every tenant, so one company's caller drove reconciliation for all of them;
-/// the platform-wide sweep remains the background job's responsibility. Each candidate is stamped
-/// in its own transaction, which is where the authority lock and the revalidated admission live —
-/// one transaction spanning the whole batch would hold the company lock across an unbounded loop.
+/// Reconcile only the company named in the path. The platform-wide sweep is
+/// the background job's responsibility. Each candidate is stamped in its own
+/// transaction, which holds the authority lock only for that candidate.
 async fn post_reconcile(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -1282,7 +1271,7 @@ mod tests {
 
     /// The route is company-scoped in its path but used to discard that company and sweep every
     /// tenant, so one company's caller reconciled all of them.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn http_reconcile_settles_only_the_path_company(pool: PgPool) {
         let mine = seed_reconcilable(&pool, "hsm-test-mine").await;
         let other = seed_reconcilable(&pool, "hsm-test-other").await;
@@ -1307,7 +1296,7 @@ mod tests {
         assert_eq!(completed_count(&pool, other).await, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn http_reconcile_rejects_admission_bound_to_another_company(pool: PgPool) {
         let target = seed_reconcilable(&pool, "hsm-test-target").await;
         let intruder = seed_reconcilable(&pool, "hsm-test-intruder").await;
@@ -1342,7 +1331,7 @@ mod tests {
         .expect("count")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn correlation_list_paginates_without_dropping_links(pool: PgPool) {
         let company_id = company(&pool).await;
         for bead_id in ["hsm-page-a", "hsm-page-b", "hsm-page-c"] {
@@ -1376,7 +1365,7 @@ mod tests {
         assert_eq!(second.0["offset"], 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn link_is_idempotent_and_receipt_backed(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1424,7 +1413,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn link_replay_survives_active_task_but_new_link_is_refused(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1483,7 +1472,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn link_waits_for_admission_task_lock_and_observes_active_state(pool: PgPool) {
         use std::time::Duration;
 
@@ -1538,7 +1527,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn cross_tenant_task_link_is_rejected(pool: PgPool) {
         let company_a = company(&pool).await;
         let company_b = company(&pool).await;
@@ -1558,7 +1547,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stamp_requires_finished_run_and_prior_link(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1589,7 +1578,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stamp_is_atomic_receipt_backed_and_idempotent(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1628,7 +1617,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_duplicate_stamps_yield_one_completion_and_one_receipt(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1661,7 +1650,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn correlations_are_append_only(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1684,7 +1673,7 @@ mod tests {
         assert!(delete.is_err(), "direct evidence deletion must be refused");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn close_readiness_requires_a_successful_completion(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1720,7 +1709,7 @@ mod tests {
         assert_eq!(after_success.successful_runs, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reconciler_auto_stamps_finished_runs_and_is_idempotent(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
@@ -1768,7 +1757,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn orphan_report_covers_both_directions(pool: PgPool) {
         let company_id = company(&pool).await;
 
@@ -1843,7 +1832,7 @@ mod tests {
         assert!(decode_projection_proof_cursor("not-a-cursor").is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn projection_proofs_are_tenant_scoped_and_snapshot_paginated(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_a = task(&pool, company_id).await;
@@ -2020,7 +2009,7 @@ mod tests {
             .all(|proof| proof["bead_id"] != "hsm-proof-foreign"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reconciler_can_stamp_one_completion_without_broader_runtime_completion_authority(
         pool: PgPool,
     ) {

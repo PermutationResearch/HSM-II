@@ -388,6 +388,13 @@ pub(crate) async fn register_extension_tx(
                 )));
             }
         }
+        for field in ["extension_id", "version", "publisher"] {
+            if !manifest[field].is_string() {
+                return Err(ExtensionTrustError::ManifestRejected(format!(
+                    "manifest field `{field}` must be a string (schema drift)"
+                )));
+            }
+        }
         None
     };
     let actual = canonical_manifest_hash(manifest);
@@ -470,6 +477,13 @@ pub async fn register_extension(
             if manifest.get(field).is_none() {
                 return Err(ExtensionTrustError::ManifestRejected(format!(
                     "manifest missing required field `{field}` (schema drift)"
+                )));
+            }
+        }
+        for field in ["extension_id", "version", "publisher"] {
+            if !manifest[field].is_string() {
+                return Err(ExtensionTrustError::ManifestRejected(format!(
+                    "manifest field `{field}` must be a string (schema drift)"
                 )));
             }
         }
@@ -1595,7 +1609,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn installation_never_grants_trust_and_full_lifecycle_works(pool: PgPool) {
         let company = seed_company(&pool, "ext-lifecycle").await;
         let m = manifest(true);
@@ -1664,7 +1678,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unsigned_tampered_unknown_signer_and_drifted_manifests_are_rejected(pool: PgPool) {
         let company = seed_company(&pool, "ext-reject").await;
         // Unsigned in production mode.
@@ -1748,7 +1762,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn grants_are_bounded_by_requests_and_identity_is_immutable(pool: PgPool) {
         let company = seed_company(&pool, "ext-grants").await;
         let m = manifest(true);
@@ -1779,7 +1793,7 @@ mod tests {
         assert!(mutate.is_err(), "identity mutation must be refused");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn kill_switches_veto_at_every_scope(pool: PgPool) {
         let company = seed_company(&pool, "ext-kill").await;
         let m = manifest(true);
@@ -1847,7 +1861,7 @@ mod tests {
             .expect("invoke after deactivation");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn universal_registry_and_database_bound_tokens_follow_trust_and_scope(pool: PgPool) {
         let company = seed_company(&pool, "ext-universal-token").await;
         let m = universal_manifest();

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { acceptanceChecks } from './company-os-integrate.mjs';
 
 const cli = resolve(import.meta.dirname, 'company-os-integrate.mjs');
 function git(root, ...args) {
@@ -126,6 +127,23 @@ test('full verification requires both build and runtime acceptance checks', t =>
   assert.match(result.stderr, /build.*runtime.*checks/i);
 });
 
+test('acceptance deadlines are explicit and bounded', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cos-acceptance-deadline-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'checks.json');
+  const checks = [
+    { name: 'build', kind: 'build', argv: [process.execPath, '-e', '0'], timeout_ms: 1800000 },
+    { name: 'runtime', kind: 'runtime', argv: [process.execPath, '-e', '0'] },
+  ];
+  writeFileSync(path, JSON.stringify({ checks }));
+  assert.equal(acceptanceChecks({ checks: path })[0].timeout_ms, 1800000);
+  for (const timeout of [0, -1, 3600001, 1.5, null, '1800000']) {
+    checks[0].timeout_ms = timeout;
+    writeFileSync(path, JSON.stringify({ checks }));
+    assert.throws(() => acceptanceChecks({ checks: path }), /timeout_ms/, `unsafe deadline ${timeout}`);
+  }
+});
+
 test('doctor reports unpublished migration files without claiming a live DB probe', t => {
   const f = fixture(t);
   writeFileSync(join(f.source, 'migrations/20260102000000__draft.sql'), 'SELECT 1;\n');
@@ -205,6 +223,27 @@ test('a failing migration records failure and still stops its temporary cluster'
   const receipt = JSON.parse(readFileSync(join(f.out, 'verification.json')));
   assert.equal(receipt.status, 'failed');
   assert.ok(receipt.gates.some(gate => gate.status === 'failed'));
+  assert.ok(receipt.gates.some(gate => gate.name === 'temporary cluster cleanup' && gate.status === 'passed'));
+});
+
+test('an expired acceptance deadline fails and cleans up its private cluster', {
+  skip: !existsSync(join(pgBin, 'initdb')),
+}, t => {
+  const f = fixture(t);
+  databaseFixture(f);
+  ok(prepare(f));
+  const checks = join(f.root, 'checks.json');
+  writeFileSync(checks, JSON.stringify({ checks: [
+    { name: 'deliberately slow build', kind: 'build', timeout_ms: 1000,
+      argv: [process.execPath, '-e', 'setTimeout(() => process.exit(0), 3000)'] },
+    { name: 'runtime', kind: 'runtime', argv: [process.execPath, '-e', '0'] },
+  ] }));
+  const result = f.run('verify', '--candidate', f.out, '--checks', checks);
+  assert.notEqual(result.status, 0, 'an expired deadline must refuse integration success');
+  assert.match(result.stderr, /deliberately slow build failed/);
+  const receipt = JSON.parse(readFileSync(join(f.out, 'verification.json')));
+  assert.equal(receipt.status, 'failed');
+  assert.ok(receipt.gates.some(gate => gate.name.includes('deliberately slow build') && gate.status === 'failed'));
   assert.ok(receipt.gates.some(gate => gate.name === 'temporary cluster cleanup' && gate.status === 'passed'));
 });
 

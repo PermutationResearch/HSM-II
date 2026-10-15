@@ -925,20 +925,23 @@ fn execute_read(
     path: &str,
 ) -> Result<WorkspacePublishedOutcome, anyhow::Error> {
     let file = resolve_effect_path(workspace_root, path).map_err(|error| anyhow::anyhow!(error))?;
-    let metadata = regular_file_metadata(&file).map_err(|error| anyhow::anyhow!(error))?;
+    // Validates the target is a regular file; the stat itself is not used for
+    // the reported size below, since that must reflect the bytes actually read.
+    let _metadata = regular_file_metadata(&file).map_err(|error| anyhow::anyhow!(error))?;
     let (bytes, digest) = digest_file(&file).map_err(|error| anyhow::anyhow!(error))?;
+    let bytes_read = bytes.len();
     let output = match String::from_utf8(bytes.clone()) {
         Ok(content) => json!({
             "path": path,
             "content": content,
             "file_digest": digest,
-            "bytes": bytes.len(),
+            "bytes": bytes_read,
         }),
         Err(_) => json!({
             "path": path,
             "content_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
             "file_digest": digest,
-            "bytes": metadata.len(),
+            "bytes": bytes_read,
         }),
     };
     Ok(WorkspacePublishedOutcome {
@@ -1272,7 +1275,10 @@ async fn execute_rename(
         destination_guard.verify_path().map_err(|error| error.to_string())?;
         fs::rename(&source, &destination).map_err(|error| format!("rename publish failed: {error}"))?;
         let source_digest = hsm_hashline::file_digest(&source_bytes);
-        let post_digest = hsm_hashline::file_digest(&source_bytes);
+        // fs::rename does not touch file bytes, so the post-rename digest is
+        // identical to the pre-rename one; reuse it instead of re-hashing the
+        // same bytes under a name that implied an independent computation.
+        let post_digest = source_digest.clone();
         Ok(WorkspacePublishedOutcome {
             output: Some(json!({"from_path": from_path, "to_path": to_path})),
             pre_digest: Some(source_digest),
@@ -1534,7 +1540,7 @@ mod tests {
         assert!(forged.verify_integrity().is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refused_task_scoped_effect_has_governance_and_task_ledger_receipts(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("workspace-effect-{}", Uuid::new_v4())).await;
@@ -1581,7 +1587,7 @@ mod tests {
         assert_eq!(origin, "system");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn persisted_receipt_recovers_a_workspace_effect_without_republishing(pool: PgPool) {
         let (company_id, task_id) = seed_task(
             &pool,

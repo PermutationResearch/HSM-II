@@ -766,6 +766,7 @@ pub(crate) async fn execute_catalog_tool(
     tool_key: &str,
     args: Value,
     mut flow: Value,
+    run_capability_grant: Option<Uuid>,
     source_kind_hint: Option<&str>,
     required_scope: &str,
 ) -> Result<(StatusCode, Json<Value>), HttpError> {
@@ -783,6 +784,23 @@ pub(crate) async fn execute_catalog_tool(
         });
     let source_kind_hint = source_kind_hint.unwrap_or("executor_mcp");
     let requested_key = requested_idempotency_key(&flow, &args);
+    // Review R10: the effect's run comes from verified evidence, never from
+    // `flow.run_id`. An in-process worker lease (re-validated live) outranks
+    // the HTTP lease assertion, mirroring the lease owner chosen below.
+    let in_process_lease_run = match super::worker_environment_lease::current_context() {
+        Some(context)
+            if context.owner.company_id == company_id
+                && context.validate_active().await.is_ok() =>
+        {
+            Some(context.owner.run_id)
+        }
+        _ => None,
+    };
+    let run_evidence = super::governed_effect::AuthenticatedRunEvidence {
+        run_capability_grant,
+        worker_lease: in_process_lease_run
+            .or_else(|| asserted_worker_lease.as_ref().map(|claims| claims.run_id)),
+    };
     let prepared = super::governed_effect::prepare_catalog_effect(
         pool,
         headers,
@@ -791,6 +809,7 @@ pub(crate) async fn execute_catalog_tool(
         tool_key,
         &args,
         &flow,
+        run_evidence,
         required_scope,
         effect_hint_for_source(source_kind_hint),
         "integration_executor_auto",
@@ -1137,14 +1156,13 @@ async fn executor_tool_grant_is_active_for_owner(
                  FROM public.company_worker_environment_leases lease
                  JOIN public.company_worker_environment_lease_tool_grants grant_row
                    ON grant_row.company_id=lease.company_id AND grant_row.lease_id=lease.lease_id
-                 JOIN public.agent_runs_stored run
-                   ON run.company_id=lease.company_id AND run.id=lease.run_id
                 WHERE lease.company_id=$1 AND lease.company_agent_id=$2
                   AND lease.task_id=$3 AND lease.run_id=$4
                   AND lease.dispatch_generation=$5 AND lease.lease_id=$6
                   AND lease.state='active' AND grant_row.tool_key=$7
-                  AND run.company_agent_id=$2 AND run.task_id=$3 AND run.status='running'
-                  AND run.meta->>'dispatch_generation'=$5::text
+                  AND public.company_worker_environment_run_fence_active(
+                      lease.company_id,lease.company_agent_id,lease.task_id,
+                      lease.run_id,lease.dispatch_generation)
            )"#,
     )
     .bind(owner.company_id)

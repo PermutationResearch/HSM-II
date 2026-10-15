@@ -1,12 +1,13 @@
-import { createParser } from "@openuidev/react-lang";
-import { components, library } from "./library.mjs";
+import { z } from "zod/v4";
+import { createParser } from "@openuidev/lang-core";
+import { components, library } from "./catalog.mjs";
 
 export const MAX_SOURCE_BYTES = 256 * 1024;
 const byName = new Map(components.map(component => [component.name, component]));
 
 /** Admission is stricter than OpenUI's permissive partial renderer. */
 export function validateVisual(response, isStreaming = false) {
-  if (typeof response !== "string" || new TextEncoder().encode(response).length > MAX_SOURCE_BYTES) {
+  if (!z.string().safeParse(response).success || new TextEncoder().encode(response).length > MAX_SOURCE_BYTES) {
     throw new Error("Visual source exceeds the 256 KiB limit.");
   }
   const result = createParser(library.toJSONSchema()).parse(response);

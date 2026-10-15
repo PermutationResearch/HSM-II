@@ -5,6 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Placeholder used where a connector can only fetch document metadata
+/// (title, url, mtime) and does not fetch the document's actual text.
+/// Never format a synthesized label (e.g. the title) into `content` in its
+/// place — that would present fabricated text as if it were real content.
+const CONTENT_NOT_FETCHED: &str = "(content unavailable: this connector does not fetch full document text, only metadata)";
+
 // ── Connector Trait ────────────────────────────────────────────────────
 
 /// Trait that all external data connectors must implement.
@@ -57,6 +63,10 @@ pub struct SlackConnector {
     default_channel: Option<String>,
 }
 
+fn slack_message_id(channel_id: &str, timestamp: &str) -> String {
+    format!("{channel_id}|{timestamp}")
+}
+
 impl SlackConnector {
     pub fn new(token: String) -> Self {
         Self {
@@ -101,18 +111,24 @@ impl ExternalConnector for SlackConnector {
                     if let Some(messages) = body["messages"]["matches"].as_array() {
                         return messages
                             .iter()
-                            .map(|m| ExternalDocument {
-                                id: m["ts"].as_str().unwrap_or("").to_string(),
-                                title: format!(
-                                    "Slack: {}",
-                                    m["username"].as_str().unwrap_or("unknown")
-                                ),
-                                content: m["text"].as_str().unwrap_or("").to_string(),
-                                source: "slack".into(),
-                                url: m["permalink"].as_str().map(String::from),
-                                last_modified: None,
-                                permissions: vec![],
-                                tags: vec!["slack".into()],
+                            .filter_map(|m| {
+                                let timestamp = m["ts"].as_str()?;
+                                let channel_id = m["channel"]["id"]
+                                    .as_str()
+                                    .or(self.default_channel.as_deref())?;
+                                Some(ExternalDocument {
+                                    id: slack_message_id(channel_id, timestamp),
+                                    title: format!(
+                                        "Slack: {}",
+                                        m["username"].as_str().unwrap_or("unknown")
+                                    ),
+                                    content: m["text"].as_str().unwrap_or("").to_string(),
+                                    source: "slack".into(),
+                                    url: m["permalink"].as_str().map(String::from),
+                                    last_modified: None,
+                                    permissions: vec![],
+                                    tags: vec!["slack".into()],
+                                })
                             })
                             .collect();
                     }
@@ -124,10 +140,21 @@ impl ExternalConnector for SlackConnector {
     }
 
     async fn get_document(&self, id: &str) -> Option<ExternalDocument> {
+        // Connector-issued IDs encode both the channel and timestamp. Legacy
+        // timestamp-only IDs require the configured default channel because a
+        // message timestamp alone cannot identify its Slack conversation.
+        let (channel, timestamp) = match id.split_once('|') {
+            Some((channel, timestamp)) if !channel.is_empty() && !timestamp.is_empty() => {
+                (channel, timestamp)
+            }
+            _ => (self.default_channel.as_deref()?, id),
+        };
         let client = reqwest::Client::new();
         let url = format!(
-            "https://slack.com/api/conversations.history?channel={}&latest={}&limit=1",
-            id, id
+            "https://slack.com/api/conversations.history?channel={}&latest={}&oldest={}&limit=1&inclusive=true",
+            urlencoding::encode(channel),
+            urlencoding::encode(timestamp),
+            urlencoding::encode(timestamp)
         );
         let resp = client
             .get(&url)
@@ -165,8 +192,12 @@ impl ExternalConnector for SlackConnector {
     async fn get_recent(&self, limit: usize) -> Vec<ExternalDocument> {
         // Use conversations.history for most recent messages
         let client = reqwest::Client::new();
+        let Some(channel_id) = self.default_channel.as_deref() else {
+            return vec![];
+        };
         let url = format!(
-            "https://slack.com/api/conversations.history?limit={}",
+            "https://slack.com/api/conversations.history?channel={}&limit={}",
+            urlencoding::encode(channel_id),
             limit.min(100)
         );
         let resp = client
@@ -182,7 +213,10 @@ impl ExternalConnector for SlackConnector {
                         return messages
                             .iter()
                             .map(|m| ExternalDocument {
-                                id: m["ts"].as_str().unwrap_or("").to_string(),
+                                id: slack_message_id(
+                                    channel_id,
+                                    m["ts"].as_str().unwrap_or(""),
+                                ),
                                 title: format!(
                                     "Slack: {}",
                                     m["username"].as_str().unwrap_or("unknown")
@@ -231,9 +265,14 @@ impl ExternalConnector for GoogleDocsConnector {
     async fn search(&self, query: &str, limit: usize) -> Vec<ExternalDocument> {
         // Real Google Docs API call via Drive API v3
         let client = reqwest::Client::new();
+        // Drive's query language, not just the URL, treats `'` as a string
+        // delimiter: escape backslashes then quotes per the Drive query-string
+        // rules before percent-encoding, so a literal `'` in `query` can't
+        // break out of the quoted `name contains '...'` clause.
+        let escaped_query = query.replace('\\', "\\\\").replace('\'', "\\'");
         let url = format!(
             "https://www.googleapis.com/drive/v3/files?q=name+contains+'{}'&pageSize={}&fields=files(id,name,mimeType,modifiedTime,webViewLink)",
-            urlencoding::encode(query),
+            urlencoding::encode(&escaped_query),
             limit.min(100)
         );
         let resp = client.get(&url).bearer_auth(&self.credentials).send().await;
@@ -251,10 +290,10 @@ impl ExternalConnector for GoogleDocsConnector {
                             .map(|f| ExternalDocument {
                                 id: f["id"].as_str().unwrap_or("").to_string(),
                                 title: f["name"].as_str().unwrap_or("Untitled").to_string(),
-                                content: format!(
-                                    "Google Doc: {}",
-                                    f["name"].as_str().unwrap_or("")
-                                ),
+                                // Drive metadata search only returns file metadata; it does
+                                // not include the document's actual text, so do not
+                                // synthesize a fake "content" label from the title.
+                                content: CONTENT_NOT_FETCHED.into(),
                                 source: "google_docs".into(),
                                 url: f["webViewLink"].as_str().map(String::from),
                                 last_modified: f["modifiedTime"].as_str().map(String::from),
@@ -284,7 +323,9 @@ impl ExternalConnector for GoogleDocsConnector {
                     return Some(ExternalDocument {
                         id: body["id"].as_str().unwrap_or("").to_string(),
                         title: body["name"].as_str().unwrap_or("Untitled").to_string(),
-                        content: format!("Google Doc: {}", body["name"].as_str().unwrap_or("")),
+                        // Drive metadata endpoint only returns metadata, not the
+                        // document's actual text; don't fabricate content from the title.
+                        content: CONTENT_NOT_FETCHED.into(),
                         source: "google_docs".into(),
                         url: body["webViewLink"].as_str().map(String::from),
                         last_modified: body["modifiedTime"].as_str().map(String::from),
@@ -319,10 +360,10 @@ impl ExternalConnector for GoogleDocsConnector {
                             .map(|f| ExternalDocument {
                                 id: f["id"].as_str().unwrap_or("").to_string(),
                                 title: f["name"].as_str().unwrap_or("Untitled").to_string(),
-                                content: format!(
-                                    "Google Doc: {}",
-                                    f["name"].as_str().unwrap_or("")
-                                ),
+                                // Drive metadata search only returns file metadata; it does
+                                // not include the document's actual text, so do not
+                                // synthesize a fake "content" label from the title.
+                                content: CONTENT_NOT_FETCHED.into(),
                                 source: "google_docs".into(),
                                 url: f["webViewLink"].as_str().map(String::from),
                                 last_modified: f["modifiedTime"].as_str().map(String::from),
@@ -393,10 +434,10 @@ impl ExternalConnector for NotionConnector {
                                     .as_str()
                                     .unwrap_or("Untitled")
                                     .to_string(),
-                                content: format!(
-                                    "Notion page: {}",
-                                    p["url"].as_str().unwrap_or("")
-                                ),
+                                // Notion's search endpoint only returns page metadata (title,
+                                // url); it does not include block/page text, so don't
+                                // synthesize a fake "content" label from the url.
+                                content: CONTENT_NOT_FETCHED.into(),
                                 source: "notion".into(),
                                 url: p["url"].as_str().map(String::from),
                                 last_modified: p["last_edited_time"].as_str().map(String::from),
@@ -431,7 +472,9 @@ impl ExternalConnector for NotionConnector {
                             .as_str()
                             .unwrap_or("Untitled")
                             .to_string(),
-                        content: format!("Notion page: {}", body["url"].as_str().unwrap_or("")),
+                        // Notion's page endpoint returns page properties, not its block
+                        // text; don't fabricate content from the url.
+                        content: CONTENT_NOT_FETCHED.into(),
                         source: "notion".into(),
                         url: body["url"].as_str().map(String::from),
                         last_modified: body["last_edited_time"].as_str().map(String::from),
@@ -474,10 +517,10 @@ impl ExternalConnector for NotionConnector {
                                     .as_str()
                                     .unwrap_or("Untitled")
                                     .to_string(),
-                                content: format!(
-                                    "Notion page: {}",
-                                    p["url"].as_str().unwrap_or("")
-                                ),
+                                // Notion's search endpoint only returns page metadata (title,
+                                // url); it does not include block/page text, so don't
+                                // synthesize a fake "content" label from the url.
+                                content: CONTENT_NOT_FETCHED.into(),
                                 source: "notion".into(),
                                 url: p["url"].as_str().map(String::from),
                                 last_modified: p["last_edited_time"].as_str().map(String::from),

@@ -540,8 +540,9 @@ fn normalize_sensitivity(
 ) -> Result<(), (StatusCode, Json<Value>)> {
     for axis in &mut sensitivity.axes {
         for point in &mut axis.points {
-            FixedDecimal::parse(&point.axis_value)
-                .ok_or_else(|| bad_request("sensitivity axis values must be base-10 decimals"))?;
+            point.axis_value = FixedDecimal::parse(&point.axis_value)
+                .ok_or_else(|| bad_request("sensitivity axis values must be base-10 decimals"))?
+                .canonical_string();
             for value_override in &mut point.overrides {
                 value_override.decimal = FixedDecimal::parse(&value_override.decimal)
                     .ok_or_else(|| bad_request("sensitivity overrides must be base-10 decimals"))?
@@ -857,7 +858,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authenticated_draft_resolves_then_runs_without_new_execution_authority(pool: PgPool) {
         let company_a = insert_company(&pool, "a").await;
         let company_b = insert_company(&pool, "b").await;

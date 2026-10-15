@@ -78,10 +78,7 @@ fn run() -> Result<()> {
         let endpoint = company_endpoint(
             &api_base,
             cli.company_id,
-            &format!(
-                "agent-runs/{}/capability-actions/provider-evidence",
-                cli.run_id
-            ),
+            &format!("agent-runs/{}/capability-actions/provider-evidence", cli.run_id),
         )?;
         let payload = json!({
             "runId": cli.run_id,
@@ -202,11 +199,7 @@ fn validate_report(report: &ReadinessReport, provider: &str, model: &str) -> Res
 }
 
 fn observation_endpoint(base: &str, company_id: Uuid) -> Result<Url> {
-    company_endpoint(
-        base,
-        company_id,
-        "intelligence/resilience/provider-observations",
-    )
+    company_endpoint(base, company_id, "intelligence/resilience/provider-observations")
 }
 
 /// The broker's signed run grant, when both halves are present. One half

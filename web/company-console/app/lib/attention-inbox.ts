@@ -1,3 +1,5 @@
+import { isStringValue } from "./json-value";
+
 /** Read-only projection. A suggested review link never supplies mutation authority. */
 export type AttentionRecord = {
   kind: string; id: string; title: string; state: string; priority?: number;
@@ -34,7 +36,7 @@ export async function loadAttentionReviews(api: string, companyId: string, sessi
   const row = body.sessions?.find((value: { session_key?: string; company_id?: string }) => value.session_key === sessionKey && value.company_id === companyId);
   if (!row) return { revision: 0, reviewed: [] };
   const state = row.state;
-  if (state?.schema !== "hsm.attention.review.v1" || !Number.isSafeInteger(state.revision) || !Array.isArray(state.reviewed) || !state.reviewed.every((id: unknown) => typeof id === "string")) throw new Error("Invalid saved review state");
+  if (state?.schema !== "hsm.attention.review.v1" || !Number.isSafeInteger(state.revision) || !Array.isArray(state.reviewed) || !state.reviewed.every(isStringValue)) throw new Error("Invalid saved review state");
   return { revision: state.revision, reviewed: state.reviewed };
 }
 export async function acknowledgeAttentionReview(api: string, companyId: string, sessionKey: string, current: AttentionReviewState, key: string, fetchImpl = fetch): Promise<AttentionReviewState> {

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Build local model portfolios, check concentration, explore scenario shocks and preview allocation changes.">
+  <title>Portfolio Lab — robinhoodtrenches</title>
+  <link rel="stylesheet" href="/win98.css?v=8">
+  <link rel="stylesheet" href="/portfolio.css">
+  <link rel="stylesheet" href="/instrument.css?v=8">
+</head>
+<body>
+<div class="desktop">
+  <nav class="desktop-icons" aria-label="Desktop">
+    <a class="desktop-icon" href="/"><span class="glyph" aria-hidden="true">📟</span><span class="label">Live Tape</span></a>
+    <a class="desktop-icon" href="/hyperliquid"><span class="glyph" aria-hidden="true">⌁</span><span class="label">Hyperliquid</span></a>
+    <a class="desktop-icon" href="/stocks"><span class="glyph" aria-hidden="true">🏦</span><span class="label">Stock Screener</span></a>
+    <a class="desktop-icon selected" href="/portfolio" aria-current="page"><span class="glyph" aria-hidden="true">🧮</span><span class="label">Portfolio Lab</span></a>
+    <a class="desktop-icon" href="/verify"><span class="glyph" aria-hidden="true">🔍</span><span class="label">Verify Token</span></a>
+    <a class="desktop-icon" href="/account"><span class="glyph" aria-hidden="true">👛</span><span class="label">Wallet</span></a>
+    <a class="desktop-icon" href="/api/status" target="_blank" rel="noopener"><span class="glyph" aria-hidden="true">📈</span><span class="label">Status (JSON)</span></a>
+  </nav>
+  <main class="window" id="portfolio-window">
+    <div class="title-bar"><div class="title-bar-icon">RH</div><div class="title-bar-text">Portfolio Lab — Robinhood Chain 4663</div><div class="title-bar-controls"><button type="button" data-win="min" aria-label="Minimize">_</button><button type="button" data-win="max" aria-label="Maximize">▢</button><span aria-hidden="true">✕</span></div></div>
+    <nav class="menu-bar" aria-label="Window"><a href="/">Live Tape</a><a href="/hyperliquid">Hyperliquid</a><a href="/stocks">Stock Screener</a><a href="/verify">Verify Token</a><a href="/api/status" target="_blank" rel="noopener">Status (JSON)</a></nav>
+    <div class="window-body portfolio-content">
+      <header class="lab-header"><p class="eyebrow">Portfolio Lab</p><span class="local-label">Local models / USD</span></header>
+      <div class="portfolio-tabs" role="tablist" aria-label="Portfolio Lab views">
+        <button id="tab-choose" type="button" role="tab" aria-selected="true" aria-controls="view-choose" tabindex="0" data-view="choose">Choose portfolio</button>
+        <button id="tab-portfolio" type="button" role="tab" aria-selected="false" aria-controls="view-portfolio" tabindex="-1" data-view="portfolio">My portfolio</button>
+        <button id="tab-saved" type="button" role="tab" aria-selected="false" aria-controls="view-saved" tabindex="-1" data-view="saved">Saved portfolios</button>
+      </div>
+      <div class="view-intro"><h1 id="view-title" tabindex="-1">Choose your portfolio.</h1><p id="view-description">Choose an approach for your time horizon. You can adjust every holding.</p></div>
+      <p id="portfolio-action-message" class="notice" role="status" aria-live="polite" hidden></p>
+      <div id="portfolio-errors" class="notice error" role="alert" aria-live="polite" hidden></div>
+      <p id="portfolio-storage-message" class="storage-status" role="status" aria-live="polite">Valid drafts are kept in this browser.</p>
+      <section class="plan-amount" aria-labelledby="amount-heading"><div><h2 id="amount-heading">Portfolio value</h2><p>Use the total value you want to model, including cash.</p></div><label for="model-capital">Portfolio value · USD<input id="model-capital" type="number" min="0.01" step="any" value="10000"></label></section>
+      <div id="view-choose" role="tabpanel" aria-labelledby="tab-choose">
+      <section class="portfolio-examples" aria-labelledby="examples-heading">
+        <div class="section-heading"><h2 id="examples-heading">Choose your approach</h2><button id="strategy-refresh" type="button" class="btn98">Refresh data</button></div>
+        <div class="horizon-switch" role="group" aria-label="Portfolio time horizon"><button type="button" class="btn98" data-horizon="investing" aria-pressed="true">Investing</button><button type="button" class="btn98" data-horizon="trading" aria-pressed="false">Intraday trading</button></div><p class="muted" id="horizon-description">Plan for months to years. Start with the broad market or an AI theme.</p>
+        <div id="portfolio-examples" class="example-grid"></div>
+        <details id="strategy-options" class="disclosure"><summary>Adjust model limits &amp; compare approaches</summary>
+          <p>These settings change the choices above. Choose an approach again to apply them to your portfolio.</p>
+          <div class="portfolio-toolbar strategy-controls">
+            <label for="strategy-invested">Invest up to %<input id="strategy-invested" type="number" min="1" max="100" step="any" value="80"></label>
+            <label for="strategy-position-cap">Maximum per stock %<input id="strategy-position-cap" type="number" min="1" max="100" step="any" value="20"></label>
+            <label for="strategy-sector-cap">Maximum per sector %<input id="strategy-sector-cap" type="number" min="1" max="100" step="any" value="40"></label>
+            <label for="strategy-shock">Comparison market move %<input id="strategy-shock" type="number" min="-100" max="100" step="any" value="-10"></label>
+          </div>
+          <p class="fine-print">Limits can leave extra cash. The SPY benchmark is exempt from stock and sector caps. Sector labels do not look through ETF holdings.</p>
+        <div class="portfolio-table-scroll strategy-comparison" role="region" aria-label="Compare allocation rules" tabindex="0">
+          <table class="portfolio-table"><caption>Same capital and market shock for every model · hypothetical losses, not predicted performance</caption><thead><tr><th scope="col">Model</th><th scope="col">Horizon</th><th scope="col">Holdings</th><th scope="col">Cash</th><th scope="col">Largest holding</th><th scope="col">Largest sector</th><th scope="col">Market shock P/L</th></tr></thead><tbody id="strategy-comparison-body"></tbody></table>
+        </div>
+        </details>
+      </section>
+      </div>
+      <div id="view-portfolio" role="tabpanel" aria-labelledby="tab-portfolio" hidden>
+      <section class="plan-preview" aria-labelledby="preview-heading">
+        <div class="section-heading"><h2 id="preview-heading" tabindex="-1">Your allocation</h2><button id="edit-portfolio" class="btn98" type="button">Edit holdings</button></div>
+        <div id="portfolio-overview"></div>
+        <div class="portfolio-toolbar plan-save"><label for="model-name">Portfolio name<input id="model-name" type="text" maxlength="100" value="My portfolio"></label><button class="btn98 primary-button" id="model-save" type="button">Save a version</button></div>
+      </section>
+      <details id="holdings-tools" class="disclosure"><summary>Edit holdings &amp; starting allocation</summary>
+      <section aria-labelledby="allocation-heading">
+        <div class="section-heading"><h2 id="allocation-heading">Edit holdings</h2><span>Set starting and planned weights. The remainder stays in cash.</span></div>
+        <div class="portfolio-toolbar stock-toolbar">
+          <label for="stock-picker">Add a verified stock / ETF<select id="stock-picker" disabled><option value="">Loading stock catalog…</option></select></label>
+          <button class="btn98" id="add-stock" type="button" disabled>Add stock</button>
+          <button class="btn98" id="catalog-retry" type="button">Refresh catalog</button>
+        </div>
+        <p id="catalog-status" role="status" aria-live="polite">Connecting to the verified stock catalog…</p>
+        <div class="portfolio-table-scroll" role="region" aria-label="Portfolio allocation worksheet; scroll for more columns" tabindex="0">
+          <table class="portfolio-table"><caption class="sr-only">Current and target allocation, sector tags, and individual shocks</caption><thead><tr><th scope="col">Stock / contract</th><th scope="col">Current %</th><th scope="col">Target %</th><th scope="col">Sector tag</th><th scope="col">Stock shock %</th><th scope="col" class="num">Change % pts</th><th scope="col" class="num">Change USD</th><th scope="col" class="num">Scenario contribution</th><th scope="col">Edit</th></tr></thead><tbody id="positions-body"></tbody><tfoot><tr><th scope="row">Cash · zero shock</th><td id="current-cash">100.00%</td><td id="target-cash">100.00%</td><td colspan="3">Residual cash · no borrowing</td><td class="num" id="cash-delta">$0.00</td><td class="num">0.00%</td><td></td></tr></tfoot></table>
+        </div>
+        <p class="fine-print">Current weights describe your starting allocation; target weights describe the model to evaluate. Sector tags are manually maintained. ETF holdings and overlapping exposures are not looked through.</p>
+      </section>
+      <datalist id="sector-tags"><option value="Technology"><option value="Financials"><option value="Healthcare"><option value="Consumer Discretionary"><option value="Consumer Staples"><option value="Energy"><option value="Industrials"><option value="Materials"><option value="Real Estate"><option value="Utilities"><option value="Communication Services"><option value="Broad-market ETF"><option value="Unclassified"></datalist>
+      </details>
+      <details id="scenario-tools" class="disclosure"><summary>Stress test &amp; concentration limits</summary><p>Adjust the current portfolio’s assumptions. The preview updates as you type.</p>
+      <div class="portfolio-settings">
+        <fieldset><legend>Concentration limits · target allocation</legend><label for="position-limit">Position limit %<input id="position-limit" type="number" min="0" max="100" step="any" value="25"></label><label for="sector-limit">Sector limit %<input id="sector-limit" type="number" min="0" max="100" step="any" value="40"></label></fieldset>
+        <fieldset><legend>Scenario assumptions · target allocation</legend><label for="market-shock">Market shock %<input id="market-shock" type="number" min="-100" max="100" step="any" value="0"></label><label for="scenario-sector">Sector tag (optional)<input id="scenario-sector" type="text" list="sector-tags" placeholder="e.g. Technology" maxlength="80"></label><label for="sector-shock">Sector shock %<input id="sector-shock" type="number" min="-100" max="100" step="any" value="0"></label></fieldset>
+      </div>
+      </details>
+      <details id="risk-tools" class="disclosure"><summary>Size an individual position</summary>
+      <section class="portfolio-risk" aria-labelledby="risk-heading">
+        <h2 id="risk-heading">Risk budget · size a position</h2>
+        <p>Translate a planned loss budget into an allocation using your portfolio value. Preview one holding at a time; applying a suggestion changes only that holding’s target.</p>
+        <div class="portfolio-toolbar">
+          <label for="risk-mode">Sizing method<select id="risk-mode"><option value="intraday">Intraday volatility + stop floor</option><option value="manual">Investor / manual downside</option></select></label>
+          <label for="risk-per-position">Risk per position · portfolio %<input id="risk-per-position" type="number" min="0.01" max="99.99" step="any" value="0.5"></label>
+          <label for="risk-stop">Stop floor / planned downside %<input id="risk-stop" type="number" min="0.01" max="99.99" step="any" value="2"></label>
+          <label for="risk-total">Maximum combined planned risk %<input id="risk-total" type="number" min="0.01" max="99.99" step="any" value="3"></label>
+        </div>
+        <div id="portfolio-risk-total" class="notice" role="status"></div>
+        <div class="portfolio-toolbar">
+          <label for="risk-holding">Holding to size<select id="risk-holding"><option value="">Add a holding first</option></select></label>
+          <button id="risk-apply" class="btn98" type="button" disabled>Apply suggested target</button>
+        </div>
+        <div id="portfolio-risk-preview" class="notice" role="status" aria-live="polite"></div>
+        <p class="fine-print">Investor / manual downside uses your entered downside distance for the intended holding horizon; set this assumption explicitly. It ignores minute-level volatility and does not estimate daily or long-term risk. Intraday mode uses a stop distance equal to the larger of your floor and 2 × one-minute return volatility × √15, when a fresh, sufficient observation is available. This 15-minute two-sigma proxy is an assumption, not a confidence interval or guaranteed loss limit. Missing, insufficient or stale volatility blocks intraday sizing. Select Investor / manual downside explicitly to use an assumed downside distance. An invested holding with unknown volatility also blocks combined risk calculations; zero-weight holdings have no exposure. Combined planned risk sums target weight × stop distance; it is not portfolio volatility or VaR. Gaps and slippage can exceed stops. The suggested target respects position and sector limits, remaining allocation and the aggregate risk budget; it is not an optimal allocation.</p>
+      </section>
+      </details>
+      <details id="analysis-tools" class="disclosure"><summary>See detailed calculations</summary>
+      <div class="portfolio-results">
+        <section aria-labelledby="concentration-heading"><h2 id="concentration-heading">Concentration</h2><div id="portfolio-summary"></div></section>
+        <section aria-labelledby="rebalance-heading"><h2 id="rebalance-heading">Allocation changes</h2><div id="portfolio-rebalance"></div><p class="fine-print">USD allocation changes use your entered portfolio value. Positive changes add allocation; negative changes reduce it. Turnover is half the sum of absolute changes, including cash. No execution orders, token quantities, fees or slippage are estimated.</p></section>
+        <section aria-labelledby="scenario-heading"><h2 id="scenario-heading">Scenario breakdown</h2><div id="portfolio-scenario"></div><p class="fine-print">A hypothetical shock, not a forecast or historical risk estimate. Sector tags ignore capitalization and surrounding spaces. Market + matching sector + stock shocks are added for each position; their combined decline cannot exceed 100%. Cash is unchanged. Contributions use target weights.</p></section>
+      </div>
+      </details>
+      <details id="model-notes" class="disclosure"><summary>About these models &amp; data</summary>
+        <p id="portfolio-example-origin" class="notice" hidden></p>
+        <p>Choosing an approach starts from cash using your portfolio value. Your previous valid model is saved as a version first; invalid edits or a failed backup prevent replacement. Existing holdings are not imported.</p>
+        <p>Inspired by <a href="https://www.thelmafinance.com/portfolio" target="_blank" rel="noopener noreferrer">THELMA’s portfolio workflow</a>. These are original, unbacktested rules. Intraday volatility does not measure long-term investment risk. Calculations model allocations, not executable orders.</p>
+      </details>
+      </div>
+      <div id="view-saved" role="tabpanel" aria-labelledby="tab-saved" hidden>
+      <section id="saved-tools"><h2>Open a saved version</h2><p>Saved versions stay in this browser. Export a file to keep a separate copy.</p>
+      <div class="portfolio-toolbar saved-toolbar">
+        <label for="saved-models">Saved on this browser<select id="saved-models"><option value="">No saved models</option></select></label>
+        <button class="btn98" id="model-load" type="button" disabled>Load</button>
+        <button class="btn98" id="model-export" type="button">Export JSON</button>
+        <label class="import-label" for="model-import">Import model JSON<input id="model-import" type="file" accept=".json,application/json"></label>
+      </div>
+        <button class="btn98" id="model-new" type="button">Start an empty portfolio</button>
+      </section>
+      </div>
+      <noscript><p class="notice error">Enable JavaScript to create and evaluate portfolio models.</p></noscript>
+    </div>
+    <div class="status-bar"><span id="portfolio-status" role="status">Loading model…</span><span>Local models · hypothetical scenarios</span><span id="win-status">Portfolio Lab</span></div>
+  </main>
+</div>
+<div class="taskbar"><button type="button" class="start" id="start-button" aria-haspopup="true" aria-expanded="false" aria-controls="start-menu"><span class="flag" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Start</button><div class="tasks"><a class="task" href="/">📟 <span class="label">Live Tape</span></a><a class="task" href="/hyperliquid">⌁ <span class="label">Hyperliquid</span></a><a class="task" href="/stocks">🏦 <span class="label">Stock Screener</span></a><a class="task active" href="/portfolio" aria-current="page">🧮 <span class="label">Portfolio Lab</span></a><a class="task" href="/verify">🔍 <span class="label">Verify Token</span></a></div><div class="tray"><span id="clock">--:--:-- NYC</span></div></div>
+<nav class="start-menu" id="start-menu" aria-label="Start menu" hidden><div class="band">Robinhood 98</div><ul><li><a href="/">📟 Live Tape</a></li><li><a href="/hyperliquid">⌁ Hyperliquid</a></li><li><a href="/stocks">🏦 Stock Screener</a></li><li><a href="/portfolio" aria-current="page">🧮 Portfolio Lab</a></li><li><a href="/verify">🔍 Verify Token</a></li><li><a href="/account">👛 Wallet</a></li><li><a href="/api/status" target="_blank" rel="noopener">📈 Status (JSON)</a></li></ul></nav>
+<script src="/shell.js"></script>
+<script type="module" src="/portfolio.js"></script>
+</body>
+</html>

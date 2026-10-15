@@ -31,25 +31,18 @@ const SHELL_PATH = "app/components/console/ConsoleAppShell.tsx";
 // so the shell is now the whole user-facing label surface.
 const LABEL_SOURCES = [SHELL_PATH];
 
-test("primary nav keeps the ordered operating loop and exactly three everyday shortcuts", () => {
+test("primary nav is exactly the four-step loop: Chat, Work, Proof, Operate", () => {
   const shell = read(SHELL_PATH);
-  const primary = /const WORKSPACE_NAV_PRIMARY[^=]*=\s*(\[[\s\S]*?\]);/.exec(shell)?.[1];
-  assert.ok(primary, "the primary navigation declaration must be found");
-  const items = [...primary.matchAll(/\{\s*href:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)]
-    .map((match) => ({ href: match[1], label: match[2] }));
-  const loop = ["Chat", "Work", "Proof", "Operate"];
-  assert.deepEqual(items, [
-    { href: "/workspace/start", label: "Chat" },
-    { href: "/workspace/issues", label: "Work" },
-    { href: "/workspace/beads", label: "Beads" },
-    { href: "/workspace/quality", label: "Proof" },
-    { href: "/workspace/agents", label: "Agents" },
-    { href: "/workspace/credentials", label: "Connectors" },
-    { href: "/workspace/operate", label: "Operate" },
-  ], "the primary nav permits seven entries; new surfaces belong in the directory");
-  assert.deepEqual(items.filter((item) => loop.includes(item.label)).map((item) => item.label), loop);
-  assert.match(primary, /One task ledger/, "Work must retain the single task-ledger identity");
-  assert.match(primary, /Task graph and ready work/, "Beads must describe a view of task work");
+  const primary = shell.slice(
+    shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
+    // WORKSPACE_NAV_MORE was deleted; the primary list is exactly its own array literal.
+    shell.indexOf("];", shell.indexOf("const WORKSPACE_NAV_PRIMARY")),
+  );
+  assert.deepEqual(
+    extractLabels(primary),
+    ["Chat", "Work", "Proof", "Operate"],
+    "primary nav must stay collapsed to the operating loop — new surfaces belong in WORKSPACE_SURFACE_DIRECTORY, not the primary nav",
+  );
 });
 
 test("banned vocabulary synonyms stay banned except Beads on the exact task graph route", () => {
@@ -86,6 +79,7 @@ test("every de-listed surface stays reachable via the Operate directory or a fam
     "/workspace/governance",
     "/workspace/agents",
     "/workspace/business-data",
+    "/workspace/crm",
     "/workspace/settings",
   ];
   for (const href of reachable) {

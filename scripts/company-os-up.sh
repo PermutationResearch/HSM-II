@@ -8,6 +8,7 @@
 # Env (optional):
 #   HSM_COMPANY_OS_DATABASE_URL — if already set (non-empty), Docker Postgres is NOT started.
 #   HSM_CONSOLE_PORT              — default 3847 (hsm_console)
+#   HSM_COMPANY_OS_STATE_HOME     — existing absolute owned API state directory; passes --config without changing HSMII_HOME
 #   HSM_COMPANY_CONSOLE_PORT      — default 3050 (next dev)
 #   HSM_COMPANY_OS_OUTSIDE_AGENTS=1 — start the authenticated desktop MCP bridge (Zeron engine must be running)
 #   HSM_COMPANY_OS_SKIP_DOCKER=1  — skip Docker Postgres and prefer local Postgres bootstrap
@@ -26,7 +27,8 @@
 #   HSM_OPENROUTER_CACHE_MODEL     — model for that preset (default openai/gpt-4.1-mini)
 #   HSM_MODEL_ROUTING_JSON / DEFAULT_LLM_MODEL / HSM_AGENT_CHAT_MODEL — optional overrides (not overwritten when set)
 #   HSM_SRT / HSM_TOOL_SANDBOX    — SRT is optional; set `HSM_SRT=1 HSM_TOOL_SANDBOX=srt` to enable it
-#   HSM_COMPANY_OS_ALLOW_DEGRADED=1 — allow the UI/API to start without the selected provider credential
+#   HSM_COMPANY_OS_ALLOW_DEGRADED — unset: the default OpenRouter lane starts UI/API-only when no key is set;
+#                                   0: refuse to start without it (container credential boundary); 1: also for vLLM
 #   HSM_COMPANY_OS_IGNORE_ENV_FILES=1 — ignore repo .env and Console .env.local (CI/diagnostic isolation)
 #   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
 #   HSM_OTEL_LEDGER_PROJECTION=1   — build with `otlp-telemetry` and project finished runs to OpenSearch
@@ -70,6 +72,8 @@
 #   HSM_AGENT_CHAT_HARNESS=1        — start extracted agent-chat harness (Console NDJSON proxy)
 #   HSM_AGENT_CHAT_HARNESS_PORT   — default 3850 (3850 avoids clash with executor on 3849)
 #   HSM_EXTRACTED_HARNESSES=1       — start claude-harness + agent-chat-harness (Ax /run-ax on 3848)
+#                                   These three sidecar flags are honored only from the launching
+#                                   shell; values in .env / Console .env.local are ignored.
 #   HSM_EXECUTOR_CWD              — working directory for executor sandbox (default: repo root)
 #   HSM_ELICITATION_CALLBACK_URL  — set automatically to harness elicit-notify endpoint
 #
@@ -115,6 +119,41 @@ assert_private_env_file() {
 
 CC="${CC:-$ROOT/web/company-console}"
 _explicit_unpublished_migrations="${HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS:-}"
+
+# Eval sidecars (claude-harness :3848, agent-chat-harness :3850) start only when
+# the launching shell asks for them. The env files below are shared with the
+# Console and the Rust binary, so a flag left in web/company-console/.env.local
+# booted two services the Company path never calls. Ignored flags are exported
+# as 0 so the binary's own dotenv pass cannot re-enable them.
+CALLER_OWNED_SIDECAR_FLAGS="HSM_EXTRACTED_HARNESSES HSM_CLAUDE_HARNESS HSM_AGENT_CHAT_HARNESS"
+capture_caller_sidecar_flags() {
+  local name
+  for name in $CALLER_OWNED_SIDECAR_FLAGS; do
+    if [[ -n "${!name+x}" ]]; then
+      printf -v "_caller_has_$name" '%s' 1
+      printf -v "_caller_value_$name" '%s' "${!name}"
+    else
+      printf -v "_caller_has_$name" '%s' 0
+    fi
+  done
+}
+restore_caller_sidecar_flags() {
+  local name has_var value_var
+  for name in $CALLER_OWNED_SIDECAR_FLAGS; do
+    has_var="_caller_has_$name"
+    value_var="_caller_value_$name"
+    if [[ "${!has_var}" == "1" ]]; then
+      export "$name=${!value_var}"
+    else
+      if [[ -n "${!name:-}" && "${!name}" != "0" ]]; then
+        echo "note: ignoring $name=${!name} from env files; eval sidecars start only when the launching shell sets it" >&2
+      fi
+      export "$name=0"
+    fi
+    unset "$has_var" "$value_var"
+  done
+}
+capture_caller_sidecar_flags
 # Env files come from the shared contract (config/env-files.txt), read by this
 # script, the br/bv opener, and the Rust binary alike. This list used to be
 # hardcoded per script: company-os-up.sh read two files and open-br-bv-tldraw.sh
@@ -158,6 +197,26 @@ if [[ -n "$_explicit_unpublished_migrations" ]]; then
   export HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS="$_explicit_unpublished_migrations"
 fi
 unset _explicit_unpublished_migrations
+restore_caller_sidecar_flags
+
+# Loading checkout env files above may restore a migration-owner URL that the
+# managed desktop intentionally excluded. Ordinary desktop startup uses the
+# existing schema and runtime lanes; only explicit migration mode acquires it.
+if [[ "${HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME:-0}" == "1" \
+  && "${HSM_COMPANY_OS_AUTO_MIGRATE:-0}" == "0" ]]; then
+  export HSM_COMPANY_OS_MIGRATION_DATABASE_URL=""
+fi
+
+# A frozen desktop code root need not be the API's durable state home. Resolve
+# this explicit selection before local auth or launcher locks can create data.
+# Never create or silently replace an existing operator state directory.
+if [[ "${HSM_COMPANY_OS_STATE_HOME+x}" == "x" ]]; then
+  if [[ "$HSM_COMPANY_OS_STATE_HOME" != /* || ! -d "$HSM_COMPANY_OS_STATE_HOME" \
+    || -L "$HSM_COMPANY_OS_STATE_HOME" || ! -O "$HSM_COMPANY_OS_STATE_HOME" ]]; then
+    echo "error: HSM_COMPANY_OS_STATE_HOME must name an absolute, owned, existing directory without a symlink." >&2
+    exit 1
+  fi
+fi
 
 # Loading checkout env files above may restore a migration-owner URL that the
 # managed desktop intentionally excluded. Ordinary desktop startup uses the
@@ -345,10 +404,8 @@ export_qwen3_memory_defaults() {
   export HSM_MEMORY_RERANK_BRIDGE="${HSM_MEMORY_RERANK_BRIDGE:-0}"
   export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
   export HSM_CONSOLE_CODE_AGENT="${HSM_CONSOLE_CODE_AGENT:-hsm_native_worker}"
-  export HSM_HARNESS_DRIVER="${HSM_HARNESS_DRIVER:-company}"
   export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
   export HSM_CLAUDE_HARNESS_URL="${HSM_CLAUDE_HARNESS_URL:-}"
-  export HSM_OPERATOR_EXTRACTED_HARNESS="${HSM_OPERATOR_EXTRACTED_HARNESS:-0}"
   if [[ "${HSM_EXECUTE_WORKER_BACKEND}" == "rlm_repl" || "${HSM_CONSOLE_CODE_AGENT}" == "rlm_repl" ]]; then
     export HSM_EXECUTOR="${HSM_EXECUTOR:-1}"
   else
@@ -507,6 +564,16 @@ acquire_company_os_launcher_lock() {
 
 acquire_company_os_launcher_lock
 trap release_company_os_launcher_lock EXIT
+
+# The public launcher (scripts/company-os-agentchat.sh) passes a phase file so
+# its readiness budget covers service startup only, never the first-run cargo
+# build or npm installs that run while this supervisor reports `preparing`.
+report_launch_phase() {
+  [[ -n "${HSM_COMPANY_OS_LAUNCH_PHASE_FILE:-}" ]] || return 0
+  printf '%s\n' "$1" >"$HSM_COMPANY_OS_LAUNCH_PHASE_FILE" 2>/dev/null || true
+}
+report_launch_phase preparing
+
 # Canonical default: OpenRouter free. Ollama remains an explicit local-only override.
 export HSM_AGENT_CHAT_PROVIDER="${HSM_AGENT_CHAT_PROVIDER:-openrouter}"
 # Default ON: operator turns prefer execute-worker (multi-turn tools / MCP / workspace search). Pure chit-chat still uses conversational LLM.
@@ -1024,12 +1091,15 @@ ensure_selected_provider() {
         echo "warning: OpenRouter conversational fallback is unavailable; governed worker execution will use the selected local Codex subscription." >&2
         return 0
       fi
-      if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-0}" == "1" ]]; then
+      # Opening the workspace needs no model key; only agent turns do. An
+      # explicit HSM_COMPANY_OS_ALLOW_DEGRADED=0 (the container credential
+      # boundary) keeps the strict refusal.
+      if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-1}" == "1" ]]; then
         echo "warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set." >&2
         return 0
       fi
-      echo "error: the default OpenRouter worker requires OPENROUTER_API_KEY." >&2
-      echo "  Export OPENROUTER_API_KEY, select an explicit local provider, or set HSM_COMPANY_OS_ALLOW_DEGRADED=1 for UI/API-only startup." >&2
+      echo "error: the default OpenRouter worker requires OPENROUTER_API_KEY (HSM_COMPANY_OS_ALLOW_DEGRADED=0)." >&2
+      echo "  Export OPENROUTER_API_KEY, select an explicit local provider, or unset HSM_COMPANY_OS_ALLOW_DEGRADED for UI/API-only startup." >&2
       exit 1
       ;;
     vllm)
@@ -1109,6 +1179,9 @@ if [[ "${HSM_EXECUTOR:-0}" == "1" && "${HSM_CLAUDE_HARNESS:-0}" != "1" ]]; then
 fi
 if [[ "${HSM_AGENT_CHAT_HARNESS:-0}" == "1" ]]; then
   start_agent_chat_harness
+else
+  # A URL inherited from an env file must not advertise a harness that never started.
+  export HSM_AGENT_CHAT_HARNESS_URL=""
 fi
 
 # A selected native Codex path is a startup contract, not a best-effort
@@ -1161,6 +1234,10 @@ BEADS_OUTBOX_PID=""
 BEADS_OUTBOX_STARTED_AT=0
 BEADS_OUTBOX_ENABLED=0
 BEADS_OUTBOX_DESIRED=0
+WORLD_REPAIR_PID=""
+WORLD_REPAIR_STARTED_AT=0
+WORLD_REPAIR_ENABLED=0
+WORLD_REPAIR_DESIRED=0
 HSM_CONSOLE_FALLBACK_MODE="none"
 HSM_CONSOLE_START_MODE="default"
 HSM_CONSOLE_BUILD_COMPLETE=0
@@ -1205,6 +1282,14 @@ stop_console() {
   local outbox_pid_file="${HSM_BEADS_OUTBOX_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/beads-outbox-worker.pid}"
   if [[ -f "$outbox_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$outbox_pid_file")" == "${BEADS_OUTBOX_PID:-}" ]]; then
     rm -f "$outbox_pid_file"
+  fi
+  if [[ -n "${WORLD_REPAIR_PID:-}" ]] && kill -0 "$WORLD_REPAIR_PID" 2>/dev/null; then
+    kill "$WORLD_REPAIR_PID" 2>/dev/null || true
+    wait "$WORLD_REPAIR_PID" 2>/dev/null || true
+  fi
+  local repair_pid_file="${HSM_WORLD_REPAIR_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/world-repair-worker.pid}"
+  if [[ -f "$repair_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$repair_pid_file")" == "${WORLD_REPAIR_PID:-}" ]]; then
+    rm -f "$repair_pid_file"
   fi
   if [[ "${OLLAMA_STARTED_BY_SCRIPT:-0}" == "1" ]] && [[ -n "${OLLAMA_PID:-}" ]] && kill -0 "$OLLAMA_PID" 2>/dev/null; then
     kill "$OLLAMA_PID" 2>/dev/null || true
@@ -1297,16 +1382,20 @@ prepare_hsm_console_binary() {
 start_hsm_console() {
   local sandbox_mode="$1" # "default" | "fallback_nosrt"
   prepare_hsm_console_binary || return 1
+  local -a console_args=(--port "$HSM_CONSOLE_PORT")
+  if [[ "${HSM_COMPANY_OS_STATE_HOME+x}" == "x" ]]; then
+    console_args+=(--config "$HSM_COMPANY_OS_STATE_HOME")
+  fi
   local build_mode="debug"
   if [[ "${HSM_COMPANY_OS_RELEASE:-0}" == "1" ]]; then
     build_mode="release"
   fi
   if [[ "$sandbox_mode" == "fallback_nosrt" ]]; then
     echo "Starting hsm_console (${build_mode}) on ${CONSOLE_ORIGIN} with fallback sandbox mode (HSM_SRT=0)…"
-    env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$HSM_CONSOLE_BINARY" --port "$HSM_CONSOLE_PORT" &
+    env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$HSM_CONSOLE_BINARY" "${console_args[@]}" &
   else
     echo "Starting hsm_console (${build_mode}) on ${CONSOLE_ORIGIN}…"
-    "$HSM_CONSOLE_BINARY" --port "$HSM_CONSOLE_PORT" &
+    "$HSM_CONSOLE_BINARY" "${console_args[@]}" &
   fi
   HSM_PID=$!
   HSM_STARTED_AT="$(date +%s)"
@@ -1464,7 +1553,8 @@ start_beads_outbox_worker() {
   # probe reads a binding that can be momentarily unreadable during a restart,
   # and a failed probe must leave the sidecar supervised, not retired.
   BEADS_OUTBOX_DESIRED=1
-  if ! node "$ROOT/scripts/company-os-beads-outbox-worker.mjs" --config-check >/dev/null; then
+  local outbox_config
+  if ! outbox_config="$(node "$ROOT/scripts/company-os-beads-outbox-worker.mjs" --config-check)"; then
     echo "warning: Beads outbox worker is not configured; automatic Company OS → Beads settlement is off." >&2
     return 0
   fi
@@ -1480,6 +1570,48 @@ start_beads_outbox_worker() {
     echo "warning: could not write Beads outbox PID file $worker_pid_file; supervising PID $BEADS_OUTBOX_PID in memory." >&2 || true
   fi
   echo "   • Beads outbox: unattended governed executor started (log: $worker_log)" || true
+  # The worker enrolls its own identity (hsm-r1bi). Until an owner approves it
+  # once, say where, instead of leaving the request only in the worker log.
+  case "$outbox_config" in
+    *'"identity":"enrolled"'*|*'"identity":"break_glass_principal_token"'*) ;;
+    *) echo "   • Beads outbox: approve the worker once in ${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT:-3050}}/workspace/governance (its code is in $worker_log)" || true ;;
+  esac
+}
+
+start_world_repair_worker() {
+  WORLD_REPAIR_PID=""
+  WORLD_REPAIR_ENABLED=0
+  if [[ "${HSM_WORLD_REPAIR_WORKER:-0}" == "0" ]]; then
+    WORLD_REPAIR_DESIRED=0
+    return 0
+  fi
+  local binding_file="${HSM_BR_BV_BINDING_FILE:-$ROOT/.env.br-bv.local}"
+  if [[ ! -f "$binding_file" ]]; then
+    WORLD_REPAIR_DESIRED=0
+    echo "   • World repair: off (no $binding_file company/executor binding)"
+    return 0
+  fi
+  # Configuration wants the executor. Record that before the config probe: the
+  # probe reads a binding that can be momentarily unreadable during a restart,
+  # and a failed probe must leave the sidecar supervised, not retired.
+  WORLD_REPAIR_DESIRED=1
+  local repair_config
+  if ! repair_config="$(node "$ROOT/scripts/company-os-world-repair-worker.mjs" --config-check)"; then
+    echo "warning: World repair worker is not configured; world failure publication is off." >&2
+    return 0
+  fi
+  local worker_home="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+  local worker_log="$worker_home/world-repair-worker.log"
+  (umask 077; mkdir -p "$worker_home")
+  node "$ROOT/scripts/company-os-world-repair-worker.mjs" --watch >>"$worker_log" 2>&1 &
+  WORLD_REPAIR_PID=$!
+  WORLD_REPAIR_STARTED_AT="$(date +%s)"
+  WORLD_REPAIR_ENABLED=1
+  local worker_pid_file="${HSM_WORLD_REPAIR_PID_FILE:-$worker_home/world-repair-worker.pid}"
+  if ! (umask 077; printf '%s\n' "$WORLD_REPAIR_PID" > "$worker_pid_file"); then
+    echo "warning: could not write World repair PID file $worker_pid_file; supervising PID $WORLD_REPAIR_PID in memory." >&2 || true
+  fi
+  echo "   • World repair: enrolled publication worker started (log: $worker_log)" || true
 }
 
 supervisor_restart_policy() {
@@ -1509,6 +1641,8 @@ supervise_company_os_children() {
   local foreground_pid="${1:-}"
   local console_backoff=1
   local beads_backoff=1
+  local world_repair_backoff=1
+  local world_repair_start_failures=0
   local beads_outbox_backoff=1
   local beads_sync_start_failures=0
   local beads_outbox_start_failures=0
@@ -1597,6 +1731,23 @@ supervise_company_os_children() {
         echo "warning: Beads outbox executor did not restart (consecutive failures: ${beads_outbox_start_failures}); still supervised, retrying." >&2
       fi
     fi
+    if [[ "${WORLD_REPAIR_DESIRED:-0}" == "1" ]] \
+      && { [[ -z "${WORLD_REPAIR_PID:-}" ]] || ! kill -0 "$WORLD_REPAIR_PID" 2>/dev/null; }; then
+      if [[ -n "${WORLD_REPAIR_PID:-}" ]]; then wait "$WORLD_REPAIR_PID" 2>/dev/null || true; fi
+      restart_policy="$(supervisor_restart_policy "$world_repair_backoff" "${WORLD_REPAIR_STARTED_AT:-0}")"
+      restart_delay="${restart_policy%% *}"
+      world_repair_backoff="${restart_policy##* }"
+      echo "warning: World repair publication worker exited; restarting in ${restart_delay}s." >&2
+      sleep "$restart_delay"
+      start_world_repair_worker
+      if [[ "$WORLD_REPAIR_ENABLED" == "1" ]]; then
+        world_repair_start_failures=0
+      else
+        world_repair_start_failures=$((world_repair_start_failures + 1))
+        WORLD_REPAIR_STARTED_AT=0
+        echo "warning: World repair publication worker did not restart (consecutive failures: ${world_repair_start_failures}); still supervised, retrying." >&2
+      fi
+    fi
     sleep 2
   done
 }
@@ -1619,6 +1770,7 @@ fi
 
 start_beads_projection_sync
 start_beads_outbox_worker
+start_world_repair_worker
 
 # Beads drift gate at boot: records a bv_drift gate result against the
 # committed .bv/baseline.json (scheduled invocation until a CI pipeline
@@ -1639,6 +1791,8 @@ if [[ "${HSM_BEADS_DRIFT_GATE:-1}" != "0" ]] && command -v bv >/dev/null 2>&1 &&
     esac
   fi
 fi
+
+report_launch_phase services
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

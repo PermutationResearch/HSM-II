@@ -271,6 +271,8 @@ pub enum ValidationClaimError {
     StaleOrUnowned,
     /// The attempt is not in `running` state under this claim generation.
     AttemptNotRunning,
+    /// `terminal_state` was not one of the recognized terminal values.
+    InvalidTerminalState(String),
 }
 
 impl fmt::Display for ValidationClaimError {
@@ -283,6 +285,9 @@ impl fmt::Display for ValidationClaimError {
             }
             Self::AttemptNotRunning => {
                 formatter.write_str("validation attempt is not running under this claim generation")
+            }
+            Self::InvalidTerminalState(value) => {
+                write!(formatter, "invalid terminal_state: {value}")
             }
         }
     }
@@ -359,8 +364,21 @@ pub(crate) async fn acquire_validation_claim_in_tx(
     let request_fingerprint = validation_request_fingerprint(&request.identity)
         .map_err(ValidationClaimError::Fingerprint)?;
     let lease_seconds = request.lease_seconds.max(1);
-    let canonical_request = serde_json::to_value(&request.identity)
+    let mut canonical_request = serde_json::to_value(&request.identity)
         .map_err(|error| ValidationClaimError::Db(sqlx::Error::Decode(Box::new(error))))?;
+    // company_validation_attempts.canonical_request is an append-only audit
+    // record. Mirror validator_runner.rs's canonical_environment_keys: retain
+    // only environment variable names, never their values, so a secret
+    // carried in an env value is never durably stored in plaintext.
+    if let Some(env_keys) = canonical_request
+        .get("environment")
+        .and_then(Value::as_object)
+        .map(|env| env.keys().cloned().collect::<Vec<_>>())
+    {
+        if let Some(object) = canonical_request.as_object_mut() {
+            object.insert("environment".to_owned(), json!(env_keys));
+        }
+    }
 
     // 1. Exact, passed, unexpired proof → reuse without touching the key.
     if let Some(proof) = sqlx::query_as::<_, ValidationProof>(
@@ -680,7 +698,9 @@ pub(crate) async fn fail_validation_claim_in_tx(
     exit_code: Option<i32>,
 ) -> Result<(), ValidationClaimError> {
     if !matches!(terminal_state, "failed" | "cancelled" | "timed_out") {
-        return Err(ValidationClaimError::AttemptNotRunning);
+        return Err(ValidationClaimError::InvalidTerminalState(
+            terminal_state.to_owned(),
+        ));
     }
 
     let released = sqlx::query(
@@ -769,6 +789,10 @@ fn claim_error_response(error: ValidationClaimError) -> (StatusCode, Json<Value>
             Json(
                 json!({ "error": "validation attempt is not running under this claim generation" }),
             ),
+        ),
+        ValidationClaimError::InvalidTerminalState(value) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid terminal_state", "terminal_state": value })),
         ),
         ValidationClaimError::Db(inner) => db_err("validation_broker.claim", inner),
     }
@@ -1565,7 +1589,7 @@ mod schema_tests {
         .await
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn coordination_key_is_unique_per_company_and_proof_key(pool: PgPool) {
         let company = seed_company(&pool, "vb-unique").await;
         seed_key(&pool, company, "cargo-test").await;
@@ -1582,7 +1606,7 @@ mod schema_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn attempt_cannot_attach_a_task_from_another_company(pool: PgPool) {
         let company_a = seed_company(&pool, "vb-tenant-a").await;
         let company_b = seed_company(&pool, "vb-tenant-b").await;
@@ -1611,7 +1635,7 @@ mod schema_tests {
             .expect("same-company task attaches");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proof_requires_a_passed_attempt(pool: PgPool) {
         let company = seed_company(&pool, "vb-passed").await;
         seed_key(&pool, company, "cargo-test").await;
@@ -1639,7 +1663,7 @@ mod schema_tests {
             .expect("proof from a passed attempt is accepted");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reusable_proof_requires_non_empty_artifacts(pool: PgPool) {
         let company = seed_company(&pool, "vb-artifacts").await;
         seed_key(&pool, company, "cargo-test").await;
@@ -1650,7 +1674,7 @@ mod schema_tests {
         assert!(empty.is_err(), "empty artifact evidence must be rejected");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proofs_are_append_only(pool: PgPool) {
         let company = seed_company(&pool, "vb-append-only").await;
         seed_key(&pool, company, "cargo-test").await;
@@ -1675,7 +1699,7 @@ mod schema_tests {
         assert!(delete.is_err(), "deleting a proof must be refused");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proof_outcome_must_be_passed(pool: PgPool) {
         let company = seed_company(&pool, "vb-outcome").await;
         seed_key(&pool, company, "cargo-test").await;
@@ -1767,7 +1791,7 @@ mod schema_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn acquire_then_busy_then_complete_then_reuse(pool: PgPool) {
         let company = seed_company(&pool, "vb-lifecycle").await;
         let request = claim_request("cargo-test", "worker-a");
@@ -1818,7 +1842,7 @@ mod schema_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn concurrent_acquire_yields_exactly_one_owner(pool: PgPool) {
         let company = seed_company(&pool, "vb-concurrent").await;
         let request_a = claim_request("cargo-test", "worker-a");
@@ -1840,7 +1864,7 @@ mod schema_tests {
         assert_eq!(busy, 1, "the other must be Busy");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn heartbeat_rejects_wrong_owner_and_stale_generation(pool: PgPool) {
         let company = seed_company(&pool, "vb-heartbeat").await;
         let request = claim_request("cargo-test", "worker-a");
@@ -1889,7 +1913,7 @@ mod schema_tests {
         assert!(matches!(stale, Err(ValidationClaimError::StaleOrUnowned)));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn complete_rejects_stale_generation(pool: PgPool) {
         let company = seed_company(&pool, "vb-stale-complete").await;
         let request = claim_request("cargo-test", "worker-a");
@@ -1924,7 +1948,7 @@ mod schema_tests {
         assert_eq!(proofs, 0, "a stale completion must not publish proof");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_lease_allows_new_claim_and_marks_expired(pool: PgPool) {
         let company = seed_company(&pool, "vb-expiry").await;
         let first = match acquire_validation_claim_tx(
@@ -1966,7 +1990,7 @@ mod schema_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn fail_releases_key_without_publishing_proof(pool: PgPool) {
         let company = seed_company(&pool, "vb-fail").await;
         let attempt = match acquire_validation_claim_tx(
@@ -2122,7 +2146,7 @@ mod http_tests {
         .expect("acquire body")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn routes_enforce_acquire_busy_complete_reuse_semantics(pool: PgPool) {
         let company = seed_company(&pool, "vb-http").await;
         let state = state_with(&pool);
@@ -2226,7 +2250,7 @@ mod http_tests {
         assert_eq!(list["claims"][0]["status"], "idle");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn routes_require_principal_token_when_policy_demands_it(pool: PgPool) {
         let company = seed_company(&pool, "vb-http-token").await;
         sqlx::query(

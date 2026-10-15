@@ -41,36 +41,40 @@ pub(super) async fn load(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
 ) -> Result<DurableDynamicsRecords, sqlx::Error> {
+    // Health must be combined per provider, not per posted snapshot: the
+    // broker producer (producers.rs) writes one-provider snapshots per run
+    // (expected_provider_count hardcoded to 1), so picking "the most recent
+    // complete snapshot" let a later healthy report from provider B replace
+    // an earlier unavailable report from provider A. Taking the latest
+    // observation per distinct provider key keeps every provider's current
+    // status visible regardless of which run or snapshot last touched it.
     let provider_snapshot = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"SELECT jsonb_build_object(
                 'schema','company_provider_observation_snapshot.v1',
-                'snapshotId',snapshot.snapshot_id,
-                'evidenceAsOf',snapshot.evidence_as_of,
-                'recordedAt',snapshot.recorded_at,
-                'source',snapshot.source,
-                'expectedProviderCount',snapshot.expected_provider_count,
-                'observations',(
-                    SELECT jsonb_agg(jsonb_build_object(
-                        'id',observation.id,
-                        'providerKey',observation.provider_key,
-                        'health',observation.health,
-                        'quota',observation.quota,
-                        'details',observation.details
-                    ) ORDER BY observation.provider_key)
-                    FROM company_provider_observations observation
-                    WHERE observation.company_id=snapshot.company_id
-                      AND observation.snapshot_id=snapshot.snapshot_id
-                )
+                'evidenceAsOf',min(latest.evidence_as_of),
+                'recordedAt',min(latest.recorded_at),
+                'source','latest_observation_per_provider',
+                'providerCount',count(*),
+                'observations',jsonb_agg(jsonb_build_object(
+                    'id',latest.id,
+                    'providerKey',latest.provider_key,
+                    'health',latest.health,
+                    'quota',latest.quota,
+                    'details',latest.details
+                ) ORDER BY latest.provider_key)
             )
-            FROM company_provider_observation_snapshots snapshot
-            WHERE snapshot.company_id=$1
-              AND snapshot.expected_provider_count=(
-                  SELECT count(*) FROM company_provider_observations observation
-                  WHERE observation.company_id=snapshot.company_id
-                    AND observation.snapshot_id=snapshot.snapshot_id
-              )
-            ORDER BY snapshot.evidence_as_of DESC,snapshot.recorded_at DESC
-            LIMIT 1"#,
+            FROM (
+                SELECT DISTINCT ON (observation.provider_key)
+                       observation.id,observation.provider_key,observation.health,
+                       observation.quota,observation.details,
+                       observation.evidence_as_of,observation.recorded_at
+                  FROM company_provider_observations observation
+                 WHERE observation.company_id=$1
+                 ORDER BY observation.provider_key,
+                          observation.evidence_as_of DESC,observation.recorded_at DESC,
+                          observation.id DESC
+            ) latest
+            HAVING count(*)>0"#,
     )
     .bind(company_id)
     .fetch_optional(&mut **tx)
@@ -112,7 +116,7 @@ pub(super) async fn load(
     .collect();
 
     let latest_threshold_crossings = sqlx::query_scalar::<_, SqlxJson<Value>>(
-        r#"SELECT DISTINCT ON (event.threshold_key,event.threshold_version)
+        r#"SELECT DISTINCT ON (event.threshold_owner,event.threshold_key,event.threshold_version)
                 jsonb_build_object(
                     'id',event.id,
                     'snapshotId',event.snapshot_id,
@@ -136,7 +140,7 @@ pub(super) async fn load(
                 )
             FROM company_threshold_crossing_events event
             WHERE event.company_id=$1
-            ORDER BY event.threshold_key,event.threshold_version,
+            ORDER BY event.threshold_owner,event.threshold_key,event.threshold_version,
                      event.evidence_as_of DESC,event.recorded_at DESC,event.id DESC"#,
     )
     .bind(company_id)
@@ -605,11 +609,13 @@ pub(super) fn provider_snapshot_evidence(records: &DurableDynamicsRecords) -> Op
 
 pub(super) fn latest_threshold_crossing<'a>(
     records: &'a DurableDynamicsRecords,
+    threshold_owner: &str,
     threshold_key: &str,
     threshold_version: &str,
 ) -> Option<&'a Value> {
     records.latest_threshold_crossings.iter().find(|crossing| {
-        crossing.get("key").and_then(Value::as_str) == Some(threshold_key)
+        crossing.get("owner").and_then(Value::as_str) == Some(threshold_owner)
+            && crossing.get("key").and_then(Value::as_str) == Some(threshold_key)
             && crossing.get("version").and_then(Value::as_str) == Some(threshold_version)
     })
 }
@@ -747,7 +753,7 @@ mod tests {
     use sqlx::PgPool;
     use std::collections::HashSet;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn threshold_history_is_completely_retrievable_without_overlap(pool: PgPool) {
         let company_id = Uuid::new_v4();
         sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'Threshold pages')")
@@ -800,8 +806,9 @@ mod tests {
             .expect("load resilience records");
         tx.commit().await.expect("commit latest crossing read");
         assert_eq!(records.threshold_crossings.len(), 200);
-        let old_active = latest_threshold_crossing(&records, "old-but-active", "v-current")
-            .expect("registry lookup must not be truncated by the recent history page");
+        let old_active =
+            latest_threshold_crossing(&records, "test-owner", "old-but-active", "v-current")
+                .expect("registry lookup must not be truncated by the recent history page");
         assert_eq!(old_active["distance"], 1.0);
 
         let mut cursor = None;

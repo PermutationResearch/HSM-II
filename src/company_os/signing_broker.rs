@@ -292,7 +292,7 @@ mod tests {
             .expect("issue run key")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_brokered_signature_verifies_against_the_registry(pool: PgPool) {
         // The property the whole module exists for: what the broker produces
         // is verifiable by an independent reader with no access to the broker.
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(signer.principal_kind, "company_agent");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn each_run_gets_a_distinct_key(pool: PgPool) {
         let company = seed_company(&pool, "broker-distinct").await;
         let broker = SigningBroker::new();
@@ -335,7 +335,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_run_id_cannot_sign_into_another_company(pool: PgPool) {
         let company = seed_company(&pool, "broker-tenant-a").await;
         let other = seed_company(&pool, "broker-tenant-b").await;
@@ -349,7 +349,7 @@ mod tests {
         assert!(matches!(err, BrokerError::TenantMismatch), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_unissued_or_retired_run_cannot_sign(pool: PgPool) {
         let company = seed_company(&pool, "broker-retire").await;
         let broker = SigningBroker::new();
@@ -375,7 +375,7 @@ mod tests {
         assert!(matches!(err, BrokerError::UnknownRun), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn signatures_made_before_retirement_still_verify(pool: PgPool) {
         // Ordinary end-of-run retirement is not a repudiation. The work an
         // agent signed during its run must remain attributable afterwards.
@@ -417,7 +417,7 @@ mod tests {
         .expect("retirement must not repudiate the run's own work");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_expired_key_refuses_to_sign(pool: PgPool) {
         // Refusing beats emitting a signature that verification would reject:
         // the failure surfaces at the signer, where the context is.
@@ -448,7 +448,7 @@ mod tests {
         assert!(matches!(err, BrokerError::Expired), "got {err}");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sweeping_drops_only_closed_windows(pool: PgPool) {
         let company = seed_company(&pool, "broker-sweep").await;
         let broker = SigningBroker::new();

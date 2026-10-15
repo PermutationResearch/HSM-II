@@ -407,7 +407,7 @@ mod tests {
         (memory_side, events)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn dream_routing_tick_records_an_unchanged_snapshot_once(pool: PgPool) {
         let company_id = seed_company(&pool, "dream-idempotent").await;
         seed_persona_tasks(&pool, company_id, "ops", 1).await;
@@ -424,7 +424,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn dream_routing_tick_records_a_changed_snapshot_again(pool: PgPool) {
         let company_id = seed_company(&pool, "dream-changed").await;
         seed_persona_tasks(&pool, company_id, "ops", 1).await;
@@ -441,7 +441,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn dreams_list_the_recorded_routing_snapshot(pool: PgPool) {
         let company_id = seed_company(&pool, "dream-listed").await;
         seed_persona_tasks(&pool, company_id, "ops", 1).await;

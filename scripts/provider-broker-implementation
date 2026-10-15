@@ -11,7 +11,7 @@ set -euo pipefail
 
 readonly BROKER_NAME="company-os-provider-broker"
 readonly ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-readonly DEFAULT_COMPANY_OS_MCP_TOOLS="company_os_health,company_os_list_companies,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_papercuts,company_os_list_papercut_occurrences,company_os_papercut,company_os_resolve_papercut,company_os_promote_papercut,company_os_list_task_events,company_os_append_task_evidence,company_os_create_task,company_os_record_task_decision,company_os_set_task_requires_human,company_os_list_agent_runs,company_os_run_story,company_os_openui,company_os_list_run_surfaces,company_os_workflow_frame_timeline,company_os_trace_query,company_os_workflow_frame_operation_preview,company_os_discover_tools,company_os_describe_tool,company_os_call_tool,company_os_resume_tool_execution,company_os_hitl_should_pause,company_os_hitl_record_override,company_os_hitl_preferences,company_os_search_memory,company_os_append_memory,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search,company_os_dispatch_command"
+readonly DEFAULT_COMPANY_OS_MCP_TOOLS="company_os_health,company_os_list_companies,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_papercuts,company_os_list_papercut_occurrences,company_os_papercut,company_os_resolve_papercut,company_os_promote_papercut,company_os_list_task_events,company_os_append_task_evidence,company_os_create_task,company_os_record_task_decision,company_os_set_task_requires_human,company_os_list_agent_runs,company_os_run_story,company_os_openui,company_os_list_run_surfaces,company_os_workflow_frame_timeline,company_os_trace_query,company_os_workflow_frame_operation_preview,company_os_discover_tools,company_os_describe_tool,company_os_call_tool,company_os_resume_tool_execution,company_os_hitl_should_pause,company_os_hitl_record_override,company_os_hitl_preferences,company_os_search_memory,company_os_append_memory,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search,company_os_dispatch_command,company_os_world_inspect,company_os_world_history,company_os_world_propose,company_os_world_call"
 umask 077
 
 bridge_root=""
@@ -66,6 +66,51 @@ resolve_home() {
 export HOME="$(resolve_home)"
 readonly PROVIDER_HISTORY_HOME="$HOME"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+# Native desktop ACP clears its environment. A frozen code checkout can retain
+# provider configuration by reference without copying secrets into that tree.
+# Never source either file or follow another reference from the target file.
+assert_private_provider_config() {
+  local file="$1" mode
+  [[ "$file" == /* && -f "$file" && ! -L "$file" && -O "$file" ]] \
+    || fail 'provider config reference must name an absolute owned regular file without a symlink'
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    mode="$(stat -f '%Lp' "$file")"
+  else
+    mode="$(stat -c '%a' "$file")"
+  fi
+  [[ "$mode" == "600" ]] || fail 'provider config reference files must have private mode 600'
+}
+
+resolve_provider_config_reference() {
+  local pointer="$ROOT/.env" line value="" found=0
+  if [[ "${COMPANY_OS_BROKER_ENV_FILE+x}" == "x" ]]; then
+    assert_private_provider_config "$COMPANY_OS_BROKER_ENV_FILE"
+    return 0
+  fi
+  [[ -e "$pointer" || -L "$pointer" ]] || return 0
+  assert_private_provider_config "$pointer"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="$(trim "$line")"
+    if [[ "$line" == 'COMPANY_OS_BROKER_ENV_FILE='* || "$line" == 'export COMPANY_OS_BROKER_ENV_FILE='* ]]; then
+      (( found == 0 )) || fail 'provider config reference is ambiguous (duplicate pointer)'
+      found=1
+      value="$(trim "${line#*=}")"
+    fi
+  done <"$pointer"
+  (( found == 1 )) || return 0
+  if (( ${#value} >= 2 )); then
+    if [[ "${value:0:1}" == '"' && "${value: -1}" == '"' ]] \
+      || [[ "${value:0:1}" == "'" && "${value: -1}" == "'" ]]; then
+      value="${value:1:${#value}-2}"
+    fi
+  fi
+  [[ -n "$value" && "$value" != *['$`\\;"<>|&']* && "$value" != *"'"* \
+    && "$value" != *$'\r'* && "$value" != *$'\n'* ]] \
+    || fail 'provider config reference must be a literal absolute path, not a shell expression'
+  assert_private_provider_config "$value"
+  export COMPANY_OS_BROKER_ENV_FILE="$value"
+}
 
 # Read only named, provider-owned values from the broker env file. Do not
 # source it: sourcing would turn arbitrary .env text into executable code and
@@ -144,6 +189,7 @@ fi
 # The MCP sidecar never loads them at all; it reads only the optional bounded
 # tool scope and later resolves protected Company OS auth files itself.
 if (( mcp_mode == 0 )); then
+  resolve_provider_config_reference
   for key in \
     OPENAI_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID \
     OPENROUTER_API_KEY OPENROUTER_API_BASE \
@@ -214,7 +260,7 @@ verify_run_capability_grant() {
   if [[ -z "$verifying_key_material" ]]; then
     [[ -f "$verifying_key_file" && ! -L "$verifying_key_file" ]] \
       || fail 'protected Company OS run-capability verifying key is required'
-    verifying_key_mode="$(stat -f '%Lp' "$verifying_key_file" 2>/dev/null || stat -c '%a' "$verifying_key_file")"
+    verifying_key_mode="$(stat -c '%a' "$verifying_key_file" 2>/dev/null || stat -f '%Lp' "$verifying_key_file")"
     [[ "$verifying_key_mode" == '600' ]] \
       || fail 'run capability verifying key file must have mode 600'
     verifying_key_material="$(<"$verifying_key_file")"
@@ -403,6 +449,16 @@ else
     || fail 'readiness model is missing or malformed'
 fi
 
+# Presence is an explicit desktop-worker selection. An empty or contradictory
+# marker must not fall back to the selected human binding in any provider lane.
+if (( readiness_mode == 0 && readiness_batch_mode == 0 )) \
+  && [[ "${COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL+x}" == "x" ]]; then
+  [[ -n "$COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL" \
+    && "$binding_source" == 'zeron_selected' \
+    && "$COMPANY_OS_BROKER_DESKTOP_AGENT_PRINCIPAL" == "$principal" ]] \
+    || fail 'desktop task binding contradicts the admitted principal'
+fi
+
 if (( mcp_mode == 1 )); then
   if [[ "${COMPANY_OS_BROKER_MCP_SURFACE:-company}" == 'desktop' \
     && "${HSM_COMPANY_DESKTOP_API_BASE:-http://127.0.0.1:3847}" != 'http://127.0.0.1:3847' ]]; then
@@ -418,9 +474,9 @@ if (( mcp_mode == 1 )); then
   if [[ -n "$desktop_agent_principal" ]]; then
     [[ "$binding_source" == 'zeron_selected' && "$desktop_agent_principal" == "$principal" ]] \
       || fail 'desktop task binding contradicts the admitted principal'
-    binding_file="$("$binding_resolver" "$company_id" --desktop-agent-principal "$principal")"
+    binding_file="$(bash "$binding_resolver" "$company_id" --desktop-agent-principal "$principal")"
   else
-    binding_file="$("$binding_resolver" "$company_id")"
+    binding_file="$(bash "$binding_resolver" "$company_id")"
   fi
   auth_root="${HSM_COMPANY_OS_AUTH_HOME:-$HOME/.hsmii}"
   bearer_file="${HSM_COMPANY_API_BEARER_FILE:-$auth_root/company-os-api.bearer}"
@@ -428,8 +484,8 @@ if (( mcp_mode == 1 )); then
     || fail 'MCP sidecar cannot find the protected Company OS binding file'
   [[ -f "$bearer_file" && ! -L "$bearer_file" ]] \
     || fail 'MCP sidecar cannot find the protected Company OS bearer file'
-  binding_mode="$(stat -f '%Lp' "$binding_file" 2>/dev/null || stat -c '%a' "$binding_file")"
-  bearer_mode="$(stat -f '%Lp' "$bearer_file" 2>/dev/null || stat -c '%a' "$bearer_file")"
+  binding_mode="$(stat -c '%a' "$binding_file" 2>/dev/null || stat -f '%Lp' "$binding_file")"
+  bearer_mode="$(stat -c '%a' "$bearer_file" 2>/dev/null || stat -f '%Lp' "$bearer_file")"
   [[ "$binding_mode" == '600' && "$bearer_mode" == '600' ]] \
     || fail 'MCP sidecar credential files must have mode 600'
   bound_company_id=""

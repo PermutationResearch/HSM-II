@@ -745,7 +745,7 @@ async fn rank_ready_tasks_with_total_connection(
                      ) active_agent ON true
                      WHERE active_task.company_id=t.company_id
                        AND active_task.state='in_progress'
-                       AND active_agent.id=COALESCE($3,owner_agent.id)) AS active_runs_for_owner,
+                       AND active_agent.id=COALESCE($2,owner_agent.id)) AS active_runs_for_owner,
                   (SELECT count(*)::bigint FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.status='running') AS active_company_runs,
                   (SELECT (p.autonomy_enabled AND NOT p.kill_switch) FROM company_autonomy_policies p WHERE p.company_id=t.company_id) AS autonomy_allowed,
                   (SELECT max_concurrent_runs::bigint FROM company_autonomy_policies p WHERE p.company_id=t.company_id) AS max_concurrent_runs,
@@ -756,11 +756,11 @@ async fn rank_ready_tasks_with_total_connection(
                     WHERE a.company_id=t.company_id
                       AND a.status='active'
                       AND a.budget_monthly_cents > 0
-                      AND a.id=COALESCE($3,owner_agent.id)) AS agent_budget_cents,
+                      AND a.id=COALESCE($2,owner_agent.id)) AS agent_budget_cents,
                   (SELECT COALESCE(round(sum(se.amount) * 100),0)::bigint
                      FROM spend_events se
                     WHERE se.company_id=t.company_id
-                      AND se.company_agent_id=COALESCE($3,owner_agent.id)
+                      AND se.company_agent_id=COALESCE($2,owner_agent.id)
                       AND se.created_at >= date_trunc('month',now())) AS agent_spend_cents,
                   (SELECT count(*)::bigint
                      FROM spend_events se
@@ -821,9 +821,8 @@ async fn rank_ready_tasks_with_total_connection(
              ORDER BY evidence.captured_at DESC,evidence.id DESC LIMIT 1
            ) evidence ON true
            WHERE t.company_id=$1 AND t.state='open' AND t.requires_human=false
-             AND $2::bigint >= 1
              AND (t.checked_out_by IS NULL OR t.checked_out_until < now())
-             AND ($3 IS NOT NULL OR t.owner_persona IS NULL OR btrim(t.owner_persona)='' OR owner_agent.id IS NOT NULL)
+             AND ($2 IS NOT NULL OR t.owner_persona IS NULL OR btrim(t.owner_persona)='' OR owner_agent.id IS NOT NULL)
              AND NOT EXISTS(SELECT 1 FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.task_id=t.id AND ar.status='running')
              AND NOT EXISTS(
                  SELECT 1
@@ -837,7 +836,6 @@ async fn rank_ready_tasks_with_total_connection(
     );
     let rows = sqlx::query_as::<_, CandidateRow>(&sql)
         .bind(company_id)
-        .bind(returned_limit)
         .bind(explicit_agent_id)
         .fetch_all(&mut *connection)
         .await?;
@@ -1858,7 +1856,7 @@ async fn projection_reconciliation_health(
     })))
 }
 
-fn claim_preparation_error(
+pub(crate) fn claim_preparation_error(
     error: super::claim_preparation::ClaimPreparationError,
 ) -> (StatusCode, Json<Value>) {
     use super::claim_preparation::ClaimPreparationError;
@@ -1919,7 +1917,7 @@ async fn authenticated_claim_actor(
         .await
 }
 
-async fn finish_claim_preparation(
+pub(crate) async fn finish_claim_preparation(
     tx: sqlx::Transaction<'_, sqlx::Postgres>,
     result: Result<
         super::claim_preparation::ClaimPreparationOutcome,

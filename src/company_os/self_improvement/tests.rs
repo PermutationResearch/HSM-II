@@ -111,7 +111,7 @@ async fn prepare_committed_weekly_operation(
     operation
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_platform_prepare_is_atomic_and_idempotency_binds_request_and_authority(
     pool: PgPool,
 ) {
@@ -230,7 +230,7 @@ async fn weekly_platform_prepare_is_atomic_and_idempotency_binds_request_and_aut
         .expect("rollback audit company mismatch");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_platform_child_receipt_and_effect_failure_rolls_back_domain_dml(pool: PgPool) {
     let company_id = seed_company(&pool, "weekly-platform-child-rollback").await;
     let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
@@ -304,7 +304,7 @@ async fn weekly_platform_child_receipt_and_effect_failure_rolls_back_domain_dml(
     assert_eq!(after_receipt_failure, (0, 0, 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_platform_concurrent_claim_has_exactly_one_live_generation(pool: PgPool) {
     let company_id = seed_company(&pool, "weekly-platform-concurrent-claim").await;
     let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
@@ -352,7 +352,7 @@ async fn weekly_platform_concurrent_claim_has_exactly_one_live_generation(pool: 
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_platform_database_rejects_identity_and_receipt_forgery(pool: PgPool) {
     let company_id = seed_company(&pool, "weekly-platform-forgery").await;
     let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
@@ -587,7 +587,7 @@ async fn weekly_platform_database_rejects_identity_and_receipt_forgery(pool: PgP
         .expect("authentic terminalization still succeeds");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_platform_effect_insert_locks_out_generation_reclaim(pool: PgPool) {
     const GATE_CLASS: i32 = 19_088_743;
     const GATE_OBJECT: i32 = 230_973_796;
@@ -759,7 +759,7 @@ async fn weekly_platform_effect_insert_locks_out_generation_reclaim(pool: PgPool
     .expect("remove post-validation pause");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_platform_canary_rollback_is_receipted_and_replay_safe(pool: PgPool) {
     let company_id = seed_company(&pool, "weekly-platform-canary-replay").await;
     let failure_id = seed_failure(&pool, company_id, "canary-regression").await;
@@ -852,7 +852,7 @@ async fn weekly_platform_canary_rollback_is_receipted_and_replay_safe(pool: PgPo
     assert_eq!(effects, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_platform_replay_preserves_committed_child_across_finalize_failure(pool: PgPool) {
     let company_id = seed_company(&pool, "weekly-platform-finalize-replay").await;
     let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
@@ -935,7 +935,7 @@ async fn weekly_platform_replay_preserves_committed_child_across_finalize_failur
     assert_eq!(terminal.2 .0["effects"], 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_platform_stale_generation_cannot_mutate_or_finalize(pool: PgPool) {
     let company_id = seed_company(&pool, "weekly-platform-stale-generation").await;
     let request_hash = sha256_json(&json!({"operation":"weekly_self_improvement"}));
@@ -1271,7 +1271,7 @@ fn learned_evidence_hash_versions_exact_normalized_visible_fields() {
     assert_eq!(digest(&base), digest(&visibly_equivalent));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn replay_count_query_failure_is_not_converted_to_zero_evidence(pool: PgPool) {
     let company_id = seed_company(&pool, "si-replay-count-error").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1288,7 +1288,7 @@ async fn replay_count_query_failure_is_not_converted_to_zero_evidence(pool: PgPo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn trace_eval_infrastructure_failure_cannot_mark_replay_passed(pool: PgPool) {
     let company_id = seed_company(&pool, "si-trace-eval-error").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1312,7 +1312,7 @@ async fn trace_eval_infrastructure_failure_cannot_mark_replay_passed(pool: PgPoo
     assert_ne!(replay_passed, Some(true));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn summary_query_failure_is_reported_instead_of_fabricating_zeroes(pool: PgPool) {
     let company_id = seed_company(&pool, "si-summary-error").await;
     let _ = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1332,7 +1332,7 @@ async fn summary_query_failure_is_reported_instead_of_fabricating_zeroes(pool: P
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn cycle_company_query_failure_is_not_converted_to_no_work(pool: PgPool) {
     let company_id = seed_company(&pool, "si-cycle-company-query-error").await;
     let _ = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1349,7 +1349,7 @@ async fn cycle_company_query_failure_is_not_converted_to_no_work(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn cycle_proposal_query_failure_is_not_converted_to_an_empty_queue(pool: PgPool) {
     let company_id = seed_company(&pool, "si-cycle-proposal-query-error").await;
     let _ = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1368,7 +1368,7 @@ async fn cycle_proposal_query_failure_is_not_converted_to_an_empty_queue(pool: P
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn cycle_ready_query_failure_is_not_converted_to_an_empty_queue(pool: PgPool) {
     let company_id = seed_company(&pool, "si-cycle-ready-query-error").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1401,7 +1401,7 @@ async fn cycle_ready_query_failure_is_not_converted_to_an_empty_queue(pool: PgPo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn default_cycle_keeps_replay_passed_proposals_in_shadow(pool: PgPool) {
     let company_id = seed_company(&pool, "si-cycle-shadow").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1459,13 +1459,13 @@ async fn default_cycle_keeps_replay_passed_proposals_in_shadow(pool: PgPool) {
     assert_eq!(requested_by.as_deref(), Some(SELF_IMPROVEMENT_DAEMON));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn benchmark_curation_reports_trace_insert_failure(pool: PgPool) {
     let company_id = seed_company(&pool, "si-benchmark-trace-insert-error").await;
     sqlx::query(
         r#"INSERT INTO agent_run_traces
-           (company_id,actor,prompt_hash,outcome,failure_class)
-           VALUES ($1,'test','benchmark-trace','error','schema_mismatch')"#,
+           (company_id,actor,prompt_hash,outcome,failure_class,trace_complete)
+           VALUES ($1,'test','benchmark-trace','error','schema_mismatch',true)"#,
     )
     .bind(company_id)
     .execute(&pool)
@@ -1503,7 +1503,7 @@ async fn benchmark_curation_reports_trace_insert_failure(pool: PgPool) {
     assert_eq!(packs, 0, "failed curation must roll back the pack");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn benchmark_sampling_database_failure_is_not_converted_to_an_empty_pack(pool: PgPool) {
     let company_id = seed_company(&pool, "si-benchmark-sampling-error").await;
     sqlx::query("ALTER TABLE agent_run_traces RENAME COLUMN failure_class TO broken_failure_class")
@@ -1540,7 +1540,7 @@ async fn benchmark_sampling_database_failure_is_not_converted_to_an_empty_pack(p
     assert_eq!(packs, 0, "sampling failure must not create an empty pack");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn effectiveness_due_query_failure_is_not_converted_to_no_work(pool: PgPool) {
     let company_id = seed_company(&pool, "si-effectiveness-due-query-error").await;
     sqlx::query(
@@ -1557,7 +1557,7 @@ async fn effectiveness_due_query_failure_is_not_converted_to_no_work(pool: PgPoo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_nudge_candidate_query_failure_is_not_converted_to_no_work(pool: PgPool) {
     let _ = seed_company(&pool, "si-weekly-nudge-query-error").await;
     sqlx::query(
@@ -1574,7 +1574,7 @@ async fn weekly_nudge_candidate_query_failure_is_not_converted_to_no_work(pool: 
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn weekly_nudge_receipt_failure_rolls_back_the_nudge_and_is_not_counted(pool: PgPool) {
     let company_id = seed_company(&pool, "si-weekly-nudge-receipt-error").await;
     sqlx::raw_sql(
@@ -1607,7 +1607,7 @@ async fn weekly_nudge_receipt_failure_rolls_back_the_nudge_and_is_not_counted(po
     assert_eq!(nudges, 0, "a missing receipt must roll back its nudge");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn http_apply_rejects_a_forged_free_text_verifier(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-auth").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1658,7 +1658,7 @@ async fn http_apply_rejects_a_forged_free_text_verifier(pool: PgPool) {
 /// `force` apply is a stricter, owner/admin-only decision that a delegation
 /// does not satisfy. The force-admin check runs before any proposal row is
 /// read, so a fabricated proposal id is enough to isolate this exact gate.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn http_force_apply_refuses_a_model_backed_admin(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-model-admin").await;
     let (headers, admission) = seed_curation_admission(&pool, company_id, "model-admin").await;
@@ -1690,7 +1690,7 @@ async fn http_force_apply_refuses_a_model_backed_admin(pool: PgPool) {
     assert_eq!(refused.0, StatusCode::FORBIDDEN);
     assert_eq!(
         refused.1 .0["error"],
-        "force apply requires an authenticated owner/admin"
+        "approvals are decided by people; an agent cannot approve or reject them"
     );
     let receipt: Value = sqlx::query_scalar(
         "SELECT payload FROM governance_events WHERE company_id=$1 AND action='self_improvement_apply_refused' AND subject_id=$2",
@@ -1702,14 +1702,10 @@ async fn http_force_apply_refuses_a_model_backed_admin(pool: PgPool) {
     .expect("force apply refusal receipt");
     assert_eq!(
         receipt["reason"],
-        "force apply requires an authenticated owner/admin"
+        crate::company_os::agent_oversight::REASON_DECIDER_NOT_HUMAN
     );
 
-    // Positive control: stripping the adapter binding clears this exact
-    // gate. The call still fails -- the proposal id is fabricated -- but
-    // with a different, later-stage refusal, proving the AG-3 gate
-    // specifically no longer blocks this identity once `adapter_type` is
-    // cleared.
+    // Clearing an adapter does not turn an agent into a human membership.
     sqlx::query(
         "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
     )
@@ -1729,13 +1725,16 @@ async fn http_force_apply_refuses_a_model_backed_admin(pool: PgPool) {
     )
     .await
     .expect_err("the fabricated proposal id still does not exist");
-    assert_eq!(past_the_gate.0, StatusCode::NOT_FOUND);
-    assert_eq!(past_the_gate.1 .0["error"], "proposal not found");
+    assert_eq!(past_the_gate.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        past_the_gate.1 .0["code"],
+        "approval_human_membership_required"
+    );
 }
 
 /// Approvals are decided by people: a model-backed owner (no `force`) must not
 /// be recorded as the apply's `approved_by`, and the refusal is receipted.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn http_apply_refuses_a_model_driven_decider_and_receipts_it(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-model-decider").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1791,7 +1790,7 @@ async fn http_apply_refuses_a_model_driven_decider_and_receipts_it(pool: PgPool)
     assert_eq!(receipt["reason"], "approval_decider_not_human");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn apply_refuses_legacy_pass_without_retained_evidence(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-missing-bytes").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1832,7 +1831,7 @@ async fn apply_refuses_legacy_pass_without_retained_evidence(pool: PgPool) {
     assert_eq!(receipt["code"], "candidate_effect_evidence_missing");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn apply_materializes_the_replayed_patch_rule_not_its_rationale(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-rule").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1885,7 +1884,7 @@ async fn apply_materializes_the_replayed_patch_rule_not_its_rationale(pool: PgPo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn apply_receipt_failure_rolls_back_proposal_memory_skill_and_apply(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-receipt-error").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1975,7 +1974,7 @@ async fn apply_receipt_failure_rolls_back_proposal_memory_skill_and_apply(pool: 
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn zero_failure_baseline_is_not_perfect_effectiveness(pool: PgPool) {
     let company_id = seed_company(&pool, "si-zero-baseline").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -2034,7 +2033,7 @@ async fn seed_applied_proposal_with_skill(
     proposal_id
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn learned_evidence_is_default_off_and_excludes_rolled_back_proposals(pool: PgPool) {
     let company_id = seed_company(&pool, "si-inject").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -2095,7 +2094,7 @@ async fn learned_evidence_is_default_off_and_excludes_rolled_back_proposals(pool
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn learned_evidence_excludes_rolled_back_skill_even_when_proposal_applied(pool: PgPool) {
     let company_id = seed_company(&pool, "si-inject-skill-status").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -2124,7 +2123,7 @@ async fn learned_evidence_excludes_rolled_back_skill_even_when_proposal_applied(
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn learned_evidence_join_requires_proposal_and_skill_tenant_to_match(pool: PgPool) {
     let source_company = seed_company(&pool, "si-inject-source-tenant").await;
     let source_failure = seed_failure(&pool, source_company, "schema_mismatch").await;
@@ -2168,7 +2167,7 @@ async fn learned_evidence_join_requires_proposal_and_skill_tenant_to_match(pool:
 /// patch with the ~7x difference in window length: a patch that changed
 /// nothing at all used to score 0.857 and sail past the 0.5 rollback bar.
 /// The loop's evidence that it was working was mostly this arithmetic.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_short_measurement_window_cannot_manufacture_effectiveness(pool: PgPool) {
     let company_id = seed_company(&pool, "si-window-flattery").await;
     let failure_id = seed_failure(&pool, company_id, "tool_timeout").await;
@@ -2223,7 +2222,7 @@ async fn a_short_measurement_window_cannot_manufacture_effectiveness(pool: PgPoo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn ineffective_patch_rolls_back_and_reenqueues(pool: PgPool) {
     let company_id = seed_company(&pool, "si-rollback").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -2334,7 +2333,7 @@ async fn ineffective_patch_rolls_back_and_reenqueues(pool: PgPool) {
 /// with "no check functions apply" / "no_executable_answer_keyword_cases",
 /// because `si_check_functions` and `company_eval_packs` are resolved by
 /// `company_id` and the working tenant had neither.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn lazy_seed_provisions_replay_gate_inputs_for_a_post_backfill_company(pool: PgPool) {
     let company = seed_company(&pool, "post-backfill-tenant").await;
 
@@ -2415,7 +2414,7 @@ async fn lazy_seed_provisions_replay_gate_inputs_for_a_post_backfill_company(poo
 
 /// A company that already curated its own packs keeps them — lazy provisioning
 /// must never overwrite or supplement a hand-authored set.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn lazy_seed_leaves_a_curated_pack_set_untouched(pool: PgPool) {
     let company = seed_company(&pool, "curated-tenant").await;
     sqlx::query(
@@ -2483,7 +2482,7 @@ async fn refute_latest_proposal(pool: &PgPool, company_id: Uuid, reject_kind: &s
 /// synthesis paths are pure functions of their inputs, so without the prior-
 /// attempt history the loop hands back the identical rule every cycle and the
 /// gate rejects it on identical grounds — forever.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_refuted_rule_is_never_re_proposed_for_the_same_failure_class(pool: PgPool) {
     let company_id = seed_company(&pool, "si-ladder-refuted").await;
     seed_failure(&pool, company_id, "tool_runtime").await;
@@ -2516,7 +2515,7 @@ async fn a_refuted_rule_is_never_re_proposed_for_the_same_failure_class(pool: Pg
 /// The recurrence gate rejects a patch when its class has not recurred enough to
 /// judge it. That is not evidence against the rule, so it must not retire it —
 /// otherwise every merely-new failure class is silenced after one cycle.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_not_yet_evidenced_rejection_does_not_retire_its_rule(pool: PgPool) {
     let company_id = seed_company(&pool, "si-ladder-unevidenced").await;
     seed_failure(&pool, company_id, "tool_runtime").await;
@@ -2562,7 +2561,7 @@ async fn exhaustion_events(pool: &PgPool, company_id: Uuid) -> i64 {
 /// queryable rather than a log line. The receipt is also load-bearing: without
 /// it the failure produces no proposal, stays un-proposed, and is therefore
 /// re-selected every cycle forever, burning a LIMIT slot that newer failures need.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_exhausted_failure_is_receipted_once_and_stops_consuming_cycles(pool: PgPool) {
     let company_id = seed_company(&pool, "si-ladder-exhausted").await;
     seed_failure(&pool, company_id, "tool_runtime").await;

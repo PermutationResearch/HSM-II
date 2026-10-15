@@ -42,12 +42,13 @@ async function codexExecutable(env) {
   }
   throw new Error('Codex CLI unavailable');
 }
-export async function discoverCodex(env = process.env) {
+export async function discoverCodex(env = process.env, spawnProvider = spawn, { timeoutMs = 30000 } = {}) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 30000) throw new Error('Invalid provider preflight deadline');
   const executable = await codexExecutable(env);
   // The provider receives only its own login context, never Company OS tokens.
   const childEnv = { HOME: env.HOME || homedir(), PATH: env.PATH || '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin' };
   for (const key of ['CODEX_HOME', 'TMPDIR', 'LANG']) if (env[key]) childEnv[key] = env[key];
-  const child = spawn(executable, ['app-server'], { env: childEnv, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawnProvider(executable, ['app-server'], { env: childEnv, stdio: ['pipe', 'pipe', 'ignore'] });
   const pending = new Map();
   let nextId = 0, buffered = '', ended = false;
   const failed = () => { for (const { reject } of pending.values()) reject(new Error('Codex preflight unavailable')); pending.clear(); };
@@ -78,7 +79,7 @@ export async function discoverCodex(env = process.env) {
     child.stdin.write(JSON.stringify({ id, method, params }) + '\n', error => { if (error) failed(); });
   });
   // One deadline owns all pagination and the child lifetime.
-  const deadline = setTimeout(() => { failed(); child.kill(); }, 30000);
+  const deadline = setTimeout(() => { failed(); child.kill(); }, timeoutMs);
   try {
     await request('initialize', { clientInfo: { name: 'company-os-readiness', title: 'Company OS readiness', version: '1.0' }, capabilities: { experimentalApi: true } });
     child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');

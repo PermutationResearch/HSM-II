@@ -110,11 +110,21 @@ impl RealTelegramBot {
         let safe_content = redact_secrets(content);
 
         // Split long messages
-        let chunks = Self::split_message(&safe_content, self.config.max_message_length);
+        let chunk_limit = if self.config.parse_mode == ParseMode::MarkdownV2 {
+            (self.config.max_message_length / 2).max(1)
+        } else {
+            self.config.max_message_length
+        };
+        let chunks = Self::split_message(&safe_content, chunk_limit);
 
         for chunk in chunks {
+            let formatted = if self.config.parse_mode == ParseMode::MarkdownV2 {
+                escape_markdown(&chunk)
+            } else {
+                chunk.clone()
+            };
             match bot
-                .send_message(ChatId(chat_id), &chunk)
+                .send_message(ChatId(chat_id), &formatted)
                 .parse_mode(self.config.parse_mode)
                 .await
             {
@@ -124,6 +134,7 @@ impl RealTelegramBot {
                     // Try without parse mode if formatting fails
                     if let Err(e2) = bot.send_message(ChatId(chat_id), &chunk).await {
                         error!(error = %e2, chat_id, "Failed to send plain message too");
+                        return Err(e2.into());
                     }
                 }
             }
@@ -140,18 +151,28 @@ impl RealTelegramBot {
         parse_mode: ParseMode,
     ) -> Result<()> {
         let safe_content = redact_secrets(content);
-        let chunks = Self::split_message(&safe_content, 4096);
+        let chunk_limit = if parse_mode == ParseMode::MarkdownV2 { 2048 } else { 4096 };
+        let chunks = Self::split_message(&safe_content, chunk_limit);
 
         for chunk in chunks {
+            let formatted = if parse_mode == ParseMode::MarkdownV2 {
+                escape_markdown(&chunk)
+            } else {
+                chunk.clone()
+            };
             match bot
-                .send_message(chat_id, &chunk)
+                .send_message(chat_id, &formatted)
                 .parse_mode(parse_mode)
                 .await
             {
                 Ok(_) => {}
-                Err(_) => {
+                Err(e) => {
+                    error!(error = %e, %chat_id, "Failed to send formatted Telegram reply");
                     // Fallback to plain text
-                    let _ = bot.send_message(chat_id, &chunk).await;
+                    if let Err(e2) = bot.send_message(chat_id, &chunk).await {
+                        error!(error = %e2, %chat_id, "Failed to send plain Telegram reply");
+                        return Err(e2.into());
+                    }
                 }
             }
         }
@@ -178,12 +199,21 @@ impl RealTelegramBot {
             }
 
             // Try to split at paragraph or sentence boundary
-            let split_point = remaining[..max_len]
+            // The byte budget backs off to a char boundary; Telegram's limit
+            // counts characters, so byte-sized chunks stay within it.
+            let window = crate::text_boundary::prefix(remaining, max_len);
+            let split_point = window
                 .rfind("\n\n")
                 .map(|i| i + 2)
-                .or_else(|| remaining[..max_len].rfind(". ").map(|i| i + 2))
-                .or_else(|| remaining[..max_len].rfind('\n').map(|i| i + 1))
-                .unwrap_or(max_len);
+                .or_else(|| window.rfind(". ").map(|i| i + 2))
+                .or_else(|| window.rfind('\n').map(|i| i + 1))
+                .unwrap_or(window.len());
+            // A budget smaller than one character must still make progress.
+            let split_point = if split_point == 0 {
+                crate::text_boundary::ceil_char_boundary(remaining, 1)
+            } else {
+                split_point
+            };
 
             chunks.push(remaining[..split_point].to_string());
             remaining = &remaining[split_point..];
@@ -291,7 +321,7 @@ async fn handle_telegram_message(
                 {
                     // Fallback: try without escaping
                     let plain = response;
-                    let _ = bot.send_message(msg.chat.id, &plain).await;
+                    bot.send_message(msg.chat.id, &plain).await?;
                 }
             }
         }

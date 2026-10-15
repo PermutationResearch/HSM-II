@@ -7,6 +7,12 @@ world-write permission does not change the memory algorithm. The inspected
 Zeron desktop source does not establish a working Pi Durable/OptChat lane;
 these persistence guarantees describe the Pi Durable service, pending desktop
 integration verification.
+world-write permission does not change the memory algorithm. The integration routes a Zeron bot chat through a one-agent Company OS room;
+teams use the same task-run lane for each member. Agents configured for the
+Pi Durable external adapter reach the Worker through the backend. Native
+engine/UI compilation and all 24 scoped public PostgreSQL HTTP integration tests
+passed. Live desktop-to-Worker verification remains pending. No deployment or
+live provider cache measurements are claimed.
 
 Two different kinds of preservation matter. SQLite preserves the original
 messages, summary nodes, and chosen view across restarts. A model provider's
@@ -46,6 +52,18 @@ node list in `turns.parts`. Resuming that run can render the same selected
 nodes. `memory-core.mjs` also saves the selected cross-turn view (and any active
 batch target) in `meta`; reopening restores that layout and appends only an
 uncovered suffix, and a looser budget after transfer does not expand it.
+The company bot lane maps each bot through
+`PI_AGENT.idFromName("bot:<company UUID>:<agent UUID>")`. Reconnects and task
+runs reuse the same deployment, namespace and immutable bot IDs. Renaming a
+bot or adding it to a team leaves its durable memory in the same object.
+Different bots retain separate memories; a shared room provides task context,
+not a shared SQLite history. The old name-addressed operator lane is disabled
+by default and uses a separate address space. Existing name-addressed histories
+remain in their original objects; the new bot mapping does not automatically
+import them into bot objects.
+nodes. However, `memory.mjs` reconstructs the current cross-turn view from the
+log at startup. It therefore does not yet preserve the live view layout across
+new runs after restart as the object does.
 
 The installed Pi AI Anthropic adapter adds ordinary cache controls to system
 text, the last tool definition, and the last eligible conversation content.
@@ -73,6 +91,14 @@ The Pi Durable object (`services/companyos-pi-durable`, not in this checkout)
 was last inspected with a single 128,000-byte ceiling, first-message ranking
 `(T - first) / 2^(level + 2)`, and a budget of summary sizes only. Those gaps
 remain open there until that package is changed and re-inspected.
+Both memory implementations currently reduce to a single 128,000-byte ceiling
+as messages or summaries arrive. They do not retain an active batch target that
+shrinks to 64,000 bytes and then allows append-only growth. Their merge ranking
+uses the first message of a pair, `(T - first) / 2^(level + 2)`, rather than its
+last message. That can select an earlier pair and invalidate more of an old
+prefix than intended. The object also counts summary sizes rather than the
+complete rendered view, so line labels, separators and wrapper bytes are not
+included in its reported view budget.
 
 The object and terminal compactor use their own system text, omit the agent's
 tools, and build node-specific context from the current view. Neither maintains

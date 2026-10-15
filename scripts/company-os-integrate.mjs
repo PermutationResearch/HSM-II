@@ -147,6 +147,10 @@ export function acceptanceChecks(options) {
     throw new Error('invalid acceptance checks: each needs name, kind (build/runtime), and an argv array');
   }
   if (!['build', 'runtime'].every(kind => checks.some(row => row.kind === kind))) throw new Error('full verification requires both build and runtime checks');
+  if (checks.some(row => row.timeout_ms !== undefined
+    && (!Number.isInteger(row.timeout_ms) || row.timeout_ms < 1000 || row.timeout_ms > 3600000))) {
+    throw new Error('invalid acceptance timeout_ms: use an integer from 1000 to 3600000');
+  }
   return checks;
 }
 

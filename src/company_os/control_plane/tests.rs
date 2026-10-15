@@ -160,7 +160,7 @@ async fn get_context(
     .await
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn operating_context_requires_principal_and_issues_effect_free_hashed_offer(pool: PgPool) {
     let fixture = seed_claimable_work(&pool, "control-v2-context").await;
     let (missing_status, _) = get_context(state(&pool), &fixture, None).await;
@@ -291,7 +291,7 @@ async fn operating_context_requires_principal_and_issues_effect_free_hashed_offe
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unused_offer_allows_company_level_erasure(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('control-v2-erasure','Control v2 erasure') RETURNING id",
@@ -354,7 +354,7 @@ async fn unused_offer_allows_company_level_erasure(pool: PgPool) {
     assert_eq!(count, 0);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn claim_offer_prepares_one_effect_and_exact_replay_is_stable(pool: PgPool) {
     let fixture = seed_claimable_work(&pool, "control-v2-claim").await;
     let (query_status, query_body) =
@@ -520,7 +520,7 @@ async fn claim_offer_prepares_one_effect_and_exact_replay_is_stable(pool: PgPool
     assert_eq!(unchanged_count, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn claim_offer_denies_stale_authority_without_creating_an_effect(pool: PgPool) {
     let fixture = seed_claimable_work(&pool, "control-v2-stale").await;
     let (query_status, query_body) =
@@ -575,7 +575,7 @@ async fn claim_offer_denies_stale_authority_without_creating_an_effect(pool: PgP
     assert_eq!(command_count, 1, "the exact denial remains replayable");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn expired_offer_denial_is_immutable_and_cannot_be_reused(pool: PgPool) {
     let fixture = seed_claimable_work(&pool, "control-v2-expired").await;
     let (query_status, query_body) =

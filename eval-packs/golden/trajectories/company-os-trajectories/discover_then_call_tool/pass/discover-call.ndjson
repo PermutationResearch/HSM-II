@@ -1,0 +1,10 @@
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"company_tool_discover","call_id":"toolu_disco_00"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"company_tool_discover","call_id":"toolu_disco_00"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"company_tool_discover","call_id":"toolu_disco_00"}}
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"company_tool_call","call_id":"toolu_disco_01"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"company_tool_call","call_id":"toolu_disco_01"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"company_tool_call","call_id":"toolu_disco_01"}}
+{"type":"runtime","payload":{"event_type":"tool_start","tool_name":"finalize_response","call_id":"toolu_disco_02"}}
+{"type":"runtime_raw","payload":{"event_type":"tool_start","tool_name":"finalize_response","call_id":"toolu_disco_02"}}
+{"type":"runtime","payload":{"event_type":"tool_complete","tool_name":"finalize_response","call_id":"toolu_disco_02"}}
+{"type":"final_answer","payload":{"message":"analytics.usage_report ran: 412 sessions this week, up 9%."}}

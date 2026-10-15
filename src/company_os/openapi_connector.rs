@@ -605,6 +605,7 @@ async fn execute_openapi_tool(
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    bound: Option<Extension<super::run_capability_actions::VerifiedBoundMcpContext>>,
     Json(body): Json<ExecuteBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -642,6 +643,12 @@ async fn execute_openapi_tool(
         &tk,
         args,
         json!({"idempotency_key":body.idempotency_key}),
+        super::governed_effect::AuthenticatedRunEvidence::from_request(
+            company_id,
+            bound.as_ref().map(|Extension(bound)| bound),
+            None,
+        )?
+        .run_capability_grant,
     )
     .await?;
     Ok(Json(response))
@@ -658,6 +665,7 @@ pub async fn execute_governed_http_tool(
     tool_key: &str,
     args: Value,
     flow: Value,
+    run_capability_grant: Option<Uuid>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     super::integration_executor::execute_catalog_tool(
         pool,
@@ -667,6 +675,7 @@ pub async fn execute_governed_http_tool(
         tool_key,
         args,
         flow,
+        run_capability_grant,
         Some("openapi_http"),
         super::work_package_governance::SCOPE_OPENAPI,
     )
@@ -2404,7 +2413,7 @@ mod security_tests {
         assert!(validated_idempotency_key("POST", Some(&"x".repeat(257))).is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn credential_resolution_never_reads_process_environment(pool: sqlx::PgPool) {
         let _env = super::super::workspace_catalog::credential_env_lock().await;
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -2430,7 +2439,7 @@ mod security_tests {
         assert_eq!(resolved.unwrap(), None);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn credential_resolution_is_company_scoped_and_reads_legacy_vault_rows(
         pool: sqlx::PgPool,
     ) {
@@ -2458,7 +2467,7 @@ mod security_tests {
         assert_eq!(resolved.as_deref(), Some("token-a"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn credential_resolution_does_not_return_an_expired_unrefreshable_token(
         pool: sqlx::PgPool,
     ) {
@@ -2493,7 +2502,7 @@ mod security_tests {
         assert_eq!(resolved, None);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn credential_lookup_database_failure_is_not_reported_as_missing_auth(
         pool: sqlx::PgPool,
     ) {
@@ -2532,6 +2541,108 @@ mod security_tests {
         })
     }
 
+    struct NativeExecutorLeaseFixture {
+        context: super::super::worker_environment_lease::WorkerEnvironmentLeaseContext,
+        _workspace: tempfile::TempDir,
+    }
+
+    async fn native_executor_lease_fixture(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        company_agent_id: Uuid,
+        tool_keys: &[String],
+    ) -> NativeExecutorLeaseFixture {
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number,owner_persona) \
+         VALUES($1,'native OAuth governed refusal fixture',1,'native-owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed native OAuth worker task");
+        let dispatch_generation = Uuid::new_v4();
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(
+               company_id,task_id,company_agent_id,external_system,status,
+               native_session_id,worker_lease_generation,
+               worker_lease_expires_at,worker_lease_heartbeat_at,meta
+           ) VALUES(
+               $1,$2,$3,'hsm','running','native-oauth-refusal-fixture',$4,
+               clock_timestamp()+interval '1 hour',clock_timestamp(),
+               jsonb_build_object('dispatch_generation',$4::text)
+           ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(company_agent_id)
+        .bind(dispatch_generation)
+        .fetch_one(pool)
+        .await
+        .expect("seed native OAuth worker run");
+
+        let mut owner = super::super::worker_environment_lease::LeaseOwner {
+            company_id,
+            company_agent_id,
+            task_id,
+            run_id,
+            dispatch_generation,
+            lease_id: None,
+        };
+        let digest =
+            super::super::worker_environment_lease::canonical_tool_allowlist_digest(tool_keys);
+        let lease_id = super::super::worker_environment_lease::acquire(
+            pool,
+            &owner,
+            &digest,
+            "native-oauth-refusal-test-v1",
+        )
+        .await
+        .expect("acquire exact native OAuth worker lease");
+        owner.lease_id = Some(lease_id);
+        super::super::worker_environment_lease::set_tool_grants(pool, &owner, tool_keys)
+            .await
+            .expect("install immutable native OAuth Executor grants");
+
+        // Test-only activation: real activation provisions three external
+        // resources. The acquire and grant contracts above remain production
+        // seams; this single projection fixture avoids creating a browser.
+        let mut activation_tx =
+            company_os_core::database::begin_tenant_transaction(pool, company_id)
+                .await
+                .expect("begin native OAuth fixture activation");
+        sqlx::query("SET LOCAL ROLE hsm_company_migration_owner")
+            .execute(&mut *activation_tx)
+            .await
+            .expect("enter guarded lease fixture role");
+        sqlx::query(
+            "UPDATE company_worker_environment_leases SET state='active' \
+         WHERE company_id=$1 AND lease_id=$2 AND state='provisioning'",
+        )
+        .bind(company_id)
+        .bind(lease_id)
+        .execute(&mut *activation_tx)
+        .await
+        .expect("activate resource-free native OAuth fixture lease");
+        activation_tx
+            .commit()
+            .await
+            .expect("commit native OAuth fixture activation");
+
+        let workspace = tempfile::tempdir().expect("create native OAuth worker workspace");
+        let workspace_root = workspace
+            .path()
+            .canonicalize()
+            .expect("canonical native OAuth worker workspace");
+        NativeExecutorLeaseFixture {
+            context: super::super::worker_environment_lease::WorkerEnvironmentLeaseContext {
+                pool: pool.clone(),
+                owner,
+                workspace_root,
+            },
+            _workspace: workspace,
+        }
+    }
+
     async fn native_test_company(pool: &sqlx::PgPool) -> Uuid {
         sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,'Native OAuth execution test') RETURNING id")
             .bind(format!("native-oauth-{}", Uuid::new_v4())).fetch_one(pool).await.unwrap()
@@ -2550,7 +2661,7 @@ mod security_tests {
             .bind(SqlxJson(json!({"access_token":token}))).fetch_one(pool).await.unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn native_oauth_selects_exact_account_and_generic_lookup_excludes_native_accounts(
         pool: sqlx::PgPool,
     ) {
@@ -2597,7 +2708,7 @@ mod security_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn native_oauth_call_refusals_are_receipted_before_provider_io(pool: sqlx::PgPool) {
         let company_id = native_test_company(&pool).await;
         let other_company = native_test_company(&pool).await;
@@ -2608,6 +2719,11 @@ mod security_tests {
         native_test_account(&pool, company_id, "must-not-fallback-token").await;
         let principal_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'native-owner','owner','active') RETURNING id")
             .bind(company_id).fetch_one(&pool).await.unwrap();
+        let grantor: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'native-delegation-root','admin','active') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO company_delegations(company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES($1,'native-delegation-root','native-owner',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)")
+            .bind(company_id).bind(super::super::work_package_governance::SCOPE_OPENAPI)
+            .bind(grantor).bind(principal_id).execute(&pool).await.unwrap();
         let raw = format!("hsmp_{}_test", Uuid::new_v4());
         sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'native-owner',$2,'native-owner','company_agent',$3)")
             .bind(company_id).bind(super::super::work_package_governance::hash_principal_token(&raw))
@@ -2642,14 +2758,14 @@ mod security_tests {
                 json!({"account_id":Uuid::nil()}),
                 json!({}),
                 json!({}),
-                StatusCode::UNAUTHORIZED,
+                StatusCode::FORBIDDEN,
             ),
             (
                 "foreign",
                 json!({"account_id":foreign_id}),
                 json!({}),
                 json!({}),
-                StatusCode::UNAUTHORIZED,
+                StatusCode::FORBIDDEN,
             ),
             (
                 "provider_alias",
@@ -2670,14 +2786,14 @@ mod security_tests {
                 json!({"account_id":selected_id}),
                 json!({"status":"configured"}),
                 json!({}),
-                StatusCode::UNAUTHORIZED,
+                StatusCode::FORBIDDEN,
             ),
             (
                 "inactive",
                 json!({"account_id":selected_id}),
                 json!({"status":"disabled"}),
                 json!({}),
-                StatusCode::UNAUTHORIZED,
+                StatusCode::FORBIDDEN,
             ),
             (
                 "failed",
@@ -2726,14 +2842,14 @@ mod security_tests {
                 json!({"account_id":selected_id}),
                 json!({}),
                 json!({"base_url":"http://graph.microsoft.com/v1.0"}),
-                StatusCode::FORBIDDEN,
+                StatusCode::BAD_REQUEST,
             ),
             (
                 "userinfo",
                 json!({"account_id":selected_id}),
                 json!({}),
                 json!({"base_url":"https://user:pass@graph.microsoft.com/v1.0"}),
-                StatusCode::FORBIDDEN,
+                StatusCode::BAD_REQUEST,
             ),
             (
                 "registry_disabled",
@@ -2743,7 +2859,38 @@ mod security_tests {
                 StatusCode::UNAUTHORIZED,
             ),
         ];
-        for (name, args, account_patch, meta_patch, expected_status) in cases {
+        for (name, _, _, meta_patch, _) in &cases {
+            let mut meta = native_test_meta();
+            meta.as_object_mut()
+                .expect("native test metadata object")
+                .extend(
+                    meta_patch
+                        .as_object()
+                        .expect("native metadata patch object")
+                        .clone(),
+                );
+            let tool_key = format!("native_oauth_refusal_{name}");
+            sqlx::query(
+                "INSERT INTO company_tool_catalog( \
+             company_id,tool_key,display_name,schema,meta,active \
+         ) VALUES($1,$2,$2,'{}'::jsonb,$3,true)",
+            )
+            .bind(company_id)
+            .bind(&tool_key)
+            .bind(SqlxJson(meta))
+            .execute(&pool)
+            .await
+            .expect("seed native OAuth governed tool");
+        }
+        let admitted_tool_keys = cases
+            .iter()
+            .map(|(name, _, _, _, _)| format!("native_oauth_refusal_{name}"))
+            .collect::<Vec<_>>();
+        let worker_fixture =
+            native_executor_lease_fixture(&pool, company_id, principal_id, &admitted_tool_keys)
+                .await;
+
+        for (name, mut args, account_patch, _meta_patch, expected_status) in cases {
             if name == "registry_disabled" {
                 sqlx::query("INSERT INTO company_mcp_connectors(connector_key,label,provider_key,auth_mode,builtin,status) VALUES('microsoft_365_mail','Outlook','microsoft_graph','oauth2',true,'available') ON CONFLICT DO NOTHING")
                     .execute(&pool).await.unwrap();
@@ -2757,30 +2904,64 @@ mod security_tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(account_patch.as_object().unwrap().clone());
-            sqlx::query("UPDATE connector_accounts SET provider=$2,credential_provider_key='microsoft_graph',connector_key=$3,status=$4,token_refresh_status=$5,scopes=$6,config_meta=jsonb_build_object('connection_source','native_oauth','allowed_origins',$7::jsonb) WHERE id=$1")
-                .bind(selected_id).bind(account["provider"].as_str().unwrap()).bind(account["connector_key"].as_str().unwrap())
-                .bind(account["status"].as_str().unwrap()).bind(account["token_refresh_status"].as_str().unwrap())
-                .bind(SqlxJson(account["scopes"].clone())).bind(SqlxJson(account["allowed_origins"].clone()))
-                .execute(&pool).await.unwrap();
-            let mut meta = native_test_meta();
-            meta.as_object_mut()
-                .unwrap()
-                .extend(meta_patch.as_object().unwrap().clone());
+            // Account identity is immutable: each refusal case gets its own
+            // account rather than rewriting an already provisioned identity.
+            let case_account_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO connector_accounts(company_id,provider,account_ref,credential_provider_key,connector_key,status,token_refresh_status,scopes,config_meta,auth_state,token_expires_at) \
+                 VALUES($1,$2,$3,'microsoft_graph',$4,$5,$6,$7,jsonb_build_object('connection_source','native_oauth','allowed_origins',$8::jsonb),$9,now()+interval '1 hour') RETURNING id",
+            )
+            .bind(company_id)
+            .bind(account["provider"].as_str().unwrap())
+            .bind(format!("oauth:refusal:{name}:{}", Uuid::new_v4()))
+            .bind(account["connector_key"].as_str().unwrap())
+            .bind(account["status"].as_str().unwrap())
+            .bind(account["token_refresh_status"].as_str().unwrap())
+            .bind(SqlxJson(account["scopes"].clone()))
+            .bind(SqlxJson(account["allowed_origins"].clone()))
+            .bind(SqlxJson(json!({"access_token":"never-read-token"})))
+            .fetch_one(&pool)
+            .await
+            .expect("seed immutable account for this refusal case");
+            if args.get("account_id") == Some(&json!(selected_id)) {
+                args["account_id"] = json!(case_account_id);
+            }
             let tool_key = format!("native_oauth_refusal_{name}");
-            sqlx::query("INSERT INTO company_tool_catalog(company_id,tool_key,display_name,schema,meta,active) VALUES($1,$2,$2,'{}'::jsonb,$3,true)")
-                .bind(company_id).bind(&tool_key).bind(SqlxJson(meta)).execute(&pool).await.unwrap();
-            let (status, _) = execute_governed_http_tool(
-                &pool,
-                &headers,
-                &admission,
-                company_id,
-                &tool_key,
-                args.clone(),
-                json!({}),
+            let (status, body) = super::super::worker_environment_lease::with_context(
+                worker_fixture.context.clone(),
+                execute_governed_http_tool(
+                    &pool,
+                    &headers,
+                    &admission,
+                    company_id,
+                    &tool_key,
+                    args.clone(),
+                    json!({}),
+                    None,
+                ),
             )
             .await
             .expect_err("ineligible native request must stop before provider I/O");
-            assert_eq!(status, expected_status, "wrong refusal for {name}");
+            assert_eq!(
+                status, expected_status,
+                "wrong refusal for {name}: {}",
+                body.0
+            );
+            if matches!(name, "http" | "userinfo") {
+                // Native requests must match the reviewed provider descriptor
+                // before they reach the outbound HTTPS and SSRF checks.
+                assert_eq!(
+                    body.0,
+                    json!({"error":"Native account request differs from the reviewed provider tools"}),
+                    "altered provider authority was not rejected for {name}"
+                );
+            }
+            if matches!(name, "unknown" | "foreign" | "configured" | "inactive") {
+                assert_eq!(
+                    body.0,
+                    json!({"error":"connector account is not available to this agent"}),
+                    "availability refusal changed for {name}"
+                );
+            }
             let (execution_id,execution_status,recorded_args): (Uuid,String,Value) = sqlx::query_as("SELECT id,status,args FROM company_tool_executions WHERE company_id=$1 AND tool_key=$2")
                 .bind(company_id).bind(&tool_key).fetch_one(&pool).await.unwrap();
             assert_eq!(
@@ -2798,7 +2979,7 @@ mod security_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn native_oauth_reconsent_does_not_invalidate_a_newer_connection(pool: sqlx::PgPool) {
         let company_id = native_test_company(&pool).await;
         let account_id = native_test_account(&pool, company_id, "old-token").await;
@@ -2838,7 +3019,7 @@ mod security_tests {
         assert_eq!(status, "needs_reconsent");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn native_oauth_read_evidence_preserves_newer_connections_and_document_failures(
         pool: sqlx::PgPool,
     ) {

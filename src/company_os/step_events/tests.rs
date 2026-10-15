@@ -30,7 +30,7 @@ async fn seed(pool: &sqlx::PgPool, slug: &str) -> (Uuid, Uuid, Uuid) {
     (company_id, task_id, run_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn every_retry_attempt_is_individually_addressable_in_the_event_stream(pool: sqlx::PgPool) {
     // The acceptance criterion: an operator surface must be able to show
     // "attempt N of M" per attempt, from the stream alone.
@@ -96,7 +96,7 @@ async fn every_retry_attempt_is_individually_addressable_in_the_event_stream(poo
     assert_eq!(label, "attempt 3 of 3");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_skipped_step_is_distinguishable_from_a_failed_one(pool: sqlx::PgPool) {
     let (company_id, task_id, run_id) = seed(&pool, "step-events-skip").await;
     let skip = SkipRecord::for_decision(
@@ -135,7 +135,7 @@ async fn a_skipped_step_is_distinguishable_from_a_failed_one(pool: sqlx::PgPool)
     assert_eq!(payload.0["predecessors"][0], "failed");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn settlement_pending_rejects_step_event_without_event_or_sequence_side_effect(
     pool: sqlx::PgPool,
 ) {

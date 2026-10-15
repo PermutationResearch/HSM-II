@@ -108,6 +108,18 @@ pub(super) async fn try_dispatch(
                 .unwrap_or("(no specification)")
         )
     });
+    let base_prompt = if external_adapter_config
+        .get("runtime")
+        .and_then(Value::as_str)
+        == Some("pi_durable")
+    {
+        format!(
+            "{}\n\n{base_prompt}",
+            agent_run_profile.system_context_addon
+        )
+    } else {
+        base_prompt
+    };
     let wake = super::super::external_adapter::ExternalWakeBody {
         task_id: Some(task_id),
         company_agent_id: Some(company_agent_id),
@@ -175,7 +187,7 @@ mod tests {
         assert!(!implementation.contains("actor: Some(request_actor"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn external_worker_dispatch_uses_persisted_assignment_identity(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('external-worker-dispatch','External worker dispatch') RETURNING id",
@@ -183,6 +195,8 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        sqlx::query("INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,8,100)")
+            .bind(company_id).execute(&pool).await.expect("explicit bounded dispatch capacity");
         let company_agent_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO company_agents(
                    company_id,name,role,status,adapter_type,adapter_config
@@ -251,7 +265,7 @@ mod tests {
         assert_eq!(persisted.2.as_deref(), Some("forged-request-actor"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn external_worker_dispatch_refuses_ambiguous_case_folded_assignment(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('external-worker-ambiguous','External worker ambiguous') RETURNING id",
@@ -259,6 +273,8 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        sqlx::query("INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,8,100)")
+            .bind(company_id).execute(&pool).await.expect("explicit bounded dispatch capacity");
         sqlx::query(
             r#"INSERT INTO company_agents(company_id,name,status,adapter_type,adapter_config)
                VALUES($1,'Worker','active','external','{"mode":"noop"}'),
@@ -314,7 +330,7 @@ mod tests {
         assert_eq!(runs, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn external_worker_does_not_fall_back_from_ambiguous_checkout_to_owner(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('external-worker-no-fallback','External worker no fallback') RETURNING id",
@@ -322,6 +338,8 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
+        sqlx::query("INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,8,100)")
+            .bind(company_id).execute(&pool).await.expect("explicit bounded dispatch capacity");
         sqlx::query(
             r#"INSERT INTO company_agents(company_id,name,status,adapter_type,adapter_config)
                VALUES($1,'Worker','active','external','{"mode":"noop"}'),

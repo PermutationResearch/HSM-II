@@ -37,7 +37,11 @@ impl TokenEncoder {
         tokens
     }
 
-    /// Decode token IDs to text
+    /// Render token IDs as a space-separated string.
+    ///
+    /// This placeholder encoder hashes words and stores no reverse
+    /// vocabulary, so this cannot reconstruct the original text. A reversible
+    /// decoder requires a real tokenizer vocabulary.
     pub fn decode(&self, tokens: &[usize]) -> String {
         // Placeholder: just join token IDs
         tokens
@@ -47,9 +51,11 @@ impl TokenEncoder {
             .join(" ")
     }
 
-    /// Count tokens in text
+    /// Count tokens in text with the shared bytes ÷ 4 estimate. The hashed
+    /// word IDs from [`Self::encode`] are not a token count; route-aware
+    /// counts come from `crate::llm::token_counting`.
     pub fn count_tokens(&self, text: &str) -> usize {
-        self.encode(text, EncodingOptions::default()).len()
+        hsm_agent_context::approx_text_tokens(text)
     }
 
     /// Get vocabulary size

@@ -412,7 +412,17 @@ pub async fn record_event(
     .execute(pool)
     .await
     {
-        tracing::warn!(target: "hsm_reputation", %error, event_kind, subject = %decision.subject, "reputation evidence event was not persisted");
+        // Best-effort telemetry: record_event's callers (agents.rs,
+        // http_tasks.rs) do not observe a Result, so a failed insert must
+        // stay non-fatal, but it must not be invisible to operators.
+        tracing::warn!(
+            company_id = ?company_id,
+            task_id = ?task_id,
+            subject = %decision.subject.value,
+            event_kind,
+            error = %error,
+            "failed to persist reputation decision event"
+        );
     }
 }
 

@@ -41,13 +41,21 @@ impl OrchestratorCouncil {
         proposal: &Proposal,
         mode: CouncilMode,
     ) -> anyhow::Result<CouncilDecision> {
+        let reason = "Orchestrator mode is unavailable: it does not evaluate proposals yet";
+        self.status = CouncilStatus::Failed {
+            error: reason.to_owned(),
+        };
+        anyhow::bail!(reason);
+
         self.status = CouncilStatus::InProgress {
             step: "command_assignment".to_string(),
             progress_pct: 0.0,
         };
 
         // Step 1: Select commander (typically Architect or highest expertise)
-        let commander_id = self.select_commander_id(&self.members);
+        let commander_id = self.select_commander_id(&self.members).ok_or_else(|| {
+            anyhow::anyhow!("Orchestrator council has no members to select a commander from")
+        })?;
 
         // Step 2: Decompose proposal into subtasks
         self.status = CouncilStatus::InProgress {
@@ -106,7 +114,10 @@ impl OrchestratorCouncil {
         })
     }
 
-    fn select_commander_id(&self, members: &[CouncilMember]) -> AgentId {
+    /// Select the commander, or `None` if there are no members to choose from
+    /// (an empty `members` slice previously made this panic via an eager,
+    /// out-of-bounds `members[0]` fallback).
+    fn select_commander_id(&self, members: &[CouncilMember]) -> Option<AgentId> {
         // Prefer Architect with highest expertise
         members
             .iter()
@@ -118,7 +129,6 @@ impl OrchestratorCouncil {
                     .max_by(|a, b| cmp_f64(a.expertise_score, b.expertise_score))
             })
             .map(|m| m.agent_id)
-            .unwrap_or(members[0].agent_id)
     }
 
     fn decompose_into_subtasks(
@@ -308,6 +318,6 @@ mod tests {
 
         let selected = council.select_commander_id(&council.members);
 
-        assert_eq!(selected, 2);
+        assert_eq!(selected, Some(2));
     }
 }

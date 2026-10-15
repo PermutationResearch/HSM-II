@@ -460,12 +460,14 @@ const companyCoreDependencies = (companyCorePackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
   .sort();
+// The shared gate pins the reviewed pure decision/contract edges and rejects
+// upward API/composition/provider edges; its adversarial fixtures exercise both.
+failures.push(...companyDomainDependencyFailures(metadataPackages));
 
 const companyApiDependencies = (companyApiPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
   .sort();
-
 const apiContractDependencies = (apiContractPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)

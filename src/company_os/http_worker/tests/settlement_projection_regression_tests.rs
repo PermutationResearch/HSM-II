@@ -60,7 +60,7 @@ fn native_sft_capture_never_persists_a_pending_result() {
     assert!(sft.contains("crate::sft::write_trace"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn settlement_pending_snapshot_rejects_generic_telemetry_mutation(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-pending-telemetry-firewall").await;
@@ -145,7 +145,7 @@ async fn settlement_pending_snapshot_rejects_generic_telemetry_mutation(pool: Pg
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn settlement_wins_over_concurrent_generic_telemetry(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-pending-telemetry-race").await;

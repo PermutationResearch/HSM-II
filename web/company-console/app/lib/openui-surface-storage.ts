@@ -14,6 +14,7 @@ export type OpenUISnapshot = {
   state: Record<string, Record<string, string | number | boolean>>;
 };
 export type OpenUISurfaceSnapshot = OpenUISnapshot;
+export const OPENUI_SURFACE_TITLE_MAX_BYTES = 160;
 const MAX_BYTES = 96 * 1024;
 const CHUNK_BYTES = 16 * 1024;
 const encoder = new TextEncoder();
@@ -40,7 +41,7 @@ export function encodeOpenUISurface(snapshot: OpenUISnapshot, options: {
   title: string; runId?: string | null; taskId?: string | null; formIds: string[];
 }): CompanySurfaceDocument["content"] {
   if (!validSnapshot(snapshot)) throw new Error("Invalid interactive UI snapshot");
-  if (!isStringValue(options.title) || !options.title.trim() || encoder.encode(options.title).length > 256
+  if (!isStringValue(options.title) || !options.title.trim() || encoder.encode(options.title).length > OPENUI_SURFACE_TITLE_MAX_BYTES
     || !Array.isArray(options.formIds) || options.formIds.length > 64
     || new Set(options.formIds).size !== options.formIds.length
     || options.formIds.some((id) => !identifier.test(id) || unsafe.has(id))

@@ -177,6 +177,26 @@ fn validate_sha256(value: &str, field: &str) -> Result<String, (StatusCode, Json
     Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
 }
 
+/// The trust signature covers the canonical manifest, not the package bytes.
+/// Admission is only bound to the code that will run when the signed manifest
+/// names the exact package digest being admitted.
+fn require_signed_package_binding(
+    manifest: &Value,
+    artifact_digest: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let Some(declared) = manifest.pointer("/metadata/digest").and_then(Value::as_str) else {
+        return Err(invalid(
+            "signed manifest must declare metadata.digest for the package it signs",
+        ));
+    };
+    if validate_sha256(declared, "metadata.digest")? != artifact_digest {
+        return Err(conflict(
+            "artifact digest does not match the signed manifest metadata.digest",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_text(field: &str, value: &str, max: usize) -> Result<(), (StatusCode, Json<Value>)> {
     if value.trim().is_empty()
         || value.len() > max
@@ -328,8 +348,13 @@ fn redact_key(key: &str) -> bool {
             | "password"
             | "private_key"
             | "privatekey"
+            | "secret"
             | "secret_value"
             | "secretvalue"
+            | "client_secret"
+            | "clientsecret"
+            | "api_key"
+            | "apikey"
             | "fil_one_key"
             | "filonekey"
             | "fil_one_bucket"
@@ -421,8 +446,36 @@ pub(crate) fn dependency_version_satisfies(candidate: &str, constraint: Option<&
         return candidate == prefix || candidate.starts_with(&format!("{prefix}."));
     }
     if let Some(prefix) = exact.strip_prefix('^') {
-        let major = prefix.split('.').next().unwrap_or(prefix);
-        return candidate == prefix || candidate.starts_with(&format!("{major}."));
+        let parse = |version: &str, allow_partial: bool| -> Option<(u64, u64, u64, usize)> {
+            let parts: Vec<_> = version.split('.').collect();
+            if parts.is_empty() || parts.len() > 3 || (!allow_partial && parts.len() != 3) {
+                return None;
+            }
+            let mut numbers = [0_u64; 3];
+            for (index, part) in parts.iter().enumerate() {
+                numbers[index] = part.parse().ok()?;
+            }
+            Some((numbers[0], numbers[1], numbers[2], parts.len()))
+        };
+        let Some((major, minor, patch, precision)) = parse(prefix, true) else {
+            return false;
+        };
+        let Some((candidate_major, candidate_minor, candidate_patch, _)) = parse(candidate, false)
+        else {
+            return false;
+        };
+        let candidate = (candidate_major, candidate_minor, candidate_patch);
+        let lower = (major, minor, patch);
+        let upper = if major > 0 {
+            (major.saturating_add(1), 0, 0)
+        } else if precision == 1 {
+            (1, 0, 0)
+        } else if minor > 0 || precision == 2 {
+            (0, minor.saturating_add(1), 0)
+        } else {
+            (0, 0, patch.saturating_add(1))
+        };
+        return candidate >= lower && candidate < upper;
     }
     candidate == exact
 }
@@ -1419,7 +1472,7 @@ fn omp_health() -> Value {
     let configured = root.is_some() || std::env::var_os("HSM_OMP_ENABLED").is_some();
     let enabled = env_flag("HSM_OMP_ENABLED").unwrap_or(configured);
     json!({
-        "ok": true,
+        "ok": enabled && (root_present || configured),
         "configured": configured,
         "enabled": enabled,
         "status": if !enabled { "disabled" } else if root_present { "ready" } else if configured { "configured" } else { "not_configured" },
@@ -1688,6 +1741,33 @@ mod tests {
         assert_eq!(
             (admitted.extension_id.as_str(), admitted.version.as_str()),
             ("acme.salesforce", "2.1.0")
+        );
+    }
+
+    #[test]
+    fn signed_manifest_must_name_the_admitted_package_digest() {
+        let package = format!("sha256:{}", "a".repeat(64));
+        let other = format!("sha256:{}", "b".repeat(64));
+        let manifest = |digest: Option<&str>| {
+            let mut metadata = json!({"id": "crm", "version": "1.0.0", "publisher": "acme"});
+            if let Some(digest) = digest {
+                metadata["digest"] = json!(digest);
+            }
+            json!({"metadata": metadata})
+        };
+
+        let unbound = require_signed_package_binding(&manifest(None), &package)
+            .expect_err("a manifest without metadata.digest must not admit any package");
+        assert_eq!(unbound.0, StatusCode::BAD_REQUEST);
+
+        let swapped = require_signed_package_binding(&manifest(Some(&other)), &package)
+            .expect_err("a signed manifest must not admit a different package digest");
+        assert_eq!(swapped.0, StatusCode::CONFLICT);
+
+        let upper = format!("sha256:{}", "A".repeat(64));
+        assert!(
+            require_signed_package_binding(&manifest(Some(&upper)), &package).is_ok(),
+            "the declared digest binds the package regardless of hex case"
         );
     }
 

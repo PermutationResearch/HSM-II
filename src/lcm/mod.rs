@@ -760,7 +760,6 @@ impl LcmContext {
         admission: semantic_quality::CompactionAdmission,
         validation: Option<DeferredValidation>,
     ) -> CompactionResult {
-        let active_tokens = self.active_window_tokens();
         let summary_tokens = Self::estimate_tokens(&summary_text);
         let ts = Utc::now().timestamp_millis();
         let dag_len = self.dag.nodes.len();
@@ -861,13 +860,19 @@ impl LcmContext {
         self.dag.nodes.insert(summary_id.clone(), summary_node);
         self.dag.nodes.insert(pointer_id.clone(), pointer_node);
 
-        // Adjust total token count
+        // Adjust total token count. Cover every NodeType (matching
+        // active_window_tokens()'s accounting) since `to_summarize` can
+        // contain an earlier CompactionPointer or Summary node once
+        // compaction has run more than once and an old pointer ages out of
+        // keep_recent_count — not just original Message nodes.
         let archived_tokens: usize = to_summarize
             .iter()
             .filter_map(|id| self.dag.nodes.get(id))
             .map(|n| match &n.node_type {
                 NodeType::Message { tokens, .. } => *tokens,
-                _ => 0,
+                NodeType::Summary { tokens, .. } => *tokens,
+                NodeType::CompactionPointer { tokens, .. } => *tokens,
+                NodeType::LargeFile { .. } => 0, // External storage
             })
             .sum();
         self.dag.total_tokens =
@@ -898,7 +903,12 @@ impl LcmContext {
         CompactionResult::Compacted {
             summarized_count: to_summarize.len(),
             summary_id: pointer_id, // caller gets the pointer id (what's in the window)
-            saved_tokens: active_tokens.saturating_sub(pointer_tokens),
+            // Net active-window reduction: tokens removed from the window by
+            // archiving `to_summarize` minus the tokens the replacement
+            // pointer adds back. The untouched kept-recent tail cancels out
+            // on both sides, so this is the real savings — not the whole
+            // pre-compaction window size.
+            saved_tokens: archived_tokens.saturating_sub(pointer_tokens),
             admission,
             validation,
         }
@@ -1249,9 +1259,9 @@ impl LcmContext {
         }
     }
 
-    /// Estimate token count (rough approximation: ~4 chars per token)
+    /// Estimate token count: the shared bytes ÷ 4 ceiling.
     pub fn estimate_tokens(text: &str) -> usize {
-        text.len() / 4
+        hsm_agent_context::approx_text_tokens(text)
     }
 
     /// Check if we can spawn a sub-agent (recursion guard)
@@ -1335,7 +1345,7 @@ mod tests {
 
     #[test]
     fn test_token_estimation() {
-        assert_eq!(LcmContext::estimate_tokens("hello world"), 2); // 11 chars / 4 = 2
+        assert_eq!(LcmContext::estimate_tokens("hello world"), 3); // ceil(11 bytes / 4)
         assert_eq!(LcmContext::estimate_tokens(""), 0);
     }
 

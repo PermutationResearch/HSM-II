@@ -488,7 +488,7 @@ mod tests {
         })
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_minted_credential_authenticates_as_exactly_its_identity(pool: sqlx::PgPool) {
         // The gap this closes: before provisioning existed, enforcement refused
         // every daemon forever because nothing could mint a credential.
@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(identity.credential_id, minted.credential_id);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_plaintext_token_is_never_stored(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool, "daemon-mint-digest-only").await;
         let minted = mint_daemon_credential(&pool, company_id, "device-b", "agent-b", None, false)
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(stored, token_digest(&minted.token));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn minting_over_a_live_daemon_requires_an_explicit_rotate(pool: sqlx::PgPool) {
         // Silently replacing an active credential cuts off a daemon that is
         // working right now, so it must be asked for.
@@ -554,7 +554,7 @@ mod tests {
         assert!(resolve(&pool, company_id, &rotated.token).await.is_some());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoking_stops_authentication_and_frees_the_identity(pool: sqlx::PgPool) {
         // Revocation must be idempotent (an operator reacting to a suspected
         // leak should never have to reason about whether the first attempt
@@ -583,7 +583,7 @@ mod tests {
         assert!(resolve(&pool, company_id, &leaked.token).await.is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn minted_credentials_do_not_cross_companies(pool: sqlx::PgPool) {
         let owner = seed_company(&pool, "daemon-mint-owner").await;
         let other = seed_company(&pool, "daemon-mint-other").await;
@@ -597,7 +597,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn listing_shows_status_without_leaking_the_digest(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool, "daemon-list").await;
         mint_daemon_credential(&pool, company_id, "device-f", "agent-f", None, false)
@@ -621,7 +621,7 @@ mod tests {
         // cannot become a credential dump.
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoking_an_unknown_identity_is_reported_not_silently_ignored(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool, "daemon-revoke-unknown").await;
         assert!(matches!(
@@ -661,7 +661,7 @@ mod tests {
         })
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_shared_company_api_bearer_no_longer_authenticates_a_daemon(pool: sqlx::PgPool) {
         // The central defect: env_daemon_token() used to fall through to
         // HSM_COMPANY_API_BEARER_TOKEN / HSM_COMPANY_API_TOKEN, so anything
@@ -679,7 +679,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_credential_in_the_authorization_header_does_not_authenticate(pool: sqlx::PgPool) {
         // Regression for a defect that made this whole lane unreachable. Daemon
         // auth originally read the `Authorization` bearer — the same header
@@ -711,7 +711,7 @@ mod tests {
         assert_eq!(identity.agent_ref, "agent-h");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_credential_is_bound_to_its_company(pool: sqlx::PgPool) {
         let owner = seed_company(&pool, "daemon-owner-company").await;
         let other = seed_company(&pool, "daemon-other-company").await;
@@ -732,7 +732,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn identity_is_read_off_the_credential_not_the_request(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool, "daemon-derived-identity").await;
         mint_credential(
@@ -757,7 +757,7 @@ mod tests {
         assert!(!identity.matches_request("device-forged", "agent-real"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn expired_and_revoked_credentials_fail_closed(pool: sqlx::PgPool) {
         let company_id = seed_company(&pool, "daemon-expired-revoked").await;
         mint_credential(
@@ -792,7 +792,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_stored_secret_is_a_digest_not_the_token(pool: sqlx::PgPool) {
         // A leaked credential table must not yield usable tokens.
         let company_id = seed_company(&pool, "daemon-digest-only").await;

@@ -899,7 +899,7 @@ pub async fn known_total_tokens(
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn candidate_trace_retains_exposure_without_a_catalog_skill(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('candidate-trace','Candidate trace') RETURNING id",
@@ -966,7 +966,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_trace_steps_are_visible_before_terminal_promotion(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-incremental','Trace incremental') RETURNING id",
@@ -1044,7 +1044,7 @@ mod tests {
         assert_eq!(stored, ("success".into(), 2));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_trace_cannot_promote_while_run_is_running(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-promotion-guard','Trace promotion guard') RETURNING id",
@@ -1105,7 +1105,7 @@ mod tests {
         assert_eq!(outcome, "settlement_pending");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_durable_step_keeps_trace_incomplete_after_run_success(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-incomplete','Trace incomplete') RETURNING id",
@@ -1188,7 +1188,7 @@ mod tests {
         assert_eq!(state, ("settlement_pending".into(), false));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn pending_trace_is_durable_but_invisible_until_promoted(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-pending-publication','Trace pending publication') RETURNING id",
@@ -1262,7 +1262,7 @@ mod tests {
         assert_eq!(load_trace_steps(&pool, trace_id).await.unwrap().len(), 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn step_insert_failure_rolls_back_trace_header(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug, display_name) VALUES ('trace-atomic-flush', 'Trace atomic flush') RETURNING id",

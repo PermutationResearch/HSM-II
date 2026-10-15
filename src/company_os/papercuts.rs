@@ -656,7 +656,7 @@ mod tests {
     use sqlx::types::Json as SqlxJson;
     use uuid::Uuid;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn duplicate_capture_preserves_occurrences_and_increments_one_aggregate(
         pool: sqlx::PgPool,
     ) {

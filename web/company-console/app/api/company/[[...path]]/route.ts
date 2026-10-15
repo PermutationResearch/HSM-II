@@ -22,6 +22,7 @@ import {
 } from "@/app/lib/company-access-broker";
 import {
   canRetryCompanyPrincipalRead,
+  companyAccessWasLost,
   retrySafeCompanyReadAfterUnauthorized,
 } from "@/app/lib/company-access-recovery";
 import { bindCompanyTaskActor, usesCompanyTaskCredential } from "@/app/lib/company-task-authority";
@@ -44,7 +45,9 @@ const BROKER_ONLY_PATHS = new Set([
 ]);
 
 function companySessionRecoveryResponse(status: number): Response {
-  const accessWasDenied = status === 401 || status === 403;
+  // A deleted company (404) or other non-retryable refusal is lost access:
+  // drop the selection so every later request does not 503 against it.
+  const accessWasDenied = companyAccessWasLost(status);
   return Response.json({
     error: accessWasDenied
       ? "We couldn’t verify your access to this company. Reconnect your company session, or ask a company admin to confirm your membership."
@@ -55,7 +58,12 @@ function companySessionRecoveryResponse(status: number): Response {
     recovery: accessWasDenied
       ? "Use the company selector to reconnect. If access still fails, ask a company admin to confirm this device and membership."
       : "Your current company selection is saved. Retry the read in a moment.",
-  }, { status: accessWasDenied ? 401 : 503 });
+  }, {
+    status: accessWasDenied ? 401 : 503,
+    headers: accessWasDenied
+      ? { "set-cookie": `${HUMAN_COMPANY_COOKIE}=; Path=/; Max-Age=0` }
+      : undefined,
+  });
 }
 
 function isBrokerOnlyPath(pathSegments: string[]): boolean {
@@ -78,6 +86,22 @@ const HOP_BY_HOP = new Set([
   "transfer-encoding",
   "upgrade",
 ]);
+
+/**
+ * `GET /api/company/companies` names no company in its path. Company OS answers it only for a
+ * principal bound to a company (review R1), so the proxy scopes it to the session's own company.
+ */
+function isCompanyListRead(method: string, pathSegments: string[]): boolean {
+  return (method === "GET" || method === "HEAD")
+    && pathSegments.length === 1
+    && pathSegments[0] === "companies";
+}
+
+/** The host platform principal, which Company OS lets list every company. Operator-only. */
+function platformPrincipalToken(): string | null {
+  const token = (process.env.HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN ?? "").trim();
+  return token.length >= 32 ? token : null;
+}
 
 function controlV2RequestCompany(pathSegments: string[], body: Uint8Array | null): string | null {
   if (!CONTROL_V2_PATHS.has(pathSegments.join("/")) || !body) return null;
@@ -160,7 +184,9 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
   const humanPathCompanyId = humanCompanyId
     ? await resolveProxyPrincipalCompany(pathSegments, humanCompanyId, resolveTaskCompanyId)
     : null;
-  const requestCompanyId = humanPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
+  const companyListRead = isCompanyListRead(req.method, pathSegments);
+  const requestCompanyId = humanPathCompanyId
+    ?? (companyListRead ? humanCompanyId : controlV2RequestCompany(pathSegments, forwardedBody));
   const safeReadRetry = canRetryCompanyPrincipalRead(req.method, pathSegments);
   let recoverHumanCredential: (() => Promise<void>) | null = null;
   // Task mutations are never retried here, but a rejected task credential
@@ -183,6 +209,7 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
         const taskExecution = usesCompanyTaskCredential(req.method, pathSegments);
         const authorization = await (taskExecution ? companyTaskCredential : companyCredential)(identity, humanCompanyId);
         safeHeaders.set("x-hsm-principal-token", authorization.credential);
+        if (companyListRead) safeHeaders.set("x-hsm-principal-company-id", humanCompanyId);
         if (taskExecution && forwardedBody && safeHeaders.get("content-type")?.includes("application/json")) {
           const originalBody = new TextDecoder().decode(forwardedBody);
           const boundBody = bindCompanyTaskActor(originalBody, req.method, pathSegments, authorization.principal);
@@ -225,18 +252,18 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     const legacyPathCompanyId = principalToken && boundCompanyId
       ? await resolveProxyPrincipalCompany(pathSegments, boundCompanyId, resolveTaskCompanyId)
       : null;
-    const legacyRequestCompanyId = legacyPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
+    const legacyRequestCompanyId = legacyPathCompanyId
+      ?? (companyListRead ? boundCompanyId : controlV2RequestCompany(pathSegments, forwardedBody));
     if (principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId) {
       safeHeaders.set("x-hsm-principal-token", principalToken);
-    }
-    // Listing companies has no company in its path; the host lists only the
-    // company the principal is bound to, so forward that binding with it.
-    const companyListRead = req.method === "GET"
-      && pathSegments.length === 1
-      && pathSegments[0] === "companies";
-    if (principalToken && boundCompanyId && companyListRead) {
-      safeHeaders.set("x-hsm-principal-token", principalToken);
-      safeHeaders.set("x-hsm-principal-company-id", boundCompanyId);
+      // Listing companies has no company in its path; the host lists only the
+      // company the principal is bound to, so forward that binding with it.
+      if (companyListRead) safeHeaders.set("x-hsm-principal-company-id", boundCompanyId);
+    } else if (companyListRead) {
+      // An operator without a company session lists companies only when the host exported the
+      // platform principal to the Console; otherwise Company OS refuses the bare bearer.
+      const platform = platformPrincipalToken();
+      if (platform) safeHeaders.set("x-hsm-principal-token", platform);
     }
     // Fail closed: a mutation reaching this fallback without an effective
     // principal would be forwarded with the bare transport bearer. Refuse it

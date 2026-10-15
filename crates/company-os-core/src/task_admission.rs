@@ -169,17 +169,17 @@ const ADMISSION_TASK_LOCK_SCOPE_SQL: &str = r#"
     WITH admission_scope(id) AS (
         SELECT current_task.id
           FROM tasks current_task
-         WHERE current_task.id=$1 AND current_task.company_id=$2
+         WHERE current_task.id=ANY($1) AND current_task.company_id=$2
         UNION
         SELECT current_task.blocked_by_task_id
           FROM tasks current_task
-         WHERE current_task.id=$1
+         WHERE current_task.id=ANY($1)
            AND current_task.company_id=$2
            AND current_task.blocked_by_task_id IS NOT NULL
         UNION
         SELECT dependency.depends_on_task_id
           FROM task_dependencies dependency
-         WHERE dependency.task_id=$1 AND dependency.company_id=$2
+         WHERE dependency.task_id=ANY($1) AND dependency.company_id=$2
     )
     SELECT task.id
       FROM tasks task
@@ -198,12 +198,22 @@ pub async fn lock_task_admission_scope_tx(
     company_id: Uuid,
     task_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    let locked_ids: Vec<Uuid> = sqlx::query_scalar(ADMISSION_TASK_LOCK_SCOPE_SQL)
-        .bind(task_id)
+    let locked_ids = lock_task_admission_scopes_tx(tx, company_id, &[task_id]).await?;
+    Ok(locked_ids.binary_search(&task_id).is_ok())
+}
+
+/// Lock the union of canonical scopes once, in the same UUID order as single-task admission.
+/// Use this before adding edges whose prerequisite tasks already exist.
+pub async fn lock_task_admission_scopes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_ids: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(ADMISSION_TASK_LOCK_SCOPE_SQL)
+        .bind(task_ids)
         .bind(company_id)
         .fetch_all(&mut **tx)
-        .await?;
-    Ok(locked_ids.binary_search(&task_id).is_ok())
+        .await
 }
 
 /// Lock and evaluate a checkout admission. The task and every predecessor are

@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 63,
+  "binary_count": 64,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -536,6 +536,14 @@
       "file": "main.rs",
       "target": "eval",
       "notes": "Compaction window benchmark over the existing agent kernel contracts."
+    },
+    {
+      "package": "company-os-remote-exec",
+      "cargo_target": "company-os-remote-execd",
+      "source_path": "crates/company-os-remote-exec/src/bin/company-os-remote-execd.rs",
+      "file": "company-os-remote-execd.rs",
+      "target": "daemon",
+      "notes": "Prototype disposable remote sandbox executor adapter over the typed command lane; capability and company authority remain host-owned."
     }
   ],
   "retired_binaries": [

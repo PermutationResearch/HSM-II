@@ -286,6 +286,11 @@ async fn settle_rlm_worker_run(
     let Some((_current_task_state, has_linked_bead)) = task else {
         return Err(sqlx::Error::RowNotFound);
     };
+    let repair_builder = if status == "success" {
+        super::world_http::park_repair_builder_tx(&mut tx, company_id, task_id, run_id).await?
+    } else {
+        false
+    };
     let existing: Option<(String, Option<String>, bool)> =
         sqlx::query_as(RLM_TERMINAL_RUN_LOCK_SQL)
             .bind(run_id)
@@ -297,7 +302,7 @@ async fn settle_rlm_worker_run(
     let Some((existing_status, existing_summary, finished)) = existing else {
         return Err(sqlx::Error::RowNotFound);
     };
-    let projected_status = if status == "success" && has_linked_bead {
+    let projected_status = if status == "success" && has_linked_bead && !repair_builder {
         "settlement_pending"
     } else {
         status
@@ -313,13 +318,17 @@ async fn settle_rlm_worker_run(
     } else {
         "execution_complete"
     };
-    let task_state = match (status, has_linked_bead) {
-        ("success", true) => "close_pending",
-        ("success", false) => "done",
-        ("waiting", _) => "blocked",
-        _ => "open",
+    let task_state = if repair_builder {
+        "blocked"
+    } else {
+        match (status, has_linked_bead) {
+            ("success", true) => "close_pending",
+            ("success", false) => "done",
+            ("waiting", _) => "blocked",
+            _ => "open",
+        }
     };
-    let staged_task_state = if status == "success" && !has_linked_bead {
+    let staged_task_state = if status == "success" && !has_linked_bead && !repair_builder {
         "in_progress"
     } else {
         task_state
@@ -380,7 +389,7 @@ async fn settle_rlm_worker_run(
     if updated != Some(run_id) {
         return Err(sqlx::Error::RowNotFound);
     }
-    if status == "success" && has_linked_bead {
+    if status == "success" && has_linked_bead && !repair_builder {
         super::task_terminal_settlement::stage_settlement_pending_snapshot_tx(
             &mut tx,
             company_id,
@@ -406,7 +415,7 @@ async fn settle_rlm_worker_run(
     let Some(released_checkout) = released_checkout else {
         return Err(sqlx::Error::RowNotFound);
     };
-    if status == "success" && !has_linked_bead {
+    if status == "success" && !has_linked_bead && !repair_builder {
         let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
             &mut tx,
             company_id,
@@ -1667,7 +1676,7 @@ fn rlm_executor_step_log(
     };
     format!(
         "rlm_executor_step step={} status={} observed_successes={} observed_failures={}\n",
-        step + 1,
+        step,
         stable_status,
         observed_successes.max(0),
         observed_failures.max(0),
@@ -2496,7 +2505,7 @@ mod answer_extraction_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_terminal_receipt_failure_rolls_back_success(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('rlm-terminal-receipt','RLM terminal receipt') RETURNING id",
@@ -2670,7 +2679,7 @@ mod answer_extraction_tests {
         (company_id, task_id, run_id, generation)
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_error_settlement_restores_task_open(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-error-restores-open").await;
@@ -2695,7 +2704,7 @@ mod answer_extraction_tests {
         assert_eq!(state, "open");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_success_settlement_completes_task(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-success-completes-task").await;
@@ -2720,7 +2729,7 @@ mod answer_extraction_tests {
         assert_eq!(state, "done");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn linked_rlm_success_is_idempotently_staged_close_pending(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_linked_rlm_settlement(&pool, "rlm-linked-terminal-idempotent").await;
@@ -2790,7 +2799,7 @@ mod answer_extraction_tests {
         assert_eq!(completion_stamps, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_waiting_settlement_is_durable_and_blocks_task(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-waiting-durable").await;
@@ -2826,7 +2835,7 @@ mod answer_extraction_tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_exact_terminal_retry_is_idempotent(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-terminal-idempotent-retry").await;
@@ -2856,7 +2865,7 @@ mod answer_extraction_tests {
         assert_eq!(receipts, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rlm_mismatched_terminal_retry_is_rejected(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
             seed_rlm_settlement(&pool, "rlm-terminal-mismatch-retry").await;

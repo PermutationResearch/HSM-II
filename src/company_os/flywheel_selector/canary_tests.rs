@@ -514,6 +514,11 @@ async fn assert_unsafe_case_falls_back(pool: &PgPool, case: UnsafeCanaryCase, in
                 .unwrap();
         }
         UnsafeCanaryCase::HumanGated => {
+            // NOTE: this exercises the base ready-task filter (t.requires_human=false),
+            // which drops `second` before it ever reaches pair_is_low_risk, not a
+            // canary-specific exclusion. It proves the selector never hands a
+            // human-gated task to the randomized canary path, but unlike the other
+            // cases in this matrix it does not test pair_is_low_risk's own checks.
             sqlx::query("UPDATE tasks SET requires_human=true WHERE company_id=$1 AND id=$2")
                 .bind(company_id)
                 .bind(second)
@@ -522,6 +527,9 @@ async fn assert_unsafe_case_falls_back(pool: &PgPool, case: UnsafeCanaryCase, in
                 .unwrap();
         }
         UnsafeCanaryCase::Held => {
+            // NOTE: same caveat as HumanGated above — the base ready-task filter
+            // (NOT EXISTS hold override) removes `second` before pair_is_low_risk
+            // runs, so this also verifies upstream admission, not canary logic.
             let receipt_id: Uuid = sqlx::query_scalar(
                 r#"INSERT INTO governance_events(
                        company_id,actor,action,subject_type,subject_id,payload,severity,origin
@@ -903,7 +911,7 @@ async fn assert_kill_reaches_selection_and_execution(
     )
     .await
     .unwrap_err();
-    assert!(begin_error.contains("auto-disabled"), "{begin_error}");
+    assert!(begin_error.contains("randomized canary claim execution was refused because an exploration kill control is active"), "{begin_error}");
     let retained: (i64, i64, i64) = sqlx::query_as(
         r#"SELECT
              (SELECT count(*) FROM company_bead_outbox_attempts WHERE operation_id=$1),
@@ -920,7 +928,7 @@ async fn assert_kill_reaches_selection_and_execution(
     assert_eq!(retained, (0, 0, 1), "{label} rollback evidence drifted");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn policy_company_and_global_kills_stop_live_selection_and_prepared_execution(pool: PgPool) {
     let (policy_company, policy_state) = seed_company(&pool, "flywheel-policy-kill-live").await;
     let (policy_requested, policy_operation) =
@@ -1041,7 +1049,7 @@ async fn policy_company_and_global_kills_stop_live_selection_and_prepared_execut
     assert_eq!(receipts, (1, 1, 1));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-live").await;
     let (first, second) = seed_pair(&pool, company_id).await;
@@ -1290,7 +1298,7 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
         "v1",
     )
     .await;
-    assert!(stale_begin.unwrap_err().contains("auto-disabled"));
+    assert!(stale_begin.unwrap_err().contains("randomized canary claim execution was refused because an exploration kill control is active"));
     let execution_state: (String, i64) = sqlx::query_as(
         r#"SELECT operation.status,
                   (SELECT count(*) FROM company_bead_outbox_attempts attempt
@@ -1333,7 +1341,7 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
     )
     .await
     .unwrap_err();
-    assert!(killed_begin.contains("auto-disabled"), "{killed_begin}");
+    assert!(killed_begin.contains("randomized canary claim execution was refused because an exploration kill control is active"), "{killed_begin}");
     let after_kill: (i64, i64, i64) = sqlx::query_as(
         r#"SELECT
              (SELECT count(*) FROM company_bead_outbox_attempts WHERE operation_id=$1),
@@ -1427,7 +1435,7 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
         .await
         .unwrap()
         .expect_err("committed spend must move the waiting claim to the budget edge");
-    assert!(budget_error.contains("auto-disabled"), "{budget_error}");
+    assert!(budget_error.contains("randomized canary claim execution was refused because an exploration kill control is active"), "{budget_error}");
     let post_budget_state: (String, i64) = sqlx::query_as(
         r#"SELECT operation.status,
                   (SELECT count(*) FROM company_bead_outbox_attempts attempt
@@ -1443,7 +1451,7 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
     assert_eq!(post_budget_state, ("prepared".into(), 0));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-auth-a").await;
     let (other_company_id, other_state) = seed_company(&pool, "flywheel-canary-auth-b").await;
@@ -1538,7 +1546,7 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
 /// Review finding AG-3: `role` on a model-backed agent is a job title, not
 /// authority. An agent wired to an adapter whose role reads `admin` is
 /// refused exactly like the worker above, at `require_admin_tx`.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn canary_control_refuses_a_model_backed_admin(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-ag3-model-admin").await;
     let model_admin_token = mint_agent_token(&pool, company_id, "model-admin", "admin").await;
@@ -1612,7 +1620,7 @@ async fn canary_control_refuses_a_model_backed_admin(pool: PgPool) {
     assert_eq!(passed_gate["error"], "review_artifact_id is required");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-control-binding").await;
     let (status, approval) = approve(&pool, state, company_id, "exact receipt binding").await;
@@ -1798,7 +1806,7 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
     assert!(delete.is_err(), "control rows cannot be deleted");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_selection_race_mints_at_most_one_daily_canary(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-daily-race").await;
     let (first, _second) = seed_pair(&pool, company_id).await;
@@ -1839,7 +1847,7 @@ async fn concurrent_selection_race_mints_at_most_one_daily_canary(pool: PgPool) 
     assert_eq!(durable_canaries, 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn concurrent_revocation_serializes_with_selection_and_stays_killed(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-revoke-race").await;
     let (first, _second) = seed_pair(&pool, company_id).await;
@@ -1898,7 +1906,7 @@ async fn concurrent_revocation_serializes_with_selection_and_stays_killed(pool: 
     assert!(durable_canaries <= 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn database_recomputes_canary_policy_propensities_and_rng(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-forgery").await;
     let (first, _second) = seed_pair(&pool, company_id).await;
@@ -2000,7 +2008,7 @@ async fn database_recomputes_canary_policy_propensities_and_rng(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn revocation_is_a_synchronous_deterministic_kill_switch(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-revoke").await;
     let (first, _second) = seed_pair(&pool, company_id).await;
@@ -2058,7 +2066,7 @@ async fn revocation_is_a_synchronous_deterministic_kill_switch(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn every_declared_unsafe_stratum_falls_back_to_deterministic_selection(pool: PgPool) {
     for (index, case) in [
         UnsafeCanaryCase::Urgent,

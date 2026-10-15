@@ -31,6 +31,8 @@ test('executor control routes require a dedicated host-only bearer', () => {
 test('sandbox-reachable lifecycle routes are host-control authenticated', () => {
   for (const [method, path] of [
     ['POST', '/execute'],
+    ['POST', '/runs/register'],
+    ['POST', '/runs/revoke'],
     ['POST', '/resume'],
     ['POST', '/shell/run'],
     ['POST', '/shell/session/close'],
@@ -121,7 +123,6 @@ test('localhost harnesses reject ambient sandbox authority and callers attach co
     assert.match(server, /harness control unauthorized/);
   }
   for (const relative of [
-    '../../../web/company-console/app/lib/agent-chat-company-harness.ts',
     '../../../web/company-console/app/lib/agent-chat-ax-gate.ts',
     '../../../web/company-console/app/lib/agent-chat-continual-stack.ts',
   ]) {
@@ -136,7 +137,8 @@ test('Claude executor mode does not expose host authority or ambient shell tools
     new URL('../../claude-harness/src/runner.ts', import.meta.url),
     'utf8',
   );
-  assert.match(runner, /EXECUTOR_MODE_ALLOWED_TOOLS[^]*new Set[^]*'execute'[^]*'resume'/);
+  assert.match(runner, /EXECUTOR_MODE_ALLOWED_TOOLS[^]*new Set[^]*'execute'/);
+  assert.doesNotMatch(runner, /new Set\(\['execute', 'resume'\]\)/);
   assert.match(runner, /requestedTools\.filter\(\(tool\) => EXECUTOR_MODE_ALLOWED_TOOLS\.has\(tool\)\)/);
   assert.match(runner, /delete env\['HSM_EXECUTOR_CONTROL_TOKEN'\]/);
   assert.match(runner, /delete env\['HSM_EXECUTOR_SOURCE_ADMIN_TOKEN'\]/);

@@ -32,7 +32,7 @@ mod authority;
 pub(crate) use authority::{
     active_human_decider_authority_tx, approval_decider_authority_from_receipt_tx,
     declared_authority_refusal, human_membership_required,
-    native_action_decider_authority_from_receipt_tx,
+    native_action_decider_authority_from_receipt_tx, standing_grant_issuer_authority_tx,
 };
 
 #[cfg(test)]
@@ -99,8 +99,8 @@ pub(crate) async fn seed_test_human_decision_authority(
     sqlx::query(
         r#"INSERT INTO company_principal_tokens
              (id,company_id,principal,token_hash,created_by,principal_kind,principal_id,
-              device_authorization_id,authorization_version)
-           VALUES($1,$2,$3,$4,'test','human_membership',$5,$6,1)"#,
+              device_authorization_id,authorization_version,expires_at)
+           VALUES($1,$2,$3,$4,'test','human_membership',$5,$6,1,clock_timestamp()+interval '1 hour')"#,
     )
     .bind(token_id)
     .bind(company_id)
@@ -1100,7 +1100,7 @@ mod tests {
         result
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_approved_call_runs_exactly_once(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-once").await;
         let run_id = Uuid::new_v4();
@@ -1136,7 +1136,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_external_service_runs_only_on_a_consumed_human_grant(pool: PgPool) {
         let company_id = seed_company(&pool, "external-effect-approval").await;
         let grantor_id: Uuid = sqlx::query_scalar(
@@ -1229,7 +1229,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_driven_principal_cannot_decide_an_approval(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-agent-decider").await;
         sqlx::query(
@@ -1278,7 +1278,7 @@ mod tests {
             .expect("a person can still approve");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_rejected_call_is_refused(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-reject").await;
         let run_id = Uuid::new_v4();
@@ -1297,7 +1297,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_owner_reserved_approval_refuses_an_admin_decider(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-owner-reserved").await;
         sqlx::query(
@@ -1308,7 +1308,7 @@ mod tests {
         .await
         .expect("seed owner and admin");
         let run_id = Uuid::new_v4();
-        admit_tool_call(&pool, company_id, run_id, None, KEY, "bash", "tool=bash")
+        admit_tool_call(&pool, company_id, run_id, None, KEY, "write", "tool=write")
             .await
             .expect("admit");
         sqlx::query(
@@ -1372,7 +1372,7 @@ mod tests {
             .expect("the owner decides it");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn the_requesting_run_cannot_approve_itself(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-separation").await;
         let run_id = Uuid::new_v4();
@@ -1412,7 +1412,7 @@ mod tests {
         payload.0
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_tainted_runs_approval_request_is_marked_untrusted(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-tainted").await;
         let run_id = Uuid::new_v4();
@@ -1501,7 +1501,7 @@ mod tests {
             .is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_grant_decided_before_taint_is_not_consumed(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-pre-taint-grant").await;
         let run_id = Uuid::new_v4();
@@ -1575,7 +1575,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_grant_decided_without_the_taint_shown_is_not_consumed(pool: PgPool) {
         let company_id = seed_company(&pool, "tool-approval-unshown-taint").await;
         let run_id = Uuid::new_v4();
@@ -1622,7 +1622,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approvals_do_not_cross_companies(pool: PgPool) {
         let first = seed_company(&pool, "tool-approval-tenant-a").await;
         let second = seed_company(&pool, "tool-approval-tenant-b").await;

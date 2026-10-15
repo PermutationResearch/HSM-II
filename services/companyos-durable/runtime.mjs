@@ -9,7 +9,7 @@ import { createMemoryLink, MEMORY_SETTINGS } from "./memory-extension.mjs";
 // Host contract: acquire() -> { storage, memory, env, agent, configureRoot?, close }.
 // Hosts own persistence, ownership and execution; this module owns the agent.
 export async function openRuntime(host, { models, registry, agent, settings = MEMORY_SETTINGS,
-  resume = true } = {}, ctx) {
+  resume = true, projectInitial = true } = {}, ctx) {
   const resources = await host.acquire();
   let harness;
   let scheduler;
@@ -29,7 +29,7 @@ export async function openRuntime(host, { models, registry, agent, settings = ME
       }
       return childLinks.get(id);
     };
-    const link = memory ? createMemoryLink({ memory, harness, conversation: root, resolveChild }) : undefined;
+    const link = memory ? createMemoryLink({ memory, harness, conversation: root, resolveChild, beforeView: resources.beforeView }) : undefined;
     const subagents = createSubagentExtension({ harness, ...resources.subagentOptions });
     scheduler = createScheduler({ harness, subagents, parentId: root.id,
       onError: error => console.error(`companyos scheduler: ${error.message}`) });
@@ -39,25 +39,26 @@ export async function openRuntime(host, { models, registry, agent, settings = ME
     registry.install(createWorkflowExtension({ subagents }).extension);
     if (link) {
       registry.install(link.extension);
-      if (!(await harness.inspect(ctx)).tasks.length) await link.catchUp(ctx);
+      if (projectInitial && !(await harness.inspect(ctx)).tasks.length) await link.project(ctx);
     }
     if (resume) { harness.resume(); scheduler.start(ctx); }
     let closed = false;
     let closing;
     let tail = Promise.resolve();
     return {
-      harness, root, memory, subagents, scheduler,
+      harness, root, memory, subagents, scheduler, world: resources.world,
       scheduledJobs: () => scheduler.list(root.id, ctx),
       ...createFleetService({ harness, root, subagents, context: ctx }),
       status: () => ({ conversation: root.id, memory: memory?.status() }),
       view: () => memory?.render(),
+      memoryTree: () => memory?.snapshot(),
       submit(content, requestId) {
         if (closed) return Promise.reject(new Error("Runtime is closed."));
         const next = tail.then(async () => {
           const settled = await (await root.submit({ type: "input", content,
             ...(requestId === undefined ? {} : { requestId }) }, ctx)).wait(ctx);
           if (settled.status !== "done") return { ...settled, text: "" };
-          await link?.catchUp(ctx, settled.answer);
+          await link?.project(ctx, settled.answer);
           const page = await root.entries({ minEntryId: settled.answer, maxEntryId: settled.answer }, 1, undefined, ctx);
           const entry = page.items[0];
           if (entry?.id !== settled.answer) throw new Error(`Durable answer entry ${settled.answer} is missing.`);

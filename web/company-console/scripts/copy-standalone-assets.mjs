@@ -7,6 +7,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { copyOpenuiRuntime } from "./copy-openui-runtime.mjs";
+import { copyNextRuntime } from "./copy-next-runtime.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
@@ -52,3 +54,7 @@ if (fs.existsSync(qualityPackSrc)) {
 } else {
   console.warn("copy-standalone-assets: Company OS quality pack is missing");
 }
+
+copyOpenuiRuntime(root, standalone);
+copyNextRuntime(root, standalone);
+console.log("copy-standalone-assets: complete Next runtime → .next/standalone/node_modules/next");

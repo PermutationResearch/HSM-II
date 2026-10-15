@@ -14,6 +14,7 @@ pub mod model;
 pub mod policy;
 mod provider_guardrails;
 pub mod streaming;
+pub mod token_counting;
 pub mod tokenizer;
 
 pub use cache::{CacheManager, KvCache};

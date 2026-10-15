@@ -33,6 +33,7 @@ type SearchableRecord = JsonObject;
 export const COMPANY_SEARCH_ROUTES: CompanySearchResult[] = [
   { id: "route-dashboard", kind: "route", title: "Dashboard", subtitle: "Company overview", href: "/workspace/dashboard", score: 3, source: "routes" },
   { id: "route-tasks", kind: "route", title: "Tasks", subtitle: "Issues and delegated work", href: "/workspace/issues", score: 3, source: "routes" },
+  { id: "route-crm", kind: "route", title: "CRM", subtitle: "Customers, accounts, pipeline, and deals", href: "/workspace/crm", score: 3, source: "routes" },
   { id: "route-approvals", kind: "route", title: "Inbox / approvals", subtitle: "Human-required gates", href: "/workspace/approvals", score: 3, source: "routes" },
   { id: "route-routines", kind: "route", title: "Routines", subtitle: "Routine runs, env, and history", href: "/workspace/routines", score: 3, source: "routes" },
   { id: "route-review", kind: "route", title: "Review", subtitle: "Workspace diff and worktree recovery", href: "/workspace/review", score: 3, source: "routes" },

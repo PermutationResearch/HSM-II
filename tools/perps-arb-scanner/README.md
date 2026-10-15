@@ -159,7 +159,9 @@ Scopes: `read` (REST), `stream` (SSE), `mcp` (agent endpoint). Each key has a to
 | `GET /v1/dry-runs?chain=solana\|robinhood_chain&limit=` | Recent dry-run executions, newest first (last 200 in memory): the exact transaction each approved route would send, simulated, never signed or sent. See [Dry-run execution](#dry-run-execution-profit-guard) and [Robinhood Chain dry-run execution](#robinhood-chain-dry-run-execution). |
 | `GET /v1/stream` | SSE: `signal` per new signal, `strategies` board every 5 s, `lagged` on backpressure |
 
-**MCP for agents** — `POST /mcp` (Streamable HTTP, stateless). Speaks protocol `2026-07-28` (`server/discover`, `MCP-Protocol-Version` header) and the `2025-11-25` / `2025-06-18` / `2025-03-26` `initialize` handshake. Tools: `list_strategies`, `get_strategy`, `recent_signals`, `find_venues` (the LST venue finder), `recent_dry_runs`, `radar_status`, `route_report`. Example client config:
+**MCP for agents** — `POST /mcp` (Streamable HTTP, stateless). Speaks protocol `2026-07-28` (`server/discover`, `MCP-Protocol-Version` header) and the `2025-11-25` / `2025-06-18` / `2025-03-26` `initialize` handshake. Tools: `list_strategies`, `get_strategy`, `recent_signals`, `radar_status`, `find_venues` (the LST venue finder), `list_lsts`, `find_stake_routes`, `recent_dry_runs`, `paper_trades`, `record_paper_fill` and `record_paper_funding` (local paper ledger only, `paper` scope), `route_report`.
+
+**One endpoint for the whole Market Desk.** With a `[gateway]` section (`trenches_url`), `/mcp` also lists and forwards the read-only tools of the Robinhood Chain and Hyperliquid data service in `web/market-desk`, and `GET /v1/chain/{path}` proxies its `GET /api/{path}`. Both sit behind the same keys and stake tiers; local tools win a name clash, and an upstream outage degrades to tool errors and 502s. The data service stays on loopback. The owner's council journal is never exposed here. Product map: `web/market-desk/PRODUCT.md`. Example client config:
 
 ```json
 { "mcpServers": { "arb-radar": { "type": "http", "url": "https://radar.example.com/mcp",

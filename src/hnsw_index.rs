@@ -182,13 +182,34 @@ impl HnswIndex {
         results.push((start, start_sim));
         visited.insert(start);
 
-        while let Some((sim, node_idx)) = candidates.pop() {
+        loop {
+            // Best-first expansion: always continue from the closest unexplored
+            // candidate, not just the most recently pushed one, so the traversal
+            // actually follows the graph toward the query.
+            let mut best_idx: Option<usize> = None;
+            let mut best_sim = f32::NEG_INFINITY;
+            for (i, candidate) in candidates.iter().enumerate() {
+                if candidate.0 > best_sim {
+                    best_sim = candidate.0;
+                    best_idx = Some(i);
+                }
+            }
+            let Some(best_idx) = best_idx else {
+                break;
+            };
+            let (sim, node_idx) = candidates.swap_remove(best_idx);
+
+            // Stop once the best remaining candidate can no longer beat the
+            // weakest of the ef results already kept (the min, not the max —
+            // comparing against the max would halt as soon as we fail to find
+            // a new *best* match, cutting the search off after a handful of
+            // nodes instead of exploring until no improvement is possible).
             if results.len() >= ef
                 && sim
                     < results
                         .iter()
                         .map(|(_, s)| *s)
-                        .fold(f32::NEG_INFINITY, f32::max)
+                        .fold(f32::INFINITY, f32::min)
             {
                 break;
             }

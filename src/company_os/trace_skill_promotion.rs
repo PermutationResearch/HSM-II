@@ -1,8 +1,8 @@
 //! Trace-to-skill promotion bridge.
 //!
 //! A trace can propose a skill and optional memory row, but the proposal is
-//! inert until a verifier approves promotion. The promoted skill is then visible
-//! through the existing company_skills catalog read by worker context.
+//! inert after verification and review. A separate activation binds held-out
+//! and bounded-canary evidence before creating a catalog skill or memory.
 
 use axum::{
     extract::{Extension, Path, State},
@@ -74,7 +74,6 @@ async fn trace_human_approval_guard_tx(
     company_id: Uuid,
     headers: &HeaderMap,
     claimed_actor: &str,
-    default_actor: &str,
 ) -> Result<(String, Option<Value>, Value), (StatusCode, Json<Value>)> {
     super::http_api::lock_mutation_authority_tx(
         tx,
@@ -87,7 +86,6 @@ async fn trace_human_approval_guard_tx(
         company_id,
         headers,
         claimed_actor,
-        default_actor,
     )
     .await?;
     Ok((actor, Some(governance.clone()), governance))
@@ -125,6 +123,8 @@ async fn trace_rerun_admission_tx(
     Ok((actor, governance))
 }
 
+mod lifecycle;
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -146,6 +146,22 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/trace-skill-promotions/:promotion_id/verify",
             post(verify_trace_skill_promotion),
+        )
+        .route(
+            "/api/company/companies/:company_id/trace-skill-promotions/:promotion_id/review",
+            post(lifecycle::review_trace_skill_promotion),
+        )
+        .route(
+            "/api/company/companies/:company_id/trace-skill-promotions/:promotion_id/activate",
+            post(activate_trace_skill_promotion),
+        )
+        .route(
+            "/api/company/companies/:company_id/trace-skill-promotions/:promotion_id/monitor",
+            post(lifecycle::monitor_trace_skill_promotion),
+        )
+        .route(
+            "/api/company/companies/:company_id/trace-skill-promotions/:promotion_id/rollback",
+            post(lifecycle::rollback_trace_skill_promotion),
         )
 }
 
@@ -912,6 +928,31 @@ async fn create_trace_skill_proposal(
     })))
 }
 
+async fn activate_trace_skill_promotion(
+    State(st): State<ConsoleState>,
+    Path((company, id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<lifecycle::ActivateBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = verify_trace_skill_promotion_inner(
+        st.clone(),
+        company,
+        id,
+        headers,
+        VerifyTraceSkillPromotionBody {
+            decision: "approve".into(),
+            verifier: None,
+            notes: None,
+            require_re_run_success: None,
+            regression_eval_run_id: Some(body.regression_eval_run_id),
+        },
+        Some(body),
+    )
+    .await;
+    lifecycle::refusal(&st, company, id, &result).await;
+    result
+}
+
 async fn verify_trace_skill_promotion(
     State(st): State<ConsoleState>,
     Path((company_id, promotion_id)): Path<(Uuid, Uuid)>,
@@ -922,7 +963,7 @@ async fn verify_trace_skill_promotion(
     let timer = PhaseTimer::start(Phase::Gate);
     let receipt_state = st.clone();
     let result =
-        verify_trace_skill_promotion_inner(st, company_id, promotion_id, headers, body).await;
+        verify_trace_skill_promotion_inner(st, company_id, promotion_id, headers, body, None).await;
     if let Err((status, Json(error))) = &result {
         if status.is_client_error() {
             super::http_worker::record_governance_refusal(
@@ -952,12 +993,13 @@ async fn verify_trace_skill_promotion_inner(
     promotion_id: Uuid,
     headers: HeaderMap,
     body: VerifyTraceSkillPromotionBody,
+    activation: Option<lifecycle::ActivateBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
-    let claimed_verifier = clean_actor(body.verifier.as_deref(), "operator");
+    let claimed_verifier = body.verifier.as_deref().unwrap_or("").trim().to_owned();
     let decision = body.decision.trim();
     if !matches!(decision, "approve" | "reject") {
         return Err((
@@ -986,12 +1028,17 @@ async fn verify_trace_skill_promotion_inner(
         source_outcome: String,
         trace_outcome: String,
         self_improvement_proposal_id: Option<Uuid>,
+        verifier_identity_id: Option<Uuid>,
+        reviewer_identity_id: Option<Uuid>,
+        activation_generation: i64,
+        regression_eval_run_id: Option<Uuid>,
+        evidence_trace_ids: Vec<Uuid>,
+        evidence_task_ids: Vec<Uuid>,
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
     let (verifier, auth, governance) =
-        trace_human_approval_guard_tx(&mut tx, company_id, &headers, &claimed_verifier, "operator")
-            .await?;
+        trace_human_approval_guard_tx(&mut tx, company_id, &headers, &claimed_verifier).await?;
     if auth.is_none() {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -1035,7 +1082,9 @@ async fn verify_trace_skill_promotion_inner(
                   promotion.re_run_expected_run_id, promotion.re_run_trace_id,
                   promotion.re_run_outcome, promotion.source_outcome,
                   trace.outcome AS trace_outcome,
-                  promotion.self_improvement_proposal_id
+                  promotion.self_improvement_proposal_id, promotion.verifier_identity_id,
+                  promotion.reviewer_identity_id, promotion.activation_generation, promotion.regression_eval_run_id,
+                  promotion.evidence_trace_ids, promotion.evidence_task_ids
            FROM trace_skill_promotions promotion
            JOIN agent_run_traces trace
              ON trace.id=promotion.trace_id
@@ -1065,7 +1114,13 @@ async fn verify_trace_skill_promotion_inner(
             })),
         ));
     }
-    if row.status != "proposed" {
+    if row.status
+        != if activation.is_some() {
+            "verified"
+        } else {
+            "proposed"
+        }
+    {
         return Err((
             StatusCode::CONFLICT,
             Json(json!({"error": format!("cannot verify from status: {}", row.status)})),
@@ -1401,6 +1456,57 @@ async fn verify_trace_skill_promotion_inner(
         _ => None,
     };
 
+    if let Some(ref activation) = activation {
+        if row.evidence_trace_ids != evidence_trace_ids
+            || row.evidence_task_ids != evidence_task_ids
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"code":"trace_skill_verified_evidence_changed","error":"activation must retain the exact verified trace and task evidence"}),
+                ),
+            ));
+        }
+        if row.regression_eval_run_id != Some(activation.regression_eval_run_id) {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"code":"trace_skill_verified_eval_changed","error":"activation must retain the exact verified regression evaluation"}),
+                ),
+            ));
+        }
+        lifecycle::activation_gate_tx(
+            &mut tx,
+            company_id,
+            &row.proposed_skill_slug,
+            &row.skill_content_digest,
+            row.verifier_identity_id,
+            row.reviewer_identity_id,
+            row.activation_generation,
+            human_authority.human_identity_id,
+            proposer_principal_id,
+            activation,
+        )
+        .await?;
+    } else {
+        sqlx::query("UPDATE trace_skill_promotions SET status='verified',verifier=$3,verifier_notes=$4,verified_at=now(),verifier_identity_id=$5,evidence_trace_ids=$6,evidence_task_ids=$7,evidence_task_count=$8,regression_eval_run_id=$9,updated_at=now() WHERE company_id=$1 AND id=$2")
+            .bind(company_id).bind(promotion_id).bind(&verifier)
+            .bind(body.notes.as_deref().map(redact_secret_text))
+            .bind(human_authority.human_identity_id).bind(&evidence_trace_ids)
+            .bind(&evidence_task_ids).bind(evidence_task_ids.len() as i32)
+            .bind(regression_eval_run_id).execute(&mut *tx).await.map_err(db_err)?;
+        record_trace_promotion_event(&mut tx, company_id, &verifier, promotion_id,
+            "trace_skill_verified", json!({"skill_content_digest":row.skill_content_digest,
+                "regression_eval_run_id":regression_eval_run_id,"proposer_principal_id":proposer_principal_id,
+                "verifier_principal_id":human_authority.human_identity_id}), &governance).await?;
+        tx.commit().await.map_err(db_err)?;
+        return Ok(Json(
+            json!({"trace_skill_promotion_id":promotion_id,"status":"verified",
+            "skill_content_digest":row.skill_content_digest,"evidence_task_count":evidence_task_ids.len(),
+            "regression_eval_run_id":regression_eval_run_id,"runtime_changed":false}),
+        ));
+    }
+
     let compound_timer = crate::control_loop_metrics::PhaseTimer::start(
         crate::control_loop_metrics::Phase::Compound,
     );
@@ -1433,13 +1539,16 @@ async fn verify_trace_skill_promotion_inner(
         provenance: json!({
             "trace_id": row.trace_id,
             "trace_skill_promotion_id": promotion_id,
+            "activation_generation": row.activation_generation + 1,
             "self_improvement_proposal_id": row.self_improvement_proposal_id,
             "skill_content_digest": row.skill_content_digest,
             "evidence_trace_ids": evidence_trace_ids,
             "evidence_task_ids": evidence_task_ids,
             "regression_eval_run_id": regression_eval_run_id,
             "proposer_principal_id": proposer_principal_id,
-            "verifier_principal_id": verifier_principal_id,
+            "verifier_principal_id": row.verifier_identity_id,
+            "reviewer_principal_id": row.reviewer_identity_id,
+            "activator_principal_id": human_authority.human_identity_id,
         }),
         permissions: vec![super::company_skills::SkillPermission {
             permission: "company_context.read".into(),
@@ -1462,7 +1571,7 @@ async fn verify_trace_skill_promotion_inner(
         governance_class: super::company_skills::SkillGovernanceClass::ReadOnly,
         lifecycle: super::company_skills::SkillLifecycle::Promoted,
         promotion_evidence: Some(super::company_skills::SkillPromotionEvidence {
-            reviewer: verifier.clone(),
+            reviewer: row.reviewer_identity_id.map(|id|id.to_string()).unwrap_or_default(),
             trace_ids: evidence_trace_ids
                 .iter()
                 .copied()
@@ -1487,7 +1596,7 @@ async fn verify_trace_skill_promotion_inner(
         signature: None,
         enabled: true,
         trust_state: super::company_skills::SkillTrustState::Reviewed,
-        reload_generation: 0,
+        reload_generation: row.activation_generation + 1,
     };
     contract.validate().map_err(|error| (
         StatusCode::CONFLICT,
@@ -1559,11 +1668,15 @@ async fn verify_trace_skill_promotion_inner(
             row.proposed_memory_tags.clone(),
             &verifier,
         );
+        mem_req.source_uri = Some(format!("trace-skill-promotion://{promotion_id}"));
         let id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
             .await
             .map_err(db_err)?
         {
-            super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+            super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, inserted: true } => memory_id,
+            super::memory_arbitrator::MemoryWriteTxOutcome::Stored { inserted: false, .. } => {
+                return Err((StatusCode::CONFLICT, Json(json!({"code":"trace_skill_memory_shared","error":"promotion memory must be a newly owned row; shared merges cannot be rolled back safely"}))));
+            }
             super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
                 let denial_error = denial.error();
                 super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
@@ -1586,10 +1699,11 @@ async fn verify_trace_skill_promotion_inner(
 
     sqlx::query(
         r#"UPDATE trace_skill_promotions
-           SET status = 'promoted', verifier = $1, verifier_notes = $2,
-               verified_at = now(), promoted_skill_id = $3, promoted_memory_id = $4,
+           SET status = 'promoted', activated_by = $1, activation_notes = $2,
+               promoted_skill_id = $3, promoted_memory_id = $4,
                evidence_trace_ids=$5,evidence_task_ids=$6,evidence_task_count=$7,
-               regression_eval_run_id=$8,updated_at = now()
+               regression_eval_run_id=$8,activation_generation=activation_generation+1,
+               activator_identity_id=$11,activation_evidence=$12,activated_skill_content_sha256=$13,activated_at=now(),updated_at = now()
            WHERE id = $9 AND company_id = $10"#,
     )
     .bind(&verifier)
@@ -1602,6 +1716,12 @@ async fn verify_trace_skill_promotion_inner(
     .bind(regression_eval_run_id)
     .bind(promotion_id)
     .bind(company_id)
+    .bind(human_authority.human_identity_id)
+    .bind(SqlxJson(json!({"held_out_eval_run_id":activation.as_ref().map(|a|a.held_out_eval_run_id),
+        "canary_eval_run_id":activation.as_ref().map(|a|a.canary_eval_run_id),
+        "baseline_digest":"absent","candidate_digest":row.skill_content_digest,
+        "rollback_plan":activation.as_ref().map(|a|redact_secret_text(&a.rollback_reason))})))
+    .bind(&content_sha256)
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -1632,7 +1752,9 @@ async fn verify_trace_skill_promotion_inner(
             "evidence_task_ids": evidence_task_ids,
             "regression_eval_run_id": regression_eval_run_id,
             "proposer_principal_id": proposer_principal_id,
-            "verifier_principal_id": verifier_principal_id,
+            "verifier_principal_id": row.verifier_identity_id,
+            "reviewer_principal_id": row.reviewer_identity_id,
+            "activator_principal_id": human_authority.human_identity_id,
         }),
         &governance,
     )
@@ -1650,7 +1772,8 @@ async fn verify_trace_skill_promotion_inner(
             "memory_id": memory_id,
             "skill_content_digest": row.skill_content_digest,
             "evidence_task_count": evidence_task_ids.len(),
-            "regression_eval_run_id": regression_eval_run_id
+            "regression_eval_run_id": regression_eval_run_id,
+            "activation_generation": row.activation_generation + 1
         })))
     }
     .await;
@@ -1739,7 +1862,7 @@ mod deletion_regression_tests;
 mod rerun_execution_lease_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_launch_claim_does_not_supersede_a_long_running_agent_run(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('trace-long-run','Trace long run') RETURNING id",
@@ -1834,7 +1957,7 @@ mod rerun_execution_lease_tests {
 mod governance_adoption_tests {
     use super::*;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rerun_admission_revalidates_token_scope_and_actor_claim(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-rerun-admission','Trace rerun admission') RETURNING id",
@@ -1936,7 +2059,7 @@ mod governance_adoption_tests {
         forged_admission_tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rerun_claim_is_idempotent_and_rejects_a_concurrent_different_task(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('trace-rerun-claim','Trace rerun claim') RETURNING id",
@@ -2072,7 +2195,7 @@ mod governance_adoption_tests {
         completed_reclaim_tx.rollback().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn clean_install_validates_tenant_constraints_and_exposes_violation_audit(
         pool: sqlx::PgPool,
     ) {
@@ -2144,7 +2267,7 @@ mod governance_adoption_tests {
         .expect("read governance integrity migration")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn invalid_legacy_edges_keep_a_committed_audit_surface_before_validation(
         pool: sqlx::PgPool,
     ) {
@@ -2222,7 +2345,7 @@ mod governance_adoption_tests {
         assert_eq!(still_visible, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn same_named_wrong_constraints_are_rejected_instead_of_certified(pool: sqlx::PgPool) {
         remove_dependency_integrity_objects(&pool).await;
         sqlx::raw_sql(
@@ -2244,7 +2367,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn same_named_wrong_supporting_index_is_rejected(pool: sqlx::PgPool) {
         remove_dependency_integrity_objects(&pool).await;
         // Current tenant-scoped task FKs depend on this index; detach every
@@ -2291,7 +2414,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn same_named_wrong_idempotency_index_is_rejected(pool: sqlx::PgPool) {
         sqlx::raw_sql(
             r#"DROP INDEX uq_openapi_execution_idempotency;
@@ -2311,7 +2434,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governance_integrity_upgrade_backfills_live_rerun_claims(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('upgrade-claim','Upgrade Claim') RETURNING id",
@@ -2375,7 +2498,7 @@ mod governance_adoption_tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proposal_trace_lookup_database_failure_is_not_reported_as_not_found(
         pool: sqlx::PgPool,
     ) {
@@ -2406,7 +2529,7 @@ mod governance_adoption_tests {
         assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn trace_mutations_require_the_public_trace_promotion_delegation_when_enforced(
         pool: sqlx::PgPool,
     ) {
@@ -2505,7 +2628,7 @@ mod governance_adoption_tests {
         assert_eq!(allowed["governance"]["delegation"]["mode"], "delegated");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn proposal_redacts_free_text_before_persistence(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('trace-governance', 'Trace Governance') RETURNING id",
@@ -2618,7 +2741,7 @@ mod governance_adoption_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn one_successful_task_cannot_promote_a_skill(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('trace-evidence-one','Trace evidence one') RETURNING id",
@@ -2649,23 +2772,11 @@ mod governance_adoption_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let principal_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'operator','owner','active') RETURNING id",
+        let authority = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool, company_id, "operator", "owner",
         )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let token = "hsm_trace_evidence_one_token";
-        sqlx::query(
-            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'operator',$2,'test','company_agent',$3)",
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(token))
-        .bind(principal_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
+        let token = authority.principal_token;
         // The proposer must be a *different* principal from the verifier:
         // activation enforces four-eyes with
         // `trace_skill_separate_verifier_required`, comparing the receipt's
@@ -2708,19 +2819,6 @@ mod governance_adoption_tests {
         .bind(company_id)
         .bind(promotion_id.to_string())
         .bind(proposer_token_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            r#"INSERT INTO company_delegations
-               (company_id,grantor,grantee,action_scope,expires_at,
-                grantor_kind,grantor_id,grantee_kind,grantee_id)
-               VALUES($1,'operator','operator',$2,now()+interval '1 hour',
-                      'company_agent',$3,'company_agent',$3)"#,
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::SCOPE_TRACE_PROMOTION)
-        .bind(principal_id)
         .execute(&pool)
         .await
         .unwrap();
@@ -2957,31 +3055,51 @@ mod governance_adoption_tests {
             .execute(&pool)
             .await
             .unwrap();
-        let Json(promoted) = verify_trace_skill_promotion(
-            State(state),
+        let Json(verified) = verify_trace_skill_promotion(
+            State(state.clone()),
             Path((company_id, promotion_id)),
-            headers,
+            headers.clone(),
             Json(approve(Some(eval_id))),
         )
         .await
         .unwrap();
-        assert_eq!(promoted["status"], json!("promoted"));
-        assert_eq!(promoted["evidence_task_count"], json!(3));
-        let validated_on_model: Option<String> = sqlx::query_scalar(
-            "SELECT promotion_evidence->>'validated_on_model' FROM company_skills WHERE company_id=$1 AND slug='repeatable-skill'",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        assert_eq!(verified["status"], json!("verified"));
+        assert_eq!(verified["runtime_changed"], json!(false));
+        assert_eq!(verified["evidence_task_count"], json!(3));
+        let catalog_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_skills WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let memory_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(
-            validated_on_model.as_deref(),
-            Some("probe-model-1"),
-            "promotion evidence must record the governed model the regression eval ran on"
+            catalog_count, 0,
+            "verification must not create selectable worker guidance"
         );
+        assert_eq!(
+            memory_count, 0,
+            "verification must not create recalled memory"
+        );
+        lifecycle::tests::release_verified_candidate(
+            &state,
+            &pool,
+            company_id,
+            promotion_id,
+            task_id,
+            eval_id,
+            &digest,
+            headers,
+        )
+        .await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_trace_cannot_bypass_rerun_or_overwrite_existing_skill(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('trace-guard', 'Trace Guard') RETURNING id",
@@ -2997,42 +3115,11 @@ mod governance_adoption_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let principal_id = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'operator','owner') RETURNING id",
+        let authority = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool, company_id, "operator", "owner",
         )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let principal_token = "hsm_principal_trace_guard_test";
-        sqlx::query(
-            r#"INSERT INTO company_principal_tokens
-               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
-               VALUES ($1,'operator',$2,'test','company_agent',$3)"#,
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(
-            principal_token,
-        ))
-        .bind(principal_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        // tbh.1 fail-closed default: delegate the promotion scope so the 409
-        // domain fence below is what fires, not the 403 authorization gate.
-        sqlx::query(
-            r#"INSERT INTO company_delegations
-               (company_id,grantor,grantee,action_scope,expires_at,
-                grantor_kind,grantor_id,grantee_kind,grantee_id)
-               VALUES ($1,'operator','operator',$2,now()+interval '1 hour',
-                       'company_agent',$3,'company_agent',$3)"#,
-        )
-        .bind(company_id)
-        .bind(super::super::work_package_governance::SCOPE_TRACE_PROMOTION)
-        .bind(principal_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
+        let principal_token = authority.principal_token;
         let mut headers = HeaderMap::new();
         headers.insert(
             super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
@@ -3050,6 +3137,15 @@ mod governance_adoption_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let proposer_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'worker','worker','active') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let proposer_token_id: Uuid = sqlx::query_scalar("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'worker',$2,'test','company_agent',$3) RETURNING id")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token("hsm_failed_trace_proposer"))
+            .bind(proposer_id).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,'worker','trace_skill_proposed','trace_skill_promotion',$2,jsonb_build_object('governance',jsonb_build_object('principal_token_id',$3::text)),'medium','system')")
+            .bind(company_id).bind(promotion_id.to_string()).bind(proposer_token_id)
+            .execute(&pool).await.unwrap();
         sqlx::query(
             r#"INSERT INTO company_skills (company_id, slug, name, body, skill_path, source)
                VALUES ($1,'trusted-skill','trusted','trusted body','manual://trusted','manual')"#,
@@ -3075,7 +3171,9 @@ mod governance_adoption_tests {
             }),
         )
         .await;
-        assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+        let refusal = result.unwrap_err();
+        assert_eq!(refusal.0, StatusCode::CONFLICT);
+        assert_eq!(refusal.1 .0["error"], "re-run required before approve");
         let stored: (String, String) = sqlx::query_as(
             "SELECT body, source FROM company_skills WHERE company_id=$1 AND slug='trusted-skill'",
         )
@@ -3094,7 +3192,7 @@ mod governance_adoption_tests {
     /// holds no delegation for `company_os:trace_promotion`, so
     /// `delegated_approval` stays false and only `administrative_verifier`
     /// decides the outcome.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_verify_a_trace_promotion(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies(slug,display_name,metadata)
@@ -3169,10 +3267,7 @@ mod governance_adoption_tests {
         .await
         .expect_err("a model-backed admin carries no trace-promotion approval authority");
         assert_eq!(error.0, StatusCode::FORBIDDEN);
-        assert_eq!(
-            error.1.0["error"],
-            "trace promotion approval requires an owner/admin or an explicit delegated approval scope"
-        );
+        assert_eq!(error.1 .0["code"], "approval_human_membership_required");
 
         let status: String =
             sqlx::query_scalar("SELECT status FROM trace_skill_promotions WHERE id=$1")
@@ -3185,7 +3280,7 @@ mod governance_adoption_tests {
             "the refused decision must not mutate the promotion"
         );
         let refusal_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='trace_skill_promotion_refused' AND payload->'detail'->>'error'='trace promotion approval requires an owner/admin or an explicit delegated approval scope'",
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='trace_skill_promotion_refused' AND payload->'detail'->>'code'='approval_human_membership_required'",
         )
         .bind(company_id)
         .bind(promotion_id.to_string())
@@ -3197,22 +3292,25 @@ mod governance_adoption_tests {
             "the model-backed admin's refusal must be receipted"
         );
 
-        // Positive control: strip the adapter wiring from the identical
-        // admin-titled principal and the same decision now clears the gate.
-        sqlx::query(
-            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        let authority = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            &pool,
+            company_id,
+            "human-admin",
+            "admin",
         )
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
+        let mut human_headers = HeaderMap::new();
+        human_headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            authority.principal_token.parse().unwrap(),
+        );
         let Json(rejected) = verify_trace_skill_promotion(
             State(state),
             Path((company_id, promotion_id)),
-            headers,
+            human_headers,
             Json(VerifyTraceSkillPromotionBody {
                 decision: "reject".into(),
-                verifier: Some("model-admin".into()),
+                verifier: Some("human-admin".into()),
                 notes: None,
                 require_re_run_success: Some(false),
                 regression_eval_run_id: None,
@@ -3223,7 +3321,7 @@ mod governance_adoption_tests {
         assert_eq!(rejected["status"], "rejected");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn authenticated_worker_cannot_approve_trace_promotion(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug,display_name) VALUES ('trace-worker-denied','Trace Worker Denied') RETURNING id",

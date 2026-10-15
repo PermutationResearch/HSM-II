@@ -12,6 +12,36 @@ export const EIP1967 = Object.freeze({
   beacon: "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50",
 });
 
+// Implementation slots that predate EIP-1967 and are still deployed. Without
+// them a UUPS-1822 or legacy OpenZeppelin proxy reads as "not a proxy".
+export const PROXY_SLOTS = Object.freeze({
+  eip1822: keccak256Hex("PROXIABLE"),
+  zeppelinos: keccak256Hex("org.zeppelinos.proxy.implementation"),
+});
+
+// EIP-1167 minimal clone: the implementation is a PUSH20 inside fixed runtime
+// bytecode, so no storage slot reveals it.
+const EIP1167_RE = /^0x363d3d373d3d3d363d73([0-9a-f]{40})5af43d82803e903d91602b57fd5bf3$/;
+export function eip1167Implementation(code) {
+  if (typeof code !== "string") return null;
+  const match = EIP1167_RE.exec(code.toLowerCase());
+  return match ? `0x${match[1]}` : null;
+}
+
+// True when runtime code contains a DELEGATECALL (0xf4) opcode, skipping
+// PUSH1..PUSH32 immediates. Appended metadata can still yield a false
+// positive, so callers treat a hit as "unresolved", never as "proxy".
+export function hasDelegatecall(code) {
+  if (typeof code !== "string" || code.length <= 2) return false;
+  const bytes = hexToBytes(code);
+  for (let i = 0; i < bytes.length; i += 1) {
+    const op = bytes[i];
+    if (op === 0xf4) return true;
+    if (op >= 0x60 && op <= 0x7f) i += op - 0x5f;
+  }
+  return false;
+}
+
 export const selector = (signature) => keccak256Hex(signature).slice(0, 10);
 
 export const SELECTORS = Object.freeze({

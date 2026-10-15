@@ -68,10 +68,7 @@ type PendingCompanyAccessRequest = {
 const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/start", label: "Chat", icon: MessagesSquare, title: "The front door — tell the company what needs to happen" },
   { href: "/workspace/issues", label: "Work", icon: FolderKanban, title: "One task ledger — every task, ready work, and approvals" },
-  { href: "/workspace/beads", label: "Beads", icon: GitBranch, title: "Task graph and ready work" },
   { href: "/workspace/quality", label: "Proof", icon: ClipboardCheck, title: "Receipts, quality, and run history for every task" },
-  { href: "/workspace/agents", label: "Agents", icon: Sparkles, title: "Team roster, roles, and agent workspaces" },
-  { href: "/workspace/credentials", label: "Connectors", icon: Zap, title: "API secrets, connected accounts, and integrations" },
   { href: "/workspace/operate", label: "Operate", icon: Settings, title: "Govern, connect, automate, and observe the company" },
 ];
 
@@ -90,12 +87,13 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     blurb: "Lenses over the same task ledger.",
     entries: [
       { href: "/workspace/dashboard", label: "Overview", title: "Agents, tasks, and spend at a glance" },
+      { href: "/workspace/world", label: "World", title: "Capabilities your company added by asking: propose, decide, run" },
       { href: "/workspace/recovery", label: "Recovery", title: "Review recovery proposals and monitor approved recovery actions" },
       { href: "/workspace/radar", label: "Outcome Radar", title: "Ranked, evidence-backed next moves" },
       { href: "/workspace/scenarios", label: "Scenario rehearsal", title: "Forecasts and decision rehearsal" },
       { href: "/workspace/voice", label: "Voice intake", title: "Reviewed dictation to verified task evidence" },
       { href: "/workspace/review", label: "Diff review", title: "Diff review and worktree recovery" },
-      { href: "/workspace/beads", label: "Beads", title: "Task graph, dependencies, and ready work" },
+      { href: "/workspace/beads", label: "Ledger", title: "Task graph, dependencies, and ready work" },
       { href: "/workspace/search", label: "Search", title: "Company-wide search" },
       { href: "/workspace/files", label: "Files", title: "Workspace files and document evidence" },
       { href: "/workspace/web-clone", label: "Website studio", title: "Build a company website with the source-first web-clone workflow" },
@@ -156,6 +154,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     heading: "Data & memory",
     blurb: "What the company knows.",
     entries: [
+      { href: "/workspace/crm", label: "CRM", title: "Accounts, pipeline health, and activity from company customers and deals" },
       { href: "/workspace/business-data", label: "Business Data", title: "Business entities, definitions, quality, and analytics" },
       { href: "/workspace/sync", label: "Sync", title: "Import, export, and local-cloud activation" },
       { href: "/workspace/graph", label: "Map", title: "How knowledge connects" },
@@ -178,6 +177,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/fleet", label: "Fleet", title: "Opted-in installs reporting health telemetry to this collector" },
       { href: "/workspace/architecture", label: "Blueprint", title: "Advanced architecture and configuration" },
       { href: "/workspace/~architecture", label: "Architecture map", title: "Isometric map of the Company OS spine, measured from the tree" },
+      { href: "/workspace/map", label: "Code map", title: "Source lines and recent edits for every file in this checkout" },
       { href: "/workspace/settings", label: "Settings", title: "Console preferences" },
     ],
   },
@@ -198,7 +198,7 @@ const WORK_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/issues", label: "All tasks" },
   { href: "/workspace/my-work", label: "Your tasks" },
   { href: "/workspace/approvals", label: "Approvals" },
-  { href: "/workspace/beads", label: "Beads" },
+  { href: "/workspace/beads", label: "Ledger" },
 ];
 const PROOF_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/quality", label: "Quality" },
@@ -335,6 +335,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/my-work")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Your tasks", href: null }];
   if (pathname.startsWith("/workspace/files")) return [root, { label: "Files", href: null }];
   if (pathname.startsWith("/workspace/web-clone")) return [root, { label: "Website Studio", href: null }];
+  if (pathname.startsWith("/workspace/crm")) return [root, { label: "CRM", href: null }];
   if (pathname.startsWith("/workspace/openvid")) return [root, { label: "Openvid Studio", href: null }];
   if (pathname.startsWith("/workspace/search")) return [root, { label: "Search", href: null }];
   if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
@@ -345,12 +346,14 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/permissions")) return [root, { label: "Grants", href: null }];
   if (pathname.startsWith("/workspace/governance")) return [root, { label: "Governance", href: null }];
   if (pathname.startsWith("/workspace/prompts")) return [root, { label: "System prompts", href: null }];
+  if (pathname.startsWith("/workspace/world")) return [root, { label: "World", href: null }];
   if (pathname.startsWith("/workspace/sync")) return [root, { label: "Sync", href: null }];
   if (pathname.startsWith("/workspace/notifications")) return [root, { label: "Notifications", href: null }];
   if (pathname.startsWith("/workspace/automations")) return [root, { label: "One-click tasks", href: null }];
   if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
   if (pathname.startsWith("/workspace/runtime")) return [root, { label: "System Health", href: null }];
   if (pathname.startsWith("/workspace/rust-space")) return [root, { label: "Build & disk", href: null }];
+  if (pathname === "/workspace/map" || pathname.startsWith("/workspace/map/")) return [root, { label: "Code map", href: null }];
   if (pathname.startsWith("/workspace/trace")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Trace explorer", href: null }];
   if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
   return [root];

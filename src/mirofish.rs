@@ -1230,8 +1230,13 @@ pub struct CalibrationStats {
 
 /// Compute calibration stats from prediction records
 pub fn compute_calibration(records: &[PredictionRecord]) -> CalibrationStats {
-    let evaluated: Vec<&PredictionRecord> =
-        records.iter().filter(|r| r.was_correct.is_some()).collect();
+    // Synthetic bootstrap records are explicitly tagged by their reserved id
+    // prefix. They may remain in the history for compatibility, but they are
+    // not real outcomes and must never influence calibration statistics.
+    let evaluated: Vec<&PredictionRecord> = records
+        .iter()
+        .filter(|r| !r.id.starts_with("synthetic_") && r.was_correct.is_some())
+        .collect();
 
     if evaluated.is_empty() {
         return CalibrationStats {
@@ -1531,7 +1536,9 @@ impl PredictionStore {
     /// Record a prediction for future backtesting
     pub fn record_prediction(&mut self, record: PredictionRecord) {
         self.records.push(record);
-        let _ = self.save();
+        if let Err(e) = self.save() {
+            tracing::warn!("Failed to persist prediction history: {}", e);
+        }
     }
 
     /// Store a full analysis
@@ -1549,7 +1556,9 @@ impl PredictionStore {
             notes: notes.to_string(),
             tags: tags.to_vec(),
         });
-        let _ = self.save();
+        if let Err(e) = self.save() {
+            tracing::warn!("Failed to persist stored analysis: {}", e);
+        }
     }
 
     /// Record actual outcome for a prediction
@@ -1559,7 +1568,9 @@ impl PredictionStore {
             record.was_correct = Some(was_correct);
             record.calibration_error =
                 Some((record.predicted_confidence - if was_correct { 1.0 } else { 0.0 }).abs());
-            let _ = self.save();
+            if let Err(e) = self.save() {
+                tracing::warn!("Failed to persist recorded outcome: {}", e);
+            }
         }
     }
 
@@ -1596,11 +1607,8 @@ impl PredictionStore {
         })
     }
 
-    /// Generate synthetic backtesting data to bootstrap calibration.
-    /// Creates N synthetic prediction records with realistic confidence distributions,
-    /// then resolves them with a baseline accuracy model.
-    /// This is the "synthetic everything" escape hatch — calibration works
-    /// even before any real outcomes are recorded.
+    /// Generate explicit demo/backtesting records. Synthetic outcomes are excluded
+    /// from calibration and never count as observed production evidence.
     pub fn bootstrap_synthetic(&mut self, count: usize) {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
@@ -1644,7 +1652,9 @@ impl PredictionStore {
             };
             self.records.push(record);
         }
-        let _ = self.save();
+        if let Err(e) = self.save() {
+            tracing::warn!("Failed to persist bootstrapped synthetic records: {}", e);
+        }
     }
 
     /// List all stored analyses, most recent first
@@ -1728,12 +1738,7 @@ pub struct MiroFishEngine {
 impl MiroFishEngine {
     /// Create engine from an OllamaClient (backward-compatible)
     pub fn new(llm: OllamaClient, hsmii_home: &std::path::Path) -> Self {
-        let mut store = PredictionStore::load(hsmii_home);
-        // Bootstrap synthetic calibration data if store is empty
-        if store.records.is_empty() {
-            store.bootstrap_synthetic(20);
-            tracing::info!("Bootstrapped 20 synthetic calibration records");
-        }
+        let store = PredictionStore::load(hsmii_home);
         Self {
             llm: Box::new(llm),
             store,
@@ -1745,10 +1750,7 @@ impl MiroFishEngine {
         llm: crate::llm::client::LlmClient,
         hsmii_home: &std::path::Path,
     ) -> Self {
-        let mut store = PredictionStore::load(hsmii_home);
-        if store.records.is_empty() {
-            store.bootstrap_synthetic(20);
-        }
+        let store = PredictionStore::load(hsmii_home);
         Self {
             llm: Box::new(llm),
             store,
@@ -1757,10 +1759,7 @@ impl MiroFishEngine {
 
     /// Create from any LlmBackend
     pub fn from_backend(llm: Box<dyn LlmBackend>, hsmii_home: &std::path::Path) -> Self {
-        let mut store = PredictionStore::load(hsmii_home);
-        if store.records.is_empty() {
-            store.bootstrap_synthetic(20);
-        }
+        let store = PredictionStore::load(hsmii_home);
         Self { llm, store }
     }
 
@@ -1839,7 +1838,10 @@ impl MiroFishEngine {
             .as_secs();
 
         // 7. Auto-record this prediction for future calibration
-        let prediction_id = format!("pred_{}", now);
+        // A whole-second timestamp alone can collide when this is called more
+        // than once per second; append a UUID so `record_outcome`'s id lookup
+        // never attaches an outcome to the wrong prediction.
+        let prediction_id = format!("pred_{}_{}", now, uuid::Uuid::new_v4());
         self.store.record_prediction(PredictionRecord {
             id: prediction_id,
             predicted_at: now,
@@ -2907,7 +2909,21 @@ RISKS: Low response rate";
     // ── New tests for prediction store ───────────────────────────────────
 
     #[test]
-    fn test_prediction_store_synthetic_bootstrap() {
+    fn new_engine_preserves_empty_observed_history() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = MiroFishEngine::new(
+            OllamaClient::new(crate::ollama_client::OllamaConfig::default()),
+            home.path(),
+        );
+        assert!(engine.store.records.is_empty());
+        assert_eq!(
+            engine.store.calibration_stats().direction,
+            "insufficient data"
+        );
+    }
+
+    #[test]
+    fn synthetic_records_are_excluded_from_calibration() {
         let mut store = PredictionStore {
             records: Vec::new(),
             analyses: Vec::new(),
@@ -2921,11 +2937,15 @@ RISKS: Low response rate";
         assert!(store.records.iter().all(|r| r.was_correct.is_some()));
         assert!(store.records.iter().all(|r| r.actual_outcome.is_some()));
 
-        // Calibration should now work
         let stats = store.calibration_stats();
-        assert_eq!(stats.total_evaluated, 20);
-        assert!(stats.actual_accuracy > 0.0);
-        assert!(stats.actual_accuracy < 1.0);
+        assert_eq!(stats.total_evaluated, 0);
+        assert_eq!(stats.actual_accuracy, 0.0);
+        assert_eq!(stats.direction, "insufficient data");
+        assert_eq!(stats.adjustment_factor, 1.0);
+        let mut real = store.records[0].clone();
+        real.id = "observed_customer_outcome".into();
+        store.records.push(real);
+        assert_eq!(store.calibration_stats().total_evaluated, 1);
     }
 
     #[test]
@@ -3103,14 +3123,13 @@ CONFIDENCE: 0.55";
         assert!((new_confidence - 0.55).abs() < 0.01);
     }
 
-    // ── Test LlmBackend trait object creation ────────────────────────────
-
-    #[test]
-    fn test_llm_backend_trait_object_size() {
-        // Verify that Box<dyn LlmBackend> can be stored (compile-time check)
-        fn _takes_backend(_b: Box<dyn LlmBackend>) {}
-        // This test just verifies the trait is object-safe
-    }
+    // ── Compile-time check: LlmBackend must be object-safe ────────────────
+    // Not a #[test]: the property it checks (Box<dyn LlmBackend> is
+    // constructible) is verified entirely at compile time by this function's
+    // signature, so a #[test] wrapper here would assert nothing at runtime
+    // and could never fail; a broken invariant instead fails the crate build.
+    #[allow(dead_code)]
+    fn _assert_llm_backend_is_object_safe(_b: Box<dyn LlmBackend>) {}
 
     // ── Test store filters ───────────────────────────────────────────────
 

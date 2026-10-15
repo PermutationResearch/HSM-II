@@ -11,7 +11,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{postgres::PgPoolOptions, Column, PgPool, Postgres, Row, Transaction};
+use sqlx::{
+    postgres::{PgColumn, PgPoolOptions, PgRow},
+    Column, PgPool, Postgres, Row, Transaction, TypeInfo,
+};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -961,11 +964,7 @@ async fn safe_sql_query(
         let mut obj = serde_json::Map::new();
         for (i, col) in cols.iter().enumerate() {
             let name = col.name();
-            let val: Option<String> = row.try_get::<String, _>(i).ok();
-            obj.insert(
-                name.to_string(),
-                val.map(Value::String).unwrap_or(Value::Null),
-            );
+            obj.insert(name.to_string(), pg_column_value_to_json(row, i, col));
         }
         out_rows.push(Value::Object(obj));
     }
@@ -989,6 +988,168 @@ async fn safe_sql_query(
             "timeout_secs": QUERY_TIMEOUT_SECS,
         }
     })))
+}
+
+/// Decode one `safe_sql_query` result cell into JSON by its actual Postgres type instead of
+/// assuming everything is text. `row.try_get::<String, _>` only succeeds for text-typed columns;
+/// for any other type it returns a type-mismatch error, which previously was swallowed by `.ok()`
+/// and reported as `null` — indistinguishable from a genuine SQL NULL. Every branch here still
+/// collapses a real SQL NULL (`Ok(None)`) and a decode error (`Err`, e.g. an exotic type this
+/// dispatch doesn't cover) to `Value::Null`, matching the file's existing best-effort style.
+fn pg_column_value_to_json(row: &PgRow, i: usize, col: &PgColumn) -> Value {
+    let type_name = col.type_info().name();
+    if let Some(elem_name) = type_name.strip_suffix("[]") {
+        return pg_array_column_value_to_json(row, i, elem_name);
+    }
+    match type_name {
+        "BOOL" => row
+            .try_get::<Option<bool>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::Bool),
+        "INT2" => row
+            .try_get::<Option<i16>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        "INT4" => row
+            .try_get::<Option<i32>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        "INT8" => row
+            .try_get::<Option<i64>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        "FLOAT4" => row
+            .try_get::<Option<f32>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        "FLOAT8" => row
+            .try_get::<Option<f64>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::from),
+        // Kept as a JSON string (not a float) so money/precision amounts survive round-trip
+        // exactly, matching how this crate already serializes BigDecimal elsewhere.
+        "NUMERIC" => row
+            .try_get::<Option<sqlx::types::BigDecimal>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_string())),
+        "UUID" => row
+            .try_get::<Option<Uuid>, _>(i)
+            .ok()
+            .flatten()
+            .map(|u| Value::String(u.to_string())),
+        "TIMESTAMPTZ" => row
+            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_rfc3339())),
+        "TIMESTAMP" => row
+            .try_get::<Option<chrono::NaiveDateTime>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_string())),
+        "DATE" => row
+            .try_get::<Option<chrono::NaiveDate>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_string())),
+        "TIME" => row
+            .try_get::<Option<chrono::NaiveTime>, _>(i)
+            .ok()
+            .flatten()
+            .map(|d| Value::String(d.to_string())),
+        "JSON" | "JSONB" => row.try_get::<Option<Value>, _>(i).ok().flatten(),
+        // TEXT/VARCHAR/BPCHAR/etc, and any type this dispatch doesn't special-case.
+        _ => row
+            .try_get::<Option<String>, _>(i)
+            .ok()
+            .flatten()
+            .map(Value::String),
+    }
+    .unwrap_or(Value::Null)
+}
+
+/// Array counterpart of `pg_column_value_to_json`: `elem_name` is the element type name with the
+/// sqlx-reported `[]` suffix already stripped (e.g. "INT4" for an `INT4[]` column).
+fn pg_array_column_value_to_json(row: &PgRow, i: usize, elem_name: &str) -> Value {
+    match elem_name {
+        "BOOL" => row
+            .try_get::<Option<Vec<bool>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::Bool).collect())),
+        "INT2" => row
+            .try_get::<Option<Vec<i16>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "INT4" => row
+            .try_get::<Option<Vec<i32>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "INT8" => row
+            .try_get::<Option<Vec<i64>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "FLOAT4" => row
+            .try_get::<Option<Vec<f32>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "FLOAT8" => row
+            .try_get::<Option<Vec<f64>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::from).collect())),
+        "NUMERIC" => row
+            .try_get::<Option<Vec<sqlx::types::BigDecimal>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| {
+                Value::Array(
+                    v.into_iter()
+                        .map(|d| Value::String(d.to_string()))
+                        .collect(),
+                )
+            }),
+        "UUID" => row
+            .try_get::<Option<Vec<Uuid>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| {
+                Value::Array(
+                    v.into_iter()
+                        .map(|u| Value::String(u.to_string()))
+                        .collect(),
+                )
+            }),
+        "TIMESTAMPTZ" => row
+            .try_get::<Option<Vec<chrono::DateTime<chrono::Utc>>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| {
+                Value::Array(
+                    v.into_iter()
+                        .map(|d| Value::String(d.to_rfc3339()))
+                        .collect(),
+                )
+            }),
+        // TEXT[]/VARCHAR[]/etc, and any element type this dispatch doesn't special-case.
+        _ => row
+            .try_get::<Option<Vec<String>>, _>(i)
+            .ok()
+            .flatten()
+            .map(|v| Value::Array(v.into_iter().map(Value::String).collect())),
+    }
+    .unwrap_or(Value::Null)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1162,7 +1323,7 @@ mod sync_catalog_admission_tests {
         .expect("count catalog tables")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sync_persists_catalog_under_admitted_authority(pool: PgPool) {
         seed_probe_schema(&pool).await;
         let company_id = seed_company(&pool, "catalog-admitted").await;
@@ -1210,7 +1371,7 @@ mod sync_catalog_admission_tests {
 
     /// The route settles its own authority now that the central guard no longer holds a
     /// connection across it, so a token admitted for one company must not sync another's catalog.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn sync_rejects_admission_bound_to_another_company(pool: PgPool) {
         seed_probe_schema(&pool).await;
         let target = seed_company(&pool, "catalog-target").await;
@@ -1358,7 +1519,7 @@ mod safe_sql_read_only_tests {
         assert_eq!(timeout, format!("{}s", QUERY_TIMEOUT_SECS));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn select_cannot_invoke_a_function_with_database_side_effects(pool: PgPool) {
         sqlx::query("CREATE TABLE analytics_side_effect_probe (value integer NOT NULL)")
             .execute(&pool)

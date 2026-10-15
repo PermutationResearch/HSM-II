@@ -709,7 +709,7 @@ mod tests {
         assert!(error.contains("reviewer must match"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revision_events_are_system_origin_and_cannot_restart_a_lifecycle(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",

@@ -501,7 +501,9 @@ impl runtime::ExecutablePlanEffectExecutor for RegisteredPlanTool {
             .await;
             return Err(reason.into());
         }
-        let mut registry = super::build_rlm_registry(
+        // This registry executes one exact, host-bound leaf. Register it once:
+        // the default catalog already contains read/write/edit/file_info.
+        let mut registry = super::build_scoped_rlm_registry(
             Some(&self.pool),
             self.capability.principal.as_ref(),
             Some(super::capability_channel_scope(
@@ -510,6 +512,8 @@ impl runtime::ExecutablePlanEffectExecutor for RegisteredPlanTool {
                 &self.capability,
             )),
         );
+        #[cfg(test)]
+        super::configure_test_mutation_evidence(&mut registry, &self.capability.workspace_root);
         let mut envelope =
             crate::harness::HarnessRunEnvelope::lead_thread(self.task_id.to_string());
         envelope.run.turn_id = self.capability.run_id.map(|id| id.to_string());

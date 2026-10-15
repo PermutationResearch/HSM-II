@@ -16,7 +16,7 @@ fn snapshot_tenant_migration_repairs_before_installing_composite_fk() {
     assert!(migration[boundary..].contains("REFERENCES tasks(company_id, id)"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn snapshot_tenant_fk_rejects_cross_company_task_identity(pool: PgPool) {
     let (task_company_id, task_id) =
         seed_native_receipt_task(&pool, "snapshot-tenant-authority").await;
@@ -45,7 +45,7 @@ async fn snapshot_tenant_fk_rejects_cross_company_task_identity(pool: PgPool) {
     assert_ne!(task_company_id, foreign_company_id);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn telemetry_neither_reads_nor_mutates_a_foreign_snapshot_if_boundary_is_absent(
     pool: PgPool,
 ) {

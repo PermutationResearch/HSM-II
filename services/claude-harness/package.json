@@ -1,7 +1,7 @@
 {
   "name": "claude-harness",
   "version": "1.0.0",
-  "description": "HSM-II Claude Code harness — bridges execute-worker to claude -p stream-json",
+  "description": "HSM-II Claude Code harness — claude -p stream-json and Ax typed turns as CompletionEvent NDJSON",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {

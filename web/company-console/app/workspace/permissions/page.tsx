@@ -1,4 +1,5 @@
 import { CapabilityHome } from "@/app/components/workspace/CapabilityHome";
+import { CustomerAgentAccessPanel } from "@/app/components/workspace/CustomerAgentAccessPanel";
 import { ProtectedAssignmentPanel } from "@/app/components/workspace/ProtectedAssignmentPanel";
 
 export default function WorkspacePermissionsPage() {
@@ -6,6 +7,7 @@ export default function WorkspacePermissionsPage() {
     <div className="space-y-12">
       <CapabilityHome />
       <ProtectedAssignmentPanel />
+      <CustomerAgentAccessPanel />
     </div>
   );
 }

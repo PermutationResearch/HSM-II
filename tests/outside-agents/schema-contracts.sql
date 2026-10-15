@@ -18,7 +18,7 @@ ALTER TABLE company_human_memberships OWNER TO hsm_company_migration_owner;
 ALTER TABLE company_device_authorizations OWNER TO hsm_company_migration_owner;
 ALTER TABLE company_principal_tokens OWNER TO hsm_company_migration_owner;
 SET ROLE hsm_company_migration_owner;
-\i migrations/20261012020000__outside_agent_consent.sql
+\i migrations/20261013020000__outside_agent_consent.sql
 RESET ROLE;
 BEGIN;
 INSERT INTO companies VALUES('10000000-0000-0000-0000-000000000001'),('20000000-0000-0000-0000-000000000001');

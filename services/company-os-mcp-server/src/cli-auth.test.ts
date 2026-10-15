@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import {
   chmodSync,
   mkdtempSync,
@@ -11,16 +10,17 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
   CompanyOsCliAuth,
   PrivateFileCredentialStore,
   SystemKeychainCredentialStore,
+  withFileLock,
   type BrowserAuthorization,
   type CommandRunner,
   type CredentialStore,
@@ -52,7 +52,7 @@ test("MCP access uses a separate host-issued refresh credential and rotates only
     session_id: "session-1", company_id: "company-1", company_slug: "company",
     principal: "companyos-cli-test", scopes: ["company_os:tools"],
     refresh_token: "cli-refresh", refresh_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-    cached_access: { token: "cli-access", api_base: apiBase, expires_at: new Date(Date.now() + 3_600_000).toISOString() },
+    access_token: "cli-access", access_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
   };
   await parent.set(JSON.stringify(envelope));
   const presented: string[] = [];
@@ -350,7 +350,7 @@ test("logout keeps the stored credential when revocation is forbidden", async ()
   assert.notEqual(store.value, undefined);
 });
 
-test("authenticated requests rotate the refresh credential and cache the access token beside it", async () => {
+test("authenticated requests rotate the refresh credential and share the access token through the store", async () => {
   const store = new MemoryCredentialStore();
   store.value = JSON.stringify({
     schema: "hsm.company_os.cli_refresh.v1",
@@ -366,6 +366,7 @@ test("authenticated requests rotate the refresh credential and cache the access 
   const auth = new CompanyOsCliAuth({
     credentialStore: store,
     browserAuthorization: { authorize: async () => "unused" },
+    now: () => Date.parse("2026-09-24T12:00:00Z"),
     fetchImpl: async (input, init) => {
       assert.equal(input.toString(), "https://console.example/api/cli-auth/token");
       assert.deepEqual(JSON.parse(String(init?.body)), {
@@ -398,11 +399,8 @@ test("authenticated requests rotate the refresh credential and cache the access 
   });
   const stored = JSON.parse(store.value ?? "") as Record<string, unknown>;
   assert.equal(stored.refresh_token, "refresh-after");
-  const cached = stored.cached_access as Record<string, unknown>;
-  assert.equal(cached.token, "access-after");
-  assert.equal(cached.api_base, "https://console.example/api/cli-proxy");
-  const remaining = Date.parse(String(cached.expires_at)) - Date.now();
-  assert.ok(remaining > 890_000 && remaining <= 900_000, `cached access must expire with the issued token, got ${remaining} ms`);
+  assert.equal(stored.access_token, "access-after", "the one live access token is shared with other processes");
+  assert.equal(stored.access_expires_at, "2026-09-24T12:15:00.000Z");
 });
 
 test("a local CLI session refreshes against the host without using the Console proxy", async () => {
@@ -458,123 +456,6 @@ test("refreshing an expired or revoked session clears the credential and directs
   assert.equal(store.value, undefined);
 });
 
-test("a cached access token with time left is reused without rotating the refresh token", async () => {
-  const store = new MemoryCredentialStore();
-  storedSession(store, {
-    cached_access: {
-      token: "cached-access",
-      expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
-      api_base: "https://console.example/api/cli-proxy",
-    },
-  });
-  const before = store.value;
-  const auth = new CompanyOsCliAuth({
-    credentialStore: store,
-    browserAuthorization: { authorize: async () => "unused" },
-    fetchImpl: async () => {
-      throw new Error("a live cached access token must not trigger a refresh");
-    },
-  });
-
-  assert.deepEqual(await auth.access(), {
-    accessToken: "cached-access",
-    apiBase: "https://console.example/api/cli-proxy",
-    companyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    principal: "companyos-cli-session-1",
-    scopes: ["company_os:tasks"],
-  });
-  assert.equal(store.value, before);
-});
-
-test("a cached access token close to expiry is replaced by a refresh", async () => {
-  const store = new MemoryCredentialStore();
-  storedSession(store, {
-    cached_access: {
-      token: "expiring-access",
-      expires_at: new Date(Date.now() + 2 * 60_000).toISOString(),
-      api_base: "https://console.example/api/cli-proxy",
-    },
-  });
-  let refreshes = 0;
-  const auth = new CompanyOsCliAuth({
-    credentialStore: store,
-    browserAuthorization: { authorize: async () => "unused" },
-    fetchImpl: async () => {
-      refreshes += 1;
-      return Response.json(rotatedToken("refresh-after", "access-after"));
-    },
-  });
-
-  assert.equal((await auth.access()).accessToken, "access-after");
-  assert.equal(refreshes, 1);
-});
-
-test("a refused access token is never handed out again from the cache", async () => {
-  const store = new MemoryCredentialStore();
-  storedSession(store, {
-    cached_access: {
-      token: "replaced-access",
-      expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
-      api_base: "https://console.example/api/cli-proxy",
-    },
-  });
-  const auth = new CompanyOsCliAuth({
-    credentialStore: store,
-    browserAuthorization: { authorize: async () => "unused" },
-    fetchImpl: async () => Response.json(rotatedToken("refresh-after", "access-after")),
-  });
-
-  assert.equal((await auth.access({ rejectAccessToken: "replaced-access" })).accessToken, "access-after");
-  assert.equal(JSON.parse(store.value ?? "").cached_access.token, "access-after");
-});
-
-test("concurrent commands on an OS keychain credential refresh once and stay signed in", async () => {
-  const root = mkdtempSync(join(tmpdir(), "companyos-cli-keychain-"));
-  const lockPath = join(root, "state", "companyos", "cli-keychain.lock");
-  // One secret-tool item shared by both commands.
-  let item: string | undefined;
-  const runner: CommandRunner = {
-    run: async (_file, args, input) => {
-      if (args[0] === "lookup") return item === undefined ? { stdout: "", stderr: "", code: 1 } : { stdout: item, stderr: "", code: 0 };
-      if (args[0] === "store") item = input;
-      if (args[0] === "clear") item = undefined;
-      return { stdout: "", stderr: "", code: 0 };
-    },
-  };
-  const seed = new MemoryCredentialStore();
-  storedSession(seed);
-  item = seed.value;
-  let current = "rotating-refresh";
-  let issued = 0;
-  const fetchImpl: typeof fetch = async (_input, init) => {
-    if (JSON.parse(String(init?.body)).refresh_token !== current) return Response.json(ENDED_SESSION, { status: 401 });
-    issued += 1;
-    current = `refresh-${issued}`;
-    const token = rotatedToken(current, `access-${issued}`);
-    // The winner's reply lands after an unserialized loser's 401.
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    return Response.json(token);
-  };
-  const command = () => new CompanyOsCliAuth({
-    credentialStore: new SystemKeychainCredentialStore({ platform: "linux", runner, account: "operator", lockPath }),
-    browserAuthorization: { authorize: async () => "unused" },
-    fetchImpl,
-  }).access();
-  try {
-    const results = await Promise.allSettled([command(), command()]);
-
-    assert.deepEqual(
-      results.map((result) => result.status === "fulfilled" ? result.value.accessToken : String(result.reason)),
-      ["access-1", "access-1"],
-    );
-    assert.equal(JSON.parse(item ?? "{}").refresh_token, current, "the keychain must hold the live rotated refresh token");
-    assert.equal(statSync(dirname(lockPath)).mode & 0o777, 0o700);
-    assert.deepEqual(readdirSync(dirname(lockPath)), [], "the refresh lock must be released");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("refreshing a forbidden session keeps the credential and explains recovery", async () => {
   const store = new MemoryCredentialStore();
   storedSession(store);
@@ -628,7 +509,9 @@ test("terminal chat rejects loopback Company OS endpoints before refreshing cred
 
 test("governed terminal chat rejects a remote CLI session before refreshing credentials", async () => {
   const store = new MemoryCredentialStore();
-  storedSession(store);
+  // A live shared access token must not be handed out either.
+  storedSession(store, { access_token: "shared-access", access_expires_at: "2999-01-01T00:00:00Z" });
+  const before = store.value;
   let requests = 0;
   const auth = new CompanyOsCliAuth({
     credentialStore: store,
@@ -639,11 +522,17 @@ test("governed terminal chat rejects a remote CLI session before refreshing cred
     },
   });
 
-  await assert.rejects(
-    auth.access({ requireLocal: true, localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local" }) }),
-    /requires a loopback Company OS CLI session/,
-  );
-  assert.equal(requests, 0, "remote CLI credentials must not be rotated for a local provider run");
+  for (const access of [
+    () => auth.access({ requireLocal: true, localHost: () => ({ apiBase: "http://127.0.0.1:3847", bearerToken: "local" }) }),
+    () => auth.access({ requireLocal: true, rejectedAccessToken: "shared-access" }),
+  ]) {
+    await assert.rejects(
+      access(),
+      /^Error: Governed terminal chat requires a loopback Company OS CLI session\. Run `companyos login` against the local Company OS host\.$/,
+    );
+  }
+  assert.equal(requests, 0, "remote CLI credentials must not be rotated for a local governed run");
+  assert.equal(store.value, before, "the remote session credential is left untouched");
 });
 
 test("macOS keychain writes secrets through stdin rather than process arguments", async () => {
@@ -902,201 +791,262 @@ test("an unreachable console fails the preflight with a clear message", async ()
   assert.equal(JSON.parse(store.value ?? "").refresh_token, "rotating-refresh", "the stored session is untouched");
 });
 
-const ENDED_SESSION = { error: "invalid, expired, or revoked CLI refresh credential" };
+/**
+ * The host's CLI session semantics (src/company_os/cli_auth.rs refresh): a
+ * refresh must present the current refresh token, rotates it, and revokes
+ * every other active access token for the session.
+ */
+class FakeCliSessionHost {
+  refreshToken = "refresh-0";
+  activeAccess: string | undefined;
+  refreshes = 0;
+  delayMs = 0;
+  private serial = 0;
 
-function rotatedToken(refreshToken: string, accessToken: string): Record<string, unknown> {
-  return {
-    token_type: "Bearer", access_token: accessToken, expires_in: 900,
-    refresh_token: refreshToken, refresh_expires_at: "2026-12-26T00:00:00Z",
-    session_id: "session-1", company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    company_slug: "acme", principal: "companyos-cli-session-1", scopes: ["company_os:tasks"],
+  readonly fetchImpl: typeof fetch = async (input, init) => {
+    assert.equal(input.toString(), "https://console.example/api/cli-auth/token");
+    const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+    if (this.delayMs) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    if (body.refresh_token !== this.refreshToken) {
+      return Response.json({ error: "invalid, expired, or revoked CLI refresh credential" }, { status: 401 });
+    }
+    this.refreshes += 1;
+    this.serial += 1;
+    this.refreshToken = `refresh-${this.serial}`;
+    this.activeAccess = `access-${this.serial}`;
+    return Response.json({
+      token_type: "Bearer", access_token: this.activeAccess, expires_in: 3600,
+      refresh_token: this.refreshToken, refresh_expires_at: "2026-12-25T00:00:00Z",
+      session_id: "session-1", company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      company_slug: "acme", principal: "companyos-cli-session-1", scopes: ["company_os:tasks"],
+    });
   };
 }
 
-const CONCURRENT_CLI_CHILD = `
-import { existsSync } from "node:fs";
-import { pathToFileURL } from "node:url";
-const [modulePath, credentialPath, goPath] = process.argv.slice(2);
-const { CompanyOsCliAuth, PrivateFileCredentialStore } = await import(pathToFileURL(modulePath).href);
-process.stdout.write("ready\\n");
-while (!existsSync(goPath)) await new Promise((resolve) => setTimeout(resolve, 2));
-const auth = new CompanyOsCliAuth({
-  credentialStore: new PrivateFileCredentialStore(credentialPath),
-  browserAuthorization: { authorize: async () => { throw new Error("no browser in this test"); } },
-});
-try {
-  const access = await auth.access();
-  process.stdout.write(JSON.stringify({ ok: true, accessToken: access.accessToken }) + "\\n");
-} catch (error) {
-  process.stdout.write(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }) + "\\n");
+function sharedSessionStore(): { root: string; path: string } {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-shared-"));
+  const path = join(root, "Company OS", "cli-refresh.json");
+  mkdirSync(join(root, "Company OS"), { mode: 0o700 });
+  writeFileSync(path, JSON.stringify({
+    schema: "hsm.company_os.cli_refresh.v1",
+    console_url: "https://console.example",
+    session_id: "session-1",
+    company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    company_slug: "acme",
+    principal: "companyos-cli-session-1",
+    scopes: ["company_os:tasks"],
+    refresh_token: "refresh-0",
+    refresh_expires_at: "2026-12-25T00:00:00Z",
+  }), { mode: 0o600 });
+  return { root, path };
 }
-`;
 
-test("concurrent CLI processes share one rotating refresh credential without logging out", { timeout: 60_000 }, async () => {
-  const root = mkdtempSync(join(tmpdir(), "companyos-cli-concurrent-"));
-  const directory = join(root, "Company OS");
-  const credentialPath = join(directory, "cli-refresh.json");
-  const goPath = join(root, "go");
-  const childPath = join(root, "child.mjs");
-  writeFileSync(childPath, CONCURRENT_CLI_CHILD);
-
-  // Single-use rotation, as the Console enforces it: the first presenter of the
-  // current token rotates it; any later presenter of that token is refused.
-  let current = "refresh-0";
-  let issued = 0;
-  const refused: string[] = [];
-  const server = createServer((request, response) => {
-    if (request.method !== "POST" || request.url !== "/api/cli-auth/token") {
-      response.writeHead(404).end();
-      return;
-    }
-    let body = "";
-    request.on("data", (chunk: Buffer) => { body += chunk.toString("utf8"); });
-    request.on("end", () => {
-      const presented = String(JSON.parse(body).refresh_token);
-      if (presented !== current) {
-        refused.push(presented);
-        response.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify(ENDED_SESSION));
-        return;
-      }
-      issued += 1;
-      current = `refresh-${issued}`;
-      const token = rotatedToken(current, `access-${issued}`);
-      // Hold the answer so every unserialized reader still holds the old token.
-      setTimeout(() => {
-        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(token));
-      }, 150);
-    });
+function processAuth(path: string, host: FakeCliSessionHost): CompanyOsCliAuth {
+  // A separate store object per "process": they share only the file.
+  return new CompanyOsCliAuth({
+    credentialStore: new PrivateFileCredentialStore(path),
+    browserAuthorization: { authorize: async () => "unused" },
+    fetchImpl: host.fetchImpl,
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
+}
 
+test("processes sharing a CLI session converge on its one live access token", async () => {
+  const { root, path } = sharedSessionStore();
+  const host = new FakeCliSessionHost();
   try {
-    await new PrivateFileCredentialStore(credentialPath).set(JSON.stringify({
-      schema: "hsm.company_os.cli_refresh.v1",
-      console_url: `http://127.0.0.1:${address.port}`,
-      session_id: "session-1",
-      company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      company_slug: "acme",
-      principal: "companyos-cli-session-1",
-      scopes: ["company_os:tasks"],
-      refresh_token: "refresh-0",
-      refresh_expires_at: "2026-12-25T00:00:00Z",
-    }));
-
-    const modulePath = fileURLToPath(new URL("./cli-auth.js", import.meta.url));
-    const processes = 4;
-    let ready = 0;
-    let releaseReady: () => void = () => {};
-    const allReady = new Promise<void>((resolve) => { releaseReady = resolve; });
-    const results = Array.from({ length: processes }, () => new Promise<Record<string, unknown>>((resolve, reject) => {
-      const child = spawn(process.execPath, [childPath, modulePath, credentialPath, goPath], { stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (chunk: Buffer) => {
-        const before = stdout;
-        stdout += chunk.toString("utf8");
-        if (!before.includes("ready\n") && stdout.includes("ready\n") && ++ready === processes) releaseReady();
-      });
-      child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-      child.once("error", reject);
-      child.once("close", (code) => {
-        const line = stdout.split("\n").find((entry) => entry.startsWith("{"));
-        if (code !== 0 || !line) reject(new Error(`CLI child exited ${code}: ${stderr || stdout}`));
-        else resolve(JSON.parse(line) as Record<string, unknown>);
-      });
-    }));
-    await allReady;
-    writeFileSync(goPath, "");
-    const outcomes = await Promise.all(results);
-
-    assert.deepEqual(outcomes.filter((outcome) => outcome.ok !== true), [], "every concurrent CLI process gets an access token");
-    assert.deepEqual(refused, [], "no process presents a refresh token another process already rotated");
-    assert.ok(issued >= 1);
-    assert.equal(JSON.parse(readFileSync(credentialPath, "utf8")).refresh_token, `refresh-${issued}`, "the newest credential survives");
-    assert.deepEqual(readdirSync(directory), ["cli-refresh.json"], "no lock or temporary file is left behind");
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a credential lock left by a dead process does not block the next command", { timeout: 10_000 }, async () => {
-  const root = mkdtempSync(join(tmpdir(), "companyos-cli-stale-lock-"));
-  const directory = join(root, "Company OS");
-  const credentialPath = join(directory, "cli-refresh.json");
-  const store = new PrivateFileCredentialStore(credentialPath);
-  try {
-    await store.set(JSON.stringify({
-      schema: "hsm.company_os.cli_refresh.v1",
-      console_url: "https://console.example",
-      session_id: "session-1",
-      company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      company_slug: "acme",
-      principal: "companyos-cli-session-1",
-      scopes: ["company_os:tasks"],
-      refresh_token: "refresh-before",
-      refresh_expires_at: "2026-12-25T00:00:00Z",
-    }));
-    const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-    const deadPid = exited.pid;
-    await new Promise((resolve) => exited.once("close", resolve));
-    writeFileSync(`${credentialPath}.lock`, JSON.stringify({ pid: deadPid, nonce: "crashed", acquired_at: new Date().toISOString() }), { mode: 0o600 });
-
-    const auth = new CompanyOsCliAuth({
-      credentialStore: store,
-      browserAuthorization: { authorize: async () => "unused" },
-      fetchImpl: async () => Response.json(rotatedToken("refresh-after", "access-after")),
-    });
-    assert.equal((await auth.access()).accessToken, "access-after");
-    assert.equal(JSON.parse(readFileSync(credentialPath, "utf8")).refresh_token, "refresh-after");
-    assert.deepEqual(readdirSync(directory), ["cli-refresh.json"]);
+    const launcher = processAuth(path, host);
+    const sidecar = processAuth(path, host);
+    const first = await launcher.access();
+    const second = await sidecar.access();
+    assert.equal(second.accessToken, first.accessToken, "the sidecar reuses the launcher's token");
+    assert.equal(host.refreshes, 1, "a second process must not revoke the first one's token");
+    assert.equal(host.activeAccess, first.accessToken);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("a refused refresh keeps a credential that another writer already rotated and uses it", async () => {
+test("a rejected access token is refreshed once and other holders adopt the replacement", async () => {
+  const { root, path } = sharedSessionStore();
+  const host = new FakeCliSessionHost();
+  try {
+    const launcher = processAuth(path, host);
+    const sidecar = processAuth(path, host);
+    const original = (await launcher.access()).accessToken;
+    const replaced = (await sidecar.access({ rejectedAccessToken: original })).accessToken;
+    assert.notEqual(replaced, original);
+    const adopted = (await launcher.access({ rejectedAccessToken: original })).accessToken;
+    assert.equal(adopted, replaced, "the launcher picks up the token the sidecar already refreshed");
+    assert.equal(host.refreshes, 2);
+    assert.equal(host.activeAccess, adopted);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("concurrent refreshes are serialized and never delete the rotated credential", async () => {
+  const { root, path } = sharedSessionStore();
+  const host = new FakeCliSessionHost();
+  host.delayMs = 40;
+  try {
+    const results = await Promise.all([
+      processAuth(path, host).access({ rejectedAccessToken: "access-stale" }),
+      processAuth(path, host).access({ rejectedAccessToken: "access-stale" }),
+      processAuth(path, host).access({ rejectedAccessToken: "access-stale" }),
+    ]);
+    assert.equal(host.refreshes, 1, "later processes reuse the first refresh");
+    assert.deepEqual(new Set(results.map((result) => result.accessToken)), new Set([host.activeAccess]));
+    const stored = JSON.parse(await new PrivateFileCredentialStore(path).get() ?? "{}") as Record<string, unknown>;
+    assert.equal(stored.refresh_token, host.refreshToken, "the user stays signed in");
+    assert.deepEqual(readdirSync(join(root, "Company OS")), ["cli-refresh.json"], "the lock is released");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a stale-refresh 401 keeps a credential another process rotated meanwhile", async () => {
   const store = new MemoryCredentialStore();
-  storedSession(store, { refresh_token: "refresh-stale" });
+  storedSession(store, { refresh_token: "refresh-old" });
+  const rotatedElsewhere = JSON.parse(store.value ?? "{}") as Record<string, unknown>;
+  rotatedElsewhere.refresh_token = "refresh-new";
   const presented: string[] = [];
   const auth = new CompanyOsCliAuth({
     credentialStore: store,
     browserAuthorization: { authorize: async () => "unused" },
     fetchImpl: async (_input, init) => {
-      const token = String(JSON.parse(String(init?.body)).refresh_token);
-      presented.push(token);
-      if (token === "refresh-stale") {
-        // A writer outside this process rotated the credential mid-flight.
-        storedSession(store, { refresh_token: "refresh-rotated-elsewhere" });
-        return Response.json(ENDED_SESSION, { status: 401 });
+      const { refresh_token: refreshToken } = JSON.parse(String(init?.body)) as { refresh_token: string };
+      presented.push(refreshToken);
+      if (refreshToken === "refresh-old") {
+        // A process that does not take the lock rotated the token first.
+        store.value = JSON.stringify(rotatedElsewhere);
+        return Response.json({ error: "invalid, expired, or revoked CLI refresh credential" }, { status: 401 });
       }
-      return Response.json(rotatedToken("refresh-after", "access-after"));
+      return Response.json({
+        token_type: "Bearer", access_token: "access-new", expires_in: 900,
+        refresh_token: "refresh-newer", refresh_expires_at: "2026-12-25T00:00:00Z",
+        session_id: "session-1", company_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        company_slug: "acme", principal: "companyos-cli-session-1", scopes: ["company_os:tasks"],
+      });
     },
   });
 
-  assert.equal((await auth.access()).accessToken, "access-after");
-  assert.deepEqual(presented, ["refresh-stale", "refresh-rotated-elsewhere"]);
-  assert.equal(JSON.parse(store.value ?? "").refresh_token, "refresh-after");
+  assert.equal((await auth.access()).accessToken, "access-new");
+  assert.deepEqual(presented, ["refresh-old", "refresh-new"]);
+  assert.equal(JSON.parse(store.value ?? "{}").refresh_token, "refresh-newer");
 });
 
-test("status keeps a credential that was rotated while its stale token was being checked", async () => {
+test("status keeps a credential rotated while its check was in flight", async () => {
   const store = new MemoryCredentialStore();
-  storedSession(store, { refresh_token: "refresh-stale" });
+  storedSession(store, { refresh_token: "refresh-old" });
+  const rotatedElsewhere = JSON.parse(store.value ?? "{}") as Record<string, unknown>;
+  rotatedElsewhere.refresh_token = "refresh-new";
   const auth = new CompanyOsCliAuth({
     credentialStore: store,
     browserAuthorization: { authorize: async () => "unused" },
     fetchImpl: async (_input, init) => {
-      if (JSON.parse(String(init?.body)).refresh_token === "refresh-stale") {
-        storedSession(store, { refresh_token: "refresh-rotated-elsewhere" });
-        return Response.json(ENDED_SESSION, { status: 401 });
+      const { refresh_token: refreshToken } = JSON.parse(String(init?.body)) as { refresh_token: string };
+      if (refreshToken === "refresh-old") {
+        store.value = JSON.stringify(rotatedElsewhere);
+        return Response.json({ error: "invalid, expired, or revoked CLI refresh credential" }, { status: 401 });
       }
       return Response.json(liveSession);
     },
   });
 
-  const status = await auth.status();
-  assert.equal(status.authenticated, true);
-  assert.equal(JSON.parse(store.value ?? "").refresh_token, "refresh-rotated-elsewhere");
+  assert.equal((await auth.status()).authenticated, true);
+  assert.equal(JSON.parse(store.value ?? "{}").refresh_token, "refresh-new");
 });
+
+test("the refresh lock waits for a live holder in another process and recovers a dead one's lock", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-lock-"));
+  const lockPath = join(root, "refresh.lock");
+  const moduleUrl = new URL("./cli-auth.js", import.meta.url).href;
+  try {
+    const holder = spawn(process.execPath, ["--input-type=module", "-e", `
+      const { withFileLock } = await import(${JSON.stringify(moduleUrl)});
+      await withFileLock(${JSON.stringify(lockPath)}, async () => {
+        process.stdout.write("held\\n");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+    `], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
+    const started = Date.now();
+    await withFileLock(lockPath, async () => {
+      assert.ok(Date.now() - started >= 200, "the lock is exclusive across processes");
+    });
+    await new Promise((resolve) => holder.exitCode === null ? holder.once("exit", resolve) : resolve(undefined));
+
+    const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    await new Promise((resolve) => dead.once("exit", resolve));
+    writeFileSync(lockPath, JSON.stringify({ pid: dead.pid, host: lockHost(), nonce: "x" }), { mode: 0o600 });
+    let ran = false;
+    await withFileLock(lockPath, async () => { ran = true; }, { timeoutMs: 2_000 });
+    assert.equal(ran, true, "a crashed holder's lock is recovered");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a lock taken after waiting is aged from acquisition, not from when the wait began", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-lock-age-"));
+  const lockPath = join(root, "refresh.lock");
+  try {
+    let releaseHolder!: () => void;
+    const holderReleased = new Promise<void>((resolve) => { releaseHolder = resolve; });
+    let holderEntered!: () => void;
+    const holderIn = new Promise<void>((resolve) => { holderEntered = resolve; });
+    const holder = withFileLock(lockPath, async () => { holderEntered(); await holderReleased; });
+    await holderIn;
+    const waiter = withFileLock(lockPath, async () => Date.now() - statSync(lockPath).mtimeMs);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    releaseHolder();
+    await holder;
+    const ageAtAcquisition = await waiter;
+    // A waiter's lock that already looks old is judged stale early by peers,
+    // which then run a second refresh concurrently with this one.
+    assert.ok(ageAtAcquisition < 300, `lock looked ${ageAtAcquisition}ms old the moment it was acquired`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stale-lock recovery never removes a live lock a peer took after the stale verdict", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-cli-lock-race-"));
+  const lockPath = join(root, "refresh.lock");
+  const deadPid = 2_147_483_000;
+  const stale = JSON.stringify({ pid: deadPid, host: lockHost(), nonce: "stale" });
+  const live = JSON.stringify({ pid: process.pid, host: lockHost(), nonce: "live" });
+  writeFileSync(lockPath, stale, { mode: 0o600 });
+  const realKill = process.kill;
+  let peerTookLock = false;
+  // Checking the dead owner's pid is the moment between this waiter's stale
+  // verdict and its recovery. A peer waiter recovers the same stale lock and
+  // takes a fresh one there; ext4 reuses the freed inode number at once, which
+  // rewriting the file in place reproduces deterministically.
+  process.kill = ((pid: number, signal?: string | number) => {
+    if (pid !== deadPid) return realKill.call(process, pid, signal);
+    if (!peerTookLock) {
+      peerTookLock = true;
+      writeFileSync(lockPath, live);
+    }
+    throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+  }) as typeof process.kill;
+  try {
+    let ran = false;
+    await assert.rejects(
+      withFileLock(lockPath, async () => { ran = true; }, { timeoutMs: 300 }),
+      /Timed out waiting for another Company OS CLI process/,
+    );
+    assert.equal(peerTookLock, true, "the race window was exercised");
+    assert.equal(ran, false, "the waiter must not enter while the peer holds the lock");
+    assert.equal(readFileSync(lockPath, "utf8"), live, "the peer's live lock survives");
+    assert.deepEqual(readdirSync(root), ["refresh.lock"], "no tombstone or candidate is left behind");
+  } finally {
+    process.kill = realKill;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function lockHost(): string {
+  return createHash("sha256").update(hostname()).digest("hex").slice(0, 16);
+}

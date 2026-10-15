@@ -859,20 +859,25 @@ pub(crate) async fn at_risk_obligations_tx(
     }))
 }
 
-/// Open a tenant transaction bound to an authenticated company-agent read
-/// principal. A refusal leaves a governance receipt.
+/// Open a tenant transaction bound to an authenticated read principal: a
+/// company agent, or also a device-authorized owner or admin when `crm_read`
+/// (the Console CRM's deal listing). A refusal leaves a governance receipt.
 async fn begin_read<'a>(
     state: &'a ConsoleState,
     company_id: Uuid,
     headers: &HeaderMap,
+    crm_read: bool,
 ) -> Result<Transaction<'a, Postgres>, ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(db_error("external_record_transaction_failed"))?;
-    if let Err(refusal) =
+    let admitted = if crm_read {
+        super::http_ops::require_company_crm_read_principal_tx(&mut tx, company_id, headers).await
+    } else {
         super::http_ops::require_company_read_principal_tx(&mut tx, company_id, headers).await
-    {
+    };
+    if let Err(refusal) = admitted {
         drop(tx);
         super::http_worker::record_governance_refusal(
             state,
@@ -897,7 +902,8 @@ async fn list_external_records(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let filter = list_filter(&query)?;
-    let mut tx = begin_read(&state, company_id, &headers).await?;
+    let crm_read = filter.kind.as_deref() == Some("deal");
+    let mut tx = begin_read(&state, company_id, &headers, crm_read).await?;
     let page = list_external_records_tx(&mut tx, company_id, &filter).await?;
     tx.commit()
         .await
@@ -937,7 +943,7 @@ async fn at_risk_obligations(
         AT_RISK_DEFAULT_LIMIT,
         AT_RISK_MAX_LIMIT,
     )?;
-    let mut tx = begin_read(&state, company_id, &headers).await?;
+    let mut tx = begin_read(&state, company_id, &headers, false).await?;
     let body = at_risk_obligations_tx(&mut tx, company_id, within_days, limit).await?;
     tx.commit()
         .await
@@ -1207,7 +1213,7 @@ mod tests {
 
     // ---- database -------------------------------------------------------
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn upsert_creates_then_updates_and_replays_are_unchanged(pool: PgPool) {
         let h = Harness::new(pool, "extrec-upsert").await;
         let created = h
@@ -1281,7 +1287,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_stale_version_with_different_content_is_refused_with_a_receipt(pool: PgPool) {
         let h = Harness::new(pool, "extrec-stale").await;
         h.put("invoice", "inv-7", 5, json!({"amount": "10.00"}), false)
@@ -1326,7 +1332,7 @@ mod tests {
         assert_eq!(refusals, 2, "each refusal leaves a receipt");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_tombstone_hides_the_record_unless_deleted_rows_are_requested(pool: PgPool) {
         let h = Harness::new(pool, "extrec-tombstone").await;
         h.put("deal", "deal-1", 1, json!({"name": "Big deal"}), false)
@@ -1368,7 +1374,7 @@ mod tests {
         assert_eq!(stale_resurrection.0, StatusCode::CONFLICT);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn keyset_paging_walks_every_live_record_once(pool: PgPool) {
         let h = Harness::new(pool, "extrec-paging").await;
         for index in 0..5 {
@@ -1403,7 +1409,7 @@ mod tests {
         assert_eq!(seen, vec!["case-0", "case-1", "case-2", "case-3", "case-4"]);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn event_stream_versions_follow_writes_and_replay_matches_projection(pool: PgPool) {
         let h = Harness::new(pool, "extrec-events").await;
         let created = h
@@ -1512,7 +1518,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn at_risk_lists_open_obligations_overdue_or_due_soon(pool: PgPool) {
         let h = Harness::new(pool, "extrec-at-risk").await;
         let now = Utc::now();
@@ -1586,7 +1592,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn reads_without_a_principal_are_refused_with_a_receipt(pool: PgPool) {
         let h = Harness::new(pool, "extrec-read-refused").await;
         let (status, _) = list_external_records(

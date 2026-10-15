@@ -158,7 +158,7 @@ fn successor_preparation_reuses_the_exact_fork_preview_gate() {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn checkpoint_binding_is_exact_idempotent_and_append_only(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES($1,'Frame Ops') RETURNING id",
@@ -295,7 +295,7 @@ async fn checkpoint_binding_is_exact_idempotent_and_append_only(pool: sqlx::PgPo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn successor_branch_bind_requires_exact_preparation_receipt(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES($1,'Successor branch') RETURNING id",

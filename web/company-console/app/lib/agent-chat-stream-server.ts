@@ -156,7 +156,6 @@ async function emitExecutionLanePhase(
     profile_id: dispatch.profileId,
     profile_label: dispatch.profileLabel,
     blocked: dispatch.blocked ?? null,
-    prefer_harness_canonical: dispatch.preferHarnessCanonical,
   });
   return dispatch;
 }
@@ -349,14 +348,17 @@ function renderCompanionHistoryBlock(history: CompanionHistory, maxBytes = COMPA
   ].filter(Boolean).join("\n\n");
 }
 
+type CompactContextSection = { name: string; bytes: number; tier: 0 | 1 | 2 };
+type WorkerCompactContext = { bytes: number; sections: CompactContextSection[]; text: string };
+
 function buildWorkerCompactContext(params: {
   history: CompanionHistory;
   compact: {
     compactText: string;
-    sections: Array<{ name: string; bytes: number; tier: 0 | 1 | 2 }>;
+    sections: CompactContextSection[];
   };
   extraSections: Array<{ name: string; text: string }>;
-}) {
+}): WorkerCompactContext {
   const historyText = renderCompanionHistoryBlock(params.history);
   const inputs = [
     { name: "companion_history", text: historyText, tier: 0 as const },

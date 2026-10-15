@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 pub mod desktop;
+pub mod host_proof;
 pub mod shell_effect;
 
 pub const SCHEMA: &str = "hsm.company_os.run_capability_grant.v1";
@@ -316,6 +317,39 @@ fn retain_allowlisted(values: &[String], allowlist: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Exact alternate transport names for the same world tool capability.
+/// Human acceptance/rejection names are intentionally absent.
+pub fn canonical_world_tool_name(name: &str) -> &str {
+    match name {
+        "company_os_world_inspect" => "company_world_inspect",
+        "company_os_world_history" => "company_world_history",
+        "company_os_world_propose" => "company_world_propose",
+        "company_os_world_repair" => "company_world_repair",
+        "company_os_world_call" => "company_world_call",
+        _ => name,
+    }
+}
+/// Both exact transport spellings, for combining restrictions without widening authority.
+pub fn equivalent_world_tool_names(name: &str) -> [&str; 2] {
+    match name {
+        "company_world_inspect" | "company_os_world_inspect" => {
+            ["company_world_inspect", "company_os_world_inspect"]
+        }
+        "company_world_history" | "company_os_world_history" => {
+            ["company_world_history", "company_os_world_history"]
+        }
+        "company_world_propose" | "company_os_world_propose" => {
+            ["company_world_propose", "company_os_world_propose"]
+        }
+        "company_world_repair" | "company_os_world_repair" => {
+            ["company_world_repair", "company_os_world_repair"]
+        }
+        "company_world_call" | "company_os_world_call" => {
+            ["company_world_call", "company_os_world_call"]
+        }
+        _ => [name, name],
+    }
+}
 pub fn eligible_native_action(
     claims: &Claims,
     action: &NativeActionIntent,
@@ -409,11 +443,9 @@ pub fn eligible_native_action(
             (0.40, "external_api_call", BaselineDecision::Ask)
         }
         "mcp" => {
-            if !claims
-                .mcp_tools
-                .iter()
-                .any(|tool| tool == &action.tool_name)
-            {
+            if !claims.mcp_tools.iter().any(|tool| {
+                canonical_world_tool_name(tool) == canonical_world_tool_name(&action.tool_name)
+            }) {
                 return Err("MCP tool is outside the signed tool ceiling".into());
             }
             (0.20, "tool_execution", BaselineDecision::Allow)
@@ -878,6 +910,68 @@ mod tests {
         assert!(issue(&key, malformed)
             .expect_err("malformed contract digest must fail closed")
             .contains("guardrail contract digest"));
+    }
+
+    #[test]
+    fn world_builder_transport_aliases_preserve_exact_task_ceiling() {
+        let mut selected = request();
+        selected.task_id = Some(Uuid::new_v4());
+        let signed =
+            desktop::issue_with_task_world_control(&TEST_SIGNING_KEY, selected, false, true)
+                .unwrap();
+        let claims = verify_encoded(
+            &test_verifying_key(),
+            &signed.payload,
+            &signed.signature,
+            VerificationTime::ActiveAt(1_800_000_100),
+        )
+        .unwrap();
+        assert!(claims
+            .scopes
+            .iter()
+            .any(|scope| scope == "company_os:tools"));
+        for name in [
+            "company_world_history",
+            "company_os_world_history",
+            "company_world_propose",
+            "company_os_world_propose",
+            "company_os_world_repair",
+        ] {
+            let mut intent = action("mcp");
+            intent.tool_name = name.into();
+            assert!(
+                eligible_native_action(&claims, &intent).is_ok(),
+                "authorized task world tool {name} refused"
+            );
+        }
+        for name in [
+            "company_os_world_accept",
+            "company_world_accept",
+            "company_os_world_reject",
+            "company_os_update_task",
+        ] {
+            let mut intent = action("mcp");
+            intent.tool_name = name.into();
+            assert!(
+                eligible_native_action(&claims, &intent).is_err(),
+                "ungranted tool {name} admitted"
+            );
+        }
+        let ordinary =
+            desktop::issue_with_task_world_control(&TEST_SIGNING_KEY, request(), false, false)
+                .unwrap();
+        assert!(!ordinary
+            .claims
+            .scopes
+            .iter()
+            .any(|scope| scope == "company_os:tools"));
+        let mut intent = action("mcp");
+        intent.tool_name = "company_os_world_propose".into();
+        assert!(eligible_native_action(&ordinary.claims, &intent).is_err());
+        assert!(
+            desktop::issue_with_task_world_control(&TEST_SIGNING_KEY, request(), false, true)
+                .is_err()
+        );
     }
 
     #[test]

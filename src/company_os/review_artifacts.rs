@@ -908,7 +908,8 @@ async fn revise_review_artifact_annotation_http(
         artifact_annotation_error(
             if message.contains("does not own") {
                 StatusCode::FORBIDDEN
-            } else if message.contains("submitted")
+            } else if message.contains("reconciliation required")
+                || message.contains("submitted")
                 || message.contains("delivered")
                 || message.contains("state before")
             {
@@ -1557,7 +1558,7 @@ mod tests {
     /// grantor never held owner/admin authority. The worker grantee has no
     /// standing of its own, so the delegation is its only route through the
     /// gate, which runs before any artifact lookup.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_delegation_from_a_model_backed_admin_cannot_read_review_artifacts(pool: PgPool) {
         let company_id = Uuid::new_v4();
         sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,$2)")
@@ -1674,7 +1675,7 @@ mod tests {
         assert_eq!(cleared.status(), StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn completed_publication_records_idempotent_tenant_scoped_artifact(pool: PgPool) {
         let base = fixture();
         let company_id = base.company_id;
@@ -2091,8 +2092,7 @@ mod tests {
             "start_line": 1,
             "end_line": 1,
             "comment": "Rotate sk_live_1234567890abcdefghijklmnop before merging.",
-            "author_idempotency_key": "artifact-author-1",
-            "submission_idempotency_key": "artifact-submit-1"
+            "author_idempotency_key": "artifact-author-1"
         });
         // `create/deliver/acknowledge annotation` take
         // `Extension<VerifiedMutationAdmission>`, which production supplies
@@ -2145,7 +2145,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stored.1, first);
-        assert_eq!(stored.2, "submitted");
+        assert_eq!(stored.2, "draft");
         let annotation_id = stored.0;
 
         let replay = router()
@@ -2202,6 +2202,36 @@ mod tests {
         let stored_comment = listed_annotations[0]["comment"].as_str().unwrap();
         assert!(stored_comment.contains("[redacted]"));
         assert!(!stored_comment.contains("sk_live_"));
+
+        let submitted = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: principal.to_string(),
+                    platform_authority: false,
+                },
+            ))
+            .with_state(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("{annotation_uri}/{annotation_id}/submit"))
+                    .header("content-type", "application/json")
+                    .header(
+                        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        &principal_token,
+                    )
+                    .body(Body::from(
+                        json!({
+                            "submission_idempotency_key": "artifact-submit-1"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(submitted.status(), StatusCode::OK);
 
         let delivery_uri = format!("{annotation_uri}/{annotation_id}/delivery");
         let delivery_request = json!({
@@ -2430,6 +2460,13 @@ mod tests {
             "acknowledged"
         );
         let acknowledged_replay = router()
+            .layer(Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: recipient.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -2503,6 +2540,13 @@ mod tests {
         assert_eq!(recipient_ack_count, 1);
 
         let deletion_side = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: principal.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -2520,8 +2564,7 @@ mod tests {
                             "start_line": 1,
                             "end_line": 1,
                             "comment": "must fail closed",
-                            "author_idempotency_key": "artifact-author-deletion",
-                            "submission_idempotency_key": "artifact-submit-deletion"
+                            "author_idempotency_key": "artifact-author-deletion"
                         })
                         .to_string(),
                     ))
@@ -2605,6 +2648,13 @@ mod tests {
             .unwrap();
         tx.commit().await.unwrap();
         let revoked_annotation = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: principal.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state)
             .oneshot(
                 Request::builder()
@@ -2622,8 +2672,7 @@ mod tests {
                             "start_line": 1,
                             "end_line": 1,
                             "comment": "must reconcile",
-                            "author_idempotency_key": "artifact-author-revoked",
-                            "submission_idempotency_key": "artifact-submit-revoked"
+                            "author_idempotency_key": "artifact-author-revoked"
                         })
                         .to_string(),
                     ))
@@ -2673,7 +2722,7 @@ mod tests {
     /// holds no delegation and would otherwise pass on role alone. The
     /// authorization check runs before any artifact lookup, so no seeded
     /// artifact is needed to exercise it.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_read_review_artifacts(pool: PgPool) {
         let company_id = Uuid::new_v4();
         sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,$2)")

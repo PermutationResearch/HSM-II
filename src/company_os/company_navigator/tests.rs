@@ -105,12 +105,22 @@ async fn human_task_actor(pool: &PgPool, company_id: Uuid, name: &str, role: &st
         pool, company_id, name, role,
     )
     .await;
+    // Match the principal name issued by the production human-token function.
+    let actor = format!("human-membership:{}", authority.membership_id);
+    let token_id =
+        Uuid::parse_str(authority.governance["principal_token_id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE company_principal_tokens SET principal=$2 WHERE id=$1")
+        .bind(token_id)
+        .bind(&actor)
+        .execute(pool)
+        .await
+        .expect("bind the canonical human membership principal");
     Actor {
-        name: authority.actor,
+        name: actor.clone(),
         token: authority.principal_token,
         admission: VerifiedMutationAdmission {
             company_id,
-            actor: name.to_owned(),
+            actor,
             platform_authority: false,
         },
     }
@@ -198,7 +208,7 @@ async fn task_count(pool: &PgPool, company_id: Uuid) -> i64 {
         .unwrap()
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn catalogue_and_explain_require_a_read_principal(pool: PgPool) {
     let company_id = company(&pool, "navigator-catalogue").await;
     let (_, token) = principal(&pool, company_id, "reader", "owner").await;
@@ -254,11 +264,12 @@ async fn catalogue_and_explain_require_a_read_principal(pool: PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: PgPool) {
     let company_id = company(&pool, "navigator-lifecycle").await;
-    let planner = task_actor(&pool, company_id, "planner", "agent").await;
+    let planner = human_task_actor(&pool, company_id, "planner", "owner").await;
     let approver = human_task_actor(&pool, company_id, "approver", "owner").await;
+    let (_, reader_token) = principal(&pool, company_id, "lifecycle-reader", "agent").await;
     let app = app(&pool);
     let base = base(company_id);
 
@@ -356,6 +367,22 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
         denied["error"],
         "navigator_action_approval_separation_required"
     );
+    let separation_receipt: String = sqlx::query_scalar(
+        "SELECT payload->>'reason' FROM governance_events WHERE company_id=$1 AND action='navigator_action_approval_refused' AND subject_id=$2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(&action_id)
+    .fetch_one(&pool)
+    .await
+    .expect("self-approval separation refusal receipt");
+    assert_eq!(
+        separation_receipt,
+        "navigator_action_approval_separation_required"
+    );
+    assert!(!receipt_actions(&pool, company_id)
+        .await
+        .iter()
+        .any(|action| action == super::RECEIPT_APPROVED));
 
     let (status, approved) = post(
         &app,
@@ -410,7 +437,7 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
         .unwrap()
         .starts_with("track task #"));
 
-    let (status, fetched) = get(&app, &format!("{base}/actions/{action_id}"), &planner.token).await;
+    let (status, fetched) = get(&app, &format!("{base}/actions/{action_id}"), &reader_token).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(fetched["status"], "verified");
     assert_eq!(fetched["receipt_ids"].as_array().unwrap().len(), 5);
@@ -448,7 +475,7 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
     let (status, context) = get(
         &app,
         &format!("{base}/context?ref=property:velora-12"),
-        &planner.token,
+        &reader_token,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{context}");
@@ -460,7 +487,7 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
     let (status, context) = get(
         &app,
         &format!("{base}/context?ref=task:{task_id}"),
-        &planner.token,
+        &reader_token,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{context}");
@@ -472,7 +499,7 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
         .any(|r| r == "property:velora-12"));
     assert_eq!(context["related"]["actions"][0]["action_id"], action_id);
 
-    let (status, list) = get(&app, &format!("{base}/actions"), &planner.token).await;
+    let (status, list) = get(&app, &format!("{base}/actions"), &reader_token).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list["summary"]["count"], 1);
     assert_eq!(list["summary"]["executed"], 1);
@@ -481,7 +508,7 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
     let (status, radar) = get(
         &app,
         &format!("/api/company/companies/{company_id}/intelligence/outcome-radar"),
-        &planner.token,
+        &reader_token,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{radar}");
@@ -492,7 +519,7 @@ async fn full_lifecycle_creates_one_task_with_receipts_and_context_joins(pool: P
         .all(|o| !o["id"].as_str().unwrap().starts_with("navigator:")));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approved_action_surfaces_in_radar_and_accept_executes_once(pool: PgPool) {
     let company_id = company(&pool, "navigator-radar").await;
     let planner = task_actor(&pool, company_id, "radar-planner", "agent").await;
@@ -549,7 +576,7 @@ async fn approved_action_surfaces_in_radar_and_accept_executes_once(pool: PgPool
     let (status, decided) = post(
         &app,
         &format!("{radar_uri}/{radar_id}/decision"),
-        &planner,
+        &approver,
         json!({"decision":"accept"}),
     )
     .await;
@@ -584,7 +611,7 @@ async fn approved_action_surfaces_in_radar_and_accept_executes_once(pool: PgPool
 /// Review finding AG-3: `role` on a model-backed agent is a job title, not
 /// authority. A model-backed admin is refused, and a plain agent token remains
 /// ineligible even when its adapter is detached; an active owner human can approve.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_model_backed_admin_cannot_approve_navigator_action(pool: PgPool) {
     let company_id = company(&pool, "navigator-ag3-approve").await;
     let planner = task_actor(&pool, company_id, "ag3-planner", "agent").await;
@@ -655,10 +682,11 @@ async fn a_model_backed_admin_cannot_approve_navigator_action(pool: PgPool) {
     assert_eq!(approved["status"], "approved");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn capability_gaps_deduplicate_and_become_radar_work(pool: PgPool) {
     let company_id = company(&pool, "navigator-gaps").await;
     let agent = task_actor(&pool, company_id, "gap-agent", "agent").await;
+    let approver = human_task_actor(&pool, company_id, "gap-approver", "owner").await;
     let app = app(&pool);
     let base = base(company_id);
 
@@ -766,7 +794,7 @@ async fn capability_gaps_deduplicate_and_become_radar_work(pool: PgPool) {
     let (status, decided) = post(
         &app,
         &format!("{radar_uri}/{radar_id}/decision"),
-        &agent,
+        &approver,
         json!({"decision":"accept"}),
     )
     .await;
@@ -784,7 +812,7 @@ async fn capability_gaps_deduplicate_and_become_radar_work(pool: PgPool) {
     assert_eq!(coverage["capability_gaps"]["open"], 1);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn safe_mode_blocks_planning_without_writing_receipts(pool: PgPool) {
     let company_id = company(&pool, "navigator-safe-mode").await;
     let agent = task_actor(&pool, company_id, "safe-agent", "agent").await;
@@ -859,7 +887,7 @@ async fn safe_mode_blocks_planning_without_writing_receipts(pool: PgPool) {
     assert_eq!(lease["readiness"]["status"], "blocked_safe_mode");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn context_resolves_clients_by_alias_and_joins_requests_and_mail(pool: PgPool) {
     let company_id = company(&pool, "navigator-context").await;
     let (_, token) = principal(&pool, company_id, "context-reader", "owner").await;

@@ -64,7 +64,15 @@ pub(crate) fn required_capability_refs(value: &Value) -> Vec<RequiredCapabilityR
         if matches!(role.as_str(), "optional" | "advisory" | "related") {
             continue;
         }
-        if !matches!(kind.as_str(), "skill" | "tool" | "agent" | "sop" | "pack") {
+        // "ticket" | "mode" | "label" are the non-capability kinds in
+        // http_tasks::normalize_capability_refs's write-time whitelist
+        // (skill|sop|tool|pack|agent|ticket|mode|label); this module never
+        // gates them, so they are dropped here by design. Anything outside
+        // that whole eight-kind vocabulary is a malformed or typo'd kind
+        // (e.g. "skills") and must not be silently dropped the same way:
+        // it falls through so `capability_exists`'s fail-closed default
+        // refuses the claim instead of the requirement vanishing unnoticed.
+        if matches!(kind.as_str(), "ticket" | "mode" | "label") {
             continue;
         }
         refs.insert((kind, reference.to_ascii_lowercase()));
@@ -133,8 +141,23 @@ async fn capability_exists(
             .fetch_one(&mut *connection)
             .await
         }
+        "workflow_definition" => {
+            sqlx::query_scalar(
+                r#"SELECT EXISTS(SELECT 1 FROM company_workflow_definitions definition
+                    WHERE definition.company_id=$1 AND lower(definition.slug)=lower($2)
+                      AND definition.archived_at IS NULL
+                      AND EXISTS(SELECT 1 FROM company_workflow_definition_versions version
+                          WHERE version.company_id=definition.company_id
+                            AND version.definition_id=definition.id))"#,
+            ).bind(company_id).bind(&capability.reference).fetch_one(&mut *connection).await
+        }
         "pack" => Ok(is_builtin_pack_reference(&capability.reference)),
-        _ => Ok(true),
+        // Reached for a kind outside the supported vocabulary that
+        // `required_capability_refs` recognizes (the kinds handled above,
+        // plus "ticket"/"mode"/"label" filtered out before this point) —
+        // i.e. a malformed or typo'd kind. Fail closed: it is unresolved,
+        // not silently resolved, so the claim gate refuses it.
+        _ => Ok(false),
     }
 }
 
@@ -233,7 +256,7 @@ mod tests {
         assert!(!is_builtin_pack_reference("invented_pack"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn resolves_company_catalogs_and_reports_missing_required_refs(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('capability-integrity','Capability Integrity') RETURNING id",
@@ -281,5 +304,76 @@ mod tests {
             "refused_unresolved_required_capability"
         );
         assert_eq!(missing["requirements"][0]["status"], "missing");
+    }
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn archived_workflow_definition_is_not_an_executable_capability(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) \
+         VALUES('capability-workflow-archive','Capability Workflow Archive') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed workflow capability company");
+        let definition_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_workflow_definitions(company_id,slug,created_by) \
+         VALUES($1,'deploy-reviewed','test') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed workflow definition");
+        sqlx::query(
+            r#"INSERT INTO company_workflow_definition_versions(
+               company_id,definition_id,version,source_text,source_hash,
+               definition_hash,compiled_ir,created_by
+           ) VALUES(
+               $1,$2,1,'source',
+               'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+               'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+               $3,'test'
+           )"#,
+        )
+        .bind(company_id)
+        .bind(definition_id)
+        .bind(sqlx::types::Json(json!({
+            "schema": "hsm.company_os.workflow_definition.v2",
+            "name": "deploy-reviewed",
+            "version": 1,
+            "root": {"kind": "task", "id": "work"},
+        })))
+        .execute(&pool)
+        .await
+        .expect("seed workflow definition version");
+
+        let required = json!([{
+            "kind": "workflow_definition",
+            "ref": "deploy-reviewed",
+            "required": true,
+        }]);
+        let active = required_capability_resolution(&pool, company_id, &required)
+            .await
+            .expect("resolve active workflow definition");
+        assert_eq!(active["admission"], "eligible");
+        assert_eq!(active["requirements"][0]["status"], "verified");
+
+        sqlx::query(
+            "UPDATE company_workflow_definitions \
+         SET archived_at=clock_timestamp(),archived_by='test' \
+         WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(definition_id)
+        .execute(&pool)
+        .await
+        .expect("archive workflow definition");
+
+        let archived = required_capability_resolution(&pool, company_id, &required)
+            .await
+            .expect("resolve archived workflow definition");
+        assert_eq!(
+            archived["admission"],
+            "refused_unresolved_required_capability"
+        );
+        assert_eq!(archived["requirements"][0]["status"], "missing");
     }
 }

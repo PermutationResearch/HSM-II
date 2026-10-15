@@ -1060,7 +1060,7 @@ mod tests {
         snapshot
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn live_report_is_tenant_scoped_exact_and_read_only(pool: PgPool) {
         let (company_id, task_id, state) = company_task(&pool, "shadow-eval-tenant-a").await;
         let (other_company_id, other_task_id, other_state) =

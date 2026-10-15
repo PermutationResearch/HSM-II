@@ -16,6 +16,7 @@ Track repeated mistakes and the guardrails that prevent them.
 - **Preventive rule:**
 - **Applied in files/areas:**
 - **Verification that rule worked:**
+- **Source bead:** `bead:<id>@<fingerprint>` from `node scripts/bead-cite.mjs cite <id>`, when a Bead drove the lesson. `node scripts/bead-cite.mjs check` flags it once that Bead is reworded or reopened.
 
 ## Active Rules
 
@@ -44,7 +45,7 @@ Track repeated mistakes and the guardrails that prevent them.
 - **Root cause:** A conservative full Rust test-build guard was presented as a prerequisite for all work; an additional blanket 128 MiB floor then stopped tiny no-build fixes.
 - **Preventive rule:** Separate compilation, source edits, no-emit checks and temporary-fixture tests. Inspect each operation's actual disk use and maintain a task-specific reserve; do not bypass a build guard merely to run a large build, or turn that guard into a universal work blocker.
 - **Applied in files/areas:** `docs/plans/2026-09-08-omp2-execution-contracts.md`; resumed runner fixes use a 5 MiB new-data budget and 64 MiB reserve, with no compilation or downloads.
-- **Verification:** The current wrapper was inspected: its 24 GiB check is inside the `test` branch. The resumed reporter verification command is `node --test scripts/company-os-execution-contracts.test.mjs`; its new results must be recorded separately, not inferred from this rule.
+- **Verification:** The wrapper was inspected: its 24 GiB check was then inside the `test` branch (since replaced, see the 2026-09-03 root test link lesson). The resumed reporter verification command is `node --test scripts/company-os-execution-contracts.test.mjs`; its new results must be recorded separately, not inferred from this rule.
 
 ## 2026-09-03 — Opening the desktop is not build verification
 
@@ -722,12 +723,14 @@ a held drag beyond the visible window edge against a long rendered response.
   observed host-wide resource pressure and a crash. A persistent heap leak is
   not established by this evidence—the unsafe operation is the oversized test
   link under constrained resources.
-- Guardrail: `scripts/cargo-reliable.sh` now treats every `test` invocation as
-  resource-sensitive: one Cargo job, no incremental/debug test artifacts, the
-  existing macOS low-memory linker wrapper, and a 24 GiB free-space floor. It
-  exits before Cargo starts the link unless the operator explicitly sets
-  `HSM_CARGO_ALLOW_LOW_DISK_TEST=1`.
-- Verification: the shell syntax check passed; both a forced-risk probe and the
+- Guardrail: run root tests only through `scripts/cargo-reliable.sh`. Every
+  `test` gets one Cargo job, no incremental or debug artifacts, and the macOS
+  low-memory linker wrapper. Every compiling command refuses below
+  `HSM_CARGO_MIN_FREE_KIB` free (default 1.5 GiB) on the target volume, the
+  checkout's volume, and `/`. The original 24 GiB pre-test refusal and its
+  `HSM_CARGO_ALLOW_LOW_DISK_TEST` override were replaced on 2026-10-03
+  (cc9bccf64).
+- Verification (of the 2026-09-03 version): the shell syntax check passed; both a forced-risk probe and the
   real low-space `cargo test --lib --no-run` exited 78 before invoking Cargo;
   no target files were open, and `cargo clean` removed only 7.4 GiB of
   rebuildable `./target` artifacts. The full root test suite was not rerun.
@@ -1273,6 +1276,61 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** `tern plugin types /private/tmp/tern-sdk-probe`,
   `omp --version`, and `tern capture BLOCK --surfaces`; OMP's
   `PI_TUI_TSP_RECORD` captures frame verbs for the live probe.
+
+## 2026-10-07 — A bare "error sending request for url" is two server defects, not one client blip
+
+- **Evidence:** the desktop showed `harness protocol error: Company OS run
+  admission failed: error sending request for url (http://127.0.0.1:3847/.../agent-runs)`.
+  The same raw error was logged on 2026-09-01 as a launch race (UI up ~10 s
+  before the launcher restored `hsm_console`) and left unfixed. A standalone
+  axum 0.7.9 / reqwest 0.12.28 probe reproduces the exact text two ways: a
+  handler panic (hyper drops the socket) and a port nobody is listening on.
+  `hsm_console` bound its port only after pools, migrations and worker
+  startup, and the console stack had no panic catcher.
+- **Guardrail:** bind the console listener before slow startup so early
+  connections queue in the kernel backlog, and keep `CatchPanicLayer` in
+  `compose_console` so a panic is an HTTP 500 (`code=handler_panicked`), never
+  a dropped connection. The same bare text also covers the desktop's 8 s
+  client timeout ("operation timed out" in the chain); since `verify()` already
+  waits out startup, a slow admission is the likeliest live cause. The desktop
+  (`external/company-os-desktop`, `crates/harness/src/admission_retry.rs`) now
+  resends the identical idempotent admission after a health probe and prints
+  the error source chain by walking `source()`. On a raw `reqwest::Error`,
+  `{e:#}` prints only "error sending request for url (...)".
+- **Verification:** `bash scripts/cargo-reliable.sh check --bin hsm_console --lib`
+  passes. `console::handler_panic_tests` is the regression test, but in the
+  15 GiB cloud container both `cargo test --lib` and `cargo check --lib --tests`
+  were SIGKILLed on the root crate, so it has not compiled or run there yet. The
+  standalone probe showed the transport error without the layer and HTTP 500
+  with it, and a request sent before `serve` started got 200 once serving began.
+
+## 2026-10-13 — ADD COLUMN on a whole-row-snapshot ledger table needs a rebase in the same change
+
+- **Evidence:** `20260927010000` added `embedding_space`, `embedding_surface`
+  and `embedding_source_digest` to `company_memory_entries_stored`, whose
+  ledger stores `to_jsonb(row)` snapshots. On the operating database all 707
+  live rows (30 companies, last events 2026-08-14..09-22) then differed from
+  their last event by exactly those three NULL keys, and in a rolled-back
+  transaction an UPDATE and a DELETE of such a row both failed with "memory
+  entry projection drift: event version 1". The Postgres log since 09-18
+  showed no runtime hit yet, so it was latent. This is the third occurrence,
+  after companies (`20260823030000` → `20260904080000`) and runs
+  (`20260901020000` → `20260905020000`). Fixed by
+  `20261013120000__memory_entry_ledger_rebase_after_embedding_identity_columns.sql`.
+- **Guardrail:** a migration that adds, drops or retypes a column on a
+  ledgered projection (`companies`, `agent_runs_stored`,
+  `company_memory_entries_stored`, `memory_edges`, or any table with a
+  `*_append_transition` trigger) must append rebase events in the same
+  migration, scoped to the drift that column caused, followed by a fail-closed
+  guard. Empty test databases never exercise this path, so the test must seed
+  rows before the column change: `tests/memory_entry_ledger_embedding_rebase.rs`
+  stages the migration chain to do that. Probe the live DB as
+  `hsm_company_migration_owner` (the read-only and app roles hit RLS), with
+  `TimeZone=UTC`.
+- **Verification:** under `SET ROLE hsm_company_migration_owner; SET
+  TimeZone='UTC'`, `SELECT count(*) FILTER (WHERE d.has_drift) FROM companies c
+  CROSS JOIN LATERAL company_memory_entry_projection_drift(c.id) d` returns 0.
+
 # Video Studio tool integration (2026-10-08)
 
 - User correction: EffectCraft belongs embedded in the Company OS panel; an external link and handoff did not satisfy the request. When integrating an editor, inspect its web distribution and iframe support before settling for links. This implementation pins and checksum-verifies EffectCraft 0.4.0 and serves it under the console's vendor path. Verify with `npm --prefix web/company-console run test:openvid` and load the editor from `/workspace/openvid` in an authenticated browser.

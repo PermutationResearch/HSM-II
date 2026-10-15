@@ -200,13 +200,46 @@ impl OutcomeInferenceEngine {
     ) {
         let mut pending = self.pending.write().await;
         let tasks = pending.entry(tenant_id.to_string()).or_default();
+        let submitted_at = Utc::now();
+
+        // Reuse and same-domain activity are evidence about earlier tasks, not
+        // about the task being submitted now. Attribute each new submission to
+        // matching unresolved tasks while their signal window is still open.
+        for task in tasks.iter_mut() {
+            if task.explicit_outcome.is_some()
+                || task.task_id == task_id
+                || !self.in_signal_window(task.submitted_at, submitted_at)
+            {
+                continue;
+            }
+
+            let kind = if task.assigned_role == assigned_role {
+                Some(SignalKind::SameRoleReuse)
+            } else if task.domain.as_deref().zip(domain.as_deref()).is_some_and(
+                |(previous, current)| previous.eq_ignore_ascii_case(current),
+            ) {
+                // Prefer one signal per submission so matching both role and
+                // domain does not dilute the positive score with a duplicate
+                // correlated signal.
+                Some(SignalKind::DomainActivity)
+            } else {
+                None
+            };
+
+            if let Some(kind) = kind {
+                task.signals.push(BehavioralSignal {
+                    kind,
+                    timestamp: submitted_at,
+                });
+            }
+        }
 
         tasks.push(PendingTask {
             task_id,
             description,
             assigned_role,
             domain,
-            submitted_at: Utc::now(),
+            submitted_at,
             signals: Vec::new(),
             explicit_outcome: None,
         });

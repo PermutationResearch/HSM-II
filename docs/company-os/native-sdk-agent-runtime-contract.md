@@ -1,22 +1,18 @@
 # Native SDK, Agent Definitions, Sessions, and Events
 
-Company OS owns these contracts natively. OpenHands-style architecture is useful comparison material, but the default product path is HSM-II Company OS: Postgres ledger, native ReAct worker, Company OS tools, typed artifacts, and run execution events.
+The default product path is HSM-II Company OS: Postgres ledger, native ReAct worker, Company OS tools, typed artifacts, and run execution events. This document also records proposed SDK and markdown-agent formats that are not wired into that path.
 
 ## Native Company OS SDK
 
-`company-os-sdk/` is the public client surface for operators, external apps, and company-specific tools.
+The `company-os-sdk/` package is not present in this checkout. Native SDK clients and their OpenAPI description are not implemented here.
 
-- TypeScript: `CompanyOSClient`, `parseAgentDefinitionMarkdown`, `createAgentFromDefinition`, `listRunEvents`, `appendRunEvent`.
-- Python: `CompanyOSClient`, `parse_agent_definition_markdown`, `create_agent_from_definition`, `list_run_events`, `append_run_event`.
-- OpenAPI: `company-os-sdk/openapi/company-os.openapi.yaml`.
-
-The SDK should stay boring: authenticated HTTP client methods, typed event access, examples, and no hidden harness dependency.
+A future SDK would need authenticated HTTP methods, typed event access, examples, and a maintained API description.
 
 ## Markdown Agent Definitions
 
 Schema: `schemas/company_os_agent_definition.v1.json`.
 
-Agent definitions are markdown files with YAML frontmatter for routing/tool contracts and a markdown body for operating instructions.
+The proposed format uses YAML frontmatter for routing/tool declarations and a markdown body for instructions.
 
 ```md
 ---
@@ -48,7 +44,7 @@ runtime:
 Produce evidence-backed finance decisions with a clear DRI and next operator decision.
 ```
 
-Rust parser: `src/company_os/agent_definitions.rs`.
+The schema is retained as a proposed format. No Company OS runtime loader consumes markdown agent definitions.
 
 ## Ephemeral Workspace Sessions
 

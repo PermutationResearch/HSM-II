@@ -7,7 +7,7 @@
 use axum::{
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -514,7 +514,12 @@ async fn migrate_agent(
     .bind(company_id)
     .execute(&mut *tx)
     .await
-    .ok();
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     let agent_id: Uuid = updated.get("id");
     emit_governance_receipt_tx(
         &mut tx,
@@ -604,7 +609,7 @@ async fn verify_adapter(
     let verification = json!({
         "diagnostics": diagnostics,
         "migrated_agent_id": migrated_agent_id,
-        "registered": true,
+        "registered": migrated_agent_id.is_some(),
         "verified": diagnostics.status != "fail",
         "receipt": RECEIPT_INSTALL_VERIFY
     });
@@ -1019,7 +1024,7 @@ async fn list_squads(
                       a.name AS agent_name, a.role AS agent_role, a.title AS agent_title
                FROM company_agent_squad_members m
                LEFT JOIN company_agents a ON a.id = m.member_agent_id AND a.company_id = m.company_id
-               WHERE m.company_id = $1 AND m.squad_id = $2
+               WHERE m.company_id = $1 AND m.squad_id = $2 AND m.status = 'active'
                ORDER BY m.routing_weight DESC, m.created_at ASC"#,
         )
         .bind(company_id)
@@ -1286,6 +1291,294 @@ async fn add_squad_member(
     })))
 }
 
+const RECEIPT_SQUAD_UPDATED: &str = "squad_updated";
+const RECEIPT_SQUAD_MEMBER_REMOVED: &str = "squad_member_removed";
+const SQUAD_STATUSES: [&str; 3] = ["active", "paused", "disabled"];
+
+/// Distinguishes an absent field (`None`) from an explicit JSON `null`
+/// (`Some(None)`), so a PATCH can clear a nullable column.
+fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
+struct SquadUpdateBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    /// A UUID sets the leader; JSON `null` clears it; absent leaves it.
+    #[serde(default, alias = "leaderAgentId", deserialize_with = "present_or_null")]
+    leader_agent_id: Option<Option<Uuid>>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+fn squad_api_error(status: StatusCode, error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "error": error.to_string() })))
+}
+
+/// Attribute the squad / squad-member event the projection trigger appends.
+async fn set_squad_event_context_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    aggregate_kind: &str,
+    actor: &str,
+    reason: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    sqlx::query("SELECT set_config($1,$3,true), set_config($2,$4,true)")
+        .bind(format!("hsm.{aggregate_kind}_event_actor"))
+        .bind(format!("hsm.{aggregate_kind}_event_reason"))
+        .bind(actor)
+        .bind(reason)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+        .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
+}
+
+/// Edit a squad (Zeron "team"). The slug is the squad's stable identity and
+/// is never changed here.
+async fn update_squad(
+    State(st): State<ConsoleState>,
+    Path((company_id, squad_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<SquadUpdateBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    if body.name.is_none()
+        && body.description.is_none()
+        && body.leader_agent_id.is_none()
+        && body.status.is_none()
+    {
+        return Err(squad_api_error(
+            StatusCode::BAD_REQUEST,
+            "squad_update_empty",
+        ));
+    }
+    let name = body
+        .name
+        .as_deref()
+        .map(|name| clean_required(name, "name"))
+        .transpose()?;
+    let status = match body.status.as_deref().map(str::trim) {
+        Some(status) if !SQUAD_STATUSES.contains(&status) => {
+            return Err(squad_api_error(
+                StatusCode::BAD_REQUEST,
+                "squad_status_invalid",
+            ));
+        }
+        other => other.map(str::to_string),
+    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let squad_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agent_squads WHERE id = $1 AND company_id = $2)",
+    )
+    .bind(squad_id)
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !squad_exists {
+        return Err(squad_api_error(StatusCode::NOT_FOUND, "squad not found"));
+    }
+    if let Some(Some(leader_id)) = body.leader_agent_id {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(leader_id)
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !exists {
+            return Err(squad_api_error(
+                StatusCode::BAD_REQUEST,
+                "leader_agent_id does not belong to this company",
+            ));
+        }
+    }
+    set_squad_event_context_tx(&mut tx, "agent_squad", &actor, "squad updated").await?;
+    let row = sqlx::query(
+        r#"UPDATE company_agent_squads
+              SET name = COALESCE($3, name),
+                  description = COALESCE($4, description),
+                  leader_agent_id = CASE WHEN $5 THEN $6 ELSE leader_agent_id END,
+                  status = COALESCE($7, status),
+                  updated_at = now()
+            WHERE id = $1 AND company_id = $2
+        RETURNING id, slug, name, description, leader_agent_id, status"#,
+    )
+    .bind(squad_id)
+    .bind(company_id)
+    .bind(name.as_deref())
+    .bind(body.description.as_deref())
+    .bind(body.leader_agent_id.is_some())
+    .bind(body.leader_agent_id.flatten())
+    .bind(status.as_deref())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let squad = json!({
+        "id": row.get::<Uuid, _>("id"),
+        "slug": row.get::<String, _>("slug"),
+        "name": row.get::<String, _>("name"),
+        "description": row.get::<String, _>("description"),
+        "leader_agent_id": row.get::<Option<Uuid>, _>("leader_agent_id"),
+        "status": row.get::<String, _>("status"),
+    });
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        RECEIPT_SQUAD_UPDATED,
+        "squad",
+        &squad_id.to_string(),
+        json!({
+            "squad_id": squad_id,
+            "name": name,
+            "description_changed": body.description.is_some(),
+            "leader_changed": body.leader_agent_id.is_some(),
+            "leader_agent_id": body.leader_agent_id.flatten(),
+            "status": status,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({ "squad": squad, "receipt": RECEIPT_SQUAD_UPDATED }),
+    ))
+}
+
+/// Soft-remove a squad member: the row is kept with `status='disabled'` so
+/// routing history stays explainable. Re-adding through `add_squad_member`
+/// re-activates the same row.
+async fn remove_squad_member(
+    State(st): State<ConsoleState>,
+    Path((company_id, squad_id, member_agent_id)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let member: Option<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT m.id, m.status
+             FROM company_agent_squad_members m
+             JOIN company_agent_squads s ON s.id = m.squad_id AND s.company_id = m.company_id
+            WHERE m.company_id = $1 AND m.squad_id = $2 AND m.member_agent_id = $3
+            FOR UPDATE OF m"#,
+    )
+    .bind(company_id)
+    .bind(squad_id)
+    .bind(member_agent_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let Some((member_id, member_status)) = member else {
+        return Err(squad_api_error(
+            StatusCode::NOT_FOUND,
+            "squad member not found",
+        ));
+    };
+    if member_status == "disabled" {
+        tx.rollback()
+            .await
+            .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return Ok(Json(json!({
+            "member_id": member_id,
+            "member_agent_id": member_agent_id,
+            "removed": false,
+            "status": "disabled",
+            "receipt": RECEIPT_SQUAD_MEMBER_REMOVED,
+        })));
+    }
+    set_squad_event_context_tx(
+        &mut tx,
+        "agent_squad_member",
+        &actor,
+        "squad member removed",
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE company_agent_squad_members SET status = 'disabled', updated_at = now() WHERE id = $1 AND company_id = $2",
+    )
+    .bind(member_id)
+    .bind(company_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        RECEIPT_SQUAD_MEMBER_REMOVED,
+        "squad_member",
+        &member_id.to_string(),
+        json!({
+            "squad_id": squad_id,
+            "member_agent_id": member_agent_id,
+            "previous_status": member_status,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| squad_api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "member_id": member_id,
+        "member_agent_id": member_agent_id,
+        "removed": true,
+        "status": "disabled",
+        "receipt": RECEIPT_SQUAD_MEMBER_REMOVED,
+    })))
+}
+
 fn strings_from_value(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Array(items)) => items
@@ -1543,6 +1836,7 @@ async fn receipts(
                     ELSE event.phase
                   END AS phase,
                   event.ts::text AS ts,
+                  event.ts AS ts_sort,
                   CASE
                     WHEN run.status='settlement_pending'
                     THEN jsonb_build_object(
@@ -1565,7 +1859,7 @@ async fn receipts(
     .map_err(receipt_db_error)?;
     let governance_events = sqlx::query(
         r#"SELECT id,subject_id, action AS kind, subject_type AS phase, family,
-                  created_at::text AS ts, payload
+                  created_at::text AS ts, created_at AS ts_sort, payload
            FROM governance_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
     )
     .bind(company_id)
@@ -1574,7 +1868,7 @@ async fn receipts(
     .map_err(receipt_db_error)?;
     let spend_events = sqlx::query(
         r#"SELECT id,COALESCE(task_id::text, agent_ref, id::text) AS subject_id,
-                  kind, 'spend' AS phase, created_at::text AS ts, meta AS payload
+                  kind, 'spend' AS phase, created_at::text AS ts, created_at AS ts_sort, meta AS payload
            FROM spend_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
     )
     .bind(company_id)
@@ -1592,21 +1886,32 @@ async fn receipts(
     .await
     .map_err(receipt_db_error)?;
 
-    let mut items = Vec::new();
+    // The four receipt families format their own `ts` field differently (three cast a Postgres
+    // timestamptz to `::text`, space-separated; `terminal_receipts` embeds a
+    // `chrono::DateTime<Utc>` directly, "T"-separated RFC 3339), so lexicographically comparing
+    // those `ts` strings does not yield chronological order once families interleave. Carry
+    // each item's timestamp as an actual `chrono::DateTime<Utc>` (via a same-value typed
+    // `ts_sort` column) alongside its JSON payload and sort by that, leaving each family's own
+    // `ts` string representation in the output untouched.
+    let mut items: Vec<(chrono::DateTime<chrono::Utc>, Value)> = Vec::new();
     for row in run_events {
         let payload: SqlxJson<Value> = row.get("payload");
         let id = row.get::<Uuid, _>("id");
-        items.push(json!({
-            "id": format!("run_event:{id}"),
-            "source_id": id,
-            "family": "run_event",
-            "subject_id": row.get::<String, _>("subject_id"),
-            "kind": row.get::<String, _>("kind"),
-            "phase": row.get::<Option<String>, _>("phase"),
-            "ts": row.get::<String, _>("ts"),
-            "payload": payload.0,
-            "verification_supported": false,
-        }));
+        let ts_sort = row.get::<chrono::DateTime<chrono::Utc>, _>("ts_sort");
+        items.push((
+            ts_sort,
+            json!({
+                "id": format!("run_event:{id}"),
+                "source_id": id,
+                "family": "run_event",
+                "subject_id": row.get::<String, _>("subject_id"),
+                "kind": row.get::<String, _>("kind"),
+                "phase": row.get::<Option<String>, _>("phase"),
+                "ts": row.get::<String, _>("ts"),
+                "payload": payload.0,
+                "verification_supported": false,
+            }),
+        ));
     }
     for row in governance_events {
         let payload: SqlxJson<Value> = row.get("payload");
@@ -1616,60 +1921,68 @@ async fn receipts(
         } else {
             "governance"
         };
-        items.push(json!({
-            "id": format!("{family}:{id}"),
-            "source_id": id,
-            "family": family,
-            "subject_id": row.get::<String, _>("subject_id"),
-            "kind": row.get::<String, _>("kind"),
-            "phase": row.get::<Option<String>, _>("phase"),
-            "ts": row.get::<String, _>("ts"),
-            "payload": payload.0,
-            "verification_supported": false,
-        }));
+        let ts_sort = row.get::<chrono::DateTime<chrono::Utc>, _>("ts_sort");
+        items.push((
+            ts_sort,
+            json!({
+                "id": format!("{family}:{id}"),
+                "source_id": id,
+                "family": family,
+                "subject_id": row.get::<String, _>("subject_id"),
+                "kind": row.get::<String, _>("kind"),
+                "phase": row.get::<Option<String>, _>("phase"),
+                "ts": row.get::<String, _>("ts"),
+                "payload": payload.0,
+                "verification_supported": false,
+            }),
+        ));
     }
     for row in spend_events {
         let payload: SqlxJson<Value> = row.get("payload");
         let id = row.get::<Uuid, _>("id");
-        items.push(json!({
-            "id": format!("spend:{id}"),
-            "source_id": id,
-            "family": "spend",
-            "subject_id": row.get::<String, _>("subject_id"),
-            "kind": row.get::<String, _>("kind"),
-            "phase": row.get::<Option<String>, _>("phase"),
-            "ts": row.get::<String, _>("ts"),
-            "payload": payload.0,
-            "verification_supported": false,
-        }));
+        let ts_sort = row.get::<chrono::DateTime<chrono::Utc>, _>("ts_sort");
+        items.push((
+            ts_sort,
+            json!({
+                "id": format!("spend:{id}"),
+                "source_id": id,
+                "family": "spend",
+                "subject_id": row.get::<String, _>("subject_id"),
+                "kind": row.get::<String, _>("kind"),
+                "phase": row.get::<Option<String>, _>("phase"),
+                "ts": row.get::<String, _>("ts"),
+                "payload": payload.0,
+                "verification_supported": false,
+            }),
+        ));
     }
     for row in terminal_receipts {
         let payload: SqlxJson<Value> = row.get("payload");
         let id = row.get::<Uuid, _>("id");
-        items.push(json!({
-            "id": format!("terminal:{id}"),
-            "source_id": id,
-            "family": "terminal",
-            "subject_id": row.get::<Uuid, _>("task_id"),
-            "task_id": row.get::<Uuid, _>("task_id"),
-            "run_id": row.get::<Option<Uuid>, _>("run_id"),
-            "kind": row.get::<String, _>("receipt_kind"),
-            "phase": row.get::<String, _>("terminal_state"),
-            "sequence": row.get::<i64, _>("sequence"),
-            "terminal_generation": row.get::<i64, _>("terminal_generation"),
-            "previous_hash": row.get::<String, _>("previous_hash"),
-            "receipt_hash": row.get::<String, _>("receipt_hash"),
-            "ts": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
-            "payload": payload.0,
-            "verification_supported": true,
-        }));
+        let ts_sort = row.get::<chrono::DateTime<chrono::Utc>, _>("created_at");
+        items.push((
+            ts_sort,
+            json!({
+                "id": format!("terminal:{id}"),
+                "source_id": id,
+                "family": "terminal",
+                "subject_id": row.get::<Uuid, _>("task_id"),
+                "task_id": row.get::<Uuid, _>("task_id"),
+                "run_id": row.get::<Option<Uuid>, _>("run_id"),
+                "kind": row.get::<String, _>("receipt_kind"),
+                "phase": row.get::<String, _>("terminal_state"),
+                "sequence": row.get::<i64, _>("sequence"),
+                "terminal_generation": row.get::<i64, _>("terminal_generation"),
+                "previous_hash": row.get::<String, _>("previous_hash"),
+                "receipt_hash": row.get::<String, _>("receipt_hash"),
+                "ts": ts_sort,
+                "payload": payload.0,
+                "verification_supported": true,
+            }),
+        ));
     }
-    items.sort_by(|left, right| {
-        right
-            .get("ts")
-            .and_then(Value::as_str)
-            .cmp(&left.get("ts").and_then(Value::as_str))
-    });
+    items.sort_by(|(left, _), (right, _)| right.cmp(left));
+    let items: Vec<Value> = items.into_iter().map(|(_, item)| item).collect();
     tx.commit().await.map_err(receipt_db_error)?;
     Ok(Json(json!({
         "schema": "hsm.company_os.receipts.v1",
@@ -2435,7 +2748,7 @@ mod immutable_spend_identity_tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn immutable_identity_survives_rename_and_does_not_charge_case_collision_or_name_reuse(
         pool: PgPool,
     ) {
@@ -2546,7 +2859,7 @@ mod immutable_spend_identity_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unresolved_historical_agent_spend_fails_closed_without_guessing(pool: PgPool) {
         let company_id = company(&pool, "spend-identity-unresolved").await;
         agent(&pool, company_id, "new-owner").await;
@@ -2598,8 +2911,16 @@ pub fn router() -> Router<ConsoleState> {
             get(list_squads).post(create_squad),
         )
         .route(
+            "/api/company/companies/:company_id/squads/:squad_id",
+            patch(update_squad),
+        )
+        .route(
             "/api/company/companies/:company_id/squads/:squad_id/members",
             post(add_squad_member),
+        )
+        .route(
+            "/api/company/companies/:company_id/squads/:squad_id/members/:member_agent_id",
+            axum::routing::delete(remove_squad_member),
         )
         .route(
             "/api/company/companies/:company_id/squads/:squad_id/route",
@@ -2643,3 +2964,7 @@ pub fn router() -> Router<ConsoleState> {
 #[cfg(test)]
 #[path = "paperclip_parity/receipts_tests.rs"]
 mod receipts_tests;
+
+#[cfg(test)]
+#[path = "paperclip_parity/squads_tests.rs"]
+mod squads_tests;

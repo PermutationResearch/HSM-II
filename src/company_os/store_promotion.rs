@@ -187,7 +187,7 @@ async fn promote_roodb_skills(
         .bind(&skill.skill_id)
         .fetch_one(&mut *tx)
         .await
-        .unwrap_or(false);
+        .map_err(db_err)?;
 
         if already {
             skipped += 1;
@@ -385,7 +385,7 @@ async fn import_ladybug_bundle(
         .bind(&source_id)
         .fetch_one(&mut *tx)
         .await
-        .unwrap_or(false);
+        .map_err(db_err)?;
 
         if already {
             skipped += 1;
@@ -623,6 +623,8 @@ async fn list_promotions(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
+    // Promoted memory ids, promoting actors, and source snapshots are company
+    // data; the transport bearer alone does not bind this read to the company.
     super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
 
     let rows = sqlx::query_as::<
@@ -713,7 +715,7 @@ mod tests {
     use super::*;
     use sqlx::PgPool;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn imported_batches_retain_every_claim_without_publishing_memory(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('store-candidates','Store candidates') RETURNING id",
@@ -824,5 +826,87 @@ mod tests {
             receipts, 4,
             "every retained claim must have an admission receipt"
         );
+    }
+
+    /// Seeds an active company agent with a principal token and returns the
+    /// headers that authenticate as it.
+    async fn read_principal_headers(pool: &PgPool, company_id: Uuid, name: &str) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("seed principal");
+        let token = format!("hsmp_promotion_read_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(&token))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .expect("seed principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("principal token header"),
+        );
+        headers
+    }
+
+    /// Promoted memory ids, promoting actors, and source snapshots are company
+    /// data: the shared transport bearer alone must not list them, only a
+    /// principal of this company may.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn promotion_listing_requires_a_principal_of_this_company(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('promotion-read','Promotion read') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let other_company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('promotion-read-other','Other') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed other company");
+        let own = read_principal_headers(&pool, company_id, "promotion-reader").await;
+        let foreign = read_principal_headers(&pool, other_company_id, "foreign-reader").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-promotion-read"),
+            Some(pool.clone()),
+        );
+        let query = || ListPromotionsQuery {
+            source_store: None,
+            status: None,
+            limit: default_limit(),
+        };
+
+        for headers in [HeaderMap::new(), foreign] {
+            let refused = list_promotions(
+                State(state.clone()),
+                Path(company_id),
+                axum::extract::Query(query()),
+                headers,
+            )
+            .await
+            .expect_err("promotion listing needs a principal of this company");
+            assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+        }
+
+        let Json(listing) = list_promotions(
+            State(state),
+            Path(company_id),
+            axum::extract::Query(query()),
+            own,
+        )
+        .await
+        .expect("a principal of this company lists its promotions");
+        assert!(listing["promotions"].is_array());
     }
 }

@@ -21,7 +21,7 @@ async fn refusal_receipts(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> Vec
     .collect()
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_company_without_a_human_owner_refuses_dispatch_and_receipts_it(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "oversight-vacant-gate").await;
     // Remove any owner a shared seed helper provides: this test is the vacancy.
@@ -53,7 +53,7 @@ async fn a_company_without_a_human_owner_refuses_dispatch_and_receipts_it(pool: 
     assert_eq!(receipts[0]["detail"]["reason_code"], "oversight_vacant");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn a_flagged_assignee_refuses_dispatch_and_receipts_it(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "oversight-flag-gate").await;
     sqlx::query("DELETE FROM company_agents WHERE company_id=$1")
@@ -110,7 +110,7 @@ async fn a_flagged_assignee_refuses_dispatch_and_receipts_it(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_overseen_company_admits_past_the_gate(pool: PgPool) {
     let (company_id, task_id) = seed_native_receipt_task(&pool, "oversight-present-gate").await;
     sqlx::query("DELETE FROM company_agents WHERE company_id=$1")

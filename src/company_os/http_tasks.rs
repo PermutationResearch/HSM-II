@@ -104,6 +104,17 @@ async fn task_mutation_guard_tx(
     claimed_actor: &str,
     default_actor: &str,
 ) -> Result<(String, Value), ApiError> {
+    task_authority_guard_tx(tx, company_id, headers, claimed_actor, default_actor, true).await
+}
+
+async fn task_authority_guard_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+    default_actor: &str,
+    record_token_usage: bool,
+) -> Result<(String, Value), ApiError> {
     // Install the request envelope before any task projection write.  The
     // immutable task ledgers copy these transaction-local settings in their
     // BEFORE/AFTER triggers. Identity is minted when the client did not send
@@ -119,8 +130,18 @@ async fn task_mutation_guard_tx(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    let (actor, auth) =
-        resolve_principal_tx(tx, company_id, headers, claimed_actor, default_actor).await?;
+    let (actor, auth) = if record_token_usage {
+        resolve_principal_tx(tx, company_id, headers, claimed_actor, default_actor).await?
+    } else {
+        super::work_package_governance::resolve_principal_read_only_tx(
+            tx,
+            company_id,
+            headers,
+            claimed_actor,
+            default_actor,
+        )
+        .await?
+    };
     let governance =
         governance_context_tx(tx, company_id, &actor, TASK_MUTATION_SCOPE, auth.as_ref())
             .await
@@ -129,10 +150,30 @@ async fn task_mutation_guard_tx(
         .pointer("/delegation/mode")
         .and_then(Value::as_str)
         == Some("unscoped_bearer");
+    let token_id = (governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token")
+        && governance
+            .get("authenticated_principal")
+            .and_then(Value::as_str)
+            == Some(actor.as_str()))
+    .then(|| {
+        governance
+            .get("principal_token_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+    })
+    .flatten();
+    let is_owner_or_admin = if let Some(token_id) = token_id {
+        super::http_ops::principal_holds_owner_authority_tx(tx, company_id, token_id, &actor)
+            .await
+            .map_err(task_db_err)?
+    } else {
+        false
+    };
     if delegation_enforced_tx(tx, company_id)
         .await
         .map_err(task_db_err)?
         && unscoped
+        && !is_owner_or_admin
     {
         return Err((
             StatusCode::FORBIDDEN,
@@ -156,17 +197,25 @@ async fn assignment_mutation_guard_tx(
     actor: &str,
     task_governance: &Value,
 ) -> Result<(), ApiError> {
-    let authenticated =
-        task_governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token");
-    let is_owner_or_admin = if authenticated {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
-        )
-        .bind(company_id)
-        .bind(actor)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(task_db_err)?
+    // Governance comes from the preceding token revalidation in this transaction.
+    // Require the authenticated actor binding before consulting root authority.
+    let token_id = (task_governance.get("auth_mode").and_then(Value::as_str)
+        == Some("principal_token")
+        && task_governance
+            .get("authenticated_principal")
+            .and_then(Value::as_str)
+            == Some(actor))
+    .then(|| {
+        task_governance
+            .get("principal_token_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+    })
+    .flatten();
+    let is_owner_or_admin = if let Some(token_id) = token_id {
+        super::http_ops::principal_holds_owner_authority_tx(tx, company_id, token_id, actor)
+            .await
+            .map_err(task_db_err)?
     } else {
         false
     };
@@ -2659,6 +2708,8 @@ pub(crate) async fn create_task_tx(
     }
     // "a task assignment, not an identity assertion" is exactly why this check belongs
     // here: being allowed to create a task says nothing about who may be put on it.
+    // `checked_out_by` lands the work on its holder just as `owner_persona` does, so
+    // both are bounded by the same subtree.
     enforce_assignment_within_subtree_tx(
         tx,
         company_id,
@@ -2947,6 +2998,10 @@ async fn patch_task_sla(
     };
     let sla_policy = body.sla_policy.as_deref().map(redact_text);
     let status_reason = body.status_reason.as_deref().map(redact_text);
+    // Match the bound create_task_tx applies at insert time (line ~2589) so this
+    // endpoint cannot push the row into a priority state creation could never
+    // produce.
+    let priority_val = body.priority.map(|p| p.clamp(-1000, 1000));
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let company_id = task_company_id_tx(&mut tx, task_id).await?;
     let (actor, governance) =
@@ -2967,7 +3022,7 @@ async fn patch_task_sla(
     .bind(sla_policy.as_ref())
     .bind(body.escalate_after)
     .bind(status_reason.as_ref())
-    .bind(body.priority)
+    .bind(priority_val)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -2983,7 +3038,7 @@ async fn patch_task_sla(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_sla_updated", "task", &task_id.to_string(), json!({"due_at":body.due_at,"sla_policy":sla_policy,"escalate_after":body.escalate_after,"status_reason":status_reason,"priority":body.priority}), &governance).await?;
+    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_sla_updated", "task", &task_id.to_string(), json!({"due_at":body.due_at,"sla_policy":sla_policy,"escalate_after":body.escalate_after,"status_reason":status_reason,"priority":priority_val}), &governance).await?;
     tx.commit().await.map_err(task_db_err)?;
     Ok(Json(redact_value(&json!({ "task": task }))))
 }
@@ -3537,14 +3592,37 @@ async fn post_task_decision(
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let (actor, governance) = super::http_api::require_human_approval_principal_tx(
+    let principal = super::http_api::require_human_approval_principal_tx(
         &mut tx,
         company_id,
         &headers,
         &body.actor,
-        "admin",
     )
-    .await?;
+    .await;
+    let (actor, governance) = match principal {
+        Ok(value) => value,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                if let Err(error) = tx.rollback().await {
+                    tracing::warn!(%company_id, %task_id, %error, "task decision refusal rollback failed");
+                }
+                let requested_actor =
+                    (!body.actor.trim().is_empty()).then(|| body.actor.trim().to_owned());
+                super::http_worker::record_dispatch_refusal(
+                    &st,
+                    company_id,
+                    task_id,
+                    requested_actor,
+                    hsm_agent_runtime::RuntimeSurface::Console,
+                    refusal.0,
+                    &refusal.1 .0,
+                    None,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
     let task_identity: (Option<Uuid>, SqlxJson<Value>, String, bool, String) = sqlx::query_as(
         "SELECT parent_task_id,capability_refs,state,requires_human,updated_at::text FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE",
@@ -3820,8 +3898,15 @@ async fn post_task_requires_human(
     let (company_id, pre_actor) = {
         let mut pre_tx = pool.begin().await.map_err(task_db_err)?;
         let company_id = task_company_id_tx(&mut pre_tx, task_id).await?;
-        let (actor, _) =
-            task_mutation_guard_tx(&mut pre_tx, company_id, &headers, &body.actor, "agent").await?;
+        let (actor, _) = task_authority_guard_tx(
+            &mut pre_tx,
+            company_id,
+            &headers,
+            &body.actor,
+            "agent",
+            false,
+        )
+        .await?;
         pre_tx.commit().await.map_err(task_db_err)?;
         (company_id, actor)
     };
@@ -4013,7 +4098,7 @@ async fn checkout_task(
         let mut auth_tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
             .await
             .map_err(|error| task_db_err(sqlx::Error::Protocol(error.to_string())))?;
-        task_mutation_guard_tx(&mut auth_tx, company_id, &headers, &agent, "agent").await?;
+        task_authority_guard_tx(&mut auth_tx, company_id, &headers, &agent, "agent", false).await?;
         auth_tx.commit().await.map_err(task_db_err)?;
     }
     enforce_runtime_budget_stop(pool, company_id, &agent).await?;
@@ -5270,30 +5355,69 @@ async fn spawn_subagent_tasks(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
+    let rules: Vec<_> = rules
+        .into_iter()
+        .filter(|rule| {
+            rule.trigger_state == parent.state.to_ascii_lowercase()
+                && rule.title_pattern.as_ref().is_none_or(|pattern| {
+                    parent
+                        .title
+                        .to_ascii_lowercase()
+                        .contains(&pattern.to_ascii_lowercase())
+                })
+                && rule.owner_persona.as_ref().is_none_or(|owner| {
+                    parent
+                        .owner_persona
+                        .as_deref()
+                        .unwrap_or("")
+                        .eq_ignore_ascii_case(owner)
+                })
+        })
+        .collect();
+    if !rules.is_empty() {
+        let admission = async {
+            assignment_mutation_guard_tx(&mut tx, company_id, &actor, &governance).await?;
+            for rule in &rules {
+                enforce_assignment_within_subtree_tx(
+                    &mut tx,
+                    company_id,
+                    &actor,
+                    Some(&rule.subagent_persona),
+                    "subagent_persona",
+                )
+                .await?;
+            }
+            Ok::<(), ApiError>(())
+        }
+        .await;
+        if let Err(mut refusal) = admission {
+            let targets: Vec<_> = rules
+                .iter()
+                .map(|rule| rule.subagent_persona.clone())
+                .collect();
+            refusal.1 .0["route"] = json!("spawn_subagents");
+            refusal.1 .0["target_personas"] = json!(targets);
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, %task_id, %error, "spawn assignment refusal rollback failed");
+            }
+            if refusal.0.is_client_error() {
+                super::http_worker::record_dispatch_refusal(
+                    &st,
+                    company_id,
+                    task_id,
+                    Some(actor),
+                    hsm_agent_runtime::RuntimeSurface::Console,
+                    refusal.0,
+                    &refusal.1 .0,
+                    None,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    }
     let mut created: Vec<TaskRow> = Vec::new();
     for r in rules {
-        if r.trigger_state != parent.state.to_ascii_lowercase() {
-            continue;
-        }
-        if let Some(tp) = &r.title_pattern {
-            if !parent
-                .title
-                .to_ascii_lowercase()
-                .contains(&tp.to_ascii_lowercase())
-            {
-                continue;
-            }
-        }
-        if let Some(owner) = &r.owner_persona {
-            if !parent
-                .owner_persona
-                .as_deref()
-                .unwrap_or("")
-                .eq_ignore_ascii_case(owner)
-            {
-                continue;
-            }
-        }
         for i in 0..r.max_subtasks {
             let display_n = next_task_display_number_tx(&mut tx, company_id)
                 .await
@@ -5567,6 +5691,37 @@ fn approval_action_secret() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// RFC 2104 HMAC-SHA256 built directly on the `sha2` crate already used in
+/// this module (the workspace has no separate `hmac` dependency to pull in).
+/// A plain `SHA256(secret || message)` prefix construction is the classic
+/// Merkle-Damgard length-extension anti-pattern for a keyed MAC; HMAC's
+/// inner/outer padding avoids that weakness even though nothing here
+/// currently extends a captured digest.
+fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+    const BLOCK_SIZE: usize = 64; // SHA-256 block size in bytes
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = Sha256::digest(key);
+        key_block[..hashed.len()].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    format!("{:x}", outer.finalize())
+}
+
 fn sign_handoff_action(
     secret: &str,
     payload: &HandoffActionTokenPayload,
@@ -5574,13 +5729,8 @@ fn sign_handoff_action(
 ) -> Result<String, String> {
     let payload_json =
         serde_json::to_string(payload).map_err(|e| format!("serialize payload: {e}"))?;
-    let mut hasher = Sha256::new();
-    hasher.update(secret.as_bytes());
-    hasher.update(b"|");
-    hasher.update(payload_json.as_bytes());
-    hasher.update(b"|");
-    hasher.update(decision.as_bytes());
-    Ok(format!("{:x}", hasher.finalize()))
+    let message = format!("{payload_json}|{decision}");
+    Ok(hmac_sha256_hex(secret.as_bytes(), message.as_bytes()))
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {

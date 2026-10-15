@@ -7,6 +7,9 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { issueFromShow, revisionFingerprint } from "./lib/bead-fingerprint.mjs";
+import { createWorkerIdentity } from "./lib/beads-outbox-worker-identity.mjs";
+
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -35,11 +38,11 @@ export function resolveWorkerConfig(env = process.env, repoRoot = REPO_ROOT) {
     resolve(env.HSM_COMPANY_OS_AUTH_HOME || env.HSMII_HOME || resolve(homedir(), ".hsmii"), "company-os-api.bearer"),
   ]);
   const companyId = first([env.HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID, env.HSM_COMPANY_ID, binding.HSM_COMPANY_ID]);
-  const principalToken = first([
-    env.HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN,
-    env.HSM_PRINCIPAL_TOKEN,
-    binding.HSM_PRINCIPAL_TOKEN,
-  ]);
+  // Break-glass only. The worker normally enrolls its own identity
+  // (scripts/lib/beads-outbox-worker-identity.mjs); it no longer borrows the
+  // binding file's HSM_PRINCIPAL_TOKEN.
+  const principalToken = first([env.HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN]);
+  const authHome = env.HSM_COMPANY_OS_AUTH_HOME || env.HSMII_HOME || resolve(homedir(), ".hsmii");
   const executorToken = first([env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN, binding.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN]);
   const bearerToken = first([
     env.HSM_COMPANY_API_BEARER_TOKEN,
@@ -50,7 +53,6 @@ export function resolveWorkerConfig(env = process.env, repoRoot = REPO_ROOT) {
   const limit = Number.parseInt(env.HSM_BEADS_OUTBOX_WORKER_BATCH_SIZE || "25", 10);
   const reconcileGraceMs = Number.parseInt(env.HSM_BEADS_OUTBOX_RECONCILE_GRACE_MS || "10000", 10);
   if (!UUID_RE.test(companyId)) throw new Error("a valid company-bound Beads executor company id is required");
-  if (!principalToken) throw new Error("a company-bound Beads executor principal token is required");
   if (!executorToken) throw new Error("HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is required");
   if (!Number.isInteger(intervalMs) || intervalMs < 250 || intervalMs > 300_000) {
     throw new Error("HSM_BEADS_OUTBOX_WORKER_INTERVAL_MS must be between 250 and 300000");
@@ -71,6 +73,15 @@ export function resolveWorkerConfig(env = process.env, repoRoot = REPO_ROOT) {
     actor: first([env.HSM_BEADS_OUTBOX_EXECUTOR_ACTOR, "company-os-beads-executor"]),
     version: first([env.HSM_BEADS_OUTBOX_EXECUTOR_VERSION, "v1"]),
     instanceId: first([env.HSM_BEADS_OUTBOX_WORKER_INSTANCE_ID, randomUUID()]),
+    storePath: first([
+      env.HSM_BEADS_OUTBOX_WORKER_IDENTITY_FILE,
+      resolve(authHome, "beads-outbox-worker", `${companyId}.json`),
+    ]),
+    consoleUrl: first([
+      env.HSM_COMPANY_CONSOLE_URL,
+      `http://127.0.0.1:${env.HSM_COMPANY_CONSOLE_PORT || "3050"}`,
+    ]).replace(/\/+$/, ""),
+    hostLabel: first([env.HSM_BEADS_OUTBOX_WORKER_HOST_LABEL]),
     intervalMs,
     limit,
     reconcileGraceMs,
@@ -81,13 +92,7 @@ function digest(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function normalizeIssue(payload) {
-  if (Array.isArray(payload)) return payload[0] ?? null;
-  if (payload && typeof payload === "object" && payload.issue && typeof payload.issue === "object") {
-    return payload.issue;
-  }
-  return payload && typeof payload === "object" ? payload : null;
-}
+const normalizeIssue = issueFromShow;
 
 function parseCommandJson(result) {
   if (result.status !== 0) return null;
@@ -124,9 +129,13 @@ function canonicalRead(config, operation, command) {
   const secondIssue = normalizeIssue(parseCommandJson(secondRead));
   const firstStatus = typeof firstIssue?.status === "string" ? firstIssue.status : null;
   const secondStatus = typeof secondIssue?.status === "string" ? secondIssue.status : null;
+  const firstRevision = firstIssue?.id === operation.bead_id ? revisionFingerprint(firstIssue) : null;
+  const secondRevision = secondIssue?.id === operation.bead_id ? revisionFingerprint(secondIssue) : null;
   return {
     stable: firstRead.status === 0 && secondRead.status === 0 && firstStatus != null && firstStatus === secondStatus,
     status: firstStatus === secondStatus ? firstStatus : null,
+    revision: firstRevision === secondRevision ? firstRevision : null,
+    assignee: firstIssue?.assignee === secondIssue?.assignee ? firstIssue?.assignee : null,
     resultDigest: digest({
       schema: "company_os.bead_outbox_readback.v1",
       bead_id: operation.bead_id,
@@ -138,14 +147,14 @@ function canonicalRead(config, operation, command) {
   };
 }
 
-export async function apiRequest(config, path, { method = "GET", body, fetchImpl = fetch } = {}) {
+async function send(config, path, { method = "GET", body, fetchImpl = fetch, principalToken = null } = {}) {
   const prefix = `/api/company/companies/${encodeURIComponent(config.companyId)}/`;
   if (!path.startsWith(prefix)) throw new Error("refused cross-company Beads executor request");
   const headers = {
     accept: "application/json",
-    "x-hsm-principal-token": config.principalToken,
     "x-hsm-beads-outbox-executor": config.executorToken,
   };
+  if (principalToken) headers["x-hsm-principal-token"] = principalToken;
   if (config.bearerToken) headers.authorization = `Bearer ${config.bearerToken}`;
   if (body !== undefined) headers["content-type"] = "application/json";
   const response = await fetchImpl(`${config.apiBase}${path}`, {
@@ -158,8 +167,40 @@ export async function apiRequest(config, path, { method = "GET", body, fetchImpl
   const text = await response.text();
   let value = null;
   try { value = text ? JSON.parse(text) : null; } catch { value = { error: text }; }
-  if (!response.ok) throw new Error(`${method} ${path} returned HTTP ${response.status}: ${value?.error ?? text}`);
-  return value;
+  return { status: response.status, ok: response.ok, body: value, text };
+}
+
+export async function apiRequest(config, path, { method = "GET", body, fetchImpl = fetch, principalToken = config.principalToken } = {}) {
+  const response = await send(config, path, { method, body, fetchImpl, principalToken });
+  if (!response.ok) {
+    const error = new Error(`${method} ${path} returned HTTP ${response.status}: ${response.body?.error ?? response.text}`);
+    error.status = response.status;
+    throw error;
+  }
+  return response.body;
+}
+
+/** Executor-lane POST for the identity's own enrollment calls: no principal token, status returned not thrown. */
+export function executorCall(config, path, body, fetchImpl = fetch) {
+  return send(config, path, { method: "POST", body, fetchImpl });
+}
+
+class EnrollmentRequired extends Error {}
+
+// Every queue call carries the worker's current access token. A 401 renews the
+// token once and retries; a refused renewal means the enrollment is gone.
+function authorizedRequest(identity, fetchImpl) {
+  return async (config, path, options = {}) => {
+    for (let attempt = 0; ; attempt += 1) {
+      const principalToken = await identity.accessToken({ force: attempt > 0 });
+      if (!principalToken) throw new EnrollmentRequired("outbox worker enrollment required");
+      try {
+        return await apiRequest(config, path, { fetchImpl, ...options, principalToken });
+      } catch (error) {
+        if (error?.status !== 401 || attempt > 0 || config.principalToken) throw error;
+      }
+    }
+  };
 }
 
 function operationPath(config, operation, suffix) {
@@ -193,7 +234,7 @@ async function settleFromReadback(config, operation, request, command, suffix) {
     }
     return { operation_id: operation.id, outcome: "reconciliation_required" };
   }
-  const applied = expectedApplied(operation, readback.status);
+  const applied = expectedApplied(operation, readback.status) && (operation.operation !== "claim" || (readback.revision != null && readback.assignee === config.actor));
   if (!applied && suffix === "observe") {
     await observe(config, operation, {
       classification: "ambiguous",
@@ -226,7 +267,52 @@ function failingGates(payload) {
   return rows.filter((row) => row && typeof row === "object" && !["pass", "passed", "success"].includes(String(row.status || row.verdict || "").toLowerCase()));
 }
 
+function closeReason(operation) {
+  return `Company OS terminal settlement ${operation.id}`;
+}
+
+// Reads the Bead the operation will mutate. `missing` is only br's explicit
+// not-found answer; any other failure is `unreadable` and leaves the operation
+// prepared for the next drain.
+function readBefore(config, operation, command) {
+  const shown = command(config, ["show", operation.bead_id, "--json"]);
+  let payload = null;
+  try {
+    payload = JSON.parse(shown.stdout || "null");
+  } catch {
+    return { state: "unreadable" };
+  }
+  const issue = normalizeIssue(payload);
+  if (shown.status === 0 && issue?.id === operation.bead_id) {
+    return { state: "present", issue, revision: revisionFingerprint(issue) };
+  }
+  return issue?.error?.code === "ISSUE_NOT_FOUND" ? { state: "missing" } : { state: "unreadable" };
+}
+
+// The exact revision this operation's own write produces, derived from br's
+// observed field changes: a claim sets status and assignee, a close sets
+// status and close_reason. Anything else differing afterwards was not ours.
+function expectedAfter(config, operation, issue) {
+  const next = operation.operation === "claim"
+    ? { ...issue, status: "in_progress", assignee: config.actor }
+    : { ...issue, status: "closed", close_reason: closeReason(operation) };
+  return revisionFingerprint(next);
+}
+
+function revisionConflict(result) {
+  if (result.status !== 5) return null;
+  for (const line of (result.stderr || "").split("\n")) {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed?.schema === "hsm.br_governed.revision_conflict.v1") return parsed;
+    } catch {}
+  }
+  return null;
+}
+
 async function executePrepared(config, operation, request, command) {
+  const before = readBefore(config, operation, command);
+  if (before.state === "unreadable") return { operation_id: operation.id, outcome: "before_read_unavailable" };
   const executionKey = digest({ schema: "company_os.bead_outbox.execution_key.v1", operation_id: operation.id, request_hash: operation.request_hash });
   const begun = await request(config, operationPath(config, operation, "begin"), {
     method: "POST",
@@ -237,6 +323,16 @@ async function executePrepared(config, operation, request, command) {
       return { operation_id: operation.id, outcome: `already_${begun.operation_status}` };
     }
     return settleFromReadback(config, operation, request, command, "observe");
+  }
+
+  if (before.state === "missing") {
+    await observe(config, operation, {
+      classification: "refused",
+      external_status: "missing",
+      exit_code: null,
+      result_digest: digest({ schema: "company_os.bead_outbox_missing.v1", bead_id: operation.bead_id }),
+    }, request);
+    return { operation_id: operation.id, outcome: "refused_missing" };
   }
 
   let gateDigest = null;
@@ -257,27 +353,51 @@ async function executePrepared(config, operation, request, command) {
     }
   }
 
+  const revisions = {
+    expected_before: before.revision,
+    expected_after: expectedAfter(config, operation, before.issue),
+  };
+  const guard = ["--if-revision", before.revision];
   const args = operation.operation === "claim"
-    ? ["update", operation.bead_id, "--claim", "--actor", config.actor, "--json"]
-    : ["close", operation.bead_id, "--actor", config.actor, "--json", "--reason", `Company OS terminal settlement ${operation.id}`];
+    ? ["update", operation.bead_id, "--claim", "--actor", config.actor, "--json", ...guard]
+    : ["close", operation.bead_id, "--actor", config.actor, "--json", "--reason", closeReason(operation), ...guard];
   const result = command(config, args);
+  const conflict = revisionConflict(result);
   const readback = canonicalRead(config, operation, command);
-  const applied = readback.stable && expectedApplied(operation, readback.status);
-  const classification = applied ? "applied" : result.status == null || !readback.stable ? "ambiguous" : "command_failed";
+  revisions.observed = readback.revision;
+  const reachedStatus = readback.stable && expectedApplied(operation, readback.status);
+  // A conflict means the guarded write was refused before br ran: the Bead
+  // changed after this worker read it, so the prepared intent is stale.
+  const classification = conflict ? "stale_claim"
+    : reachedStatus && readback.revision === revisions.expected_after ? "applied"
+    : reachedStatus || result.status == null || !readback.stable ? "ambiguous"
+    : "command_failed";
   await observe(config, operation, {
     classification,
     external_status: readback.stable ? readback.status : "unknown",
     exit_code: result.status,
     result_digest: digest({
-      schema: "company_os.bead_outbox_command_result.v1",
+      schema: "company_os.bead_outbox_command_result.v2",
       exit: result.status,
       stdout_sha256: digest(result.stdout),
       stderr_sha256: digest(result.stderr),
       readback_digest: readback.resultDigest,
+      ...revisions,
     }),
     ...(gateDigest ? { gate_evidence_digest: gateDigest } : {}),
   }, request);
-  return { operation_id: operation.id, outcome: classification };
+  return { operation_id: operation.id, outcome: conflict ? "revision_conflict" : classification, revisions };
+}
+
+// Execute one already-authorized operation through the same guarded write and
+// durable observation boundary as the queue worker. Callers cannot prepare one.
+export async function executeObservedBoundary(config, operation, { request = apiRequest, command = runGoverned } = {}) {
+  operationPath(config, operation, "begin");
+  if (!["claim", "close"].includes(operation.operation)) throw new Error("unsupported outbox operation");
+  if (operation.status === "prepared") return executePrepared(config, operation, request, command);
+  if (["executing", "reconciliation_required"].includes(operation.status)) return settleFromReadback(config, operation, request, command, operation.status === "executing" ? "observe" : "reconcile");
+  if (["applied", "refused"].includes(operation.status)) return { operation_id: operation.id, outcome: `already_${operation.status}` };
+  throw new Error("unsupported outbox operation status");
 }
 
 async function listOperations(config, status, request) {
@@ -287,8 +407,26 @@ async function listOperations(config, status, request) {
 }
 
 export async function drainOnce(config, dependencies = {}) {
-  const request = dependencies.request ?? apiRequest;
+  const identity = dependencies.identity ?? createWorkerIdentity({
+    config,
+    call: (cfg, path, body) => executorCall(cfg, path, body, dependencies.fetchImpl),
+    log: dependencies.log,
+  });
+  const standing = await identity.ensure();
+  if (standing.state !== "enrolled") {
+    return [{ operation_id: null, outcome: standing.state, user_code: standing.user_code }];
+  }
+  const request = dependencies.request ?? authorizedRequest(identity, dependencies.fetchImpl);
   const command = dependencies.command ?? runGoverned;
+  try {
+    return await drainQueue(config, request, command);
+  } catch (error) {
+    if (error instanceof EnrollmentRequired) return [{ operation_id: null, outcome: "enrollment_required" }];
+    throw error;
+  }
+}
+
+async function drainQueue(config, request, command) {
   const results = [];
   await request(
     config,
@@ -309,13 +447,33 @@ export async function drainOnce(config, dependencies = {}) {
   return results;
 }
 
+// The server asks enrollment pollers to wait at least this long between polls.
+const ENROLLMENT_POLL_MS = 5_000;
+
 export async function watch(config, dependencies = {}) {
   const delay = dependencies.delay ?? ((ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms)));
+  let lastStanding = null;
   for (;;) {
     const results = await drainOnce(config, dependencies);
-    for (const result of results) process.stdout.write(`${JSON.stringify({ schema: "company_os.bead_outbox_worker.v1", ...result })}\n`);
-    await delay(config.intervalMs);
+    const standing = results.length === 1 && results[0].operation_id === null ? results[0] : null;
+    for (const result of results) {
+      // Print an unchanged enrollment state once, not every poll.
+      if (standing && JSON.stringify(standing) === JSON.stringify(lastStanding)) continue;
+      process.stdout.write(`${JSON.stringify({ schema: "company_os.bead_outbox_worker.v1", ...result })}\n`);
+    }
+    lastStanding = standing;
+    await delay(standing ? Math.max(config.intervalMs, ENROLLMENT_POLL_MS) : config.intervalMs);
   }
+}
+
+function identityStanding(config) {
+  if (config.principalToken) return "break_glass_principal_token";
+  try {
+    const store = JSON.parse(readFileSync(config.storePath, "utf8"));
+    if (store?.credentials) return "enrolled";
+    if (store?.pending) return "enrollment_pending";
+  } catch {}
+  return "not_enrolled";
 }
 
 async function main() {
@@ -329,7 +487,8 @@ async function main() {
       interval_ms: config.intervalMs,
       batch_size: config.limit,
       reconcile_grace_ms: config.reconcileGraceMs,
-      principal_token_present: true,
+      identity: identityStanding(config),
+      identity_file: config.storePath,
       executor_token_present: true,
       bearer_token_present: Boolean(config.bearerToken),
     })}\n`);

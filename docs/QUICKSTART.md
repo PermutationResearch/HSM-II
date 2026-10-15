@@ -59,6 +59,51 @@ From a repository checkout, the non-mutating first-run check is:
 bash scripts/company-os-first-run-check.sh
 ```
 
+### Agent-assisted installation
+
+To have a coding agent with terminal access install the companion stack, give
+it this prompt. It keeps the agent from piping an unread script into a shell,
+widening the profile, or handling a provider key.
+
+```text
+Install Company OS from https://github.com/HSM-II/company-os-install safely.
+
+Before changing anything:
+1. Run `docker info`. If Docker is missing or not running, stop and tell me;
+   do not install or start Docker yourself.
+2. Download install.sh to a temporary file instead of piping it into bash.
+   Read it, run `bash install.sh --help`, and show me the exact options you
+   plan to pass.
+3. If ~/.hsm-ii already exists, this is an existing install: ask whether I
+   want `--upgrade` (keeps one rollback point). Never pass `--uninstall` or
+   `--purge` unless I ask for that by name.
+4. Check that ports 3050 and 3847 are free
+   (`lsof -nP -iTCP:3050 -iTCP:3847 -sTCP:LISTEN`). If not, stop and tell me
+   what holds them.
+
+Then:
+- Install the default `companion` profile. Do not pass `--profile full`,
+  `--credential-gateway`, or `--provider-key-file` unless I ask for secured
+  native workers and give you a key file path. Never put a provider key on a
+  command line or in chat.
+- Pass `--telemetry off` unless I say otherwise.
+- Do not use sudo. If a step seems to need it, stop and tell me why.
+- On macOS arm64 the installer may also install Company OS Desktop after
+  checking its digest, signature, and notarization itself. If any of those
+  checks fail, stop and report it; never install that app another way.
+
+After it finishes:
+- Run `curl -sfS http://127.0.0.1:3847/api/company/health` and open
+  http://127.0.0.1:3050/workspace/start.
+- Report the install directory, profile, the image digest the installer
+  persisted, whether the desktop app was installed, and whether the start page
+  says UI-only or names a verified execution lane. A health response alone does
+  not prove that model execution works.
+- If I want this agent connected, run
+  `npx --yes @hsm/company-os-mcp-server connect <claude|codex|cursor|windsurf|gemini|generic>`
+  inside my project and tell me to reload the agent.
+```
+
 The public installer options are:
 
 | Option | Meaning |

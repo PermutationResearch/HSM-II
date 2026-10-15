@@ -1,80 +1,136 @@
 //! Native OpenUI compiler bridge. All effects reuse the governed Surface seams.
 use super::*;
-use std::process::Stdio;
+use std::sync::OnceLock;
+use std::{future::Future, process::Stdio};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const COMPILER: &str =
     include_str!("../../../integrations/company-os-openui/dist/server-compiler.js");
 const OUTPUT_LIMIT: u64 = 512 * 1024;
+const COMPILER_TURN_TIMEOUT: Duration = Duration::from_secs(10);
+const COMPILER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const COMPILER_QUEUE_TIMEOUT: Duration = Duration::from_secs(1);
+const COMPILER_CONCURRENCY: usize = 4;
+const COMPILER_MAX_TURNS: usize = 64;
+
+#[derive(Clone, Copy)]
+struct CompilerBudget {
+    max_turns: usize,
+    request_timeout: Duration,
+}
+
+const fn compiler_budget() -> CompilerBudget {
+    CompilerBudget {
+        max_turns: COMPILER_MAX_TURNS,
+        request_timeout: COMPILER_REQUEST_TIMEOUT,
+    }
+}
+
+fn compiler_slots() -> &'static tokio::sync::Semaphore {
+    static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| tokio::sync::Semaphore::new(COMPILER_CONCURRENCY))
+}
+
+async fn with_compiler_slot<T, F, Fut>(
+    slots: &tokio::sync::Semaphore,
+    queue_timeout: Duration,
+    operation: F,
+) -> Result<T, ApiError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T, ApiError>>,
+{
+    let _slot = tokio::time::timeout(queue_timeout, slots.acquire())
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"OpenUI compiler is busy; retry shortly"})),
+            )
+        })?
+        .map_err(|_| internal("OpenUI compiler capacity is unavailable"))?;
+    operation().await
+}
+
+async fn with_openui_timeout<T, Fut>(
+    timeout: Duration,
+    message: &'static str,
+    future: Fut,
+) -> Result<T, ApiError>
+where
+    Fut: Future<Output = Result<T, ApiError>>,
+{
+    tokio::time::timeout(timeout, future)
+        .await
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, Json(json!({"error":message}))))?
+}
 
 async fn compiler(input: &Value) -> Result<Value, ApiError> {
-    let executable = [
-        "/opt/homebrew/bin/node",
-        "/usr/local/bin/node",
-        "/usr/bin/node",
-    ]
-    .into_iter()
-    .find(|path| std::path::Path::new(path).is_file())
-    .ok_or_else(|| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"Trusted OpenUI compiler requires Node.js 18 or newer"})),
+    with_compiler_slot(compiler_slots(), COMPILER_QUEUE_TIMEOUT, || async move {
+        let executable = [
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "/usr/bin/node",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        .ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"Trusted OpenUI compiler requires Node.js 18 or newer"})),
+            )
+        })?;
+        let payload = serde_json::to_string(
+            &serde_json::to_string(input).map_err(|e| internal(e.to_string()))?,
         )
-    })?;
-    let payload =
-        serde_json::to_string(&serde_json::to_string(input).map_err(|e| internal(e.to_string()))?)
-            .map_err(|e| internal(e.to_string()))?;
-    let program = format!("{COMPILER}\nmodule.exports.dispatch(JSON.parse({payload})).then(value=>process.stdout.write(JSON.stringify(value))).catch(()=>process.exit(1));\n");
-    let mut child = tokio::process::Command::new(executable)
-        .arg("-")
-        .env_clear()
-        .current_dir("/")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| internal(format!("OpenUI compiler unavailable: {e}")))?;
-    let output = tokio::time::timeout(Duration::from_secs(10), async {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| internal("Compiler stdin unavailable"))?;
-        stdin
-            .write_all(program.as_bytes())
-            .await
-            .map_err(|e| internal(e.to_string()))?;
-        drop(stdin);
-        let mut output = Vec::new();
-        child
-            .stdout
-            .take()
-            .ok_or_else(|| internal("Compiler stdout unavailable"))?
-            .take(OUTPUT_LIMIT + 1)
-            .read_to_end(&mut output)
-            .await
-            .map_err(|e| internal(e.to_string()))?;
-        if output.len() as u64 > OUTPUT_LIMIT {
-            return Err(internal("Compiler output exceeds budget"));
-        }
-        if !child
-            .wait()
-            .await
-            .map_err(|e| internal(e.to_string()))?
-            .success()
-        {
-            return Err(internal("OpenUI compiler failed"));
-        }
-        serde_json::from_slice::<Value>(&output).map_err(|_| internal("Invalid compiler response"))
+        .map_err(|e| internal(e.to_string()))?;
+        let program = format!("{COMPILER}\nmodule.exports.dispatch(JSON.parse({payload})).then(value=>process.stdout.write(JSON.stringify(value))).catch(()=>process.exit(1));\n");
+        let mut child = tokio::process::Command::new(executable)
+            .arg("-")
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| internal(format!("OpenUI compiler unavailable: {e}")))?;
+        with_openui_timeout(COMPILER_TURN_TIMEOUT, "OpenUI compilation timed out", async {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| internal("Compiler stdin unavailable"))?;
+            stdin
+                .write_all(program.as_bytes())
+                .await
+                .map_err(|e| internal(e.to_string()))?;
+            drop(stdin);
+            let mut output = Vec::new();
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| internal("Compiler stdout unavailable"))?
+                .take(OUTPUT_LIMIT + 1)
+                .read_to_end(&mut output)
+                .await
+                .map_err(|e| internal(e.to_string()))?;
+            if output.len() as u64 > OUTPUT_LIMIT {
+                return Err(internal("Compiler output exceeds budget"));
+            }
+            if !child
+                .wait()
+                .await
+                .map_err(|e| internal(e.to_string()))?
+                .success()
+            {
+                return Err(internal("OpenUI compiler failed"));
+            }
+            serde_json::from_slice::<Value>(&output)
+                .map_err(|_| internal("Invalid compiler response"))
+        })
+        .await
     })
     .await
-    .map_err(|_| {
-        (
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(json!({"error":"OpenUI compilation timed out"})),
-        )
-    })??;
-    Ok(output)
 }
 
 /// Validate even callers of the generic event API against the locked source.
@@ -117,27 +173,122 @@ pub(super) async fn handle(
         return Err(bad_request("Company identity does not match URL"));
     }
     object.insert("companyId".into(), json!(company_id));
-    let mut responses = Vec::new();
-    for _ in 0..64 {
-        let output = compiler(&json!({"request":request,"responses":responses})).await?;
-        if let Some(error) = output.get("error") {
-            let status = output
-                .get("status")
-                .and_then(Value::as_u64)
-                .and_then(|s| StatusCode::from_u16(s as u16).ok())
-                .unwrap_or(StatusCode::BAD_REQUEST);
-            return Err((status, Json(json!({"error":error}))));
-        }
-        if let Some(result) = output.get("result") {
-            return Ok(Json(result.clone()));
-        }
-        let call = output
-            .get("call")
-            .ok_or_else(|| internal("Invalid compiler backend call"))?;
-        let result = backend(&state, company_id, &headers, &admission, call).await?;
-        responses.push(json!({"call":call,"result":result}));
+    let budget = compiler_budget();
+    with_openui_timeout(
+        budget.request_timeout,
+        "OpenUI request exceeded its compilation deadline",
+        async {
+            let mut responses = Vec::new();
+            for _ in 0..budget.max_turns {
+                let output = compiler(&json!({"request":request,"responses":responses})).await?;
+                if let Some(error) = output.get("error") {
+                    let status = output
+                        .get("status")
+                        .and_then(Value::as_u64)
+                        .and_then(|s| StatusCode::from_u16(s as u16).ok())
+                        .unwrap_or(StatusCode::BAD_REQUEST);
+                    return Err((status, Json(json!({"error":error}))));
+                }
+                if let Some(result) = output.get("result") {
+                    return Ok(Json(result.clone()));
+                }
+                let call = output
+                    .get("call")
+                    .ok_or_else(|| internal("Invalid compiler backend call"))?;
+                let result = backend(&state, company_id, &headers, &admission, call).await?;
+                responses.push(json!({"call":call,"result":result}));
+            }
+            Err(bad_request("Visual exceeds backend request budget"))
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        },
+        task::{Context, Poll},
+    };
+
+    #[tokio::test]
+    async fn compiler_slot_rejects_busy_work_without_starting_it() {
+        let slots = tokio::sync::Semaphore::new(1);
+        let held = slots.acquire().await.expect("local slot");
+        let started = Arc::new(AtomicBool::new(false));
+        let result = with_compiler_slot(&slots, Duration::from_millis(10), {
+            let started = Arc::clone(&started);
+            move || async move {
+                started.store(true, Ordering::SeqCst);
+                Ok::<_, ApiError>(json!({"unexpected":true}))
+            }
+        })
+        .await;
+        assert_eq!(
+            result.expect_err("held slot must reject").0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(!started.load(Ordering::SeqCst));
+        drop(held);
+        assert_eq!(slots.available_permits(), 1);
     }
-    Err(bad_request("Visual exceeds backend request budget"))
+
+    #[tokio::test]
+    async fn compiler_slot_awaits_owned_work_and_releases_after_completion() {
+        let slots = tokio::sync::Semaphore::new(1);
+        let completed = Arc::new(AtomicUsize::new(0));
+        let result = with_compiler_slot(&slots, Duration::from_millis(10), {
+            let completed = Arc::clone(&completed);
+            move || async move {
+                tokio::task::yield_now().await;
+                completed.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, ApiError>(json!({"done":true}))
+            }
+        })
+        .await
+        .expect("owned compiler work");
+        assert_eq!(result["done"], true);
+        assert_eq!(completed.load(Ordering::SeqCst), 1);
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    struct PendingDrop(Arc<AtomicBool>);
+
+    impl Future for PendingDrop {
+        type Output = Result<(), ApiError>;
+
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for PendingDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn compiler_timeout_drops_owned_work() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let result = with_openui_timeout(
+            Duration::from_millis(10),
+            "test compiler deadline",
+            PendingDrop(Arc::clone(&dropped)),
+        )
+        .await;
+        assert_eq!(
+            result.expect_err("pending work must time out").0,
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        assert!(dropped.load(Ordering::SeqCst));
+    }
 }
 
 async fn backend(

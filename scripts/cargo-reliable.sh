@@ -59,17 +59,16 @@ fi
 # entire harness before it can select the test names.  That link has produced
 # multi-GiB temporary growth on a nearly full disk, so test runs are built with
 # one job, no incremental state or debuginfo, and a free-space watchdog.
-if [[ "${1:-}" == "test" ]]; then
+if [[ "${1:-}" == "test" || "${1:-}" == "t" ]]; then
   export CARGO_BUILD_JOBS="${HSM_CARGO_TEST_JOBS:-1}"
   export CARGO_INCREMENTAL=0
   export CARGO_PROFILE_TEST_DEBUG=0
   export CARGO_PROFILE_DEV_DEBUG=0
 
   if [[ "$(uname -s)" == "Darwin" ]]; then
-    # This wrapper adds -no_compact_unwind only to the root test link and
-    # delegates every other rustc invocation unchanged.  It is deliberately
-    # scoped to test commands so normal development/build wrapper behavior is
-    # preserved.
+    # Retain the compatibility wrapper entrypoint without altering platform
+    # unwind tables. Resource settings above and the watchdog below remain
+    # responsible for bounded test builds.
     export RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
     export CARGO_BUILD_RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
   fi
@@ -80,7 +79,7 @@ fi
 # read-only commands such as --version do not probe or create an artifact dir.
 disk_guard=false
 case "${1:-}" in
-  test|check|build|run|bench|rustc|rustdoc|clippy|doc|install) disk_guard=true ;;
+  test|t|check|c|build|b|run|r|bench|rustc|rustdoc|clippy|doc|d|fix|install) disk_guard=true ;;
 esac
 if [[ "$disk_guard" == true ]]; then
   min_free_kib="${HSM_CARGO_MIN_FREE_KIB:-1572864}"
@@ -89,10 +88,11 @@ if [[ "$disk_guard" == true ]]; then
     exit 78
   fi
   # Swap grows on the system container even when artifacts go elsewhere, so
-  # the floor applies to both the target volume and the checkout's volume.
+  # the floor applies to the target volume, the checkout's volume, and / itself:
+  # a worktree whose target also lives on an external volume touches neither.
   free_kib() {
     mkdir -p "${CARGO_TARGET_DIR}"
-    df -Pk "${CARGO_TARGET_DIR}" "${ROOT}" | awk 'NR > 1 && (min == "" || $4 < min) { min = $4 } END { print min }'
+    df -Pk "${CARGO_TARGET_DIR}" "${ROOT}" / | awk 'NR > 1 && (min == "" || $4 < min) { min = $4 } END { print min }'
   }
   available_kib="$(free_kib)"
   [[ "${available_kib}" =~ ^[0-9]+$ ]] || {
@@ -125,25 +125,77 @@ if [[ "$disk_guard" != true ]]; then
   exec cargo "$@"
 fi
 
-# Run cargo in its own process group so a stop reaches every compiler child,
-# including rustc behind the test link wrapper; signalling only cargo orphaned
-# a multi-GiB rustc.
-set -m
-cargo "$@" &
-cargo_pid=$!
-set +m
-stop_cargo() {
-  kill -TERM -- "-${cargo_pid}" 2>/dev/null || true
-  wait "${cargo_pid}" 2>/dev/null || true
-}
-trap 'stop_cargo; exit 143' INT TERM
-while kill -0 "${cargo_pid}" 2>/dev/null; do
-  available_kib="$(free_kib)"
-  if [[ "${available_kib}" =~ ^[0-9]+$ ]] && (( available_kib < min_free_kib )); then
-    echo "cargo-reliable: stopping cargo ${1}: ${available_kib} KiB free is below ${min_free_kib} KiB" >&2
-    stop_cargo
-    exit 75
+# Keep the watchdog around every compilation, including the build phase of run.
+run_guarded_cargo() {
+  # libtest's stdout is kept so a run whose filter selected nothing can be refused
+  # below; a mistyped filter otherwise reports success with zero tests executed.
+  test_log="$(mktemp "${TMPDIR:-/tmp}/cargo-reliable-test.XXXXXX")"
+
+  # Run cargo in its own process group so a stop reaches rustc behind the test
+  # link wrapper too; signalling only cargo orphaned a multi-GiB rustc.
+  set -m
+  {
+    cargo "$@" | tee "${test_log}"
+    exit "${PIPESTATUS[0]}"
+  } &
+  cargo_pid=$!
+  set +m
+  stop_cargo() {
+    kill -TERM -- "-${cargo_pid}" 2>/dev/null || true
+    wait "${cargo_pid}" 2>/dev/null || true
+  }
+  trap 'stop_cargo; rm -f "${test_log}"; exit 143' INT TERM
+  while kill -0 "${cargo_pid}" 2>/dev/null; do
+    available_kib="$(free_kib)"
+    if [[ "${available_kib}" =~ ^[0-9]+$ ]] && (( available_kib < min_free_kib )); then
+      echo "cargo-reliable: stopping cargo ${1}: ${available_kib} KiB free is below ${min_free_kib} KiB" >&2
+      stop_cargo
+      rm -f "${test_log}"
+      exit 75
+    fi
+    sleep 5
+  done
+  cargo_status=0
+  wait "${cargo_pid}" || cargo_status=$?
+
+  # Sum "N passed; M failed" over every libtest summary. No summaries at all
+  # (--no-run, --list, custom harnesses) is not evidence of an empty selection.
+  executed="$(sed $'s/\x1b\\[[0-9;]*m//g' "${test_log}" | awk '
+    /^test result: / {
+      seen = 1
+      for (i = 1; i < NF; i++) {
+        if ($(i + 1) ~ /^(passed|failed);$/) total += $i
+      }
+    }
+    END { if (seen) print total + 0; else print "none" }')"
+  rm -f "${test_log}"
+
+  if (( cargo_status != 0 )); then
+    exit "${cargo_status}"
   fi
-  sleep 5
-done
-wait "${cargo_pid}"
+  if [[ "${executed}" == "0" && "${HSM_CARGO_ALLOW_ZERO_TESTS:-}" != "1" ]]; then
+    echo "cargo-reliable: cargo test executed 0 tests; check the test filter (set HSM_CARGO_ALLOW_ZERO_TESTS=1 if an empty selection is intended)" >&2
+    exit 66
+  fi
+
+  trap - INT TERM
+}
+
+# Queue compilation across agents; the run process releases its build slot.
+# shellcheck source=scripts/build-queue.sh
+source "${ROOT}/scripts/build-queue.sh"
+hsm_build_queue_acquire cargo "$@"
+case "${1:-}" in
+  run | r)
+    build_args=(build)
+    shift_args=("${@:2}")
+    for arg in ${shift_args[@]+"${shift_args[@]}"}; do
+      [[ "${arg}" == "--" ]] && break
+      build_args+=("${arg}")
+    done
+    run_guarded_cargo "${build_args[@]}"
+    hsm_build_queue_release
+    exec cargo "$@"
+    ;;
+  *) run_guarded_cargo "$@" ;;
+esac

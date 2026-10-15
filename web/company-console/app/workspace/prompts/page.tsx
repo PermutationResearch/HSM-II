@@ -19,6 +19,7 @@ import {
   useProposeRuntimePolicyPrompt,
   useReviewRuntimePolicyPrompt,
   useRuntimePolicyPrompts,
+  useRollbackRuntimePolicy,
   useVerifyRuntimePolicyPrompt,
 } from "@/app/lib/runtime-policy-prompts";
 
@@ -32,6 +33,8 @@ export default function GovernedPromptsPage() {
   const propose = useProposeRuntimePolicyPrompt(apiBase, companyId ?? "");
   const verify = useVerifyRuntimePolicyPrompt(apiBase, companyId ?? "");
   const review = useReviewRuntimePolicyPrompt(apiBase, companyId ?? "");
+  const rollback = useRollbackRuntimePolicy(apiBase, companyId ?? "");
+  const [rollbackReason, setRollbackReason] = useState("");
   const [draft, setDraft] = useState<GovernedPromptLayer[]>([]);
   const [title, setTitle] = useState("");
   const [rationale, setRationale] = useState("");
@@ -46,6 +49,7 @@ export default function GovernedPromptsPage() {
     setDraft([]);
     setTitle("");
     setRationale("");
+    setRollbackReason("");
   }, [companyId]);
 
   const beginEditing = () => {
@@ -58,7 +62,7 @@ export default function GovernedPromptsPage() {
     () => PROMPT_LAYER_KINDS.filter((kind) => !draft.some((layer) => layer.kind === kind)),
     [draft],
   );
-  const mutationError = propose.error ?? verify.error ?? review.error;
+  const mutationError = propose.error ?? verify.error ?? review.error ?? rollback.error;
 
   if (!companyId) {
     return <p className="p-6 text-sm text-muted-foreground">Select a company to govern its system prompts.</p>;
@@ -91,6 +95,16 @@ export default function GovernedPromptsPage() {
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
+          {prompts.data?.rollbackBinding ? (
+            <div className="space-y-2 rounded-lg border p-3">
+              <p className="text-sm text-muted-foreground">Restore the previous policy when this version causes a regression. An authorized human must provide a reason.</p>
+              <Textarea aria-label="Reason to restore previous policy" value={rollbackReason} onChange={(event) => setRollbackReason(event.target.value)} />
+              <Button variant="outline" disabled={!rollbackReason.trim() || rollback.isPending} onClick={() => {
+                const binding = prompts.data?.rollbackBinding;
+                if (binding) rollback.mutate({ binding, reason: rollbackReason }, { onSuccess: () => setRollbackReason("") });
+              }}>Restore previous policy</Button>
+            </div>
+          ) : null}
           {prompts.data?.activeLayers.length ? prompts.data.activeLayers.map((layer) => (
             <div key={layer.kind} className="rounded-lg border p-3">
               <div className="flex items-center justify-between gap-3">

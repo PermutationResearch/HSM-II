@@ -12,11 +12,138 @@ async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
         .expect("seed company")
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn company_projection_drift_normalizes_cross_timezone_timestamps(pool: PgPool) {
+    let mut tx = pool.begin().await.expect("begin timezone regression");
+    sqlx::query("SET LOCAL TIME ZONE 'America/Toronto'")
+        .execute(&mut *tx)
+        .await
+        .expect("set creating timezone");
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('timezone-drift','timezone-drift') RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("create timezone regression company");
+    sqlx::query("SET LOCAL TIME ZONE 'UTC'")
+        .execute(&mut *tx)
+        .await
+        .expect("set updating timezone");
+    sqlx::query("UPDATE companies SET context_markdown='updated' WHERE id=$1")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .expect("update company across timezone sessions");
+    let raw_timestamps: (String, String) = sqlx::query_as(
+        "SELECT to_jsonb(c)->>'updated_at', e.snapshot->>'updated_at'
+         FROM companies c JOIN company_configuration_events e
+           ON e.company_id=c.id
+         WHERE c.id=$1 ORDER BY e.aggregate_version DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read raw timestamp representations");
+    assert_ne!(raw_timestamps.0, raw_timestamps.1);
+    let drift: (bool, String) = sqlx::query_as(
+        "SELECT has_drift,drift_kind FROM company_configuration_projection_drift($1)",
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read timezone-normalized drift");
+    assert_eq!(drift, (false, "in_sync".into()));
+    tx.rollback().await.expect("rollback timezone regression");
+}
+
 fn database_code(error: &sqlx::Error) -> Option<String> {
     error
         .as_database_error()
         .and_then(|database| database.code())
         .map(|code| code.into_owned())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn runtime_company_patch_versions_nullable_operating_definitions(pool: PgPool) {
+    let company_id = seed_company(&pool, "runtime-config-patch").await;
+    let mut tx = pool
+        .begin()
+        .await
+        .expect("begin runtime configuration patch");
+    sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+        .execute(&mut *tx)
+        .await
+        .expect("use production runtime role");
+    sqlx::query("SELECT set_config('app.current_company_id', $1, true)")
+        .bind(company_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("scope runtime patch to company");
+    // A context-only HTTP PATCH still writes both nullable operating definitions.
+    let updated: Uuid = sqlx::query_scalar(
+        "UPDATE companies SET display_name=$2, hsmii_home=NULL,
+             context_markdown=$3, attractor_definition=NULL,
+             minimum_viable_operating_set=NULL, updated_at=now()
+         WHERE id=$1 RETURNING id",
+    )
+    .bind(company_id)
+    .bind("Runtime configuration")
+    .bind("runtime context")
+    .fetch_one(&mut *tx)
+    .await
+    .expect("runtime PATCH-shaped update must have its narrow column grants");
+    assert_eq!(updated, company_id);
+    tx.commit()
+        .await
+        .expect("commit runtime configuration patch");
+
+    let replay: (SqlxJson<Value>, i64, bool) =
+        sqlx::query_as("SELECT snapshot,aggregate_version,deleted FROM company_replay_company($1)")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("replay runtime configuration patch");
+    assert_eq!(
+        replay.1, 2,
+        "runtime patch must append a configuration event"
+    );
+    assert!(!replay.2);
+    assert_eq!(replay.0 .0["context_markdown"], "runtime context");
+    assert_eq!(replay.0 .0["display_name"], "Runtime configuration");
+    assert_eq!(replay.0 .0["attractor_definition"], Value::Null);
+    assert_eq!(replay.0 .0["minimum_viable_operating_set"], Value::Null);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn runtime_company_patch_cannot_write_protected_metadata(pool: PgPool) {
+    let company_id = seed_company(&pool, "runtime-config-metadata-denial").await;
+    let mut tx = pool.begin().await.expect("begin protected metadata probe");
+    sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+        .execute(&mut *tx)
+        .await
+        .expect("use production runtime role");
+    sqlx::query("SELECT set_config('app.current_company_id', $1, true)")
+        .bind(company_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("scope metadata probe to company");
+    let error = sqlx::query("UPDATE companies SET metadata='{}'::jsonb WHERE id=$1")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .expect_err("runtime must not bypass the protected metadata writer");
+    assert_eq!(database_code(&error).as_deref(), Some("42501"));
+    tx.rollback()
+        .await
+        .expect("rollback denied metadata update");
+    let version: i64 = sqlx::query_scalar(
+        "SELECT max(aggregate_version) FROM company_configuration_events WHERE company_id=$1",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read unchanged configuration history");
+    assert_eq!(version, 1, "denied metadata write must not append an event");
 }
 
 #[sqlx::test(migrations = "./migrations")]

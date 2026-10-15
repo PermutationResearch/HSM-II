@@ -21,10 +21,12 @@ export const DEFAULT_LIMITS = Object.freeze({
   jobs: 8,          // compressor calls at once
   tries: 5,         // attempts per node to get under `node`
   retryMs: 10_000,  // fixed wait before retrying a failed node; the next turn waits on it
-  cap: 30_000,      // characters of one tool result kept in the log (head and tail)
+  attempts: 10,     // failed builds of one node before it is resolved without the compressor
+  cap: 30_000,      // characters of one message kept in the log and sent to the compressor (head and tail)
 });
 
 export const PLACEHOLDER = "(not summarized yet: zoom it)";
+export const FALLBACK_MARK = " [cut: the compressor kept failing]";
 
 /** Fixed value-score vocabulary: a hint never carries record text or ids into the instruction. */
 const VALUE_PHRASE = {
@@ -79,10 +81,11 @@ export class Memory {
   /**
    * `summarize({ systemPrompt, messages })` performs one compressor request and
    * resolves with the assistant message. `onEvent` receives status events:
-   * `{ type: "failure", l, i, error }` once per failing node and
-   * `{ type: "waiting", pending }` when a turn waits for summaries.
+   * `{ type: "failure", l, i, error, attempt, attempts }` after every failed build
+   * of a node (at most `limits.attempts` per node), `{ type: "fallback", l, i, error }`
+   * when a node is resolved without the compressor, and
+   * `{ type: "waiting", pending, failing }` when a turn waits for summaries.
    */
-
   constructor(db, { summarize, judge, limits, onEvent, now }) {
     this.db = db;
     this.summarize = summarize;
@@ -97,7 +100,7 @@ export class Memory {
     this.compactView = [];// coarser compactor tiling { l, i }, 16–32K sawtooth
     this.rules = [];      // standing rules { id, text, source }, oldest first
     this.busy = new Set();
-    this.failed = new Set();
+    this.failed = new Map(); // key -> failed builds so far
     this.timers = new Set();
     this.waiters = [];
     this.idlers = [];
@@ -164,6 +167,43 @@ export class Memory {
     return row ? Number(row.value) : 0;
   }
 
+  /** Commit-safe Company OS projection position, independent of chat projection. */
+  get worldCursor() {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'world_cursor'").get();
+    return row ? Number(row.value) : 0;
+  }
+
+  appendWorldPage(items, cursor) {
+    if (!Number.isSafeInteger(cursor) || cursor < this.worldCursor) throw new Error("Invalid world projection cursor.");
+    return this.append(items, undefined, undefined, cursor);
+  }
+
+  /** The conversation entries this memory was projected from: `{ anchor, origin }`, each `{ entry, digest }`, absent on legacy files. */
+  get binding() {
+    const read = (key) => {
+      const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+      return row ? JSON.parse(row.value) : undefined;
+    };
+    return { anchor: read("anchor"), origin: read("origin") };
+  }
+
+  /** `anchor` follows the cursor; `origin` (the conversation's first entry) is written once. Caller owns the transaction. */
+  writeBinding({ anchor, origin } = {}) {
+    if (anchor) {
+      this.db.prepare("INSERT INTO meta (key, value) VALUES ('anchor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+        .run(JSON.stringify(anchor));
+    }
+    if (origin) this.db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('origin', ?)").run(JSON.stringify(origin));
+  }
+
+  /** Record which conversation entries this memory belongs to (adopting a file written before bindings existed). */
+  bind(binding) {
+    if (this.closed) throw new Error("Memory is closed.");
+    this.db.exec("BEGIN IMMEDIATE");
+    try { this.writeBinding(binding); this.db.exec("COMMIT"); }
+    catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
   levelMap(l) {
     while (this.levels.length <= l) { this.levels.push(new Map()); this.low.push(0); }
     return this.levels[l];
@@ -172,22 +212,41 @@ export class Memory {
   built(l, i) { return this.levels[l]?.has(i) ?? false; }
   text(l, i) { return this.levels[l]?.get(i); }
 
-  /** Append messages and advance the projection cursor in one transaction. */
-  append(items, projected) {
+  /** Whether a keyed message (`item.key`) was already appended. */
+  hasKey(key) {
+    return this.db.prepare("SELECT 1 FROM keys WHERE key = ?").get(key) !== undefined;
+  }
+
+  /**
+   * Append messages and advance the projection cursor (and its binding) in one transaction.
+   * An item with a `key` is appended at most once, ever: the key is claimed in the same
+   * transaction as the row, so a crash or a replay can neither lose nor double it.
+   * Returns the indexes of the messages actually appended.
+   */
+  append(items, projected, binding, worldCursor) {
     if (this.closed) throw new Error("Memory is closed.");
     const insert = this.db.prepare("INSERT INTO messages (i, kind, text, size, date, entry) VALUES (?, ?, ?, ?, ?, ?)");
-    const rows = items.map((item, k) => ({
-      i: this.log.length + k, kind: item.kind, text: item.text,
-      size: byteLength(`${item.kind}: ${item.text}`),
-      date: (item.date ?? this.now()).toISOString(), entry: item.entry ?? null,
-    }));
+    const claim = this.db.prepare("INSERT OR IGNORE INTO keys (key, i) VALUES (?, ?)");
+    const rows = [];
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      for (const row of rows) insert.run(row.i, row.kind, row.text, row.size, row.date, row.entry);
+      for (const item of items) {
+        const i = this.log.length + rows.length;
+        if (item.key !== undefined && Number(claim.run(item.key, i).changes) === 0) continue;
+        const row = {
+          i, kind: item.kind, text: item.text,
+          size: byteLength(`${item.kind}: ${item.text}`),
+          date: (item.date ?? this.now()).toISOString(), entry: item.entry ?? null,
+        };
+        insert.run(row.i, row.kind, row.text, row.size, row.date, row.entry);
+        rows.push(row);
+      }
       if (projected !== undefined) {
         this.db.prepare("INSERT INTO meta (key, value) VALUES ('projected', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
           .run(String(projected));
       }
+      this.writeBinding(binding);
+      if (worldCursor !== undefined) this.db.prepare("INSERT INTO meta (key, value) VALUES ('world_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(worldCursor));
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     for (const row of rows) { this.log.push(row); this.view.push({ l: 0, i: row.i }); this.compactView.push({ l: 0, i: row.i }); this.fit(false); }
@@ -254,10 +313,18 @@ export class Memory {
         this.save(l, i, text);
       } catch (error) {
         if (this.closed) return;
-        if (!this.failed.has(k)) { this.failed.add(k); this.onEvent({ type: "failure", l, i, error }); }
-        const timer = setTimeout(() => { this.timers.delete(timer); this.busy.delete(k); this.pump(); }, this.limits.retryMs);
-        this.timers.add(timer);
-        return;
+        const attempt = (this.failed.get(k) ?? 0) + 1;
+        this.failed.set(k, attempt);
+        this.onEvent({ type: "failure", l, i, error, attempt, attempts: this.limits.attempts });
+        if (attempt < this.limits.attempts) {
+          const timer = setTimeout(() => { this.timers.delete(timer); this.busy.delete(k); this.pump(); }, this.limits.retryMs);
+          this.timers.add(timer);
+          return;
+        }
+        // Summaries are insert-only and every turn waits for every node, so a node
+        // that cannot be built must still be resolved: a deterministic cut of its input.
+        this.onEvent({ type: "fallback", l, i, error });
+        this.save(l, i, this.fallbackText(l, i));
       }
       this.busy.delete(k);
       this.failed.delete(k);
@@ -274,6 +341,14 @@ export class Memory {
   idle() {
     if (this.busy.size === 0 || this.closed) return Promise.resolve();
     return new Promise(resolve => this.idlers.push(resolve));
+  }
+
+  /** A node's input cut to fit `node` bytes, marked as cut. A merge keeps the head of both halves. */
+  fallbackText(l, i) {
+    const room = this.limits.node - byteLength(FALLBACK_MARK);
+    if (l === 0) return `${cutBytes(flat(`${this.log[i].kind}: ${this.log[i].text}`), room)}${FALLBACK_MARK}`;
+    const half = Math.floor(room / 2) - 1;
+    return `${cutBytes(flat(this.text(l - 1, 2 * i)), half)} ${cutBytes(flat(this.text(l - 1, 2 * i + 1)), half)}${FALLBACK_MARK}`;
   }
 
   /** The compactor tiling's lines before the node's end, bare: no ids, one per line. */
@@ -301,7 +376,7 @@ export class Memory {
   async build(l, i) {
     const context = this.contextFor(l, i);
     let step = l === 0
-      ? compressStep(this.log[i].kind, this.log[i].text)
+      ? compressStep(this.log[i].kind, capText(this.log[i].text, this.limits.cap))
       : mergeStep(flat(this.text(l - 1, 2 * i)), flat(this.text(l - 1, 2 * i + 1)));
     if (l === 0) {
       // Value-score: a judge hint on what to preserve, only for leaf compressions.
@@ -325,7 +400,8 @@ export class Memory {
         { type: "text", text: overLimit(size, this.limits.node, cutBytes(line, this.limits.node)) },
       ] });
     }
-    return tries.reduce((best, line) => (byteLength(line) < byteLength(best) ? line : best));
+    const best = tries.reduce((shortest, line) => (byteLength(line) < byteLength(shortest) ? line : shortest));
+    return cutBytes(best, this.limits.node); // after `tries` attempts the shortest may still be over the limit
   }
 
   save(l, i, text) {
@@ -409,6 +485,38 @@ export class Memory {
 
   pending() { return this.view.filter(part => !this.built(part.l, part.i)).length; }
 
+  /** A node's progress: a failed node stays busy until its retry, so failure is checked first. */
+  nodeState(l, i) {
+    if (this.failed.has(key(l, i))) return "failed";
+    if (this.built(l, i)) return "built";
+    if (this.busy.has(key(l, i))) return "building";
+    return "waiting";
+  }
+
+  /**
+   * Read-only picture of the summary tree for display: each view line with the
+   * messages it covers, its level, progress and size, plus the budgets. Makes
+   * no model call and writes nothing. `excerpt` caps each summary's bytes.
+   */
+  snapshot({ excerpt = 160 } = {}) {
+    const line = part => {
+      const text = this.text(part.l, part.i);
+      return {
+        l: part.l, i: part.i,
+        first: this.start(part), last: this.start(part) + 2 ** part.l - 1,
+        state: this.nodeState(part.l, part.i),
+        bytes: text === undefined ? null : byteLength(text),
+        summary: text === undefined ? null : cutBytes(flat(text), excerpt),
+      };
+    };
+    return {
+      messages: this.log.length,
+      levels: this.levels.map(level => level.size),
+      view: { bytes: this.viewBytes(), limit: this.limits.view, batching: this.viewTarget !== undefined, lines: this.view.map(line) },
+      compact: { bytes: this.compactViewBytes(), limit: this.limits.compact, lines: this.compactView.map(part => ({ l: part.l, i: part.i, first: this.start(part), last: this.start(part) + 2 ** part.l - 1 })) },
+    };
+  }
+
   wake() {
     if (this.pending() > 0 && !this.closed) return;
     for (const resolve of this.waiters.splice(0)) resolve();
@@ -419,7 +527,7 @@ export class Memory {
     const pending = this.pending();
     if (pending === 0 || this.closed) return Promise.resolve();
     signal?.throwIfAborted();
-    this.onEvent({ type: "waiting", pending });
+    this.onEvent({ type: "waiting", pending, failing: this.failed.size });
     return new Promise((resolve, reject) => {
       const done = () => { signal?.removeEventListener("abort", onAbort); resolve(); };
       const onAbort = () => {

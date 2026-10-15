@@ -11,6 +11,7 @@
 // resume of one run sends the same bytes. Pi Durable's own compaction must be
 // off: the view replaces it.
 
+import { createHash } from "node:crypto";
 import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolTask } from "@earendil-works/pi-durable";
 import { capText } from "./memory-core.mjs";
@@ -55,7 +56,18 @@ export async function screenToolCall(judge, tool, input) {
 const textOf = (content) => typeof content === "string" ? content
   : content.map(block => block.type === "text" ? block.text : `[${block.type}]`).join("");
 
-/** The log messages one transcript entry contributes. Reasoning is never logged. */
+/** What a memory remembers of a conversation entry, to tell later whether it is still the same entry. */
+export const entryRef = (entry) => ({
+  entry: entry.id,
+  digest: createHash("sha256").update(JSON.stringify([entry.id, entry.kind, entry.data ?? null, entry.model ?? null])).digest("hex"),
+});
+
+/**
+ * The log messages one transcript entry contributes. Reasoning is never logged.
+ * Every message is capped (head and tail, with a note of what was cut), not only
+ * tool results: one oversized user paste or `write` call must not become a message
+ * the compressor cannot ingest.
+ */
 export function entryMessages(entry, cap) {
   const message = entry.model?.[0];
   if (!message) return [];
@@ -63,7 +75,7 @@ export function entryMessages(entry, cap) {
   const item = (kind, text) => ({ kind, text, date, entry: entry.id });
   if (entry.kind === "pi.user") {
     const text = textOf(message.content);
-    return text.trim() ? [item("user", text)] : [];
+    return text.trim() ? [item("user", capText(text, cap))] : [];
   }
   if (entry.kind === "pi.assistant") {
     const items = [];
@@ -71,12 +83,12 @@ export function entryMessages(entry, cap) {
     for (const block of message.content) {
       if (block.type === "text") talk += block.text;
       else if (block.type === "toolCall") {
-        if (talk.trim()) items.push(item("talk", talk));
+        if (talk.trim()) items.push(item("talk", capText(talk, cap)));
         talk = "";
-        items.push(item("tool", `${block.name} ${JSON.stringify(block.arguments)}`));
+        items.push(item("tool", capText(`${block.name} ${JSON.stringify(block.arguments)}`, cap)));
       }
     }
-    if (talk.trim()) items.push(item("talk", talk));
+    if (talk.trim()) items.push(item("talk", capText(talk, cap)));
     return items;
   }
   if (entry.kind === "pi.tool-result") {
@@ -86,7 +98,7 @@ export function entryMessages(entry, cap) {
   return [];
 }
 
-export function createMemoryLink({ memory, harness, conversation, resolveChild, onError = (error) => console.error(`companyos memory: ${error.message}`) }) {
+export function createMemoryLink({ memory, harness, conversation, beforeView, resolveChild, onError = error => console.error(`companyos memory: ${error.message}`) }) {
   let line = Promise.resolve();
   const turnPrefetch = new Map(); // run entry -> prefetch block, frozen per turn
 
@@ -106,10 +118,24 @@ export function createMemoryLink({ memory, harness, conversation, resolveChild, 
       if (!entries.length) return;
       entries.sort((a, b) => a.id - b.id);
       const items = entries.flatMap(entry => entryMessages(entry, memory.limits.cap));
-      memory.append(items, entries.at(-1).id);
+      // The cursor carries refs to the entries it stands for, so a memory file
+      // that outlives its conversation is detected on the next open.
+      memory.append(items, entries.at(-1).id, {
+        anchor: entryRef(entries.at(-1)), ...(memory.projected === 0 ? { origin: entryRef(entries[0]) } : {}),
+      });
     });
     line = run.catch(() => {});
     return run;
+  }
+
+  /**
+   * Best-effort catch-up for after an answer exists: a failure is reported and
+   * resolves `false`, because the next run's pre-run projection retries it and
+   * the answer must not be lost to a memory error.
+   */
+  async function project(context, upTo) {
+    try { await catchUp(context, upTo); return true; }
+    catch (error) { onError(error); return false; }
   }
 
   async function runStart(api, context) {
@@ -153,6 +179,7 @@ export function createMemoryLink({ memory, harness, conversation, resolveChild, 
     let parts = memory.turn(start.entry);
     if (!parts) {
       // The view covers everything before the new message, and only summaries.
+      if (beforeView) { try { await beforeView(); } catch (error) { onError(error); } }
       await catchUp(context, start.entry - 1);
       await memory.settle(api.signal);
       // System One gates, once per turn: extract standing rules, prefetch relevant history.
@@ -264,5 +291,5 @@ export function createMemoryLink({ memory, harness, conversation, resolveChild, 
     ],
   });
 
-  return { extension, catchUp, beforeRequest, memory };
+  return { extension, catchUp, project, beforeRequest, memory };
 }

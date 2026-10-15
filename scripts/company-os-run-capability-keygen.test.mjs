@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, lstatSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -21,7 +21,7 @@ function fixture(t, pair = materials()) {
   const publicPath = join(dir, "authority.pub");
   writeFileSync(privatePath, pair.private, { mode: 0o600 });
   writeFileSync(publicPath, pair.public, { mode: 0o600 });
-  return { pair, privatePath, publicPath };
+  return { pair, privatePath, publicPath, dir };
 }
 function run(paths, override = {}, args = []) {
   const environment = { ...process.env };
@@ -29,7 +29,7 @@ function run(paths, override = {}, args = []) {
   delete environment.HSM_RUN_CAPABILITY_VERIFYING_KEY;
   return spawnSync(process.execPath, [command, paths.privatePath, paths.publicPath, ...args], {
     encoding: "utf8", timeout: 10_000,
-    env: { ...environment, ...override },
+    env: { ...environment, HOME: paths.dir, ...override },
   });
 }
 
@@ -102,4 +102,17 @@ test("an unknown check flag cannot silently generate authority", (t) => {
   assert.notEqual(result.status, 0);
   assert.equal(existsSync(paths.privatePath), false);
   assert.equal(existsSync(paths.publicPath), false);
+});
+
+
+test("dangling authority symlinks are refused without replacing either link", (t) => {
+  const paths = fixture(t);
+  rmSync(paths.privatePath);
+  rmSync(paths.publicPath);
+  symlinkSync(join(paths.dir, "missing-private"), paths.privatePath);
+  symlinkSync(join(paths.dir, "missing-public"), paths.publicPath);
+  const result = run(paths);
+  assert.notEqual(result.status, 0);
+  assert.equal(lstatSync(paths.privatePath).isSymbolicLink(), true);
+  assert.equal(lstatSync(paths.publicPath).isSymbolicLink(), true);
 });

@@ -159,11 +159,33 @@ fn normalized(values: impl IntoIterator<Item = String>) -> BTreeSet<String> {
 }
 
 fn required_skills(value: &Value) -> BTreeSet<String> {
+    // Mirror `capability_integrity::required_capability_refs` exactly: kind
+    // defaults to "skill" and is matched case-insensitively, and a role of
+    // optional/advisory/related is not required of the agent. Otherwise this
+    // gate and the capability-integrity gate disagree on the same
+    // `capability_refs` input.
     let values = value
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|reference| reference.get("kind").and_then(Value::as_str) == Some("skill"))
+        .filter(|reference| {
+            let kind = reference
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("skill")
+                .trim()
+                .to_ascii_lowercase();
+            if kind != "skill" {
+                return false;
+            }
+            let role = reference
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("required")
+                .trim()
+                .to_ascii_lowercase();
+            !matches!(role.as_str(), "optional" | "advisory" | "related")
+        })
         .filter_map(|reference| reference.get("ref").and_then(Value::as_str))
         .map(ToOwned::to_owned);
     normalized(values)
@@ -540,7 +562,7 @@ pub(crate) async fn prepare_claim_tx(
         return Err(persist_refusal(tx, &request, "claim_offer_expired").await?);
     }
 
-    let (operation, created) = super::bead_outbox::prepare_claim_tx(
+    let (operation, created) = match super::bead_outbox::prepare_claim_tx(
         tx,
         PrepareRequest {
             company_id: request.company_id,
@@ -555,13 +577,17 @@ pub(crate) async fn prepare_claim_tx(
         request.not_after,
     )
     .await
-    .map_err(|message| {
-        if message == "claim_offer_expired" {
-            ClaimPreparationError::eligibility_refusal("claim_offer_expired")
-        } else {
-            ClaimPreparationError::Internal(message)
+    {
+        Ok(result) => result,
+        // Same reason as the pre-check above (line ~540): every claim
+        // refusal must persist its refusal receipt, including this race
+        // where the offer expired between the pre-check and the outbox
+        // insert.
+        Err(message) if message == "claim_offer_expired" => {
+            return Err(persist_refusal(tx, &request, "claim_offer_expired").await?);
         }
-    })?;
+        Err(message) => return Err(ClaimPreparationError::Internal(message)),
+    };
     if let Some(decision_id) = request.selection_decision_id {
         let principal_token = request
             .principal_token

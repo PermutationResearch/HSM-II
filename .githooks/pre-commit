@@ -3,6 +3,10 @@
 repository_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 cd "$repository_root" || exit 0
 
+# Blocking: two migrations with one version break every sqlx test and every
+# migrated database. Reads only the index, so it costs milliseconds.
+node "$repository_root/scripts/migration-version-guard.mjs" --index || exit 1
+
 # Blocking checks from .pre-commit-config.yaml on the staged files. The wrapper
 # never lets pre-commit stash this shared checkout's unstaged edits.
 sh "$repository_root/scripts/check-before-commit.sh" || exit 1

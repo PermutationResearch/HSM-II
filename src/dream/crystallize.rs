@@ -107,8 +107,8 @@ fn find_matching_pattern<'a>(
 }
 
 fn sequence_overlap(a: &[TraceKind], b: &[TraceKind]) -> f64 {
-    let min_len = a.len().min(b.len());
-    if min_len == 0 {
+    let max_len = a.len().max(b.len());
+    if max_len == 0 {
         return 0.0;
     }
     let matches = a
@@ -116,7 +116,10 @@ fn sequence_overlap(a: &[TraceKind], b: &[TraceKind]) -> f64 {
         .zip(b.iter())
         .filter(|(x, y)| x.as_str() == y.as_str())
         .count();
-    matches as f64 / min_len as f64
+    // Normalize by the longer sequence, not the shorter one: dividing by
+    // `min_len` let a short sequence that only matches the first few steps of
+    // a much longer, otherwise-unrelated one score a perfect 1.0 overlap.
+    matches as f64 / max_len as f64
 }
 
 fn bayesian_update(prior: f64, new_evidence: f64) -> f64 {

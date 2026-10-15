@@ -379,7 +379,7 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn capability_home_reports_safe_mode_disabled_by_default(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('capability-home-default','Capability Home Default') RETURNING id",
@@ -446,7 +446,7 @@ mod tests {
         }));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn owner_can_toggle_safe_mode_and_canonical_mutations_fail_closed(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('capability-safe-mode','Capability Safe Mode') RETURNING id",

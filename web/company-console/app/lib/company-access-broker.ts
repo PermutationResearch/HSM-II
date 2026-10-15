@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createDeviceKeyMaterial, persistDeviceIdentity, readDeviceIdentity, sha256Hex, signDeviceRequest, type DeviceIdentity } from "@/app/lib/device-key-store";
-import { isRecordValue, isStringValue, type JsonObject } from "@/app/lib/json-value";
+import { isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 const COMPANY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -147,7 +147,7 @@ export async function membershipProjection(identity: DeviceIdentity): Promise<Js
 /** The desktop worker carries exactly these scopes; anything wider is refused. */
 const DESKTOP_WORKER_SCOPES = ["company_os:tasks", "company_os:assignments"];
 
-function isDesktopWorkerScopeList(scopes: unknown): boolean {
+function isDesktopWorkerScopeList(scopes: JsonValue | undefined): boolean {
   return Array.isArray(scopes)
     && scopes.length === DESKTOP_WORKER_SCOPES.length
     && DESKTOP_WORKER_SCOPES.every((scope) => scopes.includes(scope));
@@ -420,4 +420,82 @@ export async function issueCliGrant(
   const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
   const body = await readJson(response).catch((): JsonObject => ({}));
   return { status: response.status, body };
+}
+
+export type AgentAppGrantRequest = {
+  clientId: string;
+  redirectUri: string;
+  resource: string;
+  /** Already normalized (trimmed, deduplicated, sorted); signed as sent. */
+  scopes: string[];
+  codeChallenge: string;
+};
+
+/**
+ * Approve an outside agent's OAuth sign-in for this company. The device proof
+ * binds every approved field, so the host issues exactly what the person saw.
+ */
+export async function issueAgentAppGrant(
+  identity: DeviceIdentity,
+  companyIdInput: string,
+  idempotencyKey: string,
+  grant: AgentAppGrantRequest,
+): Promise<{ status: number; body: JsonObject }> {
+  const companyId = companyIdInput.trim().toLowerCase();
+  if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
+  const path = `/api/company/companies/${companyId}/human-access/agent-app-grants`;
+  const bodyText = JSON.stringify({
+    idempotencyKey,
+    client_id: grant.clientId,
+    redirect_uri: grant.redirectUri,
+    resource: grant.resource,
+    scopes: grant.scopes,
+    code_challenge: grant.codeChallenge,
+    code_challenge_method: "S256",
+  });
+  const proofBodyText = canonicalProofBody("hsm.company_os.agent_app_grant.v1", [
+    idempotencyKey,
+    grant.clientId,
+    grant.redirectUri,
+    grant.resource,
+    grant.scopes.join(" "),
+    grant.codeChallenge,
+  ]);
+  const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
+  return { status: response.status, body: await readJson(response).catch((): JsonObject => ({})) };
+}
+
+export type HostOutboxWorkerResult = { status: number; body: JsonObject };
+
+function outboxWorkerEnrollmentsPath(companyIdInput: string): string {
+  const companyId = companyIdInput.trim().toLowerCase();
+  if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
+  return `/api/company/companies/${companyId}/human-access/outbox-worker-enrollments`;
+}
+
+/** Pending Beads outbox worker enrollment requests and the live worker, read with this device's proof. */
+export async function listOutboxWorkerEnrollments(
+  identity: DeviceIdentity,
+  companyId: string,
+): Promise<HostOutboxWorkerResult> {
+  const response = await signedFetch(identity, "GET", outboxWorkerEnrollmentsPath(companyId));
+  return { status: response.status, body: await readJson(response).catch((): JsonObject => ({})) };
+}
+
+/**
+ * Approve the outbox worker's enrollment request. The device proof binds the
+ * enrollment id and the code the worker printed; no credential passes through
+ * the browser or this server.
+ */
+export async function approveOutboxWorkerEnrollment(
+  identity: DeviceIdentity,
+  companyId: string,
+  enrollmentId: string,
+  userCode: string,
+): Promise<HostOutboxWorkerResult> {
+  const path = `${outboxWorkerEnrollmentsPath(companyId)}/approve`;
+  const bodyText = JSON.stringify({ enrollment_id: enrollmentId, user_code: userCode });
+  const proofBodyText = canonicalProofBody("hsm.company_os.outbox_worker_approve.v1", [enrollmentId, userCode]);
+  const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
+  return { status: response.status, body: await readJson(response).catch((): JsonObject => ({})) };
 }

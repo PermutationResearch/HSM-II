@@ -111,12 +111,6 @@ services:
       HSM_DOCKER_BASH_NETWORK: none
       HSM_CHAT_SAFETY_FAIL_CLOSED: "1"
       HSM_STRICT_SECURITY_MODE: "1"
-      # RTK only compacts eligible model-facing shell output. ToolRegistry still
-      # admits the original command and RTK absence falls back to raw output.
-      HSM_RTK_MODE: ${HSM_RTK_MODE:-auto}
-      HSM_RTK_BIN: /usr/local/bin/rtk
-      HSM_RTK_RECALL_DB: /app/data/rtk/recall.db
-      RTK_TELEMETRY_DISABLED: "1"
       # Finite worst-user ceilings for the model gateway for every company that
       # has no company_llm_gateway_policy row. Images built before 2026-09-15 treat
       # an unset value as unbounded; current source falls back to these same values.

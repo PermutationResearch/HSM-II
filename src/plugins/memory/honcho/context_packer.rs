@@ -15,10 +15,7 @@ use crate::memory::RecallResult;
 
 // ── Token estimation ──────────────────────────────────────────────────────────
 
-/// Estimate token count from byte length (4 chars ≈ 1 token).
-pub fn estimate_tokens(text: &str) -> usize {
-    text.len().div_ceil(4)
-}
+pub use hsm_agent_context::approx_text_tokens as estimate_tokens;
 
 // ── ContextBudget ─────────────────────────────────────────────────────────────
 
@@ -127,6 +124,14 @@ impl PackedContext {
             for s in &self.entity_summaries {
                 out.push_str(s);
                 out.push('\n');
+            }
+            out.push('\n');
+        }
+
+        if !self.messages.is_empty() {
+            out.push_str("## Recent Conversation\n");
+            for m in &self.messages {
+                out.push_str(&format!("**{}:** {}\n", m.role, m.content));
             }
             out.push('\n');
         }

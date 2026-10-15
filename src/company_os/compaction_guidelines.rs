@@ -16,10 +16,10 @@
 //!    summary lacking the evidence is refused by `admit_compaction`. No
 //!    counterfactual execution is claimed, matching the replay stance in
 //!    `docs/company-os/SELF_IMPROVEMENT_CLOSED_LOOP.md`.
-//! 4. **Apply / rollback** — [`apply_proposal`] activates a row in
-//!    `compaction_guidelines` (rules only ADD markers, so activation can only
-//!    make the gate stricter); [`deactivate_guideline`] rolls back and marks
-//!    the proposal `rolled_back`, re-opening the failure class.
+//! 4. **Apply / rollback helpers** — [`apply_proposal`] can activate a row in
+//!    `compaction_guidelines` and [`deactivate_guideline`] can deactivate it.
+//!    These helpers are not connected to the generic governed route yet; an
+//!    owner decision is required before production adoption is claimed.
 //! 5. **Consumption** — hosts load [`load_active_rules`] into
 //!    `LcmConfig::guideline_rules`; `inventory_markers_with_rules` applies
 //!    them at gate time.
@@ -29,7 +29,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::compaction_evidence::CompactionFailurePair;
-use crate::company_os::work_package_governance::redact_text;
+use crate::company_os::work_package_governance::{redact_secret_text, redact_text};
 use crate::lcm::semantic_quality::{
     self, admit_compaction, CompactionProposal, GuidelineRule, Marker, MarkerKind,
     MAX_EVIDENCE_CHARS,
@@ -52,6 +52,12 @@ const MAX_PERSISTED_SPAN_CHARS: usize = 600;
 
 /// Cap on how many spans of each kind are persisted with a proposal.
 const MAX_PERSISTED_SPANS: usize = 20;
+
+/// Bound derived keyword and correlation fields stored alongside transcript
+/// evidence.
+const MAX_PERSISTED_KEYWORDS: usize = 32;
+const MAX_PERSISTED_KEYWORD_CHARS: usize = 128;
+const MAX_PERSISTED_TASK_ID_CHARS: usize = 128;
 
 /// Deterministically derive a candidate rule from one failure pair: the
 /// first missed keyword of length >= 3 becomes the pattern. Returns `None`
@@ -78,7 +84,12 @@ pub fn derive_rule(pair: &CompactionFailurePair) -> Option<GuidelineRule> {
     let keyword = pair
         .missed_keywords
         .iter()
-        .find(|k| k.trim().chars().count() >= MIN_RULE_PATTERN_CHARS)?
+        .find(|k| {
+            let trimmed = k.trim();
+            trimmed.chars().count() >= MIN_RULE_PATTERN_CHARS
+                && redact_secret_text(trimmed) == trimmed
+                && trimmed.chars().count() <= MAX_PERSISTED_KEYWORD_CHARS
+        })?
         .trim()
         .to_lowercase();
     Some(GuidelineRule {
@@ -136,17 +147,24 @@ pub fn replay_rule(pair: &CompactionFailurePair, rule: &GuidelineRule) -> Guidel
     // bounded identically to the real inventory so `summary.contains` compares
     // like for like.
     let pattern = rule.pattern.to_lowercase();
+    // Mirror `inventory_markers_with_rules`'s real construction exactly: one
+    // marker per matching TRIMMED LINE, bounded from that line's own start
+    // (`MAX_EVIDENCE_CHARS`). Matching over the whole (possibly multi-line)
+    // span, or bounding from the whole span's start rather than each line's,
+    // tests a different string than the real gate ever builds — a keyword
+    // past char 120 of the span, or sitting on a later line, would pass the
+    // `contains` filter here while landing outside the truncated evidence, so
+    // the replay could pass on a check unrelated to the rule.
     let markers: Vec<Marker> = pair
         .needed_spans
         .iter()
-        .filter(|span| span.to_lowercase().contains(&pattern))
-        .map(|span| Marker {
+        .map(|span| strip_role_prefix(span))
+        .flat_map(str::lines)
+        .map(str::trim)
+        .filter(|line| line.to_lowercase().contains(&pattern))
+        .map(|line| Marker {
             kind: rule.kind,
-            evidence: strip_role_prefix(span)
-                .trim()
-                .chars()
-                .take(MAX_EVIDENCE_CHARS)
-                .collect(),
+            evidence: line.chars().take(MAX_EVIDENCE_CHARS).collect(),
         })
         .collect();
     let span_inventoried = !markers.is_empty();
@@ -188,11 +206,12 @@ pub async fn ingest_failure_pairs(
         let Some(rule) = derive_rule(pair) else {
             continue;
         };
-        let patch = serde_json::json!({ "rule": rule, "pair": bounded_pair_for_patch(pair)? });
+        let bounded_pair = bounded_pair_for_patch(pair, &rule.pattern)?;
+        let patch = serde_json::json!({ "rule": rule, "pair": bounded_pair });
         let rationale = format!(
             "Paired-run divergence: task {} turn {} scored {:.2} with full context but {:.2} compacted; \
              {} dropped span(s) carried the missed evidence.",
-            pair.task_id,
+            bounded_task_id(&pair.task_id),
             pair.turn_index,
             pair.full_score,
             pair.compacted_score,
@@ -217,33 +236,104 @@ pub async fn ingest_failure_pairs(
     Ok(created)
 }
 
-/// Redact and bound a pair before it is persisted into `proposed_patch`.
+/// Redact and bound the transcript-derived free-text fields of a pair before
+/// it is persisted into `proposed_patch`.
 ///
 /// The pair carries raw transcript spans. Stored verbatim (08o5.6) that put
 /// unbounded, unredacted conversation content — including whatever secrets a
 /// transcript happened to contain — into a governance row that is read back by
-/// operators and replayed later. Redaction runs over every free-text field, and
-/// span lists are capped in both count and length.
-///
-/// The replay only ever asks whether a rule's pattern appears in these spans,
-/// and the pattern is a single keyword, so bounded spans preserve the decision
-/// as long as the keyword survives — which the per-span cap is sized for.
-fn bounded_pair_for_patch(pair: &CompactionFailurePair) -> anyhow::Result<serde_json::Value> {
-    let bound = |spans: &[String]| -> Vec<String> {
+/// operators and replayed later. `failing_step`, `compacted_response` and both
+/// span lists are transcript narrative, so all four are redacted with the
+/// governance-payload ruleset ([`redact_secret_text`], which also catches the
+/// entropy-shaped secrets the gentler `redact_text` leaves alone) and capped
+/// in length; the span lists are additionally capped in count.
+/// `expected_keywords`, `missed_keywords`, and the task correlation id are
+/// redacted and bounded too. The replay only asks whether the derived rule's
+/// pattern appears in a needed span, so those spans retain a bounded window
+/// around a matching line's keyword while dropped spans use a bounded prefix.
+fn bounded_task_id(task_id: &str) -> String {
+    redact_text(task_id)
+        .chars()
+        .take(MAX_PERSISTED_TASK_ID_CHARS)
+        .collect()
+}
+
+fn bounded_keyword_list(keywords: &[String]) -> Vec<String> {
+    keywords
+        .iter()
+        .take(MAX_PERSISTED_KEYWORDS)
+        .map(|keyword| {
+            redact_secret_text(keyword)
+                .chars()
+                .take(MAX_PERSISTED_KEYWORD_CHARS)
+                .collect()
+        })
+        .collect()
+}
+
+fn bounded_needed_span(span: &str, pattern: &str) -> String {
+    let redacted = redact_secret_text(span);
+    let matching_line = strip_role_prefix(&redacted)
+        .lines()
+        .map(str::trim)
+        .find(|line| line.to_lowercase().contains(pattern));
+    let Some(line) = matching_line else {
+        return redacted.chars().take(MAX_PERSISTED_SPAN_CHARS).collect();
+    };
+    let lower_line = line.to_lowercase();
+    let char_offset: usize = lower_line
+        .find(pattern)
+        .map(|byte_offset| {
+            let lower_chars_before = lower_line[..byte_offset].chars().count();
+            let mut lower_char_count = 0;
+            let mut original_char_count = 0;
+            for character in line.chars() {
+                if lower_char_count >= lower_chars_before {
+                    break;
+                }
+                lower_char_count += character.to_lowercase().count();
+                original_char_count += 1;
+            }
+            original_char_count
+        })
+        .unwrap_or(0);
+    let start = char_offset.saturating_sub(MAX_PERSISTED_SPAN_CHARS / 4);
+    line.chars()
+        .skip(start)
+        .take(MAX_PERSISTED_SPAN_CHARS)
+        .collect()
+}
+
+fn bounded_pair_for_patch(
+    pair: &CompactionFailurePair,
+    pattern: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let bound_text = |text: &str| -> String {
+        redact_secret_text(text)
+            .chars()
+            .take(MAX_PERSISTED_SPAN_CHARS)
+            .collect()
+    };
+    let bound_spans = |spans: &[String]| -> Vec<String> {
         spans
             .iter()
             .take(MAX_PERSISTED_SPANS)
-            .map(|span| {
-                let redacted = redact_text(span);
-                redacted.chars().take(MAX_PERSISTED_SPAN_CHARS).collect()
-            })
+            .map(|span| bound_text(span))
             .collect()
     };
     let mut value = serde_json::to_value(pair)?;
-    value["failing_step"] = serde_json::json!(redact_text(&pair.failing_step));
-    value["compacted_response"] = serde_json::json!(redact_text(&pair.compacted_response));
-    value["dropped_spans"] = serde_json::json!(bound(&pair.dropped_spans));
-    value["needed_spans"] = serde_json::json!(bound(&pair.needed_spans));
+    value["task_id"] = serde_json::json!(bounded_task_id(&pair.task_id));
+    value["expected_keywords"] = serde_json::json!(bounded_keyword_list(&pair.expected_keywords));
+    value["missed_keywords"] = serde_json::json!(bounded_keyword_list(&pair.missed_keywords));
+    value["failing_step"] = serde_json::json!(bound_text(&pair.failing_step));
+    value["compacted_response"] = serde_json::json!(bound_text(&pair.compacted_response));
+    value["dropped_spans"] = serde_json::json!(bound_spans(&pair.dropped_spans));
+    value["needed_spans"] = serde_json::json!(pair
+        .needed_spans
+        .iter()
+        .take(MAX_PERSISTED_SPANS)
+        .map(|span| bounded_needed_span(span, pattern))
+        .collect::<Vec<_>>());
     Ok(value)
 }
 
@@ -317,6 +407,7 @@ pub async fn replay_proposal_tx(
 /// Activate a replay-passed proposal's rule. Fails when the proposal is not
 /// in `replay_passed` (the gate order cannot be skipped). Returns the
 /// guideline row id.
+///
 pub async fn apply_proposal(pool: &PgPool, proposal_id: Uuid) -> anyhow::Result<Uuid> {
     let company_id: Uuid =
         sqlx::query_scalar("SELECT company_id FROM self_improvement_proposals WHERE id = $1")
@@ -334,7 +425,15 @@ pub async fn apply_proposal(pool: &PgPool, proposal_id: Uuid) -> anyhow::Result<
     )
     .await?;
     tx.commit().await?;
-    refresh_configured_snapshot(pool, company_id).await?;
+    // The database apply is already committed. Return a contextual error so
+    // the caller knows it must not retry the apply as though the transaction
+    // had rolled back; the active snapshot still needs an explicit refresh.
+    if let Err(error) = refresh_configured_snapshot(pool, company_id).await {
+        return Err(anyhow::anyhow!(
+            "proposal {proposal_id} was committed as guideline {}, but configured snapshot refresh failed; do not retry the apply: {error}",
+            applied.guideline_id
+        ));
+    }
     Ok(applied.guideline_id)
 }
 
@@ -407,11 +506,10 @@ pub async fn apply_proposal_tx(
     .bind(company_id)
     .execute(&mut **tx)
     .await?;
-    // Without this row the adopted guideline is invisible to the effectiveness
-    // sweep, so it is never scored and never auto-rolled-back — rollback was
-    // manual-only (08o5.6). `pre_failure_count` is the paired-run divergence
-    // this rule was learned from, which is the baseline the sweep measures
-    // against.
+    // Keep an apply row for governance traceability. The current compaction
+    // proposal does not carry a failure_event_id, so the generic effectiveness
+    // sweep cannot identify its failure class or measure this baseline; it
+    // must not be described as automatic effectiveness rollback.
     let pre_failure_count = patch["pair"]["needed_spans"]
         .as_array()
         .map(|spans| spans.len() as i32)
@@ -460,7 +558,14 @@ pub async fn deactivate_guideline(pool: &PgPool, guideline_id: Uuid) -> anyhow::
     let mut tx = pool.begin().await?;
     deactivate_guideline_tx(&mut tx, company_id, guideline_id).await?;
     tx.commit().await?;
-    refresh_configured_snapshot(pool, company_id).await?;
+    // The database deactivation is already committed. Return a contextual
+    // error so the caller knows it must not retry as though the transaction
+    // had rolled back; the active snapshot still needs an explicit refresh.
+    if let Err(error) = refresh_configured_snapshot(pool, company_id).await {
+        return Err(anyhow::anyhow!(
+            "guideline {guideline_id} was committed inactive, but configured snapshot refresh failed; do not retry the rollback: {error}"
+        ));
+    }
     Ok(())
 }
 
@@ -491,6 +596,29 @@ pub async fn deactivate_guideline_tx(
     )
     .bind(proposal_id)
     .bind(company_id)
+    .execute(&mut **tx)
+    .await?;
+    // `apply_proposal_tx`'s ON CONFLICT DO NOTHING path lets a duplicate
+    // proposal converge on an already-active rule without ever becoming that
+    // row's own `proposal_id` — it only appears in its own
+    // `self_improvement_applies.evidence.guideline_id`. Roll every such
+    // proposal back too, or its failure class never re-opens even though the
+    // guideline it "applied" is now inactive.
+    sqlx::query(
+        r#"UPDATE self_improvement_proposals p
+           SET status = 'rolled_back', updated_at = now()
+           FROM self_improvement_applies a
+           WHERE a.proposal_id = p.id
+             AND p.id <> $1
+             AND p.company_id = $2
+             AND p.target_surface = $3
+             AND p.status = 'applied'
+             AND a.evidence->>'guideline_id' = $4"#,
+    )
+    .bind(proposal_id)
+    .bind(company_id)
+    .bind(COMPACTION_GUIDELINE_SURFACE)
+    .bind(guideline_id.to_string())
     .execute(&mut **tx)
     .await?;
     Ok(proposal_id)
@@ -750,7 +878,7 @@ mod tests {
         assert!(!replay.passed);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn guideline_lifecycle_ingest_replay_apply_rollback(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug, display_name, metadata)
@@ -792,7 +920,7 @@ mod tests {
         assert_eq!(status, "rolled_back");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn serialized_artifact_to_applied_snapshot_changes_admission(pool: PgPool) {
         let company_id = company(&pool, "cg-e2e").await;
         let failure_pair = pair(
@@ -860,7 +988,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn replay_cannot_regress_a_proposal_that_left_proposed(pool: PgPool) {
         let company_id = company(&pool, "cg-regress").await;
         let proposals = ingest_failure_pairs(
@@ -890,7 +1018,7 @@ mod tests {
         assert_eq!(status, "applied", "status must survive the refused replay");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_duplicate_derived_rule_applies_idempotently_instead_of_stranding(pool: PgPool) {
         let company_id = company(&pool, "cg-dupe").await;
         // Two different failure pairs deriving the SAME (kind, pattern).
@@ -933,7 +1061,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn applying_records_an_applies_row_so_the_sweep_can_see_it(pool: PgPool) {
         let company_id = company(&pool, "cg-applies").await;
         let proposals = ingest_failure_pairs(
@@ -947,8 +1075,8 @@ mod tests {
         assert!(replay_proposal(&pool, proposal_id).await.unwrap());
         let guideline_id = apply_proposal(&pool, proposal_id).await.unwrap();
 
-        // Without this row the adopted guideline is never effectiveness-scored
-        // and never auto-rolled-back.
+        // The row links the proposal to its applied guideline for governance
+        // traceability. It does not yet define a usable effectiveness baseline.
         let (outcome, evidence): (String, serde_json::Value) = sqlx::query_as(
             r#"SELECT outcome, evidence FROM self_improvement_applies WHERE proposal_id = $1"#,
         )
@@ -964,7 +1092,7 @@ mod tests {
         assert_eq!(evidence["rule_pattern"].as_str().unwrap(), "postgres");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_active_guideline_cannot_be_deleted_out_from_under_its_proposal(pool: PgPool) {
         let company_id = company(&pool, "cg-fk").await;
         let proposals = ingest_failure_pairs(
@@ -991,7 +1119,7 @@ mod tests {
         assert_eq!(load_active_rules(&pool, company_id).await.unwrap().len(), 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn rule_kind_is_constrained_at_the_database(pool: PgPool) {
         let company_id = company(&pool, "cg-kind").await;
         let proposals = ingest_failure_pairs(
@@ -1033,8 +1161,19 @@ mod tests {
         p.dropped_spans = (0..50)
             .map(|i| format!("assistant: span {i} postgres"))
             .collect();
-        p.compacted_response = "x".repeat(5_000);
-        let value = bounded_pair_for_patch(&p).unwrap();
+        // An unprefixed high-entropy secret embedded in an otherwise-huge
+        // response: only the entropy-aware `redact_secret_text` catches it
+        // (the gentler `redact_text` only knows known credential prefixes),
+        // and the field is far longer than MAX_PERSISTED_SPAN_CHARS. A fixture
+        // that redaction leaves unchanged either way (e.g. a repeated
+        // character) proves nothing about whether redaction ran at all.
+        const SECRET: &str = "R4tKp9XmZ2vQ7bN1sC8fJ6wL3dH5aE0Y";
+        // Spaces on both sides of SECRET matter: `redact_runs` scans maximal
+        // alphanumeric runs, so a secret fused onto the padding without a
+        // separator would be judged as one long low-entropy run and survive
+        // untouched regardless of which redactor is used.
+        p.compacted_response = format!("{} {SECRET} {}", "y".repeat(300), "z".repeat(5_000));
+        let value = bounded_pair_for_patch(&p, "postgres").unwrap();
         assert_eq!(
             value["dropped_spans"].as_array().unwrap().len(),
             MAX_PERSISTED_SPANS,
@@ -1043,10 +1182,19 @@ mod tests {
         for span in value["dropped_spans"].as_array().unwrap() {
             assert!(span.as_str().unwrap().chars().count() <= MAX_PERSISTED_SPAN_CHARS);
         }
-        // Redaction runs over free text rather than storing the transcript raw.
+        // Redaction runs over free text using the governance-payload redactor
+        // (`redact_secret_text`), and the result is length-capped exactly like
+        // the span lists, so neither the raw secret nor the raw length
+        // survives into the persisted patch.
+        let redacted = value["compacted_response"].as_str().unwrap();
+        assert!(
+            !redacted.contains(SECRET),
+            "an unprefixed high-entropy secret must not survive redaction"
+        );
         assert_eq!(
-            value["compacted_response"].as_str().unwrap(),
-            redact_text(&p.compacted_response)
+            redacted.chars().count(),
+            MAX_PERSISTED_SPAN_CHARS,
+            "compacted_response is length-capped like the span lists"
         );
     }
 }

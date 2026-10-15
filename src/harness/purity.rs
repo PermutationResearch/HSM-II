@@ -118,6 +118,12 @@ pub struct RecordedAction {
     pub allowed: bool,
 }
 
+/// Actions that only observe state and never mutate anything, regardless of
+/// which sandbox level records them.
+fn action_is_mutation(action: &str) -> bool {
+    !matches!(action, "read" | "ls" | "grep" | "find" | "search")
+}
+
 /// A violation of purity constraints.
 #[derive(Clone, Debug)]
 pub struct PurityViolation {
@@ -158,7 +164,10 @@ impl Purity for ExecutionContext<Unsandboxed> {
     }
 
     fn mutation_count(&self) -> u32 {
-        self.actions.iter().filter(|a| a.allowed).count() as u32
+        self.actions
+            .iter()
+            .filter(|a| a.allowed && action_is_mutation(&a.action))
+            .count() as u32
     }
 }
 
@@ -195,7 +204,10 @@ impl Purity for ExecutionContext<WorkspaceSandboxed> {
     }
 
     fn mutation_count(&self) -> u32 {
-        self.actions.iter().filter(|a| a.allowed).count() as u32
+        self.actions
+            .iter()
+            .filter(|a| a.allowed && action_is_mutation(&a.action))
+            .count() as u32
     }
 }
 
@@ -226,7 +238,10 @@ impl Purity for ExecutionContext<WasmSandboxed> {
     }
 
     fn mutation_count(&self) -> u32 {
-        self.actions.iter().filter(|a| a.allowed).count() as u32
+        self.actions
+            .iter()
+            .filter(|a| a.allowed && action_is_mutation(&a.action))
+            .count() as u32
     }
 }
 
@@ -330,7 +345,8 @@ mod tests {
         let mut ctx = wasm_sandboxed();
         let result = execute_through_purity(&mut ctx, "read", Some("/tmp/file.txt"));
         assert!(result.is_ok());
-        assert_eq!(ctx.mutation_count(), 1);
+        // A read is recorded (for audit) but is not a mutation.
+        assert_eq!(ctx.mutation_count(), 0);
     }
 
     #[test]

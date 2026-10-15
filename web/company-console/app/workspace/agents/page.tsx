@@ -11,7 +11,7 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import type { HsmCompanyAgentRow, HsmSkillBankEntry } from "@/app/lib/hsm-api-types";
 import { fetchSkillBankEntry, useCompanyAgents, useSkillBank } from "@/app/lib/hsm-queries";
 import { cn } from "@/app/lib/utils";
-import { AGENT_TEMPLATES, fmtMoney } from "@/app/lib/agent-templates";
+import { AGENT_TEMPLATES, DEFAULT_AGENT_RUNTIME, fmtMoney } from "@/app/lib/agent-templates";
 import { companyScopedAgentHref } from "@/app/lib/company-scoped-routes";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
@@ -375,6 +375,7 @@ function RolePickerEmptyState({
             title: t.title,
             capabilities: t.capabilities,
             briefing: t.briefing,
+            adapter_type: DEFAULT_AGENT_RUNTIME,
           }),
         });
         const payload = await r.json().catch(() => null);

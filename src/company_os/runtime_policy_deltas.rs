@@ -313,14 +313,35 @@ async fn verify_runtime_policy_delta(
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let (verifier, governance) = super::http_api::require_human_approval_principal_tx(
+    let principal = super::http_api::require_human_approval_principal_tx(
         &mut tx,
         company_id,
         &headers,
-        body.verifier.as_deref().unwrap_or("operator"),
-        "operator",
+        body.verifier.as_deref().unwrap_or(""),
     )
-    .await?;
+    .await;
+    let (verifier, governance) = match principal {
+        Ok(value) => value,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                if let Err(error) = tx.rollback().await {
+                    tracing::warn!(%company_id, %delta_id, %error, "runtime policy refusal rollback failed");
+                }
+                super::http_worker::record_governance_refusal(
+                    &st,
+                    company_id,
+                    "company-os-admission",
+                    "runtime_policy_delta_verify_refused",
+                    "runtime_policy_delta",
+                    delta_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
         &mut tx,
         company_id,
@@ -501,14 +522,35 @@ async fn review_runtime_policy_delta(
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let (reviewed_by, governance) = super::http_api::require_human_approval_principal_tx(
+    let principal = super::http_api::require_human_approval_principal_tx(
         &mut tx,
         company_id,
         &headers,
-        body.reviewed_by.as_deref().unwrap_or("operator"),
-        "operator",
+        body.reviewed_by.as_deref().unwrap_or(""),
     )
-    .await?;
+    .await;
+    let (reviewed_by, governance) = match principal {
+        Ok(value) => value,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                if let Err(error) = tx.rollback().await {
+                    tracing::warn!(%company_id, %delta_id, %error, "runtime policy refusal rollback failed");
+                }
+                super::http_worker::record_governance_refusal(
+                    &st,
+                    company_id,
+                    "company-os-admission",
+                    "runtime_policy_delta_review_refused",
+                    "runtime_policy_delta",
+                    delta_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
         &mut tx,
         company_id,
@@ -726,7 +768,20 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    async fn human_owner_headers(pool: &PgPool, company_id: Uuid, actor: &str) -> HeaderMap {
+        let authority = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            pool, company_id, actor, "owner",
+        )
+        .await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_TOKEN_HEADER,
+            authority.principal_token.parse().unwrap(),
+        );
+        headers
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn runtime_policy_api_rejects_a_forged_operator_and_self_verification(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies (slug,display_name) VALUES ('runtime-verifier-auth','Runtime Verifier Auth') RETURNING id",
@@ -818,10 +873,11 @@ mod tests {
         .await
         .expect("external forged receipt");
 
+        let human_candidate_headers = human_owner_headers(&pool, company_id, "candidate-a").await;
         let forged = verify_runtime_policy_delta(
             State(state.clone()),
             Path((company_id, delta_id)),
-            headers.clone(),
+            human_candidate_headers.clone(),
             Json(VerifyDeltaBody {
                 verifier: Some("operator".to_string()),
                 notes: None,
@@ -834,7 +890,7 @@ mod tests {
         let self_review = verify_runtime_policy_delta(
             State(state.clone()),
             Path((company_id, delta_id)),
-            headers.clone(),
+            human_candidate_headers.clone(),
             Json(VerifyDeltaBody {
                 verifier: None,
                 notes: None,
@@ -851,7 +907,7 @@ mod tests {
         let renamed_self_review = verify_runtime_policy_delta(
             State(state),
             Path((company_id, delta_id)),
-            headers,
+            human_candidate_headers,
             Json(VerifyDeltaBody {
                 verifier: None,
                 notes: None,
@@ -860,26 +916,12 @@ mod tests {
         .await
         .expect_err("renaming the proposer cannot bypass immutable distinctness");
         assert_eq!(renamed_self_review.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            renamed_self_review.1 .0["error"],
+            "separate_verifier_required"
+        );
 
-        let reviewer_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'reviewer-b','reviewer','active') RETURNING id",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("reviewer principal");
-        let reviewer_token = "hsmp_runtime_reviewer_b";
-        sqlx::query(
-            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'reviewer-b',$2,'test','company_agent',$3)",
-        )
-        .bind(company_id)
-        .bind(hash_principal_token(reviewer_token))
-        .bind(reviewer_id)
-        .execute(&pool)
-        .await
-        .expect("reviewer token");
-        let mut reviewer_headers = HeaderMap::new();
-        reviewer_headers.insert(PRINCIPAL_TOKEN_HEADER, reviewer_token.parse().unwrap());
+        let reviewer_headers = human_owner_headers(&pool, company_id, "reviewer-b").await;
         let _ = verify_runtime_policy_delta(
             State(ConsoleState::new(
                 std::path::PathBuf::from("/tmp/hsm-runtime-verifier-auth-success"),
@@ -902,25 +944,7 @@ mod tests {
                 .expect("stored verifier");
         assert_eq!(stored.as_deref(), Some("reviewer-b"));
 
-        let approver_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'reviewer-c','reviewer','active') RETURNING id",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("approver principal");
-        let approver_token = "hsmp_runtime_reviewer_c";
-        sqlx::query(
-            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'reviewer-c',$2,'test','company_agent',$3)",
-        )
-        .bind(company_id)
-        .bind(hash_principal_token(approver_token))
-        .bind(approver_id)
-        .execute(&pool)
-        .await
-        .expect("approver token");
-        let mut approver_headers = HeaderMap::new();
-        approver_headers.insert(PRINCIPAL_TOKEN_HEADER, approver_token.parse().unwrap());
+        let approver_headers = human_owner_headers(&pool, company_id, "reviewer-c").await;
         let review_state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-runtime-reviewer-auth"),
             Some(pool.clone()),
@@ -987,5 +1011,111 @@ mod tests {
         .expect("stored verifier remains stable");
         assert_eq!(verifier.as_deref(), Some("reviewer-b"));
         assert_eq!(verification_receipts, 1);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn runtime_policy_proposer_cannot_approve_its_own_verified_delta(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('runtime-self-review','Runtime Self Review') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let mut principal_headers = Vec::new();
+        for (name, token) in [
+            ("proposer-a", "hsmp_runtime_self_review_a"),
+            ("verifier-b", "hsmp_runtime_self_review_b"),
+        ] {
+            let principal_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,$2,'worker','active') RETURNING id",
+            )
+            .bind(company_id)
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .expect("principal");
+            sqlx::query(
+                "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,$2,$3,'test','company_agent',$4)",
+            )
+            .bind(company_id)
+            .bind(name)
+            .bind(hash_principal_token(token))
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .expect("principal token");
+            let mut headers = HeaderMap::new();
+            headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+            principal_headers.push(headers);
+        }
+        let proposer_headers = principal_headers[0].clone();
+        let verifier_headers = human_owner_headers(&pool, company_id, "verifier-b").await;
+        let human_proposer_headers = human_owner_headers(&pool, company_id, "proposer-a").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-runtime-self-review"),
+            Some(pool.clone()),
+        );
+        let created = create_runtime_policy_delta(
+            State(state.clone()),
+            Path(company_id),
+            proposer_headers.clone(),
+            Json(CreateDeltaBody {
+                source: "test".to_string(),
+                source_ref: None,
+                title: "Self review".to_string(),
+                rationale: "test".to_string(),
+                delta: json!({}),
+                evidence: json!({"proof": true}),
+                proposed_by: None,
+                expected_active_policy_digest: None,
+            }),
+        )
+        .await
+        .expect("proposer creates the delta");
+        let delta_id = created.0["runtime_policy_delta_id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .expect("created delta id");
+        verify_runtime_policy_delta(
+            State(state.clone()),
+            Path((company_id, delta_id)),
+            verifier_headers,
+            Json(VerifyDeltaBody {
+                verifier: None,
+                notes: None,
+            }),
+        )
+        .await
+        .expect("a distinct principal verifies the delta");
+
+        let self_approval = review_runtime_policy_delta(
+            State(state),
+            Path((company_id, delta_id)),
+            human_proposer_headers,
+            Json(ReviewDeltaBody {
+                decision: "approve".to_string(),
+                reviewed_by: None,
+                notes: None,
+            }),
+        )
+        .await
+        .expect_err("the proposer cannot approve its own delta");
+        assert_eq!(self_approval.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            self_approval.1 .0["error"], "separate_verifier_required",
+            "self-approval must be refused by the separate-verifier rule: {:?}",
+            self_approval.1 .0
+        );
+        let (status, reviewed_by): (String, Option<String>) =
+            sqlx::query_as("SELECT status, reviewed_by FROM runtime_policy_deltas WHERE id=$1")
+                .bind(delta_id)
+                .fetch_one(&pool)
+                .await
+                .expect("delta row");
+        assert_eq!(
+            status, "pending_review",
+            "a refused self-approval must not change status"
+        );
+        assert_eq!(reviewed_by, None);
     }
 }

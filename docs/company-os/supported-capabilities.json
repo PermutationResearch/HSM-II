@@ -44,7 +44,7 @@
         "real-engine-rpc-feasibility-pass"
       ],
       "remaining": [
-        "authenticated local transport (loopback RPC is feasibility-only)",
+        "protected authenticated transport retest against the final packaged candidate",
         "packaged supervisor bound to a signed release manifest",
         "renderer crash recovery evidence"
       ]

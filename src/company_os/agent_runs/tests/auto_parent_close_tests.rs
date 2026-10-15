@@ -3,7 +3,7 @@ use uuid::Uuid;
 /// Regression for the accumulation of "Governed agent session · <model>"
 /// parent tasks: a governed subagent-capable run auto-creates a server-owned
 /// parent task, and that anchor must close when the run reaches terminal.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn terminal_run_closes_its_auto_parent_task(pool: sqlx::PgPool) {
     let company: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('auto-parent-close','Auto parent close') RETURNING id",
@@ -59,7 +59,7 @@ async fn terminal_run_closes_its_auto_parent_task(pool: sqlx::PgPool) {
 
 /// Already-terminal parents are left untouched, so replay and double
 /// finalization stay idempotent.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn terminal_run_leaves_an_already_closed_parent_untouched(pool: sqlx::PgPool) {
     let company: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('auto-parent-idempotent','Auto parent idempotent') RETURNING id",

@@ -301,7 +301,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn absent_policy_fails_closed(pool: PgPool) {
         let company_id = company(&pool).await;
         let policy = load_policy(&pool, company_id).await.unwrap();
@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(enforce(&policy, &SearchCommands::default(), false), Ok(()));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn configured_policy_enforces_domains_and_receipts_consent(pool: PgPool) {
         let company_id = company(&pool).await;
         let other_company = company(&pool).await;
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(foreign, WebRunEgressPolicy::deny_all());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn invalid_domains_are_rejected_without_storing(pool: PgPool) {
         let company_id = company(&pool).await;
         for bad in [

@@ -12,23 +12,24 @@ import { loadAgentCatalog } from "./agent-catalog.mjs";
 import { createWorktreeManager } from "./subagent-worktrees.mjs";
 import { chmod } from "node:fs/promises";
 import { prepareSessionStorage } from "./storage.mjs";
+import { bindMemory, reconcileMemory } from "./memory-binding.mjs";
+import { worldFromEnv } from "./world.mjs";
 import { Memory } from "./memory.mjs";
 import { openRuntime } from "./runtime.mjs";
 
-export function nodeHost(config, { agent, openMemory, catalog = new Map() } = {}) {
+export function nodeHost(config, { agent, openMemory, catalog = new Map(), warn, worldEnv = {} } = {}) {
   return { async acquire() {
     const release = await prepareSessionStorage(config);
     let storage;
     let memory;
+    let world;
+    let worldSync;
     const childMemories = new Map();
     try {
       storage = await openNodeSqliteStorage(config.storagePath);
       await chmod(config.storagePath, 0o600);
-      if (openMemory) {
-        memory = openMemory(config.memoryPath);
-        await chmod(config.memoryPath, 0o600);
-      }
-      return { storage, memory,
+      return { storage, get memory() { return memory; }, get world() { return world; },
+        get beforeView() { return worldSync; },
         subagentOptions: { catalog, worktrees: createWorktreeManager({ cwd: config.cwd, directory: join(dirname(config.storagePath), "worktrees") }) },
         memoryForConversation(id) {
           if (!openMemory) return undefined;
@@ -48,6 +49,13 @@ export function nodeHost(config, { agent, openMemory, catalog = new Map() } = {}
           await root.commit(tx => tx.appendEntry(root.id, {
             kind: "companyos.workspace", data: { sessionId: config.sessionId, cwd: config.cwd },
           }), ctx);
+          if (openMemory) {
+            await reconcileMemory(root, config.memoryPath, ctx, warn);
+            memory = openMemory(config.memoryPath);
+            await chmod(config.memoryPath, 0o600);
+            await bindMemory(root, memory, ctx);
+            ({ settings: world, sync: worldSync } = worldFromEnv({ memory, env: worldEnv, warn }));
+          }
         },
         close() { try { for (const child of childMemories.values()) child.close(); memory?.close(); } finally { release(); } },
       };
@@ -96,6 +104,6 @@ export async function openNodeRuntime(config, ctx, env = process.env, onEvent = 
   const catalog = await loadAgentCatalog({ cwd: config.cwd,
     globalDirs: [join(homedir(), ".agents/agents"), join(homedir(), ".pi/agent/agents")] });
   const agent = { model: { provider: providerName, modelId: model } };
-  return openRuntime(nodeHost(config, { agent, catalog,
+  return openRuntime(nodeHost(config, { agent, catalog, worldEnv: env,
     openMemory: (path, namespace) => Memory.open(path, { summarize, judge, onEvent, namespace }) }), { models, registry, agent }, ctx);
 }

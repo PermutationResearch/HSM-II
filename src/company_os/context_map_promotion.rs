@@ -101,6 +101,10 @@ async fn verify_context_map_proposal(
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
+    // Verifier attribution comes from the revalidated authenticated principal
+    // (matches `admission.actor`, enforced inside this call), never from the
+    // client-supplied body field, so an admitted caller cannot attribute this
+    // high-severity promotion to someone else.
     let (verifier, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
@@ -302,7 +306,7 @@ async fn verify_context_map_proposal(
             format!("ctx:trace:{}", row.trace_id),
             "peek:promoted".into(),
         ],
-        verifier.clone(),
+        verifier.as_str(),
     );
     let memory_id = match memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
         .await
@@ -362,13 +366,13 @@ async fn verify_context_map_proposal(
     .await
     .map_err(db_err)?;
 
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events
            (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, $2, 'context_map_promoted', 'context_map_proposal', $3, $4, 'high')"#,
     )
     .bind(company_id)
-    .bind(verifier)
+    .bind(&verifier)
     .bind(proposal_id)
     .bind(SqlxJson(json!({
         "trace_id": row.trace_id,
@@ -382,7 +386,8 @@ async fn verify_context_map_proposal(
         "governance":governance,
     })))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(db_err)?;
 
     tx.commit().await.map_err(db_err)?;
     Ok(Json(json!({

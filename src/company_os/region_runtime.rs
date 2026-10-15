@@ -514,7 +514,13 @@ impl Drop for AsupersyncRegionRuntime {
         // an upstream worker thread behind. The coding-worker integration
         // separately acknowledges cleanup only after process-group finality.
         if !self.external_lifecycle_attached {
-            let _ = self.retire_current_region();
+            if let Err(error) = self.retire_current_region() {
+                tracing::warn!(
+                    region_id = %self.region_id,
+                    %error,
+                    "asupersync region failed to drain on drop; a worker thread may be stranded"
+                );
+            }
         }
     }
 }
@@ -625,6 +631,11 @@ pub fn persist_region_identity<'a>(
     let runtime_name = runtime.runtime_name();
     let label = label.to_string();
     async move {
+        // Fail closed on overflow rather than silently clamping to a sentinel
+        // (i64::MAX), matching snapshot_region_replay's identical guard on
+        // the same `event_seq` conversion.
+        let event_seq = i64::try_from(identity.event_seq)
+            .map_err(|_| replay_protocol_error("durable region identity cursor exceeds BIGINT"))?;
         sqlx::query(
             "INSERT INTO company_os_region_identity
              (company_id, region_id, run_id, label, runtime, event_seq, outcome)
@@ -645,7 +656,7 @@ pub fn persist_region_identity<'a>(
         .bind(run_id)
         .bind(label)
         .bind(runtime_name)
-        .bind(i64::try_from(identity.event_seq).unwrap_or(i64::MAX))
+        .bind(event_seq)
         .bind(outcome)
         .execute(pool)
         .await
@@ -1357,7 +1368,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_replay_round_trip_is_byte_equivalent_after_restart(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let run_id = Uuid::new_v4();
@@ -1387,7 +1398,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn stale_replay_prefix_cannot_rewind_or_replace_events(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut full = TestDurableRuntime::new("coding-worker");
@@ -1409,7 +1420,7 @@ mod tests {
         assert_eq!(loaded, full.replay());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn conflicting_event_or_terminal_outcome_fails_closed(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut original = TestDurableRuntime::new("coding-worker");
@@ -1444,7 +1455,7 @@ mod tests {
         .is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn replay_readback_rejects_gap_digest_corruption_and_cross_company_access(
         pool: sqlx::PgPool,
     ) {
@@ -1517,7 +1528,7 @@ mod tests {
             .is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn replay_events_are_append_only_but_company_cascade_is_supported(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut runtime = TestDurableRuntime::new("coding-worker");
@@ -1562,7 +1573,7 @@ mod tests {
         assert_eq!(remaining, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn durable_identity_persists_advances_and_records_outcome(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut runtime = InMemoryRegionRuntime::new("dispatch");
@@ -1607,7 +1618,7 @@ mod tests {
         assert_eq!(final_outcome.as_deref(), Some("cancelled"));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_stale_writer_cannot_rewind_the_journaled_cursor(pool: sqlx::PgPool) {
         let company_id = company(&pool).await;
         let mut runtime = InMemoryRegionRuntime::new("r");

@@ -66,6 +66,7 @@ async function run() {
   const terminalEnv = { ...process.env, HSM_COMPANY_OS_AUTH_HOME: authHome };
   const { client, companyId, session } = await resolveTerminalChatClient(auth, terminalEnv, {
     requireCliSession: true,
+    requireLocal: true,
   });
   if (company && companyId !== company) throw new Error(`CLI is signed into ${companyId}, not ${company}.`);
   if (!session?.scopes.includes("company_os:tasks")) throw new Error("CLI session lacks company_os:tasks.");
@@ -92,6 +93,7 @@ async function run() {
     // tool calls may have invalidated the token captured at admission.
     const refreshed = await resolveTerminalChatClient(auth, terminalEnv, {
       requireCliSession: true,
+      requireLocal: true,
     });
     const sameScopes = refreshed.session?.scopes.length === session.scopes.length
       && session.scopes.every((scope) => refreshed.session.scopes.includes(scope));

@@ -2,14 +2,14 @@
  * Canonical worker entry. Company execution goes directly to Rust
  * `execute-worker`, whose supported backends enter `RuntimeSession`.
  *
- * The extracted HTTP harness remains protocol/eval tooling; routing Company
- * turns through it would add a second inferred completion lifecycle around the
+ * The extracted HTTP harness's `company` driver is retired: routing Company
+ * turns through it added a second inferred completion lifecycle around the
  * authoritative runtime turn.
  */
-import type { ExtractedHarnessTurnResult } from "@/app/lib/agent-chat-company-harness";
 import type { TurnPlanV1 } from "@/app/lib/turn-plan";
 import { withFallback } from "@/app/lib/turn-plan";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+import { parseExecutionRegistry, type ExecutionBackendRow } from "@/app/lib/execution-controller-client";
 import type { JsonValue } from "@/app/lib/json-value";
 
 type RunTurnPlanMeta = { [key: string]: JsonValue | undefined };
@@ -18,13 +18,8 @@ const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replac
 
 export type CanonicalWorkerStart = {
   plan: TurnPlanV1;
-  harness?: ExtractedHarnessTurnResult;
-  /** true when /run accepted and finished (success or harness-reported failure). */
-  harnessCompleted: boolean;
-  /** Internal fallback: execute-worker POST succeeded. */
-  directExecuteStarted: boolean;
   error?: string;
-  errorCode?: "executor_unavailable" | "harness_failed" | "execute_failed";
+  errorCode?: "executor_unavailable";
 };
 
 export async function executorReachable(signal?: AbortSignal): Promise<boolean> {
@@ -38,13 +33,22 @@ export async function executorReachable(signal?: AbortSignal): Promise<boolean> 
   }
 }
 
-export function canonicalRunPreferred(): boolean {
-  return false;
+/** The runtime's backend registry, or `[]` when it cannot be read. */
+export async function fetchExecutionRegistry(signal?: AbortSignal): Promise<ExecutionBackendRow[]> {
+  try {
+    const res = await companyOsServerFetch(`${UPSTREAM}/api/company/execution/registry`, {
+      signal: AbortSignal.any([AbortSignal.timeout(2500), ...(signal ? [signal] : [])]),
+    });
+    if (!res.ok) return [];
+    return parseExecutionRegistry(await res.json());
+  } catch {
+    return [];
+  }
 }
 
 /**
- * Preserve the existing dispatch result shape while selecting the one runtime
- * path. The caller performs the direct `execute-worker` request.
+ * Select the one runtime path. The caller performs the direct `execute-worker`
+ * request.
  */
 export async function runCanonicalWorker(params: {
   plan: TurnPlanV1;
@@ -61,15 +65,13 @@ export async function runCanonicalWorker(params: {
   const backend = plan.worker_backend ?? "rlm_repl";
 
   if (plan.lane === "chat" || !backend) {
-    return { plan, harnessCompleted: false, directExecuteStarted: false };
+    return { plan };
   }
 
   const execOk = await executorReachable(params.signal);
   if (!execOk && backend === "rlm_repl") {
     return {
       plan,
-      harnessCompleted: false,
-      directExecuteStarted: false,
       error:
         "Company OS runtime unavailable. Start the canonical stack with scripts/company-os-up.sh.",
       errorCode: "executor_unavailable",
@@ -77,7 +79,7 @@ export async function runCanonicalWorker(params: {
   }
 
   plan = withFallback(plan, "canonical_run_disabled");
-  return { plan, harnessCompleted: false, directExecuteStarted: false };
+  return { plan };
 }
 
 export async function patchRunTurnPlan(

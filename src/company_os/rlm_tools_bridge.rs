@@ -26,6 +26,15 @@ mod plan_tool;
 
 const RLM_BRIDGE_CAPABILITY_HEADER: &str = "x-hsm-rlm-bridge-token";
 
+#[cfg(test)]
+fn configure_test_mutation_evidence(registry: &mut ToolRegistry, workspace_root: &FsPath) {
+    let evidence_dir = workspace_root.join(".hsm-test-evidence");
+    std::fs::create_dir_all(&evidence_dir).expect("create RLM bridge mutation evidence directory");
+    let evidence_dir = evidence_dir.to_string_lossy().into_owned();
+    registry.set_test_config("HSM_HARNESS_CHECKPOINT_DIR", evidence_dir.clone());
+    registry.set_test_config("HSM_HARNESS_TOOL_CHECKPOINT_DIR", evidence_dir);
+}
+
 #[derive(Clone)]
 pub(crate) struct RlmBridgeCapability {
     token: String,
@@ -297,8 +306,17 @@ fn build_rlm_registry(
     principal: Option<&crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
     scope: Option<crate::tools::agent_channel_tool::AgentChannelScope>,
 ) -> ToolRegistry {
-    let mut registry = ToolRegistry::new();
+    let mut registry = build_scoped_rlm_registry(pool, principal, scope);
     register_all_tools(&mut registry);
+    registry
+}
+
+fn build_scoped_rlm_registry(
+    pool: Option<&PgPool>,
+    principal: Option<&crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
+    scope: Option<crate::tools::agent_channel_tool::AgentChannelScope>,
+) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
     if let Some(principal) = principal {
         registry.set_principal_scope_enforcement(principal.enforces_scopes());
     }
@@ -578,11 +596,41 @@ async fn dispatch_bridge_tool(
         record_bridge_refusal(pool, company_id, task_id, capability.run_id, name, error).await;
         return Ok(rlm_mcp_error(error).0);
     };
-    let mut registry = build_rlm_registry(
-        pool,
-        capability.principal.as_ref(),
-        Some(capability_channel_scope(company_id, task_id, &capability)),
+    let governed_write = Arc::new(GovernedWorkspaceTool {
+        name: "write",
+        pool: gateway.evidence_pool.clone(),
+        workspace_root: capability.workspace_root.clone(),
+        company_id,
+        task_id,
+        run_id: capability.run_id,
+    });
+    let governed_edit = Arc::new(GovernedWorkspaceTool {
+        name: "edit",
+        pool: gateway.evidence_pool.clone(),
+        workspace_root: capability.workspace_root.clone(),
+        company_id,
+        task_id,
+        run_id: capability.run_id,
+    });
+    let mut registry = ToolRegistry::new();
+    #[cfg(test)]
+    configure_test_mutation_evidence(&mut registry, &capability.workspace_root);
+    crate::tools::register_all_tools_with_file_tools(
+        &mut registry,
+        Arc::new(crate::tools::ReadTool),
+        governed_write,
+        governed_edit,
     );
+    if let Some(principal) = capability.principal.as_ref() {
+        registry.set_principal_scope_enforcement(principal.enforces_scopes());
+        registry.register(Arc::new(
+            crate::tools::agent_channel_tool::AgentChannelTool::new_scoped(
+                gateway.evidence_pool.clone(),
+                principal.clone(),
+                capability_channel_scope(company_id, task_id, &capability),
+            ),
+        ));
+    }
     let mut envelope = crate::harness::HarnessRunEnvelope::lead_thread(task_id.to_string());
     envelope.run.turn_id = Some(gateway.run_id.to_string());
     envelope.run.correlation_id = Some(format!("{company_id}:{}", gateway.run_id));
@@ -603,16 +651,6 @@ async fn dispatch_bridge_tool(
         task_id,
         capability: capability.clone(),
     }));
-    for tool_name in ["edit", "write"] {
-        registry.register(Arc::new(GovernedWorkspaceTool {
-            name: tool_name,
-            pool: gateway.evidence_pool.clone(),
-            workspace_root: capability.workspace_root.clone(),
-            company_id,
-            task_id,
-            run_id: capability.run_id,
-        }));
-    }
     if registry.get(name).is_none() {
         return Err(BridgeDispatchRefusal::UnknownTool(format!(
             "unknown tool: {name}"
@@ -736,7 +774,7 @@ mod tests {
     };
     use crate::company_os::worker_lane::WorkerLane;
     use axum::http::{HeaderMap, HeaderValue};
-    use serde_json::json;
+    use serde_json::{json, Value};
     use uuid::Uuid;
 
     fn attested(name: &str) -> crate::tools::agent_channel_tool::AttestedAgentPrincipal {
@@ -820,7 +858,7 @@ mod tests {
         assert!(!super::rlm_tool_allowed("background_job", WorkerLane::Lite));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn agent_channel_registry_requires_database_and_attested_principal(pool: sqlx::PgPool) {
         let scope = crate::tools::agent_channel_tool::AgentChannelScope {
             company_id: Uuid::new_v4(),
@@ -1032,7 +1070,7 @@ mod tests {
         .await
         .unwrap();
         let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks (company_id,title) VALUES ($1,'Governed edit') RETURNING id",
+            "INSERT INTO tasks (company_id,title,display_number) VALUES ($1,'Governed edit',1) RETURNING id",
         )
         .bind(company_id)
         .fetch_one(pool)
@@ -1046,7 +1084,7 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
-        let policy = json!({"tool_policy": {"write": write_policy, "edit": "allow", "bash": "allow", "execute_plan": "allow"}});
+        let policy = json!({"guardrails": {"tool_policy": {"write": write_policy, "edit": "allow", "bash": "allow", "execute_plan": "allow"}}});
         let contract = super::super::effective_guardrails::resolve_admission_contract(
             super::super::effective_guardrails::AdmissionGuardrailEvidence {
                 runtime_composition_digest: "sha256:bridge-policy-test",
@@ -1101,7 +1139,128 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    async fn approve_pending_plan_call(
+        pool: &sqlx::PgPool,
+        gateway: &super::super::model_gateway::ActiveLlmGateway,
+        pending: &Value,
+    ) -> Uuid {
+        let payload = bridge_payload(pending);
+        assert_eq!(
+            payload["ok"], false,
+            "the first exact Plan call must pause: {payload}"
+        );
+        assert!(
+            payload["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("approval pending")),
+            "{payload}"
+        );
+        assert!(
+            payload["metadata"]["tool_policy"]["evidence"]
+                .as_array()
+                .is_some_and(|evidence| evidence
+                    .iter()
+                    .any(|item| { item["reasonCode"] == "high_stakes_effect_requires_approval" })),
+            "the server-derived code-execution effect must be the approval source: {payload}"
+        );
+        let approval_request_id: Uuid = payload["metadata"]["approval_request_id"]
+            .as_str()
+            .expect("pending Plan approval request id")
+            .parse()
+            .expect("approval request id is a UUID");
+        let (approval_key, requested_by, request_payload): (
+            String,
+            Option<String>,
+            sqlx::types::Json<Value>,
+        ) = sqlx::query_as(
+            r#"SELECT subject_id,requested_by,request_payload
+               FROM company_approval_requests
+               WHERE company_id=$1 AND id=$2 AND action_type='tool_call'"#,
+        )
+        .bind(gateway.company_id)
+        .bind(approval_request_id)
+        .fetch_one(pool)
+        .await
+        .expect("load exact pending Plan approval");
+        assert_eq!(
+            request_payload.0["approval_key"].as_str(),
+            Some(approval_key.as_str())
+        );
+        assert_eq!(request_payload.0["tool_name"], "execute_plan");
+        assert_eq!(request_payload.0["effect_class"], "code_execution");
+        assert_eq!(request_payload.0["run_id"], json!(gateway.run_id));
+        assert_eq!(request_payload.0["task_id"], json!(gateway.task_id));
+        let run_requester = super::super::tool_call_approvals::run_requester(gateway.run_id);
+        assert_eq!(requested_by.as_deref(), Some(run_requester.as_str()));
+
+        let human = super::super::tool_call_approvals::seed_test_human_decision_authority(
+            pool,
+            gateway.company_id,
+            "human:rlm-plan-owner",
+            "owner",
+        )
+        .await;
+        assert_ne!(Some(human.actor.as_str()), requested_by.as_deref());
+        let mut tx = pool.begin().await.expect("begin Plan approval decision");
+        super::super::tool_call_approvals::decide_tool_call_approval_tx(
+            &mut tx,
+            gateway.company_id,
+            &approval_key,
+            &human.actor,
+            "approve",
+            Some("approve the exact registered Plan call in this regression fixture"),
+            &human.governance,
+        )
+        .await
+        .expect("a separate human approves the exact Plan call");
+        tx.commit().await.expect("commit Plan approval decision");
+        let decision_receipts: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM governance_events
+               WHERE company_id=$1 AND action='tool_call_approval_granted'
+                 AND subject_id=$2"#,
+        )
+        .bind(gateway.company_id)
+        .bind(approval_request_id.to_string())
+        .fetch_one(pool)
+        .await
+        .expect("count Plan approval decision receipt");
+        assert_eq!(decision_receipts, 1);
+        approval_request_id
+    }
+
+    async fn assert_plan_approval_consumed(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        approval_request_id: Uuid,
+    ) {
+        let (status, receipt_id): (String, Option<Uuid>) = sqlx::query_as(
+            r#"SELECT status,consumed_receipt_id FROM company_approval_requests
+               WHERE company_id=$1 AND id=$2"#,
+        )
+        .bind(company_id)
+        .bind(approval_request_id)
+        .fetch_one(pool)
+        .await
+        .expect("load consumed Plan approval");
+        assert_eq!(status, "consumed");
+        assert!(
+            receipt_id.is_some(),
+            "approved Plan retry must be receipted"
+        );
+        let consumed_receipts: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM governance_events
+               WHERE company_id=$1 AND action='tool_call_approval_consumed'
+                 AND subject_id=$2"#,
+        )
+        .bind(company_id)
+        .bind(approval_request_id.to_string())
+        .fetch_one(pool)
+        .await
+        .expect("count Plan approval consumption receipt");
+        assert_eq!(consumed_receipts, 1);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bridge_write_restores_sealed_policy_before_publication(pool: sqlx::PgPool) {
         let (capability, gateway, root) = admitted_bridge(&pool, "deny").await;
         assert!(
@@ -1130,7 +1289,7 @@ mod tests {
         assert_admission_refusal(&pool, gateway.task_id.unwrap()).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admitted_registered_plan_cannot_launder_a_denied_write(pool: sqlx::PgPool) {
         let (capability, gateway, root) = admitted_bridge(&pool, "deny").await;
         let plan = hsm_api_contract::ExecutablePlanV1::new(
@@ -1158,13 +1317,28 @@ mod tests {
         )
         .await
         .unwrap();
+        let arguments = json!({"plan_digest": plan.plan_digest});
+        let pending = super::reenter_bridge_tool(
+            Some(&pool),
+            gateway.company_id,
+            gateway.task_id.unwrap(),
+            capability.token(),
+            "execute_plan",
+            arguments.clone(),
+        )
+        .await;
+        assert!(
+            !root.path().join("blocked-by-leaf.txt").exists(),
+            "the outer Plan approval must pause before executing its leaf"
+        );
+        let approval_request_id = approve_pending_plan_call(&pool, &gateway, &pending).await;
         let response = super::reenter_bridge_tool(
             Some(&pool),
             gateway.company_id,
             gateway.task_id.unwrap(),
             capability.token(),
             "execute_plan",
-            json!({"plan_digest": plan.plan_digest}),
+            arguments,
         )
         .await;
         let payload = bridge_payload(&response);
@@ -1183,9 +1357,10 @@ mod tests {
         .await
         .unwrap();
         assert!(refused > 0, "leaf denial must have a refusal receipt");
+        assert_plan_approval_consumed(&pool, gateway.company_id, approval_request_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn admitted_bridge_executes_a_registered_pure_plan(pool: sqlx::PgPool) {
         let (capability, gateway, _root) = admitted_bridge(&pool, "deny").await;
         let plan = hsm_api_contract::ExecutablePlanV1::new(
@@ -1208,13 +1383,24 @@ mod tests {
         )
         .await
         .unwrap();
+        let arguments = json!({"plan_digest": plan.plan_digest});
+        let pending = super::reenter_bridge_tool(
+            Some(&pool),
+            gateway.company_id,
+            gateway.task_id.unwrap(),
+            capability.token(),
+            "execute_plan",
+            arguments.clone(),
+        )
+        .await;
+        let approval_request_id = approve_pending_plan_call(&pool, &gateway, &pending).await;
         let response = super::reenter_bridge_tool(
             Some(&pool),
             gateway.company_id,
             gateway.task_id.unwrap(),
             capability.token(),
             "execute_plan",
-            json!({"plan_digest": plan.plan_digest}),
+            arguments,
         )
         .await;
         let payload = bridge_payload(&response);
@@ -1223,9 +1409,10 @@ mod tests {
             payload["metadata"]["executable_plan"]["bindings"]["answer"],
             42
         );
+        assert_plan_approval_consumed(&pool, gateway.company_id, approval_request_id).await;
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bridge_write_honors_exhausted_run_budget(pool: sqlx::PgPool) {
         let (capability, gateway, root) = admitted_bridge(&pool, "allow").await;
         use company_os_core::guardrail_contract::{
@@ -1269,7 +1456,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_shell_keeps_build_writes_in_disposable_workspace(pool: sqlx::PgPool) {
         use std::os::unix::fs::PermissionsExt;
         let (_capability, gateway, root) = admitted_bridge(&pool, "allow").await;
@@ -1286,7 +1473,7 @@ printf '%s\n' "$*" >> '{}'
 case "$1" in
 create)
   case "$*" in
-    *:/source:ro*'cp -R /source/. /ws/'*) exit 0 ;;
+    *:/source:ro*'cp -R /source/. /tmp/ws/'*) exit 0 ;;
     *) echo 'source workspace was not isolated' >&2; exit 70 ;;
   esac ;;
 start) echo 'build completed'; exit 0 ;;
@@ -1338,7 +1525,7 @@ exit 9
 
     // Publisher contract beneath the registry adapter: a successful write
     // returns exactly the durable hashline and workspace-effect evidence.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_edit_response_routes_write_through_hashline(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
@@ -1429,7 +1616,7 @@ exit 9
     }
 
     // A missing-path write is refused with an error envelope, not a panic.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_edit_response_rejects_empty_path(pool: sqlx::PgPool) {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();

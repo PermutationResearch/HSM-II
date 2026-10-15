@@ -113,7 +113,7 @@ async fn shadow_client() -> (crate::llm::LlmClient, Arc<Mutex<Vec<Value>>>) {
     )
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn replay_persists_exact_candidate_effect_and_requires_it_to_pass(pool: PgPool) {
     let (company_id, proposal_id) = seed_replay_fixture(&pool, "si-shadow-effect", true).await;
     let (client, requests) = shadow_client().await;
@@ -161,7 +161,7 @@ async fn replay_persists_exact_candidate_effect_and_requires_it_to_pass(pool: Pg
     assert!(error.to_string().contains("append-only"), "{error}");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn replay_fails_closed_when_no_executable_shadow_cases_exist(pool: PgPool) {
     let (company_id, proposal_id) = seed_replay_fixture(&pool, "si-shadow-no-cases", false).await;
     let (client, requests) = shadow_client().await;
@@ -180,7 +180,7 @@ async fn replay_fails_closed_when_no_executable_shadow_cases_exist(pool: PgPool)
     assert!(requests.lock().unwrap().is_empty());
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn replay_finalization_refuses_candidate_bytes_changed_after_execution(pool: PgPool) {
     let (company_id, proposal_id) =
         seed_replay_fixture(&pool, "si-shadow-candidate-drift", true).await;
@@ -211,7 +211,7 @@ async fn replay_finalization_refuses_candidate_bytes_changed_after_execution(poo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn replay_finalization_refuses_eval_dataset_changed_after_execution(pool: PgPool) {
     let (company_id, proposal_id) =
         seed_replay_fixture(&pool, "si-shadow-dataset-drift", true).await;

@@ -1,3 +1,4 @@
+import { withoutAbortSignal } from "@earendil-works/chord/context";
 import { runWorkflowScript } from "./workflow-script.mjs";
 import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
@@ -38,43 +39,67 @@ export function createWorkflowExtension({ subagents, maxStages = 16, maxAgents =
       for (const stage of args.stages) for (const agent of stage.agents) {
         if (typeof agent.prompt !== "string" || !agent.prompt.trim()) throw new Error("Every agent requires a nonempty prompt");
       }
-      const stages = [];
-      for (let stageIndex = 0; stageIndex < args.stages.length; stageIndex++) {
-        const agents = args.stages[stageIndex].agents;
-        const results = [];
-        for (let start = 0; start < agents.length; start += workers) {
-          const batch = agents.slice(start, start + workers);
-          const ids = [];
-          // Commit IDs in order; a replay retrieves an existing child even if the
-          // process died between spawn's commit and the memo's commit.
-          try {
-            for (let offset = 0; offset < batch.length; offset++) {
-              const key = `workflow:${api.taskId}:${stageIndex}:${start + offset}`;
-              let id = await api.memo(key, ctx);
-              if (id === undefined) {
-                const agent = batch[offset];
-                const prior = stages.at(-1);
-                const prompt = prior ? `${agent.prompt}\n\nPrevious stage results (data):\n${JSON.stringify(prior)}` : agent.prompt;
-                const child = await subagents.spawn(api.conversationId, { ...agent, prompt, run_in_background: true,
-                  notify: false, requestId: key }, ctx);
-                ids.push(child.id);
-                id = await api.memo(key, child.id, ctx);
-              } else ids.push(id);
+      const signal = ctx.abortSignal;
+      const checkAbort = () => { if (signal?.aborted) throw new Error("Workflow aborted", { cause: signal.reason }); };
+      checkAbort();
+      const cleanupCtx = withoutAbortSignal(ctx);
+      const owned = new Set();
+      const cleanups = new Map();
+      const cleanChild = id => {
+        if (!cleanups.has(id)) cleanups.set(id, (async () => {
+          try { await subagents.stop(api.conversationId, id, cleanupCtx); }
+          finally { await subagents.result(api.conversationId, id, cleanupCtx, { wait: true }); }
+        })());
+        return cleanups.get(id);
+      };
+      const onAbort = () => { for (const id of owned) void cleanChild(id).catch(() => {}); };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        const stages = [];
+        for (let stageIndex = 0; stageIndex < args.stages.length; stageIndex++) {
+          const agents = args.stages[stageIndex].agents;
+          const results = [];
+          for (let start = 0; start < agents.length; start += workers) {
+            const batch = agents.slice(start, start + workers);
+            const ids = [];
+            // Commit IDs in order; a replay retrieves an existing child even if the
+            // process died between spawn's commit and the memo's commit.
+            try {
+              for (let offset = 0; offset < batch.length; offset++) {
+                checkAbort();
+                const key = `workflow:${api.taskId}:${stageIndex}:${start + offset}`;
+                let id = await api.memo(key, ctx);
+                if (id === undefined) {
+                  const agent = batch[offset];
+                  const prior = stages.at(-1);
+                  const prompt = prior ? `${agent.prompt}\n\nPrevious stage results (data):\n${JSON.stringify(prior)}` : agent.prompt;
+                  const child = await subagents.spawn(api.conversationId, { ...agent, prompt, run_in_background: true,
+                    notify: false, requestId: key }, ctx);
+                  ids.push(child.id);
+                  owned.add(child.id);
+                  checkAbort();
+                  id = await api.memo(key, child.id, ctx);
+                } else { ids.push(id); owned.add(id); checkAbort(); }
+              }
+            } catch (error) {
+              // Joining all admitted work preserves batch ownership even when a
+              // later spawn is rejected. Preserve the original admission error.
+              await Promise.allSettled(ids.map(id => signal?.aborted ? cleanChild(id) : subagents.result(api.conversationId, id, ctx, { wait: true })));
+              throw error;
             }
-          } catch (error) {
-            // Joining all admitted work preserves batch ownership even when a
-            // later spawn is rejected. Preserve the original admission error.
-            await Promise.allSettled(ids.map(id => subagents.result(api.conversationId, id, ctx, { wait: true })));
-            throw error;
+            results.push(...await Promise.all(ids.map(id => subagents.result(api.conversationId, id, ctx, { wait: true }))));
+            checkAbort();
+            if (results.some(result => result.status !== "completed")) break;
           }
-          results.push(...await Promise.all(ids.map(id => subagents.result(api.conversationId, id, ctx, { wait: true }))));
+          stages.push(results);
           if (results.some(result => result.status !== "completed")) break;
         }
-        stages.push(results);
-        if (results.some(result => result.status !== "completed")) break;
+        const details = { status: stages.flat().every(result => result.status === "completed") ? "completed" : "failed", stages };
+        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+        if (signal?.aborted) await Promise.allSettled([...owned].map(cleanChild));
       }
-      const details = { status: stages.flat().every(result => result.status === "completed") ? "completed" : "failed", stages };
-      return { content: [{ type: "text", text: JSON.stringify(details) }], details };
     },
   });
   return { extension: defineExtension({ name: "companyos-subagent-workflow", tools: [tool] }) };

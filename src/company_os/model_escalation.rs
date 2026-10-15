@@ -593,7 +593,7 @@ mod tests {
         .is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_candidate_that_fails_swap_parity_is_refused_with_a_receipt_and_no_fork(
         pool: PgPool,
     ) {
@@ -641,7 +641,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_passing_candidate_is_pending_idempotent_and_leaves_the_live_binding_unchanged(
         pool: PgPool,
     ) {
@@ -708,7 +708,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_unbound_or_foreign_run_cannot_escalate(pool: PgPool) {
         let company_id = seed_company(&pool, "escalation-unbound").await;
         let other = seed_company(&pool, "escalation-other").await;

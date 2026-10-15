@@ -127,3 +127,28 @@ test("JavaScript workflow public tool delegates dynamic prompts to real durable 
     assert.equal(result.model[0].details.result,"verified");
   } finally {await harness.close(ctx);}
 });
+
+test("aborting a declarative workflow stops and joins a child admitted during cancellation", async () => {
+  const controller = new AbortController();
+  const context = { ...ctx, abortSignal: controller.signal };
+  let active = false;
+  let joined = false;
+  const subagents = {
+    async spawn() { active = true; controller.abort(new Error("parent stopped")); return { id: "late" }; },
+    async stop(_parent, _id, cleanup) { cleanup.abortSignal?.throwIfAborted(); active = false; },
+    async result(_parent, id, cleanup) {
+      cleanup.abortSignal?.throwIfAborted();
+      assert.equal(active, false, "child must be stopped before cleanup completes");
+      joined = true;
+      return { id, status: "stopped" };
+    },
+  };
+  const api = { taskId: 10, conversationId: 1, async memo(_key, value, context) {
+    if (context !== undefined) context.abortSignal?.throwIfAborted();
+    return context === undefined ? undefined : value;
+  } };
+  const { extension } = createWorkflowExtension({ subagents });
+  await assert.rejects(extension.tools[0].execute({ stages: [{ agents: [{ prompt: "work" }] }] }, api, context), /parent stopped|Workflow aborted/);
+  assert.equal(active, false, "aborted workflow must leave no active child");
+  assert.equal(joined, true, "workflow must await child cleanup before rejecting");
+});

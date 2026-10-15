@@ -19,23 +19,25 @@ const MAX_PRINCIPAL_BYTES: usize = 256;
 const MAX_EXTERNAL_REFERENCE_BYTES: usize = 1_024;
 const MAX_PAYLOAD_BYTES: usize = 256 * 1_024;
 
+// Variants marked `allow(dead_code)` in these enums are reviewed vocabulary
+// that no caller or test constructs yet; the validators already handle them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EffectClass {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     ReadOnly,
     Mutation,
     Execution,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     ExternalEffect,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TargetRequirement {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Company,
     Work,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Run,
     CompanyOrExternal,
 }
@@ -44,7 +46,7 @@ pub(crate) enum TargetRequirement {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BudgetPolicy {
     NoSpend,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     GovernedDefault,
     Narrowable,
 }
@@ -90,7 +92,7 @@ pub(crate) enum IntentTarget {
     Work {
         work_id: Uuid,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Run {
         work_id: Uuid,
         run_id: Uuid,
@@ -111,15 +113,15 @@ pub(crate) enum EntryOrigin {
     Scheduler {
         scheduler_ref: String,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Native {
         caller_ref: String,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Branch {
         parent_run_id: Uuid,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     Subagent {
         parent_run_id: Uuid,
         grant_ref: String,
@@ -167,10 +169,16 @@ impl AttestedEntry {
         principal: impl Into<String>,
         origin: EntryOrigin,
     ) -> Self {
+        // Origin refs can each use the full external-reference budget, so a
+        // Debug rendering can exceed the limit and truncating it would make
+        // distinct long origins collide. Keep a bounded, deterministic
+        // subject reference without losing origin identity.
+        let origin_ref = format!("{origin:?}");
+        let principal_subject_ref = format!("server:{}", sha256(origin_ref.as_bytes()));
         Self {
             company_id,
             principal: principal.into(),
-            principal_subject_ref: format!("server:{origin:?}"),
+            principal_subject_ref,
             principal_token_ref: None,
             scopes: Vec::new(),
             on_behalf_of: None,
@@ -635,7 +643,13 @@ fn normalize_idempotency(value: Option<&str>, required: bool) -> Result<String, 
         return if required {
             Err(NormalizeError::MissingIdempotency)
         } else {
-            Ok(String::new())
+            // Non-idempotent operations must never share an idempotency key:
+            // `intent_id` hashes `company_id + operation.key + idempotency_key`,
+            // so a fixed empty string here would collide every distinct
+            // non-idempotent call for the same company/operation into one
+            // intent instead of leaving each call independent. Mint a
+            // per-call unique value rather than reusing a constant sentinel.
+            Ok(format!("auto:{}", Uuid::new_v4()))
         };
     };
     if value.len() > MAX_IDEMPOTENCY_KEY_BYTES || !value.bytes().all(|byte| byte.is_ascii_graphic())

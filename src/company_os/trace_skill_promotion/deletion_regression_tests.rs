@@ -59,7 +59,7 @@ async fn seed_verified_rerun(pool: &sqlx::PgPool, slug: &str) -> (Uuid, Uuid, Uu
     (company_id, task_id, promotion_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn deleting_verified_rerun_task_retires_exact_success_evidence(pool: sqlx::PgPool) {
     let (company_id, task_id, promotion_id) =
         seed_verified_rerun(&pool, "trace-rerun-task-delete").await;
@@ -83,7 +83,7 @@ async fn deleting_verified_rerun_task_retires_exact_success_evidence(pool: sqlx:
     assert_eq!(retired, (None, None, None, None));
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn company_cascade_accepts_an_exact_verified_rerun(pool: sqlx::PgPool) {
     let (company_id, _, _) = seed_verified_rerun(&pool, "trace-rerun-company-delete").await;
 

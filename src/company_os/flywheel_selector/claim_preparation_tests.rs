@@ -8,7 +8,7 @@ async fn database_now(pool: &PgPool) -> DateTime<Utc> {
         .unwrap()
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: PgPool) {
     use crate::company_os::bead_correlation::link_bead_to_task;
     use crate::company_os::work_package_governance::hash_principal_token;
@@ -286,7 +286,7 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
     assert_eq!(refusal_receipts, 3);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPool) {
     use crate::company_os::bead_correlation::link_bead_to_task;
     use crate::company_os::work_package_governance::hash_principal_token;
@@ -628,7 +628,7 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn direct_claim_offer_enforces_hold_capability_and_current_evidence(pool: PgPool) {
     use crate::company_os::bead_correlation::link_bead_to_task;
     use crate::company_os::work_package_governance::hash_principal_token;

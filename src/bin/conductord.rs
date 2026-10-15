@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
+    http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
@@ -25,11 +26,22 @@ use hyper_stigmergy::{
 
 const HTTP_TIMEOUT_SECS: u64 = 10;
 const MAX_DAEMON_JSON_BYTES: usize = 1024 * 1024;
+/// Bound memory used by bids waiting for a decision.
+const MAX_PENDING_BIDS: usize = 1_000;
+/// Bound the size of each bid so the count limit also gives a useful memory bound.
+const MAX_BID_JSON_BYTES: usize = 64 * 1024;
+/// Avoid both tokio's zero-period panic and a tight background loop when an
+/// operator accidentally configures a zero/sub-second interval.
+const MIN_BACKGROUND_INTERVAL_MS: u64 = 1_000;
 
 #[derive(Parser, Debug)]
 #[command(name = "conductord", about = "HSM-II Conductor Service")]
 struct Args {
-    #[arg(long, default_value = "127.0.0.1:9001")]
+    #[arg(
+        long,
+        default_value = "127.0.0.1:9001",
+        help = "Loopback socket address; non-loopback binds are rejected"
+    )]
     bind: String,
     #[arg(long, default_value = "http://127.0.0.1:8787")]
     hypergraph_url: String,
@@ -85,7 +97,9 @@ struct DecideRequest {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    // Respect OLLAMA_MODEL env var: override CLI defaults when env is set
+    // Respect OLLAMA_MODEL env var: when set, it overrides the model name in
+    // effect for --llm-scorer-model/--optimize-model, including values the
+    // caller passed explicitly on the CLI, not just their unset defaults.
     let resolve = |cli_val: &str| -> String {
         match std::env::var("OLLAMA_MODEL") {
             Ok(m) if !m.is_empty() && m != "auto" => m,
@@ -100,7 +114,11 @@ async fn main() -> anyhow::Result<()> {
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
-        softmax_temperature: finite_unit(args.softmax_temperature, 0.7).max(0.001),
+        softmax_temperature: if args.softmax_temperature.is_finite() {
+            args.softmax_temperature.max(0.001)
+        } else {
+            0.7
+        },
         llm_scorer: args.llm_scorer,
         llm_scorer_model: resolve(&args.llm_scorer_model),
         optimize_interval_ms: args.optimize_interval_ms,
@@ -117,13 +135,20 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let app = Router::new()
-        .route("/submit_bid", post(submit_bid))
+        .route(
+            "/submit_bid",
+            post(submit_bid).layer(DefaultBodyLimit::max(MAX_BID_JSON_BYTES)),
+        )
         .route("/bids", get(list_bids))
         .route("/decide", post(decide))
         .route("/status", get(status))
         .with_state(state);
 
     let addr: SocketAddr = args.bind.parse()?;
+    anyhow::ensure!(
+        addr.ip().is_loopback(),
+        "conductord only accepts loopback bind addresses"
+    );
     println!("conductord listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
@@ -133,7 +158,12 @@ async fn main() -> anyhow::Result<()> {
 
 fn spawn_auto_loop(state: AppState, interval_ms: u64) {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
+        // tokio::time::interval panics on a zero-duration period; floor to a
+        // second so `--auto-interval-ms 0` can't silently kill this detached
+        // task or create a tight loop.
+        let mut ticker = tokio::time::interval(Duration::from_millis(
+            interval_ms.max(MIN_BACKGROUND_INTERVAL_MS),
+        ));
         loop {
             ticker.tick().await;
             let _ = decide_internal(&state, true, true).await;
@@ -143,7 +173,10 @@ fn spawn_auto_loop(state: AppState, interval_ms: u64) {
 
 fn spawn_role_optimizer(state: AppState) {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_millis(state.optimize_interval_ms));
+        // Same zero/sub-second floor as spawn_auto_loop.
+        let mut ticker = tokio::time::interval(Duration::from_millis(
+            state.optimize_interval_ms.max(MIN_BACKGROUND_INTERVAL_MS),
+        ));
         loop {
             ticker.tick().await;
             if let Err(err) = optimize_role_prompts(&state).await {
@@ -153,10 +186,16 @@ fn spawn_role_optimizer(state: AppState) {
     });
 }
 
-async fn submit_bid(State(state): State<AppState>, Json(bid): Json<BidSubmission>) -> Json<()> {
+async fn submit_bid(
+    State(state): State<AppState>,
+    Json(bid): Json<BidSubmission>,
+) -> Result<Json<()>, StatusCode> {
     let mut bids = state.bids.write().await;
+    if bids.len() >= MAX_PENDING_BIDS {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
     bids.push(bid);
-    Json(())
+    Ok(Json(()))
 }
 
 async fn list_bids(State(state): State<AppState>) -> Json<Vec<BidSubmission>> {
@@ -189,11 +228,17 @@ async fn decide_internal(
 
     if bids.is_empty() {
         if tick_if_empty {
-            let _ = tick_world(state).await;
+            let ticked = match tick_world(state).await {
+                Ok(_) => true,
+                Err(err) => {
+                    eprintln!("tick_world failed (tick_if_empty): {err}");
+                    false
+                }
+            };
             return DecisionResult {
                 chosen: None,
                 snapshot: None,
-                ticked: true,
+                ticked,
             };
         }
         return DecisionResult {
@@ -212,21 +257,44 @@ async fn decide_internal(
     .await;
     let best = chosen.unwrap_or_else(|| bids[0].clone());
 
-    let snapshot = match apply_action(state, &best).await {
-        Ok(resp) => Some(resp.snapshot),
-        Err(_) => None,
+    // Report `chosen` only when the action actually applied; otherwise the
+    // caller would be told a bid was applied when it was not.
+    let (chosen, snapshot, observed_reward) = match apply_action(state, &best).await {
+        Ok(resp) => {
+            let reward = resp
+                .previous_snapshot
+                .as_ref()
+                .map(|before| observed_coherence_reward(before.coherence, resp.snapshot.coherence));
+            (Some(best.clone()), Some(resp.snapshot), reward)
+        }
+        Err(err) => {
+            eprintln!("apply_action failed for agent {}: {err}", best.agent_id);
+            (None, None, None)
+        }
     };
 
-    if tick_after {
-        let _ = tick_world(state).await;
+    let ticked = if tick_after {
+        match tick_world(state).await {
+            Ok(_) => true,
+            Err(err) => {
+                eprintln!("tick_world failed (tick_after): {err}");
+                false
+            }
+        }
+    } else {
+        false
+    };
+
+    if let Some(reward) = observed_reward {
+        if let Err(err) = apply_grpo_update(state, &bids, best.agent_id, reward).await {
+            eprintln!("grpo update failed (observed reward for this cycle is lost): {err}");
+        }
     }
 
-    let _ = apply_grpo_update(state, &bids).await;
-
     DecisionResult {
-        chosen: Some(best),
+        chosen,
         snapshot,
-        ticked: tick_after,
+        ticked,
     }
 }
 
@@ -254,15 +322,26 @@ async fn tick_world(state: &AppState) -> anyhow::Result<TickResponse> {
     read_json_limited(resp).await
 }
 
-async fn apply_grpo_update(state: &AppState, bids: &[BidSubmission]) -> anyhow::Result<()> {
+async fn apply_grpo_update(
+    state: &AppState,
+    bids: &[BidSubmission],
+    selected_agent_id: u64,
+    observed_reward: f64,
+) -> anyhow::Result<()> {
     if bids.is_empty() {
         return Ok(());
     }
+    let mut seen = std::collections::HashSet::new();
     let rewards: Vec<GrpoReward> = bids
         .iter()
-        .map(|b| GrpoReward {
-            agent_id: b.agent_id,
-            reward: reward_from_bid(b),
+        .filter(|bid| seen.insert(bid.agent_id))
+        .map(|bid| GrpoReward {
+            agent_id: bid.agent_id,
+            reward: if bid.agent_id == selected_agent_id {
+                observed_reward
+            } else {
+                0.0
+            },
         })
         .collect();
 
@@ -277,12 +356,10 @@ async fn apply_grpo_update(state: &AppState, bids: &[BidSubmission]) -> anyhow::
     Ok(())
 }
 
-fn reward_from_bid(bid: &BidSubmission) -> f64 {
-    let o = &bid.objectives;
-    let reward = finite_unit(o.coherence, 0.0) * 0.5
-        + finite_unit(o.novelty, 0.0) * 0.3
-        + finite_unit(o.safety, 0.0) * 0.2;
-    finite_unit(reward, 0.0)
+/// Use only measured change in the world-level coherence metric. Expected
+/// objectives supplied by bidders are untrusted and are not training rewards.
+fn observed_coherence_reward(before: f64, after: f64) -> f64 {
+    finite_unit(after, 0.0) - finite_unit(before, 0.0)
 }
 
 async fn select_bid(
@@ -406,11 +483,16 @@ async fn score_with_llm(candidates: &[BidSubmission], model: &str) -> Vec<f64> {
             bid.action,
             bid.rationale
         ));
-        let score = evaluator
-            .evaluate(&artifact)
-            .await
-            .map(|r| r.score)
-            .unwrap_or(0.5);
+        let score = match evaluator.evaluate(&artifact).await {
+            Ok(r) => r.score,
+            Err(err) => {
+                eprintln!(
+                    "llm judge evaluation failed for agent {} (falling back to neutral score 0.5): {err}",
+                    bid.agent_id
+                );
+                0.5
+            }
+        };
         scores.push(finite_unit(score, 0.5));
     }
     scores

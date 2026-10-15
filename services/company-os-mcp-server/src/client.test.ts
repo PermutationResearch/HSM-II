@@ -1524,56 +1524,259 @@ test("tool catalog call preserves discover-describe flow and dry-run defaults", 
   });
 });
 
-test("a rejected credential is renewed once and the request is resent with it", async () => {
-  const requests: Array<{ authorization: string | null; principal: string | null }> = [];
-  const rejected: unknown[] = [];
-  const client = new CompanyOsMcpClient({
-    apiBase: "http://company.test",
-    bearerToken: "expired-access",
-    principalToken: "expired-access",
-    principalCompanyId: "acme",
-    fetchImpl: async (_input, init) => {
-      const headers = new Headers(init?.headers);
-      requests.push({ authorization: headers.get("authorization"), principal: headers.get("x-hsm-principal-token") });
-      return headers.get("authorization") === "Bearer renewed-access"
-        ? Response.json({ tasks: [] })
-        : Response.json({ error: "principal_token_invalid" }, { status: 401 });
-    },
-    renewAuth: async (credentials) => {
-      rejected.push(credentials);
-      return { bearerToken: "renewed-access", principalToken: "renewed-access" };
-    },
-  });
+/** A host that accepts only the session's current access token. */
+function revokingHost(current: { token: string }) {
+  const presented: string[] = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const token = new Headers(init?.headers).get("x-hsm-principal-token") ?? "";
+    presented.push(token);
+    if (token !== current.token) {
+      // The host's presented-principal gate (principal_presentation.rs).
+      return Response.json(
+        { error: "invalid, expired, revoked, or inactive principal token", code: "principal_token_invalid" },
+        { status: 401 },
+      );
+    }
+    return Response.json({ ok: true });
+  };
+  return { fetchImpl, presented };
+}
 
-  assert.deepEqual(await client.get("/api/company/companies/acme/tasks"), { tasks: [] });
-  assert.deepEqual(rejected, [{ bearerToken: "expired-access", principalToken: "expired-access" }]);
-  assert.deepEqual(requests, [
-    { authorization: "Bearer expired-access", principal: "expired-access" },
-    { authorization: "Bearer renewed-access", principal: "renewed-access" },
+test("a revoked session token is replaced once and the request is retried", async () => {
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const current = { token: "access-2" };
+  const { fetchImpl, presented } = revokingHost(current);
+  const client = new CompanyOsMcpClient({
+    apiBase: "https://console.example/api/cli-proxy",
+    bearerToken: "access-1",
+    principalToken: "access-1",
+    principalCompanyId: companyId,
+    defaultCompanyId: companyId,
+    fetchImpl,
+  });
+  const rejected: Array<string | undefined> = [];
+  client.reauthorize = async (credentials) => {
+    rejected.push(credentials.principalToken);
+    return { bearerToken: current.token, principalToken: current.token };
+  };
+
+  const [first, second] = await Promise.all([
+    client.post(`/api/company/companies/${companyId}/agent-runs`, { renew: true }),
+    client.get(`/api/company/companies/${companyId}`),
   ]);
-  assert.equal(client.principalToken, "renewed-access", "later requests keep the renewed credential");
+  assert.deepEqual(first, { ok: true });
+  assert.deepEqual(second, { ok: true });
+  assert.deepEqual(rejected, ["access-1"], "concurrent rejections share one reauthorization");
+  assert.deepEqual(presented, ["access-1", "access-1", "access-2", "access-2"]);
+  assert.equal(client.principalToken, "access-2");
 });
 
-test("a request refused again after renewal fails instead of renewing in a loop", async () => {
-  let requests = 0;
-  let renewals = 0;
+test("a 401 is surfaced when reauthorization has nothing newer", async () => {
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const { fetchImpl, presented } = revokingHost({ token: "never-issued" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "https://console.example/api/cli-proxy",
+    bearerToken: "access-1",
+    principalToken: "access-1",
+    principalCompanyId: companyId,
+    defaultCompanyId: companyId,
+    fetchImpl,
+  });
+  let calls = 0;
+  client.reauthorize = async (credentials) => {
+    calls += 1;
+    return { ...credentials };
+  };
+  await assert.rejects(
+    client.get(`/api/company/companies/${companyId}`),
+    (error) => error instanceof CompanyOsMcpApiError && error.status === 401,
+  );
+  assert.equal(calls, 1);
+  assert.deepEqual(presented, ["access-1"], "no retry with the same rejected credential");
+});
+
+test("chat history zoom is a principal-scoped read of the companion-history zoom route", async () => {
+  const { fetchImpl, requests } = mockFetch({ zoom: { children: [] } });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      bearerToken: "service-token",
+      defaultCompanyId: "company-1",
+      principalToken: "principal-secret",
+      principalCompanyId: "company-1",
+      fetchImpl,
+    }),
+  );
+
+  await tools.company_os_chat_history_zoom({
+    thread_id: "22222222-2222-2222-2222-222222222222",
+    start_turn_seq: 1,
+    end_turn_seq: 64,
+  });
+  await tools.company_os_chat_history_zoom({
+    thread_id: "22222222-2222-2222-2222-222222222222",
+    query: "Dupont",
+    limit: 5,
+  });
+  await tools.company_os_chat_history_zoom({});
+
+  assert.equal(requests.length, 3);
+  for (const request of requests) {
+    assert.equal(request.method, "GET");
+    assert.equal(request.headers["x-hsm-principal-token"], "principal-secret");
+    assert.equal(request.headers["x-hsm-principal-company-id"], "company-1");
+  }
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/companion-history/zoom?thread_id=22222222-2222-2222-2222-222222222222&start_turn_seq=1&end_turn_seq=64",
+  );
+  assert.equal(
+    requests[1].url,
+    "http://company.test/api/company/companies/company-1/companion-history/zoom?thread_id=22222222-2222-2222-2222-222222222222&query=Dupont&limit=5",
+  );
+  assert.equal(
+    requests[2].url,
+    "http://company.test/api/company/companies/company-1/companion-history/zoom",
+  );
+});
+
+test("a 401 that does not reject the principal token never rotates the shared session", async () => {
+  const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  // Host shapes from run_capability_actions.rs and the CLI proxy: the access
+  // token is valid, something else about the request was refused.
+  const refusals = [
+    { error: "run_capability_invalid", message: "run capability grant expired" },
+    { error: "run_capability_not_issued", message: "signed grant has no matching server issuance receipt" },
+    { error: "run_capability_principal_inactive", message: "invalid principal token for this run role" },
+    { error: "A Company OS CLI request must name its company", code: "cli_company_binding_required" },
+  ];
+  for (const refusal of refusals) {
+    const presented: string[] = [];
+    const client = new CompanyOsMcpClient({
+      apiBase: "https://console.example/api/cli-proxy",
+      bearerToken: "access-1",
+      principalToken: "access-1",
+      principalCompanyId: companyId,
+      defaultCompanyId: companyId,
+      fetchImpl: async (_input, init) => {
+        presented.push(new Headers(init?.headers).get("x-hsm-principal-token") ?? "");
+        return Response.json(refusal, { status: 401 });
+      },
+    });
+    client.bindGovernedRunAction({ grant: "grant", signature: "signature", actionId: "action", toolName: "bash" });
+    let reauthorizations = 0;
+    client.reauthorize = async () => {
+      reauthorizations += 1;
+      return { bearerToken: "access-2", principalToken: "access-2" };
+    };
+    await assert.rejects(
+      client.post(`/api/company/companies/${companyId}/tools/bash/call`, { args: {} }),
+      (error) => error instanceof CompanyOsMcpApiError && error.status === 401 &&
+        error.message === `Company OS API error 401: ${refusal.error}` && JSON.stringify(error.body) === JSON.stringify(refusal),
+      `${refusal.error} is surfaced unchanged`,
+    );
+    assert.equal(reauthorizations, 0, `${refusal.error} must not refresh the CLI session`);
+    assert.deepEqual(presented, ["access-1"], `${refusal.error} is not retried`);
+    assert.equal(client.principalToken, "access-1");
+  }
+});
+
+test("living-world reads stay on the company world routes and encode definition names", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
   const client = new CompanyOsMcpClient({
     apiBase: "http://company.test",
-    bearerToken: "expired-access",
-    fetchImpl: async () => {
-      requests += 1;
-      return Response.json({ error: "principal_token_invalid" }, { status: 401 });
-    },
-    renewAuth: async () => {
-      renewals += 1;
-      return { bearerToken: `renewed-access-${renewals}` };
-    },
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
   });
+  const tools = createCompanyOsToolHandlers(client);
 
-  await assert.rejects(
-    client.get("/api/company/companies/acme/tasks"),
-    (error: unknown) => error instanceof CompanyOsMcpApiError && error.status === 401,
+  const inspected = await tools.company_os_world_inspect({ include_guide: true, state_prefix: "sales/" });
+  assert.deepEqual(Object.keys(inspected as Record<string, unknown>).sort(), ["guide", "state", "world"]);
+  await tools.company_os_world_history({ name: "overdue?", limit: 500 });
+
+  assert.deepEqual(
+    requests.map((request) => `${request.method} ${request.url}`),
+    [
+      "GET http://company.test/api/company/companies/company-1/world",
+      "GET http://company.test/api/company/companies/company-1/world/guide",
+      "GET http://company.test/api/company/companies/company-1/world/state?prefix=sales%2F",
+      "GET http://company.test/api/company/companies/company-1/world/definitions?name=overdue%3F&limit=50",
+      "GET http://company.test/api/company/companies/company-1/world/events?name=overdue%3F&limit=200",
+    ],
   );
-  assert.equal(renewals, 1);
-  assert.equal(requests, 2);
+});
+
+test("living-world mutations need confirmation in strict mode and post exact bodies", async () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    approvalMode: "strict",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  const source = '(defn double [x] (* 2 x))';
+  const examples = [{ args: [2], expect: 4 }];
+
+  assert.throws(() => tools.company_os_world_propose({ source, examples }), ApprovalRequiredError);
+  assert.throws(() => tools.company_os_world_call({ name: "double", args: [2] }), ApprovalRequiredError);
+  assert.throws(() => tools.company_os_world_request({ intent: "double numbers" }), ApprovalRequiredError);
+  assert.equal(requests.length, 0, "nothing leaves the process without confirmation");
+
+  await tools.company_os_world_propose({ source, examples, intent: "double numbers", confirm: true });
+  await tools.company_os_world_call({ name: "double", args: [2], confirm: true });
+  await tools.company_os_world_call({ expression: "(double 3)", confirm: true });
+  await tools.company_os_world_call({ name: "double", args: [2], dry_run: true, confirm: true });
+  await tools.company_os_world_request({ intent: "double numbers", confirm: true });
+  assert.throws(
+    () => tools.company_os_world_call({ name: "double", expression: "(double 3)", confirm: true }),
+    /either a definition name/,
+  );
+
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url.replace("http://company.test/api/company/companies/company-1/world", ""), request.body]),
+    [
+      ["POST", "/definitions", { source, examples, intent: "double numbers" }],
+      ["POST", "/calls", { name: "double", args: [2] }],
+      ["POST", "/calls", { expression: "(double 3)" }],
+      ["POST", "/calls", { name: "double", args: [2], dry_run: true }],
+      ["POST", "/requests", { intent: "double numbers" }],
+    ],
+  );
+});
+
+
+test("brokered world calls defer strict and bound approval to server world policy", async () => {
+  for (const approvalMode of ["strict", "bound"] as const) {
+    const { fetchImpl, requests } = mockFetch({ ok: true });
+    const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1",
+      principalToken: "principal-secret", principalCompanyId: "company-1", approvalMode, fetchImpl });
+    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_call" });
+    const tools = createCompanyOsToolHandlers(client);
+    await tools.company_os_world_call({ expression: "(+ 1 2)" });
+    await tools.company_os_world_call({ name: "put!", args: ["safe/a", 3], dry_run: true });
+    await tools.company_os_world_call({ name: "put!", args: ["safe/a", 3] });
+    assert.equal(requests.length, 3);
+    assert.deepEqual(requests[1]!.body, { name: "put!", args: ["safe/a", 3], dry_run: true });
+    for (const request of requests) {
+      assert.equal(request.headers["x-hsm-run-capability-grant"], "signed-grant");
+      assert.equal(request.headers["x-hsm-run-tool-name"], "company_os_world_call");
+      assert.equal(request.headers["x-hsm-principal-token"], "principal-secret");
+    }
+    assert.throws(() => tools.company_os_world_propose({ source: "(defn f [] 1)", examples: [] }), ApprovalRequiredError);
+    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_propose" });
+    assert.throws(() => tools.company_os_world_call({ expression: "(+ 1 2)" }), ApprovalRequiredError);
+    assert.equal(requests.length, 3, "other actions cannot bypass confirmation");
+    if (approvalMode === "bound") {
+      await assert.rejects(client.post("/api/company/companies/company-1/world/definitions", {}, { principalCompanyId: "company-1" }), /approval/i);
+    }
+    client.principalToken = undefined;
+    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_call" });
+    assert.throws(() => tools.company_os_world_call({ expression: "(+ 1 2)" }), ApprovalRequiredError);
+    assert.equal(requests.length, 3, "a run grant alone cannot bypass confirmation");
+  }
 });

@@ -524,7 +524,7 @@ mod tests {
         .expect("install state-first receipt failure trigger function");
         sqlx::query(
             r#"CREATE TRIGGER state_first_success_receipt_test_abort
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION public.state_first_success_receipt_test_abort()"#,
         )
         .execute(pool)
@@ -532,7 +532,7 @@ mod tests {
         .expect("install state-first receipt failure trigger");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoked_admission_cannot_prepare_a_state_first_turn(pool: PgPool) {
         let (company_id, run_id) = company_and_run(&pool).await;
         activate_state_first_policy(&pool, company_id).await;
@@ -579,7 +579,7 @@ mod tests {
         assert_eq!((head_count, turn_count, receipt_count), (0, 0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn revoked_admission_cannot_settle_a_state_first_turn(pool: PgPool) {
         let (company_id, run_id) = company_and_run(&pool).await;
         StateFirstRuntime::new(pool.clone())
@@ -670,7 +670,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_prepare_success_receipt_rolls_back_state_first_head_and_turn(pool: PgPool) {
         let (company_id, run_id) = company_and_run(&pool).await;
         activate_state_first_policy(&pool, company_id).await;
@@ -711,7 +711,7 @@ mod tests {
         assert_eq!((head_count, turn_count, receipt_count), (0, 0, 0));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_settle_success_receipt_rolls_back_transition_and_settlement(pool: PgPool) {
         let (company_id, run_id) = company_and_run(&pool).await;
         let runtime = StateFirstRuntime::new(pool.clone());
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(receipt_count, 0);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn refused_http_settlement_receipt_shares_the_authority_transaction(pool: PgPool) {
         let (company_id, run_id) = company_and_run(&pool).await;
         let runtime = StateFirstRuntime::new(pool.clone());
@@ -880,7 +880,7 @@ mod tests {
         let refusal: (String, String, String, SqlxJson<Value>) = sqlx::query_as(
             r#"SELECT settlement.xmin::text,receipt.xmin::text,receipt.actor,receipt.payload
                FROM company_execution_state_settlements settlement
-               JOIN governance_events receipt
+               JOIN governance_events_stored receipt
                  ON receipt.company_id=settlement.company_id
                 AND receipt.action='state_transition_refused'
                 AND receipt.subject_type='agent_run'
@@ -903,7 +903,7 @@ mod tests {
         assert_eq!(refusal.3 .0["code"], "transcript_fallback_limit");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn failed_actor_bound_refusal_receipt_rolls_back_refused_settlement(pool: PgPool) {
         let (company_id, run_id) = company_and_run(&pool).await;
         let runtime = StateFirstRuntime::new(pool.clone());
@@ -962,7 +962,7 @@ mod tests {
         .expect("install refusal-receipt failure trigger function");
         sqlx::query(
             r#"CREATE TRIGGER state_first_refusal_receipt_test_abort
-               BEFORE INSERT ON governance_events
+               BEFORE INSERT ON governance_events_stored
                FOR EACH ROW EXECUTE FUNCTION public.state_first_refusal_receipt_test_abort()"#,
         )
         .execute(&pool)

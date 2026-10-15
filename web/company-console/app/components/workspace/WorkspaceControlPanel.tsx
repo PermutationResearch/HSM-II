@@ -11,6 +11,8 @@ import { useQuery } from "@tanstack/react-query";
 import { invokeCompanyOsAction } from "@/app/lib/generated/company-os-action-system";
 import type { AttentionRecord } from "@/app/lib/attention-inbox";
 
+import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
+
 type RefreshResult = { data?: WorkspaceReadinessSnapshot; result?: WorkspaceReadinessSnapshot };
 export function WorkspaceControlPanel() {
   const { companyId, companySession, refreshWorkspace } = useWorkspace();
@@ -28,16 +30,16 @@ export function WorkspaceControlPanel() {
     queryFn: async (): Promise<AttentionRecord[]> => {
       const response = await fetch(`${api}/api/company/companies/${companyId}/workflow-approvals?status=pending&limit=100`);
       if (!response.ok) throw new Error(`Approvals unavailable (${response.status})`);
-      const payload: unknown = await response.json();
-      if (!payload || typeof payload !== "object" || !("approvals" in payload) || !Array.isArray(payload.approvals)) throw new Error("Invalid approval records");
-      return payload.approvals.flatMap((value: unknown) => {
-        if (!value || typeof value !== "object" || !("id" in value) || typeof value.id !== "string") return [];
-        const row = value as Record<string, unknown>;
-        const workflow = row.workflow as Record<string, unknown> | undefined;
-        return [{kind: "approval", id: value.id, title: typeof row.action_type === "string" ? row.action_type : "Approval requested", state: "pending",
+      const payload: JsonValue = await response.json();
+      if (!isRecordValue(payload) || !Array.isArray(payload.approvals)) throw new Error("Invalid approval records");
+      return payload.approvals.flatMap((value) => {
+        if (!isRecordValue(value) || !isStringValue(value.id)) return [];
+        const row = value;
+        const workflow = isRecordValue(row.workflow) ? row.workflow : undefined;
+        return [{kind: "approval", id: value.id, title: isStringValue(row.action_type) ? row.action_type : "Approval requested", state: "pending",
           owner: null,
-          taskId: typeof workflow?.task_id === "string" ? workflow.task_id : undefined,
-          evidence: [`approval:${value.id}`, ...(typeof row.requested_by === "string" ? [`Requested by: ${row.requested_by}`] : []), ...(typeof workflow?.run_id === "string" ? [`run:${workflow.run_id}`] : [])]}];
+          taskId: isStringValue(workflow?.task_id) ? workflow.task_id : undefined,
+          evidence: [`approval:${value.id}`, ...(isStringValue(row.requested_by) ? [`Requested by: ${row.requested_by}`] : []), ...(isStringValue(workflow?.run_id) ? [`run:${workflow.run_id}`] : [])]}];
       });
     },
   });
@@ -47,7 +49,7 @@ export function WorkspaceControlPanel() {
   const attention = projectAttentionInbox([
     ...(approvals.data ?? []),
     ...(inbox.data?.items ?? []).map((item) => ({ kind: item.kind, id: item.id, title: item.title,
-      state: item.state, priority: item.priority, owner: typeof item.owner === "string" ? item.owner
+      state: item.state, priority: item.priority, owner: isStringValue(item.owner) ? item.owner
         : item.kind === "task" ? tasks.data?.find((task) => task.id === item.id)?.owner_persona ?? null : null })),
     ...(tasks.data ?? []).filter((task) => ["done", "closed"].includes(task.state)).map((task) => ({
       kind: "task", id: task.id, title: task.title, state: task.state, owner: task.owner_persona,
@@ -77,8 +79,8 @@ export function WorkspaceControlPanel() {
         dispatchCommand: async () => { throw new Error("Use governed command dispatch"); },
       }).completion;
       if (result.status !== "succeeded") throw new Error(result.error ?? "Refresh failed");
-      const data = result.data as WorkspaceReadinessSnapshot | undefined;
-      if (!data || data.schema !== "hsm.company_os.workspace_readiness.v1") throw new Error("Readiness evidence unavailable");
+      const data = result.data;
+      if (!data || !("schema" in data) || data.schema !== "hsm.company_os.workspace_readiness.v1") throw new Error("Readiness evidence unavailable");
       setSnapshot(data);
       await Promise.all([refreshWorkspace(), inbox.refetch(), tasks.refetch(), approvals.refetch(), reviews.refetch()]);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Refresh failed"); }

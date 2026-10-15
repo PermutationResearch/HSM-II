@@ -1,7 +1,7 @@
 use super::*;
 use crate::company_os::bead_outbox::{begin_execution, settle_execution, ExecutionObservation};
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn ambiguous_external_operation_requires_server_observed_reconciliation(pool: PgPool) {
     let fixture = seed_claimable_work(&pool, "control-v2-reconcile").await;
     let (context_status, context_body) =
@@ -191,7 +191,7 @@ async fn ambiguous_external_operation_requires_server_observed_reconciliation(po
 /// the invariant. The ambiguity re-check is defensive code that reads like a
 /// second layer and is not one; the property rests entirely on version
 /// binding.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_operation_that_settled_after_its_offer_cannot_be_reconciled(pool: PgPool) {
     let fixture = seed_claimable_work(&pool, "control-v2-reconcile-settled").await;
     let (_, context_body) = get_context(state(&pool), &fixture, Some(&fixture.token)).await;
@@ -326,7 +326,7 @@ async fn an_operation_that_settled_after_its_offer_cannot_be_reconciled(pool: Pg
 /// (companion named by the 2026-07-31 finding): an EXPIRED offer on a
 /// still-ambiguous operation is refused as `offer_expired` — the expiry check
 /// runs before the version guard, and no reconciliation evidence is written.
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn an_expired_offer_cannot_reconcile_a_still_ambiguous_operation(pool: PgPool) {
     let fixture = seed_claimable_work(&pool, "control-v2-reconcile-expired").await;
     let (_, context_body) = get_context(state(&pool), &fixture, Some(&fixture.token)).await;

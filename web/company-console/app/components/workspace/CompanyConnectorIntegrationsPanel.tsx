@@ -268,6 +268,12 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
                       <p className="mt-1 text-xs text-muted-foreground">{t.category}</p>
                     </div>
                   </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <Badge variant="outline">{t.support_class ?? "preview"}</Badge>
+                    <span className="text-xs text-muted-foreground">
+                      {t.support_reason ?? "Provider lifecycle verification is pending."}
+                    </span>
+                  </div>
                   {t.provider_key === "baselayer" ? (
                     <p className="mt-2 rounded border border-admin-border bg-muted/30 px-2 py-1 text-[11px] text-muted-foreground">
                       Agent tool: <code>baselayer_browser_session</code>

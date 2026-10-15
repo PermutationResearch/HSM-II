@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { readRollbackBinding, rollbackSubmission, type RuntimePolicyRollbackBinding } from "./runtime-policy-rollback";
 import { companyOsUrl } from "./company-api-url";
 import { getErrorMessage, readJsonObject } from "./hsm-query-utils";
 import { isRecordValue, isStringValue, type JsonObject, type JsonValue } from "./json-value";
@@ -33,6 +34,7 @@ export type RuntimePolicyPromptProjection = {
   activePolicy: JsonObject;
   activePolicyDigest: string;
   activeVersion?: string;
+  rollbackBinding?: RuntimePolicyRollbackBinding;
   activeLayers: GovernedPromptLayer[];
   proposals: RuntimePolicyPromptDelta[];
 };
@@ -120,6 +122,7 @@ export function useRuntimePolicyPrompts(apiBase: string, companyId: string | nul
         : [];
       return {
         activePolicy,
+        rollbackBinding: readRollbackBinding(activeBody.rollback_binding),
         activePolicyDigest: digest,
         activeVersion: isStringValue(activeRow?.version) ? activeRow.version : undefined,
         activeLayers: parseLayers(activePolicy.prompt_program),
@@ -196,6 +199,22 @@ export function useReviewRuntimePolicyPrompt(apiBase: string, companyId: string)
       });
       const body = await readJsonObject(response);
       if (!response.ok) throw new Error(getErrorMessage(body, `review prompt policy ${response.status}`));
+      return body;
+    },
+    onSuccess: () => void client.invalidateQueries({ queryKey: queryKey(apiBase, companyId) }),
+  });
+}
+
+export function useRollbackRuntimePolicy(apiBase: string, companyId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { binding: RuntimePolicyRollbackBinding; reason: string }) => {
+      const response = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/runtime-policy/versions/${input.binding.version_id}/rollback`), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(rollbackSubmission(input.binding, input.reason)),
+      });
+      const body = await readJsonObject(response);
+      if (!response.ok) throw new Error(getErrorMessage(body, `restore policy ${response.status}`));
       return body;
     },
     onSuccess: () => void client.invalidateQueries({ queryKey: queryKey(apiBase, companyId) }),

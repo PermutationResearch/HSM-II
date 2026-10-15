@@ -335,7 +335,7 @@ async fn materialize_plan(
         let (task_id, _) = task_ids[atom.key.trim()];
         for dep in &atom.depends_on {
             let (dep_id, _) = task_ids[dep.trim()];
-            sqlx::query(
+            let edge_result = sqlx::query(
                 r#"INSERT INTO task_dependencies (company_id, task_id, depends_on_task_id, created_by)
                    VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING"#,
             )
@@ -346,7 +346,10 @@ async fn materialize_plan(
             .execute(&mut *tx)
             .await
             .map_err(|e| db_err("goal_graph.materialize.edge", e))?;
-            edge_count += 1;
+            // ON CONFLICT DO NOTHING silently drops a duplicate depends_on entry;
+            // count only rows actually persisted so the reported/receipted edge
+            // total matches task_dependencies, not the raw atom.depends_on entries.
+            edge_count += edge_result.rows_affected() as i64;
         }
     }
 
@@ -614,7 +617,7 @@ mod tests {
     /// hsm-refusal-receipts-g3ki: the goal-graph delegation denial must land a
     /// `delegation_refused` governance event, not just an HTTP 403 — the
     /// guard's tx rolls back, so the receipt goes through the pool.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn undelegated_plan_materialization_is_refused_and_receipted(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('goal-graph-refusal', 'Goal Graph Refusal') RETURNING id",
@@ -681,7 +684,7 @@ mod tests {
         assert_eq!(payload.0["http_status"], 403);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn materialize_persists_graph_and_frontier_respects_edges(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('goal-graph', 'Goal Graph') RETURNING id",
@@ -780,7 +783,7 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn enforced_materialization_requires_tasks_delegation_before_writes(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies(slug,display_name,metadata)
@@ -841,7 +844,7 @@ mod tests {
     /// exactly like the plain worker in
     /// `enforced_materialization_requires_tasks_delegation_before_writes`,
     /// not exempted the way a human admin would be.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_model_backed_admin_cannot_bypass_delegation_enforcement(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies(slug,display_name,metadata)
@@ -946,7 +949,7 @@ mod tests {
         assert_eq!(goals_after, 1);
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn materialize_response_excludes_human_gates_from_ready_frontier(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('goal-human-frontier','Goal Human Frontier') RETURNING id",
@@ -980,7 +983,7 @@ mod tests {
         assert_eq!(response["ready_frontier"], json!(["work"]));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn task_dependency_company_must_match_both_tasks(pool: sqlx::PgPool) {
         let company_a: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('dep-tenant-a','A') RETURNING id",
@@ -1014,7 +1017,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn principal_session_validates_and_binds_token_to_company(pool: sqlx::PgPool) {
         let company_a: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('session-a','A') RETURNING id",

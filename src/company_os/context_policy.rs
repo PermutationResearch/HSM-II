@@ -10,9 +10,12 @@
 //!   4. Full wildcard ('*', '*') — catch-all
 //!
 //! Tag semantics for scoring:
-//!   - foreground_tags  → score multiplied by 3 (always appear)
+//!   - foreground_tags  → +2x base_score per matching tag (net 3x for a
+//!                        single match, stacking further for multiple
+//!                        matches; a base_score of 0 gets no boost, and
+//!                        there is no forced inclusion in the kept top-k)
 //!   - background_tags  → score multiplied by 0.5 (reduced rank)
-//!   - discard_tags     → score = 0 (never included)
+//!   - discard_tags     → score = 0 and hard-excluded from the kept top-k
 
 use axum::{
     extract::{Extension, Path, Query, State},
@@ -173,6 +176,7 @@ async fn create_policy(
     Json(body): Json<CreatePolicyBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     admission.require_company(body.company_id)?;
+    validate_policy_sizing(body.chunk_chars, body.keep_top_k)?;
     let pool = require_pool(&st)?;
 
     // Handler-owned admission (hsm-self-resolving-principal-admission-zwzy):
@@ -289,6 +293,7 @@ async fn list_policies(
 async fn get_policy(
     State(st): State<ConsoleState>,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
@@ -306,6 +311,19 @@ async fn get_policy(
     .await
     .map_err(db_err)?
     .ok_or_else(|| not_found("policy not found"))?;
+
+    // Global-:id read with no company scoping in the path: bind it to a
+    // company-read principal for the row's own tenant before returning the
+    // policy, matching the require_company_read_principal pattern used for
+    // other sensitive company-scoped reads (e.g. agents.rs get_task_llm_context).
+    if let Err((status, body)) =
+        super::http_ops::require_company_read_principal(pool, row.company_id, &headers).await
+    {
+        return Err(match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => not_found("policy not found"),
+            _ => (status, body),
+        });
+    }
 
     Ok(Json(json!(row)))
 }
@@ -412,6 +430,8 @@ async fn update_policy(
     if let Some(v) = body.active {
         row.active = v;
     }
+
+    validate_policy_sizing(row.chunk_chars, row.keep_top_k)?;
 
     let updated = sqlx::query_as::<_, PolicyRow>(
         r#"
@@ -629,8 +649,14 @@ pub fn apply_policy_to_text(
     policy: Option<&PolicyRow>,
     extra_keywords: &[String],
 ) -> EvaluateResponse {
-    let keep_top_k = policy.map(|p| p.keep_top_k as usize).unwrap_or(6);
-    let chunk_chars = policy.map(|p| p.chunk_chars as usize).unwrap_or(3_200);
+    // Defense in depth for a policy row stored before validation existed (or
+    // written directly to the DB): clamp to non-negative before the `as usize`
+    // cast so a negative i32 can't sign-extend to ~usize::MAX and blow up the
+    // `String::with_capacity` allocation in `chunk_text_policy` below.
+    let keep_top_k = policy.map(|p| p.keep_top_k.max(0) as usize).unwrap_or(6);
+    let chunk_chars = policy
+        .map(|p| p.chunk_chars.max(1) as usize)
+        .unwrap_or(3_200);
 
     let foreground_tags: Vec<String> = policy
         .map(|p| {
@@ -779,10 +805,15 @@ pub fn apply_policy_to_text(
             .then(a.index.cmp(&b.index))
     });
 
-    // Select top-k (discard_reason chunks always score 0 so naturally fall out)
-    let k = keep_top_k.min(scored.len());
-    let kept_indices: std::collections::HashSet<usize> =
-        scored[..k].iter().map(|s| s.index).collect();
+    // Select top-k, hard-excluding discard_tag chunks: they score 0 so they
+    // usually sort last, but a tie at 0.0 or a keep_top_k >= chunk count would
+    // otherwise let one through, contradicting "discard_tags → never included".
+    let kept_indices: std::collections::HashSet<usize> = scored
+        .iter()
+        .filter(|s| s.discard_reason.is_none())
+        .take(keep_top_k)
+        .map(|s| s.index)
+        .collect();
 
     // Re-sort by original index for reassembly
     scored.sort_by_key(|s| s.index);
@@ -793,7 +824,12 @@ pub fn apply_policy_to_text(
 
     for sc in &scored {
         let kept = kept_indices.contains(&sc.index);
-        let preview: String = sc.text.chars().take(120).collect();
+        // Truncation must be judged in chars, not bytes: `.len()` is a byte
+        // count, so multibyte text under 120 chars but over 120 bytes was
+        // getting a spurious ellipsis even though it was captured in full.
+        let mut chars = sc.text.chars();
+        let preview: String = chars.by_ref().take(120).collect();
+        let truncated = chars.next().is_some();
         rationale.push(ChunkRationale {
             index: sc.index,
             kept,
@@ -801,7 +837,7 @@ pub fn apply_policy_to_text(
             tag_adjustments: sc.tag_adjustments.clone(),
             effective_score: sc.effective,
             discard_reason: sc.discard_reason.clone(),
-            preview: preview + if sc.text.len() > 120 { "…" } else { "" },
+            preview: preview + if truncated { "…" } else { "" },
         });
         if kept {
             reduced_parts.push(sc.text.as_str());
@@ -859,6 +895,26 @@ fn chunk_text_policy(input: &str, chunk_chars: usize) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Reject the sizing fields no CHECK constraint enforces at the DB layer. A
+/// negative `chunk_chars` sign-extends to ~usize::MAX on the `as usize` cast
+/// in `apply_policy_to_text`/`chunk_text_policy` and panics `String::with_capacity`
+/// with a capacity overflow, so this must run before either field reaches storage.
+fn validate_policy_sizing(chunk_chars: i32, keep_top_k: i32) -> Result<(), (StatusCode, Json<Value>)> {
+    if chunk_chars <= 0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "chunk_chars must be a positive integer"})),
+        ));
+    }
+    if keep_top_k < 0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "keep_top_k must not be negative"})),
+        ));
+    }
+    Ok(())
+}
 
 fn require_pool(st: &ConsoleState) -> Result<&PgPool, (StatusCode, Json<Value>)> {
     st.company_db.as_ref().ok_or_else(|| {

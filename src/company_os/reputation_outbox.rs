@@ -46,11 +46,25 @@ async fn dispatch_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
         .trim_end_matches('/')
         .to_string();
     let api_key = std::env::var("HSM_REPUTATION_API_KEY").unwrap_or_default();
-    let client = Client::builder()
+    let client = match Client::builder()
         .timeout(Duration::from_secs(5))
         .redirect(RedirectPolicy::none())
         .build()
-        .unwrap_or_default();
+    {
+        Ok(client) => client,
+        Err(error) => {
+            // A default-constructed fallback client would follow redirects,
+            // carrying the x-api-key header to an attacker-controlled host.
+            // Fail closed: skip this tick rather than dispatch with a client
+            // that lacks the redirect hardening.
+            tracing::error!(
+                target: "hsm_reputation",
+                %error,
+                "failed to build reputation outbox HTTP client with redirect hardening; skipping dispatch tick"
+            );
+            return Ok(());
+        }
+    };
     for row in rows {
         let response = client
             .post(format!("{base}/v1/verified-outcomes"))

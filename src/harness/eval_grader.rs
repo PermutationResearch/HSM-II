@@ -242,20 +242,52 @@ fn grade_explanation(task: &EvalTask, output: &AgentOutput, feedback: &mut Vec<S
     score.min(1.0_f64)
 }
 
+fn find_sql_keyword(sql_upper: &str, keyword: &str) -> Option<usize> {
+    let mut search_from = 0;
+    while let Some(relative) = sql_upper[search_from..].find(keyword) {
+        let start = search_from + relative;
+        let end = start + keyword.len();
+        let is_identifier = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+        let left_boundary = start == 0 || !is_identifier(sql_upper.as_bytes()[start - 1]);
+        let right_boundary = end == sql_upper.len() || !is_identifier(sql_upper.as_bytes()[end]);
+        if left_boundary && right_boundary {
+            return Some(start);
+        }
+        search_from = start + 1;
+    }
+    None
+}
+
 fn extract_table_names(sql: &str) -> Vec<&str> {
     let mut tables = Vec::new();
-    let upper = sql.to_uppercase();
+    // SQL keywords are ASCII; ASCII uppercasing preserves byte offsets so
+    // offsets found here remain safe to apply to the original UTF-8 query.
+    let upper = sql.to_ascii_uppercase();
 
     // FROM clause
-    if let Some(pos) = upper.find("FROM") {
+    if let Some(pos) = find_sql_keyword(&upper, "FROM") {
         let after = &sql[pos + 4..];
-        if let Some(end) = after.find(['\n', ')']) {
-            let table_str = &after[..end];
-            for t in table_str.split(',') {
-                let name = t.split_whitespace().next().unwrap_or("");
-                if !name.is_empty() && !name.to_uppercase().starts_with("WHERE") {
-                    tables.push(name);
-                }
+        let after_upper = &upper[pos + 4..];
+        // The table list ends at the next clause keyword, a newline, a
+        // closing paren (subquery), a statement terminator, or — for a
+        // single-line query with no trailing clause — the end of the string.
+        // Only checking for '\n'/')' left ordinary single-line SQL with
+        // nothing after the table list (e.g. "... FROM users GROUP BY status")
+        // with no terminator at all, so zero tables were ever extracted.
+        let mut end = after.len();
+        for terminator in ["WHERE", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "JOIN"] {
+            if let Some(idx) = find_sql_keyword(after_upper, terminator) {
+                end = end.min(idx);
+            }
+        }
+        if let Some(idx) = after.find(['\n', ')', ';']) {
+            end = end.min(idx);
+        }
+        let table_str = &after[..end];
+        for t in table_str.split(',') {
+            let name = t.split_whitespace().next().unwrap_or("");
+            if !name.is_empty() {
+                tables.push(name);
             }
         }
     }

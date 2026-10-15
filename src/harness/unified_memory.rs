@@ -372,13 +372,18 @@ impl UnifiedMemoryStore {
             Option<String>,
             f64,
             String,
+            Option<String>,
+            serde_json::Value,
             Option<Vec<u8>>,
             i64,
             i64,
             i32,
+            serde_json::Value,
+            serde_json::Value,
         )> = sqlx::query_as(
             "SELECT id, source, memory_type, content, abstract_l0, overview_l1,
-                    confidence, scope_type, embedding, created_at_ms, last_accessed_ms, access_count
+                    confidence, scope_type, scope_id, tags, embedding, created_at_ms,
+                    last_accessed_ms, access_count, related_ids, metadata
              FROM unified_memory",
         )
         .fetch_all(pool)
@@ -395,10 +400,14 @@ impl UnifiedMemoryStore {
             overview_l1,
             confidence,
             scope_type,
+            scope_id,
+            tags,
             embedding,
             created_at_ms,
             last_accessed_ms,
             access_count,
+            related_ids,
+            metadata,
         ) in rows
         {
             let entry = MemoryEntry {
@@ -409,8 +418,8 @@ impl UnifiedMemoryStore {
                 abstract_l0,
                 overview_l1,
                 confidence,
-                scope: parse_scope(&scope_type, ""),
-                tags: vec![],
+                scope: parse_scope(&scope_type, scope_id.as_deref().unwrap_or("")),
+                tags: serde_json::from_value(tags).unwrap_or_default(),
                 embedding: embedding.map(|b| {
                     b.chunks_exact(4)
                         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
@@ -419,8 +428,8 @@ impl UnifiedMemoryStore {
                 created_at_ms: created_at_ms as u64,
                 last_accessed_ms: last_accessed_ms as u64,
                 access_count: access_count as u32,
-                related_ids: vec![],
-                metadata: HashMap::new(),
+                related_ids: serde_json::from_value(related_ids).unwrap_or_default(),
+                metadata: serde_json::from_value(metadata).unwrap_or_default(),
             };
             self.upsert(entry);
         }
@@ -440,15 +449,38 @@ impl UnifiedMemoryStore {
                 bytes
             });
 
+            let (scope_type, scope_id): (&str, Option<String>) = match &entry.scope {
+                MemoryScope::Global => ("Global", None),
+                MemoryScope::Personal(id) => ("Personal", Some(id.clone())),
+                MemoryScope::Contextual(id) => ("Contextual", Some(id.clone())),
+            };
+            let tags_json =
+                serde_json::to_value(&entry.tags).unwrap_or_else(|_| serde_json::json!([]));
+            let related_ids_json = serde_json::to_value(&entry.related_ids)
+                .unwrap_or_else(|_| serde_json::json!([]));
+            let metadata_json =
+                serde_json::to_value(&entry.metadata).unwrap_or_else(|_| serde_json::json!({}));
+
             sqlx::query(
                 "INSERT INTO unified_memory (id, source, memory_type, content, abstract_l0, overview_l1,
-                    confidence, scope_type, embedding, created_at_ms, last_accessed_ms, access_count)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                    confidence, scope_type, scope_id, tags, embedding, created_at_ms, last_accessed_ms,
+                    access_count, related_ids, metadata)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                  ON CONFLICT (id) DO UPDATE SET
+                    source = EXCLUDED.source,
+                    memory_type = EXCLUDED.memory_type,
                     content = EXCLUDED.content,
+                    abstract_l0 = EXCLUDED.abstract_l0,
+                    overview_l1 = EXCLUDED.overview_l1,
                     confidence = EXCLUDED.confidence,
+                    scope_type = EXCLUDED.scope_type,
+                    scope_id = EXCLUDED.scope_id,
+                    tags = EXCLUDED.tags,
+                    embedding = EXCLUDED.embedding,
                     last_accessed_ms = EXCLUDED.last_accessed_ms,
-                    access_count = EXCLUDED.access_count"
+                    access_count = EXCLUDED.access_count,
+                    related_ids = EXCLUDED.related_ids,
+                    metadata = EXCLUDED.metadata"
             )
             .bind(&entry.id)
             .bind(format!("{:?}", entry.source))
@@ -457,11 +489,15 @@ impl UnifiedMemoryStore {
             .bind(&entry.abstract_l0)
             .bind(&entry.overview_l1)
             .bind(entry.confidence)
-            .bind(format!("{:?}", entry.scope))
+            .bind(scope_type)
+            .bind(scope_id)
+            .bind(tags_json)
             .bind(embedding_bytes)
             .bind(entry.created_at_ms as i64)
             .bind(entry.last_accessed_ms as i64)
             .bind(entry.access_count as i32)
+            .bind(related_ids_json)
+            .bind(metadata_json)
             .execute(pool)
             .await
             .context("Failed to save unified_memory entry")?;
@@ -497,11 +533,11 @@ fn parse_memory_type(s: &str) -> MemoryType {
     }
 }
 
-fn parse_scope(s: &str, _id: &str) -> MemoryScope {
+fn parse_scope(s: &str, id: &str) -> MemoryScope {
     if s.starts_with("Personal") {
-        MemoryScope::Personal(String::new())
+        MemoryScope::Personal(id.to_string())
     } else if s.starts_with("Contextual") {
-        MemoryScope::Contextual(String::new())
+        MemoryScope::Contextual(id.to_string())
     } else {
         MemoryScope::Global
     }

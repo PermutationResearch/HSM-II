@@ -46,6 +46,10 @@ type AgentRow = (
     i32,
 );
 
+// Export always writes the complete current shape; version must not depend on
+// which optional records happen to exist in one company's data.
+const CURRENT_BUNDLE_SCHEMA_VERSION: u32 = 5;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CompanyExport {
     pub id: Uuid,
@@ -250,22 +254,6 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
         )
         .collect();
 
-    let any_caps = tasks.iter().any(|t| !match &(t.5).0 {
-        Value::Array(a) => a.is_empty(),
-        _ => true,
-    });
-    let schema_version = if any_caps {
-        5u32
-    } else if !memory_rows.is_empty() {
-        4u32
-    } else if !projects.is_empty() {
-        3u32
-    } else if agents.is_empty() {
-        1u32
-    } else {
-        2u32
-    };
-
     fn paths_from_json(v: &Value) -> Vec<String> {
         match v {
             Value::Array(a) => a
@@ -278,7 +266,7 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
     }
 
     Ok(CompanyBundle {
-        schema_version,
+        schema_version: CURRENT_BUNDLE_SCHEMA_VERSION,
         company: CompanyExport {
             id: row.0,
             slug: row.1,
@@ -372,22 +360,40 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
 }
 
 pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, Value)> {
-    let mut slug = req.company.slug.trim().to_string();
-    if slug.is_empty() {
+    let base_slug = req.company.slug.trim().to_string();
+    if base_slug.is_empty() {
         return Err(anyhow!("company.slug required"));
     }
+    let mut tx = pool.begin().await?;
+    let mut slug = base_slug.clone();
     if req.slug_suffix_if_exists {
-        let exists: bool =
-            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM companies WHERE slug = $1)")
-                .bind(&slug)
-                .fetch_one(pool)
-                .await?;
-        if exists {
-            slug = format!("{}-import", slug);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+            .bind("company-bundle-import-slug")
+            .bind(&base_slug)
+            .execute(&mut *tx)
+            .await
+            .context("lock bundle import slug")?;
+        let mut suffix = 0u64;
+        loop {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE slug = $1)")
+                    .bind(&slug)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .context("check bundle import slug")?;
+            if !exists {
+                break;
+            }
+            suffix = suffix
+                .checked_add(1)
+                .ok_or_else(|| anyhow!("bundle import slug suffix exhausted"))?;
+            slug = if suffix == 1 {
+                format!("{base_slug}-import")
+            } else {
+                format!("{base_slug}-import-{suffix}")
+            };
         }
     }
-
-    let mut tx = pool.begin().await?;
 
     let prefix = req
         .company
@@ -423,13 +429,7 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
         std::collections::HashMap::with_capacity(req.goals.len());
 
     let mut pending: Vec<&GoalExport> = req.goals.iter().collect();
-    let guard_max = pending.len().saturating_mul(3).max(1);
-    let mut iterations = 0usize;
     while !pending.is_empty() {
-        iterations += 1;
-        if iterations > guard_max {
-            return Err(anyhow!("goal parent cycle or missing parent"));
-        }
         let mut next_round: Vec<&GoalExport> = Vec::new();
         let mut inserted = false;
         for g in pending {
@@ -490,15 +490,7 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
         std::collections::HashMap::with_capacity(req.agents.len());
 
     let mut pending_agents: Vec<&AgentExport> = req.agents.iter().collect();
-    let guard_agents = pending_agents.len().saturating_mul(3).max(1);
-    let mut iter_agents = 0usize;
     while !pending_agents.is_empty() {
-        iter_agents += 1;
-        if iter_agents > guard_agents {
-            return Err(anyhow!(
-                "agent org chart cycle or missing manager in import"
-            ));
-        }
         let mut next_agents: Vec<&AgentExport> = Vec::new();
         let mut inserted_agent = false;
         for a in pending_agents {
@@ -545,11 +537,18 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
     }
 
     let mut memory_candidate_ids = Vec::new();
-    for m in &req.memories {
+    let mut skipped_memories = Vec::new();
+    for (memory_index, m) in req.memories.iter().enumerate() {
         let agent_uuid = m
             .company_agent_old_id
             .and_then(|old| agent_id_map.get(&old).copied());
         if m.scope.trim().eq_ignore_ascii_case("agent") && agent_uuid.is_none() {
+            skipped_memories.push(json!({
+                "memory_index": memory_index,
+                "scope": &m.scope,
+                "company_agent_old_id": m.company_agent_old_id,
+                "reason": "agent memory references an agent that was not imported",
+            }));
             continue;
         }
         let scope = if m.scope.trim().eq_ignore_ascii_case("agent") {
@@ -566,6 +565,12 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
             "general"
         };
         if scope == "agent" && kind == "broadcast" {
+            skipped_memories.push(json!({
+                "memory_index": memory_index,
+                "scope": &m.scope,
+                "company_agent_old_id": m.company_agent_old_id,
+                "reason": "broadcast memories cannot be agent-scoped",
+            }));
             continue;
         }
         let mut mem_req = super::memory_arbitrator::MemoryWriteRequest::bundle_import(
@@ -614,10 +619,10 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
             .project_old_id
             .and_then(|old| project_id_map.get(&old).copied());
         let ancestry: Value = if let Some(gid) = goal_uuid {
-            super::compute_goal_ancestry_tx(&mut tx, company_id, gid)
+            let ancestry = super::compute_goal_ancestry_tx(&mut tx, company_id, gid)
                 .await
-                .map(|c| serde_json::to_value(&c).unwrap_or(json!([])))
-                .unwrap_or(json!([]))
+                .context("compute imported task goal ancestry")?;
+            serde_json::to_value(&ancestry).context("serialize imported task goal ancestry")?
         } else {
             json!([])
         };
@@ -680,6 +685,7 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
             .await
             .context("bootstrap imported company identity")?;
     governance["memory_candidate_ids"] = json!(memory_candidate_ids);
+    governance["skipped_memories"] = json!(skipped_memories);
     tx.commit().await?;
     Ok((company_id, governance))
 }

@@ -194,7 +194,7 @@ fn durable_research_plan_ledger_preserves_dependencies_and_budgets() {
     assert_eq!(ledger["budget"]["deadline_ms"], 30_000);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn research_evidence_append_and_independent_reread_round_trip(pool: PgPool) {
     let _guard = env_lock().lock().await;
     let _transport = EnvRestore::set(
@@ -233,173 +233,242 @@ async fn research_evidence_append_and_independent_reread_round_trip(pool: PgPool
         .as_str()
         .and_then(|value| uuid::Uuid::parse_str(value).ok())
         .expect("bootstrap response carries the company id");
-    let principal_token = created["bootstrap"]["governance"]["principal_token"]
-        .as_str()
-        .expect("bootstrap response carries the show-once principal token")
-        .to_string();
-    let _principal = EnvRestore::set("HSM_COMPANY_PRINCIPAL_TOKEN", &principal_token);
-
-    let run_id = "integration-run";
-    let source = "research_dag:retrieve_memory";
-    let append = CompanyMemoryAppendTool::new()
-        .execute(json!({
-            "company_id": company_id,
-            "scope": "shared",
-            "title": "Durable research evidence",
-            "body": "Evidence reread through the canonical memory API.",
-            "tags": [format!("research-run:{run_id}")],
-            "source": source,
-            "kind": "general"
-        }))
-        .await;
-    assert!(append.success, "{append:?}");
-    let persisted = persisted_research_evidence_from_append(&append, source, run_id)
-        .expect("append returns the committed memory identity and digest");
-    let artifact_ref = persisted.artifact_ref.clone();
-    let expected = Arc::new(tokio::sync::Mutex::new(HashMap::from([(
-        artifact_ref.clone(),
-        persisted,
-    )])));
-    let verifier = DurableResearchCitationVerifier {
-        client: company_memory_http_client(),
-        base: base.clone(),
-        company_id: company_id.to_string(),
-        expected,
-    };
-    let verdicts = verifier
-        .verify(&EvidenceArtifact {
-            artifact_ref: "company-research://integration-run/synthesis".into(),
-            produced_by: "independent-synthesizer".into(),
-            evidence: vec![EvidenceRef {
-                artifact_ref: artifact_ref.clone(),
-            }],
-            citations: vec![
-                Citation {
-                    id: "citation-1".into(),
-                    claim: "Evidence reread through the canonical memory API.".into(),
-                    evidence: vec![EvidenceRef {
-                        artifact_ref: artifact_ref.clone(),
-                    }],
-                },
-                Citation {
-                    id: "citation-unsupported".into(),
-                    claim: "Evidence was never persisted.".into(),
-                    evidence: vec![EvidenceRef { artifact_ref }],
-                },
-            ],
-            citation_verdicts: vec![],
-        })
-        .await;
-
-    assert_eq!(verdicts.len(), 2);
-    assert!(verdicts[0].supported);
-    assert_eq!(
-        verdicts[0].reason_code,
-        "durable_evidence_extractive_claim_verified"
-    );
-    assert!(!verdicts[1].supported);
-    assert_eq!(
-        verdicts[1].reason_code,
-        "durable_evidence_does_not_extractively_support_claim"
-    );
-
-    let plan = ResearchPlan {
-        steps: vec![ResearchStep {
-            id: "planner".into(),
-            kind: ResearchStepKind::Planner,
-            dependencies: vec![],
-            worker_identity: "planner-worker".into(),
-            budget: StepBudget {
-                tool_calls: 0,
-                tokens: 100,
-            },
-        }],
-        budget: ResearchBudget {
-            max_workers: 1,
-            max_steps: 1,
-            max_tool_calls: 0,
-            max_tokens: 100,
-            deadline: Duration::from_secs(30),
-        },
-    };
-    let ledger = DurableResearchWorkflowLedger::admit(
-        company_memory_http_client(),
-        base.clone(),
-        company_id.to_string(),
-        "durable-ledger-run".into(),
-        "operator".into(),
-        "Persist a queryable research DAG",
-        json!({ "policy_version": "adaptive-retrieval/v1" }),
-        &plan,
-    )
-    .await
-    .expect("admit research plan through governed workflow transitions");
-    ledger
-        .settle(
-            &json!({
-                "schema": "hsm.company-os.research-report/v1",
-                "run_id": "durable-ledger-run",
-                "outcome": "Completed",
-                "steps": [{ "step_id": "planner", "status": "Succeeded" }],
-                "artifacts": []
-            }),
-            true,
-        )
-        .await
-        .expect("settle the same durable research workflow");
-    let durable = apply_company_bearer(company_memory_http_client().get(format!(
-        "{base}/api/company/companies/{company_id}/workflows/{}",
-        ledger.workflow_id
-    )))
-    .send()
-    .await
-    .expect("reread durable research workflow");
-    assert_eq!(durable.status(), reqwest::StatusCode::OK);
-    let durable: Value = durable.json().await.expect("decode durable workflow");
-    assert_eq!(durable["workflow"]["phase"], "complete");
-    assert_eq!(
-        durable["workflow"]["step_data"]["plan"]["steps"][0]["step_id"],
-        "planner"
-    );
-    assert_eq!(
-        durable["workflow"]["step_data"]["report"]["outcome"],
-        "Completed"
-    );
-    let transition_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM company_workflow_transitions WHERE workflow_id=$1",
-    )
-    .bind(uuid::Uuid::parse_str(&ledger.workflow_id).unwrap())
-    .fetch_one(&pool)
-    .await
-    .expect("count durable research transitions");
-    assert_eq!(transition_count, 3);
-
-    sqlx::query("DELETE FROM companies WHERE id=$1")
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .expect("company erasure cascades through research workflow and evidence state");
-    let workflow_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM company_workflow_states WHERE company_id=$1")
+    let root_owner: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'")
             .bind(company_id)
             .fetch_one(&pool)
             .await
-            .expect("count cascaded research workflows");
-    let evidence_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
-            .bind(company_id)
-            .fetch_one(&pool)
-            .await
-            .expect("count cascaded research evidence");
-    let receipt_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1",
+            .unwrap();
+    let worker_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) \
+     VALUES($1,'research-worker','worker','active') RETURNING id",
     )
     .bind(company_id)
     .fetch_one(&pool)
     .await
-    .expect("count cascaded research admission receipts");
-    assert_eq!((workflow_count, evidence_count, receipt_count), (0, 0, 0));
+    .unwrap();
+    let principal_token = format!("hsmp_research_round_trip_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO company_principal_tokens \
+       (company_id,principal,token_hash,created_by,principal_kind,principal_id) \
+     VALUES($1,'research-worker',$2,'owner','company_agent',$3)",
+    )
+    .bind(company_id)
+    .bind(crate::company_os::work_package_governance::hash_principal_token(&principal_token))
+    .bind(worker_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for scope in [
+        crate::company_os::work_package_governance::SCOPE_MEMORY,
+        crate::company_os::work_package_governance::SCOPE_WORKFLOW,
+    ] {
+        sqlx::query(
+            "INSERT INTO company_delegations \
+           (company_id,grantor,grantee,action_scope,expires_at, \
+            grantor_kind,grantor_id,grantee_kind,grantee_id) \
+         VALUES($1,'owner','research-worker',$2,now()+interval '1 hour', \
+                'company_agent',$3,'company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(scope)
+        .bind(root_owner)
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    crate::company_os::attest_memory_human_for_tests(&pool, company_id, "research-worker").await;
+    let _principal = EnvRestore::set("HSM_COMPANY_PRINCIPAL_TOKEN", &principal_token);
+
+    with_company_tool_scope(company_id.to_string(), "", async {
+        let run_id = "integration-run";
+        let source = "research_dag:retrieve_memory";
+        let append = CompanyMemoryAppendTool::new()
+            .execute(json!({
+                "company_id": company_id,
+                "scope": "shared",
+                "title": "Durable research evidence",
+                "body": "Evidence reread through the canonical memory API.",
+                "tags": [format!("research-run:{run_id}")],
+                "source": source,
+                "kind": "general"
+            }))
+            .await;
+        assert!(append.success, "{append:?}");
+        let persisted = persisted_research_evidence_from_append(&append, source, run_id)
+            .expect("append returns the committed memory identity and digest");
+        let artifact_ref = persisted.artifact_ref.clone();
+        let expected = Arc::new(tokio::sync::Mutex::new(HashMap::from([(
+            artifact_ref.clone(),
+            persisted,
+        )])));
+        let verifier = DurableResearchCitationVerifier {
+            client: company_memory_http_client(),
+            base: base.clone(),
+            company_id: company_id.to_string(),
+            expected,
+        };
+        let verdicts = verifier
+            .verify(&EvidenceArtifact {
+                artifact_ref: "company-research://integration-run/synthesis".into(),
+                produced_by: "independent-synthesizer".into(),
+                evidence: vec![EvidenceRef {
+                    artifact_ref: artifact_ref.clone(),
+                }],
+                citations: vec![
+                    Citation {
+                        id: "citation-1".into(),
+                        claim: "Evidence reread through the canonical memory API.".into(),
+                        evidence: vec![EvidenceRef {
+                            artifact_ref: artifact_ref.clone(),
+                        }],
+                    },
+                    Citation {
+                        id: "citation-unsupported".into(),
+                        claim: "Evidence was never persisted.".into(),
+                        evidence: vec![EvidenceRef { artifact_ref }],
+                    },
+                ],
+                citation_verdicts: vec![],
+            })
+            .await;
+
+        assert_eq!(verdicts.len(), 2);
+        assert!(verdicts[0].supported);
+        assert_eq!(
+            verdicts[0].reason_code,
+            "durable_evidence_extractive_claim_verified"
+        );
+        assert!(!verdicts[1].supported);
+        assert_eq!(
+            verdicts[1].reason_code,
+            "durable_evidence_does_not_extractively_support_claim"
+        );
+        let plan = ResearchPlan {
+            steps: vec![ResearchStep {
+                id: "planner".into(),
+                kind: ResearchStepKind::Planner,
+                dependencies: vec![],
+                worker_identity: "planner-worker".into(),
+                budget: StepBudget {
+                    tool_calls: 0,
+                    tokens: 100,
+                },
+            }],
+            budget: ResearchBudget {
+                max_workers: 1,
+                max_steps: 1,
+                max_tool_calls: 0,
+                max_tokens: 100,
+                deadline: Duration::from_secs(30),
+            },
+        };
+        let ledger = DurableResearchWorkflowLedger::admit(
+            company_memory_http_client(),
+            base.clone(),
+            company_id.to_string(),
+            "durable-ledger-run".into(),
+            "operator".into(),
+            "Persist a queryable research DAG",
+            json!({ "policy_version": "adaptive-retrieval/v1" }),
+            &plan,
+        )
+        .await
+        .expect("admit research plan through governed workflow transitions");
+        ledger
+            .settle(
+                &json!({
+                    "schema": "hsm.company-os.research-report/v1",
+                    "run_id": "durable-ledger-run",
+                    "outcome": "Completed",
+                    "steps": [{ "step_id": "planner", "status": "Succeeded" }],
+                    "artifacts": []
+                }),
+                true,
+            )
+            .await
+            .expect("settle the same durable research workflow");
+        let durable = apply_company_bearer(company_memory_http_client().get(format!(
+            "{base}/api/company/companies/{company_id}/workflows/{}",
+            ledger.workflow_id
+        )))
+        .send()
+        .await
+        .expect("reread durable research workflow");
+        assert_eq!(durable.status(), reqwest::StatusCode::OK);
+        let durable: Value = durable.json().await.expect("decode durable workflow");
+        assert_eq!(durable["workflow"]["phase"], "complete");
+        assert_eq!(
+            durable["workflow"]["step_data"]["plan"]["steps"][0]["step_id"],
+            "planner"
+        );
+        assert_eq!(
+            durable["workflow"]["step_data"]["report"]["outcome"],
+            "Completed"
+        );
+        let transition_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_workflow_transitions WHERE workflow_id=$1",
+        )
+        .bind(uuid::Uuid::parse_str(&ledger.workflow_id).unwrap())
+        .fetch_one(&pool)
+        .await
+        .expect("count durable research transitions");
+        assert_eq!(transition_count, 3);
+
+        // Human review authorities are immutable retained evidence. Tenant
+        // erasure must refuse rather than cascade through that authority.
+        let retained_counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM company_workflow_states WHERE company_id=$1), \
+                    (SELECT count(*) FROM company_memory_entries WHERE company_id=$1), \
+                    (SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1)",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count retained research state before refused erasure");
+        assert!(retained_counts.0 > 0 && retained_counts.1 > 0 && retained_counts.2 > 0);
+        let erasure = sqlx::query("DELETE FROM companies WHERE id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect_err("company erasure must retain immutable human review authority");
+        assert_eq!(
+            erasure
+                .as_database_error()
+                .and_then(|error| error.code())
+                .as_deref(),
+            Some("23503"),
+            "erasure must refuse at the retained-authority foreign-key fence"
+        );
+        let workflow_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_workflow_states WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("count retained research workflows");
+        let evidence_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("count retained research evidence");
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count retained research admission receipts");
+        assert_eq!(
+            (workflow_count, evidence_count, receipt_count),
+            retained_counts,
+            "refused erasure must preserve research state and admission evidence"
+        );
+    })
+    .await;
     server.abort();
+    let _ = server.await;
 }
 
 #[test]
@@ -410,6 +479,7 @@ fn agent_mail_schemas_never_accept_identity_claims() {
         Box::new(CompanyAgentMailSendTool::new()),
         Box::new(CompanyAgentMailAckTool::new()),
         Box::new(CompanyAgentMailOverdueTool::new()),
+        Box::new(CompanyChatHistoryZoomTool::new()),
     ];
     for tool in tools {
         let schema = tool.parameters_schema();
@@ -806,5 +876,138 @@ fn memory_append_reports_stored_entry_id() {
     assert_eq!(
         message,
         "memory entry stored as 0f3c2a10-0000-4000-8000-000000000002 (201)"
+    );
+}
+
+/// `company_memory_consolidate` validates its inputs before any request, so a
+/// malformed call never reaches the API (and needs no network here).
+#[tokio::test]
+async fn memory_consolidate_rejects_malformed_calls_before_any_request() {
+    let tool = CompanyMemoryConsolidateTool::new();
+    assert_eq!(tool.name(), "company_memory_consolidate");
+    let company_id = "00000000-0000-0000-0000-000000000001";
+    let cases = [
+        (
+            json!({ "company_id": company_id, "title": "t", "body": "b" }),
+            "candidate_id required",
+        ),
+        (
+            json!({ "company_id": company_id, "candidate_id": "not-a-uuid", "title": "t", "body": "b" }),
+            "must be a UUID",
+        ),
+        (
+            json!({ "company_id": company_id, "candidate_id": company_id, "title": " ", "body": "b" }),
+            "title and body required",
+        ),
+    ];
+    for (params, expected) in cases {
+        let out = tool.execute(params.clone()).await;
+        assert!(!out.success, "accepted {params}");
+        let message = out.error.unwrap_or_default();
+        assert!(
+            message.contains(expected),
+            "{params}: expected `{expected}` in `{message}`"
+        );
+    }
+    let schema = tool.parameters_schema();
+    assert_eq!(schema["required"], json!(["candidate_id", "title", "body"]));
+}
+
+#[tokio::test]
+async fn completed_delegation_receipt_carries_the_child_log_reference() {
+    use axum::extract::{Path, Query};
+    use axum::routing::{get, post};
+
+    let _guard = env_lock().lock().await;
+    let company_id = uuid::Uuid::new_v4().to_string();
+    let parent_run_id = uuid::Uuid::new_v4().to_string();
+    let child_run_id = uuid::Uuid::new_v4().to_string();
+    let child_task_id = uuid::Uuid::new_v4().to_string();
+    let spawn_id = uuid::Uuid::new_v4().to_string();
+
+    // A stub Company OS that reports a finished child whose append-only
+    // ledger has advanced to sequence 7.
+    let spawn = json!({"spawn_id": spawn_id, "child_task_id": child_task_id});
+    let dispatched = json!({"run_id": child_run_id});
+    let router = axum::Router::new()
+        .route(
+            "/api/company/companies/:company_id/runs/:run_id/subagents",
+            post(move || async move { axum::Json(spawn) }),
+        )
+        .route(
+            "/api/company/companies/:company_id/subagent-spawns/:spawn_id/execute",
+            post(move || async move { axum::Json(dispatched) }),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id",
+            get(|| async {
+                axum::Json(json!({"run": {"status": "success", "summary": "child finished"}}))
+            }),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/execution-events",
+            get(
+                |Path((_, run_id)): Path<(String, String)>,
+                 Query(query): Query<HashMap<String, String>>| async move {
+                    let events: Vec<Value> = if query.get("limit").map(String::as_str) == Some("0")
+                    {
+                        Vec::new()
+                    } else {
+                        vec![json!({"event_seq": 1, "event_type": "provider_output"})]
+                    };
+                    axum::Json(json!({
+                        "run_id": run_id,
+                        "events": events,
+                        "last_seq": null,
+                        "high_water_seq": 7,
+                    }))
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let _base = EnvRestore::set("HSM_COMPANY_API_BASE", format!("http://{address}"));
+
+    let out = CompanyDelegateSubagentTool::new()
+        .execute(json!({
+            "company_id": company_id,
+            "parent_run_id": parent_run_id,
+            "role": "researcher",
+            "directive": "Summarize the evidence",
+            "wait_for_completion": true,
+            "wait_timeout_s": 5,
+        }))
+        .await;
+    server.abort();
+    assert!(out.success, "delegation should succeed: {out:?}");
+
+    let receipt: Value =
+        serde_json::from_str(&out.result).expect("delegation result is a JSON receipt");
+    assert_eq!(
+        receipt["schema"], "hsm.company_os.delegated_child_receipt.v1",
+        "receipt: {receipt}"
+    );
+    assert_eq!(
+        receipt["log_reference"],
+        json!({
+            "schema": "hsm.company_os.run_log_reference.v1",
+            "source": "run_execution_events",
+            "company_id": company_id,
+            "run_id": child_run_id,
+            "after_seq": 0,
+            "through_seq": 7,
+        }),
+        "the receipt must name the child's company-scoped log through its captured high-water mark"
+    );
+    assert_eq!(
+        out.metadata.as_ref().map(|metadata| &metadata["receipt"]),
+        Some(&receipt),
+        "metadata must carry the same receipt, log reference included"
+    );
+    assert!(
+        !out.result.contains("provider_output"),
+        "child events must not be copied into the parent's receipt: {}",
+        out.result
     );
 }

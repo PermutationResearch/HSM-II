@@ -2,7 +2,7 @@ import { isRecordValue, isStringValue, isNumberValue, type JsonObject, type Json
 import { compileVisual, type CompiledNode, type CompiledVisual } from '../../../../integrations/company-os-openui/compiler.mjs';
 import { validateFormValues, parseFormProps, type FormProps } from '../../../../integrations/company-os-openui/form-values.mjs';
 import { parseCompanySurface, type CompanySurfaceDocument } from './company-surface';
-import { decodeOpenUISurface, encodeOpenUISurface } from './openui-surface-storage';
+import { decodeOpenUISurface, encodeOpenUISurface, OPENUI_SURFACE_TITLE_MAX_BYTES } from './openui-surface-storage';
 
 export type OpenUIBackend = (method: string, path: string[], body?: JsonValue) => Promise<JsonValue>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -71,7 +71,6 @@ export async function handleOpenUI<T>(value: T, backend: OpenUIBackend) {
     },
   });
   if (operation === 'compile') {
-    if (companyId) await backend('GET', [...base, 'surfaces']);
     return { document: await compile(text(request.source), request.isStreaming === true) };
   }
   if (!companyId) throw new OpenUIRequestError('A company session is required', 403);
@@ -80,7 +79,7 @@ export async function handleOpenUI<T>(value: T, backend: OpenUIBackend) {
     const document = await compile(source);
     const state = cleanState(document, request.state ?? {});
     const options: Parameters<typeof encodeOpenUISurface>[1] = {
-      title: text(request.title, 256), runId: id(request.runId), formIds: forms(document).map(form => form.id),
+      title: text(request.title, OPENUI_SURFACE_TITLE_MAX_BYTES), runId: id(request.runId), formIds: forms(document).map(form => form.id),
     };
     if (request.taskId) options.taskId = id(request.taskId);
     const content = encodeOpenUISurface({ schema: 'company-os-openui.snapshot.v1', source, state }, options);
@@ -91,34 +90,57 @@ export async function handleOpenUI<T>(value: T, backend: OpenUIBackend) {
   if (!stored || stored.companyId !== companyId) throw new OpenUIRequestError('Invalid company Surface binding', 403);
   const snapshot = decodeOpenUISurface(stored);
   if (!snapshot) throw new OpenUIRequestError("Invalid interactive Surface snapshot");
-  const document = await compile(snapshot.source);
-  const definitions = forms(document);
-  assertInputNodes(stored, definitions);
+  const formId = operation === 'read' ? '' : text(request.formId, 48);
+  const idempotencyKey = operation === 'read' ? '' : text(request.idempotencyKey, 128);
+  if (operation !== 'read' && (!Number.isSafeInteger(request.expectedRevision) || Number(request.expectedRevision) < 1)) throw new OpenUIRequestError('Invalid revision');
+  const expectedRevision = operation === 'read' ? 0 : Number(request.expectedRevision);
+  let document: CompiledVisual;
+  let definitions: FormProps[];
+  let form: FormProps | undefined;
+  let values: Record<string, string | number | boolean> | undefined;
+  let event: JsonObject | undefined;
+  try {
+    document = await compile(snapshot.source);
+    definitions = forms(document);
+    assertInputNodes(stored, definitions);
+    if (operation !== 'read') {
+      form = definitions.find(candidate => candidate.id === formId);
+      if (!form) throw new OpenUIRequestError('Unknown form');
+      values = validateFormValues(form, request.values, { partial: operation === 'save' });
+    }
+  } catch (cause) {
+    const replay = await replayAfterSchemaValidationFailure({
+      base, surfaceId, operation: isStringValue(operation) ? operation : '', formId, idempotencyKey, expectedRevision, storedRevision: stored.revision,
+      values: request.values, backend,
+    });
+    if (replay) event = replay;
+    else throw cause;
+  }
   if (operation === 'read') {
     const draft = object(await backend('GET', [...base, 'surfaces', surfaceId, 'input-state']));
-    const state = cleanState(document, snapshot.state);
+    const state = cleanState(document!, snapshot.state);
     const inputs = object(draft.state);
-    for (const form of definitions) {
+    for (const form of definitions!) {
       const saved = inputs[`form-${form.id}`];
       if (isStringValue(saved)) state[form.id] = validateFormValues(form, JSON.parse(saved), { partial: true });
     }
     if (draft.revision !== stored.revision) throw new OpenUIRequestError('Surface changed while loading; retry', 409);
-    return { document, state, surface: { id: stored.id, companyId, revision: stored.revision, title: stored.content.title, provenance: stored.provenance } };
+    return { document: document!, state, surface: { id: stored.id, companyId, revision: stored.revision, title: stored.content.title, provenance: stored.provenance } };
   }
   if (operation !== 'save' && operation !== 'submit') throw new OpenUIRequestError('Unsupported visual operation');
-  const formId = text(request.formId, 48);
-  const form = definitions.find(candidate => candidate.id === formId);
-  if (!form) throw new OpenUIRequestError('Unknown form');
-  const values = validateFormValues(form, request.values, { partial: operation === 'save' });
-  if (!Number.isSafeInteger(request.expectedRevision) || Number(request.expectedRevision) < 1) throw new OpenUIRequestError('Invalid revision');
-  // Future revisions have not been compiled. Older revisions still reach the
-  // atomic idempotency replay seam so accepted submissions can safely retry.
-  if (Number(request.expectedRevision) > stored.revision) throw new OpenUIRequestError('Surface revision was not compiled; reload before submitting', 409);
-  const event = object(await backend('POST', [...base, 'surfaces', surfaceId, 'events'], {
-    idempotencyKey: text(request.idempotencyKey, 128), expectedRevision: request.expectedRevision,
-    eventType: operation === 'submit' ? 'surface.submit' : 'surface.change',
-    nodeKey: `form-${formId}`, input: JSON.stringify(values),
-  }));
+  if (!event) {
+    if (!form || !values) throw new OpenUIRequestError('Invalid form submission');
+    // Future revisions have not been compiled. Older revisions still reach the
+    // atomic idempotency replay seam so accepted submissions can safely retry.
+    if (expectedRevision > stored.revision) throw new OpenUIRequestError('Surface revision was not compiled; reload before submitting', 409);
+    const input = JSON.stringify(request.values);
+    if (!isStringValue(input)) throw new OpenUIRequestError('Invalid form submission');
+    event = object(await backend('POST', [...base, 'surfaces', surfaceId, 'events'], {
+      idempotencyKey, expectedRevision,
+      eventType: operation === 'submit' ? 'surface.submit' : 'surface.change',
+      nodeKey: `form-${formId}`, input,
+    }));
+  }
   if (operation === 'submit') {
     const threadId = id(event.threadId);
     try {
@@ -130,6 +152,21 @@ export async function handleOpenUI<T>(value: T, backend: OpenUIBackend) {
     }
   }
   return event;
+}
+
+async function replayAfterSchemaValidationFailure({ base, surfaceId, operation, formId, idempotencyKey, expectedRevision, storedRevision, values, backend }: {
+  base: string[]; surfaceId: string;
+  operation: string; formId: string; idempotencyKey: string; expectedRevision: number; storedRevision: number;
+  values: unknown; backend: OpenUIBackend;
+}): Promise<JsonObject | null> {
+  if ((operation !== 'save' && operation !== 'submit') || expectedRevision >= storedRevision) return null;
+  const input = JSON.stringify(values);
+  if (!isStringValue(input)) return null;
+  const event = object(await backend('POST', [...base, 'surfaces', surfaceId, 'events'], {
+    idempotencyKey, expectedRevision, eventType: operation === 'submit' ? 'surface.submit' : 'surface.change',
+    nodeKey: `form-${formId}`, input,
+  }));
+  return event.replayed === true ? event : null;
 }
 
 function assertInputNodes(surface: CompanySurfaceDocument, definitions: FormProps[]) {

@@ -12,7 +12,9 @@ const route = await import("../app/api/company/[[...path]]/route.ts");
 const COMPANY = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const TASK = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 function credential(companyId, task = false) {
-  return { company_id: companyId, credential: task ? "hsmp_task" : "hsmp_human", principal: task ? "console-worker" : "human-owner", role: task ? "worker" : "owner", scope: task ? "company_os:tasks" : "company_os:*", ...(task ? { scopes: ["company_os:tasks", "company_os:assignments"] } : {}), expires_at: new Date(Date.now() + 3_600_000).toISOString() };
+  const result = { company_id: companyId, credential: task ? "hsmp_task" : "hsmp_human", principal: task ? "console-worker" : "human-owner", role: task ? "worker" : "owner", scope: task ? "company_os:tasks" : "company_os:*", expires_at: new Date(Date.now() + 3_600_000).toISOString() };
+  if (task) result.scopes = ["company_os:tasks", "company_os:assignments"];
+  return result;
 }
 async function withDevice(run) {
   const home = await mkdtemp("/private/tmp/company-task-credential-");

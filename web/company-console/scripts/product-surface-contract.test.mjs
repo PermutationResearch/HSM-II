@@ -81,15 +81,15 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
     /forceWorkerDispatch:\s*effectiveForceWorkerDispatch/,
     "dispatchSkillToWorker must pass effective forced dispatch into the canonical turn plan",
   );
-  assert.match(
+  assert.doesNotMatch(
     agentServer,
-    /const evidenceMissing =[\s\S]*params\.turnPlan\.lane !== ["']chat["']/,
-    "canonical worker runs without tool evidence must fall back to direct execute-worker even if canonical /run reports ok",
+    /handleCanonicalHarness|canonicalHandling/,
+    "no inferred harness completion may settle a worker turn ahead of direct execute-worker",
   );
   assert.match(
     agentServer,
-    /turnPlan:\s*withFallback\(params\.turnPlan, ["']canonical_run_incomplete["']\)/,
-    "no-evidence canonical worker fallback must preserve an explicit fallback reason",
+    /errorCode === ["']executor_unavailable["'][\s\S]{0,400}const directStart = await startDirectWorkerExecution\(/,
+    "once the runtime is reachable, worker turns always start through direct execute-worker",
   );
   assert.match(
     read("web/company-console/app/lib/agent-chat-stream-server.ts"),
@@ -866,7 +866,8 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   const runtime = read("web/company-console/app/lib/agent-chat-runtime.ts");
   const agentChatServer = read("web/company-console/app/lib/agent-chat-server.ts");
   const worker = read("src/company_os/http_worker.rs");
-  const workerPrompt = read("src/company_os/http_worker/worker_skill_prompt.rs");
+  // The worker's exec-identity prompt text lives in this module since 0bb8feb3.
+  const workerSkillPrompt = read("src/company_os/http_worker/worker_skill_prompt.rs");
   const runtimeBadge = read("web/company-console/app/components/console/AgentChatRuntimeBadge.tsx");
   const trlPack = read("docs/pitch/TRL_EVIDENCE_PACK.md");
   const dependencyDoc = read("docs/company-os/PERSONA_SIDECAR_DEPENDENCY_INTEGRATION.md");
@@ -997,11 +998,14 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   assert.match(runtime, /return \{[\s\S]*sidecars, sidecarSummary[\s\S]*\}/);
   assert.doesNotMatch(agentChatServer, /node:child_process|execFile\s*\(|collectPersonaSidecarRunEvidence/);
   assert.match(agentChatServer, /company_persona_sidecar_status/);
-  assert.match(worker, /mod worker_skill_prompt;/);
-  assert.match(worker, /build_worker_skill_instruction_block\(/, "worker must consume the extracted prompt instruction owner");
-  assert.match(workerPrompt, /company_persona_sidecar_status/);
-  assert.match(workerPrompt, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);
-  assert.match(onboarding, /forceWorkerDispatch:\s*true/, "beginner work must reach the worker-owned proof instructions");
+  assert.match(worker, /company_worker_exec_identity_markdown_with_risk\(/, "worker must build its prompt from the exec-identity module");
+  assert.match(workerSkillPrompt, /company_persona_sidecar_status/);
+  assert.match(workerSkillPrompt, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);
+  // 2b9b1323 stopped appending a hard-coded tool sequence (including company_persona_sidecar_status)
+  // to the first-run note. Sidecar readiness is now gated by the worker exec-identity prompt asserted
+  // above, so the onboarding must dispatch the operator's prompt verbatim instead of re-injecting tool names.
+  assert.match(onboarding, /actor: "operator", text: prompt \}/, "first-run dispatch must send the operator prompt verbatim");
+  assert.doesNotMatch(onboarding, /company_persona_/, "first-run onboarding must not hard-code sidecar tool names into the prompt");
   assert.match(read("src/personal/enhanced_agent.rs"), /company_persona_sidecar_status/);
   assert.match(read("src/tools/mod.rs"), /FinalizeResponseTool/);
   assert.match(read("src/tools/mod.rs"), /CompanyPersonaSidecarStatusTool/);

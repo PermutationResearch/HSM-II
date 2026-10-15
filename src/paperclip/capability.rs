@@ -142,6 +142,9 @@ impl Capability {
     }
 
     pub fn meets_target(&self) -> bool {
+        if self.metrics.total_invocations == 0 {
+            return true; // Assume healthy until proven otherwise (matches health_score()).
+        }
         self.metrics.reliability() >= self.target.reliability
             && self.metrics.avg_latency_ms <= self.target.latency_p50_ms as f64
     }

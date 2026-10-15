@@ -10,7 +10,11 @@
 //!      - mode=ask         → pause if risk_score >= risk_threshold
 //!   3. Human sees the action (or not). If they override, agent calls
 //!      `POST .../hitl/record-override`.
-//!   4. After 3 consecutive same-direction overrides the preference auto-flips.
+//!   4. After 3 consecutive same-direction overrides the learning acts. A
+//!      flip that narrows autonomy (auto→ask, ask→always_ask) applies at once
+//!      and is receipted `hitl_autonomy_narrowed`. A flip that widens it
+//!      (always_ask→ask, ask→auto) only proposes: a human-owned preference
+//!      queues a flip its owning human must approve.
 //!
 //! Supported action_kinds:
 //!   tool_execution | memory_write | agent_spawn | external_api_call
@@ -96,7 +100,6 @@ pub struct OverrideEventRow {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 pub struct ShouldPauseBody {
     pub company_id: Uuid,
     pub user_ref: String,
@@ -104,11 +107,14 @@ pub struct ShouldPauseBody {
     /// Risk score 0.0–1.0 assigned by the calling agent.
     #[serde(default)]
     pub risk_score: f64,
-    /// Optional context for logging / transparency (passed through to override events).
+    /// Context for the decision. Load-bearing: `should_pause` and
+    /// `record_override` both pass this into `decision_shape`, which derives
+    /// resource/scope/value_band/policy_version and `shape_bound` — the first
+    /// gate `decide` checks. It is also passed through to override events for
+    /// logging / transparency.
     #[serde(default)]
     pub context: Value,
 }
-// context field intentionally kept for forward-compatibility with override recording
 
 #[derive(Debug, Serialize)]
 pub struct ShouldPauseResponse {
@@ -194,10 +200,17 @@ pub struct RecordOverrideResponse {
     pub event_id: Uuid,
     pub direction: String,
     pub preference_updated: bool,
+    /// A narrowing flip the learning applied.
     pub new_mode: Option<String>,
+    /// A widening flip queued for its owner's approval, never applied here.
     pub proposed_mode: Option<String>,
     pub learned_flip_proposed: bool,
     pub approval_request_id: Option<Uuid>,
+    /// How the override is bound to the person who recorded it:
+    /// `signature`, `webauthn`, or `principal_token` (unsigned).
+    pub attestation: &'static str,
+    /// The detached signature's `company_signing_keys.key_id`, when signed.
+    pub signing_key_id: Option<String>,
     pub new_override_count: i32,
     pub new_confidence: f64,
     pub decision_shape_hash: String,
@@ -684,46 +697,104 @@ async fn record_override_inner(
         }
     }
 
+    let attestation = if signed.is_some() {
+        "signature"
+    } else if webauthn_assertion.is_some() {
+        "webauthn"
+    } else {
+        "principal_token"
+    };
+    let signing_key_id = signed.as_ref().map(|(key_id, _)| key_id.clone());
+
     // Load or create the preference, then apply learning
     let pref =
         get_or_default_preference_tx(&mut tx, body.company_id, &actor, &body.action_kind, &shape)
             .await?;
-    let (new_count, new_mode, new_confidence, preference_updated) =
-        apply_learning_tx(&mut tx, &pref, &shape, &direction, body.company_id).await?;
+    let learning = apply_learning_tx(&mut tx, &pref, &shape, &direction, body.company_id).await?;
+    let preference_id = if learning.applied_mode.is_some() || learning.proposed_mode.is_some() {
+        Some(
+            sqlx::query_scalar::<_, Uuid>(
+                r#"SELECT id FROM hitl_preferences
+                   WHERE company_id=$1 AND user_ref=$2 AND action_kind=$3
+                     AND decision_shape_hash=$4 FOR UPDATE"#,
+            )
+            .bind(body.company_id)
+            .bind(&actor)
+            .bind(&body.action_kind)
+            .bind(&shape.digest)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?,
+        )
+    } else {
+        None
+    };
+    // A narrowing flip makes the gate pause more often; the person who
+    // overrode asked for exactly that, so it applies now and is receipted.
+    if let (Some(preference_id), Some(applied_mode)) = (preference_id, &learning.applied_mode) {
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            body.company_id,
+            &actor,
+            "hitl_autonomy_narrowed",
+            "hitl_preference",
+            &preference_id.to_string(),
+            json!({
+                "action_kind": body.action_kind,
+                "decision_shape_hash": shape.digest,
+                "from_mode": pref.mode,
+                "to_mode": applied_mode,
+                "override_count": learning.count,
+                "override_event_id": event_id,
+                "attestation": attestation,
+                "signing_key_id": signing_key_id,
+            }),
+            &governance,
+        )
+        .await?;
+    }
+    // A widening flip stays a proposal its owning human approves.
     let flip_owner = human_authority
         .as_ref()
-        .filter(|_| preference_updated)
+        .filter(|_| learning.proposed_mode.is_some())
         .map(|authority| authority.human_identity_id);
-    let approval_request_id = if let Some(flip_owner) = flip_owner {
-        let preference_id: Uuid = sqlx::query_scalar(
-            r#"SELECT id FROM hitl_preferences
-               WHERE company_id=$1 AND user_ref=$2 AND action_kind=$3
-                 AND decision_shape_hash=$4 FOR UPDATE"#,
-        )
-        .bind(body.company_id)
-        .bind(&actor)
-        .bind(&body.action_kind)
-        .bind(&shape.digest)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        Some(
-            queue_learned_flip_approval_tx(
+    let approval_request_id = match (flip_owner, preference_id, &learning.proposed_mode) {
+        (Some(flip_owner), Some(preference_id), Some(proposed_mode)) => {
+            let approval_request_id = queue_learned_flip_approval_tx(
                 &mut tx,
                 body.company_id,
                 preference_id,
                 &actor,
                 &pref.mode,
-                new_mode
-                    .as_deref()
-                    .expect("a flip proposal has a target mode"),
-                new_count,
+                proposed_mode,
+                learning.count,
                 flip_owner,
             )
-            .await?,
-        )
-    } else {
-        None
+            .await?;
+            super::tool_catalog::record_governed_receipt_tx(
+                &mut tx,
+                body.company_id,
+                &actor,
+                "hitl_autonomy_widening_proposed",
+                "hitl_preference",
+                &preference_id.to_string(),
+                json!({
+                    "action_kind": body.action_kind,
+                    "decision_shape_hash": shape.digest,
+                    "from_mode": pref.mode,
+                    "to_mode": proposed_mode,
+                    "override_count": learning.count,
+                    "override_event_id": event_id,
+                    "approval_request_id": approval_request_id,
+                    "attestation": attestation,
+                    "signing_key_id": signing_key_id,
+                }),
+                &governance,
+            )
+            .await?;
+            Some(approval_request_id)
+        }
+        _ => None,
     };
 
     super::tool_catalog::record_governed_receipt_tx(
@@ -751,6 +822,9 @@ async fn record_override_inner(
                 "role": authority.role,
             })),
             "learned_flip_approval_request_id": approval_request_id,
+            "learned_narrowing_applied": learning.applied_mode,
+            "attestation": attestation,
+            "signing_key_id": signing_key_id,
         }),
         &governance,
     )
@@ -760,13 +834,15 @@ async fn record_override_inner(
     Ok(Json(json!(RecordOverrideResponse {
         event_id,
         direction,
-        preference_updated: false,
-        new_mode: None,
-        proposed_mode: approval_request_id.and(new_mode.clone()),
+        preference_updated: learning.applied_mode.is_some(),
+        new_mode: learning.applied_mode,
+        proposed_mode: approval_request_id.and(learning.proposed_mode),
         learned_flip_proposed: approval_request_id.is_some(),
         approval_request_id,
-        new_override_count: new_count,
-        new_confidence,
+        attestation,
+        signing_key_id,
+        new_override_count: learning.count,
+        new_confidence: learning.confidence,
         decision_shape_hash: shape.digest,
         decision_shape: shape.value,
         shape_bound: shape.bound,
@@ -905,10 +981,31 @@ async fn decide_learned_preference_flip(
         super::http_api::HUMAN_APPROVAL_SCOPE,
     )
     .await?;
-    let (actor, governance) = super::http_api::require_human_approval_principal_tx(
-        &mut tx, company_id, &headers, "", "operator",
-    )
-    .await?;
+    let principal =
+        super::http_api::require_human_approval_principal_tx(&mut tx, company_id, &headers, "")
+            .await;
+    let (actor, governance) = match principal {
+        Ok(value) => value,
+        Err(refusal) => {
+            if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
+                if let Err(error) = tx.rollback().await {
+                    tracing::warn!(%company_id, %error, "hitl_learned_flip_refused rollback failed");
+                }
+                super::http_worker::record_governance_refusal(
+                    &st,
+                    company_id,
+                    "company-os-admission",
+                    "hitl_learned_flip_refused",
+                    "hitl_preference",
+                    preference_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     let Some(human_authority) = super::tool_call_approvals::active_human_decider_authority_tx(
         &mut tx,
         company_id,
@@ -1404,7 +1501,7 @@ async fn update_preference(
     )
     .bind(id)
     .bind(body.mode)
-    .bind(body.risk_threshold)
+    .bind(body.risk_threshold.map(|v| v.clamp(0.0, 1.0)))
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
@@ -1535,18 +1632,53 @@ fn compute_direction(os_decision: &str, human_override: &str) -> String {
     }
 }
 
+/// Outcome of one learning update.
+#[derive(Debug, Clone, PartialEq)]
+struct LearningOutcome {
+    count: i32,
+    /// A narrowing flip, written to the preference.
+    applied_mode: Option<String>,
+    /// A widening flip, left for the owner's approval; the stored mode is
+    /// unchanged.
+    proposed_mode: Option<String>,
+    confidence: f64,
+}
+
+/// Order of autonomy: `always_ask` < `ask` < `auto`. An unknown mode ranks
+/// lowest, so a flip away from it is never treated as narrowing.
+fn autonomy_rank(mode: &str) -> u8 {
+    match mode {
+        "always_ask" => 0,
+        "ask" => 1,
+        "auto" => 2,
+        _ => 0,
+    }
+}
+
+/// True when moving from `from` to `to` pauses more often.
+fn narrows_autonomy(from: &str, to: &str) -> bool {
+    autonomy_rank(to) < autonomy_rank(from)
+}
+
 /// Apply the learning update to the preference row.
 ///
-/// Returns (new_count, new_mode, new_confidence, did_flip).
+/// A flip that narrows autonomy is written at once. A flip that widens it is
+/// returned as `proposed_mode` and the stored mode is left unchanged; only its
+/// owner's approval of the queued flip can widen it.
 async fn apply_learning_tx(
     tx: &mut Transaction<'_, Postgres>,
     pref: &PreferenceRow,
     shape: &DecisionShape,
     direction: &str,
     company_id: Uuid,
-) -> Result<(i32, Option<String>, f64, bool), (StatusCode, Json<Value>)> {
+) -> Result<LearningOutcome, (StatusCode, Json<Value>)> {
     if !shape.bound {
-        return Ok((pref.override_count, None, pref.confidence, false));
+        return Ok(LearningOutcome {
+            count: pref.override_count,
+            applied_mode: None,
+            proposed_mode: None,
+            confidence: pref.confidence,
+        });
     }
     let same_direction = pref
         .last_override_direction
@@ -1595,12 +1727,13 @@ async fn apply_learning_tx(
     } else {
         None
     };
-    // The learned mode is only a proposal. The preference row remains at its
-    // current mode until its owning human approves the pending flip.
-    let preference_updated = new_mode.is_some();
+    let (applied_mode, proposed_mode) = match new_mode {
+        Some(mode) if narrows_autonomy(&pref.mode, &mode) => (Some(mode), None),
+        other => (None, other),
+    };
 
     // Persist the update
-    let mode_to_write = pref.mode.as_str();
+    let mode_to_write = applied_mode.as_deref().unwrap_or(pref.mode.as_str());
 
     sqlx::query(
         r#"
@@ -1633,7 +1766,12 @@ async fn apply_learning_tx(
     .await
     .map_err(db_err)?;
 
-    Ok((new_count, new_mode, new_confidence, preference_updated))
+    Ok(LearningOutcome {
+        count: new_count,
+        applied_mode,
+        proposed_mode,
+        confidence: new_confidence,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1808,6 +1946,42 @@ fn not_found(msg: &str) -> (StatusCode, Json<Value>) {
 }
 
 #[cfg(test)]
+async fn test_human_authority(
+    pool: &PgPool,
+    company_id: Uuid,
+    label: &str,
+) -> super::tool_call_approvals::TestHumanDecisionAuthority {
+    let mut authority = super::tool_call_approvals::seed_test_human_decision_authority(
+        pool, company_id, label, "owner",
+    )
+    .await;
+    let actor = format!("human-membership:{}", authority.membership_id);
+    let token_id =
+        Uuid::parse_str(authority.governance["principal_token_id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE company_principal_tokens SET principal=$2 WHERE id=$1")
+        .bind(token_id)
+        .bind(&actor)
+        .execute(pool)
+        .await
+        .unwrap();
+    authority.actor = actor.clone();
+    authority.governance["authenticated_principal"] = json!(actor);
+    authority
+}
+
+#[cfg(test)]
+fn test_human_headers(
+    authority: &super::tool_call_approvals::TestHumanDecisionAuthority,
+) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        authority.principal_token.parse().unwrap(),
+    );
+    headers
+}
+
+#[cfg(test)]
 mod decision_shape_invariant_tests {
     use super::*;
 
@@ -1839,7 +2013,7 @@ mod decision_shape_invariant_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn learned_autonomy_is_scoped_to_the_exact_decision_shape(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('hitl-shape-scope','HITL shape scope') RETURNING id",
@@ -1855,35 +2029,105 @@ mod decision_shape_invariant_tests {
         });
         let shape_a = decision_shape("external_api_call", 0.75, &context_a);
 
+        let authority = test_human_authority(&pool, company_id, "shape-owner").await;
+        let headers = test_human_headers(&authority);
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-hitl-decision-shape"),
+            Some(pool.clone()),
+        );
+        let mut last_override = Value::Null;
         for _ in 0..CONSECUTIVE_FLIP_THRESHOLD {
-            let mut tx = pool.begin().await.unwrap();
-            let preference = get_or_default_preference_tx(
-                &mut tx,
-                company_id,
-                "operator",
-                "external_api_call",
-                &shape_a,
+            let Json(recorded) = record_override(
+                State(state.clone()),
+                headers.clone(),
+                Json(
+                    serde_json::from_value(json!({
+                        "company_id":company_id,"user_ref":"forged-user",
+                        "action_kind":"external_api_call","risk_score":0.75,
+                        "os_decision":"pause","human_override":"confirmed",
+                        "context":context_a,
+                    }))
+                    .unwrap(),
+                ),
             )
             .await
             .unwrap();
-            apply_learning_tx(&mut tx, &preference, &shape_a, "toward_auto", company_id)
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
+            last_override = recorded;
         }
-
-        let state = ConsoleState::new(
-            std::path::PathBuf::from("/tmp/hsm-hitl-decision-shape"),
-            Some(pool),
+        assert_eq!(last_override["learned_flip_proposed"], true);
+        assert_eq!(last_override["preference_updated"], false);
+        let preference_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM hitl_preferences WHERE company_id=$1 AND user_ref=$2 AND decision_shape_hash=$3",
+        )
+        .bind(company_id)
+        .bind(&authority.actor)
+        .bind(&shape_a.digest)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let Json(before_approval) = should_pause(
+            State(state.clone()),
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: authority.actor.clone(),
+                platform_authority: false,
+            }),
+            Json(ShouldPauseBody {
+                company_id,
+                user_ref: authority.actor.clone(),
+                action_kind: "external_api_call".into(),
+                risk_score: 0.75,
+                context: context_a.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            before_approval["should_pause"], true,
+            "learning is a proposal until its owner approves"
         );
+        let other_human = test_human_authority(&pool, company_id, "other-shape-owner").await;
+        let refused = decide_learned_preference_flip(
+            State(state.clone()),
+            Path((company_id, preference_id)),
+            test_human_headers(&other_human),
+            Json(LearnedPreferenceFlipDecisionBody {
+                decision: "approve".into(),
+                reason: None,
+            }),
+        )
+        .await
+        .expect_err("another human cannot approve the owner's learned preference");
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert_eq!(refused.1["code"], "hitl_flip_not_preference_owner");
+        let receipt_reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action='hitl_learned_flip_refused' AND subject_id=$2 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(preference_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("non-owner learned flip refusal receipt");
+        assert_eq!(receipt_reason, "hitl_flip_not_preference_owner");
+        decide_learned_preference_flip(
+            State(state.clone()),
+            Path((company_id, preference_id)),
+            headers,
+            Json(LearnedPreferenceFlipDecisionBody {
+                decision: "approve".into(),
+                reason: Some("Reviewed exact decision shape".into()),
+            }),
+        )
+        .await
+        .unwrap();
         let admission = super::super::http_api::VerifiedMutationAdmission {
             company_id,
-            actor: "operator".into(),
+            actor: authority.actor.clone(),
             platform_authority: false,
         };
         let decision = |risk_score: f64, context: Value| ShouldPauseBody {
             company_id,
-            user_ref: "operator".into(),
+            user_ref: authority.actor.clone(),
             action_kind: "external_api_call".into(),
             risk_score,
             context,
@@ -1920,6 +2164,143 @@ mod decision_shape_invariant_tests {
         assert_eq!(higher_risk["should_pause"], json!(true));
         assert_eq!(higher_risk["risk_band"], json!("critical"));
     }
+
+    /// Learned narrowing applies at once with a receipt; learned widening
+    /// still only queues the owner's approval and leaves the gate as it was.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn learning_narrows_autonomy_at_once_and_only_proposes_widening(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('hitl-learning-gate','HITL learning gate') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let context = json!({
+            "resource": "vendor:alpha",
+            "scope": "invoice:approve",
+            "value_band": "high",
+            "policy_version": "ap-policy-v3"
+        });
+        let shape = decision_shape("external_api_call", 0.75, &context);
+        let authority = test_human_authority(&pool, company_id, "learning-owner").await;
+        let headers = test_human_headers(&authority);
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-hitl-learning-gate"),
+            Some(pool.clone()),
+        );
+        let override_n_times = |os_decision: &'static str, human_override: &'static str| {
+            let state = state.clone();
+            let headers = headers.clone();
+            let context = context.clone();
+            async move {
+                let mut last = Value::Null;
+                for _ in 0..CONSECUTIVE_FLIP_THRESHOLD {
+                    let Json(recorded) = record_override(
+                        State(state.clone()),
+                        headers.clone(),
+                        Json(
+                            serde_json::from_value(json!({
+                                "company_id":company_id,"user_ref":"forged-user",
+                                "action_kind":"external_api_call","risk_score":0.75,
+                                "os_decision":os_decision,"human_override":human_override,
+                                "context":context,
+                            }))
+                            .unwrap(),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    last = recorded;
+                }
+                last
+            }
+        };
+        let stored_mode = || {
+            let pool = pool.clone();
+            let actor = authority.actor.clone();
+            let digest = shape.digest.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT mode FROM hitl_preferences WHERE company_id=$1 AND user_ref=$2 AND decision_shape_hash=$3",
+                )
+                .bind(company_id)
+                .bind(actor)
+                .bind(digest)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let receipts = |action: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, sqlx::types::Json<Value>>(
+                    "SELECT payload FROM governance_events WHERE company_id=$1 AND action=$2 ORDER BY created_at",
+                )
+                .bind(company_id)
+                .bind(action)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|payload| payload.0)
+                .collect::<Vec<_>>()
+            }
+        };
+        let flip_requests = || {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM company_approval_requests WHERE company_id=$1 AND action_type='hitl_preference_flip'",
+                )
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        // Three "the OS should have paused" overrides narrow ask -> always_ask.
+        let narrowed = override_n_times("proceed", "blocked").await;
+        assert_eq!(narrowed["preference_updated"], true, "{narrowed}");
+        assert_eq!(narrowed["new_mode"], "always_ask", "{narrowed}");
+        assert_eq!(narrowed["learned_flip_proposed"], false, "{narrowed}");
+        assert_eq!(narrowed["attestation"], "principal_token", "{narrowed}");
+        assert_eq!(narrowed["signing_key_id"], Value::Null, "{narrowed}");
+        assert_eq!(stored_mode().await, "always_ask");
+        assert_eq!(flip_requests().await, 0, "a narrowing needs no approval");
+        let narrowing_receipts = receipts("hitl_autonomy_narrowed").await;
+        assert_eq!(narrowing_receipts.len(), 1, "{narrowing_receipts:?}");
+        assert_eq!(narrowing_receipts[0]["from_mode"], "ask");
+        assert_eq!(narrowing_receipts[0]["to_mode"], "always_ask");
+        assert_eq!(narrowing_receipts[0]["attestation"], "principal_token");
+        let recorded = receipts("hitl_override_recorded").await;
+        assert!(
+            recorded
+                .iter()
+                .all(|receipt| receipt["attestation"] == "principal_token"),
+            "{recorded:?}"
+        );
+
+        // Three "it was fine to proceed" overrides would widen always_ask ->
+        // ask: that stays a proposal for the owner and the gate is unchanged.
+        let widening = override_n_times("pause", "confirmed").await;
+        assert_eq!(widening["preference_updated"], false, "{widening}");
+        assert_eq!(widening["new_mode"], Value::Null, "{widening}");
+        assert_eq!(widening["learned_flip_proposed"], true, "{widening}");
+        assert_eq!(widening["proposed_mode"], "ask", "{widening}");
+        assert_eq!(stored_mode().await, "always_ask");
+        assert_eq!(flip_requests().await, 1);
+        assert_eq!(receipts("hitl_autonomy_narrowed").await.len(), 1);
+        let proposals = receipts("hitl_autonomy_widening_proposed").await;
+        assert_eq!(proposals.len(), 1, "{proposals:?}");
+        assert_eq!(proposals[0]["from_mode"], "always_ask");
+        assert_eq!(proposals[0]["to_mode"], "ask");
+        assert_eq!(
+            proposals[0]["approval_request_id"],
+            widening["approval_request_id"]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1929,7 +2310,7 @@ mod mutation_authorization_tests {
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn hitl_mutations_require_verified_principal(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug,display_name,metadata)
@@ -2089,6 +2470,26 @@ mod mutation_authorization_tests {
                 Method::POST,
                 "/api/company/hitl/record-override".to_string(),
                 token,
+                override_body.clone(),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        let refusal: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events WHERE company_id=$1 AND action='hitl_override_refused' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("delegated agent override refusal receipt");
+        assert_eq!(refusal, "hitl_override_requires_human");
+        let human = test_human_authority(pool, company_id, "override-owner").await;
+        assert_eq!(
+            request(
+                state.clone(),
+                Method::POST,
+                "/api/company/hitl/record-override".to_string(),
+                &human.principal_token,
                 override_body,
             )
             .await,
@@ -2101,7 +2502,7 @@ mod mutation_authorization_tests {
         .fetch_one(pool)
         .await
         .unwrap();
-        assert_eq!(recorded_user, "hitl-worker");
+        assert_eq!(recorded_user, human.actor);
 
         let foreign_company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('hitl-auth-foreign','foreign') RETURNING id",
@@ -2261,7 +2662,7 @@ mod override_signature_tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_signed_override_is_stored_and_independently_verifiable(pool: PgPool) {
         let fx = fixture(&pool, "hitl-sig-happy", false).await;
         register_signing_key(
@@ -2337,7 +2738,7 @@ mod override_signature_tests {
         assert_eq!(signer.principal, "owner");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn unsigned_overrides_are_accepted_by_default(pool: PgPool) {
         // KNOWN GAP, pinned deliberately. Signing is opt-in while the lane is
         // adopted, so this asserts the CURRENT posture, not the desired one.
@@ -2353,7 +2754,7 @@ mod override_signature_tests {
         assert!(key_id.is_none() && signature.is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_agent_cannot_record_a_human_override(pool: PgPool) {
         // Three same-direction overrides flip a preference to `auto`, which
         // lets run capabilities through unasked. An agent holding policy scope
@@ -2469,7 +2870,7 @@ mod override_signature_tests {
             .status()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_agent_cannot_set_or_update_an_autonomy_preference(pool: PgPool) {
         // `mode=auto` is the gate itself. Refusing agent overrides is not
         // enough if the agent can write the mode directly.
@@ -2564,7 +2965,7 @@ mod override_signature_tests {
         assert_eq!(mode(pool.clone()).await, "auto");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn an_enforcing_company_refuses_an_unsigned_override(pool: PgPool) {
         let fx = fixture(&pool, "hitl-sig-enforced", true).await;
         assert_eq!(
@@ -2580,7 +2981,7 @@ mod override_signature_tests {
         assert_eq!(count, 0, "a refused override must leave no record");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_tampered_override_is_refused_and_leaves_no_record(pool: PgPool) {
         let fx = fixture(&pool, "hitl-sig-tamper", false).await;
         register_signing_key(
@@ -2624,7 +3025,7 @@ mod override_signature_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_signature_from_a_different_principal_is_refused(pool: PgPool) {
         let fx = fixture(&pool, "hitl-sig-wrong-principal", false).await;
         // A validly signed payload, but the key belongs to someone else. The
@@ -2654,7 +3055,7 @@ mod override_signature_tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn a_half_supplied_signature_is_refused(pool: PgPool) {
         let fx = fixture(&pool, "hitl-sig-half", false).await;
         let mut body = override_body(&fx);
@@ -2707,7 +3108,7 @@ mod posture_floor_tests {
 
     /// The acceptance arc: the same action proceeds under `normal`, pauses
     /// under `elevated` (auto floored to ask), pauses under `lockdown`.
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn same_action_tightens_as_posture_rises(pool: PgPool) {
         let company_id = seed_company(&pool, "posture-floor-arc").await;
         let context = json!({
@@ -2717,35 +3118,37 @@ mod posture_floor_tests {
             "policy_version": "ap-policy-v3"
         });
         let shape = decision_shape("external_api_call", 0.75, &context);
-        for _ in 0..CONSECUTIVE_FLIP_THRESHOLD {
-            let mut tx = pool.begin().await.unwrap();
-            let preference = get_or_default_preference_tx(
-                &mut tx,
-                company_id,
-                "operator",
-                "external_api_call",
-                &shape,
-            )
-            .await
-            .unwrap();
-            apply_learning_tx(&mut tx, &preference, &shape, "toward_auto", company_id)
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        }
+        let human = test_human_authority(&pool, company_id, "posture-owner").await;
+        sqlx::query(
+            "INSERT INTO hitl_preferences(company_id,user_ref,action_kind,mode,decision_shape_hash,decision_shape,risk_band,policy_version,shape_bound) VALUES($1,$2,'external_api_call','auto',$3,$4,$5,$6,true)",
+        )
+        .bind(company_id)
+        .bind(&human.actor)
+        .bind(&shape.digest)
+        .bind(sqlx::types::Json(shape.value.clone()))
+        .bind(&shape.risk_band)
+        .bind(&shape.policy_version)
+        .execute(&pool)
+        .await
+        .unwrap();
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-posture-floor-arc"),
             Some(pool.clone()),
         );
         let call = |st: ConsoleState| {
+            let actor = human.actor.clone();
             let context = context.clone();
             async move {
                 let Json(decision) = should_pause(
                     State(st),
-                    Extension(admission_for(company_id)),
+                    Extension(super::super::http_api::VerifiedMutationAdmission {
+                        company_id,
+                        actor: actor.clone(),
+                        platform_authority: false,
+                    }),
                     Json(ShouldPauseBody {
                         company_id,
-                        user_ref: "operator".into(),
+                        user_ref: actor,
                         action_kind: "external_api_call".into(),
                         risk_score: 0.75,
                         context,
@@ -2827,7 +3230,7 @@ mod posture_floor_tests {
         token
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn posture_changes_are_receipted_and_readable(pool: PgPool) {
         let company_id = seed_company(&pool, "posture-endpoint-receipts").await;
         let token = seed_policy_principal(&pool, company_id).await;
@@ -2895,7 +3298,7 @@ mod posture_floor_tests {
         assert_eq!(receipts[1].0["to"], "normal");
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn posture_change_refuses_unverified_principals(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO companies (slug,display_name,metadata)

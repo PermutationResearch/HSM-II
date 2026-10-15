@@ -1349,17 +1349,11 @@ struct OutputForwarder {
 impl OutputForwarder {
     #[cfg(unix)]
     fn spawn(stderr: bool) -> Result<Self> {
-        use std::os::fd::{FromRawFd, OwnedFd};
         let mut command = Command::new("/bin/cat");
         command.stdin(Stdio::piped()).stderr(Stdio::null());
         if stderr {
-            let descriptor = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 0) };
-            if descriptor < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            // fcntl returned a fresh owned descriptor, including when the
-            // original host stderr is not managed by a Rust stdio handle.
-            command.stdout(Stdio::from(unsafe { OwnedFd::from_raw_fd(descriptor) }));
+            let descriptor = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 0)?;
+            command.stdout(Stdio::from(descriptor));
         } else {
             command.stdout(Stdio::inherit());
         }
@@ -1443,15 +1437,10 @@ fn wait_for_process_and_pipes<A, B>(
 }
 
 #[cfg(unix)]
-fn configure_nonblocking_pipe<R: std::os::fd::AsRawFd>(pipe: Option<&R>) -> Result<()> {
+fn configure_nonblocking_pipe<R: std::os::fd::AsFd>(pipe: Option<&R>) -> Result<()> {
     if let Some(pipe) = pipe {
-        let fd = pipe.as_raw_fd();
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-        }
+        let flags = rustix::fs::fcntl_getfl(pipe)?;
+        rustix::fs::fcntl_setfl(pipe, flags | rustix::fs::OFlags::NONBLOCK)?;
     }
     Ok(())
 }
@@ -1580,16 +1569,23 @@ struct ForegroundTerminal {
 }
 
 #[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "terminal foreground and termios control via libc"
+)]
 fn capture_foreground_terminal() -> Result<Option<ForegroundTerminal>> {
     let fd = libc::STDIN_FILENO;
+    // SAFETY: isatty only inspects the descriptor number; an unopened fd returns 0.
     if unsafe { libc::isatty(fd) } != 1 {
         return Ok(None);
     }
 
+    // SAFETY: fd is the process's stdin, just confirmed to be a terminal.
     let foreground_group = unsafe { libc::tcgetpgrp(fd) };
     if foreground_group < 0 {
         return Err(io::Error::last_os_error()).context("read terminal foreground process group");
     }
+    // SAFETY: getpgrp takes no arguments and cannot fail.
     let caller_group = unsafe { libc::getpgrp() };
     if foreground_group != caller_group {
         return Err(anyhow!(
@@ -1598,6 +1594,7 @@ fn capture_foreground_terminal() -> Result<Option<ForegroundTerminal>> {
     }
 
     let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: settings.as_mut_ptr() is valid for writes of one termios for the call.
     if unsafe { libc::tcgetattr(fd, settings.as_mut_ptr()) } < 0 {
         return Err(io::Error::last_os_error()).context("read terminal settings");
     }
@@ -1605,16 +1602,22 @@ fn capture_foreground_terminal() -> Result<Option<ForegroundTerminal>> {
     Ok(Some(ForegroundTerminal {
         fd,
         foreground_group,
+        // SAFETY: tcgetattr returned success above, so it fully initialized settings.
         settings: unsafe { settings.assume_init() },
     }))
 }
 
 #[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "terminal foreground and termios control via libc"
+)]
 fn set_foreground_terminal_group(
     terminal: &ForegroundTerminal,
     process_group: libc::pid_t,
 ) -> io::Result<()> {
     let _blocked_sigttou = BlockSigttou::new()?;
+    // SAFETY: terminal.fd is the terminal stdin captured by capture_foreground_terminal.
     if unsafe { libc::tcsetpgrp(terminal.fd, process_group) } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -1622,10 +1625,15 @@ fn set_foreground_terminal_group(
 }
 
 #[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "terminal foreground and termios control via libc"
+)]
 fn restore_foreground_terminal(terminal: &ForegroundTerminal) -> io::Result<()> {
     let foreground_result = set_foreground_terminal_group(terminal, terminal.foreground_group);
     let _blocked_sigttou = BlockSigttou::new()?;
     let settings_result =
+        // SAFETY: terminal.settings is an initialized termios read from the same fd.
         if unsafe { libc::tcsetattr(terminal.fd, libc::TCSANOW, &terminal.settings) } < 0 {
             Err(io::Error::last_os_error())
         } else {
@@ -1641,16 +1649,23 @@ fn restore_foreground_terminal(terminal: &ForegroundTerminal) -> io::Result<()> 
 struct BlockSigttou(libc::sigset_t);
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "per-thread signal mask via libc")]
 impl BlockSigttou {
     fn new() -> io::Result<Self> {
+        // SAFETY: sigset_t is a plain C bitset for which all-zero bytes are valid.
         let mut blocked = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        // SAFETY: both calls receive a pointer to the local, exclusively borrowed set.
         if unsafe { libc::sigemptyset(&mut blocked) } < 0
+            // SAFETY: as above.
             || unsafe { libc::sigaddset(&mut blocked, libc::SIGTTOU) } < 0
         {
             return Err(io::Error::last_os_error());
         }
 
+        // SAFETY: sigset_t is a plain C bitset for which all-zero bytes are valid.
         let mut previous = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        // SAFETY: blocked is initialized and previous is a writable local; the mask
+        // change is per-thread and Drop restores it on this same thread.
         let result = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut previous) };
         if result != 0 {
             return Err(io::Error::from_raw_os_error(result));
@@ -1660,8 +1675,11 @@ impl BlockSigttou {
 }
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "per-thread signal mask via libc")]
 impl Drop for BlockSigttou {
     fn drop(&mut self) {
+        // SAFETY: self.0 is the mask pthread_sigmask returned in new(); a null old-set
+        // pointer is permitted.
         unsafe {
             let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
         }
@@ -1682,10 +1700,13 @@ fn configure_process_group(command: &mut Command) {
 fn configure_process_group(_command: &mut Command) {}
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "process-group kill via libc")]
 fn terminate_process_group(child: &mut Child) {
     let pid = child.id();
     if pid <= i32::MAX as u32 {
         // The negative pid addresses the process group created above.
+        // SAFETY: kill has no memory-safety preconditions. The child is not yet reaped,
+        // so its pid, and the group it leads, cannot have been reused.
         unsafe {
             let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
         }

@@ -604,3 +604,37 @@ async fn customer_tracker_preserves_customers_when_extended_with_follow_up_remin
     );
     reopened_pool.close().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn preview_refuses_removing_a_scheduled_function_without_publishing(pool: PgPool) {
+    let fixture = fixture(&pool).await;
+    let host = host(&pool, &fixture);
+    let installed = invoke(&host, &fixture.token, None, install(1, Some(0), 1))
+        .await
+        .unwrap();
+    let scheduled = invoke(&host, &fixture.token, Some(version(&installed)), json!({
+        "action":"schedule", "schedule":{"id":"retained","function":"increment","input":null,"next_due_ms":0}
+    })).await.unwrap();
+    let before = inspect(&host, &fixture.token).await;
+    let mut candidate = install(1, None, 1);
+    candidate["action"] = json!("preview");
+    let function = candidate["program"]["functions"]["increment"].clone();
+    candidate["program"]["functions"] = json!({"replacement":function});
+    candidate["checks"][0]["function"] = json!("replacement");
+    let result = invoke(&host, &fixture.token, Some(version(&scheduled)), candidate).await;
+    assert!(
+        matches!(result, Err(ref message) if message.contains("missing application function")),
+        "preview must reject a candidate that breaks its retained schedule: {result:?}"
+    );
+    assert_eq!(
+        inspect(&host, &fixture.token).await,
+        before,
+        "rejected preview must not publish state or code"
+    );
+    let refusals: i64 = sqlx::query_scalar("SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='extension_application_refused'")
+        .bind(fixture.company).fetch_one(&pool).await.unwrap();
+    assert!(refusals > 0, "rejected preview must emit a refusal receipt");
+}
+
+#[path = "application_kernel_http/admission.rs"]
+mod admission;

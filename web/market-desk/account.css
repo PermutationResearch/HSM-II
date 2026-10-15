@@ -1,0 +1,21 @@
+.account-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin: 10px 0; }
+.account-card { border: 1px solid var(--gray); background: #fcfcfb; padding: 12px 14px; }
+.account-card h3 { margin: 0 0 6px; font-size: 14px; color: var(--navy); }
+.account-card p { margin: 0 0 10px; font-size: 12px; }
+.account-card .btn98 { min-height: 34px; }
+.account-note { color: #754400; font-size: 11px; min-height: 1em; }
+.account-list { margin: 6px 0 0; padding-left: 18px; font-size: 11px; color: #333; }
+.account-list li { margin: 4px 0; }
+.account-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin: 8px 0 12px; }
+.account-facts div { border: 1px solid var(--gray); background: #fcfcfb; padding: 8px 10px; }
+.account-facts dt { font-size: 11px; color: #52514e; }
+.account-facts dd { margin: 2px 0 0; font-size: 12px; word-break: break-all; }
+.account-facts code { font-family: "Fira Code", monospace; font-size: 11px; }
+.account-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.account-actions .btn98 { min-height: 32px; }
+#account-signed-in h3 { margin: 6px 0; font-size: 14px; color: var(--navy); }
+#account-participants { margin-top: 14px; }
+.account-privy { border: 1px solid var(--gray); background: #fcfcfb; padding: 12px 14px; margin: 10px 0; }
+.account-privy p { margin: 0 0 10px; font-size: 12px; }
+.account-privy-session { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.account-privy-session .account-note { margin: 0; color: #333; }

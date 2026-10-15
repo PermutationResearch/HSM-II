@@ -23,7 +23,7 @@ async fn stage_close_pending(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> 
     run_id
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn generic_state_writers_cannot_orphan_close_pending_projections(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "close-pending-api-fence").await;
     let run_id = stage_close_pending(&pool, company_id, task_id).await;
@@ -84,7 +84,7 @@ async fn generic_state_writers_cannot_orphan_close_pending_projections(pool: PgP
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn close_pending_entry_refuses_a_mismatched_existing_snapshot(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "close-pending-snapshot-fence").await;
     let pending_run: Uuid = sqlx::query_scalar(

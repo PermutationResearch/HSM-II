@@ -213,7 +213,7 @@ async fn seed_observed_decision(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     (company_id, decision_id)
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn calibration_get_is_tenant_scoped_observational_and_read_only(pool: PgPool) {
     let (company_id, decision_id) = seed_observed_decision(&pool, "calibration-tenant-a").await;
     let (other_company_id, _) = seed_observed_decision(&pool, "calibration-tenant-b").await;
@@ -285,7 +285,7 @@ async fn calibration_get_is_tenant_scoped_observational_and_read_only(pool: PgPo
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn mutable_sha_shaped_training_metadata_cannot_verify_holdout(pool: PgPool) {
     let (company_id, _) = seed_observed_decision(&pool, "calibration-mutable-cutoff").await;
     sqlx::query(
@@ -337,7 +337,7 @@ async fn mutable_sha_shaped_training_metadata_cannot_verify_holdout(pool: PgPool
     assert_ne!(report["cohorts"][0]["status"], "held_out_calibrated");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn calibration_get_rejects_missing_and_foreign_principals(pool: PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('calibration-read-auth','Calibration Read Auth') RETURNING id",
@@ -390,7 +390,7 @@ async fn calibration_get_rejects_missing_and_foreign_principals(pool: PgPool) {
     assert_eq!(foreign.status(), StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn persisted_decisions_reject_semantic_updates(pool: PgPool) {
     let (_, decision_id) = seed_observed_decision(&pool, "calibration-immutable").await;
     let error = sqlx::query("UPDATE trace_router_decisions SET confidence=0.1 WHERE id=$1")

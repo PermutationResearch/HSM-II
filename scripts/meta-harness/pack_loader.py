@@ -19,6 +19,8 @@ except ImportError:
     print("error: PyYAML required — pip install pyyaml", file=sys.stderr)
     sys.exit(1)
 
+from golden_trajectory import parse_trajectory
+
 _ENV_RE = re.compile(r"\$\{([^}]+)\}")
 
 VALID_SCORERS = {
@@ -120,6 +122,13 @@ def load_pack(path: str | Path) -> dict:
                 f"tasks[{i}] persona '{persona}' not in pack personas list"
             )
 
+        kpis = t.get("kpis") or {}
+        if "tool_trajectory" in kpis:
+            try:
+                parse_trajectory(kpis["tool_trajectory"])
+            except ValueError as e:
+                raise ValueError(f"tasks[{i}] ('{label}') {e}") from None
+
         tasks.append({
             "label":   label,
             "persona": persona,
@@ -127,7 +136,7 @@ def load_pack(path: str | Path) -> dict:
             "scorer":  scorer,
             "weight":  float(t.get("weight", 1.0)),
             "slice_tags": list(t.get("slice_tags") or []),
-            "kpis":    t.get("kpis") or {},
+            "kpis":    kpis,
             "safety":  t.get("safety") or {},
         })
 

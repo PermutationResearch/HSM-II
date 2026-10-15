@@ -76,6 +76,7 @@ admins see **Pending access requests** there.
   Connectors, Operate. Chat → Work → Proof → Operate remains the ordered operating
   loop; Beads, Agents, and Connectors are the only three everyday shortcuts. New
   surfaces belong in the directory. Below them, **All workspace areas** expands the full
+  Connectors, Operate. Below them, **All workspace areas** expands the full
   directory of every other surface, grouped by job. The footer links to
   **System** (system health) and **Legacy console** (`/classic`).
 - **Tab strips.** Work and Proof each show sibling views as tabs under the header.
@@ -136,6 +137,7 @@ One task ledger. Tabs: **All tasks**, **Your tasks**, **Approvals**, **Beads**.
 
 The task graph and ready work, titled "Company OS Beads". The Beads label is
 reserved for this exact route: it is another view of the single task ledger. It shows ready ledger
+The task graph and ready work, titled "Company OS Beads". It shows ready ledger
 rows, triage lists (top picks, quick wins, blockers to clear), graph and
 analytics views, and a **Robot JSON** export link. It is also the fourth Work tab.
 

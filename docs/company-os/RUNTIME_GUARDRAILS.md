@@ -148,24 +148,13 @@ digest, size, status, and locator. The live reducer is deterministic and
 zero-provider-cost. Reducer proposals are advisory, credential-shaped output
 never reaches the reducer, and verification fails back to the bounded preview.
 
-The live executor also installs deferred compaction with the LCM semantic gate
-and an extractive summary provider. Normal committed-turn planning must clear
-all economic thresholds before a candidate is retained. Forced hard-window
-compaction bypasses economic preference but still requires semantic admission.
-
-| Variable | Default | Meaning |
-|---|---:|---|
-| `HSM_COMPACTION_PROJECTED_FUTURE_MODEL_CALLS` | `4` | Expected calls reusing the compacted prefix |
-| `HSM_COMPACTION_UNCACHED_INPUT_USD_PER_MILLION` | `1.00` | Uncached input price |
-| `HSM_COMPACTION_CACHED_INPUT_USD_PER_MILLION` | `0.25` | Cached input price |
-| `HSM_COMPACTION_PROJECTED_CACHE_HIT_RATIO` | `0.0` | Expected removed-prefix cache hit ratio; set a nonzero value only from route-specific provider hit-token evidence |
-| `HSM_COMPACTION_COST_USD` | `0.00005` | Local synthesis and validation cost |
-| `HSM_COMPACTION_MIN_NET_SAVINGS_USD` | `0.0001` | Minimum net projected savings |
-| `HSM_COMPACTION_MIN_TOKEN_SAVINGS` | `512` | Minimum absolute token reduction |
-| `HSM_COMPACTION_MIN_TOKEN_SAVINGS_RATIO` | `0.05` | Minimum fractional token reduction |
-
-Invalid values fail closed. `context.compaction` events retain the reason-coded
-economic report next to semantic validation and the compaction receipt.
+AgentChat installs no compaction. Its history is the thread's summary-tree
+memory (OptChat), rendered into the turn's prompt as a view that covers every
+message; the model opens lines with `chat_zoom` / `chat_date`. The executor
+gets no restored transcript, no deferred-compaction lane and no
+microcompaction; only the receipted per-output truncation and the hard-window
+trim remain. See [CHAT_MEMORY.md](CHAT_MEMORY.md). The `HSM_COMPACTION_*`
+economic knobs that drove the removed AgentChat lane no longer exist.
 
 ### Measured prompt-cache route
 
@@ -288,6 +277,65 @@ Still open, in order:
    proves an unconfigured company is refused at the platform daily cap.
 2. The counters still outside the sealed run budget: artifact bytes,
    retention, and queue depth, which slice 5 below owns.
+
+### Projected spend and the degradation ladder (2026-10-13)
+
+The caps above compare spend already recorded against a ceiling, so a call
+admitted just under a cap could land well past it. Every governed provider
+call now also prices the call it is about to make, in
+`acquire_active_provider_capacity` (`src/company_os/model_gateway.rs`), under
+the same company budget lock:
+
+- **Projection.** Estimated prompt tokens (the model's token counter over the
+  prompt bytes) at the model's input rate, plus the request's output bound at
+  the output rate. A request without `max_tokens` is projected at 4,096 output
+  tokens; that is a pricing assumption, not a cap. Prices come from the
+  `model_pricing` row (`openrouter/` prefix stripped), then the global
+  `HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD` (output only). Ollama/local calls
+  price at zero. With no price at all the projection is skipped; scope entry
+  already refuses paid work in that state.
+- **Headroom.** The tightest of: company day, company month, the run tree's
+  ceiling when one is set, and an opt-in per-run cap
+  `HSM_GATEWAY_RUN_PROJECTED_CAP_USD` (unset means no per-run cap), measured
+  on the run's own recorded `llm_gateway_events` cost.
+- **Refusal.** Projected cost above that headroom refuses the call with a
+  `company_llm_budget.refused` receipt whose `reason_code` is
+  `projected_daily_spend_cap`, `projected_monthly_spend_cap`,
+  `projected_run_tree_ceiling`, or `projected_run_spend_cap`, carrying the
+  model, price source, token volumes, projected cost, and remaining headroom.
+
+**Degradation ladder.** `HSM_GATEWAY_DEGRADATION_LADDER` lists models from most
+to least expensive, for example
+`anthropic/claude-opus-5,anthropic/claude-sonnet-5,qwen3:8b` (a bare tag is a
+local Ollama model). Before a worker-lane cloud chat turn
+(`OllamaClient::chat_turns`), `plan_active_spend_step_down` checks whether the
+call fits; if not, it picks the first rung that is strictly cheaper for the
+same usage and fits the headroom, and writes a `company_llm_budget.degraded`
+receipt (from/to model, price sources, projected costs, limiting ceiling).
+The cheaper turn runs under a derived binding and is re-checked by capacity
+acquisition. No rung fits: the call is refused as above.
+
+Who may step down:
+
+| Call | Step-down |
+|---|---|
+| No host binding | yes, stays unbound |
+| `company_adopted_fallback` binding (unattended worker) | yes, under `HostModelBinding::spend_degraded`: `model`/`requested_model` stay the adopted model, `effective_model` is the rung, `fallback_reason` names the degradation. Never valid as an admission snapshot |
+| Attended host binding (Codex, Claude, Zeron, terminal; `fallback_policy: deny`) | no, refused |
+
+Limits of this slice:
+
+- Only `OllamaClient::chat_turns` plans a step-down. `LlmClient`, the agent
+  transport adapter, and `OllamaClient::generate` get the projected refusal
+  but not the ladder.
+- A local rung needs the `ollama-provider` feature; without it the
+  stepped-down turn fails with the existing "not compiled" fallback.
+- There is no cache rung. The opt-in exact-request eval cache
+  (`HSM_EVAL_CACHE_DIR`) is already consulted before every `LlmClient` call;
+  a cache that answers a different request would serve a wrong answer, so
+  none is added.
+- Gateway cost rows land after a call completes, so concurrent in-flight calls
+  are not yet in the recorded spend the projection adds to.
 
 ## Existing canonical controls to preserve
 

@@ -1,13 +1,12 @@
 //! Investigation CLI - Entry point for recursive investigation agent
 //!
 //! Usage:
-//!   investigate --new "Campaign Finance Analysis" --workspace ./cases/case_001
-//!   investigate --list
-//!   investigate --resume <session_id>
-//!   investigate --repl
+//!   investigate new "Campaign Finance Analysis" --workspace ./cases/case_001
+//!   investigate list
+//!   investigate resume <session_id>
+//!   investigate repl
 
 use clap::{Parser, Subcommand};
-use hyper_stigmergy::harness::{ResumeSessionMap, RuntimeConfig};
 use hyper_stigmergy::investigation_engine::{InvestigationEngine, InvestigationSession, SessionId};
 // use hyper_stigmergy::investigation_tools::InvestigationToolRegistry;
 use std::path::{Path, PathBuf};
@@ -170,8 +169,6 @@ async fn cmd_new(
     } else {
         println!("{}", session_id.0);
     }
-    persist_resume_alias(&session_id.0.to_string(), &session_id.0.to_string())?;
-
     Ok(())
 }
 
@@ -229,8 +226,6 @@ async fn cmd_resume(workspace: &Path, session_id: &str) -> anyhow::Result<()> {
     println!("  Datasets: {}", session.datasets.len());
     println!("  Entities: {}", session.entities.len());
     println!("  Findings: {}", session.findings.len());
-    persist_resume_alias(&session.id.0.to_string(), &session.id.0.to_string())?;
-
     // Start REPL with this session
     start_repl(workspace, Some(session)).await?;
 
@@ -338,8 +333,10 @@ async fn start_repl(
                 }
                 cmd if cmd.starts_with("load ") => {
                     let path = &cmd[5..];
-                    println!("📊 Loading dataset: {}", path);
-                    // Would implement dataset loading
+                    println!(
+                        "📊 Dataset loading is not implemented yet (requested: {})",
+                        path
+                    );
                 }
                 cmd if cmd.starts_with("delegate ") => {
                     let desc = &cmd[9..];
@@ -379,7 +376,7 @@ async fn start_repl(
 fn print_repl_help() {
     println!("Commands:");
     println!("  investigate <query>  - Start an investigation");
-    println!("  load <path>          - Load a dataset");
+    println!("  load <path>          - (not implemented) load a dataset");
     println!("  delegate <desc>      - Delegate a subtask");
     println!("  status               - Show investigation status");
     println!("  save                 - Save session");
@@ -405,25 +402,17 @@ async fn cmd_query(workspace: &Path, query: String, title: Option<String>) -> an
             engine.save().await?;
 
             let summary = engine.get_summary().await;
-            persist_resume_alias(&summary.id.0.to_string(), &summary.id.0.to_string())?;
             println!("\n✓ Investigation complete");
             println!("  Session ID: {}", summary.id.0);
             println!("  Findings: {}", summary.finding_count);
         }
         Err(e) => {
             eprintln!("Investigation failed: {}", e);
+            return Err(e);
         }
     }
 
     Ok(())
-}
-
-fn persist_resume_alias(task_id: &str, resume_id: &str) -> anyhow::Result<()> {
-    let cfg = RuntimeConfig::from_env();
-    let mut map = ResumeSessionMap::load(&cfg.resume.session_map_path)?;
-    map.task_to_resume
-        .insert(task_id.to_string(), resume_id.to_string());
-    map.save(&cfg.resume.session_map_path)
 }
 
 async fn cmd_status(workspace: &PathBuf, session_id: Option<String>) -> anyhow::Result<()> {
@@ -497,6 +486,24 @@ async fn cmd_export(
     Ok(())
 }
 
+/// Escapes text for safe interpolation into HTML markup. Applied to every
+/// session/finding field the HTML export interpolates, since those are
+/// user- or LLM-derived and must not be able to inject markup.
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn generate_report(session: &InvestigationSession, format: ExportFormat) -> anyhow::Result<String> {
     match format {
         ExportFormat::Markdown => {
@@ -567,8 +574,8 @@ fn generate_report(session: &InvestigationSession, format: ExportFormat) -> anyh
     
     <h2>Findings</h2>
 "#,
-                session.title,
-                session.title,
+                escape_html(&session.title),
+                escape_html(&session.title),
                 session.id.0,
                 session.status,
                 session.updated_at.format("%Y-%m-%d %H:%M")
@@ -595,10 +602,10 @@ fn generate_report(session: &InvestigationSession, format: ExportFormat) -> anyh
     </div>
 "#,
                     severity_class,
-                    finding.title,
+                    escape_html(&finding.title),
                     finding.severity,
                     finding.confidence * 100.0,
-                    finding.description
+                    escape_html(&finding.description)
                 ));
             }
 

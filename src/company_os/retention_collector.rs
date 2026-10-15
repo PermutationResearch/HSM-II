@@ -191,6 +191,25 @@ pub async fn retention_collector_tick(pool: &PgPool) -> Result<(), sqlx::Error> 
             }
         }
     }
+    // Deleted companies' objects and directories that could not be erased
+    // right after their deletion committed (review R2).
+    match super::company_erasure::drain_configured_erasure(pool, None).await {
+        Ok(report) if report.erased > 0 || report.still_pending > 0 => {
+            tracing::info!(
+                target: "hsm_retention_collector",
+                erased = report.erased,
+                pending = report.still_pending,
+                "company erasure outbox drained"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_retention_collector",
+                "company erasure outbox drain failed: {error}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -533,7 +552,7 @@ mod tests {
         .collect()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn delete_cutoff_only_counts_delete_policies_and_never_outruns_reads(pool: PgPool) {
         let company_id = seed_company(&pool, "cutoff-semantics").await;
 
@@ -598,7 +617,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn memory_collection_reclaims_expired_rows_and_writes_a_receipt(pool: PgPool) {
         let company_id = seed_company(&pool, "memory-collect").await;
         let other = seed_company(&pool, "memory-bystander").await;
@@ -666,7 +685,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn messages_collection_waits_for_referents_and_converges(pool: PgPool) {
         let company_id = seed_company(&pool, "messages-collect").await;
         let channel_id: Uuid = sqlx::query_scalar(
@@ -746,7 +765,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn artifact_collection_keeps_rows_whose_object_deletion_failed(pool: PgPool) {
         let company_id = seed_company(&pool, "artifacts-collect").await;
         for (key, age) in [("gone-1", 60), ("stuck", 60), ("gone-2", 60), ("fresh", 5)] {
@@ -822,7 +841,7 @@ mod tests {
         assert_eq!(receipts[0]["deleted"]["object_deletions_failed"], json!(1));
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn tick_honors_holds_actions_and_uncollectable_subjects(pool: PgPool) {
         let company_id = seed_company(&pool, "tick-fail-closed").await;
         seed_memory_entry(&pool, company_id, "stale", 60).await;

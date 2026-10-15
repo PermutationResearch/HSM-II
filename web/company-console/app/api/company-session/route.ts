@@ -8,6 +8,7 @@ import {
   refreshCompanyCredentialAfterRejection,
 } from "@/app/lib/company-access-broker";
 import { clearActiveCompanySelection, persistActiveCompanyBinding, readActiveCompanyId } from "@/app/lib/active-company-binding";
+import { companyAccessWasLost } from "@/app/lib/company-access-recovery";
 import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
 import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
@@ -57,7 +58,9 @@ async function validateDesktopCredential(
 }
 
 function companyAccessErrorResponse(status = 401) {
-  const accessWasDenied = status === 401 || status === 403;
+  // A deleted company (404) or other non-retryable refusal is lost access, not
+  // an outage: a 503 here would keep the stale selection failing forever.
+  const accessWasDenied = companyAccessWasLost(status);
   return NextResponse.json({
     ok: false,
     active: false,
@@ -71,6 +74,13 @@ function companyAccessErrorResponse(status = 401) {
       ? "Choose the company again to reconnect. If access still fails, ask a company admin to confirm this device and membership."
       : "Your company selection is saved. Try again in a moment.",
   }, { status: accessWasDenied ? 401 : 503 });
+}
+
+function clearSelectionIfAccessLost(response: NextResponse, status: number): NextResponse {
+  if (companyAccessWasLost(status)) {
+    response.cookies.set({ name: HUMAN_COMPANY_COOKIE, value: "", path: "/", maxAge: 0 });
+  }
+  return response;
 }
 
 function secureCookie(req: NextRequest): boolean {
@@ -115,11 +125,7 @@ export async function GET(req: NextRequest) {
     const status = error instanceof CompanyCredentialExchangeError
       ? error.status
       : error instanceof TypeError ? 503 : 401;
-    const response = companyAccessErrorResponse(status);
-    if (status === 401 || status === 403) {
-      response.cookies.set({ name: HUMAN_COMPANY_COOKIE, value: "", path: "/", maxAge: 0 });
-    }
-    return response;
+    return clearSelectionIfAccessLost(companyAccessErrorResponse(status), status);
   }
   try {
     const checked = await validateDesktopCredential(identity, companyId, authorization);
@@ -135,9 +141,8 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json(safeSession(companyId, authorization));
   } catch (error) {
-    return companyAccessErrorResponse(
-      error instanceof CompanyCredentialExchangeError ? error.status : 503,
-    );
+    const status = error instanceof CompanyCredentialExchangeError ? error.status : 503;
+    return clearSelectionIfAccessLost(companyAccessErrorResponse(status), status);
   }
 }
 

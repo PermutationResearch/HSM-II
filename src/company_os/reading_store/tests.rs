@@ -78,7 +78,7 @@ fn generation(
     }
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn cache_is_exact_immutable_scoped_and_records_gateway_economics(pool: PgPool) {
     let artifact = seed_artifact(&pool).await;
     let manifest = parse_diff_manifest(&artifact.patch, &artifact.patch_digest).unwrap();

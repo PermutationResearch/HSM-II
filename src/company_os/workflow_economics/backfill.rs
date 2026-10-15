@@ -668,7 +668,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn backfill_reconstructs_grounded_lineage_idempotently(pool: PgPool) {
         let (company, slug) = seed_history(&pool).await;
 

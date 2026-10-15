@@ -57,7 +57,10 @@ crates/hsm-api-contract/src/extension.rs; the machine-readable contracts are:
 
 Every extension kind uses the same top-level shape:
 
-- identity: extension ID, version, publisher, and digest;
+- identity: extension ID, version, publisher, and digest. The trust signature
+  covers the canonical manifest, not the package bytes, so signed package
+  admission (`POST .../extensions/admissions`) requires `metadata.digest` and
+  refuses a package whose `artifactDigest` differs from it;
 - capabilities: stable semantic names and effect classes;
 - permissions: network, secrets, company scopes, filesystem, and processes;
 - schemas: input, output, events, and errors;

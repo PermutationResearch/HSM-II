@@ -158,10 +158,24 @@ impl Conductor {
         let skill_bank = &world.skill_bank;
 
         // Phase 1: Parallel reasoning braids
-        let synthesis = self
+        let mut synthesis = self
             .braid_orchestrator
             .execute_braids(&world, skill_bank)
             .await;
+
+        // Resolve context-sensitive skill predicates against the actual intent
+        // derived from world findings. No destructive-action, novelty, or
+        // mutation value is invented before a concrete action exists.
+        let intent = self.derive_intent(&synthesis);
+        self.braid_orchestrator.apply_skill_applicability(
+            &mut synthesis,
+            &world,
+            skill_bank,
+            crate::prolog_engine::ApplicabilityContext {
+                context_text: Some(intent.clone()),
+                ..Default::default()
+            },
+        );
 
         // Phase 2: Retrieve applicable skills
         // Use the first agent's role as context (bid winner will be selected later)
@@ -204,7 +218,6 @@ impl Conductor {
         }
 
         // Phase 4: RLM execute with enriched context
-        let intent = self.derive_intent(&synthesis);
         let exec_result = rlm.execute(&intent).await;
 
         // Phase 5: Reflect (generates insights, beliefs, evolves prompt)
@@ -582,14 +595,15 @@ impl Conductor {
     pub async fn chat_and_act<F>(
         &self,
         _world: &HyperStigmergicMorphogenesis,
-        user_msg: &str,
-        on_chunk: F,
+        _user_msg: &str,
+        _on_chunk: F,
     ) -> anyhow::Result<String>
     where
         F: Fn(&str),
     {
-        on_chunk(&format!("Processing: {}", user_msg));
-        Ok(format!("Acknowledged: {}", user_msg))
+        anyhow::bail!(
+            "chat_and_act is unavailable: this conductor has no chat/action execution path"
+        )
     }
 }
 

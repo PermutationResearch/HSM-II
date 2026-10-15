@@ -1,6 +1,6 @@
 use super::*;
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn break_glass_requires_resolved_active_owner_and_company_cascade_survives(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-break-glass-authority").await;
     link_bead_to_task(
@@ -157,7 +157,7 @@ async fn break_glass_requires_resolved_active_owner_and_company_cascade_survives
         .expect("company cascade must retain its existing behavior");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn break_glass_canonicalizes_credential_shaped_evidence(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "terminal-break-glass-redaction").await;
     let owner_id: Uuid = sqlx::query_scalar(

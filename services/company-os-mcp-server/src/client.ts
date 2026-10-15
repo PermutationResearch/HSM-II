@@ -33,17 +33,9 @@ export type CompanyOsMcpConfig = {
   approvalMode: ApprovalMode;
 };
 
-export type ClientCredentials = { bearerToken?: string; principalToken?: string };
-
 export type ClientOptions = Partial<CompanyOsMcpConfig> & {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
-  /**
-   * Called when Company OS answers 401 to this client's credentials, e.g. a
-   * CLI access token that expired or was replaced during a long command.
-   * The request is resent once with what it returns.
-   */
-  renewAuth?: (rejected: ClientCredentials) => Promise<ClientCredentials>;
 };
 
 export type RequestOptions = {
@@ -167,6 +159,27 @@ async function responseTextLimited(res: Response, maxBytes = MAX_RESPONSE_BODY_B
   return text + decoder.decode();
 }
 
+/**
+ * True only when a 401 says the presented principal token itself was refused.
+ * Reauthorizing a CLI session refreshes it, and the host's refresh revokes
+ * every other access token of that session, so a 401 for any other reason
+ * (a run-capability grant, a missing company binding, a missing credential)
+ * must be surfaced unchanged rather than rotate the shared session.
+ *
+ * Host shapes: the presented-principal gate answers
+ * `{ error, code: "principal_token_invalid" }`; in-handler verifications
+ * answer `{ error: "invalid, expired, revoked, ... principal token" }`;
+ * run-capability refusals answer `{ error: "run_capability_*", message }`.
+ */
+function rejectsPresentedPrincipalToken(body: unknown): boolean {
+  if (typeof body !== "object" || body === null) return false;
+  const { error, code } = body as { error?: unknown; code?: unknown };
+  const fields = [error, code].filter((value): value is string => typeof value === "string");
+  if (fields.some((value) => value.startsWith("run_capability_"))) return false;
+  if (fields.includes("principal_token_invalid")) return true;
+  return typeof error === "string" && /\b(?:invalid|expired|revoked)\b[^.]*\bprincipal token\b/i.test(error);
+}
+
 function parseJsonResponse(text: string): unknown {
   if (!text) return "";
   try {
@@ -203,10 +216,23 @@ export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
   };
 }
 
+/** Credentials a client presents; a reauthorizer returns their replacement. */
+export type ClientCredentials = { bearerToken?: string; principalToken?: string };
+
+/**
+ * Called once when the host rejects the presented credentials with 401. It
+ * returns the session's current credentials (for a CLI session: re-read the
+ * shared credential store, refreshing only if no other process already did),
+ * or undefined when there is nothing newer to try.
+ */
+export type ClientReauthorizer = (rejected: ClientCredentials) => Promise<ClientCredentials | undefined>;
+
 export class CompanyOsMcpClient {
   readonly apiBase: string;
   bearerToken?: string;
   principalToken?: string;
+  reauthorize?: ClientReauthorizer;
+  private reauthorizing?: Promise<boolean>;
   principalCompanyId?: string;
   defaultCompanyId?: string;
   actor: string;
@@ -224,7 +250,6 @@ export class CompanyOsMcpClient {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly apiOrigin: string;
-  private readonly renewAuth?: (rejected: ClientCredentials) => Promise<ClientCredentials>;
   private successfulCompanyOsRoundTrips = 0;
 
   constructor(options: ClientOptions = {}) {
@@ -239,7 +264,6 @@ export class CompanyOsMcpClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 120_000;
     this.apiOrigin = new URL(this.apiBase).origin;
-    this.renewAuth = options.renewAuth;
   }
 
   reloadAuthFromEnv(env: Env = process.env): void {
@@ -381,6 +405,16 @@ export class CompanyOsMcpClient {
     return this.request<T>("PUT", path, { ...options, body });
   }
 
+  /** Only the dedicated world-call endpoint may defer its decision to world policy.
+   * A brokered action and a company-bound principal must still accompany it.
+   */
+  isBrokeredWorldCall(companyId: string): boolean {
+    const action = this.governedRunAction;
+    return Boolean(this.principalToken && this.principalCompanyId &&
+      this.normalizeCompanyId(companyId) === this.normalizeCompanyId(this.principalCompanyId) &&
+      action?.grant && action.signature && action.actionId && action.toolName === "company_os_world_call");
+  }
+
   async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
     if (this.planMutations && method !== "GET") {
       // Captured before any auth header assembly so a plan never carries credentials.
@@ -392,25 +426,41 @@ export class CompanyOsMcpClient {
         headers: options.headers,
       });
     }
-    if (this.approvalMode === "bound" && method !== "GET") {
+    const worldCompany = /^\/api\/company\/companies\/([^/]+)\/world\/calls$/.exec(path)?.[1];
+    const brokeredWorldCall = method === "POST" && worldCompany !== undefined &&
+      options.principalCompanyId === decodeURIComponent(worldCompany) &&
+      this.isBrokeredWorldCall(decodeURIComponent(worldCompany));
+    if (this.approvalMode === "bound" && method !== "GET" && !brokeredWorldCall) {
       await this.verifyBoundApproval(`${method} ${path}`);
     }
-    try {
-      return await this.send<T>(method, path, options);
-    } catch (error) {
-      if (!(error instanceof CompanyOsMcpApiError) || error.status !== 401 || !this.renewAuth) throw error;
-      const rejected = { bearerToken: this.bearerToken, principalToken: this.principalToken };
-      const renewed = await this.renewAuth(rejected);
-      if (renewed.bearerToken === rejected.bearerToken && renewed.principalToken === rejected.principalToken) throw error;
-      this.bearerToken = renewed.bearerToken;
-      this.principalToken = renewed.principalToken;
-      // A 401 is refused authentication, so the request has not taken effect.
-      return await this.send<T>(method, path, options);
-    }
+    return await this.send<T>(method, path, options, false);
   }
 
-  /** One authenticated round trip with the current credentials. */
-  private async send<T>(method: string, path: string, options: RequestOptions): Promise<T> {
+  /** Replace rejected credentials once, shared by every request that saw the same rejection. */
+  private async refreshRejectedCredentials(rejected: ClientCredentials): Promise<boolean> {
+    if (this.bearerToken !== rejected.bearerToken || this.principalToken !== rejected.principalToken) {
+      return true;
+    }
+    if (!this.reauthorize) return false;
+    if (!this.reauthorizing) {
+      const reauthorize = this.reauthorize;
+      this.reauthorizing = (async () => {
+        const next = await reauthorize(rejected);
+        if (!next || (next.bearerToken === rejected.bearerToken && next.principalToken === rejected.principalToken)) {
+          return false;
+        }
+        this.bearerToken = next.bearerToken;
+        this.principalToken = next.principalToken;
+        return true;
+      })().finally(() => {
+        this.reauthorizing = undefined;
+      });
+    }
+    return await this.reauthorizing;
+  }
+
+  private async send<T>(method: string, path: string, options: RequestOptions, retried: boolean): Promise<T> {
+    const presented: ClientCredentials = { bearerToken: this.bearerToken, principalToken: this.principalToken };
     const url = this.url(path, options.query);
     const headers = new Headers({ Accept: "application/json", ...(options.headers ?? {}) });
     headers.delete("x-hsm-principal-token");
@@ -456,6 +506,13 @@ export class CompanyOsMcpClient {
     const contentType = res.headers.get("content-type") ?? "";
     const text = await responseTextLimited(res);
     const parsed = contentType.includes("application/json") ? parseJsonResponse(text) : text;
+    if (res.status === 401 && !retried && (presented.bearerToken || presented.principalToken)
+        && rejectsPresentedPrincipalToken(parsed)
+        && await this.refreshRejectedCredentials(presented)) {
+      // The host refuses a revoked credential before acting on the request,
+      // so presenting the session's current credential once more is safe.
+      return await this.send<T>(method, path, options, true);
+    }
     if (!res.ok) {
       const message =
         typeof parsed === "object" && parsed !== null && "error" in parsed
@@ -807,8 +864,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         body.isStreaming = params.is_streaming === true;
       } else {
         body.runId = identity(params.run_id, "run_id");
-        if (typeof params.title !== "string" || !params.title.trim() || Buffer.byteLength(params.title, "utf8") > 256) {
-          throw new Error("publish requires a title of at most 256 UTF-8 bytes");
+        if (typeof params.title !== "string" || !params.title.trim() || Buffer.byteLength(params.title, "utf8") > 160) {
+          throw new Error("publish requires a title of at most 160 UTF-8 bytes");
         }
         const key = params.idempotency_key;
         if (!key?.trim() || key.length > 128 || /[\u0000-\u001f\u007f]/.test(key)) {
@@ -1197,6 +1254,91 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       );
     },
 
+    company_os_world_inspect: async (
+      params: WithCompany & { include_guide?: boolean; state_prefix?: string },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      const base = `/api/company/companies/${encode(companyId)}/world`;
+      const world = await client.get(base, { principalCompanyId: companyId });
+      const guide = params.include_guide
+        ? await client.get(`${base}/guide`, { principalCompanyId: companyId })
+        : undefined;
+      const state =
+        params.state_prefix === undefined
+          ? undefined
+          : await client.get(`${base}/state?prefix=${encode(params.state_prefix)}`, {
+              principalCompanyId: companyId,
+            });
+      return { world, ...(guide === undefined ? {} : { guide }), ...(state === undefined ? {} : { state }) };
+    },
+
+    company_os_world_history: async (params: WithCompany & { name: string; limit?: number }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      const base = `/api/company/companies/${encode(companyId)}/world`;
+      const name = encode(params.name);
+      const limit = Math.min(Math.max(Math.trunc(params.limit ?? 20), 1), 200);
+      const versions = await client.get(`${base}/definitions?name=${name}&limit=50`, {
+        principalCompanyId: companyId,
+      });
+      const events = await client.get(`${base}/events?name=${name}&limit=${limit}`, {
+        principalCompanyId: companyId,
+      });
+      return { versions, events };
+    },
+
+    company_os_world_propose: (
+      params: WithConfirm &
+        WithCompany & {
+          source: string;
+          examples: JsonValue[];
+          intent?: string;
+          repairs_version_id?: string;
+          repair_of_error?: JsonObject;
+        },
+    ) => {
+      requireConfirmation(client, "proposing a living-world definition", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/world/definitions`,
+        {
+          source: params.source,
+          examples: params.examples,
+          ...(params.intent ? { intent: params.intent } : {}),
+          ...(params.repairs_version_id ? { repairs_version_id: params.repairs_version_id } : {}),
+          ...(params.repair_of_error ? { repair_of_error: params.repair_of_error } : {}),
+        },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_world_call: (
+      params: WithConfirm & WithCompany & { name?: string; args?: JsonValue[]; expression?: string; dry_run?: boolean },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      if (!client.isBrokeredWorldCall(companyId)) requireConfirmation(client, "calling a living-world definition", params);
+      const hasName = typeof params.name === "string" && params.name.trim() !== "";
+      const hasExpression = typeof params.expression === "string" && params.expression.trim() !== "";
+      if (hasName === hasExpression) {
+        throw new Error("give either a definition name (with args) or an expression");
+      }
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/world/calls`,
+        { ...(hasName ? { name: params.name, args: params.args ?? [] } : { expression: params.expression }),
+          ...(params.dry_run !== undefined ? { dry_run: params.dry_run } : {}) },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_world_request: (params: WithConfirm & WithCompany & { intent: string }) => {
+      requireConfirmation(client, "requesting a living-world capability", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/world/requests`,
+        { intent: params.intent },
+        { principalCompanyId: companyId },
+      );
+    },
+
     company_os_verify_receipt: (params: WithCompany & { receipt_id: string }) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(
@@ -1370,6 +1512,30 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         );
         return { spawn, dispatch };
       })();
+    },
+
+    company_os_chat_history_zoom: (
+      params: WithCompany & {
+        thread_id?: string;
+        node_id?: string;
+        start_turn_seq?: number;
+        end_turn_seq?: number;
+        query?: string;
+        limit?: number;
+      },
+    ) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/companion-history/zoom`, {
+        query: {
+          thread_id: params.thread_id,
+          node_id: params.node_id,
+          start_turn_seq: params.start_turn_seq,
+          end_turn_seq: params.end_turn_seq,
+          query: params.query,
+          limit: params.limit,
+        },
+        principalCompanyId: companyId,
+      });
     },
 
     company_os_list_task_events: (

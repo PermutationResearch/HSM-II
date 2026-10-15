@@ -947,6 +947,17 @@ impl Default for RetryConfig {
     }
 }
 
+#[path = "parity_completion.rs"]
+mod parity_completion;
+
+/// Verified terminal response from one uncached, single-attempt evaluation.
+#[derive(Clone, Debug)]
+pub struct ParityCompletion {
+    pub requested_model: String,
+    pub response: LlmResponse,
+    pub provider_label: String,
+}
+
 /// Production LLM client with failover and retry
 #[derive(Clone)]
 pub struct LlmClient {
@@ -1021,6 +1032,18 @@ pub struct MetricsSnapshot {
     pub avg_latency_ms: u64,
 }
 
+/// Projected token volume of `request` for gateway spend admission: prompt
+/// text counted with the model's own counter, and its output bound.
+fn projected_usage(request: &LlmRequest) -> crate::company_os::model_gateway::ProjectedUsage {
+    let prompt_bytes: usize = request.messages.iter().map(|m| m.content.len()).sum();
+    let counter = crate::llm::token_counting::counter_for_model(&request.model);
+    let prompt_tokens = hsm_agent_context::TokenCounter::count_bytes(&*counter, prompt_bytes);
+    crate::company_os::model_gateway::ProjectedUsage::new(
+        prompt_tokens as u64,
+        request.max_tokens.map(|tokens| tokens as u64),
+    )
+}
+
 fn provider_slot_matches_binding(
     slot_label: &str,
     binding: &crate::company_os::host_model_binding::HostModelBinding,
@@ -1088,6 +1111,58 @@ fn validate_host_model_response(
 }
 
 impl LlmClient {
+    /// Strict non-run parity completion. Ambiguous provider configuration is
+    /// refused; operational cache/fallback/model-recovery behavior is untouched.
+    pub async fn complete_parity(&self, model: &str, prompt: &str) -> Result<ParityCompletion> {
+        if crate::company_os::model_gateway::active_host_model_binding().is_some() {
+            return Err(anyhow!("parity_run_context_unsupported"));
+        }
+        if let Some(policy) = self.governed_model_policy.as_ref() {
+            policy
+                .selection()
+                .validate_request_model(model)
+                .map_err(|_| anyhow!("parity_governed_model_refused"))?;
+        }
+        if self.providers.len() != 1 {
+            return Err(anyhow!("parity_provider_ambiguous"));
+        }
+        let slot = &self.providers[0];
+        if self
+            .governed_model_policy
+            .as_ref()
+            .is_some_and(|policy| slot.label != policy.provider)
+        {
+            return Err(anyhow!("parity_governed_provider_refused"));
+        }
+        let wire = match slot.transport {
+            LlmProvider::OpenAi | LlmProvider::Gemini => parity_completion::Wire::OpenAi,
+            LlmProvider::Anthropic => parity_completion::Wire::Anthropic,
+            LlmProvider::Ollama => parity_completion::Wire::Ollama,
+        };
+        let started = std::time::Instant::now();
+        let value =
+            parity_completion::complete(wire, &slot.base_url, &slot.api_key, model, prompt).await?;
+        let mut response = match slot.transport {
+            LlmProvider::OpenAi | LlmProvider::Gemini => {
+                self.parse_openai_response(value, slot.transport.clone())?
+            }
+            LlmProvider::Anthropic => self.parse_anthropic_response(value)?,
+            LlmProvider::Ollama => self.parse_ollama_response(value)?,
+        };
+        if let Some(policy) = self.governed_model_policy.as_ref() {
+            policy
+                .selection()
+                .validate_reported_model(&response.model)
+                .map_err(|_| anyhow!("parity_governed_reported_model_refused"))?;
+        }
+        response.latency_ms = started.elapsed().as_millis() as u64;
+        Ok(ParityCompletion {
+            requested_model: model.to_owned(),
+            response,
+            provider_label: slot.label.to_owned(),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn openai_compatible_for_test(base_url: String) -> Self {
         let provider_router = ProviderGuardrailConfig::default()
@@ -1359,6 +1434,15 @@ impl LlmClient {
                         release_result.map_err(anyhow::Error::msg)?;
                     }
                     self.metrics.record_request(true, tokens, latency_ms);
+                    // Ollama reports only the prompt tokens it did not serve
+                    // from its KV cache, which would skew the learned ratio.
+                    if slot.label != "ollama" {
+                        crate::llm::token_counting::observe_prompt_usage(
+                            &request.model,
+                            request.messages.iter().map(|m| m.content.len()).sum(),
+                            response.usage.prompt_tokens as u64,
+                        );
+                    }
                     if let Some(metrics) = crate::control_loop_metrics::global() {
                         metrics.observe_llm_request(
                             true,
@@ -1528,6 +1612,7 @@ impl LlmClient {
                 crate::company_os::model_gateway::acquire_active_provider_capacity(
                     slot.label,
                     &request.model,
+                    projected_usage(&request),
                 )
                 .await
                 .map_err(anyhow::Error::msg)?;
@@ -1802,6 +1887,7 @@ impl LlmClient {
                 crate::company_os::model_gateway::acquire_active_provider_capacity(
                     provider_label,
                     &request.model,
+                    projected_usage(&request),
                 )
                 .await
                 .map_err(anyhow::Error::msg)?;
@@ -2237,8 +2323,20 @@ impl LlmClient {
 
         let model = json["model"].as_str().unwrap_or("unknown").to_string();
 
-        // Ollama doesn't provide token counts in the same format
-        let usage = Usage::default();
+        // Non-streaming Ollama `/api/chat` responses carry the same
+        // top-level prompt_eval_count/eval_count fields as the final NDJSON
+        // frame of a streamed response (see streaming.rs's
+        // ollama_ndjson_events, which extracts the same fields from the same
+        // endpoint's `done: true` frame).
+        let prompt_tokens = json["prompt_eval_count"].as_u64().unwrap_or(0) as usize;
+        let completion_tokens = json["eval_count"].as_u64().unwrap_or(0) as usize;
+        let usage = Usage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens + completion_tokens,
+            // Ollama reports no prompt-cache split.
+            prompt_tokens_details: PromptTokensDetails::default(),
+        };
 
         Ok(LlmResponse {
             content,
@@ -2503,6 +2601,145 @@ mod tests {
             }
         }
         result
+    }
+
+    #[tokio::test]
+    async fn parity_completion_refuses_multiple_configured_providers_before_network() {
+        let mut client = LlmClient::openai_compatible_for_test("http://127.0.0.1:1".into());
+        client.providers.push(ProviderSlot {
+            label: "other",
+            transport: LlmProvider::Ollama,
+            api_key: String::new(),
+            base_url: "http://127.0.0.1:1".into(),
+        });
+        let error = client.complete_parity("model", "prompt").await.unwrap_err();
+        assert_eq!(error.to_string(), "parity_provider_ambiguous");
+    }
+
+    #[tokio::test]
+    async fn parity_completion_preserves_governed_model_and_provider_policy() {
+        let mut client = LlmClient::openai_compatible_for_test("http://127.0.0.1:1".into());
+        client.governed_model_policy = Some(GovernedModelPolicy {
+            provider: "openrouter".into(),
+            model_id: "candidate".into(),
+            model_version: "version".into(),
+        });
+        assert_eq!(
+            client
+                .complete_parity("different-model", "prompt")
+                .await
+                .unwrap_err()
+                .to_string(),
+            "parity_governed_model_refused"
+        );
+        assert_eq!(
+            client
+                .complete_parity("candidate", "prompt")
+                .await
+                .unwrap_err()
+                .to_string(),
+            "parity_governed_provider_refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn parity_completion_refuses_active_host_run_binding() {
+        use crate::company_os::host_model_binding::{HostModelBinding, SOURCE_CODEX_HOST};
+        let client = LlmClient::openai_compatible_for_test("http://127.0.0.1:1".into());
+        let binding = HostModelBinding::host_selected(
+            SOURCE_CODEX_HOST,
+            "codex",
+            "candidate",
+            "fixture-attestation",
+        )
+        .unwrap();
+        let error = crate::company_os::model_gateway::with_host_model_binding(
+            binding,
+            client.complete_parity("candidate", "prompt"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "parity_run_context_unsupported");
+    }
+
+    #[tokio::test]
+    async fn parity_completion_refuses_governed_reported_model_substitution() {
+        let (url, server) =
+            parity_completion::tests::server(200, parity_completion::tests::answer());
+        let mut client = LlmClient::openai_compatible_for_test(url);
+        client.governed_model_policy = Some(GovernedModelPolicy {
+            provider: "test".into(),
+            model_id: "candidate".into(),
+            model_version: "version".into(),
+        });
+        let result = client.complete_parity("candidate", "prompt").await;
+        assert_eq!(server.join().unwrap(), 1);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "parity_governed_reported_model_refused"
+        );
+    }
+
+    #[test]
+    fn parity_completion_bypasses_configured_cache() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("HSM_EVAL_CACHE_DIR", v),
+                    None => std::env::remove_var("HSM_EVAL_CACHE_DIR"),
+                }
+            }
+        }
+        let _restore = Restore(std::env::var_os("HSM_EVAL_CACHE_DIR"));
+        let directory = tempfile::tempdir().unwrap();
+        std::env::set_var("HSM_EVAL_CACHE_DIR", directory.path());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let request = LlmRequest {
+                model: "observed-model".into(),
+                messages: vec![Message::user("prompt")],
+                temperature: 0.0,
+                max_tokens: Some(400),
+                ..Default::default()
+            };
+            let cached = LlmResponse {
+                content: "stale cached answer".into(),
+                model: request.model.clone(),
+                usage: Usage::default(),
+                provider: LlmProvider::OpenAi,
+                latency_ms: 0,
+            };
+            let cache = crate::llm::eval_cache::EvalCache::at(directory.path(), false).unwrap();
+            cache
+                .record("openai_compat", &request.model, &request, &cached)
+                .await;
+            assert_eq!(
+                cache
+                    .lookup_any(&request.model, &request)
+                    .await
+                    .unwrap()
+                    .content,
+                "stale cached answer"
+            );
+            let (url, server) =
+                parity_completion::tests::server(200, parity_completion::tests::answer());
+            let client = LlmClient::openai_compatible_for_test(url);
+            let result = client.complete_parity(&request.model, "prompt").await;
+            let calls = server.join().unwrap();
+            assert_eq!(
+                calls, 1,
+                "parity must perform a real request despite a matching cache"
+            );
+            let result = result.unwrap();
+            assert_eq!(result.response.content, "final answer");
+            assert_eq!(result.response.model, "observed-model");
+            assert_eq!(result.requested_model, request.model);
+        });
     }
 
     fn test_client() -> LlmClient {

@@ -26,6 +26,7 @@ export function EffectcraftStudio({ requested, onRequest, companyId, brief }: { 
     if (!plan) return;
     setBusy(true); setError(""); setResult(null);
     try {
+      // SAFETY: the pinned same-origin EffectCraft frame exposes this editor API; its readiness is checked below.
       const editor = (frame.current?.contentWindow as (Window & { effectcraft?: EffectcraftEditor }) | null)?.effectcraft;
       if (!editor) throw new Error("EffectCraft is still loading. Wait for the editor, then apply again.");
       setResult(await applyEffectcraftPlan(editor, plan));

@@ -1,5 +1,9 @@
 # A2A Message Contracts (Minimal v1)
 
+> Historical reference only. The `hsm_a2a_adapter` sidecar and its `/rpc` route
+> were retired on 2026-09-28. Do not use these contracts for new integrations;
+> delegation and messaging now belong to the governed substrate.
+
 This guide defines a minimal JSON-RPC contract for multi-agent org execution in HSM-II:
 
 - each engineer agent runs its own runtime
@@ -273,76 +277,8 @@ This keeps org coordination and model improvement connected through one artifact
 - Persist every message with `trace_id` for replay/debug
 - Add timeout + retry policy in PM for `delegate_task` and `handoff_artifact`
 
-## JSON Schemas
+## Retirement
 
-Machine-usable method `params` schemas are available at:
-
-- `documentation/references/a2a_schemas/discover_capabilities.params.schema.json`
-- `documentation/references/a2a_schemas/delegate_task.params.schema.json`
-- `documentation/references/a2a_schemas/status_update.params.schema.json`
-- `documentation/references/a2a_schemas/handoff_artifact.params.schema.json`
-- `documentation/references/a2a_schemas/close_task.params.schema.json`
-
-## Runnable Sidecar (MVP)
-
-This repo now includes a minimal sidecar binary:
-
-- `hsm_a2a_adapter`
-
-Run it:
-
-```bash
-cargo run -p hyper-stigmergy --bin hsm_a2a_adapter -- --bind 127.0.0.1:9797
-# or start adapter in global dry-run mode:
-cargo run -p hyper-stigmergy --bin hsm_a2a_adapter -- --bind 127.0.0.1:9797 --dry-run
-```
-
-Call endpoint:
-
-- `POST /rpc` with JSON-RPC 2.0 payloads
-
-What it does today:
-
-- serves `discover_capabilities`, `delegate_task`, `status_update`, `handoff_artifact`, `close_task`
-- serves `heartbeat_tick` to convert one Paperclip heartbeat ticket into discovery + delegation
-- executes Hermes CLI on `delegate_task` via:
-  - `hermes --single-query "<objective>" [--resume "<session_id>"]`
-- persists transcripts/outputs/delegation records in `.hsmii/a2a_adapter/`
-- maintains per-task resume map in `.hsmii/a2a_adapter/sessions.json`
-
-`heartbeat_tick` request example:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": "hb1",
-  "method": "heartbeat_tick",
-  "params": {
-    "trace_id": "trace_heartbeat_1",
-    "from_agent": "pm.core.1",
-    "dry_run": true,
-    "ticket": {
-      "task_id": "ticket_42",
-      "objective": "Implement webhook retries with tests",
-      "domain": "software_engineering",
-      "required_capabilities": ["code.api.rest", "test.integration"],
-      "acceptance_criteria": ["tests pass", "docs updated"],
-      "constraints": {
-        "deadline_unix": 1760000000,
-        "max_tokens_budget": 12000,
-        "allowed_tools": ["shell", "edit", "tests"]
-      },
-      "inputs": {
-        "repo_ref": "main",
-        "files": ["src/api", "tests/api"]
-      }
-    }
-  }
-}
-```
-
-When `dry_run` is enabled (either CLI `--dry-run` or request `params.dry_run=true`), the adapter:
-
-- performs capability discovery and assignee selection
-- returns the planned `delegate_task` payload
-- skips Hermes execution and side-effectful delegation artifacts
+The schemas and runnable sidecar were removed after the quiet-cycle retirement
+period recorded in `claudedocs/A2A_ADAPTER_DECISION.md`. Existing transcript
+and delegation files remain readable by `hsm-transcript-indexer`.
