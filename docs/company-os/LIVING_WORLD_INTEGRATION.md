@@ -1,8 +1,13 @@
 # How the living world, OptChat, Pi Durable and Zeron fit together
 
-Status: plan, 2026-10-07. Built pieces are marked; everything else is a seam
-with evidence from the code. Companion to [LIVING_WORLD.md](LIVING_WORLD.md)
-and [PI_DURABLE_OBJECT.md](PI_DURABLE_OBJECT.md) (branch `feat/pi-durable-object`).
+Status: written as a plan on 2026-10-07; status refreshed 2026-10-15. The
+living world (`living-world` feature, in `full`) and Pi Durable
+(`services/companyos-pi-durable`) are both on `main`. Server-side, steps 1, 2
+and 4–7 below are built. The Zeron panel (step 3) lives outside this repository
+(`artifacts/world-repair/native-desktop.patch` is the in-repo trace). Pi Durable
+has never been deployed, and no live end-to-end repair cycle has been recorded.
+Companion to [LIVING_WORLD.md](LIVING_WORLD.md) and
+[PI_DURABLE_OBJECT.md](PI_DURABLE_OBJECT.md).
 
 ## Three things change, at three layers
 
@@ -13,8 +18,8 @@ artifacts and must stay separate.
 
 | Layer | What changes | Where it runs | Who decides | State |
 |---|---|---|---|---|
-| **Company application** | World definitions (small Lisp functions) and world state | Company OS host, `crates/company-os-world` kernel, Postgres | Owner/admin human; second person for state-writing human proposals | Built on `feat/living-world`; Rust host not yet compiled |
-| **The agent itself** | A Pi Durable agent's prompt section and `ext_*` extension tools | Cloudflare Durable Object, Worker Loader isolate (no bindings, no network) | Separate human, one-shot approval bound to the artifact digest | Built on `feat/pi-durable-object`; unmerged, never deployed |
+| **Company application** | World definitions (small Lisp functions) and world state | Company OS host, `crates/company-os-world` kernel, Postgres | Owner/admin human; second person for state-writing human proposals | On `main` (`living-world` feature) |
+| **The agent itself** | A Pi Durable agent's prompt section and `ext_*` extension tools | Cloudflare Durable Object, Worker Loader isolate (no bindings, no network) | Separate human, one-shot approval bound to the artifact digest | On `main`, never deployed |
 | **The platform's source** | Company OS Rust/TypeScript | Git, CI, releases | Code review | Not built in-product |
 
 Do not route one through another: a world definition is not a Pi Durable
@@ -29,9 +34,15 @@ three places:
 
 | Implementation | Where | Summaries | Unit | Governed? |
 |---|---|---|---|---|
-| Rust companion transcript | `chat_history.rs`, `summary_tree.rs` (`chat_thread_summary_nodes`) | Extractive | Turn | Yes, Postgres authority |
-| Local terminal sketch | `services/companyos-durable` (merged), `~/.hsmii/company-os/pi-durable/sessions/<s>/companyos.sqlite` | Model-written, `optchat-binary-v1` | Message | No |
-| Pi Durable DO | `services/companyos-pi-durable/src/optchat` (unmerged) | Model-written, `optchat-binary-v1` | Message | Every effect through run-grant authorize/settle |
+| Rust server chats and rooms | `chat_memory.rs`, `chat_memory_store.rs` (`conversation_memory_*`) | Model-written, OptChat (stored tag `optchat-v1`) | Message | Yes, Postgres authority |
+| Local terminal sketch (reference) | `services/companyos-durable`, `~/.hsmii/company-os/pi-durable/sessions/<s>/companyos.sqlite` | Model-written, `optchat-binary-v1` | Message | No |
+| Pi Durable DO | `services/companyos-pi-durable/src/optchat` | Model-written, `optchat-binary-v1` | Message | Every effect through run-grant authorize/settle |
+
+The legacy companion index (`chat_history.rs`, `summary_tree.rs`,
+`chat_thread_summary_nodes`, extractive, per turn) still exists for the
+companion-history `expand`/zoom operations; the model never sees it. See
+[optchat.v1.json](optchat.v1.json) for the contract the three OptChat ports
+share.
 
 The world needs one thing from memory: **agents should remember what the world
 holds and why.** Project the world ledger into each OptChat log as a new
@@ -84,9 +95,9 @@ owner cannot accept their own bot's state-writing proposal alone.
 
 ## Work to make it real, in order
 
-1. **Land the living world.** Compile the host, run the route, unit and
-   end-to-end tests (`tests/company_os_living_world.rs`), commit the remaining
-   Rust. Blocked today on disk and swap.
+1. **Land the living world.** Done: on `main` behind `living-world`. Host tests
+   are `tests/world_grants_http.rs` and `tests/world_grants_http/`; route
+   existence is in `tests/company_os_routes.rs`.
 2. **Expose world tools to local runs.** Add `company_os_world_*` to the
    provider broker's `--mcp` tool set and confirm that a run admitted with a
    world-request `task_id` gets a grant whose tools include them. Without
@@ -105,10 +116,14 @@ owner cannot accept their own bot's state-writing proposal alone.
    `/world/requests` and admits the run with the returned `task_id`.
 5. **OptChat projection.** Add the `world` kind to the Pi Durable memory and to
    the terminal sketch; project ledger events idempotently.
-6. **Pi Durable world steward.** Add the five world tools to the DO's `core`
-   extension through `companyTool()` (authorize → call → settle), the language
-   guide as a prompt section (`GET …/world/guide`), and an alarm that reads
-   `call_failed` events and proposes repairs. It still cannot accept anything.
+6. **Pi Durable world steward.** Built, as an observer. The DO's `core`
+   extension has `world_inspect`, `world_history`, `world_propose` and
+   `world_call` through `companyTool()` (authorize → call → settle). The
+   language guide comes from
+   `world_inspect include_guide=true`. Repairs go through `world_propose` with
+   `repairs_version_id`. The steward's alarm pages `GET …/world/projection`
+   into memory and never queues repair turns: repair work arrives only through
+   admitted `/wake` runs. It still cannot accept anything.
 7. **One OptChat schema.** Settled as [`optchat.v1.json`](optchat.v1.json):
    `optchat-binary-v1`, its message kinds (including `world`), limits, line
    format, placeholder and the `world:<event id>` projection key. Both agent

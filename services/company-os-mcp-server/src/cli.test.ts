@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { ApprovalRequiredError, CompanyOsMcpClient } from "./client.js";
 import { executeCli, followRunEvents, helpText, main, parseCliArgs, runTaskAndWatch } from "./cli.js";
+import { helpFor } from "./cli-parse.js";
 import { connectCompanyOsHost } from "./integration.js";
 
 const packageMetadata = JSON.parse(
@@ -38,7 +39,10 @@ test("--help after a command shows help instead of running the command", () => {
     ["approval", "approve", "approval-1", "--confirm", "-h"],
     ["connect", "claude", "--help=true"],
   ]) {
-    assert.deepEqual(parseCliArgs(argv), { kind: "help" }, `${argv.join(" ")} must print help, not run`);
+    const parsed = parseCliArgs(argv);
+    assert.equal(parsed.kind, "help", `${argv.join(" ")} must print help, not run`);
+    assert.deepEqual((parsed as { topic?: string[] }).topic, argv.slice(0, argv[0] === "connect" ? 1 : argv[1]?.startsWith("-") ? 1 : 2),
+      `${argv.join(" ")} must print that command's own help`);
   }
   assert.notDeepEqual(parseCliArgs(["mcp", "doctor", "--help"]), { kind: "help" }, "mcp keeps its per-command help");
 });
@@ -649,14 +653,14 @@ test("CLI verify task and run delegate to authoritative drift checks", async () 
 
 test("CLI help advertises the task lifecycle and JSONL follow path", () => {
   const help = helpText();
-  assert.match(help, /company-os task list/);
-  assert.match(help, /company-os task create/);
-  assert.match(help, /company-os task run/);
-  assert.match(help, /company-os task cancel/);
-  assert.match(help, /company-os events RUN_ID.*--follow/);
-  assert.match(help, /company-os approvals/);
-  assert.match(help, /company-os approval decide/);
-  assert.match(help, /company-os receipt verify/);
+  for (const command of ["task list", "task create", "task run", "task cancel", "run events", "approval list", "approval decide", "receipt verify"]) {
+    assert.match(help, new RegExp(`^  ${command}\\s`, "m"), `root help lists ${command}`);
+  }
+  const events = helpFor(["events"]);
+  assert.match(events, /^company-os run events — /);
+  assert.match(events, /--follow/);
+  assert.match(events, /Aliases: company-os events/);
+  assert.match(helpFor(["approvals"]), /Aliases: company-os approvals/);
 });
 
 test("MCP help indexes the operator command tree without contacting the host", async () => {

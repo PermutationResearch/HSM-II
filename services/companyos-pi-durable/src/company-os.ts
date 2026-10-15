@@ -30,6 +30,68 @@ export type Authorization =
   | { readonly decision: "require_approval"; readonly actionId: string; readonly approvalRequestId: string; readonly receiptEventId?: string; readonly decidePath?: string; readonly reason?: string }
   | { readonly decision: "deny"; readonly actionId: string; readonly reason: string; readonly receiptEventId?: string; readonly approvalRequestId?: string };
 
+/**
+ * The HTTP transport scope Company OS requires for every route outside the
+ * signed task floor (src/company_os/run_capability_actions/mcp_transport.rs).
+ * A human one-shot approval never adds it.
+ */
+export const TOOLS_SCOPE = "company_os:tools";
+const TASKS_SCOPE = "company_os:tasks";
+/** Tools the host admits on the task floor scope (the Worker's subset of that floor). */
+const TASK_FLOOR_TOOLS: ReadonlySet<string> = new Set(["company_os_describe_tool"]);
+
+/** The parts of the signed grant claims that decide which tools can run. */
+export type GrantView = {
+  readonly scopes: ReadonlySet<string>;
+  readonly mcpTools: ReadonlySet<string>;
+  readonly riskCeiling: number;
+};
+
+/**
+ * How the host treats one tool call under a grant:
+ * - "signed": inside the signed tool ceiling, risk ceiling and transport scope;
+ * - "approval_only": the transport scope admits the route, but the tool or its
+ *   risk is outside the signed ceiling, so each call needs a separate human's
+ *   one-shot approval;
+ * - "none": the host refuses the route call even after an approval.
+ */
+export type GrantAccess = "signed" | "approval_only" | "none";
+
+/** `company_os_world_*` and `company_world_*` name one capability (run-capability `canonical_world_tool_name`). */
+function canonicalTool(name: string): string {
+  return name.startsWith("company_os_world_") ? `company_world_${name.slice("company_os_world_".length)}` : name;
+}
+
+/** Signed grant claims (base64url JSON); undefined when the payload does not decode. */
+function decodeClaims(payload: string): Record<string, unknown> | undefined {
+  try {
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const bytes = Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")), (char) => char.charCodeAt(0));
+    const claims = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    return claims && typeof claims === "object" && !Array.isArray(claims) ? (claims as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function decodeGrant(payload: string): GrantView | undefined {
+  const claims = decodeClaims(payload);
+  if (!claims || !Array.isArray(claims.scopes) || !Array.isArray(claims.mcp_tools) || typeof claims.risk_ceiling !== "number") return undefined;
+  const strings = (values: unknown[]) => values.filter((value): value is string => typeof value === "string");
+  return {
+    scopes: new Set(strings(claims.scopes)),
+    mcpTools: new Set(strings(claims.mcp_tools).map(canonicalTool)),
+    riskCeiling: claims.risk_ceiling,
+  };
+}
+
+/** Mirror of the host's authorize ceiling plus its bound-route transport check. */
+export function grantAccess(grant: GrantView, toolName: string, risk: number): GrantAccess {
+  const scope = TASK_FLOOR_TOOLS.has(toolName) ? TASKS_SCOPE : TOOLS_SCOPE;
+  if (!grant.scopes.has(scope)) return "none";
+  return grant.mcpTools.has(canonicalTool(toolName)) && risk <= grant.riskCeiling ? "signed" : "approval_only";
+}
+
 export class GovernanceError extends Error {
   constructor(
     message: string,
@@ -180,15 +242,19 @@ export class CompanyOsPlane {
     if (!binding) return actors;
     actors.add(binding.run_id.toLowerCase());
     actors.add(`run:${binding.run_id.toLowerCase()}`);
-    try {
-      const base64 = binding.payload.replace(/-/g, "+").replace(/_/g, "/");
-      const bytes = Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")), (char) => char.charCodeAt(0));
-      const claims = JSON.parse(new TextDecoder().decode(bytes)) as { principal?: unknown };
-      if (typeof claims.principal === "string" && claims.principal.trim()) actors.add(claims.principal.trim().toLowerCase());
-    } catch {
-      // An undecodable payload still leaves the run-id forms.
-    }
+    // An undecodable payload still leaves the run-id forms.
+    const principal = decodeClaims(binding.payload)?.principal;
+    if (typeof principal === "string" && principal.trim()) actors.add(principal.trim().toLowerCase());
     return actors;
+  }
+
+  /**
+   * The bound grant's tool ceiling and scopes; undefined when nothing is bound
+   * or the payload does not decode, in which case no Company OS tool runs.
+   */
+  grant(): GrantView | undefined {
+    const binding = this.binding();
+    return binding ? decodeGrant(binding.payload) : undefined;
   }
 
   /** Public, secret-free description of the binding. */
@@ -268,7 +334,15 @@ export class CompanyOsPlane {
         oneShot: value.one_shot === true,
         reason: text("reason"),
       };
-    } else if (status === 202 && decision === "require_approval" && text("approval_request_id")) {
+    } else if (
+      (status === 202 && decision === "require_approval" && text("approval_request_id")) ||
+      // A ceiling denial of a bounded action kind arms the host's one-shot
+      // doorbell: 200 "deny" with an approval request and its decide path. A
+      // separate human can approve this exact action once, so it is a pause,
+      // not a refusal (run_capability_actions.rs, upsert_pending_doorbell).
+      (status === 200 && decision === "deny" && text("approval_request_id") &&
+        typeof (value.approval as { decide_path?: unknown } | undefined)?.decide_path === "string")
+    ) {
       const approval = value.approval as { decide_path?: unknown } | undefined;
       result = {
         decision: "require_approval",

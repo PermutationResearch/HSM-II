@@ -4,6 +4,7 @@ import { parseSentinelReputation } from "@/app/lib/sentinel-reputation";
 /** Shared server-only helpers for Company OS operator chat and skill execution. */
 
 import { readFile, stat } from "node:fs/promises";
+import { matchAgentForPersona } from "./agent-persona-match";
 import path from "node:path";
 import {
   backendPhaseFromMode,
@@ -1566,6 +1567,7 @@ export async function querySentinelReputation(params: {
 
 export interface AgentRecord {
   id?: string;
+  name?: string;
   agent_ref?: string;
   title?: string;
   role?: string;
@@ -1606,6 +1608,7 @@ function parseAgentRecord(value: JsonValue): AgentRecord | null {
   const agentDir = isStringValue(paperclip?.agent_dir) ? paperclip.agent_dir : undefined;
   return {
     id: isStringValue(obj.id) ? obj.id : undefined,
+    name: isStringValue(obj.name) ? obj.name : undefined,
     agent_ref: isStringValue(obj.agent_ref) ? obj.agent_ref : undefined,
     title: isStringValue(obj.title) ? obj.title : undefined,
     role: isStringValue(obj.role) ? obj.role : undefined,
@@ -2635,13 +2638,7 @@ export async function resolveAgentForPersona(
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`, 2000),
   ]);
   const agents = parseAgentRecords(agentsData);
-  const me =
-    agents.find(
-      (a) =>
-        a.agent_ref === persona ||
-        a.title?.toLowerCase() === persona.toLowerCase() ||
-        (a.adapter_config?.paperclip?.agent_dir ?? "").includes(persona),
-    ) ?? agents.find((a) => a.title?.toLowerCase().includes(persona.toLowerCase()));
+  const me = matchAgentForPersona(agents, persona);
 
   const skills = parseSkillRecords(skillsData);
   const mySkillSlugs = me?.adapter_config?.paperclip?.skills ?? [];
@@ -4393,7 +4390,10 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     externalSystem,
     externalRunId,
     summary: runSummary ?? `Skill dispatched to worker (${externalSystem}): ${skillSlug}`,
-    executionMode: "pending",
+    // Company OS admits a Company-adopted fallback binding only on worker or
+    // unattended runs (host_model_binding::binding_matches_run); this dispatch
+    // is that worker run, so a fallback-bound run is created as one.
+    executionMode: hostModelBinding?.source === "company_adopted_fallback" ? "worker" : "pending",
     hostModelBinding,
     signal,
   });

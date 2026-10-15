@@ -6,7 +6,41 @@ import type { PiAgent, Result } from "../src/agent.ts";
 
 export const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
 export const RUN_ID = "22222222-2222-4222-8222-222222222222";
-export const GRANT = { company_id: COMPANY_ID, run_id: RUN_ID, payload: "signed-grant-payload-secret", signature: "s".repeat(86) };
+/** Signed grant claims as Company OS encodes them: base64url JSON (crates/company-os-run-capability). */
+export function grantPayload(claims: Record<string, unknown>): string {
+  return btoa(JSON.stringify(claims)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+/** The ordinary task grant: the read floor plus describe, no tools transport scope, risk ceiling 0.65. */
+export const BASE_CLAIMS = {
+  schema: "hsm.company_os.run_capability.v1",
+  company_id: COMPANY_ID,
+  run_id: RUN_ID,
+  principal: "pi-bot",
+  scopes: ["company_os:tasks", "company_os:provider_evidence"],
+  mcp_tools: [
+    "company_os_health", "company_os_get_company", "company_os_dashboard", "company_os_list_tasks",
+    "company_os_list_papercuts", "company_os_list_papercut_occurrences", "company_os_papercut",
+    "company_os_list_task_events", "company_os_list_agent_runs", "company_os_run_story",
+    "company_os_workflow_frame_timeline", "company_os_discover_tools", "company_os_describe_tool",
+    "company_os_quality_context",
+  ],
+  risk_ceiling: 0.65,
+  secret: "signed-grant-payload-secret",
+};
+/** A world-request task's grant: the base grant plus the tools scope and the five world tools (run-capability desktop.rs). */
+export const WORLD_CLAIMS = {
+  ...BASE_CLAIMS,
+  scopes: [...BASE_CLAIMS.scopes, "company_os:tools"],
+  mcp_tools: [...BASE_CLAIMS.mcp_tools, "company_world_inspect", "company_world_history", "company_world_propose", "company_world_repair", "company_world_call"],
+};
+export const BASE_GRANT = { company_id: COMPANY_ID, run_id: RUN_ID, payload: grantPayload(BASE_CLAIMS), signature: "b".repeat(86) };
+export const GRANT = { company_id: COMPANY_ID, run_id: RUN_ID, payload: grantPayload(WORLD_CLAIMS), signature: "s".repeat(86) };
+
+function decodeClaims(payload: string): { scopes: string[]; mcp_tools: string[]; risk_ceiling: number } {
+  const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+  return JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")));
+}
+const canonicalTool = (name: string) => name.replace(/^company_os_world_/, "company_world_");
 
 export function agentStub(name = `agent-${crypto.randomUUID().slice(0, 8)}`) {
   return { name, stub: env.PI_AGENT.get(env.PI_AGENT.idFromName(name)) };
@@ -93,11 +127,19 @@ export type Recorded = { method: string; path: string; query: string; headers: R
 /**
  * Fake Company OS: the capability-action authorize/settle contract, the
  * native-action approval doorbell (pending -> human decision -> one-shot
- * grant), and catalog tool routes.
+ * grant), and catalog tool routes. Like the real host
+ * (src/company_os/run_capability_actions.rs), authorize allows only tools in
+ * the signed ceiling at or below its risk ceiling; any other mcp or file_write
+ * action is denied with HTTP 200 and arms the doorbell. Bound route calls need
+ * the grant's transport scope even after a human approved the action.
  */
 export class FakeCompanyOs {
   readonly requests: Recorded[] = [];
-  /** Decision for kind "mcp" actions. */
+  /**
+   * Policy for kind "mcp" actions. "allow" applies the signed ceiling (inside
+   * it: allow; outside: the doorbell); "require_approval" forces a 202 policy
+   * approval; "deny" refuses outright with no approval to ask for.
+   */
   mcpDecision: "allow" | "require_approval" | "deny" = "allow";
   /** When true, file_write actions are allowed without any approval (a misconfigured policy). */
   allowWritesWithoutApproval = false;
@@ -159,6 +201,10 @@ export class FakeCompanyOs {
       if (!headers["x-hsm-run-action-id"] || !this.actions.has(headers["x-hsm-run-action-id"])) {
         return Response.json({ error: "route call is not bound to an allowed action" }, { status: 403 });
       }
+      const floor = request.method === "GET" && /\/describe$/.test(url.pathname);
+      if (!this.scopes().includes(floor ? "company_os:tasks" : "company_os:tools")) {
+        return Response.json({ error: "MCP run scope is invalid", code: "run_capability_http_scope" }, { status: 403 });
+      }
       if (this.toolStatus !== 200) return Response.json({ error: "tool failed" }, { status: this.toolStatus });
       return Response.json({ route: url.pathname.slice(tools.length), echo: body ?? null });
     }
@@ -166,6 +212,9 @@ export class FakeCompanyOs {
     if (url.pathname === world || url.pathname.startsWith(`${world}/`)) {
       if (!headers["x-hsm-run-action-id"] || !this.actions.has(headers["x-hsm-run-action-id"])) {
         return Response.json({ error: "route call is not bound to an allowed action" }, { status: 403 });
+      }
+      if (!this.scopes().includes("company_os:tools")) {
+        return Response.json({ error: "MCP run scope is invalid", code: "run_capability_http_scope" }, { status: 403 });
       }
       return this.world(request.method, url.pathname.slice(world.length), url.searchParams, body);
     }
@@ -219,18 +268,24 @@ export class FakeCompanyOs {
     return Response.json({ error: "not found" }, { status: 404 });
   }
 
-  private authorize(body: { action_id: string; kind: string; tool_name: string; targets: string[]; command: string }): Response {
+  /** Transport scopes of the grant the fake accepts. */
+  private scopes(): string[] {
+    try {
+      return decodeClaims(this.grant.payload).scopes;
+    } catch {
+      return [];
+    }
+  }
+
+  private authorize(body: { action_id: string; kind: string; tool_name: string; targets: string[]; command: string; risk_score: number }): Response {
     const digest = `binding-${body.action_id}`;
     const allow = (extra: Record<string, unknown> = {}) => {
       this.actions.set(body.action_id, { digest });
       return Response.json({ action_id: body.action_id, decision: "allow", binding_digest: digest, receipt_event_id: `receipt-${body.action_id}`, ...extra });
     };
-    if (body.kind === "mcp") {
-      if (this.mcpDecision === "allow") return allow();
-      if (this.mcpDecision === "deny") return Response.json({ action_id: body.action_id, decision: "deny", reason: "outside the signed tool ceiling", receipt_event_id: "receipt-deny" }, { status: 403 });
-      return this.doorbell(body, digest);
+    if (body.kind === "mcp" && this.mcpDecision === "deny") {
+      return Response.json({ action_id: body.action_id, decision: "deny", reason: "refused by company policy", receipt_event_id: "receipt-deny" }, { status: 403 });
     }
-    if (this.allowWritesWithoutApproval) return allow();
     const key = JSON.stringify([body.kind, body.tool_name, body.targets, body.command]);
     const approval = this.approvals.get(key);
     if (approval?.status === "approved") {
@@ -240,16 +295,50 @@ export class FakeCompanyOs {
     if (approval?.status === "rejected") {
       return Response.json({ action_id: body.action_id, decision: "deny", reason: "a human rejected this action", approval_request_id: approval.id, receipt_event_id: "receipt-rejected" }, { status: 403 });
     }
-    return this.doorbell(body, digest);
+    if (body.kind === "mcp") {
+      if (this.mcpDecision === "require_approval") return this.doorbell(body, digest);
+      let signed = false;
+      try {
+        const claims = decodeClaims(this.grant.payload);
+        signed = claims.mcp_tools.map(canonicalTool).includes(canonicalTool(body.tool_name)) && body.risk_score <= claims.risk_ceiling;
+      } catch {
+        signed = false;
+      }
+      return signed ? allow() : this.ceilingDoorbell(body, digest);
+    }
+    if (this.allowWritesWithoutApproval) return allow();
+    return this.ceilingDoorbell(body, digest);
   }
 
-  private doorbell(body: { action_id: string; kind: string; tool_name: string; targets: string[]; command: string }, digest: string): Response {
+  /** The host's answer to a ceiling denial of a bounded kind: HTTP 200 "deny" that arms a one-shot approval. */
+  private ceilingDoorbell(body: { action_id: string; kind: string; tool_name: string; targets: string[]; command: string }, digest: string): Response {
+    const approval = this.pending(body);
+    return Response.json({
+      action_id: body.action_id,
+      decision: "deny",
+      binding_digest: digest,
+      reason: "request tool is outside the signed grant",
+      receipt_event_id: `receipt-denied-${body.action_id}`,
+      approval_request_id: approval.id,
+      approval: {
+        decide_path: `/api/company/companies/${COMPANY_ID}/native-action-approvals/${approval.id}/decision`,
+        retry: "after a separate human approves this exact denied action, re-run the same tool call once",
+      },
+    });
+  }
+
+  private pending(body: { kind: string; tool_name: string; targets: string[]; command: string }) {
     const key = JSON.stringify([body.kind, body.tool_name, body.targets, body.command]);
     let approval = this.approvals.get(key);
     if (!approval || approval.status === "consumed") {
       approval = { id: crypto.randomUUID(), status: "pending" };
       this.approvals.set(key, approval);
     }
+    return approval;
+  }
+
+  private doorbell(body: { action_id: string; kind: string; tool_name: string; targets: string[]; command: string }, digest: string): Response {
+    const approval = this.pending(body);
     return Response.json(
       {
         action_id: body.action_id,

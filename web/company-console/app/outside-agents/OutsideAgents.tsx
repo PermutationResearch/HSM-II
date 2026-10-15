@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { isRecordValue, isStringValue, type JsonObject } from "@/app/lib/json-value";
+import { AgentSetupPromptCard } from "./AgentSetupPrompt";
 import { outsideAgentCallback, outsideAgentProjectIds, outsideAgentRequest, outsideAgentUuid, type OutsideAgentRequest } from "@/app/lib/outside-agent-consent";
 
 const button = "rounded-lg border px-4 py-2 text-sm font-medium disabled:opacity-50";
@@ -26,6 +27,7 @@ export default function OutsideAgents({ companyId, requestId }: { companyId: str
   const [allProjects, setAllProjects] = useState(true);
   const [projects, setProjects] = useState("");
   const [copied, setCopied] = useState(false);
+  const [consoleUrl, setConsoleUrl] = useState("");
   const query = new URLSearchParams({ company_id: companyId });
   if (requestId) query.set("request_id", requestId);
   const here = `/outside-agents${requestId ? "/authorize" : ""}?${query}`;
@@ -56,6 +58,7 @@ export default function OutsideAgents({ companyId, requestId }: { companyId: str
   }, [companyId, requestId]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => { setConsoleUrl(window.location.origin); }, []);
 
   async function mutate(payload: JsonObject): Promise<JsonObject> {
     const response = await fetch("/api/outside-agents", {
@@ -100,7 +103,7 @@ export default function OutsideAgents({ companyId, requestId }: { companyId: str
     <header>
       <p className="text-sm text-muted-foreground">Company OS · Outside agents</p>
       <h1 className="mt-2 font-serif text-4xl">{requestId ? "Approve a connection" : "Connect your agents"}</h1>
-      <p className="mt-3 text-muted-foreground">{requestId ? "Choose what this agent can do with your desktop chats. You can revoke access at any time." : "Copy your MCP URL into an agent client, then approve its connection here."}</p>
+      <p className="mt-3 text-muted-foreground">{requestId ? "Choose what this agent can do with your desktop chats. You can revoke access at any time." : "Copy the setup prompt into your coding agent, then approve its connection here."}</p>
     </header>
     <div aria-live="polite" aria-busy={busy}>
       {state === "loading" && <p>Loading connection details…</p>}
@@ -134,6 +137,7 @@ export default function OutsideAgents({ companyId, requestId }: { companyId: str
       </>}
     </section>}
     {!requestId && inventory && <>
+      {mcpUrl && consoleUrl && <AgentSetupPromptCard mcpUrl={mcpUrl} consoleUrl={consoleUrl} />}
       <section className="grid gap-3 rounded-xl border p-5">
         <h2 className="font-semibold">Your MCP URL</h2>
         {mcpUrl ? <><code className="break-all rounded-lg bg-muted p-3 text-sm">{mcpUrl}</code><button type="button" className={button} onClick={() => { void navigator.clipboard.writeText(mcpUrl).then(() => setCopied(true)).catch(() => setMessage("Select the MCP URL above and copy it.")); }}>{copied ? "Copied" : "Copy MCP URL"}</button></> : <p>The MCP URL is not configured. Ask your administrator to configure outside-agent access.</p>}

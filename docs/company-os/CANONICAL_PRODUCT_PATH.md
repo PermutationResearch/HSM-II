@@ -49,7 +49,7 @@ reference ratchet, and `node scripts/product-spine-contract.mjs` enforces it
 | Hypergraph / stigmergic world model (`hypergraph`, `hyper_stigmergy`, `dream`, `dks`, `council`, `cass`, …) | unconditional in the root crate; the spine references none of it directly, but reaches it through `tools → hyper_stigmergy`, `api → council/meta_graph`, and `personal → federation/honcho` | spine reference count may only fall; a cfg gate needs those three seams moved first |
 | Federation | unconditional; the spine references none of it directly | same |
 | Evals and benchmarks (`eval`, `bench`, `experiment`) | unconditional; the compaction evidence vocabulary is ledger-owned (`company_os::compaction_evidence`) so the spine references `eval` nowhere | same |
-| Legacy binaries (every `[[bin]]` other than `hsm_console` without `required-features`) | 31 ungated; eight research/demo/historical-runtime binaries sit behind `research-tools` | count may only fall; a binary gains a feature gate or is retired, never the reverse |
+| Legacy binaries (every `[[bin]]` other than `hsm_console` without `required-features`) | 26 ungated; eight research/demo/historical-runtime binaries sit behind `research-tools` | count may only fall; a binary gains a feature gate or is retired, never the reverse |
 
 The canonical binary `hsm_console` must carry no `required-features` and may
 not reference any optional subsystem at all — that rule has no baseline. The

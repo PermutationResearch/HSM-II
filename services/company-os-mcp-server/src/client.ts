@@ -1681,8 +1681,10 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       requireConfirmation(client, `resuming governed Company OS run ${params.run_id}`, params);
       const companyId = client.requireCompanyId(params.company_id);
       const idempotencyKey = params.idempotency_key?.trim();
+      // The operator-hold release. `/resume` is the worker's claim-bound
+      // resume and refuses a request without a claim_id.
       return client.post(
-        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/resume`,
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/wait-resume`,
         { reason: params.reason },
         {
           principalCompanyId: companyId,

@@ -8,7 +8,7 @@
       "company_os",
       "companyos"
     ],
-    "expected_count": 231
+    "expected_count": 233
   },
   "verification_profiles": [
     {
@@ -4876,6 +4876,92 @@
       },
       "migration": {
         "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-sacred-loops-release-gate.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-sacred-loops-release-gate.sh",
+      "capability": "distribution-operations",
+      "classification": "integration-e2e-test",
+      "owner": "company-os-core",
+      "inputs": [
+        "command-line arguments and declared environment"
+      ],
+      "outputs": [
+        "stdout, stderr, and exit status"
+      ],
+      "side_effects": [
+        "process"
+      ],
+      "authority": "read-only",
+      "approval_class": "none",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "none",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "e2e",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-sacred-loops-release-gate.test.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-sacred-loops-release-gate.test.mjs",
+      "capability": "distribution-operations",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": [
+        "command-line arguments and declared environment"
+      ],
+      "outputs": [
+        "stdout, stderr, and exit status"
+      ],
+      "side_effects": [
+        "none"
+      ],
+      "authority": "read-only",
+      "approval_class": "none",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "none",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
         "typed_target": null,
         "parity_test": null,
         "usage_evidence": null

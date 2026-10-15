@@ -165,14 +165,14 @@ mcp_help_output="$("$ROOT/company-os" mcp --help)"
   exit 1
 }
 
-# Operator verbs reach the operator CLI: its own usage error, not the
+# Operator verbs reach the operator CLI: its own usage error (exit 2), not the
 # launcher's "unknown command". Neither call needs a running host.
 set +e
 task_output="$("$ROOT/company-os" task bogus 2>&1)"
 task_status=$?
 run_pause_output="$("$ROOT/company-os" run pause 2>&1)"
 set -e
-[[ "$task_status" == "1" && "$task_output" == *"task expects list, show"* ]] || {
+[[ "$task_status" == "2" && "$task_output" == *"task expects list, show"* ]] || {
   printf 'public launcher did not forward task to the operator CLI (%s): %s\n' "$task_status" "$task_output" >&2
   exit 1
 }
@@ -181,16 +181,50 @@ set -e
   exit 1
 }
 
+# Unknown verbs are the operator CLI's usage error: exit 2 and one JSON line
+# on stderr with kind, message, and a help hint.
 set +e
-unknown_output="$(HSM_AGENTCHAT_STACK_LOG="$fixture/unknown.log" "$ROOT/company-os" unknown 2>&1)"
+unknown_output="$(HSM_AGENTCHAT_STACK_LOG="$fixture/unknown.log" "$ROOT/company-os" unknown 2>&1 >/dev/null)"
 unknown_status=$?
 set -e
 [[ "$unknown_status" == "2" ]] || {
   printf 'unknown public command returned %s, expected 2\n' "$unknown_status" >&2
   exit 1
 }
-[[ "$unknown_output" == $'company-os failed: unknown command unknown\nlog: '"$fixture/unknown.log" ]] || {
-  printf 'unknown public command did not use the failure/log contract: %s\n' "$unknown_output" >&2
+[[ "$unknown_output" == *'"kind":"usage"'* && "$unknown_output" == *'"message":"unknown command unknown"'* ]] || {
+  printf 'unknown public command did not use the usage-error contract: %s\n' "$unknown_output" >&2
+  exit 1
+}
+
+# An unknown option is still the launcher's own failure/log contract.
+set +e
+option_output="$(HSM_AGENTCHAT_STACK_LOG="$fixture/option.log" "$ROOT/company-os" --bogus 2>&1)"
+option_status=$?
+set -e
+[[ "$option_status" == "2" && "$option_output" == $'company-os failed: unknown option --bogus\nlog: '"$fixture/option.log" ]] || {
+  printf 'unknown launcher option did not use the failure/log contract (%s): %s\n' "$option_status" "$option_output" >&2
+  exit 1
+}
+
+# The operator CLI never hands a verb back to the launcher (no loop).
+set +e
+COMPANY_OS_FROM_CLI=1 "$ROOT/company-os" unknown >/dev/null 2>&1
+loop_status=$?
+set -e
+[[ "$loop_status" == "2" ]] || {
+  printf 'a verb handed back from the operator CLI must fail, got %s\n' "$loop_status" >&2
+  exit 1
+}
+
+# `stack status` is the canonical spelling of the frozen `status` contract.
+set +e
+stack_output="$(HSM_AGENTCHAT_STACK_LOG="$fixture/stack.log" HSM_COMPANY_CONSOLE_PORT=45502 HSM_CONSOLE_PORT=45501 "$ROOT/company-os" stack status 2>&1)"
+stack_status=$?
+legacy_output="$(HSM_AGENTCHAT_STACK_LOG="$fixture/stack.log" HSM_COMPANY_CONSOLE_PORT=45502 HSM_CONSOLE_PORT=45501 "$ROOT/company-os" status 2>&1)"
+legacy_status=$?
+set -e
+[[ "$stack_status" == "$legacy_status" && "$stack_output" == "$legacy_output" ]] || {
+  printf 'stack status and status must be the same command (%s/%s): %s | %s\n' "$stack_status" "$legacy_status" "$stack_output" "$legacy_output" >&2
   exit 1
 }
 

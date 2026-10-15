@@ -139,7 +139,6 @@
         "kuramoto",
         "stigmergic_policy",
         "meta_graph",
-        "world_controller",
         "world_guardrails",
         "property_graph",
         "query_engine",
@@ -184,7 +183,7 @@
     }
   ],
   "legacy_binaries": {
-    "ungated_baseline": 31,
+    "ungated_baseline": 26,
     "note": "Every [[bin]] outside canonical_binaries without required-features. Ratchet only: a legacy binary may gain a feature gate or be retired, never the reverse. hsm_console is the only supported server. Gated so far: personal_agent, hyper-stigmergy, hypergraphd, conductord, integration_test, tui_codex_demo, hsm_gepa (feature-specific), and the eight research/demo/historical-runtime binaries behind `research-tools` (batch_experiment, hsm-autoreason, hsm-business-pack, hsm-council-demo, deep_test, investigate, agentd, teamd). Eval and operator binaries stay ungated because scripts, docs, and CI invoke them by name."
   }
 }

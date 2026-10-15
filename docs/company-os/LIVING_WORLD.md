@@ -1,8 +1,10 @@
 # Living world: the product builds the product from the product
 
-Status: implemented on branch `feat/living-world` (2026-10-08). Kernel tested;
-host routes, ledger and tools wired; see [Verification](#verification) for what
-ran and what did not.
+Status (2026-10-15): on `main` behind the `living-world` Cargo feature, which
+`full` includes. Kernel, host routes, ledger, standing grants, agent and MCP
+tools, the Console page and the repair flywheel are built; see
+[Verification](#verification). No live end-to-end repair cycle has been
+recorded (`artifacts/world-repair/VERIFICATION.md`).
 
 ## Principle
 
@@ -35,6 +37,28 @@ you ── "add a function that does this" ──▶ model (outside the world)
                                      results guide the model's next step
 accepted definitions + data stay in the world; ordinary calls need no inference
 ```
+
+## Living world or application kernel?
+
+Company OS has two application kernels. They share no storage, grants or
+approvals, so build one application in one of them, not split across both.
+
+| | Living world | JSON application kernel |
+|---|---|---|
+| Doc | [LIVING_WORLD.md](LIVING_WORLD.md) | [EMBEDDED_APPLICATION_KERNEL.md](EMBEDDED_APPLICATION_KERNEL.md) |
+| What you build | Named functions in a small checked Lisp, with worked examples, over per-company key/value state | A JSON program: typed models, records, bounded expression functions with outcome checks, form/table/dashboard screens |
+| Who makes it live | A person: an owner or admin accepts each definition. A state-writing proposal written by a person needs a second person. An agent can only propose. | The agent installs a validated program under the host's capability token; a candidate whose checks fail is refused |
+| Later calls | Standing grants per agent, bound to definition versions, state-key scope, expiry and budgets; otherwise one exact approval | The extension capability token (`state:read` / `state:write`) and the MCP mutation phases |
+| Failures | Every failed call is on the ledger and can open a repair episode (Beads, human-accepted candidate, verification) | The install is refused; recover with a checkpoint, restore or rollback |
+| People use it at | `/workspace/world` | `/workspace/applications` |
+| Agent tools | `company_os_world_*` (MCP), `company_world_*` (runs) | `company_os_application`, `company_os_application_inspect` |
+
+Choose the **living world** for a business rule or calculation that people
+must review before it runs, that agents and people will call again, and whose
+failures should be tracked and repaired. Choose the **application kernel**
+for a record-keeping application with its own screens that an agent iterates
+on quickly. Neither kernel has network, file or other external I/O: sending,
+paying or writing elsewhere goes through governed connectors.
 
 ## Pieces
 
@@ -143,6 +167,8 @@ node scripts/company-os-mutation-receipt-coverage.mjs --check    # receipts
 npm --prefix web/company-console run test:world                  # Console data layer
 ```
 
+Host tests: `tests/world_grants_http.rs` (`#![cfg(feature = "living-world")]`;
+standing grants, Pi admission and runtime, repairs in `tests/world_grants_http/`).
 The MCP client tests live in `services/company-os-mcp-server/src/client.test.ts`.
 Route existence is in `tests/company_os_routes.rs`; admission classification in
 `http_ops.rs` (`living_world_routes_use_tools_scope_and_the_human_lane_for_decisions`).

@@ -1051,6 +1051,7 @@ impl Dispatcher {
 pub struct ProcessExecutor {
     repository_root: PathBuf,
     cargo_program: String,
+    target_dir: PathBuf,
 }
 
 #[derive(Debug)]
@@ -1130,10 +1131,113 @@ fn executable_from_cargo_messages(messages: &[u8], manifest: &Path) -> Result<Pa
 
 impl ProcessExecutor {
     pub fn new(repository_root: impl Into<PathBuf>) -> Self {
+        let repository_root = repository_root.into();
+        let target_dir = env::var_os("CARGO_TARGET_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .map(|dir| {
+                if dir.is_absolute() {
+                    dir
+                } else {
+                    repository_root.join(dir)
+                }
+            })
+            .unwrap_or_else(|| repository_root.join("target"));
         Self {
-            repository_root: repository_root.into(),
+            repository_root,
             cargo_program: std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),
+            target_dir,
         }
+    }
+
+    /// Where a successful build recorded `manifest`'s binary.
+    fn executable_record(&self, manifest: &Path) -> PathBuf {
+        let digest = Sha256::digest(manifest.as_os_str().as_encoded_bytes());
+        self.target_dir
+            .join("company-os-prepared")
+            .join(format!("{digest:x}"))
+    }
+
+    fn remember_executable(&self, manifest: &Path, program: &Path) {
+        let record = self.executable_record(manifest);
+        let Some(parent) = record.parent() else {
+            return;
+        };
+        let staged = parent.join(format!(".{}", Uuid::new_v4()));
+        let written = fs::create_dir_all(parent)
+            .and_then(|()| fs::write(&staged, program.as_os_str().as_encoded_bytes()))
+            .and_then(|()| fs::rename(&staged, &record));
+        if written.is_err() {
+            let _ = fs::remove_file(&staged);
+        }
+    }
+
+    /// The binary the last successful build produced for `manifest`, when it
+    /// is newer than every input Cargo recorded for it (its dep-info: sources,
+    /// build-script inputs, the migrations tree) plus the workspace lockfile,
+    /// the manifests of the path crates it read, and the Cargo config.
+    ///
+    /// Every provider turn launches several typed commands. A no-op `cargo
+    /// build` still fingerprints the whole graph and queues on the shared
+    /// package-cache lock behind any other build on the host, which pushed
+    /// agent startup past its handshake timeout. Anything missing, newer, or
+    /// unreadable returns `None` and falls through to Cargo, which stays the
+    /// authority on what a rebuild needs.
+    fn fresh_executable(&self, manifest: &Path) -> Option<PathBuf> {
+        if env::var_os("HSM_VERIFIED_MIGRATION_MANIFEST").is_some() {
+            return None;
+        }
+        // Resolved, so a link cannot lead the runner outside the build cache.
+        let program = PathBuf::from(fs::read_to_string(self.executable_record(manifest)).ok()?)
+            .canonicalize()
+            .ok()?;
+        if !program.starts_with(self.target_dir.canonicalize().ok()?) {
+            return None;
+        }
+        let binary = fs::metadata(&program).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if binary.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+        }
+        if !binary.is_file() {
+            return None;
+        }
+        let built = binary.modified().ok()?;
+        let mut depinfo = program.clone().into_os_string();
+        depinfo.push(".d");
+        let depinfo = fs::read_to_string(depinfo).ok()?;
+        // Escaped spaces would need Make-style unquoting; let Cargo decide.
+        if depinfo.contains('\\') {
+            return None;
+        }
+        let (_, recorded) = depinfo.split_once(':')?;
+        let mut inputs: Vec<PathBuf> = recorded.split_whitespace().map(PathBuf::from).collect();
+        if inputs.is_empty() {
+            return None;
+        }
+        let root = self.repository_root.canonicalize().ok()?;
+        let crates = root.join("crates");
+        let manifests: Vec<PathBuf> = inputs
+            .iter()
+            .filter_map(|input| input.strip_prefix(&crates).ok()?.components().next())
+            .map(|name| crates.join(name).join("Cargo.toml"))
+            .collect();
+        inputs.extend(manifests);
+        inputs.push(root.join("Cargo.toml"));
+        inputs.push(root.join("Cargo.lock"));
+        let config = root.join(".cargo").join("config.toml");
+        if config.exists() {
+            inputs.push(config);
+        }
+        for input in &inputs {
+            if fs::metadata(input).ok()?.modified().ok()? > built {
+                return None;
+            }
+        }
+        Some(program)
     }
 
     fn manifest_for(&self, typed_target: &Path) -> Result<PathBuf> {
@@ -1166,6 +1270,13 @@ impl CommandExecutor for ProcessExecutor {
     fn prepare(&self, target: &CommandTarget, timeout: Duration) -> Result<PreparedCommand> {
         require_supported_process_platform()?;
         let manifest = self.manifest_for(&target.typed_target)?;
+        if let Some(program) = self.fresh_executable(&manifest) {
+            return Ok(PreparedCommand {
+                program,
+                argv: target.argv.clone(),
+                stdio: target.stdio,
+            });
+        }
         let mut command = Command::new(&self.cargo_program);
         command
             .arg("build")
@@ -1186,6 +1297,7 @@ impl CommandExecutor for ProcessExecutor {
             );
         }
         let program = executable_from_cargo_messages(&build.stdout, &manifest)?;
+        self.remember_executable(&manifest, &program);
         Ok(PreparedCommand {
             program,
             argv: target.argv.clone(),
@@ -1834,6 +1946,147 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A workspace with one path crate, its built binary and dep-info, and a
+    /// stand-in `cargo` that reports that binary and counts its runs.
+    #[cfg(unix)]
+    struct FastPathWorkspace {
+        root: PathBuf,
+        binary: PathBuf,
+        source: PathBuf,
+        calls: PathBuf,
+        executor: ProcessExecutor,
+    }
+
+    #[cfg(unix)]
+    impl FastPathWorkspace {
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let root =
+                std::env::temp_dir().join(format!("hsm-runner-fast-path-{}", Uuid::new_v4()));
+            fs::create_dir_all(&root).unwrap();
+            let root = root.canonicalize().unwrap();
+            let source = root.join("crates/tool/src/main.rs");
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+            fs::write(root.join("Cargo.lock"), "").unwrap();
+            fs::write(root.join("crates/tool/Cargo.toml"), "[package]\n").unwrap();
+            fs::write(&source, "fn main() {}\n").unwrap();
+            let binary = root.join("target/debug/tool");
+            fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            fs::write(&binary, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(
+                root.join("target/debug/tool.d"),
+                format!("{}: {}\n", binary.display(), source.display()),
+            )
+            .unwrap();
+            let calls = root.join("cargo-calls");
+            let cargo = root.join("fake-cargo");
+            let artifact = json!({
+                "reason": "compiler-artifact",
+                "manifest_path": root.join("crates/tool/Cargo.toml"),
+                "executable": binary,
+                "target": {"kind": ["bin"]},
+            });
+            fs::write(
+                &cargo,
+                format!(
+                    "#!/bin/sh\necho run >> '{}'\necho '{artifact}'\n",
+                    calls.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+            let workspace = Self {
+                executor: ProcessExecutor {
+                    repository_root: root.clone(),
+                    cargo_program: cargo.display().to_string(),
+                    target_dir: root.join("target"),
+                },
+                root,
+                binary,
+                source,
+                calls,
+            };
+            // Inputs predate the binary, as after a real build.
+            workspace.age(&workspace.binary, 0);
+            for input in ["Cargo.toml", "Cargo.lock", "crates/tool/Cargo.toml"] {
+                workspace.age(&workspace.root.join(input), 60);
+            }
+            workspace.age(&workspace.source, 60);
+            workspace
+        }
+
+        fn age(&self, path: &Path, seconds: u64) {
+            let when = std::time::SystemTime::now() - Duration::from_secs(seconds + 60);
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+
+        fn prepare(&self) -> PathBuf {
+            let target = CommandTarget {
+                typed_target: PathBuf::from("crates/tool/src/main.rs"),
+                argv: Vec::new(),
+                stdio: StdioMode::Captured,
+            };
+            self.executor
+                .prepare(&target, Duration::from_secs(10))
+                .expect("prepare")
+                .program
+        }
+
+        fn cargo_runs(&self) -> usize {
+            fs::read_to_string(&self.calls)
+                .map(|calls| calls.lines().count())
+                .unwrap_or(0)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FastPathWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_typed_target_starts_without_cargo() {
+        let workspace = FastPathWorkspace::new();
+        assert_eq!(workspace.prepare(), workspace.binary);
+        assert_eq!(workspace.cargo_runs(), 1, "the first launch builds");
+        assert_eq!(workspace.prepare(), workspace.binary);
+        assert_eq!(
+            workspace.cargo_runs(),
+            1,
+            "an unchanged target must not wait on cargo again"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_input_sends_the_typed_target_back_to_cargo() {
+        let workspace = FastPathWorkspace::new();
+        workspace.prepare();
+        fs::write(&workspace.source, "fn main() { println!(); }\n").unwrap();
+        workspace.prepare();
+        assert_eq!(workspace.cargo_runs(), 2, "an edited source rebuilds");
+
+        workspace.age(&workspace.source, 60);
+        fs::write(workspace.root.join("Cargo.lock"), "# bumped\n").unwrap();
+        workspace.prepare();
+        assert_eq!(workspace.cargo_runs(), 3, "a lockfile change rebuilds");
+
+        workspace.age(&workspace.root.join("Cargo.lock"), 60);
+        fs::remove_file(workspace.root.join("target/debug/tool.d")).unwrap();
+        workspace.prepare();
+        assert_eq!(workspace.cargo_runs(), 4, "missing dep-info rebuilds");
+    }
 
     // Run only inside the owned subprocess below, whose host output pipes
     // remain intentionally undrained until after the execution deadline.

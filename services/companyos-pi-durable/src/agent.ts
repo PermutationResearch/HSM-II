@@ -23,7 +23,7 @@ import {
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { ApprovalContinuation, type CallContext } from "./approval-continuation.ts";
 import { agentToken, botIdentity, botKey, parseWake, verifyWake, type BotIdentity, type BotWake } from "./bot-identity.ts";
-import { CompanyOsPlane, GovernanceError, sha256Digest, validateRunBinding } from "./company-os.ts";
+import { CompanyOsPlane, GovernanceError, grantAccess, sha256Digest, TOOLS_SCOPE, validateRunBinding } from "./company-os.ts";
 import { DurableObjectSqliteDatabase } from "./do-sqlite.ts";
 import { createModelPlane, type ModelPlane, summarizerFor } from "./models.ts";
 import { pump } from "./optchat/compactor.ts";
@@ -53,14 +53,36 @@ export function viewDoc(name: string): string {
   ].join("\n");
 }
 
-export const GOVERNANCE_DOC = [
-  "Company OS is your tool and governance plane. Company OS tools act for a company under a signed run grant; every call is authorized and receipted by Company OS. When a call needs a human approval, that call has not executed; earlier completed calls retain their receipts. Tell the person what is waiting, and call the same tool again with the same arguments after they approve. Never claim an effect that a tool result does not show.",
-  "",
-  "You may propose changes to your own instructions and extension tools with self_update_propose. A proposal does nothing until a human approves it in Company OS and an operator activates it; extension code runs in a sandbox with no network and no secrets.",
-  "",
+const GOVERNANCE_BASE =
+  "Company OS is your tool and governance plane. Company OS tools act for a company under a signed run grant; every call is authorized and receipted by Company OS. When a call needs a human approval, that call has not executed; earlier completed calls retain their receipts. Tell the person what is waiting, and call the same tool again with the same arguments after they approve. Never claim an effect that a tool result does not show.";
+const GOVERNANCE_SELF_UPDATE =
+  "You may propose changes to your own instructions and extension tools with self_update_propose. A proposal does nothing until a human approves it in Company OS and an operator activates it; extension code runs in a sandbox with no network and no secrets.";
+const GOVERNANCE_WORLD = [
   "Repair work is coordinated by Company OS and arrives only through an admitted run. Remembered acceptance and verification can become stale: fetch the current world and repair episode authority before mutation. Observing a failure never authorizes another repair turn.",
   "The company has a living world: small checked function definitions and the data they keep. world_inspect shows what exists; world_history shows one definition's versions and events; world_propose proposes one definition with worked examples; world_call runs an accepted definition with no model involved. Before you propose anything, read the language guide: call world_inspect with include_guide set to true. A proposal that fails its checks comes back as a result listing the issues: fix them and propose again. You can never accept a definition: only a person can, in Company OS. A proposed definition does nothing until then, so say it is waiting for a person rather than claiming it works. To repair a failed call, use world_history to find the failure, then propose with repairs_version_id and repair_of_error {event_id, error, args}, with the failing arguments as an example whose expected result is the correct one.",
 ].join("\n");
+
+/** The governance section, describing only the tool families this turn offers. */
+export function governanceDoc(offers: { readonly selfUpdate: boolean; readonly world: boolean }): string {
+  return [GOVERNANCE_BASE, ...(offers.selfUpdate ? ["", GOVERNANCE_SELF_UPDATE] : []), ...(offers.world ? ["", GOVERNANCE_WORLD] : [])].join("\n");
+}
+
+export const GOVERNANCE_DOC = governanceDoc({ selfUpdate: true, world: true });
+
+/**
+ * Risk each Company OS tool declares when it authorizes. The host compares it
+ * with the grant's risk ceiling, so the tool list and the calls use one table.
+ */
+const COMPANY_TOOL_RISK = {
+  company_os_discover_tools: 0,
+  company_os_describe_tool: 0,
+  company_os_call_tool: 0.7,
+  company_os_world_inspect: 0,
+  company_os_world_history: 0,
+  company_os_world_propose: 0.5,
+  company_os_world_call: 0.5,
+} as const;
+type CompanyToolName = keyof typeof COMPANY_TOOL_RISK;
 
 class WorldCallApproval extends GovernanceError {
   constructor(readonly approvalRequestId: string, readonly rejected: boolean) {
@@ -334,7 +356,7 @@ export class PiAgent extends DurableObject<Env> {
       description: "Discover Company OS catalog tools for the bound company. Use before company_os_describe_tool and company_os_call_tool.",
       parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 500 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) }),
       execute: async (args) =>
-        this.companyTool("company_os_discover_tools", args, 0, (companyId) => ({
+        this.companyTool("company_os_discover_tools", args, COMPANY_TOOL_RISK.company_os_discover_tools, (companyId) => ({
           method: "POST",
           path: `/api/company/companies/${companyId}/tools/discover`,
           body: { query: args.query, limit: args.limit },
@@ -345,7 +367,7 @@ export class PiAgent extends DurableObject<Env> {
       description: "Describe one Company OS catalog tool. Call after discover and before call.",
       parameters: Type.Object({ tool_key: Type.String({ minLength: 1, maxLength: 200 }) }),
       execute: async (args) =>
-        this.companyTool("company_os_describe_tool", args, 0, (companyId) => ({
+        this.companyTool("company_os_describe_tool", args, COMPANY_TOOL_RISK.company_os_describe_tool, (companyId) => ({
           method: "GET",
           path: `/api/company/companies/${companyId}/tools/${encodeURIComponent(args.tool_key)}/describe`,
         })),
@@ -362,7 +384,7 @@ export class PiAgent extends DurableObject<Env> {
         dry_run: Type.Optional(Type.Boolean()),
       }),
       execute: async (args) =>
-        this.companyTool("company_os_call_tool", args, 0.7, (companyId) => ({
+        this.companyTool("company_os_call_tool", args, COMPANY_TOOL_RISK.company_os_call_tool, (companyId) => ({
           method: "POST",
           path: `/api/company/companies/${companyId}/tools/${encodeURIComponent(args.tool_key)}/call`,
           body: {
@@ -409,7 +431,7 @@ export class PiAgent extends DurableObject<Env> {
         "Inspect the company's living world: its accepted definitions, proposals waiting for a person, and saved state. Set include_guide to true to also get the language guide: read it before you propose a definition.",
       parameters: Type.Object({ include_guide: Type.Optional(Type.Boolean()) }),
       execute: async (args) =>
-        this.companyTool("company_os_world_inspect", args, 0, (companyId) => ({
+        this.companyTool("company_os_world_inspect", args, COMPANY_TOOL_RISK.company_os_world_inspect, (companyId) => ({
           world: { method: "GET", path: world(companyId) },
           ...(args.include_guide ? { guide: { method: "GET" as const, path: `${world(companyId)}/guide` } } : {}),
         })),
@@ -421,7 +443,7 @@ export class PiAgent extends DurableObject<Env> {
       parameters: Type.Object({ name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })), repair_episode_id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })) }),
       execute: async (args) => {
         if (!!args.name === !!args.repair_episode_id) return textResult("Give either name or repair_episode_id, exactly one. No request executed.", true);
-        return this.companyTool("company_os_world_history", args, 0, (companyId): RouteRequest => {
+        return this.companyTool("company_os_world_history", args, COMPANY_TOOL_RISK.company_os_world_history, (companyId): RouteRequest => {
           if (args.repair_episode_id) return { context: { method: "GET", path: `${world(companyId)}/repairs/${encodeURIComponent(args.repair_episode_id)}/context` } };
           const name = encodeURIComponent(args.name!);
           const limit = Math.min(Math.max(Math.trunc(args.limit ?? 20), 1), 200);
@@ -449,7 +471,7 @@ export class PiAgent extends DurableObject<Env> {
         this.companyTool(
           "company_os_world_propose",
           args,
-          0.5,
+          COMPANY_TOOL_RISK.company_os_world_propose,
           (companyId) => ({
             method: "POST",
             path: `${world(companyId)}/definitions`,
@@ -478,7 +500,7 @@ export class PiAgent extends DurableObject<Env> {
         const hasName = typeof args.name === "string" && args.name.trim() !== "";
         const hasExpression = typeof args.expression === "string" && args.expression.trim() !== "";
         if (hasName === hasExpression) return textResult("Give either a definition name (with args) or an expression, not both. That call did not execute; earlier completed calls retain their receipts.", true);
-        return this.companyTool("company_os_world_call", args, 0.5, (companyId) => ({
+        return this.companyTool("company_os_world_call", args, COMPANY_TOOL_RISK.company_os_world_call, (companyId) => ({
           method: "POST",
           path: `${world(companyId)}/calls`,
           body: { ...(hasName ? { name: args.name, args: args.args ?? [] } : { expression: args.expression }),
@@ -486,13 +508,26 @@ export class PiAgent extends DurableObject<Env> {
         }));
       },
     });
+    const company: [CompanyToolName, unknown][] = [
+      ["company_os_discover_tools", discover],
+      ["company_os_describe_tool", describe],
+      ["company_os_call_tool", call],
+      ["company_os_world_inspect", worldInspect],
+      ["company_os_world_history", worldHistory],
+      ["company_os_world_propose", worldPropose],
+      ["company_os_world_call", worldCall],
+    ];
+    const offered = company.filter(([name]) => this.offersCompanyTool(name));
+    // A bot's approved version could never be activated: activation is an
+    // operator route on the legacy name namespace, which cannot address a bot.
+    const selfUpdate = !this.meta("bot_identity");
     return defineExtension({
       name: "core",
       sections: [
         section("optchat", () => viewDoc(this.displayName())),
-        section("governance", () => GOVERNANCE_DOC),
+        section("governance", () => governanceDoc({ selfUpdate, world: offered.some(([name]) => name.startsWith("company_os_world_")) })),
       ],
-      tools: [zoom, date, discover, describe, call, propose, status, worldInspect, worldHistory, worldPropose, worldCall],
+      tools: [zoom, date, ...offered.map(([, tool]) => tool), ...(selfUpdate ? [propose, status] : [])] as ToolRegistration[],
       hooks: [
         hook(GenerationTask, {
           beforeRequest: (request) => ({ messages: this.withView(request.messages) }),
@@ -519,6 +554,23 @@ export class PiAgent extends DurableObject<Env> {
       sections: version.prompt ? [section("self_instructions", () => version.prompt)] : [],
       tools,
     });
+  }
+
+  /**
+   * Whether the model is offered a Company OS tool. With no grant bound every
+   * tool is offered and answers that Company OS is not connected. With a grant,
+   * a tool is offered only when the host could admit its route call, possibly
+   * after a human's one-shot approval; an undecodable grant offers none.
+   */
+  private offersCompanyTool(name: CompanyToolName): boolean {
+    if (!this.companyOs.configured || !this.companyOs.binding()) return true;
+    const grant = this.companyOs.grant();
+    return grant !== undefined && grantAccess(grant, name, COMPANY_TOOL_RISK[name]) !== "none";
+  }
+
+  /** Refresh the core tools so the next turn sees exactly what the current grant admits. */
+  private refreshCoreTools(runtime: Runtime): void {
+    runtime.registry.install(this.coreExtension());
   }
 
   private async reloadSelf(): Promise<void> {
@@ -555,9 +607,19 @@ export class PiAgent extends DurableObject<Env> {
     risk: number,
     request: (companyId: string) => RouteRequest,
     resultStatuses: readonly number[] = [],
+    askHuman = true,
   ): Promise<CompanyOutcome> {
     const binding = this.companyOs.binding();
     if (!this.companyOs.configured || !binding) return { status: "unbound" };
+    // Refuse locally what the host would refuse at the route even after a
+    // person approved it, so no one is asked to approve a call that cannot run.
+    const grant = this.companyOs.grant();
+    if (!grant) return { status: "refused", reason: "this run's grant could not be read" };
+    const access = grantAccess(grant, toolName, risk);
+    if (access === "none") {
+      return { status: "refused", reason: `this run's grant does not admit ${toolName}${grant.scopes.has(TOOLS_SCOPE) ? "" : ` (it lacks the ${TOOLS_SCOPE} scope)`}` };
+    }
+    if (access === "approval_only" && !askHuman) return { status: "refused", reason: `${toolName} is outside this run's signed tool ceiling` };
     const asked = request(binding.company_id);
     const calls: Record<string, RouteCall> = isRouteCall(asked) ? { only: asked } : asked;
     const outcome = await this.companyOs.governed(
@@ -793,10 +855,11 @@ export class PiAgent extends DurableObject<Env> {
     try {
       for (let page = 0; page < 20; page++) {
         const after = Number(this.meta("world_projection_cursor") ?? "0");
-        const outcome = await this.companyCall("company_os_world_history", { steward: "projection", after, limit: WORLD_EVENTS_LIMIT }, 0, (companyId) => ({
+        // The observer never asks a person to approve a read (askHuman false).
+        const outcome = await this.companyCall("company_os_world_history", { steward: "projection", after, limit: WORLD_EVENTS_LIMIT }, COMPANY_TOOL_RISK.company_os_world_history, (companyId) => ({
           method: "GET",
           path: `/api/company/companies/${companyId}/world/projection?after=${after}&limit=${WORLD_EVENTS_LIMIT}`,
-        }));
+        }), [], false);
         if (outcome.status === "approval") { sweep = { ...sweep, status: "approval_required", reason: `approval_request_id ${outcome.approvalRequestId}` }; break; }
         if (outcome.status === "refused" || outcome.status === "unbound") { sweep = { ...sweep, status: "refused", reason: outcome.status === "refused" ? outcome.reason : "unbound" }; break; }
         const body = outcome.value as { entries?: Array<WorldEvent & { sequence: number }>; cursor?: number; has_more?: boolean; gap?: boolean } | null;
@@ -925,7 +988,9 @@ export class PiAgent extends DurableObject<Env> {
     try {
       // The view is rendered before the new messages enter the log.
       this.setMeta("turn_view", this.memory.render());
-      // Each turn starts fresh: a reset heads the context, then the input.
+      // Each turn starts fresh: a reset heads the context, then the input,
+      // with exactly the tools the currently bound grant admits.
+      this.refreshCoreTools(runtime);
       await runtime.root.reset(undefined, BACKGROUND_CONTEXT);
       submission = await runtime.root.submit(
         { type: "input", content: queued.map((row) => row.text).join("\n\n"), requestId: `turn:${last.request_id}` },

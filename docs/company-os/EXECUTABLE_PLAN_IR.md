@@ -187,6 +187,43 @@ new graph is orchestration above that seam, not a competing effect ledger.
   receipt.
 - A failed or missing receipt is not inferred from repository state.
 
+### Step retry
+
+A `call` leaf may declare `retry` (`maxAttempts` 1–10, `initialBackoffMs` ≤
+`maxBackoffMs` ≤ 60 000, integer `backoffMultiplier` 1–10, optional
+`retryable` subset of `transient | rate_limited | timeout`). The runtime
+evaluates it as `company_os_core::step_policy::RetryPolicy`: the first retry
+waits `initialBackoffMs`, each later one multiplies, capped at `maxBackoffMs`.
+An absent `retry` serializes away, so existing plan digests do not change.
+
+- Each attempt of a retrying leaf is its own effect. Its invocation key is
+  `plan_attempt_invocation_key(occurrenceKey, attempt)` and its `CompanyOp`
+  identity is derived from that key, so a retry never replays the failed
+  operation's identity at the host seam.
+- Only a receipt that settled as `failed`, which the adapter classifies as
+  retryable through `ExecutablePlanEffectExecutor::classify_company_op_failure`,
+  is retried. The default classification is `permanent`. An adapter error
+  with no receipt, `reconciliation_required`, and `verification_failed` may
+  mean the effect landed, and they are never retried. A started attempt with
+  no settled evidence is still reconciliation-required.
+- A retried attempt commits its result, its evidence, and one
+  `executable_plan_step_retry_scheduled` event in one transaction. That event
+  records the attempt, ceiling, failure class, backoff, and `notBefore`. It is
+  the durable attempt count: a resumed run continues from the latest record
+  and waits until its `notBefore`, so a crash neither resets nor double-counts
+  attempts.
+- The final attempt, success or give-up, settles under the occurrence key.
+  The replay fold drops a failed attempt from the frontier only when a retry
+  record names its exact evidence, under a policy the sealed plan declares,
+  in attempt order, below the ceiling, for a declared class. Otherwise the
+  failed receipt still fails the run.
+- The scheduler waits between attempts while holding the run lock. This is
+  why the bounds stay small. There is no spend-budget input yet.
+
+Workspace-effect leaves do not retry. Their non-published outcomes are
+refusals or reconciliation states.
+
+### Suspension
 ### Suspension
 
 At `suspend`, the executor persists a cursor containing the plan digest, input
