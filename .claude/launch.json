@@ -100,6 +100,15 @@
       "port": 3051,
       "autoPort": false,
       "url": "http://127.0.0.1:3051"
+    },
+    {
+      "name": "slopacc-cloud",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/video-studio/cloud && exec npx --no-install wrangler dev --port 8787 --ip 127.0.0.1"
+      ],
+      "port": 8787
     }
   ]
 }

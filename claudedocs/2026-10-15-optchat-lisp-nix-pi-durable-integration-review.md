@@ -166,6 +166,25 @@ The green JS/TS suites do not cover findings 1–3 or 6–7. Their fake host ret
 1. **Pi Durable ↔ grant contract** (findings 1–3). It is small and security-relevant, and the Worker is useless for normal tasks without it.
 2. **OptChat unification** (findings 6–9). Use the parked design plus a shared golden fixture, and fix the contract file and `CHAT_MEMORY.md`.
 3. **Agent guidance and docs truth pass** (findings 4, 15): a decision table for world vs application kernel, and status refreshes.
-4. **Decision needed: memory bridge** (finding 10). Should OptChat nodes, Pi Durable summaries and world events feed `company_memory_entries`, search and `intelligence_signals`? Through a governed append, or a promotion step?
+4. **Decided 2026-10-15: memory bridge** (finding 10). Should OptChat nodes, Pi Durable summaries and world events feed `company_memory_entries`, search and `intelligence_signals`? Through a governed append, or a promotion step?
 5. **Decision needed: the HSM-II file world** (finding 13). Make it per-company and ledger-backed, or disable it in the Company OS path. Then amend `operating-loop.md`.
 6. **Nix**: adopt the flake in hooks and CI, or add `rust-toolchain.toml`, `.nvmrc` and `engines` and keep Nix optional.
+
+## Decision: memory bridge (2026-10-15)
+
+Project company-relevant **outcomes** into company memory, search and signals. Do not feed them raw traces.
+
+| Source | Rule |
+|---|---|
+| OptChat summaries | Stay runtime memory. At most, project a short "what changed for the company" slice, attributed to the run and its principal. Never copy the tree. |
+| Pi Durable history | Same. Company OS already holds the run receipt and the receipts of its effects. |
+| World events | Become a company event (receipted, principal-attributed) only when they change company state. |
+
+Signals must be actionable: "task failed for reason X" or "approval pending".
+
+State on `origin/main`:
+- Already true: world mutations write governed receipts (`world_http.rs` → `record_governed_receipt_tx`).
+- Gaps:
+  - `persist_signals` has no caller.
+  - The intelligence snapshot reads no world or run outcomes.
+  - No run-outcome projection into memory exists.
