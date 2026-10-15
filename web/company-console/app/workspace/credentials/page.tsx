@@ -10,6 +10,7 @@ import { CompanyConnectorIntegrationsPanel } from "@/app/components/workspace/Co
 import { CompanyIntegrationDiscoveryPanel } from "@/app/components/workspace/CompanyIntegrationDiscoveryPanel";
 import { PluginConnectorConfigPanel } from "@/app/components/workspace/PluginConnectorConfigPanel";
 import { ExecutorCatalogPanel } from "@/app/components/workspace/ExecutorCatalogPanel";
+import { McpRegistryTrustPanel } from "@/app/components/workspace/McpRegistryTrustPanel";
 import { useCompanyCredentials } from "@/app/lib/hsm-queries";
 
 export default function WorkspaceCredentialsPage() {
@@ -25,7 +26,7 @@ function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId
   const searchParams = useSearchParams();
   const focusConnector = searchParams.get("connector")?.trim() || undefined;
   const requestedTab = searchParams.get("tab");
-  const initialTab = ["secrets", "integrations", "executor", "discovery", "plugins"].includes(requestedTab ?? "")
+  const initialTab = ["secrets", "integrations", "mcp", "executor", "discovery", "plugins"].includes(requestedTab ?? "")
     ? requestedTab ?? "secrets"
     : "secrets";
   const { data: credentials = [], isLoading, error } = useCompanyCredentials(apiBase, companyId);
@@ -57,6 +58,7 @@ function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId
         <TabsList className="mb-4">
           <TabsTrigger value="secrets">API secrets</TabsTrigger>
           <TabsTrigger value="integrations">Accounts &amp; automations</TabsTrigger>
+          <TabsTrigger value="mcp">MCP servers</TabsTrigger>
           <TabsTrigger value="executor">Executor catalog</TabsTrigger>
           <TabsTrigger value="discovery">Discovery</TabsTrigger>
           <TabsTrigger value="plugins">Plugin config</TabsTrigger>
@@ -74,6 +76,9 @@ function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId
             companyId={companyId}
             focusConnector={focusConnector}
           />
+        </TabsContent>
+        <TabsContent value="mcp">
+          <McpRegistryTrustPanel apiBase={apiBase} companyId={companyId} />
         </TabsContent>
         <TabsContent value="executor">
           <ExecutorCatalogPanel apiBase={apiBase} />
