@@ -4774,55 +4774,72 @@ async fn note_native_worker_reclaim_refusal(
 /// default (`None`) skipped the reviewer entirely.
 const UNATTENDED_REVIEW_ITERATIONS: u8 = 1;
 
-/// Dispatch newly eligible unattended work through the canonical native
-/// execute-worker lane. This creates a renewable lease, stable run/session,
-/// generation-fenced receipts, and the private recovery journal. Historical
-/// `hsm_auto` rows remain reconciled above, but no new row is created here.
-async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleState) {
-    let dispatch_cap = std::env::var("HSM_FRONTIER_MAX_DISPATCH")
+/// How many tasks one scheduler tick may dispatch (`HSM_FRONTIER_MAX_DISPATCH`,
+/// 0..=32, default 3). Zero turns automatic dispatch off.
+pub(crate) fn auto_dispatch_cap() -> i64 {
+    std::env::var("HSM_FRONTIER_MAX_DISPATCH")
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .map(|value| value.clamp(0, 32))
-        .unwrap_or(3);
-    if dispatch_cap == 0 {
-        return;
-    }
-    let max_attempts = std::env::var("HSM_TASK_MAX_ATTEMPTS")
+        .unwrap_or(3)
+}
+
+/// Failed runs after which a task stops being re-dispatched
+/// (`HSM_TASK_MAX_ATTEMPTS`, 1..=20, default 3).
+pub(crate) fn auto_dispatch_max_attempts() -> i64 {
+    std::env::var("HSM_TASK_MAX_ATTEMPTS")
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .map(|value| value.clamp(1, 20))
-        .unwrap_or(3);
-    let sql = format!(
-        // Fair share: rank eligible tasks within each company, then fill the
-        // global batch round-robin by that rank. A single company's
-        // high-priority backlog can no longer take every slot on every tick.
-        r#"WITH eligible AS (
-           SELECT t.id AS task_id,
-                  t.company_id,
-                  assignment.actor,
-                  t.priority,
-                  t.updated_at,
-                  row_number() OVER (
-                    PARTITION BY t.company_id
-                    ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
-                  ) AS company_rank
-           FROM tasks t
-           CROSS JOIN LATERAL (
+        .unwrap_or(3)
+}
+
+/// Whether this server is configured to dispatch unattended work at all: the
+/// automation worker runs and a tick may dispatch at least one task.
+pub(crate) fn auto_dispatch_configured() -> bool {
+    optional_worker_enabled("HSM_AUTOMATION_WORKER") && auto_dispatch_cap() > 0
+}
+
+// The automatic dispatcher's eligibility predicates, shared with readiness
+// reports (a Zeron group turn says whether its tasks will be picked up) so the
+// two cannot drift. Each expects the scheduler's aliases: `t` is the `tasks`
+// row and `assignment.actor` comes from `AUTO_DISPATCH_ASSIGNMENT_SQL`.
+
+/// The task's assignee: its checkout, else its owner persona.
+pub(crate) const AUTO_DISPATCH_ASSIGNMENT_SQL: &str = r#"CROSS JOIN LATERAL (
              SELECT COALESCE(
                NULLIF(btrim(t.checked_out_by),''),
                NULLIF(btrim(t.owner_persona),'')
              ) AS actor
-           ) assignment
-           WHERE t.state='open'
-             AND assignment.actor IS NOT NULL
-             -- Unattended execution cannot inherit an ambient model. Keep
-             -- unconfigured companies out of the bounded dispatch batch;
-             -- the canonical worker still validates authority at admission.
-             AND EXISTS (
+           ) assignment"#;
+
+/// Unattended execution cannot inherit an ambient model. Keep unconfigured
+/// companies out of the bounded dispatch batch; the canonical worker still
+/// validates authority at admission.
+pub(crate) const AUTO_DISPATCH_ADOPTED_MODEL_GATE_SQL: &str = r#"EXISTS (
                SELECT 1 FROM company_active_model adopted
                 WHERE adopted.company_id=t.company_id
                   AND NULLIF(btrim(adopted.model_id),'') IS NOT NULL
-             )
+             )"#;
+
+/// The assignee names an active company agent, by name or roster ID.
+pub(crate) const AUTO_DISPATCH_ACTIVE_ASSIGNEE_GATE_SQL: &str = r#"EXISTS (
+               SELECT 1 FROM company_agents agent
+               WHERE agent.company_id=t.company_id
+                 AND agent.status='active'
+                 AND (
+                   lower(agent.name)=lower(assignment.actor)
+                   OR agent.id::text=assignment.actor
+                 )
+             )"#;
+
+/// Every other task-level gate except the 10-second settle delay.
+/// `max_attempts_param` is the SQL placeholder bound to
+/// [`auto_dispatch_max_attempts`].
+pub(crate) fn auto_dispatch_task_gates_sql(max_attempts_param: &str) -> String {
+    format!(
+        r#"t.state='open'
+             AND assignment.actor IS NOT NULL
              -- A selected governed session may create a parent task solely
              -- to anchor its subagents. Reopening that anchor does not opt
              -- it into autonomous execution.
@@ -4839,16 +4856,6 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
                OR t.capability_refs @>
                   '[{{"kind":"mode","ref":"unattended"}}]'::jsonb
              )
-             AND EXISTS (
-               SELECT 1 FROM company_agents agent
-               WHERE agent.company_id=t.company_id
-                 AND agent.status='active'
-                 AND (
-                   lower(agent.name)=lower(assignment.actor)
-                   OR agent.id::text=assignment.actor
-                 )
-             )
-             AND t.updated_at < NOW() - INTERVAL '10 seconds'
              AND t.requires_human=false
              AND NOT t.capability_refs @>
                  '[{{"kind":"replanner","ref":"replan_proposal"}}]'::jsonb
@@ -4873,16 +4880,53 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
                WHERE failed.company_id=t.company_id
                  AND failed.task_id=t.id
                  AND failed.status='error'
-             ) < $2
+             ) < {max_attempts_param}
              AND {dependency_gate}
-             AND {external_claim_gate}
+             AND {external_claim_gate}"#,
+        dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
+        external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
+    )
+}
+
+/// Dispatch newly eligible unattended work through the canonical native
+/// execute-worker lane. This creates a renewable lease, stable run/session,
+/// generation-fenced receipts, and the private recovery journal. Historical
+/// `hsm_auto` rows remain reconciled above, but no new row is created here.
+async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleState) {
+    let dispatch_cap = auto_dispatch_cap();
+    if dispatch_cap == 0 {
+        return;
+    }
+    let max_attempts = auto_dispatch_max_attempts();
+    let sql = format!(
+        // Fair share: rank eligible tasks within each company, then fill the
+        // global batch round-robin by that rank. A single company's
+        // high-priority backlog can no longer take every slot on every tick.
+        r#"WITH eligible AS (
+           SELECT t.id AS task_id,
+                  t.company_id,
+                  assignment.actor,
+                  t.priority,
+                  t.updated_at,
+                  row_number() OVER (
+                    PARTITION BY t.company_id
+                    ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
+                  ) AS company_rank
+           FROM tasks t
+           {assignment}
+           WHERE {task_gates}
+             AND {adopted_model_gate}
+             AND {active_assignee_gate}
+             AND t.updated_at < NOW() - INTERVAL '10 seconds'
            )
            SELECT task_id, company_id, actor
            FROM eligible
            ORDER BY company_rank ASC, priority DESC, updated_at ASC, task_id ASC
            LIMIT $1"#,
-        dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
-        external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
+        assignment = AUTO_DISPATCH_ASSIGNMENT_SQL,
+        task_gates = auto_dispatch_task_gates_sql("$2"),
+        adopted_model_gate = AUTO_DISPATCH_ADOPTED_MODEL_GATE_SQL,
+        active_assignee_gate = AUTO_DISPATCH_ACTIVE_ASSIGNEE_GATE_SQL,
     );
     let candidates = match sqlx::query_as::<_, CanonicalAutomaticWorkerCandidate>(&sql)
         .bind(dispatch_cap)
