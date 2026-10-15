@@ -380,21 +380,21 @@ impl JobHandler for GardeningJobHandler {
                     _ => None,
                 };
                 match self.scheduler.execute_task(task).await {
-                Ok(result) => {
-                    if let Some(message) = unavailable_message {
-                        JobResult::failure(message).with_duration(result.duration_ms)
-                    } else {
-                        let message = format!(
+                    Ok(result) => {
+                        if let Some(message) = unavailable_message {
+                            JobResult::failure(message).with_duration(result.duration_ms)
+                        } else {
+                            let message = format!(
                                 "Gardening complete: {} edges pruned, {} low-confidence beliefs pruned (legacy consolidation metric), {} skills distilled",
                                 result.edges_pruned,
                                 result.beliefs_consolidated,
                                 result.skills_distilled
                             );
 
-                        JobResult::success(message).with_duration(result.duration_ms)
+                            JobResult::success(message).with_duration(result.duration_ms)
+                        }
                     }
-                }
-                Err(e) => JobResult::failure(format!("Gardening failed: {}", e)),
+                    Err(e) => JobResult::failure(format!("Gardening failed: {}", e)),
                 }
             }
             Err(e) => JobResult::failure(format!("Failed to parse gardening task: {}", e)),

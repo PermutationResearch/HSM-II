@@ -68,7 +68,9 @@ impl StateTxn {
 
     pub fn put(&mut self, key: &str, value: serde_json::Value) -> Result<(), WorldError> {
         validate_key(key)?;
-        let size = serde_json::to_vec(&value).map(|v| v.len()).unwrap_or(usize::MAX);
+        let size = serde_json::to_vec(&value)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX);
         if size > MAX_VALUE_BYTES {
             return Err(WorldError::new(
                 ErrorKind::Limit,
