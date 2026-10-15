@@ -849,6 +849,14 @@ async fn decide_tool_call_approval(
     .await
     {
         Ok(receipt) => receipt,
+        Err(refusal) if refusal.1 .0["error"] == "tool_call_approval_expired" => {
+            // The refusal marked the lapsed request expired; keep that write
+            // so the ledger shows the request closed, not still pending.
+            tx.commit()
+                .await
+                .map_err(db_error("tool_call_approval_commit_failed"))?;
+            return Err(refusal);
+        }
         Err(refusal) => {
             if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
                 drop(tx);
@@ -1405,10 +1413,42 @@ mod tests {
             .await
             .expect("admit");
         lapse(&pool, company_id, "pending").await;
-        let status = decide(&pool, company_id, "operator:alice", "approve")
-            .await
-            .expect_err("a lapsed request is not decided");
-        assert_eq!(status, StatusCode::CONFLICT);
+
+        let alice =
+            seed_test_human_decision_authority(&pool, company_id, "operator:alice", "owner").await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            alice.principal_token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let (status, body) = decide_tool_call_approval(
+            State(state),
+            Path(company_id),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: alice.actor,
+                platform_authority: false,
+            }),
+            Json(DecisionBody {
+                approval_key: KEY.into(),
+                decision: "approve".into(),
+                reason: None,
+            }),
+        )
+        .await
+        .expect_err("a lapsed request is not decided");
+        assert_eq!(status, StatusCode::CONFLICT, "{body:?}");
+        let recorded: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .fetch_one(&pool)
+        .await
+        .expect("load approval");
+        assert_eq!(recorded, "expired", "the refusal closes the lapsed request");
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
