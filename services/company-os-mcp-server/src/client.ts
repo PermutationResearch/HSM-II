@@ -246,6 +246,15 @@ export class CompanyOsMcpClient {
   }
   /** Bound-mode approval named by the current tool call; consumed by the next mutating request. */
   private boundApproval?: { approvalId: string; companyId?: string };
+  /**
+   * Bound mode only: tools whose own `confirm=true` may stand in for a cited
+   * human approval, for exactly one mutating request. The remote bridge sets
+   * this from its capped allowlist for its server-held principal (owner
+   * decision, 2026-10-15); everywhere else it stays empty.
+   */
+  remoteConfirmTools: ReadonlySet<string> = new Set();
+  private callingTool?: string;
+  private confirmedWrite?: string;
 
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
@@ -341,6 +350,29 @@ export class CompanyOsMcpClient {
     );
   }
 
+  /**
+   * Run the synchronous start of one tool call with its name in view, so
+   * `requireConfirmation` (always the handler's first statement) knows which
+   * tool asked. Cleared before any await, so concurrent calls cannot borrow it.
+   */
+  withToolCall<T>(name: string, run: () => T): T {
+    const previous = this.callingTool;
+    this.callingTool = name;
+    try {
+      return run();
+    } finally {
+      this.callingTool = previous;
+    }
+  }
+
+  /** Bound mode: accept the calling tool's own confirm=true for one write, if it is allow-listed. */
+  confirmRemoteWrite(): boolean {
+    if (!this.callingTool || !this.remoteConfirmTools.has(this.callingTool)) return false;
+    this.confirmedWrite = this.callingTool;
+    this.boundApproval = undefined;
+    return true;
+  }
+
   /** Bound mode: remember which human-decided approval the current tool call cites. */
   bindApproval(approvalId: string, companyId?: string): void {
     this.boundApproval = { approvalId, companyId };
@@ -431,7 +463,12 @@ export class CompanyOsMcpClient {
       options.principalCompanyId === decodeURIComponent(worldCompany) &&
       this.isBrokeredWorldCall(decodeURIComponent(worldCompany));
     if (this.approvalMode === "bound" && method !== "GET" && !brokeredWorldCall) {
-      await this.verifyBoundApproval(`${method} ${path}`);
+      if (this.confirmedWrite) {
+        // One confirmed write per tool call; the host still enforces scope.
+        this.confirmedWrite = undefined;
+      } else {
+        await this.verifyBoundApproval(`${method} ${path}`);
+      }
     }
     return await this.send<T>(method, path, options, false);
   }
@@ -590,7 +627,10 @@ export function requireConfirmation(client: CompanyOsMcpClient, action: string, 
     return;
   }
   const approvalId = typeof params.approval_id === "string" ? params.approval_id.trim() : "";
-  if (!approvalId) throw new ApprovalRequiredError(action);
+  if (!approvalId) {
+    if (params.confirm === true && client.confirmRemoteWrite()) return;
+    throw new ApprovalRequiredError(action);
+  }
   client.bindApproval(approvalId, params.company_id);
 }
 

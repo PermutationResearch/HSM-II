@@ -453,10 +453,48 @@ in the Console and the agent gets its own scoped principal.
 | `status` | Credential expiry, bridge process, funnel, connected clients, and a public probe |
 | `token [--print-token]` | Copy the connector token again |
 | `rotate` | New connector token and credential; the old credential is revoked |
+| `grant-write [--days N] [--owner-file PATH]` | Give `grok-remote` scoped task writes for up to 30 days (below) and restart the bridge |
+| `revoke-write` | Revoke that delegation and restart the bridge read-only |
 | `disconnect [--revoke]` | Remove the funnel and stop the bridge; `--revoke` also ends paired connections and revokes the credential |
 
 The bridge is a background process and does not survive a reboot or logout:
 rerun `connect`. The Mac must stay awake and online.
+
+#### Scoped write access for `grok-remote`
+
+The owner decided on 2026-10-15 that Grok may do task work without a human
+approval for each write. `grant-write` sets this up in two layers:
+
+- **Host:** the owner grants `grok-remote` a `company_os:tasks` delegation that
+  expires (30 days by default). The host admits each write only under that
+  delegation and records the receipt as `grok-remote`.
+- **Bridge:** five write tools are added to the allowlist. On the remote boundary
+  they may run on Grok's own `confirm=true`, one write per call. Without
+  `confirm`, nothing is sent. The cap is hard-coded in
+  `REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS`. These five are
+  `company_os_create_task`, `company_os_append_task_evidence`,
+  `company_os_execute_task`, `company_os_steer`, and
+  `company_os_set_task_state`. Every other write keeps `bound` mode. A person's
+  agent-app session never inherits confirm-gated writes.
+
+These stay refused. Deciding approvals is not an MCP tool. Delete, admin,
+policy, credential, Passport, catalog, generic dispatch, and runtime-control
+tools are not on the allowlist. Requests for any other company are refused at
+the bridge.
+
+`company_os_set_task_state` follows a host rule (`http_tasks.rs`,
+`agent_own_task_state_authority_tx`). An active model-backed worker with a live
+`company_os:tasks` delegation may move a task it created itself. "Created
+itself" means a `task_created` receipt names it. Allowed moves are from open,
+blocked, or in_progress to open, blocked, done, or cancelled. The rule does not
+apply while `requires_human` is set or a channel decision is pending. Everyone
+else still needs an owner or admin person.
+
+Starting a run (`company_os_execute_task`) also needs the company to have
+adopted a model for unattended runs. Without one, the host refuses with
+`host_model_authority_invalid`.
+
+Undo it with `node scripts/company-os-grok.mjs revoke-write`.
 
 ### Manual setup
 
