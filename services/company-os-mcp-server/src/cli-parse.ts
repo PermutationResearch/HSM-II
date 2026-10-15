@@ -305,6 +305,7 @@ function commandHelp(command: CommandSpec): string {
   const lines = [`${BIN} ${command.path.join(" ")} — ${command.summary}`, "", "Usage:"];
   for (const line of command.usageLines?.length ? command.usageLines : [usageLine(command)]) lines.push(`  ${line}`);
   if (command.description) lines.push("", command.description);
+  if (command.hostCaveat) lines.push("", `Host: ${command.hostCaveat}`);
   const aliases = (command.aliases ?? []).map((alias) => `${BIN} ${alias.join(" ")}`);
   if (aliases.length) lines.push("", `Aliases: ${aliases.join(", ")}`);
   if (command.args?.length) {
@@ -418,6 +419,7 @@ export function commandSchema(command: CommandSpec): Record<string, unknown> {
     aliases: command.aliases ?? [],
     summary: command.summary,
     ...(command.description ? { description: command.description } : {}),
+    ...(command.hostCaveat ? { host_caveat: command.hostCaveat } : {}),
     usage: command.usageLines?.length ? command.usageLines : [usageLine(command)],
     args: (command.args ?? []).map((spec) => ({ name: spec.name, required: !spec.optional, description: spec.description })),
     flags: (command.flags ?? []).map(flagSchema),

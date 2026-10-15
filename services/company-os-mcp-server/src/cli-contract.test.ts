@@ -103,6 +103,12 @@ test("error payloads keep the historical error field and add kind, exit code, re
   assert.equal(api.payload.retryable, true);
   assert.equal(api.payload.hint, "company-os doctor");
   assert.equal(classifyError(new CompanyOsMcpApiError(404, "gone", {}), [], { listCommand: "task list" }).hint, "company-os task list");
+  const refused = classifyError(new CompanyOsMcpApiError(409, "pause_pending_worker_yield", {
+    error: "pause_pending_worker_yield",
+    detail: "Use steer to redirect the run, task cancel to stop it.",
+  }));
+  assert.equal(refused.exitCode, 7);
+  assert.equal(refused.hint, "Use steer to redirect the run, task cancel to stop it.", "the host's own remediation beats a canned hint");
   assert.equal(classifyError(new CliUsageError("bad", "task show"), [], { command: "ignored" }).hint, "company-os task show --help", "a usage error names its own command");
 });
 

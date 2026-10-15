@@ -128,8 +128,11 @@ test("run pause and resume are governed operator-hold verbs", async () => {
     "deadline must be now + the requested hold",
   );
 
+  // The operator-hold release is `wait-resume` (wait_poller::post_resume_run,
+  // body {reason}). `/resume` is the worker's claim-bound resume
+  // (agent_runs::resume_agent_run) and refuses a body without claim_id.
   await executeCli(parseCliArgs(["run", "resume", "run-1", "--reason", "reviewed", "--confirm"]), client);
-  assert.equal(requests[1].pathname, "/api/company/companies/company-1/agent-runs/run-1/resume");
+  assert.equal(requests[1].pathname, "/api/company/companies/company-1/agent-runs/run-1/wait-resume");
   assert.deepEqual(requests[1].body, { reason: "reviewed" });
 
   const plan = await executeCli(parseCliArgs(["run", "resume", "run-1", "--dry-run"]), client) as {
@@ -137,6 +140,6 @@ test("run pause and resume are governed operator-hold verbs", async () => {
     planned_request?: { path: string };
   };
   assert.equal(plan.dry_run, true);
-  assert.match(plan.planned_request?.path ?? "", /run-1\/resume/);
+  assert.match(plan.planned_request?.path ?? "", /run-1\/wait-resume$/);
   assert.equal(requests.length, 2, "the dry run must not reach the server");
 });

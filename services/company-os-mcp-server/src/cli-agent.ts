@@ -44,7 +44,7 @@ export function skillMarkdown(): string {
     "",
     "## Commands",
     "",
-    ...commands.map((command) => `- \`${usageLine(command)}\` - ${command.summary}`),
+    ...commands.map((command) => `- \`${usageLine(command)}\` - ${command.summary}${command.hostCaveat ? ` Host: ${command.hostCaveat}` : ""}`),
     "",
   ];
   return lines.join("\n");

@@ -156,7 +156,8 @@ always the error:
 - `error` keeps its historical values (`approval_required`,
   `company_os_api_error` with `status` and `body`, `company_os_cli_error`), so
   older parsers keep working.
-- `hint` is the one command most likely to move you forward: the command's
+- `hint` is the host's own remediation when a refusal carries a `detail`.
+  Otherwise it is the one command most likely to move you forward: the command's
   `--help` for a usage error, `company-os login` for auth, the confirmed command
   for exit 4, `company-os doctor` for an unreachable host.
 - On a terminal the same error reads `Error (kind): message` and `Hint: …`.
@@ -291,8 +292,15 @@ Governed controls (all need `--confirm` unless noted):
 
 | Command | Alias | Purpose |
 |---------|-------|---------|
-| `company-os run pause RUN_ID [--reason TEXT] [--for 30m\|2h\|3d] [--idempotency-key KEY] --confirm` | | Pause a run. `--for` sets a hold of up to 7 days. |
-| `company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] --confirm` | | Resume a paused run. |
+| `company-os run pause RUN_ID [--reason TEXT] [--for 30m\|2h\|3d] [--idempotency-key KEY] --confirm` | | Ask the host to pause a run. `--for` sets a hold of up to 7 days. See the note below. |
+| `company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] --confirm` | | Release a run's operator hold (`POST …/agent-runs/RUN_ID/wait-resume`); the wait poller re-admits the run. |
+
+`run pause` is not usable on a running worker yet. The host refuses it with
+409 `pause_pending_worker_yield` (exit 7) until the cooperative yield lands,
+and records nothing. The vocabulary (`company-os vocabulary`) marks pause
+`unsupported` for the same reason. To hold a run today, `run steer` it,
+`task cancel` it, or have the agent park itself on the `operator_release`
+predicate; `run resume` releases that hold.
 | `company-os run steer RUN_ID --text TEXT --confirm` | `steer` | Send guidance to a live run. |
 | `company-os run rewind RUN_ID FRAME_ID` | `rewind` | Rewind a run to a frame. Takes no `--confirm` or `--dry-run`; the host decides. Run `run preview` first. |
 | `company-os run replay RUN_ID FRAME_ID` | `replay` | Replay from a frame. Same rules as `rewind`. |
@@ -492,7 +500,7 @@ review and does not widen what your principal may approve.
 company-os run list --status running
 company-os run events RUN_ID --follow       # NDJSON until the run ends
 company-os run show RUN_ID                  # canonical status and story
-company-os run pause RUN_ID --for 2h --reason "Waiting on data" --confirm
+company-os run steer RUN_ID --text "Wait for the Q3 data before posting" --confirm
 ```
 
 To start and watch in one step, use `task run ... --watch`.

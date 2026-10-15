@@ -118,6 +118,14 @@ function hintFor(kind: CliErrorKind, argv: readonly string[], context: ErrorCont
   }
 }
 
+function hostDetail(error: unknown): string | undefined {
+  if (!(error instanceof CompanyOsMcpApiError) || error.body === null || typeof error.body !== "object") return undefined;
+  const detail = (error.body as { detail?: unknown }).detail;
+  if (typeof detail !== "string") return undefined;
+  const text = detail.replace(/\s+/g, " ").trim();
+  return text && text.length <= 600 ? text : undefined;
+}
+
 /**
  * Map any thrown value to its stable kind, exit code, hint, and the stderr
  * payload. The payload keeps the historical `error` values
@@ -146,8 +154,9 @@ export function classifyError(error: unknown, argv: readonly string[] = [], cont
     payload = { error: "company_os_cli_error", message };
   }
   const contract = BY_KIND.get(kind) ?? BY_KIND.get("error")!;
+  // The host's own remediation (`detail` on a refusal) beats a canned hint.
   // A usage error names its own command (or none, for an unknown command).
-  const hint = hintFor(kind, argv, error instanceof CliUsageError ? { command: error.command } : context);
+  const hint = hostDetail(error) ?? hintFor(kind, argv, error instanceof CliUsageError ? { command: error.command } : context);
   return {
     kind,
     exitCode: contract.code,

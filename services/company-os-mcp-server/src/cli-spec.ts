@@ -89,6 +89,11 @@ export type CommandSpec = {
   /** The `company_os_*` handler this command calls. */
   tool?: string;
   verbs?: readonly VocabularyVerb[];
+  /**
+   * What the host currently refuses about this command, stated up front. The
+   * vocabulary drift test requires it for verbs operator.rs marks Unsupported.
+   */
+  hostCaveat?: string;
   examples?: readonly string[];
   hidden?: boolean;
   /** The command's own parser takes every token after the path (`mcp`, `action`, launcher verbs). */
@@ -774,6 +779,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     output: "object",
     tool: "company_os_pause_run",
     verbs: ["pause"],
+    hostCaveat:
+      "The host refuses to pause a running worker until the cooperative yield lands (exit 7, error pause_pending_worker_yield); nothing is recorded. Use `run steer` to redirect, `task cancel` to stop, or have the agent park itself on operator_release. `run resume` releases such a hold.",
     examples: ["company-os run pause RUN_ID --for 2h --reason \"Waiting on data\" --confirm"],
     build: (input) => {
       const holdMs = holdDuration(str(input, "for"));
@@ -792,7 +799,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     id: "run.resume",
     path: ["run", "resume"],
-    summary: "Resume a paused run.",
+    summary: "Release a run's operator hold so the wait poller re-admits it.",
     args: [runId],
     flags: [company, reason, idempotencyKey(), confirm, dryRun],
     effect: "write",

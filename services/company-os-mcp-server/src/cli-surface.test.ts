@@ -114,14 +114,11 @@ function rustVocabulary(): Map<string, Disposition> {
 }
 
 /**
- * The Rust vocabulary is stale for these verbs; the CLI is right. Each entry
- * names the evidence. The test fails when a new drift appears and when an
- * entry here stops drifting, so the list only shrinks.
+ * A ReadOnly verb must be a read; Governed and PreviewOnly verbs are writes.
+ * An Unsupported verb may stay on the CLI only when the command says so up
+ * front in its `hostCaveat` (help and schema both show it), so nobody mistakes
+ * the host's refusal for a CLI bug.
  */
-const KNOWN_VOCABULARY_DRIFT: Record<string, string> = {
-  pause: "POST /api/company/companies/*/agent-runs/*/pause is a governed mutation route (src/company_os/http_ops.rs, wait_poller.rs), but operator_vocabulary() still marks Pause Unsupported.",
-};
-
 test("CLI verbs agree with the Rust operator vocabulary's dispositions", () => {
   const vocabulary = rustVocabulary();
   assert.ok(vocabulary.size >= 10, "operator.rs vocabulary entries must parse");
@@ -133,12 +130,17 @@ test("CLI verbs agree with the Rust operator vocabulary's dispositions", () => {
       const compatible = disposition === "ReadOnly"
         ? command.effect === "read" || command.effect === "stream"
         : disposition === "Unsupported"
-          ? false
+          ? command.hostCaveat !== undefined && command.effect === "write"
           : command.effect === "write";
       if (!compatible) drift.set(verb, `${command.id} is ${command.effect} but operator.rs says ${disposition}`);
+      if (command.hostCaveat !== undefined && disposition !== "Unsupported") {
+        drift.set(verb, `${command.id} carries a host caveat but operator.rs now says ${disposition}; drop the caveat`);
+      }
     }
   }
-  assert.deepEqual([...drift.keys()].sort(), Object.keys(KNOWN_VOCABULARY_DRIFT).sort(), `vocabulary drift: ${JSON.stringify(Object.fromEntries(drift))}`);
+  assert.deepEqual(Object.fromEntries(drift), {}, "CLI verbs and operator.rs dispositions disagree");
+  const pause = COMMANDS.find((command) => command.id === "run.pause");
+  assert.ok(pause?.hostCaveat && helpFor(pause.path).includes(pause.hostCaveat), "run pause help states the host refusal");
 });
 
 test("completion scripts delegate to the CLI and register every binary name", () => {
