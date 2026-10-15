@@ -1,0 +1,9 @@
+{
+  "private-candidate-api-with-papercuts.mjs": "acb1a12783d5451cc3b9caa23143e5d82bae58e28ed0c571ef360120b570760e",
+  "candidate-papercut-check.mjs": "bec04c847788598b2cde09fd3aab18521da96195f97b9b43cbb447961e0a91fe",
+  "checks-C8.json": "622b8ae922b0c339843de94db4551fec6484e993aa371bf7cf3c0fb2ef2ae8f3",
+  "build-driver.py": "7fa706bea3f2adf8a74577d35ccb6989cbf04c48fac6b63a9729628d9fd9058d",
+  "cached-build-check.py": "d996cddb09863780b7f8f616f936c0e994afcc9cc7813a0fdc8a908753ca5d5f",
+  "copy-api-binary.py": "af613cb4bbbe3115e91494aabcb259c7ebc15605bab2fc06c19534038f8219dc",
+  "protect-rebuild-cache.py": "724bb68600367e510ec4b73a9a99d0c8a6a93f6016763966dc4559d3b7ff15a7"
+}

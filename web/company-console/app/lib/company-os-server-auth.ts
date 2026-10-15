@@ -1,13 +1,21 @@
 import "server-only";
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { bindCompanyTaskActor } from "@/app/lib/company-task-authority";
 import { normalizeCompanyId } from "@/app/lib/proxy-safety";
 
 const COMPANY_OS_UPSTREAM = (
   process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847"
 ).replace(/\/+$/, "");
 
-type PrincipalSession = { token: string; companyId: string };
+type TaskCredentialRefresh = (rejectedToken: string) => Promise<{ token: string; principal: string }>;
+
+type PrincipalSession = {
+  token: string;
+  companyId: string;
+  taskPrincipal?: string;
+  refreshTask?: TaskCredentialRefresh;
+};
 
 const principalSession = new AsyncLocalStorage<PrincipalSession | null>();
 
@@ -92,10 +100,14 @@ export function withCompanyOsPrincipal<T>(
   principalToken: string | null | undefined,
   operation: () => T,
   companyId?: string | null,
+  authenticatedTaskPrincipal?: string,
+  refreshTask?: TaskCredentialRefresh,
 ): T {
   const token = principalToken?.trim();
   const boundCompanyId = normalizeCompanyId(companyId);
-  return principalSession.run(token && boundCompanyId ? { token, companyId: boundCompanyId } : null, operation);
+  return principalSession.run(token && boundCompanyId
+    ? { token, companyId: boundCompanyId, taskPrincipal: authenticatedTaskPrincipal?.trim(), refreshTask }
+    : null, operation);
 }
 
 /**
@@ -103,33 +115,64 @@ export function withCompanyOsPrincipal<T>(
  * Company OS origin and path, so model/provider requests can safely pass
  * through without receiving the Rust bearer or principal token.
  */
-export function companyOsServerFetch(
+export async function companyOsServerFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {
   if (!isCompanyOsRequest(input)) return globalThis.fetch(input, init);
 
-  const headers = new Headers(input instanceof Request ? input.headers : undefined);
-  new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-  headers.delete("authorization");
-  headers.delete("cookie");
-  headers.delete("x-hsm-principal-token");
-
-  const bearer = (
-    process.env.HSM_COMPANY_API_BEARER_TOKEN ?? process.env.HSM_COMPANY_API_TOKEN ?? ""
-  ).trim();
-  if (bearer) headers.set("authorization", `Bearer ${bearer}`);
-
   const session = principalSession.getStore();
   const companyId = targetCompanyId(input);
   const boundCompanyRequest = !!companyId && !!session && session.companyId === companyId;
   const taskScopedRequest = !companyId && isTaskScopedCompanyRequest(input);
-  if (session && (boundCompanyRequest || taskScopedRequest)) {
-    headers.set("x-hsm-principal-token", session.token);
-  }
-  if (!headers.has("x-correlation-id")) {
-    headers.set("x-correlation-id", correlationScope.getStore() ?? crypto.randomUUID());
-  }
+  const principalRequest = !!session && (boundCompanyRequest || taskScopedRequest);
+  const correlationId = correlationScope.getStore() ?? crypto.randomUUID();
+  const method = init.method ?? (input instanceof Request ? input.method : "GET");
 
-  return globalThis.fetch(input, { ...init, headers });
+  const attempt = (): Promise<Response> => {
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+    headers.delete("authorization");
+    headers.delete("cookie");
+    headers.delete("x-hsm-principal-token");
+
+    const bearer = (
+      process.env.HSM_COMPANY_API_BEARER_TOKEN ?? process.env.HSM_COMPANY_API_TOKEN ?? ""
+    ).trim();
+    if (bearer) headers.set("authorization", `Bearer ${bearer}`);
+    if (session && principalRequest) headers.set("x-hsm-principal-token", session.token);
+    if (!headers.has("x-correlation-id")) headers.set("x-correlation-id", correlationId);
+
+    let body = init.body;
+    if (session?.taskPrincipal && principalRequest
+        && typeof body === "string" && headers.get("content-type")?.includes("application/json")) {
+      const target = new URL(input instanceof Request ? input.url : input.toString(), COMPANY_OS_UPSTREAM);
+      const path = target.pathname.slice("/api/company/".length).split("/").map(decodeURIComponent);
+      const boundBody = bindCompanyTaskActor(body, method, path, session.taskPrincipal);
+      if (boundBody !== body) headers.delete("content-length");
+      body = boundBody;
+    }
+    return globalThis.fetch(input, { ...init, headers, body });
+  };
+
+  const response = await attempt();
+  // Principal admission rejects before any side effect, so one retry with a
+  // freshly exchanged task credential is safe. Only replayable bodies retry.
+  const replayable = init.body === undefined || init.body === null || typeof init.body === "string";
+  if (response.status !== 401 || !session?.refreshTask || !principalRequest || !replayable
+      || (input instanceof Request && input.body !== null)) {
+    return response;
+  }
+  const rejected = session.token;
+  let refreshed: { token: string; principal: string };
+  try {
+    refreshed = await session.refreshTask(rejected);
+  } catch {
+    return response;
+  }
+  if (!refreshed.token || refreshed.token === rejected) return response;
+  // Later calls in this turn share the AsyncLocalStorage session object.
+  session.token = refreshed.token;
+  session.taskPrincipal = refreshed.principal;
+  return attempt();
 }

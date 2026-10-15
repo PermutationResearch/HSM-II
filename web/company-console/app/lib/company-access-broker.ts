@@ -19,6 +19,8 @@ type RegisteredIdentity = { deviceId: string; humanIdentityId: string; displayNa
 
 const credentials = new Map<string, CachedCredential>();
 const credentialRefreshes = new Map<string, Promise<CachedCredential>>();
+const taskCredentials = new Map<string, CachedCredential>();
+const taskCredentialRefreshes = new Map<string, Promise<CachedCredential>>();
 
 export class CompanyCredentialExchangeError extends Error {
   readonly status: number;
@@ -74,8 +76,10 @@ function safeIdentityResponse(body: JsonObject): RegisteredIdentity {
 
 export async function ensureDeviceIdentity(displayName?: string): Promise<DeviceIdentity> {
   const existing = await readDeviceIdentity();
-  if (existing) return existing;
-  const material = createDeviceKeyMaterial(displayName);
+  // The secure store can outlive the host's database or contain an identity
+  // from another host. Reconcile the same public key through the host's
+  // idempotent registration seam instead of treating local IDs as sign-in.
+  const material = existing ?? createDeviceKeyMaterial(displayName);
   const response = await directFetch("/api/company/human-access/devices/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -88,6 +92,9 @@ export async function ensureDeviceIdentity(displayName?: string): Promise<Device
   const body = await readJson(response);
   if (!response.ok) throw new Error(isStringValue(body.error) ? body.error : "Company OS could not register this device");
   const registered = safeIdentityResponse(body);
+  if (existing && existing.deviceId === registered.deviceId
+      && existing.humanIdentityId === registered.humanIdentityId
+      && existing.displayName === registered.displayName) return existing;
   const identity: DeviceIdentity = {
     ...material,
     deviceId: registered.deviceId,
@@ -137,21 +144,40 @@ export async function membershipProjection(identity: DeviceIdentity): Promise<Js
   return body;
 }
 
+/** The desktop worker carries exactly these scopes; anything wider is refused. */
+const DESKTOP_WORKER_SCOPES = ["company_os:tasks", "company_os:assignments"];
+
+function isDesktopWorkerScopeList(scopes: unknown): boolean {
+  return Array.isArray(scopes)
+    && scopes.length === DESKTOP_WORKER_SCOPES.length
+    && DESKTOP_WORKER_SCOPES.every((scope) => scopes.includes(scope));
+}
+
 function credentialKey(identity: DeviceIdentity, companyId: string): string {
   return `${identity.deviceId}:${companyId.toLowerCase()}`;
 }
 
-export async function companyCredential(identity: DeviceIdentity, companyIdInput: string): Promise<CachedCredential> {
+async function exchangeCompanyCredential(
+  identity: DeviceIdentity,
+  companyIdInput: string,
+  taskExecution: boolean,
+): Promise<CachedCredential> {
+  const cache = taskExecution ? taskCredentials : credentials;
+  const refreshes = taskExecution ? taskCredentialRefreshes : credentialRefreshes;
   const companyId = companyIdInput.trim().toLowerCase();
   if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
   const key = credentialKey(identity, companyId);
-  const cached = credentials.get(key);
-  if (cached && cached.expiresAtMs - Date.now() > 60_000) return cached;
-  const refresh = credentialRefreshes.get(key);
+  const cached = cache.get(key);
+  // A chat turn holds its task credential for up to maxDuration (360 s), so
+  // task credentials are renewed earlier than human ones.
+  const renewalMarginMs = taskExecution ? 7 * 60_000 : 60_000;
+  if (cached && cached.expiresAtMs - Date.now() > renewalMarginMs) return cached;
+  const refresh = refreshes.get(key);
   if (refresh) return refresh;
 
   const pending = (async () => {
-    const path = `/api/company/companies/${companyId}/human-access/principal-exchange`;
+    const exchange = taskExecution ? "desktop-agent-exchange" : "principal-exchange";
+    const path = `/api/company/companies/${companyId}/human-access/${exchange}`;
     const response = await signedFetch(identity, "POST", path);
     const body = await readJson(response);
     if (!response.ok) {
@@ -163,7 +189,10 @@ export async function companyCredential(identity: DeviceIdentity, companyIdInput
     const credential = isStringValue(body.credential) ? body.credential.trim() : "";
     const principal = isStringValue(body.principal) ? body.principal.trim() : "";
     const expiresAt = isStringValue(body.expires_at) ? Date.parse(body.expires_at) : Number.NaN;
-    if (!credential.startsWith("hsmp_") || !principal || !Number.isFinite(expiresAt)) {
+    if (!credential.startsWith("hsmp_") || !principal || !Number.isFinite(expiresAt)
+        || (taskExecution && (body.company_id !== companyId || body.role !== "worker"
+          || body.scope !== "company_os:tasks" || !isDesktopWorkerScopeList(body.scopes)
+          || expiresAt <= Date.now()))) {
       throw new Error("Company OS returned an invalid internal company credential");
     }
     const value: CachedCredential = {
@@ -172,21 +201,30 @@ export async function companyCredential(identity: DeviceIdentity, companyIdInput
       role: isStringValue(body.role) ? body.role : null,
       expiresAtMs: expiresAt,
     };
-    credentials.set(key, value);
-    while (credentials.size > MAX_CACHED_CREDENTIALS) {
-      const oldest = [...credentials.entries()]
+    cache.set(key, value);
+    while (cache.size > MAX_CACHED_CREDENTIALS) {
+      const oldest = [...cache.entries()]
         .sort(([, left], [, right]) => left.expiresAtMs - right.expiresAtMs)[0]?.[0];
       if (!oldest) break;
-      credentials.delete(oldest);
+      cache.delete(oldest);
     }
     return value;
   })();
-  credentialRefreshes.set(key, pending);
+  refreshes.set(key, pending);
   try {
     return await pending;
   } finally {
-    if (credentialRefreshes.get(key) === pending) credentialRefreshes.delete(key);
+    if (refreshes.get(key) === pending) refreshes.delete(key);
   }
+}
+
+export async function companyCredential(identity: DeviceIdentity, companyId: string): Promise<CachedCredential> {
+  return exchangeCompanyCredential(identity, companyId, false);
+}
+
+/** Device-authorized task execution stays separate from human approval authority. */
+export async function companyTaskCredential(identity: DeviceIdentity, companyId: string): Promise<CachedCredential> {
+  return exchangeCompanyCredential(identity, companyId, true);
 }
 
 /**
@@ -208,13 +246,30 @@ export async function refreshCompanyCredentialAfterRejection(
   return companyCredential(identity, companyId);
 }
 
+/** Task-credential counterpart of `refreshCompanyCredentialAfterRejection`. */
+export async function refreshCompanyTaskCredentialAfterRejection(
+  identity: DeviceIdentity,
+  companyIdInput: string,
+  rejectedCredential: string,
+): Promise<CachedCredential> {
+  const companyId = companyIdInput.trim().toLowerCase();
+  if (!COMPANY_ID.test(companyId)) throw new Error("Company selection is invalid");
+  const key = credentialKey(identity, companyId);
+  const cached = taskCredentials.get(key);
+  if (cached?.credential === rejectedCredential) taskCredentials.delete(key);
+  return companyTaskCredential(identity, companyId);
+}
+
 export function clearCompanyCredential(identity: DeviceIdentity, companyId?: string | null): void {
   if (companyId) {
     credentials.delete(credentialKey(identity, companyId));
+    taskCredentials.delete(credentialKey(identity, companyId));
     return;
   }
-  for (const key of credentials.keys()) {
-    if (key.startsWith(`${identity.deviceId}:`)) credentials.delete(key);
+  for (const cache of [credentials, taskCredentials]) {
+    for (const key of cache.keys()) {
+      if (key.startsWith(`${identity.deviceId}:`)) cache.delete(key);
+    }
   }
 }
 

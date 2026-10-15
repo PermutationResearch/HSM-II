@@ -100,6 +100,29 @@
       "port": 3051,
       "autoPort": false,
       "url": "http://127.0.0.1:3051"
+    },
+    {
+      "name": "video-studio-page",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "STUDIO_PORT=3991",
+        "STUDIO_DATA_DIR=/private/tmp/claude-501/-Users-cno-hyper-stigmergic-morphogenesisII/851c429d-8b14-4012-a75e-b20184df3c77/scratchpad/studio-data",
+        "node",
+        "--env-file-if-exists=/Users/cno/.config/video-studio/env",
+        "/Users/cno/video-studio/server/main.ts"
+      ],
+      "cwd": ".",
+      "port": 3991,
+      "autoPort": false
+    },
+    {
+      "name": "slopacc-cloud",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/video-studio/cloud && exec npx --no-install wrangler dev --port 8787 --ip 127.0.0.1"
+      ],
+      "port": 8787
     }
   ]
 }

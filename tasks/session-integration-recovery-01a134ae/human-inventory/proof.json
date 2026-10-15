@@ -1,0 +1,23 @@
+{
+  "status": "applied_to_isolated_candidate",
+  "recognition_red": {
+    "exit_code": 1,
+    "cause": "old gate rejects protected human authority seam",
+    "log": "tasks/session-integration-recovery-01a134ae/human-inventory/recovery-recognition-red.log"
+  },
+  "selected_green": {
+    "exit_code": 0,
+    "tests": 25,
+    "pass": 25,
+    "fail": 0,
+    "skipped": 0,
+    "log": "tasks/session-integration-recovery-01a134ae/human-inventory/recovery-green.log"
+  },
+  "exact_applied_hashes": {
+    "scripts/company-os-mutation-auth-inventory.mjs": "6ec234bfbf91434b146d42232be9ee25be56e2494dad3f2274329cf78711482f",
+    "scripts/company-os-mutation-auth-inventory.test.mjs": "5a3243441b8e40e4a810ad0d49cb251b9db294a1a32e02348b0ff0e3e9e0ac9e"
+  },
+  "public_candidate_summary": "574 mutation routes; 0 classification/review/scope errors",
+  "full_inventory_test_suite": "not rerun; selected protected-contract cases executed",
+  "configuration": "unchanged"
+}
