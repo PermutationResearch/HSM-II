@@ -1385,6 +1385,62 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
+    async fn lapse(pool: &PgPool, company_id: Uuid, status: &str) {
+        sqlx::query(
+            "UPDATE company_approval_requests SET expires_at=clock_timestamp() - interval '1 second' WHERE company_id=$1 AND subject_id=$2 AND status=$3",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .bind(status)
+        .execute(pool)
+        .await
+        .expect("lapse approval");
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_lapsed_request_cannot_be_decided(pool: PgPool) {
+        let company_id = seed_company(&pool, "tool-approval-lapsed-request").await;
+        let run_id = Uuid::new_v4();
+        admit_tool_call(&pool, company_id, run_id, None, KEY, "bash", "tool=bash")
+            .await
+            .expect("admit");
+        lapse(&pool, company_id, "pending").await;
+        let status = decide(&pool, company_id, "operator:alice", "approve")
+            .await
+            .expect_err("a lapsed request is not decided");
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_lapsed_grant_is_not_consumed(pool: PgPool) {
+        let company_id = seed_company(&pool, "tool-approval-lapsed-grant").await;
+        let run_id = Uuid::new_v4();
+        admit_tool_call(&pool, company_id, run_id, None, KEY, "bash", "tool=bash")
+            .await
+            .expect("admit");
+        decide(&pool, company_id, "operator:alice", "approve")
+            .await
+            .expect("approve");
+        lapse(&pool, company_id, "approved").await;
+
+        let after = admit_tool_call(&pool, company_id, run_id, None, KEY, "bash", "tool=bash")
+            .await
+            .expect("admit after the grant lapsed");
+        assert!(
+            matches!(after, ToolCallApproval::Pending { .. }),
+            "a grant past its TTL needs a fresh decision: {after:?}"
+        );
+        let statuses: Vec<String> = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2 ORDER BY created_at",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .fetch_all(&pool)
+        .await
+        .expect("load approvals");
+        assert_eq!(statuses, ["expired", "pending"]);
+    }
+
     /// The run reads an MCP result: the server-observed tool result taints it.
     async fn taint_run(pool: &PgPool, company_id: Uuid, run_id: Uuid) {
         let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
