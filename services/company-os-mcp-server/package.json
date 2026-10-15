@@ -15,6 +15,7 @@
     "company-os-mcp-server": "dist/entrypoint.js",
     "company-os-mcp-http": "dist/http-mcp-server.js",
     "company-os": "dist/company-os-cli.js",
+    "cos": "dist/company-os-cli.js",
     "companyos": "dist/company-os-cli.js"
   },
   "scripts": {

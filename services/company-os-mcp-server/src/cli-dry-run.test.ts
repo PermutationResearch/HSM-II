@@ -107,7 +107,7 @@ test("run pause and resume are governed operator-hold verbs", async () => {
   assert.equal(parsed.kind, "run_pause");
   assert.equal((parsed as { holdMs?: number }).holdMs, 2 * 60 * 60 * 1000);
   assert.throws(() => parseCliArgs(["run", "pause", "run-1", "--for", "8d"]), /at most 7d/);
-  assert.throws(() => parseCliArgs(["run", "attach", "run-1"]), /pause or resume/);
+  assert.throws(() => parseCliArgs(["run", "attach", "run-1"]), /run expects .*pause, resume/);
 
   const { fetchImpl, requests } = capturingFetch({});
   const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
