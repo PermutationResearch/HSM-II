@@ -3889,6 +3889,7 @@ mod override_tests {
                 max_concurrent_runs: 2,
                 daily_budget_cents: 1_000,
                 agent_monthly_budget_cents: 1_000,
+                max_active_tasks_per_agent: None,
                 actor: None,
             }),
         )
