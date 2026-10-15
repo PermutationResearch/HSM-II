@@ -156,7 +156,14 @@ impl Persona {
         // Preserve the percentage written by `to_soul_md`; otherwise a
         // customized proactivity level would also reset on the next load.
         let proactivity = Self::extract_section(content, "## Proactivity")
-            .and_then(|section| section.trim().trim_end_matches('%').trim().parse::<f64>().ok())
+            .and_then(|section| {
+                section
+                    .trim()
+                    .trim_end_matches('%')
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
             .filter(|value| value.is_finite())
             .map(|percent| (percent / 100.0).clamp(0.0, 1.0))
             .unwrap_or(0.5);
