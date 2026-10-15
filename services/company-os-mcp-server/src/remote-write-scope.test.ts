@@ -84,6 +84,13 @@ function stubHost(): { writes: HostCall[]; authHome: string; restore: () => void
     const url = String(input instanceof Request ? input.url : input);
     if (!url.startsWith("http://company-os.test")) return original(input, init);
     const method = (init?.method ?? "GET").toUpperCase();
+    if (url.endsWith("/external-effect-approvals")) {
+      // No person has approved anything: admission records a pending request.
+      return new Response(JSON.stringify({ status: "approval_required", approval_request_id: "pending-1" }), {
+        status: 428,
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (method !== "GET") writes.push({ method, url, headers: new Headers(init?.headers) });
     const body = url.includes("workflow-approvals") ? { approvals: [] } : { id: TASK, company_id: COMPANY };
     return new Response(JSON.stringify(body), { status: method === "GET" ? 200 : 201, headers: { "content-type": "application/json" } });
@@ -240,7 +247,7 @@ test("without confirm, an allow-listed write is refused and nothing reaches the 
   }
 });
 
-test("a write outside the confirm list still needs a cited human approval", async () => {
+test("a write outside the confirm list still needs a person to approve that exact request", async () => {
   const host = stubHost();
   const { server, url } = await start(config());
   try {

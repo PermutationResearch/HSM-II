@@ -239,7 +239,7 @@ clients.
 |---|---|
 | unset | `strict` (default). Mutating and approval-sensitive tools return `approval_required` unless called with `confirm=true`. |
 | `permissive` | Skips the check. README: only for trusted local automation. |
-| `bound` | In the client code, not the README. A mutation must cite an `approval_id` that is approved, decided by someone other than its requester, unconsumed, and unexpired. The binding is consumed whether or not it verifies. |
+| `bound` | The remote bridge, always. `confirm=true` is intent, never authority. A write on one of the capped confirm-gated tools (`REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS`, only for the bridge's own principal) proceeds on it. Any other write is first sent to Company OS's external-effect approval route, keyed by a digest of the exact planned request (company, method, path, query and body, ignoring `idempotency_key` and `invocationId`). A grant a person approved for exactly that request is consumed once, with a host receipt. Otherwise a pending request is recorded (24 h) and its id is returned, or a recent rejection refuses it. Nothing is sent until admission succeeds. The admitting principal needs `company_os:tools`. Approvals cannot be decided through a bound session. |
 
 `confirm=true` is an intent check, not authority. `src/client.ts` says it is
 "asserted by whoever calls the tool, which may be a model, so `strict` is an
@@ -524,7 +524,7 @@ npm run start:http
 | Company binding | Each session is bound to the configured company; a request naming another `company_id` is refused. |
 | Non-loopback bind | Also set `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS`, or startup fails. `..._ALLOWED_ORIGINS` is optional. |
 | Limits | `..._MAX_BODY_BYTES` (1048576); `..._MAX_REQUESTS_PER_MINUTE` (120 per source); session cap and idle timeout. |
-| Approval mode | Always `bound`. Every mutation must cite an `approval_id` a human already decided; the model's `confirm=true` is not accepted. |
+| Approval mode | Always `bound`. A write needs `confirm=true`, and then a person approves that exact request in Company OS. The exception is the capped confirm-gated tools, which `grant-write` enables. |
 
 Put the bridge behind an HTTPS reverse proxy before giving the URL to Grok.
 
@@ -566,7 +566,7 @@ Messages are quoted from the source. Run `companyos mcp doctor` first; its
 | Client does not show `company-os` | Reload or restart the client as `connect` printed. Windsurf's file is global. |
 | Agent says the Passport must start | No commissioned company exists. See [section 3](#3-first-use-the-company-passport). |
 | `Company OS credential file must have mode 0600: <path>` | `chmod 600` the file; it must be a regular file you own. |
-| Tool returns `approval_required` | Expected in strict mode. A person approves, then the agent retries with `confirm=true`. In `bound` mode, pass an `approval_id` a human already decided. |
+| Tool returns `approval_required` | Expected in strict mode: a person approves, then the agent retries with `confirm=true`. In `bound` mode the result names a pending approval request. A person approves it in the Console (Approvals), then the agent retries the same call with the same arguments. |
 | Agent wants to approve its own request | Not possible. Decide in the Console or with `companyos approval approve\|reject ID --confirm`. |
 | `Company OS host is unreachable. Start or reconnect the host, then retry companyos connect omp.` | Start the host (`companyos up`), then retry. |
 | `An authorized Company OS CLI session is required for OMP connection` | `companyos login --company COMPANY_ID`. |
