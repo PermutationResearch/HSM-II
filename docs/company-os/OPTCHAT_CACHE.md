@@ -48,10 +48,14 @@ remain in their original objects; the new bot mapping does not automatically
 import them into bot objects.
 
 The terminal sketch stores messages and nodes in SQLite and freezes each run's
-node list in `turns.parts`. Resuming that run can render the same selected
-nodes. However, `memory.mjs` reconstructs the current cross-turn view from the
-log at startup. It therefore does not yet preserve the live view layout across
-new runs after restart as the object does.
+node list in `turns.parts`. It also persists the selected view, its batch
+target and a separate 16,000–32,000-byte compactor view in `meta`, so the
+layout survives a restart (`memory-core.mjs`).
+
+The server port (`src/company_os/chat_memory.rs`) does not persist a layout:
+it re-folds the view, and its batch target, from message 0 on every load.
+Nodes built since the previous turn can therefore change which pairs merged,
+so its prefix is stable only while no new parent lands between turns.
 
 The installed Pi AI Anthropic adapter adds ordinary cache controls to system
 text, the last tool definition, and the last eligible conversation content.
@@ -62,36 +66,36 @@ applies even though compaction has a separate prompt.
 
 ## Remaining conformity gaps
 
-Both memory implementations currently reduce to a single 128,000-byte ceiling
-as messages or summaries arrive. They do not retain an active batch target that
-shrinks to 64,000 bytes and then allows append-only growth. Their merge ranking
-uses the first message of a pair, `(T - first) / 2^(level + 2)`, rather than its
-last message. That can select an earlier pair and invalidate more of an old
-prefix than intended. The object also counts summary sizes rather than the
-complete rendered view, so line labels, separators and wrapper bytes are not
-included in its reported view budget.
+Ranking, batching and byte counting now match in all three ports. Each merges
+the pair most due by its last message, `(T - last) / 2^l`. Once the rendered
+view passes 128,000 bytes with every line built, each merges a batch down to
+64,000 bytes, and between batches lines only append. Each counts the rendered
+view (labels, newlines and the `<chat>` wrapper). The shared fixture
+[`optchat.v1.conformance.json`](optchat.v1.conformance.json) pins this.
+It is generated from the reference `memory-core.mjs`, includes the published
+near-tie, and every port replays it in its tests.
 
-The object and terminal compactor use their own system text, omit the agent's
-tools, and build node-specific context from the current view. Neither maintains
-a separately persisted 16,000–32,000-byte compaction view. Thus compactions cannot
-be assumed to share the turns' tool/system cache or a stable smaller prefix.
-There is also no application-level four-line blocking, cache-write response-start
-coordination, or measured cache-read/write report establishing design-level
-hit rates.
+Still open:
+- The object and the server port keep no separate 16,000–32,000-byte
+  compaction view (the terminal sketch does), and their compactors use their
+  own system text without the agent's tools. So compactions cannot be assumed
+  to share the turns' tool/system cache or a stable smaller prefix.
+- The server port re-folds its layout every load (above).
+- There is no application-level four-line blocking, no cache-write
+  response-start coordination, and no measured cache-read/write report.
 
 Before claiming full cache conformity, verify serialized requests, not just
-summary content: restart must preserve the selected layout; between batches
-old lines must remain byte-identical; merge ordering must cover the published
-near-tie case; parallel compactions must demonstrate prefix-write coordination.
-Then measure provider usage on real turns and compactions, including pauses,
-batches, model changes and account changes. Cache misses affect cost and
-latency; retained logs and zoomable nodes remain the recovery mechanism.
+summary content: restart must preserve the selected layout; parallel
+compactions must demonstrate prefix-write coordination. Then measure provider
+usage on real turns and compactions, including pauses, batches, model changes
+and account changes. Cache misses affect cost and latency; retained logs and
+zoomable nodes remain the recovery mechanism.
 
 Inspected sources: `services/companyos-pi-durable/src/optchat/{memory,compactor}.ts`,
-`src/{agent,models}.ts` in that package; terminal `memory.mjs`,
-`memory-extension.mjs` and `README.md`; installed
-`@earendil-works/pi-ai/dist/api/anthropic-messages.js`. This includes source review and the focused memory tests below,
-not a live provider cache measurement.
+`src/{agent,models}.ts` in that package; terminal `memory-core.mjs`,
+`memory-extension.mjs` and `README.md`; `src/company_os/chat_memory.rs`;
+installed `@earendil-works/pi-ai/dist/api/anthropic-messages.js`. This is source
+review plus the conformance tests, not a live provider cache measurement.
 
 ## Verification performed
 

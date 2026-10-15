@@ -296,7 +296,9 @@ describe("OptChat world messages", () => {
         next = partStart(part) + partCount(part);
       }
       expect(next).toBe(12);
-      expect(memory.render()).toContain("6+1|s(world: invoice-total call failed: divisi)");
+      // Batching may merge message 6 into an older line; its leaf summary stays one zoom away.
+      expect(memory.render()).toContain("world: invoice-t");
+      expect(memory.zoom(6, 2)).toContain("6+1|s(world: invoice-total call failed: divisi)");
       expect(memory.zoom(3, 1)).toContain("world: invoice-total call failed: division by zero in step 3");
 
       const count = memory.count();
