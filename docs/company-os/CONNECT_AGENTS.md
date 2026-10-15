@@ -375,6 +375,56 @@ does not read or store Company OS credentials.
 
 ## 7. Remote MCP bridge (Grok and other remote clients)
 
+### Grok in one command (macOS with Tailscale)
+
+With Company OS running and Tailscale connected:
+
+```bash
+npm --prefix services/company-os-mcp-server run build   # once
+node scripts/company-os-grok.mjs connect
+```
+
+`connect` does the whole setup and then checks it the way Grok would:
+
+1. Creates a `grok-remote` worker (adapter `grok`) for the active company, using
+   the owner binding, and issues it its own 720-hour credential. It grants no
+   delegations, so the host refuses Grok's writes even if the bridge allowlist is
+   widened. Tool calls are attributed to `grok-remote`.
+2. Generates a separate connector token for Grok to present. Both secrets live in
+   `~/.hsmii/remote-agents/grok/<company>.json` (mode 0600). The token is copied
+   to the clipboard and never printed unless you pass `--print-token`.
+3. Starts the bridge below on `127.0.0.1:3850` with the 16 default read-only
+   tools. Its log is `~/.hsmii/remote-agents/grok/bridge.log`.
+4. Publishes only the `/mcp` path at `https://<machine>.<tailnet>.ts.net/mcp`
+   with `tailscale funnel --https=443 --set-path=/mcp`. Other Serve and Funnel
+   entries are left alone.
+5. Probes the public URL: a request without the token must get 401, then it runs
+   initialize, `tools/list`, and `company_os_health`.
+
+Then add the printed URL to Grok:
+
+- **xAI API** (Responses API remote MCP tool):
+  `{"type": "mcp", "server_label": "company_os", "server_url": "<url>", "authorization": "Bearer <token>"}`.
+  xAI's docs say only that `authorization` is "set in the Authorization header".
+  If a call fails with 401, try the bare token.
+- **grok.com** (Connectors > New Connector > Custom): enter the URL. xAI's docs
+  don't say whether this form accepts a bearer header. A third-party report says
+  it supports only OAuth with dynamic client registration, which this bridge
+  does not implement yet.
+
+| Command | Effect |
+|---|---|
+| `connect` | Set up, or renew a credential within 7 days of expiry, restart the bridge, and probe |
+| `status` | Credential expiry, bridge process, funnel path, and a public probe |
+| `token [--print-token]` | Copy the connector token again |
+| `rotate` | New connector token and credential; the old credential is revoked |
+| `disconnect [--revoke]` | Remove the funnel path and stop the bridge; `--revoke` also revokes the credential |
+
+The bridge is a background process and does not survive a reboot or logout:
+rerun `connect`. The Mac must stay awake and online.
+
+### Manual setup
+
 The package includes a stateful Streamable HTTP MCP server for a remote MCP
 connector such as xAI/Grok. It reuses the stdio handlers and operator contract; it
 is not a second agent runtime or policy engine. Start it after the API is up:
