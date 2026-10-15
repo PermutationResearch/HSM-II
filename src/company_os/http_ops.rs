@@ -10196,6 +10196,39 @@ mod centralized_mutation_admission_tests {
         );
     }
 
+    /// Trusting a registered MCP server is a person's judgement, so the people
+    /// who may trust it (human owners and admins) must be able to read the
+    /// registry they review. Plain members and viewers stay refused, and the
+    /// company's own agents keep their existing read.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn mcp_registry_list_admits_human_owners_and_admins(pool: PgPool) {
+        let _env = pinned_transport_env().await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        let (company_id, agent_token, owner_id) = seed_company(&pool, "mcp-registry-read").await;
+        let member = human_membership_token(&pool, company_id, owner_id, "member").await;
+        let viewer = human_membership_token(&pool, company_id, owner_id, "viewer").await;
+        let owner = human_membership_token(&pool, company_id, owner_id, "owner").await;
+        let admin = human_membership_token(&pool, company_id, owner_id, "admin").await;
+        let uri = format!("/api/company/companies/{company_id}/connectors/registry");
+
+        let (status, body) = routed_read(&pool, &uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "bare bearer: {body}");
+        for (label, token) in [("member", member.as_str()), ("viewer", viewer.as_str())] {
+            let (status, body) = routed_read(&pool, &uri, Some(token), Some(company_id)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {body}");
+        }
+        for (label, token) in [
+            ("human owner", owner.as_str()),
+            ("human admin", admin.as_str()),
+            ("company agent", agent_token.as_str()),
+        ] {
+            let (status, body) = routed_read(&pool, &uri, Some(token), Some(company_id)).await;
+            assert_eq!(status, StatusCode::OK, "{label}: {body}");
+            assert!(body["connectors"].is_array(), "{label}: {body}");
+        }
+    }
+
     async fn shared_memory(pool: &PgPool, company_id: Uuid, title: &str) -> Uuid {
         sqlx::query_scalar(
             "INSERT INTO company_memory_entries(company_id,scope,title,body) VALUES($1,'shared',$2,'tenant-private body') RETURNING id",
