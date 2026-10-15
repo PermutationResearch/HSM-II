@@ -109,12 +109,30 @@ Every Company OS tool call follows the contract of
 The model sees the receipt id.
 
 On `202 require_approval` nothing runs, and the model is told the approval
-request id. After a human approves, the identical call consumes the one-shot
-grant. On a deny, or any other response, nothing runs.
+request id. The host answers a call outside the signed tool or risk ceiling
+with `200 deny` plus an `approval_request_id` and a `decide_path` (the one-shot
+doorbell); that is handled the same way, as a pause for a separate human, not
+a refusal. After a human approves, the identical call consumes the one-shot
+grant. On any other deny or response, nothing runs.
 
 The agent's Company OS tools are `company_os_discover_tools`,
-`company_os_describe_tool` and `company_os_call_tool`. `company_os_call_tool`
-uses `dry_run: true` by default.
+`company_os_describe_tool` and `company_os_call_tool`, plus the living-world
+tools below. `company_os_call_tool` uses `dry_run: true` by default.
+
+**The tool list follows the bound grant.** Before every turn the object decodes
+the signed grant (base64url JSON claims) and offers a Company OS tool only when
+the host could admit its route call (`grantAccess` in `src/company-os.ts`,
+mirroring `src/company_os/run_capability_actions/mcp_transport.rs`):
+`company_os_describe_tool` needs the task scope; every other route needs the
+`company_os:tools` scope, which a human approval never adds. Under an ordinary
+task grant only `company_os_describe_tool` is offered. A world-request grant
+adds the tools scope and the world tools, so discover, the world tools and
+`company_os_call_tool` are offered; `company_os_call_tool` is outside every
+issued tool ceiling (and above the 0.65 risk ceiling), so each call asks a
+human once. A call the grant cannot admit is refused locally without asking
+anyone, and the world observer never asks a person to approve a read. With no
+grant bound, the tools are offered and answer that Company OS is not
+connected.
 
 ## Living world
 
@@ -165,7 +183,10 @@ call, settle), under the same run grant.
 ## "Can hack itself": approval-gated self-modification
 
 The agent can propose a new version of itself with the
-`self_update_propose` tool. A version has two parts:
+`self_update_propose` tool. Only operator (name-addressed) agents are offered
+it: a version is activated through `POST /agents/:name/self-updates/:v/activate`,
+which cannot address a company bot's object, so bots are not offered
+self-update tools. A version has two parts:
 
 - **Instructions:** a prompt section, at most 8,000 characters.
 - **Extension:** an ES module, at most 64 KiB, that exports `tools` and
