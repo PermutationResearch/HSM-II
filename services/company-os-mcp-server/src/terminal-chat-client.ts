@@ -7,7 +7,6 @@ import { CompanyOsMcpApiError, CompanyOsMcpClient, resolveConfig } from "./clien
 import { cliSessionReauthorizer, type CliAuthService } from "./cli-client.js";
 
 type Env = Record<string, string | undefined>;
-const GOVERNED_TERMINAL_API_BASE = "http://127.0.0.1:3847";
 
 function localHostOrigin(env: Env): string {
   const parsed = new URL(resolveConfig(env).apiBase);
