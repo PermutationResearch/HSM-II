@@ -1,7 +1,10 @@
 //! Rebuild the scheduler frontier from settled events. Checkpoints are ignored.
 //! The caller supplies one tenant/task stream in database sequence order.
 
-use super::{ExecutablePlanV1, PlanStepEffectRef, PlanStepEvidenceV1};
+use super::{
+    plan_attempt_invocation_key, ExecutablePlanCall, ExecutablePlanNode, ExecutablePlanV1,
+    PlanRetryableFailure, PlanStepEffectRef, PlanStepEvidenceV1,
+};
 use crate::canonical_input_digest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,7 +48,12 @@ pub fn replay_plan_events(
     let mut admitted = false;
     let mut results = BTreeMap::new();
     let mut consumed = BTreeSet::new();
-    let mut settled_failure: Option<String> = None;
+    // Settled failed/uncertain receipts by invocation key. A failed attempt
+    // leaves this map only through a validated retry-scheduled event.
+    let mut failures: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut failed_attempts: BTreeMap<String, (Uuid, String)> = BTreeMap::new();
+    let mut retried_attempts = BTreeSet::new();
+    let mut last_retried_attempt: BTreeMap<String, u32> = BTreeMap::new();
     let mut prior_seq = 0;
     for event in events {
         if event.seq <= prior_seq || event.id.is_nil() {
@@ -157,14 +165,29 @@ pub fn replay_plan_events(
                     }
                     PlanStepEffectRef::Control => None,
                 };
+                if retried_attempts.contains(&evidence.invocation_key) {
+                    return Err("a superseded plan attempt settled again".into());
+                }
                 if !matches!(evidence.effect, PlanStepEffectRef::Control) {
                     match receipt_status.and_then(Value::as_str) {
                         Some("succeeded" | "published") => {}
-                        Some("failed" | "refused" | "verification_failed") => {
-                            settled_failure.get_or_insert_with(|| "failed".into());
+                        Some(status @ ("failed" | "refused" | "verification_failed")) => {
+                            failures.insert(evidence.invocation_key.clone(), "failed");
+                            // Only a CompanyOp that settled plainly `failed`
+                            // can be superseded by a retry: a verification
+                            // failure means the effect landed.
+                            if status == "failed"
+                                && matches!(evidence.effect, PlanStepEffectRef::CompanyOp { .. })
+                            {
+                                failed_attempts.insert(
+                                    evidence.invocation_key.clone(),
+                                    (evidence.evidence_id, evidence.node_id.clone()),
+                                );
+                            }
                         }
                         Some("reconciliation_required") => {
-                            settled_failure = Some("reconciliation_required".into());
+                            failures
+                                .insert(evidence.invocation_key.clone(), "reconciliation_required");
                         }
                         _ => return Err("settled effect has no recognized receipt outcome".into()),
                     }
@@ -184,6 +207,23 @@ pub fn replay_plan_events(
                     state.suspension = None;
                     state.status = "running".into();
                 }
+            }
+            "executable_plan_step_retry_scheduled" => {
+                if !admitted {
+                    return Err("plan retry precedes runtime admission".into());
+                }
+                let (node_key, attempt_key, attempt) = validate_retry_scheduled(
+                    plan,
+                    payload,
+                    &failed_attempts,
+                    &last_retried_attempt,
+                    &state.completed_outputs,
+                )?;
+                failures.remove(&attempt_key);
+                failed_attempts.remove(&attempt_key);
+                state.completed_outputs.remove(&attempt_key);
+                retried_attempts.insert(attempt_key);
+                last_retried_attempt.insert(node_key, attempt);
             }
             "executable_plan_suspended" => {
                 if !admitted
@@ -209,7 +249,7 @@ pub fn replay_plan_events(
                 {
                     return Err("invalid plan terminal event".into());
                 }
-                if status == "succeeded" && settled_failure.is_some() {
+                if status == "succeeded" && !failures.is_empty() {
                     return Err("terminal success contradicts a failed settled receipt".into());
                 }
                 let recorded: BTreeSet<String> =
@@ -239,15 +279,102 @@ pub fn replay_plan_events(
     }
     // A crash between effect settlement and terminal append cannot turn a
     // failed effect into a successful cached node on the next invocation.
+    let settled_failure = if failures.values().any(|s| *s == "reconciliation_required") {
+        Some("reconciliation_required")
+    } else if failures.is_empty() {
+        None
+    } else {
+        Some("failed")
+    };
     if let Some(status) = settled_failure {
         if matches!(state.status.as_str(), "running" | "suspended") {
-            state.status = status;
+            state.status = status.into();
             state.suspension = None;
             state.bindings["__plan_output"] =
                 json!({"error":"a settled effect failed before terminal recording"});
         }
     }
     Ok(admitted.then_some(state))
+}
+
+/// Check that a retry-scheduled event supersedes exactly the failed attempt it
+/// names, under a retry policy the sealed plan actually declares. Returns the
+/// node occurrence key, the superseded attempt key, and its attempt number.
+fn validate_retry_scheduled(
+    plan: &ExecutablePlanV1,
+    payload: &Value,
+    failed_attempts: &BTreeMap<String, (Uuid, String)>,
+    last_retried_attempt: &BTreeMap<String, u32>,
+    completed_outputs: &BTreeMap<String, Value>,
+) -> Result<(String, String, u32), String> {
+    let text = |key: &str| {
+        payload[key]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("plan retry is missing {key}"))
+    };
+    let node_id = text("nodeId")?;
+    let node_key = text("invocationKey")?;
+    let attempt_key = text("attemptInvocationKey")?;
+    let evidence_id = Uuid::parse_str(text("evidenceId")?)
+        .map_err(|_| "plan retry evidenceId is not a UUID".to_string())?;
+    let attempt = payload["attempt"]
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value >= 1)
+        .ok_or("plan retry attempt must be a positive integer")?;
+    let policy = find_call(&plan.root, node_id)
+        .and_then(|call| call.retry.as_ref())
+        .ok_or("plan retry names a node without a declared retry policy")?;
+    if attempt >= u32::from(policy.max_attempts)
+        || payload["maxAttempts"].as_u64() != Some(u64::from(policy.max_attempts))
+    {
+        return Err("plan retry exceeds the declared attempt ceiling".into());
+    }
+    let class: PlanRetryableFailure = serde_json::from_value(payload["failureClass"].clone())
+        .map_err(|_| "plan retry failure class is not retryable".to_string())?;
+    if !policy.allows(class) {
+        return Err("plan retry failure class is not declared retryable".into());
+    }
+    if payload["backoffMs"]
+        .as_u64()
+        .is_none_or(|backoff| backoff > u64::from(policy.max_backoff_ms))
+    {
+        return Err("plan retry backoff exceeds the declared ceiling".into());
+    }
+    if attempt_key != plan_attempt_invocation_key(node_key, attempt) {
+        return Err("plan retry attempt key is not derived from its occurrence".into());
+    }
+    if last_retried_attempt.get(node_key).copied().unwrap_or(0) + 1 != attempt
+        || completed_outputs.contains_key(node_key)
+    {
+        return Err("plan retry attempts are out of order or follow a settled node".into());
+    }
+    match failed_attempts.get(attempt_key) {
+        Some((settled_evidence, settled_node))
+            if *settled_evidence == evidence_id && settled_node == node_id =>
+        {
+            Ok((node_key.to_owned(), attempt_key.to_owned(), attempt))
+        }
+        _ => Err("plan retry does not supersede a settled failed CompanyOp attempt".into()),
+    }
+}
+
+fn find_call<'a>(node: &'a ExecutablePlanNode, node_id: &str) -> Option<&'a ExecutablePlanCall> {
+    match node {
+        ExecutablePlanNode::Call { node_id: id, call } => (id == node_id).then_some(call),
+        ExecutablePlanNode::Sequence { steps, .. } => {
+            steps.iter().find_map(|step| find_call(step, node_id))
+        }
+        ExecutablePlanNode::Parallel { branches, .. } => branches
+            .iter()
+            .find_map(|branch| find_call(branch, node_id)),
+        ExecutablePlanNode::ForEach { body, .. } => find_call(body, node_id),
+        ExecutablePlanNode::Let { .. }
+        | ExecutablePlanNode::WorkspaceEffect { .. }
+        | ExecutablePlanNode::Suspend { .. }
+        | ExecutablePlanNode::ChildPlan { .. } => None,
+    }
 }
 
 #[cfg(test)]
@@ -541,6 +668,198 @@ mod tests {
         assert!(replay_plan_events(&plan, task, run, &events)
             .unwrap_err()
             .contains("reconciliation required"));
+    }
+
+    fn retrying_plan(
+        retry: Option<crate::ExecutablePlanRetryPolicy>,
+    ) -> (ExecutablePlanV1, Uuid, Uuid) {
+        let task = Uuid::new_v4();
+        let plan = ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Some(task),
+            json!({}),
+            ExecutablePlanNode::Call {
+                node_id: "send".into(),
+                call: crate::ExecutablePlanCall {
+                    op_id: Uuid::new_v4(),
+                    capability: "crm.note.create".into(),
+                    effect: crate::EffectClass::ExternalMutation,
+                    arguments: PlanExpression::Object {
+                        fields: Default::default(),
+                    },
+                    result_binding: None,
+                    retry,
+                },
+            },
+            WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .unwrap();
+        (plan, task, Uuid::new_v4())
+    }
+
+    fn three_attempts() -> Option<crate::ExecutablePlanRetryPolicy> {
+        Some(crate::ExecutablePlanRetryPolicy {
+            max_attempts: 3,
+            initial_backoff_ms: 10,
+            max_backoff_ms: 40,
+            backoff_multiplier: 2,
+            retryable: None,
+        })
+    }
+
+    /// One settled CompanyOp attempt: its result row and matching evidence.
+    fn company_op_settlement(
+        plan: &ExecutablePlanV1,
+        task: Uuid,
+        run: Uuid,
+        invocation_key: &str,
+        status: &str,
+        seq: u64,
+    ) -> (Uuid, [PlanReplayEvent; 2]) {
+        let op_id = Uuid::new_v4();
+        let evidence_id = Uuid::new_v4();
+        let result_id = Uuid::new_v4();
+        let receipt = json!({"opId": op_id, "status": status, "output": {}});
+        let effect = serde_json::to_value(PlanStepEffectRef::CompanyOp { op_id }).unwrap();
+        let artifact = json!({"schema":"hsm.company_os.plan_step_result.v1",
+            "planDigest":plan.plan_digest,"inputDigest":plan.input_digest,"runId":run,
+            "nodeId":"send","invocationKey":invocation_key,
+            "effect":effect,
+            "nodeOutput":{},"output":{"receipt":receipt},"evidenceId":evidence_id});
+        let evidence = PlanStepEvidenceV1 {
+            schema: PLAN_STEP_EVIDENCE_SCHEMA_V1.into(),
+            evidence_id,
+            company_id: plan.company_id,
+            task_id: Some(task),
+            run_id: run,
+            plan_digest: plan.plan_digest.clone(),
+            input_digest: plan.input_digest.clone(),
+            invocation_key: invocation_key.into(),
+            node_id: "send".into(),
+            sequence: seq,
+            effect: PlanStepEffectRef::CompanyOp { op_id },
+            artifact: PlanEvidenceArtifactRef {
+                kind: PlanEvidenceArtifactKind::ToolResult,
+                artifact_id: format!("task_event:{result_id}"),
+                content_digest: canonical_input_digest(&artifact),
+                media_type: Some("application/json".into()),
+            },
+            settled_receipt_digest: Some(canonical_input_digest(&receipt)),
+            evidence_digest: String::new(),
+        }
+        .seal()
+        .unwrap();
+        (
+            evidence_id,
+            [
+                PlanReplayEvent {
+                    id: result_id,
+                    seq,
+                    event_type: "executable_plan_step_result".into(),
+                    payload: artifact,
+                },
+                PlanReplayEvent {
+                    id: Uuid::new_v4(),
+                    seq: seq + 1,
+                    event_type: "executable_plan_step_evidence".into(),
+                    payload: serde_json::to_value(evidence).unwrap(),
+                },
+            ],
+        )
+    }
+
+    /// Admission, a failed first attempt, its retry record, then a successful
+    /// final settlement under the node occurrence key and a success terminal.
+    fn retried_history(
+        plan: &ExecutablePlanV1,
+        task: Uuid,
+        run: Uuid,
+        first_status: &str,
+    ) -> Vec<PlanReplayEvent> {
+        let node_key = "send-0";
+        let attempt_key = plan_attempt_invocation_key(node_key, 1);
+        let mut events = vec![PlanReplayEvent {
+            id: Uuid::new_v4(),
+            seq: 1,
+            event_type: "executable_plan_effect_started".into(),
+            payload: json!({"kind":"runtime","protocol":1,"planDigest":plan.plan_digest,
+                "inputDigest":plan.input_digest,"runId":run}),
+        }];
+        let (failed_evidence, failed) =
+            company_op_settlement(plan, task, run, &attempt_key, first_status, 2);
+        events.extend(failed);
+        events.push(PlanReplayEvent {
+            id: Uuid::new_v4(),
+            seq: 4,
+            event_type: "executable_plan_step_retry_scheduled".into(),
+            payload: json!({"planDigest":plan.plan_digest,"inputDigest":plan.input_digest,
+                "runId":run,"nodeId":"send","invocationKey":node_key,
+                "attemptInvocationKey":attempt_key,"attempt":1,"maxAttempts":3,
+                "failureClass":"transient","backoffMs":10,
+                "notBefore":"2026-10-13T00:00:00Z","evidenceId":failed_evidence}),
+        });
+        let (_, settled) = company_op_settlement(plan, task, run, node_key, "succeeded", 5);
+        events.extend(settled);
+        events.push(PlanReplayEvent {
+            id: Uuid::new_v4(),
+            seq: 7,
+            event_type: "executable_plan_terminal".into(),
+            payload: json!({"planDigest":plan.plan_digest,"inputDigest":plan.input_digest,
+                "runId":run,"status":"succeeded","output":{},"completedNodeIds":[node_key]}),
+        });
+        events
+    }
+
+    #[test]
+    fn a_declared_retry_supersedes_its_failed_attempt() {
+        let (plan, task, run) = retrying_plan(three_attempts());
+        let events = retried_history(&plan, task, run, "failed");
+        let rebuilt = replay_plan_events(&plan, task, run, &events)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebuilt.status, "succeeded");
+        assert_eq!(
+            rebuilt.completed_outputs.keys().collect::<Vec<_>>(),
+            vec!["send-0"],
+            "the superseded attempt is not a completed node"
+        );
+
+        // Without the retry record, the same failed receipt still stops recovery.
+        let mut unretried = events.clone();
+        unretried.retain(|event| event.event_type != "executable_plan_step_retry_scheduled");
+        assert!(replay_plan_events(&plan, task, run, &unretried).is_err());
+    }
+
+    #[test]
+    fn a_retry_record_cannot_hide_an_undeclared_or_landed_failure() {
+        let (plan, task, run) = retrying_plan(None);
+        let events = retried_history(&plan, task, run, "failed");
+        assert!(
+            replay_plan_events(&plan, task, run, &events)
+                .unwrap_err()
+                .contains("without a declared retry policy"),
+            "a plan that declares no retry cannot be given one by its event stream"
+        );
+
+        let (plan, task, run) = retrying_plan(three_attempts());
+        for landed in ["verification_failed", "reconciliation_required"] {
+            let events = retried_history(&plan, task, run, landed);
+            assert!(
+                replay_plan_events(&plan, task, run, &events)
+                    .unwrap_err()
+                    .contains("does not supersede"),
+                "a {landed} receipt may have landed and must never be retried"
+            );
+        }
+
+        let mut forged_class = retried_history(&plan, task, run, "failed");
+        forged_class[3].payload["failureClass"] = json!("permanent");
+        assert!(replay_plan_events(&plan, task, run, &forged_class).is_err());
+
+        let mut past_ceiling = retried_history(&plan, task, run, "failed");
+        past_ceiling[3].payload["attempt"] = json!(3);
+        assert!(replay_plan_events(&plan, task, run, &past_ceiling).is_err());
     }
 
     #[test]
