@@ -187,11 +187,32 @@ export class PairingOAuthServer {
     } catch (error) {
       if (error instanceof OAuthError) {
         json(res, error.status, { error: error.code, error_description: error.message });
-        return;
+      } else {
+        console.error("[company-os-mcp-http] pairing sign-in request failed");
+        json(res, 500, { error: "server_error" });
       }
-      console.error("[company-os-mcp-http] pairing sign-in request failed");
-      json(res, 500, { error: "server_error" });
     }
+    console.error(`[company-os-mcp-http] oauth ${req.method} ${path} -> ${res.statusCode}${this.describeRequest(req, path)}`);
+  }
+
+  /** Secret-free context for the access log: what kind of client, and where it returns. */
+  private describeRequest(req: IncomingMessage, path: string): string {
+    if (path !== "/oauth/authorize" || req.method !== "GET") return "";
+    const params = new URL(req.url ?? "/", this.config.issuer).searchParams;
+    const clientId = params.get("client_id") ?? "";
+    const kind = clientId.startsWith(`${CLIENT_ID_PREFIX}.`)
+      ? "registered"
+      : /^https?:\/\//.test(clientId)
+        ? `metadata-url ${clientId.slice(0, 120)}`
+        : clientId
+          ? `other(${clientId.length} chars)`
+          : "missing";
+    let redirect = "missing";
+    try {
+      redirect = new URL(params.get("redirect_uri") ?? "").host;
+    } catch {}
+    const keys = [...new Set(params.keys())].sort().join(",");
+    return ` client=${kind} redirect=${redirect} params=${keys}`;
   }
 
   private async route(req: IncomingMessage, res: ServerResponse, path: string, isOperator: () => boolean): Promise<void> {
@@ -361,13 +382,16 @@ export class PairingOAuthServer {
     res.end();
   }
 
-  private page(res: ServerResponse, status: number, title: string, body: string, form = "", formAction = ""): void {
+  private page(res: ServerResponse, status: number, title: string, body: string, form = ""): void {
     res.writeHead(status, {
       "content-type": "text/html; charset=utf-8",
       ...NO_STORE,
       "x-frame-options": "DENY",
       "referrer-policy": "no-referrer",
-      "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${formAction}; frame-ancestors 'none'; base-uri 'none'`.trim(),
+      // No form-action: Chrome applies it to the whole post-approval redirect
+      // chain, and native clients (Cursor) hop from their https callback to an
+      // app scheme. The page only ever redirects to a registered URI.
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
     });
     res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title><style>
@@ -398,7 +422,7 @@ ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}`;
 <label for="pairing_code">Pairing code</label>
 <input id="pairing_code" name="pairing_code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required placeholder="XXXX-XXXX">
 <button type="submit">Connect</button><button class="secondary" type="submit" name="decision" value="deny" formnovalidate>Cancel</button></form>`;
-    this.page(res, error ? 400 : 200, `Connect ${client.name} to Company OS?`, body, form, redirect.origin);
+    this.page(res, error ? 400 : 200, `Connect ${client.name} to Company OS?`, body, form);
   }
 
   // ── Pairing codes ──────────────────────────────────────────────────────────

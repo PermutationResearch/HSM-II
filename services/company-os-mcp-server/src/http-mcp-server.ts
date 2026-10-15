@@ -580,6 +580,11 @@ export function createCompanyOsRemoteMcpHttpServer(
       return;
     }
     if (!caller) {
+      if (pairing) {
+        console.error(
+          `[company-os-mcp-http] 401 ${req.method} ${requestPath} (${extractBearerToken(authorization) ? "unknown token" : "no token"})`,
+        );
+      }
       writeJson(
         res,
         401,

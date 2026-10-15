@@ -205,6 +205,11 @@ test("a pairing code from the operator connects a registered client and its toke
     assert.match(html, /Grok/, "the page names the client");
     assert.match(html, /grok\.example/, "the page shows where the agent returns");
     assert.equal(page.headers.get("x-frame-options"), "DENY");
+    assert.doesNotMatch(
+      page.headers.get("content-security-policy") ?? "",
+      /form-action/,
+      "the approval redirect may hand off to the client's app (Cursor sends https then cursor://), so form-action must not cut the chain",
+    );
 
     const wrong = await approve(base, params, "AAAA-AAAA");
     assert.equal(wrong.status, 400, "a wrong pairing code does not redirect");
