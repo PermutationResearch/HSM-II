@@ -54,8 +54,19 @@ are stable.
 
 ## Execute
 
-Workers run in isolated git worktrees. The RLM, tools (62+), and skills handle
-implementation. Spend is tracked per agent per task via `spend_events`.
+The RLM, tools (62+), and skills handle implementation. Spend is tracked per agent
+per task via `spend_events`.
+
+Workers do not get their own git worktree or branch. Where the VCS broker is
+installed (`vcs-broker` feature, [VCS_BROKER_MACOS.md](VCS_BROKER_MACOS.md)), a
+worker receives a copy-on-write content clone with no `.git` or `.jj` metadata
+([WORKSPACE_CLONE_POLICY.md](WORKSPACE_CLONE_POLICY.md)). The broker keeps the
+repository and its linked worktrees private. The `worktree_swarm_plan` tool only
+returns a per-worker worktree and branch plan; it creates nothing, and
+`repository-worktrees` is a preview capability in
+[supported-capabilities.json](supported-capabilities.json). Separately, the
+`services/companyos-durable` runtime gives a subagent its own git worktree when
+asked (`isolation: "worktree"`), and leaves merging and removal to a person.
 
 Context is managed through `GET /api/company/companies/{id}/tasks/{task_id}/llm-context`
 so every worker starts with the right window — framing artifact, project playbook,
