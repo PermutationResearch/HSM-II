@@ -67,9 +67,16 @@ The same fields go in a `POST` to
 `label`, `category`, `transport`, `command`, `args`, `auth_mode` and
 `protocol_version`.
 
-The connector starts untrusted. A principal other than the registrant reviews
-the descriptor digest and trusts it, then connects, discovers tools, and
-promotes `convert_to_markdown`. Calls then go through the registry's normal
+The connector starts untrusted. A person other than the registrant reviews
+the descriptor digest and trusts it. The Console has no trust button for
+registry connectors yet, so run this in your own terminal with your own
+principal token (it prompts for the token without echoing it):
+
+```bash
+bash scripts/company-os-trust-mcp-connector.sh markitdown
+```
+
+Then connect, discover tools, and promote `convert_to_markdown`. Calls then go through the registry's normal
 admission and receipt path.
 
 ## Effect boundary
