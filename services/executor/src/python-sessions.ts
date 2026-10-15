@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawnSync, type ChildProcess } from 'node:child_process';
+import { SandboxProcess } from './sandbox-process.js';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -352,19 +353,19 @@ class PythonProcessHost implements PythonSessionHost {
     exitCode?: number | null;
     signal?: string | null;
   };
-  private readonly closed: Promise<void>;
-  private resolveClosed!: () => void;
+  private readonly process: SandboxProcess;
 
   private constructor(
-    child: ChildProcess,
+    process: SandboxProcess,
     tempDir: string,
     sandbox: SandboxAttestation,
     private readonly judge: KernelJudge,
   ) {
+    this.process = process;
+    const child = process.child;
     this.child = child;
     this.tempDir = tempDir;
     this.sandbox = sandbox;
-    this.closed = new Promise((resolve) => { this.resolveClosed = resolve; });
     const responseFd = sandbox.mechanism === 'landlock-seccomp' ? 4 : 3;
     child.stdio[responseFd]?.on('data', (chunk: Buffer) => this.onProtocolData(chunk));
     child.on('error', (error) => {
@@ -373,7 +374,6 @@ class PythonProcessHost implements PythonSessionHost {
     });
     child.on('close', (code, signal) => {
       this.ended = true;
-      this.resolveClosed();
       if (!this.failure && !this.closeRequested) {
         this.stopObservation = { reasonCode: 'host_failure', exitCode: code, signal };
         this.fail(new PythonSessionError('Python host closed unexpectedly'));
@@ -409,7 +409,7 @@ class PythonProcessHost implements PythonSessionHost {
     }
     const linuxConfirmation = decision.attestation.mechanism === 'landlock-seccomp';
     const responseFd = linuxConfirmation ? 4 : 3;
-    const child = spawn(decision.command, decision.args, {
+    const sandboxProcess = new SandboxProcess(decision, {
       cwd: workspaceRoot,
       env: {
         PATH: dirname(pythonBin),
@@ -425,10 +425,11 @@ class PythonProcessHost implements PythonSessionHost {
         : ['pipe', 'ignore', 'ignore', 'pipe'],
     });
     try {
-      await confirmSpawn(child, linuxConfirmation);
-      return new PythonProcessHost(child, tempDir, decision.attestation, judge);
+      const attestation = await sandboxProcess.ready();
+      return new PythonProcessHost(sandboxProcess, tempDir, attestation, judge);
     } catch (error) {
-      child.kill('SIGKILL');
+      const confirmed = await sandboxProcess.terminate();
+      if (!confirmed) throw new PythonSessionError('Python startup cleanup unconfirmed');
       await rm(tempDir, { recursive: true, force: true });
       throw error;
     }
@@ -468,17 +469,10 @@ class PythonProcessHost implements PythonSessionHost {
 
   async close(): Promise<boolean> {
     this.closeRequested = true;
-    if (!this.ended) this.child.kill('SIGKILL');
-    await Promise.race([
-      this.closed,
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 2_000);
-        timer.unref();
-      }),
-    ]);
+    const confirmed = await this.process.terminate();
     if (!this.failure) this.fail(new PythonSessionError('Python host closed'));
-    await rm(this.tempDir, { recursive: true, force: true });
-    return this.ended;
+    if (confirmed) await rm(this.tempDir, { recursive: true, force: true });
+    return confirmed;
   }
 
   private nextLine(): Promise<Buffer> {
@@ -589,35 +583,4 @@ function pythonRuntimeRoots(pythonBin: string): string[] {
     .filter((path): path is string => typeof path === 'string' && path.startsWith('/') && existsSync(path))
     .map((path) => realpathSync(path))
     .filter((path) => statSync(path).isDirectory()))];
-}
-
-function confirmSpawn(child: ChildProcess, linuxConfirmation: boolean): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      if (error) reject(error); else resolve();
-    };
-    child.once('error', (error) => finish(new PythonSessionError(`Python host spawn failed: ${error.message}`)));
-    child.once('close', (code) => finish(new PythonSessionError(`Python host closed during startup (${code})`)));
-    if (!linuxConfirmation) {
-      child.once('spawn', () => finish());
-      return;
-    }
-    const stream = child.stdio[3];
-    if (!stream) {
-      finish(new PythonSessionError('Linux Python sandbox attestation pipe is unavailable'));
-      return;
-    }
-    let confirmation = '';
-    stream.on('data', (chunk: Buffer) => {
-      confirmation += chunk.toString('utf8');
-      if (confirmation === 'landlock-seccomp\n') finish();
-      else if (!'landlock-seccomp\n'.startsWith(confirmation)) {
-        finish(new PythonSessionError('Linux Python sandbox attestation was malformed'));
-      }
-    });
-    stream.on('end', () => finish(new PythonSessionError('Linux Python sandbox ended before attestation')));
-  });
 }

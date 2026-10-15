@@ -117,7 +117,7 @@ Signal → Frame → Execute → Gate → Compound
 |-------|-------------|---------------------|
 | **Signal** | Work enters; DRI assigned; duplicate check | Task has an owner, no duplicate open |
 | **Frame** | Council challenges the approach before any code is written | Framing artifact exists; complexity assessed |
-| **Execute** | Workers run in isolated git worktrees; spend tracked per agent | Deliverable produced; spend within budget |
+| **Execute** | Workers edit content clones from the VCS broker, not their own git worktrees; spend tracked per agent | Deliverable produced; spend within budget |
 | **Gate** | A *different* agent verifies; nothing ships with open approvals | Verifier signed off; separate-verifier enforced on handoffs, promotions, email approve, eval review, and self-improvement apply |
 | **Compound** | Successful traces promoted to memory and versioned skills | Skill upserted; task closed as `completed` |
 

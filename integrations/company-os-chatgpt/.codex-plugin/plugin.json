@@ -1,0 +1,20 @@
+{
+  "name": "company-os",
+  "version": "0.1.0",
+  "description": "Inspect company work, approvals, and execution evidence through Company OS.",
+  "author": { "name": "Company OS" },
+  "skills": "./skills/",
+  "extensions": { "com.openai": { "onboardingSkill": "./skills/company-os-onboarding/SKILL.md" } },
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Company OS",
+    "shortDescription": "Company work and execution evidence",
+    "longDescription": "Browse company tasks, pending approvals, agent runs, and their authoritative evidence. Uses your existing scoped Company OS session.",
+    "developerName": "Company OS",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read"],
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/icon.svg",
+    "defaultPrompt": ["@Company OS show the company overview.", "@Company OS explain what happened in this run."]
+  }
+}

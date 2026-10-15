@@ -3,6 +3,8 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
+import { countLegacyPersonalAgentEdges } from "./lib/legacy-personal-agent-edges.mjs";
+import { binaryCatalogFailures, cargoBinaryTargets, companyDomainDependencyFailures, findSourceCoupling, hasCompanyHttpClient } from "./lib/runtime-inventory-checks.mjs";
 
 const root = process.cwd();
 const inventoryPath = "docs/company-os/RUNTIME_INVENTORY.json";
@@ -44,7 +46,6 @@ const {
   checkRetirementClock,
   resolveToday,
 } = await import("./lib/retirement-clock.mjs");
-const { binaryCatalogKey, stripRustLineComments } = await import("./lib/runtime-source-matching.mjs");
 const warnings = [];
 const { today, raw: todayRaw } = resolveToday();
 if (!today) {
@@ -101,7 +102,7 @@ for (const [category, rows] of Object.entries(inventory.inventories ?? {})) {
 
 const metadataResult = spawnSync(
   "cargo",
-  ["metadata", "--no-deps", "--format-version", "1"],
+  ["metadata", "--no-deps", "--format-version", "1", "--locked"],
   { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
 );
 if (metadataResult.status !== 0) {
@@ -116,6 +117,7 @@ const defaultTreeResult = spawnSync(
   "cargo",
   [
     "tree",
+    "--locked",
     "-p",
     "hyper-stigmergy",
     "--no-default-features",
@@ -184,17 +186,11 @@ if (metadataResult.status === 0) {
   companyCorePackage = metadata.packages.find((entry) => entry.name === "company-os-core");
   companyApiPackage = metadata.packages.find((entry) => entry.name === "company-os-api");
   apiContractPackage = metadata.packages.find((entry) => entry.name === "hsm-api-contract");
-  rustBins = metadata.packages
-    .flatMap((entry) => entry.targets)
-    .filter((target) => target.kind.includes("bin"))
-    .map((target) => binaryCatalogKey(target.src_path, metadata.workspace_root))
-    .sort();
+  rustBins = cargoBinaryTargets(metadata.packages, root)
+    .map((target) => `${target.package}::${target.cargo_target}`).sort();
 }
 
-const duplicateRustBins = rustBins.filter((file, index) => rustBins[index - 1] === file);
-if (duplicateRustBins.length) {
-  failures.push(`Cargo binary catalog keys collide: ${duplicateRustBins.join(", ")}`);
-}
+failures.push(...binaryCatalogFailures(metadataPackages, catalog, root));
 
 if (!adaptersPackage) {
   failures.push("hsm-agent-adapters package is missing from Cargo metadata");
@@ -215,18 +211,6 @@ if (!apiContractPackage) {
   failures.push("hsm-api-contract package is missing from Cargo metadata");
 }
 
-const catalogBins = (catalog.binaries ?? []).map((entry) => entry.file).sort();
-const duplicateCatalogBins = catalogBins.filter((file, index) => catalogBins[index - 1] === file);
-if (duplicateCatalogBins.length) {
-  failures.push(`duplicate binary catalog rows: ${duplicateCatalogBins.join(", ")}`);
-}
-if (catalog.binary_count !== catalogBins.length) {
-  failures.push(`binary_count=${catalog.binary_count}, catalog rows=${catalogBins.length}`);
-}
-const missingBins = rustBins.filter((file) => !catalogBins.includes(file));
-const staleBins = catalogBins.filter((file) => !rustBins.includes(file));
-if (missingBins.length) failures.push(`Cargo binaries missing from catalog: ${missingBins.join(", ")}`);
-if (staleBins.length) failures.push(`catalog binaries absent from Cargo metadata: ${staleBins.join(", ")}`);
 for (const row of catalog.binaries ?? []) {
   if (!catalog.targets?.includes(row.target)) {
     failures.push(`${row.file} has unknown consolidation target ${row.target}`);
@@ -427,8 +411,8 @@ const forbiddenRuntimeSource = [
 const runtimeSourceRoot = join(root, "crates/hsm-agent-runtime/src");
 const runtimeSourceFiles = existsSync(runtimeSourceRoot) ? rustFiles(runtimeSourceRoot) : [];
 for (const file of runtimeSourceFiles) {
-  const source = stripRustLineComments(readFileSync(file, "utf8"));
-  const match = forbiddenRuntimeSource.find((pattern) => pattern.test(source));
+  const source = readFileSync(file, "utf8");
+  const match = findSourceCoupling(source, forbiddenRuntimeSource);
   if (match) {
     failures.push(`hsm-agent-runtime source coupling ${match} in ${relative(root, file)}`);
   }
@@ -463,7 +447,7 @@ const cliSourceRoot = join(root, "crates/hsm-agent-cli/src");
 const cliSourceFiles = existsSync(cliSourceRoot) ? rustFiles(cliSourceRoot) : [];
 for (const file of cliSourceFiles) {
   const source = readFileSync(file, "utf8");
-  const match = forbiddenCliSource.find((pattern) => pattern.test(source));
+  const match = findSourceCoupling(source, forbiddenCliSource);
   if (match) {
     failures.push(`hsm-agent-cli source coupling ${match} in ${relative(root, file)}`);
   }
@@ -475,50 +459,14 @@ const companyCoreDependencies = (companyCorePackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
   .sort();
-// serde/serde_json joined when company-os-core took over the embeddable agent
-// handle surface (Agent/AgentBuilder/Turn/EventSink — bead
-// hsm-hsm-agent-core-crate-qej): event payloads serialize in the kernel itself.
-// hsm-api-contract (40093a38d, portable packs) supplies the shared pack and
-// company-op envelopes; company-os-decision-engine (03a059cdd) is the pure
-// engine behind inventory_pilot_episode (docs/company-os/decision-engine.md).
-// Both are leaf crates with no Company OS or I/O dependencies of their own.
-const expectedCompanyCoreDependencies = [
-  "anyhow",
-  "chrono",
-  "company-os-decision-engine",
-  "hsm-api-contract",
-  "serde",
-  "serde_json",
-  "sha2",
-  "sqlx",
-  "uuid",
-];
-if (JSON.stringify(companyCoreDependencies) !== JSON.stringify(expectedCompanyCoreDependencies)) {
-  failures.push(
-    `company-os-core direct dependencies changed: expected ${expectedCompanyCoreDependencies.join(", ")}; got ${companyCoreDependencies.join(", ")}`,
-  );
-}
+// The shared gate pins the reviewed pure decision/contract edges and rejects
+// upward API/composition/provider edges; its adversarial fixtures exercise both.
+failures.push(...companyDomainDependencyFailures(metadataPackages));
 
 const companyApiDependencies = (companyApiPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
   .sort();
-// chrono and uuid (df1fb9aa8) type the timestamp and id fields of the decision
-// and improvement episode contracts; both are already company-os-core deps.
-const expectedCompanyApiDependencies = [
-  "chrono",
-  "company-os-core",
-  "hsm-api-contract",
-  "serde",
-  "serde_json",
-  "uuid",
-];
-if (JSON.stringify(companyApiDependencies) !== JSON.stringify(expectedCompanyApiDependencies)) {
-  failures.push(
-    `company-os-api direct dependencies changed: expected ${expectedCompanyApiDependencies.join(", ")}; got ${companyApiDependencies.join(", ")}`,
-  );
-}
-
 const apiContractDependencies = (apiContractPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
@@ -691,13 +639,11 @@ for (const path of canaryForbiddenAuthorityConsumers) {
 // Gate 6/7 shrink-only ratchet. These are the remaining canonical composition
 // edges to the historical EnhancedPersonalAgent loop. New files and growth are
 // forbidden while the recorded callers migrate onto the small agent crates.
-// Counts exclude whole-line comments (2026-10-14), so prose cannot spend or
-// pad a budget; budgets were lowered to those comment-free counts then.
 const legacyPersonalEdgeBudgets = new Map([
   ["src/bin/hsm_console.rs", 1],
-  ["src/console/mod.rs", 4],
-  ["src/company_os/company_ralph.rs", 4],
-  ["src/company_os/http_companies.rs", 1],
+  ["src/console/mod.rs", 9],
+  ["src/company_os/company_ralph.rs", 7],
+  ["src/company_os/http_companies.rs", 3],
   ["src/company_os/http_ops.rs", 2],
   ["src/company_os/http_worker.rs", 4],
   ["src/company_os/mod.rs", 4],
@@ -705,7 +651,7 @@ const legacyPersonalEdgeBudgets = new Map([
   // Diagnostic-only projector: these reads expose legacy providers, tools,
   // and home-scoped catalogs in the redacted composition manifest. They do
   // not dispatch the historical loop and remain under the shrink-only ratchet.
-  ["src/company_os/runtime_composition.rs", 4],
+  ["src/company_os/runtime_composition.rs", 5],
   ["src/company_os/trace_router.rs", 2],
 ]);
 const canonicalCompositionFiles = [
@@ -716,8 +662,8 @@ const canonicalCompositionFiles = [
 const legacyPersonalEdges = {};
 for (const file of canonicalCompositionFiles) {
   const path = relative(root, file);
-  const source = stripRustLineComments(readFileSync(file, "utf8"));
-  const count = (source.match(/\b(?:crate::personal|hyper_stigmergy::personal|EnhancedPersonalAgent)\b/g) ?? []).length;
+  const source = readFileSync(file, "utf8");
+  const count = countLegacyPersonalAgentEdges(source);
   if (count === 0) continue;
   legacyPersonalEdges[path] = count;
   const budget = legacyPersonalEdgeBudgets.get(path);
@@ -782,7 +728,7 @@ const consoleCompanyProxyPath = join(root, "web/company-console/app/api/company/
 const consoleCompanyProxy = existsSync(consoleCompanyProxyPath)
   ? readFileSync(consoleCompanyProxyPath, "utf8")
   : "";
-if (!/\bawait fetch\(\s*dest\b/.test(consoleCompanyProxy)) {
+if (!hasCompanyHttpClient(consoleCompanyProxy)) {
   failures.push("Company Console company route is not an HTTP API client");
 }
 

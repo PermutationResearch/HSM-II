@@ -56,6 +56,7 @@ pub const EXECUTABLE_PLAN_CHECKPOINT_EVENT: &str = "executable_plan_checkpoint";
 pub const EXECUTABLE_PLAN_STEP_RESULT_EVENT: &str = "executable_plan_step_result";
 pub const EXECUTABLE_PLAN_EFFECT_STARTED_EVENT: &str = "executable_plan_effect_started";
 pub const EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT: &str = "executable_plan_step_evidence";
+pub const EXECUTABLE_PLAN_STEP_RETRY_SCHEDULED_EVENT: &str = "executable_plan_step_retry_scheduled";
 pub const EXECUTABLE_PLAN_SUSPENDED_EVENT: &str = "executable_plan_suspended";
 pub const EXECUTABLE_PLAN_TERMINAL_EVENT: &str = "executable_plan_terminal";
 pub const EXECUTABLE_PLAN_WORKSPACE_JOURNAL_EVENT: &str = "executable_plan_workspace_journal";
@@ -70,6 +71,7 @@ fn is_scheduler_internal_event(event_type: &str) -> bool {
             | EXECUTABLE_PLAN_STEP_RESULT_EVENT
             | EXECUTABLE_PLAN_EFFECT_STARTED_EVENT
             | EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT
+            | EXECUTABLE_PLAN_STEP_RETRY_SCHEDULED_EVENT
             | EXECUTABLE_PLAN_SUSPENDED_EVENT
             | EXECUTABLE_PLAN_TERMINAL_EVENT
             | EXECUTABLE_PLAN_WORKSPACE_JOURNAL_EVENT

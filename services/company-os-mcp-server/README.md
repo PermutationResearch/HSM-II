@@ -94,10 +94,15 @@ the complete loop and leave independently verified task-trail evidence.
 ## Console-session CLI login
 
 ```bash
-companyos login
-companyos status
-companyos logout
+company-os login
+company-os auth status     # `status` also works with the installed binary
+company-os logout
 ```
+
+The CLI ships as `company-os`, `cos`, and `companyos`. Its whole surface
+(commands, flags, exit codes) is defined in `src/cli-spec.ts` and published by
+`company-os schema`; the terminal reference is
+[docs/company-os/CLI_REFERENCE.md](../../docs/company-os/CLI_REFERENCE.md).
 
 `companyos login` opens Company OS Console with an OAuth-style Authorization
 Code + PKCE request. The existing HttpOnly operator and company-principal
@@ -294,6 +299,11 @@ aggregate versions, and redacted evidence for each checked projection; missing
 history or a replay failure is never reported as verified.
 
 ## Grok Remote MCP bridge
+
+For browser approval and scoped desktop chat access, see
+[Outside agents and desktop chats](../../docs/company-os/OUTSIDE_AGENTS.md).
+That mode starts with `HSM_COMPANY_OS_REMOTE_MCP_AUTH_MODE=company_os` and provides
+its own OAuth authorization flow backed by Company OS human consent.
 
 The package also includes a stateful Streamable HTTP MCP server for an xAI/Grok
 Remote MCP connector. It reuses the same Company OS handlers and operator

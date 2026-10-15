@@ -10,8 +10,33 @@ This adopts the embedded software factory direction described in
 [Huntley's RAD article](https://ghuntley.com/rad/) and the managed-world loop in
 the operator-supplied [oh-my-lisp reference](https://github.com/sm-th/oh-my-lisp).
 It is an architectural requirement, not a claim of Lisp compatibility. Company
-OS currently uses its Rust host and company-scoped Postgres authorities. A Lisp
-worker would need a supported extension transport and the same admission rules.
+OS uses its Rust host and company-scoped Postgres authorities. The checked Lisp
+that does exist is the [living world](LIVING_WORLD.md), a separate kernel with
+its own human decisions (see the table below). A persistent Lisp worker inside
+this JSON kernel would need a supported extension transport and the same
+admission rules.
+
+## Living world or application kernel?
+
+Company OS has two application kernels. They share no storage, grants or
+approvals, so build one application in one of them, not split across both.
+
+| | Living world | JSON application kernel |
+|---|---|---|
+| Doc | [LIVING_WORLD.md](LIVING_WORLD.md) | [EMBEDDED_APPLICATION_KERNEL.md](EMBEDDED_APPLICATION_KERNEL.md) |
+| What you build | Named functions in a small checked Lisp, with worked examples, over per-company key/value state | A JSON program: typed models, records, bounded expression functions with outcome checks, form/table/dashboard screens |
+| Who makes it live | A person: an owner or admin accepts each definition. A state-writing proposal written by a person needs a second person. An agent can only propose. | The agent installs a validated program under the host's capability token; a candidate whose checks fail is refused |
+| Later calls | Standing grants per agent, bound to definition versions, state-key scope, expiry and budgets; otherwise one exact approval | The extension capability token (`state:read` / `state:write`) and the MCP mutation phases |
+| Failures | Every failed call is on the ledger and can open a repair episode (Beads, human-accepted candidate, verification) | The install is refused; recover with a checkpoint, restore or rollback |
+| People use it at | `/workspace/world` | `/workspace/applications` |
+| Agent tools | `company_os_world_*` (MCP), `company_world_*` (runs) | `company_os_application`, `company_os_application_inspect` |
+
+Choose the **living world** for a business rule or calculation that people
+must review before it runs, that agents and people will call again, and whose
+failures should be tracked and repaired. Choose the **application kernel**
+for a record-keeping application with its own screens that an agent iterates
+on quickly. Neither kernel has network, file or other external I/O: sending,
+paying or writing elsewhere goes through governed connectors.
 
 ## Execution loop
 

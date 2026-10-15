@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ArrowUpRight, CheckCircle2, CircleGauge, ShieldCheck } from "lucide-react";
 import { WORKSPACE_SURFACE_DIRECTORY } from "@/app/components/console/ConsoleAppShell";
+import { WorkspaceControlPanel } from "@/app/components/workspace/WorkspaceControlPanel";
 
 export default function OperatePage() {
   return (
@@ -57,6 +58,7 @@ export default function OperatePage() {
         </Link>
       </section>
 
+      <WorkspaceControlPanel />
       <div className="divide-y divide-[color:var(--apple-separator)]">
         {WORKSPACE_SURFACE_DIRECTORY.map((section) => (
           <section

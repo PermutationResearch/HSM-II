@@ -62,11 +62,18 @@ LAUNCHER_LOCK_OWNER_FILE="${HSM_COMPANY_OS_LAUNCHER_LOCK_DIR_OVERRIDE:-${LAUNCH_
 # desktop binaries safe until the next app update replaces them.
 if [[ "${HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME:-0}" == "1" \
   || "$STACK_LOG" == "$HOME/.company-os-desktop/logs/"* ]]; then
+  export HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME=1
   managed_runtime_target="${HSM_COMPANY_OS_RUNTIME_TARGET_DIR:-$HOME/.company-os-desktop/runtime-target}"
   if [[ -x "$managed_runtime_target/debug/hsm_console" ]]; then
     export HSM_COMPANY_OS_SKIP_BUILD="${HSM_COMPANY_OS_SKIP_BUILD:-1}"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$managed_runtime_target}"
     export HSM_COMPANY_OS_AUTO_MIGRATE="${HSM_COMPANY_OS_AUTO_MIGRATE:-0}"
+    if [[ "$HSM_COMPANY_OS_AUTO_MIGRATE" == "0" ]]; then
+      # A managed desktop runs existing schema using runtime credentials. Keep
+      # an explicit empty value so the console's dotenv loader cannot acquire
+      # the source checkout's migration-owner connection during ordinary open.
+      export HSM_COMPANY_OS_MIGRATION_DATABASE_URL=""
+    fi
     echo "Using desktop-managed Company OS runtime: $managed_runtime_target/debug/hsm_console"
   else
     echo "warning: desktop-managed Company OS runtime is missing: $managed_runtime_target/debug/hsm_console" >&2

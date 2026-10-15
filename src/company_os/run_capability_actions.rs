@@ -6,10 +6,13 @@
 //! bounded metadata and digests are written to `governance_events`.
 
 mod identity;
+mod mcp_transport;
+mod refusal;
+pub(crate) use refusal::record_bound_mcp_refusal;
 
 use axum::{
     extract::{Extension, Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -19,8 +22,8 @@ use sqlx::{types::Json as SqlxJson, Row};
 use uuid::Uuid;
 
 use company_os_run_capability::{
-    eligible_native_action, native_action_binding_digest, sha256_digest, BaselineDecision,
-    EligibleNativeAction as EligibleAction, NativeActionIntent, ACTION_SCHEMA,
+    canonical_world_tool_name, eligible_native_action, native_action_binding_digest, sha256_digest,
+    BaselineDecision, EligibleNativeAction as EligibleAction, NativeActionIntent, ACTION_SCHEMA,
 };
 
 use crate::console::ConsoleState;
@@ -49,6 +52,7 @@ pub(crate) struct VerifiedBoundMcpContext {
 pub(crate) async fn validate_bound_mcp_request(
     state: &ConsoleState,
     headers: &HeaderMap,
+    method: &Method,
     path: &str,
 ) -> Result<Option<VerifiedBoundMcpContext>, (StatusCode, Json<Value>)> {
     if capability_path_identity(path).is_some() {
@@ -107,12 +111,24 @@ pub(crate) async fn validate_bound_mcp_request(
             .map_err(|message| {
                 error(StatusCode::UNAUTHORIZED, "run_capability_invalid", message)
             })?;
-    if !path.starts_with("/api/company/")
-        || !claims
-            .scopes
-            .iter()
-            .any(|scope| scope == "company_os:tools")
-    {
+    let signed_tool = claims
+        .mcp_tools
+        .iter()
+        .any(|tool| canonical_world_tool_name(tool) == canonical_world_tool_name(tool_name));
+    let required_scope = mcp_transport::required_scope(method, path, tool_name);
+    let transport_allowed = path.starts_with("/api/company/")
+        && required_scope
+            .is_some_and(|required| claims.scopes.iter().any(|scope| scope == required));
+    // A human one-shot approval can admit an exact tool outside the signed
+    // ceiling, but it never changes the grant's HTTP transport scope.
+    if !signed_tool && !transport_allowed {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "run_capability_http_action",
+            "request tool is outside the signed grant",
+        ));
+    }
+    if !transport_allowed {
         return Err(error(
             StatusCode::FORBIDDEN,
             "run_capability_http_scope",
@@ -150,8 +166,8 @@ pub(crate) async fn validate_bound_mcp_request(
         true,
     )
     .await?;
-    let receipt: Option<SqlxJson<Value>> = sqlx::query_scalar(
-        "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 AND NOT EXISTS (SELECT 1 FROM governance_events settled WHERE settled.company_id=$1 AND settled.action='run_capability_action_settled' AND settled.subject_type='run_capability_action' AND settled.subject_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1"
+    let receipt = sqlx::query(
+        "SELECT id,payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 AND NOT EXISTS (SELECT 1 FROM governance_events settled WHERE settled.company_id=$1 AND settled.action='run_capability_action_settled' AND settled.subject_type='run_capability_action' AND settled.subject_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1"
     ).bind(claims.company_id).bind(action_id.to_string())
         .fetch_optional(&mut *tx).await
         .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, "run_capability_http_receipt", failure.to_string()))?;
@@ -162,8 +178,11 @@ pub(crate) async fn validate_bound_mcp_request(
             "action was not authorized",
         )
     })?;
-    if receipt.0.get("grant_id").and_then(Value::as_str)
-        != Some(claims.grant_id.to_string().as_str())
+    let receipt_id: Uuid = receipt.get("id");
+    let receipt: SqlxJson<Value> = receipt.get("payload");
+    if receipt.0.get("kind").and_then(Value::as_str) != Some("mcp")
+        || receipt.0.get("grant_id").and_then(Value::as_str)
+            != Some(claims.grant_id.to_string().as_str())
         || receipt.0.get("run_id").and_then(Value::as_str)
             != Some(claims.run_id.to_string().as_str())
         || receipt.0.get("tool_name").and_then(Value::as_str) != Some(tool_name)
@@ -173,6 +192,47 @@ pub(crate) async fn validate_bound_mcp_request(
             "run_capability_http_action",
             "action receipt contradicts request",
         ));
+    }
+    if !signed_tool {
+        // Trust the consumption link created by consume_one_shot_grant in
+        // the same transaction as this allowed receipt, not a JSON flag.
+        let consumed_approval: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                SELECT 1 FROM company_approval_requests approval
+                JOIN governance_events allowed ON allowed.id=approval.consumed_receipt_id
+                WHERE approval.company_id=$1 AND allowed.company_id=$1 AND allowed.id=$2
+                  AND allowed.action='run_capability_action_allowed'
+                  AND allowed.subject_type='run_capability_action' AND allowed.subject_id=$3
+                  AND approval.action_type='native_action' AND approval.status='consumed'
+                  AND approval.consumed_at IS NOT NULL AND approval.decided_by<>$4
+                  AND approval.id::text=allowed.payload#>>'{approval,approval_request_id}'
+                  AND approval.subject_id=allowed.payload#>>'{approval,semantic_digest}'
+                  AND approval.request_payload->>'semantic_digest'=approval.subject_id
+                  AND approval.request_payload->>'schema'='hsm.company_os.native_action_approval_request.v1'
+                  AND approval.request_payload->>'company_id'=approval.company_id::text
+                  AND approval.request_payload->>'run_id'=allowed.payload->>'run_id'
+                  AND approval.request_payload->>'principal'=$4
+                  AND approval.request_payload->>'kind'='mcp'
+                  AND approval.request_payload->>'tool_name'=allowed.payload->>'tool_name'
+                  AND approval.decided_by=allowed.payload#>>'{approval,decided_by}'
+                  AND allowed.payload#>>'{approval,source}'='native_action_doorbell'
+                  AND allowed.payload#>>'{approval,one_shot}'='true'
+            )"#,
+        )
+        .bind(claims.company_id)
+        .bind(receipt_id)
+        .bind(action_id.to_string())
+        .bind(&claims.principal)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, "run_capability_http_receipt", failure.to_string()))?;
+        if !consumed_approval {
+            return Err(error(
+                StatusCode::FORBIDDEN,
+                "run_capability_http_action",
+                "request tool is outside the signed grant and has no consumed exact approval",
+            ));
+        }
     }
     tx.commit().await.map_err(|failure| {
         error(

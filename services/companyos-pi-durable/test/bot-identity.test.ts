@@ -36,6 +36,16 @@ describe("company bot execution", () => {
     expect(release(await agent.wake(renamed))).toMatchObject({ok:true,value:{answer:"heliotrope"}});
     await runInDurableObject(agent, async (instance:PiAgent) => { expect(instance.memory.message(0)?.text).toContain("heliotrope"); });
   });
+  it("does not offer self-update to a bot, whose approved version no route could activate", async () => {
+    const w = input(9); authority(w);
+    const agent = stub(w);
+    await scriptModels(agent, [fauxAssistantMessage("done")]);
+    expect(release(await agent.wake(w))).toMatchObject({ok:true,value:{status:"answered"}});
+    const tools = await runInDurableObject(agent, async (instance: PiAgent) =>
+      (await instance.runtime(false)).registry.snapshot().tools().map(({ tool }) => tool.name));
+    expect(tools).toEqual(expect.arrayContaining(["zoom", "date"]));
+    expect(tools.filter((tool) => tool.startsWith("self_update_"))).toEqual([]);
+  });
   it("refuses a principal for another bot before executing the model", async () => {
     const w = input(2); authority(w,{otherAgent:true}); const agent = stub(w); const model = vi.fn(() => fauxAssistantMessage("bad")); await scriptModels(agent,[model]);
     expect(release(await agent.wake(w))).toMatchObject({ok:false,status:403}); expect(model).not.toHaveBeenCalled();

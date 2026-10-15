@@ -13,7 +13,6 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import test from "node:test";
-import { binaryCatalogKey } from "./lib/runtime-source-matching.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const installer = join(root, "scripts", "install-hsm-agent.sh");
@@ -181,7 +180,7 @@ test("catalog remains in exact parity with Cargo binary metadata", () => {
   const cargoBins = metadata.packages
     .flatMap(({ targets }) => targets)
     .filter(({ kind }) => kind.includes("bin"))
-    .map(({ src_path }) => binaryCatalogKey(src_path, metadata.workspace_root))
+    .map(({ src_path }) => basename(src_path))
     .sort();
   const catalogBins = catalog.binaries.map(({ file }) => file).sort();
   assert.deepEqual(catalogBins, cargoBins);

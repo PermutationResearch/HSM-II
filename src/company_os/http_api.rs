@@ -90,6 +90,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(agent_app_auth::router())
         .merge(human_access::router())
         .merge(customer_agent_access::router())
+        .merge(super::outside_agents::router())
         .merge(tool_catalog::router())
         .merge(workspace_catalog::router())
         .merge(workspace_files::router())

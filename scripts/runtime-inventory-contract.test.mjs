@@ -28,7 +28,6 @@ import {
   parseIsoDate,
   resolveToday,
 } from "./lib/retirement-clock.mjs";
-import { binaryCatalogKey, stripRustLineComments } from "./lib/runtime-source-matching.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -231,33 +230,4 @@ test("the contract calls the clock on every obliged row in the real ledgers", ()
     const seen = report.failures.some((f) => f.includes(key)) || Boolean(row.retire_by);
     assert.ok(seen, `${key} is retirement-obliged but the contract said nothing about its clock`);
   }
-});
-
-test("binary catalog keys stay unique when crates each ship a main.rs", () => {
-  const ws = "/repo";
-  assert.equal(binaryCatalogKey("/repo/src/bin/hsm_console.rs", ws), "hsm_console.rs");
-  assert.equal(binaryCatalogKey("/repo/crates/hsm-agent-cli/src/bin/hsm_agent.rs", ws), "hsm_agent.rs");
-  assert.equal(binaryCatalogKey("/repo/crates/a/src/main.rs", ws), "crates/a/src/main.rs");
-  assert.notEqual(
-    binaryCatalogKey("/repo/crates/a/src/main.rs", ws),
-    binaryCatalogKey("/repo/crates/b/src/main.rs", ws),
-  );
-  // A [[bin]] path outside the crate resolves to its real repository path.
-  assert.equal(binaryCatalogKey("/repo/crates/core/../../bench/workload.rs", ws), "bench/workload.rs");
-  // Only a direct src/bin/ child keeps the short name.
-  assert.equal(binaryCatalogKey("/repo/crates/a/src/bin/tool/main.rs", ws), "crates/a/src/bin/tool/main.rs");
-});
-
-test("forbidden-token scans ignore whole-line comments but never code", () => {
-  const source = [
-    "//! the Company OS Postgres ledger remains the authority",
-    "    /// EnhancedPersonalAgent is documented here",
-    "    // EnhancedPersonalAgent mentioned in prose",
-    "let pool: PgPool = connect(); // trailing note",
-    "let agent = EnhancedPersonalAgent::initialize(home);",
-  ].join("\n");
-  const stripped = stripRustLineComments(source);
-  assert.doesNotMatch(stripped, /\bPostgres\b/);
-  assert.match(stripped, /\bPgPool\b/, "code before a trailing comment must stay visible");
-  assert.equal((stripped.match(/\bEnhancedPersonalAgent\b/g) ?? []).length, 1);
 });

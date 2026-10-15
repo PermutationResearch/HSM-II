@@ -21,11 +21,11 @@ const RESUME_TOKEN: &str = "exec-elicit-1";
 type ExecutorCalls = Arc<Mutex<Vec<(String, Option<String>, Value)>>>;
 
 /// A loopback executor that answers every `/elicit/respond/:token` with one
-/// fixed status and records what it received. Dropping it stops the server.
+/// fixed status and records what it received. Tests explicitly stop and join it.
 struct StubExecutor {
     url: String,
     calls: ExecutorCalls,
-    server: JoinHandle<()>,
+    server: Option<JoinHandle<()>>,
 }
 
 impl StubExecutor {
@@ -64,8 +64,15 @@ impl StubExecutor {
         Self {
             url: format!("http://{address}"),
             calls,
-            server,
+            server: Some(server),
         }
+    }
+
+    async fn stop(mut self) {
+        let server = self.server.take().expect("stub executor server");
+        server.abort();
+        let stopped = server.await.expect_err("server must be cancelled");
+        assert!(stopped.is_cancelled(), "stub executor failed: {stopped}");
     }
 
     fn calls(&self) -> Vec<(String, Option<String>, Value)> {
@@ -75,7 +82,9 @@ impl StubExecutor {
 
 impl Drop for StubExecutor {
     fn drop(&mut self) {
-        self.server.abort();
+        if let Some(server) = &self.server {
+            server.abort();
+        }
     }
 }
 
@@ -311,6 +320,7 @@ async fn tasks_scoped_agent_and_member_cannot_answer_an_executor_elicitation(poo
             .is_none(),
         "a refusal must not claim the pending item: {meta}"
     );
+    executor.stop().await;
 }
 
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
@@ -392,6 +402,7 @@ async fn human_owner_answers_an_executor_elicitation_exactly_once(pool: PgPool) 
         1,
         "a replay must not claim again"
     );
+    executor.stop().await;
 }
 
 /// An executor that refuses leaves the delivery unproven: the item is marked
@@ -452,4 +463,5 @@ async fn unconfirmed_delivery_requires_reconciliation_and_is_never_replayed(pool
     let refused = receipts(&pool, company_id, "run_elicitation_response_refused").await;
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(refused[0].2["reason"], "run_interaction_already_dispatched");
+    executor.stop().await;
 }

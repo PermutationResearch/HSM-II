@@ -109,12 +109,30 @@ Every Company OS tool call follows the contract of
 The model sees the receipt id.
 
 On `202 require_approval` nothing runs, and the model is told the approval
-request id. After a human approves, the identical call consumes the one-shot
-grant. On a deny, or any other response, nothing runs.
+request id. The host answers a call outside the signed tool or risk ceiling
+with `200 deny` plus an `approval_request_id` and a `decide_path` (the one-shot
+doorbell); that is handled the same way, as a pause for a separate human, not
+a refusal. After a human approves, the identical call consumes the one-shot
+grant. On any other deny or response, nothing runs.
 
 The agent's Company OS tools are `company_os_discover_tools`,
-`company_os_describe_tool` and `company_os_call_tool`. `company_os_call_tool`
-uses `dry_run: true` by default.
+`company_os_describe_tool` and `company_os_call_tool`, plus the living-world
+tools below. `company_os_call_tool` uses `dry_run: true` by default.
+
+**The tool list follows the bound grant.** Before every turn the object decodes
+the signed grant (base64url JSON claims) and offers a Company OS tool only when
+the host could admit its route call (`grantAccess` in `src/company-os.ts`,
+mirroring `src/company_os/run_capability_actions/mcp_transport.rs`):
+`company_os_describe_tool` needs the task scope; every other route needs the
+`company_os:tools` scope, which a human approval never adds. Under an ordinary
+task grant only `company_os_describe_tool` is offered. A world-request grant
+adds the tools scope and the world tools, so discover, the world tools and
+`company_os_call_tool` are offered; `company_os_call_tool` is outside every
+issued tool ceiling (and above the 0.65 risk ceiling), so each call asks a
+human once. A call the grant cannot admit is refused locally without asking
+anyone, and the world observer never asks a person to approve a read. With no
+grant bound, the tools are offered and answer that Company OS is not
+connected.
 
 ## Living world
 
@@ -142,30 +160,28 @@ call, settle), under the same run grant.
   summarized, zoomable and survive compaction like any other message, and carry
   the event's own timestamp. Existing Durable Object databases are upgraded in
   place (the `kind` CHECK is rebuilt by copy, in one transaction, on first open).
-- **World steward** (off by default). `PUT /agents/:name/world-steward {"enabled": true}`
+- **World steward** (off by default), an observer. `PUT /agents/:name/world-steward {"enabled": true}`
   (operator token, like every route) turns on an alarm-driven sweep, one per
   `WORLD_STEWARD_INTERVAL_MS` (default 60000). Each sweep, when a run grant is
-  bound: reads `GET .../world/events?limit=50` through the governed path (risk 0),
-  projects the events into memory, and queues one inbox turn per new
-  `call_failed` event asking the agent to inspect it and propose a repair with
-  `repairs_version_id` and `repair_of_error`, including the failing args as an
-  example. "New" means recorded after the steward was enabled and not queued
-  before (`pi_world_failures`); at most 3 turns are queued per sweep and the
-  rest wait for the next. A failure caused by the agent's own principal (the
-  principal in the grant claims, the run id, or `run:<run id>`) is projected into
-  memory but never queued, so the agent cannot loop on its own failures. Queued turns run through the normal inbox, so the
-  turn drain merges several into one turn. Status shows
-  `worldSteward {enabled, since, cursor, lastSweep, repairsQueued}`.
+  bound, pages `GET .../world/projection?after=<cursor>` through the governed
+  path (risk 0) and projects the events into memory, keyed `world:<event id>`.
+  The cursor and the projected messages commit together, and a retention gap or
+  malformed page keeps the cursor. The steward never queues repair turns: repair
+  work arrives only through admitted `/wake` runs. Turns queued by the earlier
+  design (`world-repair:*` inbox rows) are kept for review, never run. Status
+  shows `worldSteward {enabled, mode, since, cursor, lastSweep, cutover}`.
 - **What it cannot do:** accept, reject, roll back or retire a definition. Those
   are human-only in Company OS and no tool here reaches them. A repair is only a
-  proposal until a person accepts it. The steward only reads and queues turns; it
-  never proposes or calls anything itself, and without a bound run grant it does
-  nothing.
+  proposal until a person accepts it. The steward only reads; it never proposes
+  or calls anything itself, and without a bound run grant it does nothing.
 
 ## "Can hack itself": approval-gated self-modification
 
 The agent can propose a new version of itself with the
-`self_update_propose` tool. A version has two parts:
+`self_update_propose` tool. Only operator (name-addressed) agents are offered
+it: a version is activated through `POST /agents/:name/self-updates/:v/activate`,
+which cannot address a company bot's object, so bots are not offered
+self-update tools. A version has two parts:
 
 - **Instructions:** a prompt section, at most 8,000 characters.
 - **Extension:** an ES module, at most 64 KiB, that exports `tools` and
@@ -275,14 +291,16 @@ npm test            # vitest run in local workerd (@cloudflare/vitest-plugin)
 npm run typecheck
 ```
 
-The suite has 80 tests:
+The suite covers:
 
 - `memory.test.ts`: log, tree and view invariants, zoom reachability, byte-limit feedback, retry.
 - `do-sqlite.test.ts`: Pi Durable storage conformance on DO SQLite.
 - `agent.test.ts`: fresh-context turns, alarm compaction, waiting for memory, eviction, steering.
 - `governance.test.ts`: authorize, settle, approval, deny, grant secrecy, HTTP auth.
 - `self-update.test.ts`: approve, reject, unapproved allow, sandbox, rollback, auto-rollback, immutability.
-- `world.test.ts`: world tools (routes, authorize/settle, risks, 422), `world` memory messages and the kind migration, the world steward (once per failure, per-sweep cap, disabled/unbound, alarm) and its operator route.
+- `world.test.ts`: world tools (routes, authorize/settle, risks, 422), `world` memory messages and the kind migration, the world observer (projection paging, cursor safety, disabled/unbound, refusal) and its operator route.
+- `bot-identity.test.ts`, `approval-continuation.test.ts`: the company bot lane (`/wake`, UUID addressing, online authority checks) and durable human-approval continuation.
+- `optchat-contract.test.ts`: the shared OptChat contract.
 - `models.test.ts`: the provider seam, including that the Anthropic key comes only from the secret.
 
 **macOS with `node_modules` on an external volume:** macOS re-scans native

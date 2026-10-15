@@ -2,6 +2,12 @@
 
 Track repeated mistakes and the guardrails that prevent them.
 
+## 2026-10-08: Verify embedded editors beyond startup
+
+- EffectCraft 0.4.0 initialized without startup errors but drew a blank canvas; Chrome exposed WebGPU device loss. WebGL UI with CPU effect workers visibly rendered the composition in `/workspace/openvid`.
+- Require visible editor content before declaring an embed verified. Keep renderer compatibility changes in the installer so cached and fresh distributions behave alike.
+- Operator-login actions must come from server configuration: an unconditional local-device button caused a 401 in the closed configuration. Rendered regression tests failed before the fix and pass with server-selected modes (`npm --prefix web/company-console run test:operator-login`).
+
 ## Entry Template
 
 - **Date:**
@@ -1324,3 +1330,17 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** under `SET ROLE hsm_company_migration_owner; SET
   TimeZone='UTC'`, `SELECT count(*) FILTER (WHERE d.has_drift) FROM companies c
   CROSS JOIN LATERAL company_memory_entry_projection_drift(c.id) d` returns 0.
+
+# Video Studio tool integration (2026-10-08)
+
+- User correction: EffectCraft belongs embedded in the Company OS panel; an external link and handoff did not satisfy the request. When integrating an editor, inspect its web distribution and iframe support before settling for links. This implementation pins and checksum-verifies EffectCraft 0.4.0 and serves it under the console's vendor path. Verify with `npm --prefix web/company-console run test:openvid` and load the editor from `/workspace/openvid` in an authenticated browser.
+
+## 2026-10-08 — Browser script names do not establish installed software
+
+The user corrected an assertion that `evmAsk.js` and wallet extension frames proved Phantom or MetaMask were installed on this PC. The captured log establishes script provenance within that captured browser context, not the machine’s installed extensions. Keep the injector/source unverified until inspected in the relevant browser; distinguish this from the independently reproduced EffectCraft WebGPU device-loss failure. Verify with the affected browser’s source URL and extension inventory, not filename inference.
+
+## 2026-10-09 — Verify the human owner session on desktop reopen
+
+- Evidence: the owner's authorized development device appeared stuck in first run because principal-exchange discovery required UPDATE privileges on protected authority tables. A company-agent credential made company records visible, but did not establish the human owner's session.
+- Guardrail: restore the existing human owner through signed device renewal, preserving the restricted runtime role and protected issuer validation. Verify the saved principal's human membership and owner role, then reopen the installed desktop. Company visibility or a company-agent principal alone is insufficient evidence.
+- Verification: the principal-exchange runtime-role regression in `src/company_os/human_access/mod.rs`, followed by an installed desktop reopen and the matching `human_device_principal_exchanged` governance receipt.

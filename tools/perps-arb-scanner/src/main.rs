@@ -15,6 +15,7 @@ mod lst_wallet;
 mod meteora;
 mod orca_whirlpool;
 mod paper;
+mod phoenix_history;
 mod pool_health;
 mod pump_amm;
 mod questdb;

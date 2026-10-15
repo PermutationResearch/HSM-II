@@ -80,11 +80,15 @@ A line is hidden, and a zoom into it is refused, when:
 
 Nothing new is ever summarized over a hidden message.
 
-The retired extractive pairwise trees no longer grow:
+The extractive pairwise trees are legacy:
 - **Rooms:** the old room tree's reader and per-message writer are gone.
-- **Companion threads:** appends write no new `chat_thread_summary_nodes`.
-  Nodes written before the cutover still expand through the legacy `expand`
-  operation.
+- **Companion threads:** the old tree still grows. Every assistant message
+  still writes `chat_thread_summary_nodes` (`chat_history::append_message`
+  calls `append_pairwise_summaries_tx`), because the companion-history `expand`
+  and zoom operations still read it (`zoom_summary_tx`). The model never sees
+  it: `POST …/companion-history` `load` replaces `summary_context` with the
+  OptChat view. Retiring the writer means moving `expand` onto
+  `conversation_memory_nodes` first.
 
 ## A turn
 
@@ -95,6 +99,11 @@ The retired extractive pairwise trees no longer grow:
 2. **Render.** The view has a 128,000-byte budget and tiles the whole log:
    recent messages one per line, older ones merged, the most due pair first.
    - A leaf not summarized yet shows a marked head cut of its message.
+   - The budget counts rendered bytes (every `id+n|line` and its newline, plus
+     the `<chat>` wrapper). Merging is batched as in
+     [optchat.v1.json](optchat.v1.json): once the view passes the budget with
+     every visible line built, the most due pairs (by their last message) merge
+     until it is at most half; between batches lines only append.
    - If missing parents keep the view over budget, the oldest lines are left
      out with a note.
 3. **Prompt.** `VIEW_DOC` (or `ROOM_VIEW_DOC`) plus `<chat>…</chat>` precede

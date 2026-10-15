@@ -396,7 +396,27 @@
       "evidence": [
         "let invocation = ExtensionInvocation {",
         "CompanyOsLifecycleHost::new(pool.clone(), company_id, runtime.registry)",
-        ".invoke(payload, &extension_id, &extension_version)"
+        ".invoke(payload, &extension_id, &extension_version)",
+        "extension_application_refused",
+        {
+          "file": "src/company_os/extension_transport.rs",
+          "helper": "invoke",
+          "method_owner": "CompanyOsLifecycleHost",
+          "requires_transaction": false,
+          "includes": [
+            "invocation.token.company_id != self.company_id",
+            "invocation.token.extension_id != expected_extension_id",
+            "self.dispatch_invocation(&invocation)"
+          ]
+        },
+        {
+          "file": "src/company_os/extension_state.rs",
+          "helper": "authorize_state_tx",
+          "includes": [
+            "verify_capability_token_tx(tx, extension_row_id, context, token, Utc::now()).await?;",
+            "require_token_resource(token, required_capability, effect, resource)?;"
+          ]
+        }
       ],
       "guard_release": {
         "reason": "Release the central admission connection before dispatching to the governed capability host. The host owns database-bound token verification, and extension_state owns transactional token revalidation, row locking and version fencing together with each state receipt. The transport only appends refusal evidence outside a rejected operation. Holding the central company lock and its pooled connection across this independently authorized state-store operation adds no CAS protection and starves the host when the pool has one connection.",
@@ -1280,6 +1300,406 @@
         "verify_device_request_tx(",
         "owner_admin_authorization_tx(",
         "company_outbox_worker_enrollment_approve("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/cli-auth/mcp-credential",
+      "handler": "issue_mcp_credential",
+      "classification": "specialized_auth",
+      "reason": "MCP credentials are issued from an existing CLI refresh-purpose credential inside the same tenant transaction, never from a plain company principal or transport token. resolve_cli_principal verifies refresh purpose, expiry, active isolated CLI worker and live delegated scopes; lock_cli_session_tx serializes that session. The SECURITY DEFINER company_cli_mcp_refresh_token_issue_authenticated rebinds the caller hash to the session, requires the ordinary CLI client purpose and a bounded expiry, and issues only a separate company_os_mcp_client refresh-purpose credential for that same tenant/session.",
+      "evidence": [
+        "resolve_cli_principal(&mut tx, body.company_id, refresh_token).await?",
+        "lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?",
+        "company_cli_mcp_refresh_token_issue_authenticated($1,$2,$3,$4)",
+        "tx.commit()",
+        {
+          "file": "src/company_os/cli_auth.rs",
+          "helper": "lock_cli_session_tx",
+          "includes": [
+            "adapter_type='companyos-cli'",
+            "role='worker' AND status='active'",
+            "FOR UPDATE"
+          ]
+        },
+        {
+          "call": "company_cli_mcp_refresh_token_issue_authenticated(",
+          "via_routine": "company_cli_mcp_refresh_token_issue_authenticated",
+          "routine": "company_cli_bind_refresh_actor",
+          "includes": [
+            "public.company_authority_assert_tenant(p_company_id)",
+            "agent.adapter_type IN ('companyos-cli','agent-app') AND agent.role='worker'",
+            "token.company_id = p_company_id",
+            "token.token_hash = p_token_hash",
+            "token.principal_kind = 'company_agent' AND agent.name = p_actor",
+            "FOR UPDATE OF token;"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/clients",
+      "handler": "register",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Registration binds a validated callback/client to the authenticated company-agent bridge identity, caps registrations under its database advisory lock, and grants no human consent or credentials.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        "safe_callback_url(u)",
+        "outside_agent_client_registered",
+        "client_limit_reached"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/requests",
+      "handler": "request",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Consent requests bind the registered callback, bridge identity, configured resource, device, PKCE challenge and bounded expiry. They grant no credentials until a live owner/admin human approves.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        "require_resource(&body.resource,company)?",
+        "invalid_redirect_uri",
+        "outside_agent_consent_requested"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/requests/:request_id/decision",
+      "handler": "decide",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Approval requires live share-locked owner/admin human membership/device/token authority; pending unexpired request rows are locked and approved grants seal current membership/device versions and root epochs.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "human",
+          "call": "company_outside_agent_human_authority(",
+          "routine": "company_outside_agent_human_authority",
+          "includes": [
+            "t.principal_kind='human_membership' AND t.status='active'",
+            "t.authorization_version=m.authorization_version",
+            "m.status='active' AND m.role IN ('owner','admin')",
+            "h.status='active' AND d.status='active' AND a.status='active'",
+            "FOR SHARE OF m,h,a,d",
+            "t.company_id=p_company AND p_company=public.app_current_company_id() AND t.id=p_token",
+            "t.expires_at>clock_timestamp()"
+          ]
+        },
+        "status='pending' AND expires_at>clock_timestamp() FOR UPDATE",
+        "membership_version",
+        "human_identity_epoch",
+        "outside_agent_consent_approved"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/grants/:grant_id/revoke",
+      "handler": "revoke",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Revocation requires the same live owner/admin human authority and retires only the company-scoped grant with an authenticated refusal/applied receipt.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "human",
+          "call": "company_outside_agent_human_authority(",
+          "routine": "company_outside_agent_human_authority",
+          "includes": [
+            "t.principal_kind='human_membership' AND t.status='active'",
+            "t.authorization_version=m.authorization_version",
+            "m.status='active' AND m.role IN ('owner','admin')",
+            "h.status='active' AND d.status='active' AND a.status='active'",
+            "FOR SHARE OF m,h,a,d",
+            "t.company_id=p_company AND p_company=public.app_current_company_id() AND t.id=p_token",
+            "t.expires_at>clock_timestamp()"
+          ]
+        },
+        "SET revoked_at=coalesce(revoked_at,clock_timestamp()) WHERE company_id=$1 AND id=$2",
+        "outside_agent_grant_revoked"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/token",
+      "handler": "exchange",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Code exchange requires the authenticated bridge, approved single-use unexpired code, client/callback/resource binding and PKCE; refresh credentials are single-use and credentials are issued only for a currently live sealed consent grant.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "live_grant",
+          "call": "company_outside_agent_grant_is_live(",
+          "routine": "company_outside_agent_grant_is_live",
+          "includes": [
+            "p_company=public.app_current_company_id()",
+            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
+            "m.authorization_version=g.membership_version",
+            "a.authorization_version=g.device_authorization_version",
+            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
+          ]
+        },
+        "status='approved' AND code_consumed_at IS NULL AND expires_at>clock_timestamp()",
+        "!verify_pkce(&code_verifier,&request.get::<String,_>(\"code_challenge\"))",
+        "kind='refresh' AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE",
+        "code_consumed_at=clock_timestamp()",
+        "outside_agent_credentials_issued",
+        {
+          "file": "src/company_os/outside_agents/credentials.rs",
+          "helper": "verify_pkce",
+          "requires_transaction": false,
+          "includes": [
+            "(43..=128).contains(&verifier.len())",
+            "URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/introspect",
+      "handler": "introspect",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Introspection accepts only an authenticated bridge and a hashed unconsumed unexpired access credential for its company-bound live consent grant. The read-like response cannot revive revoked grant roots.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "live_grant",
+          "call": "company_outside_agent_grant_is_live(",
+          "routine": "company_outside_agent_grant_is_live",
+          "includes": [
+            "p_company=public.app_current_company_id()",
+            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
+            "m.authorization_version=g.membership_version",
+            "a.authorization_version=g.device_authorization_version",
+            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents/credentials.rs",
+          "helper": "access_grant",
+          "includes": [
+            "kind='access' AND consumed_at IS NULL AND expires_at>clock_timestamp()",
+            "hash_principal_token(token)",
+            "live_grant(tx, company, id, identity)"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/human-access/outside-agents/actions",
+      "handler": "action",
+      "classification": "specialized_auth",
+      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Action authorization binds the authenticated bridge to an unexpired access credential and live consent grant, applies the read-only/manage-chats tool allowlist, and settles only the same pending company/grant/tool action.",
+      "evidence": [
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "authenticate",
+          "includes": [
+            ".get(\"x-hsm-principal-token\")",
+            "verify_principal_token_read_only_tx(tx, company, token)",
+            "invalid_principal"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "bridge",
+          "includes": [
+            "authenticate(tx, company, headers).await?",
+            "principal_kind='company_agent'",
+            "bridge_principal_required"
+          ]
+        },
+        {
+          "file": "src/company_os/outside_agents.rs",
+          "helper": "live_grant",
+          "call": "company_outside_agent_grant_is_live(",
+          "routine": "company_outside_agent_grant_is_live",
+          "includes": [
+            "p_company=public.app_current_company_id()",
+            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
+            "m.authorization_version=g.membership_version",
+            "a.authorization_version=g.device_authorization_version",
+            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
+          ]
+        },
+        "!tool_allowed(&body.tool,&grant.get::<String,_>(\"mode\"))",
+        "grant_id=$3 AND tool=$4 AND outcome='authorized'",
+        "outside_agent_tool_denied",
+        {
+          "file": "src/company_os/outside_agents/credentials.rs",
+          "helper": "tool_allowed",
+          "requires_transaction": false,
+          "includes": [
+            "mode == \"manage_chats\"",
+            "\"create_chat\" | \"send_message\" | \"interrupt_chat\" | \"archive_chat\""
+          ]
+        }
+      ]
+    }
+  ],
+  "world_repair_executor_boundaries": [
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/intake",
+      "site": "src/company_os/world_repairs/mod.rs",
+      "handler": "intake",
+      "transaction_handler": "intake",
+      "evidence": [
+        "publication::authenticate_repair_executor_tx(&st, &mut tx, c, &h).await?",
+        "world_lock_tx(&mut tx, c).await?",
+        "company_world_repair_intake",
+        "lifecycle_tx(",
+        "tx.commit()"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/claim",
+      "site": "src/company_os/world_repairs/claim.rs",
+      "handler": "prepare",
+      "transaction_handler": "prepare_inner",
+      "evidence": [
+        "publication::authenticate_repair_executor_tx(st, &mut tx, c, h).await?",
+        "company_world_repair_policy_current",
+        "prepare_claim_tx(",
+        "finish_claim_preparation(tx, outcome)"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/gates/observe",
+      "site": "src/company_os/world_repairs/gates.rs",
+      "handler": "observe",
+      "transaction_handler": "observe_inner",
+      "evidence": [
+        "authenticate_executor_tx(&mut tx, c, &h).await?",
+        "company_world_repair_policy_current",
+        "company_world_repair_gate_publications",
+        "tx.commit()"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/publication/begin",
+      "site": "src/company_os/world_repairs/publication.rs",
+      "handler": "begin",
+      "transaction_handler": "begin_inner",
+      "transaction_constructor": "executor_tx",
+      "evidence": [
+        "executor_tx(&st, c, &h).await?",
+        "company_world_repair_publications",
+        "company_world_repair_policy_current",
+        "tx.commit()"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/publication/observe",
+      "site": "src/company_os/world_repairs/publication.rs",
+      "handler": "observe",
+      "transaction_handler": "observe_inner",
+      "evidence": [
+        "authenticate_executor_tx(&mut tx, c, &h)",
+        "lock_task_admission_scopes_tx(",
+        "company_world_repair_policy_current",
+        "company_world_repair_publications",
+        "tx.commit()"
+      ]
+    },
+    {
+      "path": "/api/company/companies/:company_id/world/repairs/:episode_id/publication/reconcile",
+      "site": "src/company_os/world_repairs/reconciliation.rs",
+      "handler": "reconcile",
+      "transaction_handler": "reconcile_inner",
+      "evidence": [
+        "authenticate_executor_tx(&mut tx, c, &h).await?",
+        "lock_task_admission_scope_tx(",
+        "company_world_repair_reconciliations",
+        "lifecycle_tx(",
+        "tx.commit()"
       ]
     }
   ]
