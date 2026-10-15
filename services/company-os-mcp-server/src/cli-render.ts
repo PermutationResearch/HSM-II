@@ -5,27 +5,13 @@ const PREFERRED_COLUMNS = [
   "agent", "kind", "seq", "utility", "created_at", "updated_at", "recorded_at",
 ];
 
-export type OutputMode = "json" | "table" | "quiet";
-
-export function extractOutputMode(argv: string[]): { argv: string[]; mode: OutputMode } {
-  const table = argv.includes("--table");
-  const quiet = argv.includes("--quiet");
-  if (table && quiet) {
-    throw new Error("--table and --quiet are mutually exclusive");
-  }
-  return {
-    argv: argv.filter((token) => token !== "--table" && token !== "--quiet"),
-    mode: table ? "table" : quiet ? "quiet" : "json",
-  };
-}
-
 function objectValue(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
 }
 
-function rowArray(value: unknown): Array<Record<string, unknown>> | undefined {
+export function rowArray(value: unknown): Array<Record<string, unknown>> | undefined {
   if (Array.isArray(value)) {
     const rows = value.map(objectValue);
     if (rows.length > 0 && rows.every((row) => row !== undefined)) {
