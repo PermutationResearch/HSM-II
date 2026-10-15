@@ -7,14 +7,18 @@
 // even if the bridge allowlist is widened. Secrets stay in a 0600 state file
 // and are copied to the clipboard, never printed unless --print-token.
 //
+// grok.com custom connectors sign in with OAuth: the bridge is its own issuer
+// and a person approves by typing a pairing code from `pair` (pairing-oauth.ts).
+//
 //   node scripts/company-os-grok.mjs connect     # set up or refresh, then probe
-//   node scripts/company-os-grok.mjs status      # bridge, funnel, public probe
+//   node scripts/company-os-grok.mjs pair        # one-time code for grok.com sign-in
+//   node scripts/company-os-grok.mjs status      # bridge, funnel, connections, public probe
 //   node scripts/company-os-grok.mjs token       # copy the connector token again
 //   node scripts/company-os-grok.mjs rotate      # new connector token and credential
 //   node scripts/company-os-grok.mjs disconnect [--revoke]
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -107,6 +111,9 @@ function requireDist(file) {
 }
 
 const statePath = (companyId) => join(stateDir, `${companyId}.json`);
+const pairingStatePath = (companyId) => join(stateDir, `${companyId}.pairing.json`);
+/** grok.com sign-in needs a bridge build that includes pairing-oauth.js. */
+const pairingSupported = () => existsSync(join(MCP_DIST, "pairing-oauth.js"));
 
 function loadState(companyId) {
   const path = statePath(companyId);
@@ -253,6 +260,10 @@ async function startBridge(owner, state, host) {
     HSM_COMPANY_OS_REMOTE_MCP_PATH: PUBLIC_PATH,
     HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS: [host, `127.0.0.1:${port}`, `localhost:${port}`].join(","),
   });
+  if (pairingSupported()) {
+    env.HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL = `https://${host}`;
+    env.HSM_COMPANY_OS_REMOTE_MCP_PAIRING_STATE_FILE = pairingStatePath(owner.companyId);
+  }
   if (owner.bearer) env.HSM_COMPANY_API_BEARER_TOKEN = owner.bearer;
 
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -269,16 +280,49 @@ async function startBridge(owner, state, host) {
   fail(`the bridge did not start; see ${logFile}`);
 }
 
-function funnel(on) {
-  const target = on ? [`http://127.0.0.1:${port}${PUBLIC_PATH}`] : ["off"];
-  const result = spawnSync(
-    "tailscale",
-    ["funnel", "--bg", "--yes", "--https=443", `--set-path=${PUBLIC_PATH}`, ...target],
-    { encoding: "utf8" },
-  );
-  if (result.status !== 0 && on) {
-    fail(`tailscale funnel failed: ${(result.stderr || result.stdout).trim()}`);
+/** Paths on https://<host>:443 that Tailscale currently sends to this bridge. */
+function ourFunnelPaths(host) {
+  const result = spawnSync("tailscale", ["serve", "status", "--json"], { encoding: "utf8" });
+  let handlers = {};
+  try {
+    handlers = JSON.parse(result.stdout || "{}")?.Web?.[`${host}:443`]?.Handlers ?? {};
+  } catch {
+    return [];
   }
+  return Object.entries(handlers)
+    .filter(([, handler]) => handler?.Proxy?.startsWith(`http://127.0.0.1:${port}`))
+    .map(([path]) => path);
+}
+
+function setFunnelPath(path, target) {
+  return spawnSync("tailscale", ["funnel", "--bg", "--yes", "--https=443", `--set-path=${path}`, target], {
+    encoding: "utf8",
+  });
+}
+
+/**
+ * With pairing sign-in the bridge serves /mcp, /.well-known and /oauth, so it
+ * takes the whole :443 origin (it answers 404 elsewhere); otherwise only /mcp.
+ * Other Serve and Funnel entries are never touched.
+ */
+function funnel(on, host) {
+  const wanted = on ? (pairingSupported() ? "/" : PUBLIC_PATH) : undefined;
+  for (const path of ourFunnelPaths(host)) if (path !== wanted) setFunnelPath(path, "off");
+  if (!wanted) return;
+  const target = wanted === "/" ? `http://127.0.0.1:${port}` : `http://127.0.0.1:${port}${PUBLIC_PATH}`;
+  const result = setFunnelPath(wanted, target);
+  if (result.status !== 0) fail(`tailscale funnel failed: ${(result.stderr || result.stdout).trim()}`);
+}
+
+/** Operator calls to the local bridge's pairing endpoints. */
+async function bridgeAdmin(method, path, state) {
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${state.connector_token}` },
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!response.ok) throw new Error(`bridge ${method} ${path} answered HTTP ${response.status}`);
+  return response.json();
 }
 
 /** One JSON-RPC exchange over Streamable HTTP; returns the parsed message. */
@@ -305,10 +349,21 @@ async function rpc(url, token, sessionId, message) {
   return { status: response.status, sessionId: response.headers.get("mcp-session-id") ?? sessionId, body };
 }
 
-/** What Grok does on connect: refuse no token, initialize, list tools, read health. */
+/** What Grok does on connect: discover sign-in, refuse no token, initialize, list tools, read health. */
 async function probe(url, token) {
   const anonymous = await rpc(url, undefined, undefined, { jsonrpc: "2.0", id: 0, method: "ping" });
   if (anonymous.status !== 401) throw new Error(`a request without the token got HTTP ${anonymous.status}, not 401`);
+  const origin = new URL(url).origin;
+  let signIn = false;
+  if (pairingSupported()) {
+    const metadata = await fetch(`${origin}/.well-known/oauth-authorization-server`, {
+      signal: AbortSignal.timeout(10_000),
+    }).then((response) => (response.ok ? response.json() : undefined));
+    if (metadata?.registration_endpoint !== `${origin}/oauth/register`) {
+      throw new Error("the public sign-in metadata does not name this bridge's registration endpoint");
+    }
+    signIn = true;
+  }
   const init = await rpc(url, token, undefined, {
     jsonrpc: "2.0",
     id: 1,
@@ -334,15 +389,21 @@ async function probe(url, token) {
     method: "DELETE",
     headers: { authorization: `Bearer ${token}`, "mcp-session-id": init.sessionId },
   }).catch(() => {});
-  return { tools, healthy, healthText: health.body?.result?.content?.[0]?.text?.slice(0, 300) };
+  return { tools, healthy, signIn, healthText: health.body?.result?.content?.[0]?.text?.slice(0, 300) };
 }
 
 function copyToClipboard(text) {
   return spawnSync("pbcopy", { input: text }).status === 0;
 }
 
-function printConnection(url, state, tools) {
+function printConnection(url, state, tools, signIn) {
   const copied = copyToClipboard(state.connector_token);
+  const grokCom = signIn
+    ? `Connectors > New Connector > Custom, paste the Server URL, Connect.
+             Grok opens a Company OS page asking for a pairing code. Get one here:
+               node scripts/company-os-grok.mjs pair`
+    : `Needs OAuth sign-in, which this bridge build lacks. Build
+             services/company-os-mcp-server from a checkout with pairing-oauth.ts.`;
   console.log(`
 Grok can reach Company OS (read-only, as ${AGENT}).
 
@@ -351,8 +412,7 @@ Grok can reach Company OS (read-only, as ${AGENT}).
   Tools        ${tools.length} read-only: ${tools.join(", ")}
   Credential   expires ${state.expires_at}; rerun connect to renew
 
-grok.com     Connectors > New Connector > Custom. Server URL above; send the token
-             as the header  Authorization: Bearer <token>
+grok.com     ${grokCom}
 xAI API      {"type": "mcp", "server_label": "company_os", "server_url": "${url}",
               "authorization": "Bearer <token>"}
 
@@ -366,7 +426,7 @@ async function connect({ rotate = false } = {}) {
   const state = await ensureCredentials(owner, { rotate });
   const host = tailnetHost();
   await startBridge(owner, state, host);
-  funnel(true);
+  funnel(true, host);
   const url = `https://${host}${PUBLIC_PATH}`;
   let result;
   try {
@@ -377,7 +437,7 @@ async function connect({ rotate = false } = {}) {
   if (!result.healthy) {
     fail(`connected, but company_os_health failed through the bridge: ${result.healthText ?? "no result"}`);
   }
-  printConnection(url, state, result.tools);
+  printConnection(url, state, result.tools, result.signIn);
 }
 
 async function status() {
@@ -385,10 +445,18 @@ async function status() {
   const state = loadState(owner.companyId);
   const host = tailnetHost();
   const url = `https://${host}${PUBLIC_PATH}`;
-  const funnelText = spawnSync("tailscale", ["funnel", "status"], { encoding: "utf8" }).stdout ?? "";
   console.log(`Credential   ${state ? `${AGENT}, expires ${state.expires_at}` : "none (run connect)"}`);
   console.log(`Bridge       ${bridgePid() ? `running (pid ${bridgePid()})` : "stopped"}, local health ${(await localHealthy()) ? "ok" : "down"}`);
-  console.log(`Funnel       ${funnelText.includes(`${PUBLIC_PATH} proxy http://127.0.0.1:${port}`) ? url : "off"}`);
+  console.log(`Funnel       ${ourFunnelPaths(host).length > 0 ? url : "off"}`);
+  if (state?.connector_token && bridgePid() && pairingSupported()) {
+    try {
+      const { grants } = await bridgeAdmin("GET", "/oauth/grants", state);
+      const names = grants.map((grant) => `${grant.client_name} (${grant.redirect_host})`).join(", ");
+      console.log(`Sign-in      pairing on; ${grants.length} connected${names ? `: ${names}` : ""}`);
+    } catch (error) {
+      console.log(`Sign-in      unavailable: ${error.message}`);
+    }
+  }
   if (state && bridgePid()) {
     try {
       const result = await probe(url, state.connector_token);
@@ -401,11 +469,20 @@ async function status() {
 }
 
 async function disconnect() {
-  funnel(false);
+  const owner = flag("revoke") ? await ownerBinding() : undefined;
+  if (owner) {
+    // Paired grok.com connections end first, while the bridge can still say so.
+    const state = loadState(owner.companyId);
+    if (state?.connector_token && bridgePid() && pairingSupported()) {
+      const { revoked } = await bridgeAdmin("DELETE", "/oauth/grants", state).catch(() => ({ revoked: undefined }));
+      if (revoked !== undefined) console.log(`Ended ${revoked} paired grok.com connection(s).`);
+    }
+    rmSync(pairingStatePath(owner.companyId), { force: true });
+  }
+  funnel(false, tailnetHost());
   const pid = stopBridge();
-  console.log(`Funnel path ${PUBLIC_PATH} off; bridge ${pid ? `stopped (pid ${pid})` : "was not running"}.`);
-  if (flag("revoke")) {
-    const owner = await ownerBinding();
+  console.log(`Funnel off; bridge ${pid ? `stopped (pid ${pid})` : "was not running"}.`);
+  if (owner) {
     const state = loadState(owner.companyId);
     if (state?.credential_id) {
       const { client } = await ownerClient(owner);
@@ -416,6 +493,17 @@ async function disconnect() {
   }
 }
 
+async function pair() {
+  const owner = await ownerBinding();
+  const state = loadState(owner.companyId);
+  if (!state?.connector_token || !bridgePid()) fail("the bridge is not running; run connect first");
+  if (!pairingSupported()) fail("this bridge build has no pairing sign-in; rebuild services/company-os-mcp-server");
+  const { code, expires_at } = await bridgeAdmin("POST", "/oauth/pairing-codes", state);
+  const minutes = Math.round((Date.parse(expires_at) - Date.now()) / 60_000);
+  console.log(`Pairing code  ${code}
+Type it into the Company OS page grok.com opened. It works once and expires in ${minutes} minutes.`);
+}
+
 async function token() {
   const owner = await ownerBinding();
   const state = loadState(owner.companyId);
@@ -424,9 +512,9 @@ async function token() {
   else console.log(copyToClipboard(state.connector_token) ? "Connector token copied to the clipboard." : "pbcopy failed; rerun with --print-token");
 }
 
-const commands = { connect: () => connect(), rotate: () => connect({ rotate: true }), status, disconnect, token };
+const commands = { connect: () => connect(), rotate: () => connect({ rotate: true }), pair, status, disconnect, token };
 if (!commands[command] || flag("help")) {
-  console.log("usage: node scripts/company-os-grok.mjs connect|status|token|rotate|disconnect [--revoke] [--port N] [--print-token]");
+  console.log("usage: node scripts/company-os-grok.mjs connect|pair|status|token|rotate|disconnect [--revoke] [--port N] [--print-token]");
   process.exit(commands[command] ? 0 : 2);
 }
 try {

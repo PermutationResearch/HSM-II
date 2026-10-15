@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { AgentAppAuthConfig } from "./agent-app-auth.js";
 import { resolveConfig, type Env } from "./client.js";
 import type { CustomerAgentMcpConfig } from "./customer-agent-mcp.js";
+import type { PairingOAuthConfig } from "./pairing-oauth.js";
 import { COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES } from "./tool-definitions.js";
 import { parseCompanyOsMcpToolScope } from "./tool-scope.js";
 
@@ -65,6 +66,8 @@ export type CompanyOsRemoteMcpConfig = {
   customerAgent?: CustomerAgentMcpConfig;
   /** Per-person OAuth sign-in for outside agents; absent unless its issuer is configured. */
   agentAppAuth?: AgentAppAuthConfig;
+  /** Pairing-code OAuth with this bridge as issuer; absent unless its state file is configured. */
+  pairingOAuth?: PairingOAuthConfig;
 };
 
 /** An absolute https URL (http only for loopback) with no query, fragment, or credentials. */
@@ -103,6 +106,34 @@ function resolveAgentAppAuthConfig(env: Env, path: string): AgentAppAuthConfig |
     resource: new URL(path, secureUrl(publicUrl, "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL")).toString(),
     path,
     allowSharedToken: isTruthy(env.HSM_COMPANY_OS_REMOTE_MCP_ALLOW_SHARED_TOKEN),
+  };
+}
+
+/**
+ * Pairing-code sign-in is opt-in: it exists only when its private state file
+ * and this server's public URL are configured. The bridge is then its own
+ * issuer, so it cannot also defer to the Company OS agent-app issuer.
+ */
+function resolvePairingOAuthConfig(env: Env, path: string): PairingOAuthConfig | undefined {
+  const stateFile = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_PAIRING_STATE_FILE"]);
+  if (!stateFile) return undefined;
+  if (firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER"])) {
+    throw new Error(
+      "HSM_COMPANY_OS_REMOTE_MCP_PAIRING_STATE_FILE (pairing sign-in) and HSM_COMPANY_OS_REMOTE_MCP_AGENT_APP_ISSUER cannot both be set",
+    );
+  }
+  const publicUrl = secureUrl(
+    requiredEnv(
+      firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL"]),
+      "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL (required with HSM_COMPANY_OS_REMOTE_MCP_PAIRING_STATE_FILE)",
+    ),
+    "HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL",
+  );
+  return {
+    issuer: publicUrl.origin,
+    resource: new URL(path, publicUrl).toString(),
+    path,
+    stateFile,
   };
 }
 
@@ -310,6 +341,7 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     allowedOrigins,
     customerAgent: resolveCustomerAgentConfig(env, companyId, path),
     agentAppAuth,
+    pairingOAuth: resolvePairingOAuthConfig(env, path),
   };
 }
 

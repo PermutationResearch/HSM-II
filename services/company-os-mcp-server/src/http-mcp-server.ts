@@ -40,6 +40,7 @@ import {
   resolveCompanyOsRemoteMcpConfig,
   type CompanyOsRemoteMcpConfig,
 } from "./remote-mcp-config.js";
+import { PairingOAuthServer } from "./pairing-oauth.js";
 
 /** Who opened a session: the operator's shared bearer, or one agent-app session. */
 type RemoteMcpCaller = { key: string; principal?: AgentAppPrincipal };
@@ -376,11 +377,14 @@ export function createCompanyOsRemoteMcpHttpServer(
         companyId: config.companyId,
       }))
     : undefined;
+  const pairing = config.pairingOAuth ? new PairingOAuthServer(config.pairingOAuth) : undefined;
   console.error(
     `[company-os-mcp-http] auth: ${
       agentAppAuth
         ? `per-person OAuth (issuer ${agentAppAuth.issuer})${config.inboundToken ? " + shared operator token" : ""}`
-        : "shared operator token only"
+        : pairing
+          ? `pairing-code OAuth (issuer ${config.pairingOAuth?.issuer}) + shared operator token`
+          : "shared operator token only"
     }`,
   );
 
@@ -388,6 +392,12 @@ export function createCompanyOsRemoteMcpHttpServer(
   const authenticate = async (authorization: string | undefined): Promise<RemoteMcpCaller | undefined> => {
     if (hasValidRemoteMcpBearer(authorization, config.inboundToken)) return { key: "shared" };
     const token = extractBearerToken(authorization);
+    if (pairing) {
+      // A paired connection acts as the bridge's own principal; only its
+      // session key differs, so MCP sessions stay bound to one connection.
+      const paired = token ? pairing.authenticate(token) : undefined;
+      return paired ? { key: `pairing:${paired.grantId}` } : undefined;
+    }
     if (!token || !introspectAgentApp) return undefined;
     const principal = await introspectAgentApp(token);
     return principal ? { key: `agent-app:${principal.sessionId}`, principal } : undefined;
@@ -508,6 +518,13 @@ export function createCompanyOsRemoteMcpHttpServer(
       writeJson(res, 200, { ok: true, service: "company-os-remote-mcp" });
       return;
     }
+    if (pairing?.handles(requestPath)) {
+      if (rateLimited(req, res)) return;
+      await pairing.handle(req, res, requestPath, () =>
+        hasValidRemoteMcpBearer(headerValue(req, "authorization"), config.inboundToken),
+      );
+      return;
+    }
     if (
       agentAppAuth &&
       req.method === "GET" &&
@@ -572,9 +589,11 @@ export function createCompanyOsRemoteMcpHttpServer(
           id: null,
         },
         {
-          "WWW-Authenticate": agentAppAuth
-            ? agentAppChallenge(agentAppAuth, extractBearerToken(authorization) ? "invalid_token" : undefined)
-            : "Bearer",
+          "WWW-Authenticate": pairing
+            ? pairing.challenge(Boolean(extractBearerToken(authorization)))
+            : agentAppAuth
+              ? agentAppChallenge(agentAppAuth, extractBearerToken(authorization) ? "invalid_token" : undefined)
+              : "Bearer",
         },
       );
       return;

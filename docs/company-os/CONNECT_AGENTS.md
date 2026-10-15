@@ -394,11 +394,15 @@ node scripts/company-os-grok.mjs connect
    `~/.hsmii/remote-agents/grok/<company>.json` (mode 0600). The token is copied
    to the clipboard and never printed unless you pass `--print-token`.
 3. Starts the bridge below on `127.0.0.1:3850` with the 16 default read-only
-   tools. Its log is `~/.hsmii/remote-agents/grok/bridge.log`.
-4. Publishes only the `/mcp` path at `https://<machine>.<tailnet>.ts.net/mcp`
-   with `tailscale funnel --https=443 --set-path=/mcp`. Other Serve and Funnel
-   entries are left alone.
-5. Probes the public URL: a request without the token must get 401, then it runs
+   tools and pairing sign-in for grok.com (below). Its log is
+   `~/.hsmii/remote-agents/grok/bridge.log`.
+4. Publishes the bridge at `https://<machine>.<tailnet>.ts.net` with
+   `tailscale funnel --https=443 --set-path=/`. The bridge answers `/mcp`,
+   `/.well-known/oauth-*`, `/oauth/*` and `/healthz`, and 404 for every other
+   path. A bridge built without `pairing-oauth.ts` publishes only `/mcp`. Other
+   Serve and Funnel entries are left alone.
+5. Probes the public URL. A request without the token must get 401. Sign-in
+   discovery must name the bridge's registration endpoint. Then it runs
    initialize, `tools/list`, and `company_os_health`.
 
 Then add the printed URL to Grok:
@@ -407,18 +411,49 @@ Then add the printed URL to Grok:
   `{"type": "mcp", "server_label": "company_os", "server_url": "<url>", "authorization": "Bearer <token>"}`.
   xAI's docs say only that `authorization` is "set in the Authorization header".
   If a call fails with 401, try the bare token.
-- **grok.com** (Connectors > New Connector > Custom): enter the URL. xAI's docs
-  don't say whether this form accepts a bearer header. A third-party report says
-  it supports only OAuth with dynamic client registration, which this bridge
-  does not implement yet.
+- **grok.com** (Connectors > New Connector > Custom): paste the URL and connect.
+  Grok signs in with OAuth. It opens a Company OS page that asks for a pairing
+  code. Run `node scripts/company-os-grok.mjs pair` on the Mac and type the code.
+  Grok is then connected read-only as `grok-remote`.
+
+#### Pairing sign-in (`src/pairing-oauth.ts`)
+
+The live Company OS runtime does not have the outside-agent sign-in
+(`agent_app_auth`, migration `20261007150000`). So for grok.com the bridge is its
+own OAuth authorization server, enabled by `HSM_COMPANY_OS_REMOTE_MCP_PAIRING_STATE_FILE`
+and `HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL`:
+
+- Discovery: RFC 9728 resource metadata and RFC 8414 server metadata, with the
+  bridge's public origin as issuer. A 401 from `/mcp` points to the metadata.
+- Registration (RFC 7591) is open and stores nothing. The client id carries the
+  client's name and redirect URIs and is signed with a key kept in the state
+  file. Clients are public: PKCE S256 is required, and no client secret is issued.
+- Approval is the pairing code. `pair` asks the running bridge, using the
+  operator token, for an 8-character code. It works once and lasts 10 minutes.
+  Ten wrong codes within 10 minutes void every outstanding code. The page shows the
+  client's own name and the host it returns to. Codes are sent only to a
+  registered redirect URI, and the response carries `iss` (RFC 9207).
+- Tokens: authorization codes last 5 minutes and work once. Access tokens last
+  1 hour. Refresh tokens last 30 days and rotate; replaying an old refresh token
+  ends that connection. Only SHA-256 hashes are kept, in the 0600 state file, so
+  connections survive a bridge restart.
+- Authority: every paired connection acts as the bridge's own `grok-remote`
+  principal through the same read-only tool allowlist. A connection adds a way
+  in, never new authority, and each MCP session stays bound to one connection.
+- `status` lists connected clients. `disconnect --revoke` ends all of them, and
+  the client can revoke its own through `/oauth/revoke`.
+
+Once the runtime includes the agent-app sign-in, prefer it: each person approves
+in the Console and the agent gets its own scoped principal.
 
 | Command | Effect |
 |---|---|
 | `connect` | Set up, or renew a credential within 7 days of expiry, restart the bridge, and probe |
-| `status` | Credential expiry, bridge process, funnel path, and a public probe |
+| `pair` | Print a one-time pairing code for the grok.com sign-in page |
+| `status` | Credential expiry, bridge process, funnel, connected clients, and a public probe |
 | `token [--print-token]` | Copy the connector token again |
 | `rotate` | New connector token and credential; the old credential is revoked |
-| `disconnect [--revoke]` | Remove the funnel path and stop the bridge; `--revoke` also revokes the credential |
+| `disconnect [--revoke]` | Remove the funnel and stop the bridge; `--revoke` also ends paired connections and revokes the credential |
 
 The bridge is a background process and does not survive a reboot or logout:
 rerun `connect`. The Mac must stay awake and online.
