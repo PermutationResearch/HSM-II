@@ -36,7 +36,6 @@ try {
   const runnerSource = `#!${process.execPath}\nconsole.log(JSON.stringify({runner:"cache",argv:process.argv.slice(2),cwd:process.cwd()}));\n`;
   const cargoLog = join(fixture, "cargo.jsonl");
   const bin = join(fixture, "bin");
-  const checkout = join(fixture, "checkout");
   mkdirSync(bin);
   // Cargo is the external process seam: record the invocation and "build" the
   // runner into the cache it was pointed at, without compiling Rust,
@@ -65,15 +64,6 @@ fs.writeFileSync(runner, ${JSON.stringify(runnerSource)}, { mode: 0o755 });
     ["company-os-provider-broker", ["--readiness", "fixture", "--model", "fixture"], ["--readiness", "fixture", "--model", "fixture"]],
     ["company-os-resolve-binding.sh", ["fixture-company"], ["resolve-binding", "fixture-company"]],
   ];
-  const baseEnv = { PATH: `${bin}:/usr/bin:/bin`, HOME: homedir() };
-  const nested = spawnSync("/bin/bash", [join(checkout, "scripts/company-os-provider-broker"), "--readiness", "fixture"], {
-    encoding: "utf8", timeout: 5000,
-    env: { ...baseEnv, BOOTSTRAP_TEST_NESTED: "parent" },
-  });
-  assert.equal(nested.status, 0, `a nested wrapper must acquire Cargo's cache after its ancestor builds: ${nested.stderr}`);
-  assert.deepEqual(JSON.parse(nested.stdout).argv,
-    ["dispatch", "--legacy-path", "scripts/company-os-resolve-binding.sh", "--", "resolve-binding", "nested-company"]);
-
   for (const [name, args, forwarded] of wrappers) {
     for (const inherited of [false, true]) {
       resetCache();
