@@ -733,16 +733,24 @@ def claude_document():
 available = False
 if provider == "openrouter":
     available = pi_access("openrouter") or usable(os.environ.get("OPENROUTER_API_KEY"))
+# A saved CLI login whose short-lived access token has lapsed is still a
+# login: the CLI renews it from its refresh token on first use, under its own
+# cross-process refresh lock. The broker only reads presence here and never
+# refreshes or copies the refresh token; a revoked one surfaces from the CLI.
 elif provider == "openai-codex":
     tokens = read_json(codex_path).get("tokens")
     available = (
-        isinstance(tokens, dict) and usable(tokens.get("access_token"))
+        isinstance(tokens, dict)
+        and (usable(tokens.get("access_token")) or usable(tokens.get("refresh_token")))
     ) or (credential_scope == "any" and pi_access("openai-codex"))
 elif provider == "anthropic":
     oauth = claude_document().get("claudeAiOauth")
     available = (
         isinstance(oauth, dict)
-        and usable(oauth.get("accessToken"), oauth.get("expiresAt"))
+        and (
+            usable(oauth.get("accessToken"), oauth.get("expiresAt"))
+            or usable(oauth.get("refreshToken"))
+        )
     ) or usable(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")) or (
         usable(os.environ.get("ANTHROPIC_OAUTH_TOKEN"))
     ) or (
@@ -992,7 +1000,13 @@ expires_at = oauth.get("expiresAt") if isinstance(oauth, dict) else None
 if not isinstance(token, str) or not token or "\n" in token or "\r" in token:
     print("login_required")
     raise SystemExit(0)
+refresh = oauth.get("refreshToken") if isinstance(oauth, dict) else None
+renewable = isinstance(refresh, str) and bool(refresh) and "\n" not in refresh and "\r" not in refresh
 if isinstance(expires_at, (int, float)) and expires_at <= int(time.time() * 1000) + 300_000:
+    # Claude Code renews a lapsed access token itself on first use; until it
+    # does, quota is unknown (exit 1), not a missing login.
+    if renewable:
+        raise SystemExit(1)
     print("login_required")
     raise SystemExit(0)
 
@@ -1023,7 +1037,9 @@ else:
             if len(body) > 262_144:
                 raise SystemExit(1)
     except urllib.error.HTTPError as error:
-        if error.code in (401, 403):
+        # A rejected access token with a saved refresh token is one Claude
+        # Code renews (or reports revoked) on first use.
+        if error.code in (401, 403) and not renewable:
             print("login_required")
             raise SystemExit(0)
         raise SystemExit(1)

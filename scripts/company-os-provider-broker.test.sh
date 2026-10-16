@@ -62,6 +62,17 @@ EOF
 cat >"$TEST_TMP/claude/.credentials.json" <<'EOF'
 {"claudeAiOauth":{"accessToken":"sk-ant-oat-anthropic-token-test","refreshToken":"refresh-must-not-copy","expiresAt":4000000000000}}
 EOF
+# Saved logins whose short-lived access token lapsed: each CLI renews it from
+# its refresh token on first use, so readiness must not report a missing login.
+mkdir -p "$TEST_TMP/claude-lapsed" "$TEST_TMP/codex-lapsed"
+cat >"$TEST_TMP/claude-lapsed/.credentials.json" <<'EOF'
+{"claudeAiOauth":{"accessToken":"lapsed-claude-access-fixture","refreshToken":"refresh-held-by-cli","expiresAt":1000}}
+EOF
+# A JWT-shaped access token whose `exp` (1000) lapsed long ago, assembled at
+# run time so no token-shaped literal sits in the source.
+lapsed_codex_claims="$(printf '{"exp":1000}' | base64 | tr -d '=\n')"
+printf '{"auth_mode":"chat","tokens":{"access_token":"e30.%s.sig","refresh_token":"refresh-held-by-cli","account_id":"00000000-0000-4000-8000-000000000003"}}\n' \
+  "$lapsed_codex_claims" >"$TEST_TMP/codex-lapsed/auth.json"
 cat >"$TEST_TMP/provider.env" <<'EOF'
 OPENAI_API_KEY=provider-secret
 OPENROUTER_API_KEY=openrouter-provider-secret
@@ -424,6 +435,10 @@ touch "$TEST_TMP/bin/token-unavailable"
 assert_readiness claude-direct-stale-omp claude-code claude-opus-4-7 login_required \
   "$TEST_TMP/codex" "$TEST_TMP/missing-claude"
 rm -f "$TEST_TMP/bin/token-unavailable"
+assert_readiness claude-direct-lapsed-access claude-code claude-opus-4-7 unknown \
+  "$TEST_TMP/codex" "$TEST_TMP/claude-lapsed"
+assert_readiness codex-lapsed-access codex gpt-5.5 unknown \
+  "$TEST_TMP/codex-lapsed" "$TEST_TMP/claude"
 claude_fable_exhausted_fixture='{"limits":[{"kind":"session","percent":0,"scope":null,"severity":"normal","is_active":false,"resets_at":null},{"kind":"weekly_all","percent":64,"scope":null,"severity":"normal","is_active":false,"resets_at":"2026-08-25T04:00:00+00:00"},{"kind":"weekly_scoped","percent":100,"scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"severity":"critical","is_active":true,"resets_at":"2026-08-25T04:00:00+00:00"}]}'
 assert_readiness claude-fable-exhausted claude-code claude-fable-5 quota_exhausted \
   "$TEST_TMP/codex" "$TEST_TMP/claude" "$claude_fable_exhausted_fixture"
