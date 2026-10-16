@@ -2332,7 +2332,7 @@ mod tests {
         );
         // Revocation still wins on the next launch/exchange; a remembered device
         // is proof of identity, never a blanket grant of company ownership.
-        sqlx::query("UPDATE company_device_authorizations SET status='revoked' WHERE id=$1")
+        sqlx::query("UPDATE company_device_authorizations SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1")
             .bind(authorization_id)
             .execute(&pool)
             .await
