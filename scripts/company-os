@@ -13,17 +13,14 @@ usage() {
   cat <<'EOF'
 Company OS
 
-Usage:
+Local stack (this launcher):
   company-os [up]                 Start or reuse the local workspace and open it.
+  company-os stack status         Print the workspace URL when it is ready (also: company-os status).
+  company-os down                 Stop local services started from this checkout.
+  company-os desktop              Start or reuse Company OS through the Zeron desktop app.
   company-os chat [options]       Open host-governed OMP TUI in this terminal.
   company-os tui [options]        Open the Zeron terminal projection.
-  company-os login [options]      Authenticate this CLI with a local or remote Company OS host.
-  company-os logout               Revoke this CLI's Company OS session.
-  company-os mcp [command]        Check MCP health, connect clients, and inspect governed connectors.
-  company-os desktop              Start or reuse Company OS through the Zeron desktop app.
-  company-os status               Print the workspace URL when it is ready.
-  company-os down                 Stop local services started from this checkout.
-  company-os run <run_id>         Print everything recorded about one agent run as JSON.
+  company-os run <run_id>         Print everything recorded about one agent run as JSON (also: run dump).
   company-os map [--summary]      Measure source lines, tests, and recent edits as JSON.
 
 The ready output is exactly one workspace URL. `company-os` daemonizes its
@@ -33,17 +30,79 @@ focuses the installed Zeron app, which owns its own service lifecycle.
 Advanced:
   company-os up --no-open|--force-restart|--smoke
   company-os install|upgrade|rollback|uninstall|purge [options]
-  company-os pack|registry|doctor|external-runner [options]
+  company-os pack|registry|external-runner [options]
+  company-os doctor --execution-path codex [--offline]
+
+Everything else is the operator CLI: today, login, auth status, doctor, task,
+run, approval, receipt, verify, memory, usage, api, schema, completion, ...
+Run `company-os help` for the full list, or `company-os <command> --help`.
 EOF
+}
+
+stack_usage() {
+  cat <<'EOF'
+Usage: company-os stack VERB [options]
+
+  status      Print the workspace URL when it is ready (also: company-os status).
+  up          Start or reuse the local workspace (also: company-os up).
+  down|stop   Stop local services started from this checkout.
+  desktop     Start or reuse Company OS through the Zeron desktop app.
+  install     Install or reinstall the local stack (install.sh).
+  upgrade     Upgrade the local stack.
+  rollback    Restore the previous stack and desktop.
+  uninstall   Stop the stack and keep data volumes.
+  purge       Remove the stack, data volumes, desktop app, and config.
+EOF
+}
+
+# Help for verbs that run through cargo must never compile anything.
+pack_usage() {
+  cat <<'EOF'
+Usage: company-os pack COMMAND PACK_DIR [options]
+
+Offline pack tooling. It runs through cargo, so the first real call may compile.
+
+  validate PACK_DIR                       Check the pack manifest and contents.
+  preview PACK_DIR --task TASK            Show what a task would do.
+  test PACK_DIR                           Run the pack's own checks.
+  export PACK_DIR [--redact] --out FILE   Write a portable pack export.
+EOF
+}
+
+registry_usage() {
+  cat <<'EOF'
+Usage: company-os registry validate [REGISTRY_PATH]
+
+Command-registry policy and validation. It runs through cargo, so the first
+real call may compile.
+EOF
+}
+
+is_help_flag() {
+  case "${1:-}" in -h|--help|help) return 0 ;; esac
+  return 1
 }
 
 run_web() {
   exec bash "$WEB_LAUNCHER" "$@"
 }
 
+operator_cli_stale() {
+  local cli="$1" src="$ROOT/services/company-os-mcp-server/src"
+  [[ ! -f "$cli" ]] && return 0
+  # A source checkout rebuilds when any CLI source is newer than the build, so
+  # a stale dist/ never hides a src/ change. Installed trees have no src/.
+  [[ -d "$src" ]] && [[ -n "$(find "$src" -name '*.ts' -newer "$cli" -print -quit 2>/dev/null)" ]]
+}
+
 run_operator_cli() {
+  if [[ -n "${COMPANY_OS_FROM_CLI:-}" ]]; then
+    # The operator CLI handed this verb here; handing it back would loop.
+    printf 'company-os failed: unknown command %q\n' "${1:-}" >&2
+    exit 2
+  fi
   cli="$ROOT/services/company-os-mcp-server/dist/company-os-cli.js"
-  if [[ ! -f "$cli" ]]; then
+  if operator_cli_stale "$cli"; then
     printf 'Building the Company OS operator CLI...\n' >&2
     npm --prefix "$ROOT/services/company-os-mcp-server" run build >&2
   fi
@@ -53,6 +112,26 @@ run_operator_cli() {
   fi
   exec node "$cli" "$@"
 }
+
+# `stack VERB` is the canonical spelling of the lifecycle verbs below; it maps
+# onto the same branches so both spellings behave identically.
+if [[ "${1:-}" == "stack" ]]; then
+  shift
+  for arg in "$@"; do
+    if is_help_flag "$arg"; then
+      stack_usage
+      exit 0
+    fi
+  done
+  case "${1:-status}" in
+    status|up|down|stop|install|upgrade|rollback|uninstall|purge|desktop) ;;
+    *)
+      printf 'company-os failed: stack expects status, up, down, install, upgrade, rollback, uninstall, purge, or desktop\n' >&2
+      exit 2
+      ;;
+  esac
+  if [[ $# -eq 0 ]]; then set -- status; fi
+fi
 
 # The checkout and published curl installer share these lifecycle verbs. The
 # public launch verbs stay separate from the lower-level stack script.
@@ -72,14 +151,6 @@ case "${1:-up}" in
     shift
     exec bash "$ROOT/scripts/company-os-terminal.sh" "$@"
     ;;
-  login|logout|connect|mcp)
-    run_operator_cli "$@"
-    ;;
-  # The operator CLI's read and governed verbs. `doctor` and `status` stay with
-  # the launcher's own checks, and `run` below keeps its run dump.
-  company|completions|vocabulary|utilities|operator-status|usage|cost|stats|context|memory|task|events|approvals|approval|receipt|verify|ps|inspect|what|why|timeline|diff|preview|rewind|replay|steer|prepare-fork|select-winner)
-    run_operator_cli "$@"
-    ;;
   desktop)
     shift
     exec bash "$DESKTOP_LAUNCHER" "$@"
@@ -93,9 +164,17 @@ case "${1:-up}" in
     run_web --status "$@"
     ;;
   run)
-    if [[ "${2:-}" == "pause" || "${2:-}" == "resume" ]]; then
-      run_operator_cli "$@"
-    fi
+    # `run RUN_ID` and `run dump RUN_ID` are the database dump; every other
+    # `run` subcommand belongs to the operator CLI.
+    case "${2:-}" in
+      dump)
+        shift 2
+        exec node "$ROOT/scripts/company-os-run-dump.mjs" "$@"
+        ;;
+      list|show|events|timeline|diff|preview|rewind|replay|steer|fork|select-winner|pause|resume|-h|--help)
+        run_operator_cli "$@"
+        ;;
+    esac
     shift
     exec node "$ROOT/scripts/company-os-run-dump.mjs" "$@"
     ;;
@@ -103,9 +182,13 @@ case "${1:-up}" in
     shift
     exec node "$ROOT/scripts/company-os-map.mjs" "$@"
     ;;
-  -h|--help|help)
+  -h|--help)
     usage
     exit 0
+    ;;
+  help)
+    # `help` and `help TOPIC` are the operator CLI's full, per-command help.
+    run_operator_cli "$@"
     ;;
   install)
     shift
@@ -122,6 +205,10 @@ esac
 # no-argument and launcher flag contract unchanged for AgentChat.
 if [[ "${1:-}" == "pack" ]]; then
   shift
+  if is_help_flag "${1:-}"; then
+    pack_usage
+    exit 0
+  fi
   exec bash "$ROOT/scripts/company-os-pack" "$@"
 fi
 
@@ -129,11 +216,19 @@ fi
 # branch is intentionally only a stable compatibility/launcher seam.
 if [[ "${1:-}" == "registry" ]]; then
   shift
+  if is_help_flag "${1:-}"; then
+    registry_usage
+    exit 0
+  fi
   exec cargo run --quiet -p company-os-core --bin company-os-command-registry -- "$@"
 fi
 
 # Static host checks are intentionally available without building the Rust
 # runtime, so operators can diagnose a native vendor path before admitting work.
+# Without --execution-path, `doctor` is the operator CLI's client and host check.
+if [[ "${1:-}" == "doctor" && " $* " != *" --execution-path "* && " $* " != *" --execution-path="* ]]; then
+  run_operator_cli "$@"
+fi
 if [[ "${1:-}" == "doctor" ]]; then
   shift
   if [[ " $* " == *" --execution-path codex "* ]] \
@@ -156,9 +251,18 @@ case "${1:-}" in
   --no-open|--force-restart|--smoke|--stop)
     run_web "$@"
     ;;
-  *)
-    printf 'company-os failed: unknown command %q\n' "${1:-}" >&2
+  --version|-V|--map|--map=*)
+    # Global flags the operator CLI owns.
+    run_operator_cli "$@"
+    ;;
+  -*)
+    printf 'company-os failed: unknown option %q\n' "${1:-}" >&2
     printf 'log: %s\n' "$LAUNCH_LOG" >&2
     exit 2
+    ;;
+  *)
+    # Every other verb is the operator CLI's (one parser owns the surface, so
+    # no list here can drift from it). Unknown verbs exit 2 from there.
+    run_operator_cli "$@"
     ;;
 esac

@@ -1,0 +1,75 @@
+{
+  "generatedAt": "2026-10-09T16:12:01.580Z",
+  "platform": "linux",
+  "architecture": "arm64",
+  "kernelRelease": "6.8.0-117-generic",
+  "nodeVersion": "v24.0.0",
+  "sdkVersion": "1.0.0",
+  "backend": "bubblewrap",
+  "productionEnabled": false,
+  "discovery": {
+    "isSupported": true,
+    "reason": "",
+    "availableMethods": [
+      "bubblewrap"
+    ],
+    "unavailableReasons": {
+      "lxc": "LXC is not installed or not available on this system."
+    },
+    "bubblewrapNetwork": {
+      "proxyEnforcement": "unsupported",
+      "warnings": [
+        "Bubblewrap: network.proxy requires 'slirp4netns' on PATH: No such file or directory (os error 2). Install slirp4netns or omit network.proxy."
+      ]
+    }
+  },
+  "availableBackends": [
+    {
+      "backend": "bubblewrap",
+      "capabilities": [],
+      "warnings": [
+        "Bubblewrap: network.proxy requires 'slirp4netns' on PATH: No such file or directory (os error 2). Install slirp4netns or omit network.proxy."
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "name": "workspace-read",
+      "status": "execution-error",
+      "error": "Unexpected end of JSON input"
+    },
+    {
+      "name": "outside-read",
+      "status": "execution-error",
+      "error": "Unexpected end of JSON input"
+    },
+    {
+      "name": "workspace-write",
+      "status": "execution-error",
+      "error": "Unexpected end of JSON input"
+    },
+    {
+      "name": "arbitrary-child-exec",
+      "status": "execution-error",
+      "error": "Unexpected end of JSON input"
+    },
+    {
+      "name": "stdio",
+      "status": "execution-error",
+      "error": "Unexpected end of JSON input"
+    },
+    {
+      "name": "host-network-denial",
+      "status": "execution-error",
+      "error": "Unexpected end of JSON input"
+    }
+  ],
+  "startup": [],
+  "untested": [
+    "PTY",
+    "detached descendants",
+    "inode swaps",
+    "production evidence integration"
+  ],
+  "error": "SDK startup probe failed"
+}

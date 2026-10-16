@@ -34,6 +34,7 @@ import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyAgents, useSetupReadiness } from "@/app/lib/hsm-queries";
+import { ConnectCodingAgentLink } from "@/app/components/workspace/ConnectCodingAgentLink";
 import type { HsmSetupReadinessStatus } from "@/app/lib/hsm-api-types";
 import { projectWorkTrace } from "@/app/lib/live-work-trace";
 import { cn } from "@/app/lib/utils";
@@ -875,6 +876,7 @@ export function FirstRunOnboarding() {
             <span className={cn("size-1.5 rounded-full", setupReadiness?.overall.ready ? "bg-emerald-500" : "bg-amber-500")} />
             {setupReadiness?.overall.ready ? "Ready" : "Needs attention"}
           </span>
+          <ConnectCodingAgentLink companyId={companyId} />
           <Link href="/workspace/runs" className="flex size-8 items-center justify-center rounded-md text-[color:var(--apple-secondary-label)] hover:bg-[color:var(--apple-surface-2)]" title="Run receipts">
             <FileCheck2 className="size-3.5" strokeWidth={1.5} />
           </Link>

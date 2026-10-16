@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Public hook regression: `git push origin <branch>` checks the pushed commit,
+# not whatever branch the pushing checkout has out. A shared checkout on a
+# broken branch must still push a clean branch, and a clean checkout must not
+# wave through a broken branch.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HOOK="${HSM_PRE_PUSH_UNDER_TEST:-$ROOT/.githooks/pre-push}"
+CHECK="${HSM_PUSH_CHECK_UNDER_TEST:-$ROOT/scripts/check-before-push.sh}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/hsm-pre-push.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+g() { git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@"; }
+fail() { printf 'pre-push test: %s\n' "$1" >&2; exit 1; }
+
+# Stand-ins for the slow tools; the TypeScript stub fails a package that holds
+# a BROKEN marker, which is the failure the real bug surfaced.
+mkdir -p "$WORK/bin" "$WORK/tmp"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/gitleaks"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/python-with-yaml"
+chmod 755 "$WORK/bin/gitleaks" "$WORK/bin/python-with-yaml"
+export PATH="$WORK/bin:$PATH" TMPDIR="$WORK/tmp"
+export HSM_PUSH_BASE=main HSM_META_HARNESS_PYTHON="$WORK/bin/python-with-yaml"
+
+repo="$WORK/repo"
+g init -q -b main "$repo"
+mkdir -p "$repo/.githooks" "$repo/scripts/meta-harness" "$repo/services/demo/node_modules/typescript/bin"
+cp "$HOOK" "$repo/.githooks/pre-push"
+chmod 755 "$repo/.githooks/pre-push"
+cp "$CHECK" "$repo/scripts/check-before-push.sh"
+printf '#!/bin/sh\nexit 0\n' > "$repo/scripts/check-before-commit.sh"
+: > "$repo/scripts/meta-harness/replay_golden_trajectories.py"
+printf 'node_modules/\n' > "$repo/.gitignore"
+printf '{}\n' > "$repo/services/demo/tsconfig.json"
+printf 'export const ok = 1;\n' > "$repo/services/demo/index.ts"
+cat > "$repo/services/demo/node_modules/typescript/bin/tsc" <<'JS'
+if (require("fs").existsSync("BROKEN")) {
+  console.error("demo: error TS2307: Cannot find module");
+  process.exit(1);
+}
+JS
+g -C "$repo" add -A && g -C "$repo" commit -q -m base
+
+g -C "$repo" checkout -q -b clean main
+printf 'echo clean\n' > "$repo/scripts/clean.sh"
+g -C "$repo" add -A && g -C "$repo" commit -q -m clean
+g -C "$repo" checkout -q -b broken main
+touch "$repo/services/demo/BROKEN"
+g -C "$repo" add -A && g -C "$repo" commit -q -m broken
+
+g init -q --bare "$WORK/remote.git"
+g -C "$repo" remote add origin "$WORK/remote.git"
+g -C "$repo" config core.hooksPath .githooks
+worktrees_before=$(g -C "$repo" worktree list | wc -l)
+
+# The checkout has `broken` out; pushing `clean` checks clean's code and passes.
+g -C "$repo" checkout -q broken
+g -C "$repo" push -q origin clean 2> "$WORK/clean.err" \
+  || fail "a clean branch was refused because of the checked-out branch: $(cat "$WORK/clean.err")"
+grep -q "checking refs/heads/clean" "$WORK/clean.err" || fail "the pushed ref was not named: $(cat "$WORK/clean.err")"
+
+# The checkout has `clean` out; pushing `broken` checks broken's code and fails.
+g -C "$repo" checkout -q clean
+if g -C "$repo" push -q origin broken 2> "$WORK/broken.err"; then
+  fail 'a broken branch passed because the checked-out branch was clean'
+fi
+grep -q 'demo: error TS2307' "$WORK/broken.err" || fail "the pushed branch's typecheck did not run: $(cat "$WORK/broken.err")"
+g -C "$WORK/remote.git" rev-parse --verify --quiet refs/heads/broken >/dev/null && fail 'the broken branch reached the remote'
+
+# The temporary worktrees are gone afterwards.
+[ "$(g -C "$repo" worktree list | wc -l)" = "$worktrees_before" ] || fail "a temporary worktree was left: $(g -C "$repo" worktree list)"
+[ -z "$(ls -A "$WORK/tmp")" ] || fail "temporary files were left: $(ls -A "$WORK/tmp")"
+
+# Deleting a remote branch has no commit to check.
+g -C "$repo" checkout -q broken
+g -C "$repo" push -q origin :clean 2> "$WORK/delete.err" || fail "a branch deletion was refused: $(cat "$WORK/delete.err")"
+grep -q 'checking' "$WORK/delete.err" && fail "a deletion ran checks: $(cat "$WORK/delete.err")"
+
+printf '%s\n' 'pre-push pushed-ref regression passed'

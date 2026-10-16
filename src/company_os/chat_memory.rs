@@ -12,6 +12,12 @@
 //! This module has no I/O: [`chat_memory_store`](super::chat_memory_store)
 //! loads and persists the log and nodes, and calls the compressor.
 //!
+//! Ranking, batching and byte counting follow the reference port
+//! (`services/companyos-durable/memory-core.mjs`) and are checked against
+//! `docs/company-os/optchat.v1.conformance.json`. The batch target lives in
+//! the tree, not in Postgres: the store re-folds the view from message 0 on
+//! every load, so the target is re-derived by the same replay.
+//!
 //! Differences from the terminal sketch, all because a server turn must not
 //! block on summaries: a leaf not summarized yet renders as a marked head cut
 //! of its message instead of holding the turn, a compressor that answers with
@@ -32,6 +38,10 @@ pub const MESSAGE_CAP_CHARS: usize = 30_000;
 pub const UNSUMMARIZED_MARK: &str = " [not summarized yet; chat_zoom(id, 1) opens it]";
 /// Appended to a node resolved without the compressor.
 pub const FALLBACK_MARK: &str = " [cut: the compressor kept failing]";
+/// What a line with neither a summary nor its message's text shows.
+pub const UNBUILT_PLACEHOLDER: &str = "(not summarized yet: zoom it)";
+/// Bytes of the `<chat>\n` and `</chat>` wrapper around the view's lines.
+const CHAT_WRAPPER_BYTES: usize = "<chat>\n</chat>".len();
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -203,6 +213,34 @@ pub struct Tree {
     cutoff: Option<DateTime<Utc>>,
     /// Messages moderation hid or expired.
     hidden: BTreeSet<u64>,
+    /// The active batch target in rendered bytes, `None` between batches.
+    view_target: Option<usize>,
+}
+
+/// Index of the most due adjacent sibling pair in `view` whose parent
+/// `built` reports built, or `None`. A pair is due by the age of its LAST
+/// message, `(T - last) / 2^l`; equal pairs go to the oldest.
+#[must_use]
+pub fn most_due_pair(view: &[Part], total: u64, built: impl Fn(Part) -> bool) -> Option<usize> {
+    let mut best = None;
+    let mut best_due = f64::NEG_INFINITY;
+    for k in 0..view.len().saturating_sub(1) {
+        let (a, b) = (view[k], view[k + 1]);
+        let parent = Part {
+            level: a.level + 1,
+            index: a.index / 2,
+        };
+        if a.level != b.level || a.index % 2 != 0 || b.index != a.index + 1 || !built(parent) {
+            continue;
+        }
+        let last = (a.index + 2) * a.span() - 1;
+        let due = (total as f64 - last as f64) / a.span() as f64;
+        if due > best_due {
+            best_due = due;
+            best = Some(k);
+        }
+    }
+    best
 }
 
 impl Tree {
@@ -216,6 +254,7 @@ impl Tree {
             limits,
             cutoff: None,
             hidden: BTreeSet::new(),
+            view_target: None,
         };
         for entry in log {
             tree.push(entry);
@@ -291,7 +330,7 @@ impl Tree {
                     .saturating_sub(UNSUMMARIZED_MARK.len());
                 format!("{}{UNSUMMARIZED_MARK}", cut_bytes(&flat(&text), room))
             }
-            _ => "(not summarized yet: zoom it)".to_owned(),
+            _ => UNBUILT_PLACEHOLDER.to_owned(),
         }
     }
 
@@ -306,51 +345,67 @@ impl Tree {
         self.log.get(start..end)?.iter().map(|entry| entry.at).min()
     }
 
-    fn view_bytes(&self) -> usize {
-        self.view
-            .iter()
-            .map(|part| self.part_text(*part).len())
-            .sum()
+    /// Bytes of one rendered line, `{start}+{span}|{flat(text)}` and its newline.
+    fn line_bytes(&self, part: Part) -> usize {
+        format!("{}+{}|", part.start(), part.span()).len() + flat(&self.part_text(part)).len() + 1
     }
 
-    /// While over budget, replace the most due adjacent sibling pair by its
-    /// built parent.
+    /// Bytes of the rendered `<chat>` block: every view line with its
+    /// newline, plus the wrapper. Lines [`Self::render`] leaves out for
+    /// retention or moderation still count, so the budget never grows when
+    /// something is hidden.
+    #[must_use]
+    pub fn view_bytes(&self) -> usize {
+        CHAT_WRAPPER_BYTES
+            + self
+                .view
+                .iter()
+                .map(|part| self.line_bytes(*part))
+                .sum::<usize>()
+    }
+
+    /// The active batch target, `None` between batches.
+    #[must_use]
+    pub const fn view_target(&self) -> Option<usize> {
+        self.view_target
+    }
+
+    /// Batch reduction (the sawtooth): once the rendered view passes the
+    /// budget and every visible line is built, merge the most due built
+    /// pairs until it is at most half the budget. A batch that runs out of
+    /// built parents stays active and resumes on the next push or build; one
+    /// with no sibling pair left ends. Between batches lines only append.
+    /// Invisible lines are never built, so they cannot hold a batch back.
     fn fit(&mut self) {
-        let total = self.log.len() as f64;
-        let mut size = self.view_bytes();
-        while size > self.limits.view_bytes {
-            let mut best: Option<usize> = None;
-            let mut best_due = f64::NEG_INFINITY;
-            for k in 0..self.view.len().saturating_sub(1) {
-                let (a, b) = (self.view[k], self.view[k + 1]);
-                let parent = Part {
-                    level: a.level + 1,
-                    index: a.index / 2,
-                };
-                if a.level != b.level
-                    || a.index % 2 != 0
-                    || b.index != a.index + 1
-                    || !self.built(parent)
-                {
-                    continue;
-                }
-                let due = (total - a.start() as f64) / f64::from(1_u32 << (a.level + 2).min(31));
-                if due > best_due {
-                    best_due = due;
-                    best = Some(k);
-                }
+        let total = self.len();
+        let mut bytes = self.view_bytes();
+        let mut target = self.view_target;
+        if target.is_none()
+            && bytes > self.limits.view_bytes
+            && self
+                .view
+                .iter()
+                .all(|part| self.built(*part) || !self.visible(*part))
+        {
+            target = Some(self.limits.view_bytes / 2);
+        }
+        while let Some(goal) = target {
+            if bytes <= goal {
+                break;
             }
-            let Some(k) = best else { break };
+            let Some(k) = most_due_pair(&self.view, total, |parent| self.built(parent)) else {
+                break; // resume once a parent is built
+            };
             let (a, b) = (self.view[k], self.view[k + 1]);
             let parent = Part {
                 level: a.level + 1,
                 index: a.index / 2,
             };
-            size = size + self.part_text(parent).len()
-                - self.part_text(a).len()
-                - self.part_text(b).len();
+            bytes = bytes + self.line_bytes(parent) - self.line_bytes(a) - self.line_bytes(b);
             self.view.splice(k..k + 2, [parent]);
         }
+        self.view_target = target
+            .filter(|goal| bytes > *goal && most_due_pair(&self.view, total, |_| true).is_some());
     }
 
     /// First message whose visible view line is not built yet. Invisible
@@ -1104,6 +1159,105 @@ mod tests {
         );
         assert!(!view.contains("\n0+1|"), "the oldest line must be dropped");
         assert!(view.contains("are not shown until their summaries are built"));
+    }
+
+    /// The shared behavioural fixture, generated from the reference port.
+    fn conformance() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../docs/company-os/optchat.v1.conformance.json"
+        ))
+        .expect("conformance fixture parses")
+    }
+
+    fn fixture_parts(value: &serde_json::Value) -> Vec<Part> {
+        value
+            .as_array()
+            .expect("parts")
+            .iter()
+            .map(|pair| Part {
+                level: u32::try_from(pair[0].as_u64().expect("level")).expect("level fits"),
+                index: pair[1].as_u64().expect("index"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ranking_matches_the_reference_fixture() {
+        let fixture = conformance();
+        let cases = fixture["ranking"].as_array().expect("ranking cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let view = fixture_parts(&case["view"]);
+            let total = case["total"].as_u64().expect("total");
+            let expected = case["expected"].as_i64().expect("expected");
+            let got = most_due_pair(&view, total, |_| true).map_or(-1, |k| k as i64);
+            assert_eq!(got, expected, "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn the_view_replays_the_reference_scenario() {
+        let fixture = conformance();
+        let scenario = &fixture["scenario"];
+        let limits = Limits {
+            node_bytes: scenario["limits"]["node_bytes"].as_u64().expect("node") as usize,
+            view_bytes: scenario["limits"]["view_bytes"].as_u64().expect("view") as usize,
+            context_bytes: 10_000,
+        };
+        let mut tree = Tree::new(Vec::new(), HashMap::new(), limits);
+        for (n, step) in scenario["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .enumerate()
+        {
+            if let Some(append) = step.get("append") {
+                let kind = MessageKind::from_tag(append["kind"].as_str().expect("kind"))
+                    .expect("known kind");
+                let text = append["text"].as_str().expect("text");
+                // No text: an unbuilt leaf renders the shared placeholder, as in every port.
+                tree.push(LogEntry {
+                    kind,
+                    bytes: kind.tag().len() + 2 + text.len(),
+                    at: at(0),
+                    text: None,
+                });
+            } else {
+                let build = step["build"].as_array().expect("build");
+                let part = Part {
+                    level: u32::try_from(build[0].as_u64().expect("level")).expect("level fits"),
+                    index: build[1].as_u64().expect("index"),
+                };
+                tree.resolve(
+                    part,
+                    build[2].as_str().expect("text").to_owned(),
+                    NodeSource::Compressor,
+                );
+            }
+            assert_eq!(
+                tree.view(),
+                fixture_parts(&step["view"]).as_slice(),
+                "step {n}: view"
+            );
+            assert_eq!(
+                tree.view_bytes() as u64,
+                step["bytes"].as_u64().expect("bytes"),
+                "step {n}: bytes"
+            );
+            if tree.view_bytes() <= limits.view_bytes {
+                // Over budget, render drops the oldest lines and says so.
+                assert_eq!(
+                    tree.render().len(),
+                    tree.view_bytes(),
+                    "step {n}: render size"
+                );
+            }
+            assert_eq!(
+                tree.view_target().map(|target| target as u64),
+                step["target"].as_u64(),
+                "step {n}: batch target"
+            );
+        }
     }
 
     #[test]

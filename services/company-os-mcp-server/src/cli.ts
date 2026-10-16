@@ -2,15 +2,15 @@ import { readFileSync, statSync } from "node:fs";
 
 import {
   ApprovalRequiredError,
-  CompanyOsMcpApiError,
   CompanyOsMcpClient,
   createCompanyOsToolHandlers,
   PlannedMutationError,
+  resolveConfig,
   type JsonObject,
   type JsonValue,
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
-import { COMPANY_OS_HOSTS, connectCompanyOsHost, isCompanyOsHost, type CompanyOsHost } from "./integration.js";
+import { connectCompanyOsHost } from "./integration.js";
 import { connectCompanyOsOmp } from "./omp-integration.js";
 import { runTerminalChat } from "./terminal-chat.js";
 import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
@@ -23,846 +23,31 @@ import {
   runSetup,
   selectSetupAgents,
 } from "./setup.js";
-import { zshCompletionScript } from "./cli-completions.js";
-import { extractOutputMode, renderQuiet, renderTable } from "./cli-render.js";
-import { executeMcpCommand, mcpExitCode, parseMcpArgs, renderMcpResult, type McpCliCommand } from "./mcp-cli.js";
+import type { CompanyOsCliCommand, CompletionResource } from "./cli-command.js";
+import { approvalPendingOutcome, classifyError, CliUsageError, exitCodeFor } from "./cli-errors.js";
+import { cliSchema, cliVersion, commandForArgv, commandMap, findCommand, helpFor, parseCommandLine, parseMapFlag, rootHelp } from "./cli-parse.js";
+import { collectAllPages, extractGlobalOptions, renderValue, type GlobalOptions, type Terminal } from "./cli-output.js";
+import { cachedIdLister, candidatesFromPayload, completeWords, completionScript, formatCandidates, type Candidate } from "./cli-completions.js";
+import { buildToday, gatherToday, renderToday } from "./cli-today.js";
+import { runAgentSetup, skillMarkdown } from "./cli-agent.js";
+import { runLauncher } from "./cli-launcher.js";
+import { executeMcpCommand, mcpExitCode, parseMcpArgs, renderMcpResult } from "./mcp-cli.js";
+import { executeActionCli } from "./action-cli.js";
 
 export type { CliAuthService } from "./cli-client.js";
+export type { CompanyOsCliCommand } from "./cli-command.js";
 
-type StringFlags = Record<string, string | undefined>;
-type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats";
-
-export type CompanyOsCliCommand =
-  | { kind: "help" }
-  | { kind: "mcp"; command: McpCliCommand }
-  | { kind: "chat"; threadId?: string }
-  | {
-      kind: "login";
-      consoleUrl?: string;
-      company?: string;
-      force: boolean;
-      device: boolean;
-      openBrowser: boolean;
-    }
-  | { kind: "auth_status" }
-  | { kind: "logout" }
-  | { kind: "company_list" }
-  | { kind: "company_use"; company: string }
-  | { kind: "document_profile_show"; companyId?: string; section: "profile" | "invoice_format" }
-  | {
-      kind: "document_profile_set";
-      companyId?: string;
-      section: "profile" | "invoice_format";
-      file: string;
-      confirm: boolean;
-      dryRun?: true;
-    }
-  | {
-      kind: "connect";
-      host: CompanyOsHost;
-      projectDir?: string;
-      apiBase?: string;
-      installDir?: string;
-      installer?: string;
-      start: boolean;
-      openBrowser: boolean;
-    }
-  | { kind: "connect_omp"; agentDir?: string }
-  | {
-      kind: "setup";
-      agents?: string;
-      apiBase?: string;
-      authHome?: string;
-      yes: boolean;
-      dryRun: boolean;
-    }
-  | { kind: "completions"; shell: "zsh" }
-  | { kind: "vocabulary" }
-  | { kind: "utilities" }
-  | {
-      kind: "utility";
-      utility: OperatorUtility;
-      companyId?: string;
-      runId?: string;
-      limit?: number;
-    }
-  | {
-      kind: "memory_search";
-      companyId?: string;
-      query?: string;
-      scope?: string;
-      latestOnly: boolean;
-      artifactType?: string;
-    }
-  | {
-      kind: "task_list";
-      companyId?: string;
-      state?: string;
-      agent?: string;
-      limit?: number;
-      offset?: number;
-    }
-  | { kind: "task_show"; companyId?: string; taskId: string }
-  | { kind: "task_assign"; companyId?: string; taskId: string; agent: string; confirm: boolean; dryRun?: true }
-  | {
-      kind: "task_create";
-      companyId?: string;
-      title: string;
-      specification?: string;
-      ownerPersona?: string;
-      priority?: number;
-      confirm: boolean;
-      dryRun?: true;
-      idempotencyKey?: string;
-    }
-  | { kind: "task_events"; companyId?: string; taskId: string; afterSeq?: number; limit?: number }
-  | {
-      kind: "task_run";
-      companyId?: string;
-      taskId: string;
-      prompt?: string;
-      skillSlug?: string;
-      riskLevel?: string;
-      backend?: string;
-      workerLane?: string;
-      resumeIfStale: boolean;
-      watch: boolean;
-      confirm: boolean;
-      dryRun?: true;
-      idempotencyKey: string;
-    }
-  | { kind: "task_cancel"; companyId?: string; taskId: string; reason?: string; confirm: boolean; dryRun?: true }
-  | {
-      kind: "run_events";
-      companyId?: string;
-      runId: string;
-      afterSeq?: number;
-      throughSeq?: number;
-      limit?: number;
-      follow: boolean;
-      pollMs?: number;
-    }
-  | {
-      kind: "run_pause";
-      companyId?: string;
-      runId: string;
-      reason?: string;
-      holdMs?: number;
-      confirm: boolean;
-      dryRun?: true;
-      idempotencyKey?: string;
-    }
-  | {
-      kind: "run_resume";
-      companyId?: string;
-      runId: string;
-      reason?: string;
-      confirm: boolean;
-      dryRun?: true;
-      idempotencyKey?: string;
-    }
-  | {
-      kind: "approval_list";
-      companyId?: string;
-      status?: string;
-      limit?: number;
-      offset?: number;
-    }
-  | {
-      kind: "approval_decide";
-      companyId?: string;
-      approvalId: string;
-      decision: "approved" | "rejected";
-      reason?: string;
-      confirm: boolean;
-      dryRun?: true;
-    }
-  | { kind: "approval_show"; companyId?: string; approvalId: string }
-  | { kind: "receipt_list"; companyId?: string }
-  | { kind: "receipt_show"; companyId?: string; receiptId: string }
-  | { kind: "receipt_verify"; companyId?: string; receiptId: string }
-  | { kind: "verify_task"; companyId?: string; taskId: string }
-  | { kind: "verify_run"; companyId?: string; runId: string }
-  | {
-      kind: "ps";
-      companyId?: string;
-      taskId?: string;
-      status?: string;
-      limit?: number;
-      offset?: number;
-    }
-  | { kind: "run_story"; view: "inspect" | "what" | "why"; companyId?: string; runId: string }
-  | { kind: "timeline"; companyId?: string; runId: string }
-  | {
-      kind: "diff";
-      companyId?: string;
-      runId: string;
-      fromFrameId: string;
-      toFrameId: string;
-    }
-  | {
-      kind: "preview";
-      companyId?: string;
-      runId: string;
-      frameId: string;
-      operation: "rewind" | "fork" | "replay";
-    }
-  | {
-      kind: "frame_operation";
-      companyId?: string;
-      runId: string;
-      frameId: string;
-      operation: "rewind" | "replay";
-    }
-  | {
-      kind: "steer";
-      companyId?: string;
-      runId: string;
-      text: string;
-      confirm: boolean;
-      dryRun?: true;
-    }
-  | {
-      kind: "prepare_fork";
-      companyId?: string;
-      runId: string;
-      frameId: string;
-      sourceCheckpointId: string;
-      branches: Array<{ label: string; workspace_slug: string; budget_scope: string }>;
-      confirm: boolean;
-      dryRun?: true;
-    }
-  | {
-      kind: "select_winner";
-      companyId?: string;
-      forkId: string;
-      winnerBranchId: string;
-      rationale: string;
-      confirm: boolean;
-      dryRun?: true;
-    };
-
-const BOOLEAN_OPTIONS = new Set(["confirm", "device", "dry-run", "follow", "force", "help", "latest-only", "no-open", "no-start", "open", "quiet", "resume-if-stale", "table", "watch", "yes"]);
-
-function usageError(message: string): Error {
-  return new Error(`${message}\n\n${helpText()}`);
-}
-
-function parseFlags(tokens: string[], allowed: Set<string>): { positionals: string[]; values: StringFlags; booleans: Set<string> } {
-  const positionals: string[] = [];
-  const values: StringFlags = {};
-  const booleans = new Set<string>();
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (!token.startsWith("--")) {
-      positionals.push(token);
-      continue;
-    }
-    const raw = token.slice(2);
-    const equals = raw.indexOf("=");
-    const name = equals === -1 ? raw : raw.slice(0, equals);
-    if (!name || (!allowed.has(name) && !BOOLEAN_OPTIONS.has(name))) {
-      throw usageError(`unknown option --${name || ""}`);
-    }
-    if (BOOLEAN_OPTIONS.has(name)) {
-      const inline = equals === -1 ? undefined : raw.slice(equals + 1);
-      if (inline === undefined) {
-        booleans.add(name);
-      } else if (inline === "true") {
-        booleans.add(name);
-      } else if (inline !== "false") {
-        throw usageError(`boolean option --${name} must be true or false`);
-      }
-      continue;
-    }
-    const inline = equals === -1 ? undefined : raw.slice(equals + 1);
-    const value = inline ?? tokens[++index];
-    if (value === undefined || value.startsWith("--")) {
-      throw usageError(`option --${name} requires a value`);
-    }
-    values[name] = value;
+/**
+ * Parse operator CLI argv into one command. The surface is defined once in
+ * `cli-spec.ts`; this keeps the historical entry point and hands `help mcp`
+ * to the MCP sub-CLI's own help.
+ */
+export function parseCliArgs(argv: string[], env: Record<string, string | undefined> = process.env): CompanyOsCliCommand {
+  const command = parseCommandLine(argv, env);
+  if (command.kind === "help" && command.topic?.[0]?.toLowerCase() === "mcp") {
+    return { kind: "mcp", command: parseMcpArgs(["help", ...command.topic.slice(1)]) };
   }
-  return { positionals, values, booleans };
-}
-
-function required(values: StringFlags, name: string): string {
-  const value = values[name]?.trim();
-  if (!value) throw usageError(`option --${name} is required`);
-  return value;
-}
-
-function optional(values: StringFlags, name: string): string | undefined {
-  const value = values[name]?.trim();
-  return value || undefined;
-}
-
-function integer(values: StringFlags, name: string, minimum: number, maximum: number): number | undefined {
-  const value = optional(values, name);
-  if (value === undefined) return undefined;
-  if (!/^\d+$/.test(value)) throw usageError(`option --${name} must be an integer`);
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
-    throw usageError(`option --${name} must be between ${minimum} and ${maximum}`);
-  }
-  return parsed;
-}
-
-function positionalCount(positionals: string[], count: number, command: string): void {
-  if (positionals.length !== count) {
-    throw usageError(`${command} expects ${count} positional argument${count === 1 ? "" : "s"}`);
-  }
-}
-
-function parseBranches(raw: string): Array<{ label: string; workspace_slug: string; budget_scope: string }> {
-  if (raw.length > 16_000) throw usageError("--branches JSON is too large");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw usageError(`--branches must be valid JSON: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!Array.isArray(parsed) || parsed.length < 2 || parsed.length > 16) {
-    throw usageError("--branches must contain between 2 and 16 branch objects");
-  }
-  return parsed.map((branch, index) => {
-    if (!branch || typeof branch !== "object" || Array.isArray(branch)) {
-      throw usageError(`branch ${index + 1} must be an object`);
-    }
-    const candidate = branch as Record<string, unknown>;
-    const label = typeof candidate.label === "string" ? candidate.label.trim() : "";
-    const workspaceSlug =
-      typeof candidate.workspace_slug === "string" ? candidate.workspace_slug.trim() : "";
-    const budgetScope = typeof candidate.budget_scope === "string" ? candidate.budget_scope.trim() : "";
-    if (!label || label.length > 128 || !workspaceSlug || workspaceSlug.length > 256 || !budgetScope || budgetScope.length > 256) {
-      throw usageError(`branch ${index + 1} requires bounded label, workspace_slug, and budget_scope strings`);
-    }
-    return { label, workspace_slug: workspaceSlug, budget_scope: budgetScope };
-  });
-}
-
-const MAX_HOLD_MS = 7 * 24 * 60 * 60 * 1_000;
-
-function holdDuration(values: StringFlags): number | undefined {
-  const raw = optional(values, "for");
-  if (raw === undefined) return undefined;
-  const match = /^(\d+)(m|h|d)$/.exec(raw);
-  if (!match) throw usageError("--for must look like 30m, 2h, or 3d");
-  const unit = match[2] === "m" ? 60_000 : match[2] === "h" ? 3_600_000 : 86_400_000;
-  const ms = Number(match[1]) * unit;
-  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > MAX_HOLD_MS) {
-    throw usageError("--for must be a positive hold of at most 7d");
-  }
-  return ms;
-}
-
-export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
-  if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") return { kind: "help" };
-  if (argv[0] === "help") return argv[1] === "mcp"
-    ? { kind: "mcp", command: parseMcpArgs(["help", ...argv.slice(2)]) }
-    : { kind: "help" };
-  const [rawCommand, ...rest] = argv;
-  const command = rawCommand.replaceAll("_", "-").toLowerCase();
-  // `--help` after a command prints help and runs nothing: parseFlags accepts
-  // it as a boolean, so `login --help` used to start a browser login. `mcp`
-  // keeps its own per-command help.
-  if (command !== "mcp" && rest.some((token) => token === "--help" || token === "--help=true" || token === "-h")) {
-    return { kind: "help" };
-  }
-  if (command === "login") {
-    const parsed = parseFlags(rest, new Set(["console-url", "company"]));
-    positionalCount(parsed.positionals, 0, command);
-    return {
-      kind: "login",
-      consoleUrl: optional(parsed.values, "console-url"),
-      company: optional(parsed.values, "company"),
-      force: parsed.booleans.has("force"),
-      device: parsed.booleans.has("device"),
-      openBrowser: !parsed.booleans.has("no-open"),
-    };
-  }
-  if (command === "status") {
-    const parsed = parseFlags(rest, new Set());
-    positionalCount(parsed.positionals, 0, command);
-    return { kind: "auth_status" };
-  }
-  if (command === "logout") {
-    const parsed = parseFlags(rest, new Set());
-    positionalCount(parsed.positionals, 0, command);
-    return { kind: "logout" };
-  }
-  if (command === "chat") {
-    const parsed = parseFlags(rest, new Set(["thread-id"]));
-    if (parsed.booleans.size > 0) {
-      throw usageError(`chat does not accept --${parsed.booleans.values().next().value}`);
-    }
-    positionalCount(parsed.positionals, 0, command);
-    return { kind: "chat", threadId: optional(parsed.values, "thread-id") };
-  }
-  if (command === "company") {
-    const [rawSubcommand, ...tokens] = rest;
-    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
-    if (subcommand === "list") {
-      const parsed = parseFlags(tokens, new Set());
-      positionalCount(parsed.positionals, 0, "company list");
-      return { kind: "company_list" };
-    }
-    if (subcommand === "use") {
-      const parsed = parseFlags(tokens, new Set());
-      positionalCount(parsed.positionals, 1, "company use");
-      return { kind: "company_use", company: parsed.positionals[0] };
-    }
-    if (subcommand === "profile" || subcommand === "invoice-format") {
-      const section = subcommand === "profile" ? "profile" : "invoice_format";
-      const [rawAction, ...actionTokens] = tokens;
-      const action = rawAction?.replaceAll("_", "-").toLowerCase();
-      if (action === "show") {
-        const parsed = parseFlags(actionTokens, new Set(["company-id"]));
-        positionalCount(parsed.positionals, 0, `company ${subcommand} show`);
-        return { kind: "document_profile_show", companyId: optional(parsed.values, "company-id"), section };
-      }
-      if (action === "set") {
-        const parsed = parseFlags(actionTokens, new Set(["company-id", "file"]));
-        positionalCount(parsed.positionals, 0, `company ${subcommand} set`);
-        return {
-          kind: "document_profile_set",
-          companyId: optional(parsed.values, "company-id"),
-          section,
-          file: required(parsed.values, "file"),
-          confirm: parsed.booleans.has("confirm"),
-          ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-        };
-      }
-      throw usageError(`company ${subcommand} expects show or set`);
-    }
-    throw usageError("company expects list, use, profile, or invoice-format");
-  }
-  if (command === "connect") {
-    if (rest[0]?.toLowerCase() === "omp") {
-      const parsed = parseFlags(rest.slice(1), new Set(["agent-dir"]));
-      positionalCount(parsed.positionals, 0, "connect omp");
-      if (parsed.booleans.size) throw usageError("connect omp does not accept boolean options");
-      return { kind: "connect_omp", agentDir: optional(parsed.values, "agent-dir") };
-    }
-    const parsed = parseFlags(rest, new Set(["project-dir", "api-base", "install-dir", "installer"]));
-    positionalCount(parsed.positionals, 1, command);
-    const host = parsed.positionals[0].toLowerCase();
-    if (!isCompanyOsHost(host)) {
-      throw usageError(`connect host must be one of ${COMPANY_OS_HOSTS.join(", ")}`);
-    }
-    return {
-      kind: "connect",
-      host,
-      projectDir: optional(parsed.values, "project-dir"),
-      apiBase: optional(parsed.values, "api-base"),
-      installDir: optional(parsed.values, "install-dir"),
-      installer: optional(parsed.values, "installer"),
-      start: !parsed.booleans.has("no-start"),
-      // `connect` is a harness-first command. Keep the optional Console
-      // available, but never surprise the operator by leaving their terminal
-      // for a browser unless they explicitly request it.
-      openBrowser: parsed.booleans.has("open") && !parsed.booleans.has("no-open"),
-    };
-  }
-  if (command === "setup") {
-    const parsed = parseFlags(rest, new Set(["agents", "api-base", "hsmii-home"]));
-    positionalCount(parsed.positionals, 0, command);
-    return {
-      kind: "setup",
-      agents: optional(parsed.values, "agents"),
-      apiBase: optional(parsed.values, "api-base"),
-      authHome: optional(parsed.values, "hsmii-home"),
-      yes: parsed.booleans.has("yes"),
-      dryRun: parsed.booleans.has("dry-run"),
-    };
-  }
-  if (command === "completions") {
-    const parsed = parseFlags(rest, new Set());
-    positionalCount(parsed.positionals, 1, command);
-    if (parsed.positionals[0].toLowerCase() !== "zsh") {
-      throw usageError("completions currently supports zsh only");
-    }
-    return { kind: "completions", shell: "zsh" };
-  }
-  if (command === "vocabulary" || command === "operator-vocabulary") {
-    const parsed = parseFlags(rest, new Set());
-    positionalCount(parsed.positionals, 0, command);
-    return { kind: "vocabulary" };
-  }
-  if (command === "utilities" || command === "operator-utilities") {
-    const parsed = parseFlags(rest, new Set());
-    positionalCount(parsed.positionals, 0, command);
-    return { kind: "utilities" };
-  }
-  if (command === "mcp") {
-    return { kind: "mcp", command: parseMcpArgs(rest) };
-  }
-  if (["doctor", "operator-status", "usage", "cost", "context", "stats"].includes(command)) {
-    const parsed = parseFlags(rest, new Set(["company-id", "run-id", "limit"]));
-    positionalCount(parsed.positionals, 0, command);
-    const utility = (command === "operator-status" ? "status" : command) as OperatorUtility;
-    const runId = optional(parsed.values, "run-id");
-    if (utility === "context" && !runId) {
-      throw usageError("context requires --run-id");
-    }
-    return {
-      kind: "utility",
-      utility,
-      companyId: optional(parsed.values, "company-id"),
-      runId,
-      limit: integer(parsed.values, "limit", 1, 200),
-    };
-  }
-  if (command === "memory") {
-    const [rawSubcommand, ...tokens] = rest;
-    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
-    if (subcommand !== "search") throw usageError("memory expects search");
-    const parsed = parseFlags(tokens, new Set(["company-id", "scope", "artifact-type"]));
-    if (parsed.positionals.length > 1) throw usageError("memory search expects at most one query argument");
-    return {
-      kind: "memory_search",
-      companyId: optional(parsed.values, "company-id"),
-      query: parsed.positionals[0]?.trim() || undefined,
-      scope: optional(parsed.values, "scope"),
-      latestOnly: parsed.booleans.has("latest-only"),
-      artifactType: optional(parsed.values, "artifact-type"),
-    };
-  }
-  if (command === "task") {
-    const [rawSubcommand, ...tokens] = rest;
-    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
-    if (subcommand === "list") {
-      const parsed = parseFlags(tokens, new Set(["company-id", "state", "agent", "limit", "offset"]));
-      positionalCount(parsed.positionals, 0, "task list");
-      return {
-        kind: "task_list",
-        companyId: optional(parsed.values, "company-id"),
-        state: optional(parsed.values, "state"),
-        agent: optional(parsed.values, "agent"),
-        limit: integer(parsed.values, "limit", 1, 200),
-        offset: integer(parsed.values, "offset", 0, 100_000),
-      };
-    }
-    if (subcommand === "show") {
-      const parsed = parseFlags(tokens, new Set(["company-id"]));
-      positionalCount(parsed.positionals, 1, "task show");
-      return {
-        kind: "task_show",
-        companyId: optional(parsed.values, "company-id"),
-        taskId: parsed.positionals[0],
-      };
-    }
-    if (subcommand === "assign") {
-      const parsed = parseFlags(tokens, new Set(["company-id", "agent"]));
-      positionalCount(parsed.positionals, 1, "task assign");
-      return {
-        kind: "task_assign",
-        companyId: optional(parsed.values, "company-id"),
-        taskId: parsed.positionals[0],
-        agent: required(parsed.values, "agent"),
-        confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-      };
-    }
-    if (subcommand === "create") {
-      const parsed = parseFlags(tokens, new Set(["company-id", "title", "specification", "owner", "priority", "idempotency-key"]));
-      positionalCount(parsed.positionals, 0, "task create");
-      return {
-        kind: "task_create",
-        companyId: optional(parsed.values, "company-id"),
-        title: required(parsed.values, "title"),
-        specification: optional(parsed.values, "specification"),
-        ownerPersona: optional(parsed.values, "owner"),
-        priority: integer(parsed.values, "priority", 0, 100),
-        confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-        ...(optional(parsed.values, "idempotency-key") !== undefined
-          ? { idempotencyKey: optional(parsed.values, "idempotency-key") }
-          : {}),
-      };
-    }
-    if (subcommand === "events") {
-      const parsed = parseFlags(tokens, new Set(["company-id", "after-seq", "limit"]));
-      positionalCount(parsed.positionals, 1, "task events");
-      return {
-        kind: "task_events",
-        companyId: optional(parsed.values, "company-id"),
-        taskId: parsed.positionals[0],
-        afterSeq: integer(parsed.values, "after-seq", 0, Number.MAX_SAFE_INTEGER),
-        limit: integer(parsed.values, "limit", 1, 200),
-      };
-    }
-    if (subcommand === "run") {
-      const parsed = parseFlags(tokens, new Set(["company-id", "prompt", "skill", "risk", "backend", "worker-lane", "idempotency-key"]));
-      positionalCount(parsed.positionals, 1, "task run");
-      return {
-        kind: "task_run",
-        companyId: optional(parsed.values, "company-id"),
-        taskId: parsed.positionals[0],
-        prompt: optional(parsed.values, "prompt"),
-        skillSlug: optional(parsed.values, "skill"),
-        riskLevel: optional(parsed.values, "risk"),
-        backend: optional(parsed.values, "backend"),
-        workerLane: optional(parsed.values, "worker-lane"),
-        resumeIfStale: parsed.booleans.has("resume-if-stale"),
-        watch: parsed.booleans.has("watch"),
-        confirm: parsed.booleans.has("confirm"),
-        ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-        idempotencyKey: required(parsed.values, "idempotency-key"),
-      };
-    }
-    if (subcommand === "cancel") {
-      const parsed = parseFlags(tokens, new Set(["company-id", "reason"]));
-      positionalCount(parsed.positionals, 1, "task cancel");
-      return {
-        kind: "task_cancel",
-        companyId: optional(parsed.values, "company-id"),
-        taskId: parsed.positionals[0],
-        reason: optional(parsed.values, "reason"),
-        confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-      };
-    }
-    throw usageError("task expects list, show, assign, create, events, run, or cancel");
-  }
-  if (command === "run") {
-    const [rawSubcommand, ...tokens] = rest;
-    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
-    if (subcommand !== "pause" && subcommand !== "resume") {
-      throw usageError("run expects pause or resume");
-    }
-    const parsed = parseFlags(
-      tokens,
-      subcommand === "pause"
-        ? new Set(["company-id", "reason", "for", "idempotency-key"])
-        : new Set(["company-id", "reason", "idempotency-key"]),
-    );
-    positionalCount(parsed.positionals, 1, `run ${subcommand}`);
-    const shared = {
-      companyId: optional(parsed.values, "company-id"),
-      runId: parsed.positionals[0],
-      reason: optional(parsed.values, "reason"),
-      confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-      ...(optional(parsed.values, "idempotency-key") !== undefined
-        ? { idempotencyKey: optional(parsed.values, "idempotency-key") }
-        : {}),
-    };
-    if (subcommand === "pause") {
-      const holdMs = holdDuration(parsed.values);
-      return { kind: "run_pause", ...shared, ...(holdMs !== undefined ? { holdMs } : {}) };
-    }
-    return { kind: "run_resume", ...shared };
-  }
-  if (command === "events") {
-    const parsed = parseFlags(rest, new Set(["company-id", "after-seq", "through-seq", "limit", "poll-ms"]));
-    positionalCount(parsed.positionals, 1, command);
-    const throughSeq = integer(parsed.values, "through-seq", 0, Number.MAX_SAFE_INTEGER);
-    const follow = parsed.booleans.has("follow");
-    if (follow && throughSeq !== undefined) {
-      throw new Error("--through-seq cannot be combined with --follow");
-    }
-    const limit = integer(parsed.values, "limit", 0, 200);
-    if (follow && limit === 0) {
-      throw new Error("--limit 0 cannot be combined with --follow");
-    }
-    return {
-      kind: "run_events",
-      companyId: optional(parsed.values, "company-id"),
-      runId: parsed.positionals[0],
-      afterSeq: integer(parsed.values, "after-seq", 0, Number.MAX_SAFE_INTEGER),
-      throughSeq,
-      limit,
-      follow,
-      pollMs: integer(parsed.values, "poll-ms", 100, 60_000),
-    };
-  }
-  if (command === "approvals") {
-    const parsed = parseFlags(rest, new Set(["company-id", "status", "limit", "offset"]));
-    positionalCount(parsed.positionals, 0, command);
-    return {
-      kind: "approval_list",
-      companyId: optional(parsed.values, "company-id"),
-      status: optional(parsed.values, "status"),
-      limit: integer(parsed.values, "limit", 1, 200),
-      offset: integer(parsed.values, "offset", 0, 10_000),
-    };
-  }
-  if (command === "approval") {
-    const [rawSubcommand, ...tokens] = rest;
-    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
-    if (subcommand === "show") {
-      const parsed = parseFlags(tokens, new Set(["company-id"]));
-      positionalCount(parsed.positionals, 1, "approval show");
-      return {
-        kind: "approval_show",
-        companyId: optional(parsed.values, "company-id"),
-        approvalId: parsed.positionals[0],
-      };
-    }
-    if (!subcommand || !["decide", "approve", "reject"].includes(subcommand)) {
-      throw usageError("approval expects show, decide, approve, or reject");
-    }
-    const parsed = parseFlags(tokens, new Set(["company-id", "decision", "reason"]));
-    positionalCount(parsed.positionals, 1, `approval ${subcommand}`);
-    const decision = subcommand === "approve"
-      ? "approved"
-      : subcommand === "reject"
-        ? "rejected"
-        : required(parsed.values, "decision").toLowerCase();
-    if (decision !== "approved" && decision !== "rejected") {
-      throw usageError("--decision must be approved or rejected");
-    }
-    return {
-      kind: "approval_decide",
-      companyId: optional(parsed.values, "company-id"),
-      approvalId: parsed.positionals[0],
-      decision,
-      reason: optional(parsed.values, "reason"),
-      confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-    };
-  }
-  if (command === "receipt") {
-    const [rawSubcommand, ...tokens] = rest;
-    const subcommand = rawSubcommand?.replaceAll("_", "-").toLowerCase();
-    if (subcommand === "list") {
-      const parsed = parseFlags(tokens, new Set(["company-id"]));
-      positionalCount(parsed.positionals, 0, "receipt list");
-      return { kind: "receipt_list", companyId: optional(parsed.values, "company-id") };
-    }
-    if (subcommand === "show" || subcommand === "verify") {
-      const parsed = parseFlags(tokens, new Set(["company-id"]));
-      positionalCount(parsed.positionals, 1, `receipt ${subcommand}`);
-      return {
-        kind: subcommand === "show" ? "receipt_show" : "receipt_verify",
-        companyId: optional(parsed.values, "company-id"),
-        receiptId: parsed.positionals[0],
-      };
-    }
-    throw usageError("receipt expects list, show, or verify");
-  }
-  if (command === "verify") {
-    const [rawSubject, ...tokens] = rest;
-    const subject = rawSubject?.replaceAll("_", "-").toLowerCase();
-    if (subject !== "task" && subject !== "run") throw usageError("verify expects task or run");
-    const parsed = parseFlags(tokens, new Set(["company-id"]));
-    positionalCount(parsed.positionals, 1, `verify ${subject}`);
-    return subject === "task"
-      ? {
-          kind: "verify_task",
-          companyId: optional(parsed.values, "company-id"),
-          taskId: parsed.positionals[0],
-        }
-      : {
-          kind: "verify_run",
-          companyId: optional(parsed.values, "company-id"),
-          runId: parsed.positionals[0],
-        };
-  }
-  if (command === "ps") {
-    const parsed = parseFlags(rest, new Set(["company-id", "task-id", "status", "limit", "offset"]));
-    positionalCount(parsed.positionals, 0, command);
-    return {
-      kind: "ps",
-      companyId: optional(parsed.values, "company-id"),
-      taskId: optional(parsed.values, "task-id"),
-      status: optional(parsed.values, "status"),
-      limit: integer(parsed.values, "limit", 1, 200),
-      offset: integer(parsed.values, "offset", 0, 100_000),
-    };
-  }
-  if (["inspect", "what", "why"].includes(command)) {
-    const parsed = parseFlags(rest, new Set(["company-id"]));
-    positionalCount(parsed.positionals, 1, command);
-    return {
-      kind: "run_story",
-      view: command as "inspect" | "what" | "why",
-      companyId: optional(parsed.values, "company-id"),
-      runId: parsed.positionals[0],
-    };
-  }
-  if (command === "timeline") {
-    const parsed = parseFlags(rest, new Set(["company-id"]));
-    positionalCount(parsed.positionals, 1, command);
-    return { kind: "timeline", companyId: optional(parsed.values, "company-id"), runId: parsed.positionals[0] };
-  }
-  if (command === "diff") {
-    const parsed = parseFlags(rest, new Set(["company-id"]));
-    positionalCount(parsed.positionals, 3, command);
-    return {
-      kind: "diff",
-      companyId: optional(parsed.values, "company-id"),
-      runId: parsed.positionals[0],
-      fromFrameId: parsed.positionals[1],
-      toFrameId: parsed.positionals[2],
-    };
-  }
-  if (command === "preview") {
-    const parsed = parseFlags(rest, new Set(["company-id", "operation"]));
-    positionalCount(parsed.positionals, 2, command);
-    const operation = required(parsed.values, "operation");
-    if (!(["rewind", "fork", "replay"] as const).includes(operation as "rewind" | "fork" | "replay")) {
-      throw usageError("--operation must be rewind, fork, or replay");
-    }
-    return {
-      kind: "preview",
-      companyId: optional(parsed.values, "company-id"),
-      runId: parsed.positionals[0],
-      frameId: parsed.positionals[1],
-      operation: operation as "rewind" | "fork" | "replay",
-    };
-  }
-  if (command === "rewind" || command === "replay") {
-    const parsed = parseFlags(rest, new Set(["company-id"]));
-    positionalCount(parsed.positionals, 2, command);
-    return {
-      kind: "frame_operation",
-      companyId: optional(parsed.values, "company-id"),
-      runId: parsed.positionals[0],
-      frameId: parsed.positionals[1],
-      operation: command,
-    };
-  }
-  if (command === "steer") {
-    const parsed = parseFlags(rest, new Set(["company-id", "text"]));
-    positionalCount(parsed.positionals, 1, command);
-    return {
-      kind: "steer",
-      companyId: optional(parsed.values, "company-id"),
-      runId: parsed.positionals[0],
-      text: required(parsed.values, "text"),
-      confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-    };
-  }
-  if (command === "prepare-fork") {
-    const parsed = parseFlags(rest, new Set(["company-id", "source-checkpoint-id", "branches"]));
-    positionalCount(parsed.positionals, 2, command);
-    return {
-      kind: "prepare_fork",
-      companyId: optional(parsed.values, "company-id"),
-      runId: parsed.positionals[0],
-      frameId: parsed.positionals[1],
-      sourceCheckpointId: required(parsed.values, "source-checkpoint-id"),
-      branches: parseBranches(required(parsed.values, "branches")),
-      confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-    };
-  }
-  if (command === "select-winner") {
-    const parsed = parseFlags(rest, new Set(["company-id", "rationale"]));
-    positionalCount(parsed.positionals, 2, command);
-    return {
-      kind: "select_winner",
-      companyId: optional(parsed.values, "company-id"),
-      forkId: parsed.positionals[0],
-      winnerBranchId: parsed.positionals[1],
-      rationale: required(parsed.values, "rationale"),
-      confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
-    };
-  }
-  throw usageError(`unknown command ${rawCommand}`);
+  return command;
 }
 
 type CompanyOsTools = ReturnType<typeof createCompanyOsToolHandlers>;
@@ -982,9 +167,24 @@ export async function executeCli(
   client?: CompanyOsMcpClient,
   auth?: CliAuthService,
 ): Promise<unknown> {
-  if (command.kind === "help") return helpText();
-  if (command.kind === "completions") return zshCompletionScript();
+  if (command.kind === "help") return helpFor(command.topic);
+  if (command.kind === "schema") return cliSchema(command.topic);
+  if (command.kind === "completions") return completionScript(command.shell);
+  if (command.kind === "agent_skill") return skillMarkdown();
+  if (command.kind === "launcher" || command.kind === "action") {
+    throw new Error(`${command.kind} commands are run by the CLI entrypoint`);
+  }
+  if (command.kind === "agent_setup") {
+    if (!command.yes && !command.dryRun && !command.status) {
+      throw new CliUsageError("agent setup writes your agent's config; pass --yes to apply, or --status / --dry-run to preview", "agent setup");
+    }
+    return runAgentSetup(command, defaultSetupEnvironment(), process.env.HSMII_HOME);
+  }
   const authService = auth ?? defaultCliAuth(command.kind === "login" ? command.openBrowser : true);
+  if (command.kind === "complete") {
+    const lister = cachedIdLister(async (resource) => fetchCompletionIds(resource, client ?? (await resolveCliClient(authService))));
+    return formatCandidates(await completeWords(command.words, lister));
+  }
   if (command.kind === "mcp") {
     if (command.command.kind === "connect") {
       return executeCli(parseCliArgs(["connect", ...command.command.args]), client, authService);
@@ -1002,7 +202,7 @@ export async function executeCli(
   if (command.kind === "connect_omp") return connectCompanyOsOmp({ auth: authService, agentDir: command.agentDir });
   if (command.kind === "setup") {
     if (!command.yes && !command.dryRun) {
-      throw usageError("setup writes your agents' MCP configs; run it in a terminal to review first, or pass --yes (or --dry-run)");
+      throw new CliUsageError("setup writes your agents' MCP configs; run it in a terminal to review first, or pass --yes (or --dry-run)", "setup");
     }
     const env = defaultSetupEnvironment();
     return runSetup({
@@ -1039,13 +239,24 @@ export async function executeCli(
   ) {
     throw new ApprovalRequiredError("updating the governed company document profile");
   }
+  if (command.kind === "api" && command.method !== "GET" && resolvedClient.approvalMode === "strict" && !command.confirm && !command.dryRun) {
+    throw new ApprovalRequiredError(`${command.method} ${command.path}`);
+  }
+  if (command.kind === "today") {
+    const report = buildToday(
+      await gatherToday(tools, command.companyId, command.limit ?? 5),
+      Math.floor(Date.now() / 1000),
+      command.companyId ?? resolvedClient.defaultCompanyId,
+    );
+    return report;
+  }
   if ("dryRun" in command && command.dryRun) {
     // planMutations turns every non-GET into PlannedMutationError inside the
     // client, so the real handler path runs (including authoritative
     // pre-reads) while the mutation itself is captured instead of sent.
     resolvedClient.planMutations = true;
     try {
-      return await dispatchCommand({ ...command, confirm: true }, tools);
+      return await dispatchCommand({ ...command, confirm: true }, tools, resolvedClient);
     } catch (error) {
       if (error instanceof PlannedMutationError) {
         return { dry_run: true, planned_request: error.plan };
@@ -1055,11 +266,68 @@ export async function executeCli(
       resolvedClient.planMutations = false;
     }
   }
-  return dispatchCommand(command, tools);
+  return dispatchCommand(command, tools, resolvedClient);
 }
 
-async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsTools): Promise<unknown> {
+const MAX_API_INPUT_BYTES = 1024 * 1024;
+
+function readApiInput(source: string): unknown {
+  let raw: string;
+  try {
+    if (source === "-") {
+      raw = readFileSync(0, "utf8");
+    } else {
+      const stat = statSync(source);
+      if (!stat.isFile()) throw new Error("not a regular file");
+      if (stat.size > MAX_API_INPUT_BYTES) throw new Error(`larger than ${MAX_API_INPUT_BYTES} bytes`);
+      raw = readFileSync(source, "utf8");
+    }
+  } catch (error) {
+    throw new CliUsageError(`cannot read --input ${source}: ${error instanceof Error ? error.message : String(error)}`, "api");
+  }
+  if (Buffer.byteLength(raw) > MAX_API_INPUT_BYTES) throw new CliUsageError(`--input is larger than ${MAX_API_INPUT_BYTES} bytes`, "api");
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    throw new CliUsageError(`--input is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, "api");
+  }
+}
+
+/** The JSON body for `company-os api`: --input, with --field values merged over it. */
+function apiBody(command: Extract<CompanyOsCliCommand, { kind: "api" }>): unknown {
+  const base = command.input !== undefined ? readApiInput(command.input) : undefined;
+  if (Object.keys(command.fields).length === 0) return base;
+  if (base !== undefined && (base === null || typeof base !== "object" || Array.isArray(base))) {
+    throw new CliUsageError("--field needs --input to be a JSON object", "api");
+  }
+  return { ...(base as Record<string, unknown> | undefined), ...command.fields };
+}
+
+/** One bounded list read per resource, reduced to id + label for completion. */
+async function fetchCompletionIds(resource: CompletionResource, client: CompanyOsMcpClient): Promise<Candidate[]> {
+  const tools = createCompanyOsToolHandlers(client) as CompanyOsTools;
+  switch (resource) {
+    case "company":
+      return candidatesFromPayload(await tools.company_os_list_companies());
+    case "task":
+      return candidatesFromPayload(await tools.company_os_list_tasks({ limit: 50 }));
+    case "run":
+      return candidatesFromPayload(await tools.company_os_list_agent_runs({ limit: 50 }));
+    case "approval":
+      return candidatesFromPayload(await tools.company_os_list_approvals({ status: "pending", limit: 50 }));
+    case "receipt":
+      return candidatesFromPayload(await tools.company_os_list_receipts({}));
+  }
+}
+
+async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsTools, client: CompanyOsMcpClient): Promise<unknown> {
   switch (command.kind) {
+    case "api":
+      return client.request(command.method, command.path, {
+        query: command.query,
+        body: apiBody(command),
+        ...(command.idempotencyKey ? { headers: { "Idempotency-Key": command.idempotencyKey } } : {}),
+      });
     case "company_list":
       return tools.company_os_list_companies();
     case "document_profile_show":
@@ -1378,86 +646,14 @@ export async function runTaskAndWatch(
   );
 }
 
+/** The root help. Per-command help comes from `helpFor(["task", "run"])`. */
 export function helpText(): string {
-  return `Company OS operator CLI (server-authoritative JSON façade)
-
-Usage:
-  company-os chat [--thread-id ID]          Chat with the authenticated Company OS host in this terminal.
-  company-os login [--console-url URL] [--company ID] [--force] [--device] [--no-open]
-  company-os status
-  company-os logout
-  company-os company list
-  company-os company use ID_OR_SLUG
-  company-os company profile show [--company-id ID]
-  company-os company profile set --file PROFILE.json [--company-id ID] [--confirm]
-  company-os company invoice-format show [--company-id ID]
-  company-os company invoice-format set --file PROFILE_OR_INVOICE_FORMAT.json [--company-id ID] [--confirm]
-  companyos setup  # guided: register company-os with the coding agents installed for this user
-  companyos setup --yes|--dry-run [--agents detected|all|claude-code,claude-desktop,codex,cursor,gemini,windsurf] [--api-base URL] [--hsmii-home PATH]
-  companyos connect claude|codex|cursor|windsurf|gemini|generic [--project-dir PATH] [--install-dir PATH] [--api-base URL] [--open]
-  companyos connect omp [--agent-dir PATH]  # fresh CLI session, read-only MCP probe, OMP profile and doctor
-  companyos connect claude|codex|cursor|windsurf|gemini|generic --no-start  # generate host config only
-                                              # generic prints the mcpServers entry for any other MCP host
-  company-os completions zsh
-  company-os vocabulary
-  company-os utilities
-  company-os doctor [--company-id ID] [--limit N]  # client preflight + authoritative server checks; exits nonzero on failure
-  companyos mcp [status|doctor|tools|connect|connectors|serve] [--help]
-  company-os operator-status|usage|cost|stats [--company-id ID] [--limit N]
-  company-os context --run-id RUN_ID [--company-id ID]
-  company-os memory search [QUERY] [--scope SCOPE] [--latest-only] [--artifact-type TYPE] [--company-id ID]
-  company-os task list [--company-id ID] [--state STATE] [--agent REF] [--limit N] [--offset N]
-  company-os task show TASK_ID [--company-id ID]
-  company-os task assign TASK_ID --agent REF [--company-id ID] --confirm
-  company-os task create --title TEXT [--specification TEXT] [--owner REF] [--priority N] [--idempotency-key KEY] [--company-id ID] [--confirm]
-  company-os task events TASK_ID [--after-seq N] [--limit N] [--company-id ID]
-  company-os task run TASK_ID [--prompt TEXT] [--skill SLUG] [--risk LEVEL] [--backend NAME] [--worker-lane NAME] --idempotency-key KEY [--resume-if-stale] [--watch] [--company-id ID] [--confirm]
-  company-os task cancel TASK_ID [--reason TEXT] [--company-id ID] [--confirm]
-  company-os events RUN_ID [--after-seq N] [--through-seq N] [--limit N] [--company-id ID] [--follow] [--poll-ms N]
-  company-os run pause RUN_ID [--reason TEXT] [--for 2h] [--idempotency-key KEY] [--company-id ID] --confirm
-  company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] [--company-id ID] --confirm
-  company-os approvals [--status STATE] [--limit N] [--offset N] [--company-id ID]
-  company-os approval show APPROVAL_ID [--company-id ID]
-  company-os approval decide APPROVAL_ID --decision approved|rejected [--reason TEXT] [--company-id ID] --confirm
-  company-os approval approve|reject APPROVAL_ID [--reason TEXT] [--company-id ID] --confirm
-  company-os receipt list [--company-id ID]
-  company-os receipt show RECEIPT_ID [--company-id ID]
-  company-os receipt verify RECEIPT_ID [--company-id ID]
-  company-os verify task TASK_ID [--company-id ID]
-  company-os verify run RUN_ID [--company-id ID]
-  company-os ps [--company-id ID] [--task-id ID] [--status STATE] [--limit N] [--offset N]
-  company-os inspect RUN_ID [--company-id ID]
-  company-os what RUN_ID [--company-id ID]
-  company-os why RUN_ID [--company-id ID]
-  company-os timeline RUN_ID [--company-id ID]
-  company-os diff RUN_ID FROM_FRAME_ID TO_FRAME_ID [--company-id ID]
-  company-os preview RUN_ID FRAME_ID --operation rewind|fork|replay [--company-id ID]
-  company-os rewind RUN_ID FRAME_ID [--company-id ID]
-  company-os replay RUN_ID FRAME_ID [--company-id ID]
-  company-os steer RUN_ID --text TEXT [--company-id ID] [--confirm]
-  company-os prepare-fork RUN_ID FRAME_ID --source-checkpoint-id ID --branches JSON --confirm
-  company-os select-winner FORK_ID WINNER_BRANCH_ID --rationale TEXT --confirm
-
-Read commands return the canonical Company OS payload unchanged. Mutating
-commands remain subject to the existing API principal, idempotency, spend,
-settlement, and Gate checks; --confirm is not an approval by itself.
-Every mutating command accepts --dry-run: the real handler path runs
-(including authoritative pre-reads) but the mutation is printed as a
-planned request instead of being sent, and no --confirm is needed.
---idempotency-key is sent as the Idempotency-Key header. Task create accepts
-it optionally; task run requires it and binds exact retries to one normalized
-execution intent, refusing conflicting reuse with 409.
---table renders list payloads as an aligned table and --quiet prints
-only primary ids (one per line); both are projections of the canonical
-JSON payload, which stays the default output.`;
+  return rootHelp();
 }
 
-function errorPayload(error: unknown): Record<string, unknown> {
-  if (error instanceof ApprovalRequiredError) return { error: "approval_required", message: error.message };
-  if (error instanceof CompanyOsMcpApiError) {
-    return { error: "company_os_api_error", status: error.status, message: error.message, body: error.body };
-  }
-  return { error: "company_os_cli_error", message: error instanceof Error ? error.message : String(error) };
+/** The stderr payload for any thrown value; kept for callers that format errors themselves. */
+export function errorPayload(error: unknown): Record<string, unknown> {
+  return classifyError(error).payload;
 }
 
 async function runSetupInTerminal(
@@ -1476,80 +672,230 @@ async function runSetupInTerminal(
   }
 }
 
-export async function main(
-  argv = process.argv.slice(2),
-  io: { stdout?: (text: string) => void; stderr?: (text: string) => void } = {},
-): Promise<number> {
+async function askOnTerminal(question: string): Promise<boolean> {
+  const { createInterface } = await import("node:readline/promises");
+  const terminal = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return /^y(?:es)?$/i.test((await terminal.question(question)).trim());
+  } finally {
+    terminal.close();
+  }
+}
+
+export type CliIo = {
+  stdout?: (text: string) => void;
+  stderr?: (text: string) => void;
+  env?: Record<string, string | undefined>;
+  terminal?: Terminal;
+  /** Ask a yes/no question on the terminal. Only called when prompting is allowed. */
+  ask?: (question: string) => Promise<boolean>;
+  client?: CompanyOsMcpClient;
+  auth?: CliAuthService;
+  /** Run a launcher verb; defaults to spawning the stack launcher. */
+  launcher?: (args: readonly string[]) => Promise<number>;
+};
+
+function processTerminal(): Terminal {
+  return {
+    stdoutIsTTY: process.stdout.isTTY === true,
+    stdinIsTTY: process.stdin.isTTY === true,
+    stderrIsTTY: process.stderr.isTTY === true,
+  };
+}
+
+const PAGED_KINDS = new Set<CompanyOsCliCommand["kind"]>(["task_list", "approval_list", "ps"]);
+
+/** A governed mutation the caller has not confirmed and is not previewing. */
+function awaitsConfirmation(command: CompanyOsCliCommand): boolean {
+  if (!("confirm" in command) || command.confirm !== false) return false;
+  if ("dryRun" in command && command.dryRun) return false;
+  return !(command.kind === "api" && command.method === "GET");
+}
+
+/** verify/receipt verify: drift, or a supported verification that did not verify. */
+function checkFailed(command: CompanyOsCliCommand, value: unknown): boolean {
+  if (command.kind !== "verify_task" && command.kind !== "verify_run" && command.kind !== "receipt_verify") return false;
+  const record = objectValue(value);
+  if (!record) return false;
+  if (record.has_drift === true) return true;
+  if (record.verification_supported === false) return false;
+  return record.verified === false;
+}
+
+function writeError(classified: ReturnType<typeof classifyError>, stderr: (text: string) => void, humanReadable: boolean): void {
+  if (humanReadable) {
+    const message = typeof classified.payload.message === "string" ? classified.payload.message : classified.kind;
+    stderr(`Error (${classified.kind}): ${message}\n${classified.hint ? `Hint: ${classified.hint}\n` : ""}`);
+    return;
+  }
+  // One line, so a caller can read the last stderr line as the error.
+  stderr(`${JSON.stringify(classified.payload)}\n`);
+}
+
+export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promise<number> {
   const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
+  const env = io.env ?? process.env;
+  const terminal = io.terminal ?? processTerminal();
+  const ask = io.ask ?? askOnTerminal;
+  const first = argv[0]?.replaceAll("_", "-").toLowerCase();
   try {
-    if (argv[0]?.replaceAll("_", "-").toLowerCase() === "chat") {
-      const command = parseCliArgs(argv);
-      if (command.kind !== "chat") throw new Error("chat command parser returned an invalid command");
-      const { client: chatClient, companyId } = await resolveTerminalChatClient(defaultCliAuth());
-      const companyName = await verifyTerminalChatCompany(chatClient, companyId);
-      return await runTerminalChat(chatClient, companyId, { companyName, threadId: command.threadId });
+    if (first === "--version" || argv[0] === "-V" || first === "version") {
+      stdout(`${cliVersion()}\n`);
+      return 0;
     }
-    const output = argv[0]?.replaceAll("_", "-").toLowerCase() === "mcp"
-      ? { argv, mode: "json" as const }
-      : extractOutputMode(argv);
-    const mode = output.mode;
-    const command = parseCliArgs(output.argv);
-    if (command.kind === "mcp" && command.command.kind === "serve") {
-      // The CLI-bound entrypoint owns the stdio transport. Never print a CLI
-      // result to stdout after it attaches: stdout is MCP JSON-RPC only.
-      await import("./omp-mcp.js");
-      return typeof process.exitCode === "number" ? process.exitCode : 0;
+    const mapFormat = parseMapFlag(argv[0]);
+    if (mapFormat) {
+      stdout(`${commandMap(mapFormat)}\n`);
+      return 0;
     }
-    if (command.kind === "setup") {
-      const interactive =
-        !command.yes && !command.dryRun && !command.agents && process.stdin.isTTY === true && process.stderr.isTTY === true;
-      const report = interactive
-        ? await runSetupInTerminal(command)
-        : ((await executeCli(command)) as { ok: boolean });
-      stdout(`${JSON.stringify(report, null, 2)}\n`);
-      return report.ok ? 0 : 1;
+    if (argv[0] === "__complete") {
+      // Completion is best effort: never an error, never a prompt.
+      try {
+        const command = parseCliArgs(argv, env);
+        const value = await executeCli(command, io.client, io.auth);
+        if (typeof value === "string" && value) stdout(`${value}\n`);
+      } catch {
+        // Nothing to offer.
+      }
+      return 0;
     }
+    // mcp and action keep their own flags; global flags would change their meaning.
+    const own = first === "mcp" || first === "action";
+    const extracted = extractGlobalOptions(own ? [] : argv, env, terminal);
+    const options = extracted.options;
+    const command = parseCliArgs(own ? argv : extracted.argv, env);
+
+    switch (command.kind) {
+      case "help":
+        if (options.explicitFormat && options.format === "json") {
+          stdout(`${JSON.stringify(cliSchema(command.topic), null, 2)}\n`);
+        } else {
+          stdout(`${command.topic?.length ? helpFor(command.topic) : rootHelp(env)}\n`);
+        }
+        return 0;
+      case "schema":
+        stdout(`${JSON.stringify(cliSchema(command.topic), null, 2)}\n`);
+        return 0;
+      case "launcher":
+        return await (io.launcher ?? ((args) => runLauncher(args, env)))(command.args);
+      case "action": {
+        const value = await executeActionCli(command.args);
+        stdout(`${JSON.stringify(value, null, 2)}\n`);
+        return (value as { status?: string }).status === "failed" ? 1 : 0;
+      }
+      case "chat": {
+        const { client: chatClient, companyId } = await resolveTerminalChatClient(defaultCliAuth());
+        const companyName = await verifyTerminalChatCompany(chatClient, companyId);
+        return await runTerminalChat(chatClient, companyId, { companyName, threadId: command.threadId });
+      }
+      case "mcp": {
+        if (command.command.kind === "serve") {
+          // The CLI-bound entrypoint owns the stdio transport. Never print a CLI
+          // result to stdout after it attaches: stdout is MCP JSON-RPC only.
+          await import("./omp-mcp.js");
+          return typeof process.exitCode === "number" ? process.exitCode : 0;
+        }
+        const value = await executeCli(command, io.client, io.auth);
+        stdout(`${renderMcpResult(command.command, value)}\n`);
+        return mcpExitCode(command.command, value);
+      }
+      case "setup": {
+        const interactive =
+          !command.yes && !command.dryRun && !command.agents && !options.noInput;
+        const report = interactive
+          ? await runSetupInTerminal(command)
+          : ((await executeCli(command)) as { ok: boolean });
+        stdout(`${JSON.stringify(report, null, 2)}\n`);
+        return report.ok ? 0 : 1;
+      }
+      case "agent_setup": {
+        let current = command;
+        if (!command.yes && !command.dryRun && !command.status) {
+          if (options.noInput) {
+            throw new CliUsageError("agent setup writes your agent's config; pass --yes to apply, or --status / --dry-run to preview", "agent setup");
+          }
+          const preview = await executeCli({ ...command, dryRun: true }, io.client, io.auth);
+          stderr(`${JSON.stringify(preview, null, 2)}\n`);
+          if (!(await ask(`Apply this setup for ${command.client}? [y/N] `))) {
+            stderr("Cancelled; nothing was written.\n");
+            return exitCodeFor("confirmation_required");
+          }
+          current = { ...command, yes: true };
+        }
+        const report = (await executeCli(current, io.client, io.auth)) as { ok: boolean };
+        stdout(`${renderValue(report, { ...options, format: options.explicitFormat ? options.format : "json" })}\n`);
+        return report.ok ? 0 : 1;
+      }
+      default:
+        break;
+    }
+
     if (command.kind === "utility" && command.utility === "doctor") {
       const report = await runCliDoctor(command);
-      stdout(`${JSON.stringify(report, null, 2)}\n`);
-      return report.ok ? 0 : 1;
+      stdout(`${renderValue(report, { ...options, format: options.explicitFormat ? options.format : "json" })}\n`);
+      return report.ok ? 0 : exitCodeFor("check_failed");
     }
-    if (command.kind === "task_run" && command.watch && !command.dryRun) {
-      const value = await runTaskAndWatch(command, undefined, { stdout });
-      stdout(`${JSON.stringify(value)}\n`);
-      return 0;
+    const streaming = (command.kind === "task_run" && command.watch && !command.dryRun) || (command.kind === "run_events" && command.follow);
+    if (streaming && (options.fields || options.all)) {
+      throw new CliUsageError("--fields and --all do not apply to streams", command.kind === "task_run" ? "task run" : "run events");
     }
-    if (command.kind === "run_events" && command.follow) {
-      const value = await followRunEvents(command, undefined, { stdout });
-      stdout(`${JSON.stringify(value)}\n`);
-      return 0;
+    if (options.all && !PAGED_KINDS.has(command.kind)) {
+      throw new CliUsageError("--all applies to task list, run list, and approval list");
     }
-    const value = await executeCli(command);
-    if (command.kind === "mcp") {
-      stdout(`${renderMcpResult(command.command, value)}\n`);
-      return mcpExitCode(command.command, value);
-    }
-    if (typeof value === "string") {
-      stdout(`${value}\n`);
-      return 0;
-    }
-    if (mode === "quiet") {
-      const quiet = renderQuiet(value);
-      if (quiet) stdout(`${quiet}\n`);
-      return 0;
-    }
-    if (mode === "table") {
-      const table = renderTable(value);
-      if (table !== null) {
-        stdout(`${table}\n`);
-        return 0;
+
+    let runnable: CompanyOsCliCommand = command;
+    if (awaitsConfirmation(command) && !options.noInput && resolveConfig(env).approvalMode === "strict") {
+      const preview = await executeCli({ ...command, dryRun: true } as CompanyOsCliCommand, io.client, io.auth);
+      stderr(`${JSON.stringify(preview, null, 2)}\n`);
+      if (!(await ask("Send this request to Company OS? [y/N] "))) {
+        stderr("Cancelled; nothing was sent.\n");
+        return exitCodeFor("confirmation_required");
       }
+      runnable = { ...command, confirm: true } as CompanyOsCliCommand;
     }
-    stdout(`${JSON.stringify(value, null, 2)}\n`);
+
+    if (runnable.kind === "task_run" && runnable.watch && !runnable.dryRun) {
+      const value = await runTaskAndWatch(runnable, io.client, { stdout }, io.auth);
+      stdout(`${JSON.stringify(value)}\n`);
+      return 0;
+    }
+    if (runnable.kind === "run_events" && runnable.follow) {
+      const value = await followRunEvents(runnable, io.client, { stdout }, io.auth);
+      stdout(`${JSON.stringify(value)}\n`);
+      return 0;
+    }
+
+    const paged = runnable;
+    const value = options.all && (paged.kind === "task_list" || paged.kind === "approval_list" || paged.kind === "ps")
+      ? await collectAllPages((offset) =>
+          executeCli({ ...paged, offset: offset ?? paged.offset, limit: paged.limit ?? 200 }, io.client, io.auth))
+      : await executeCli(runnable, io.client, io.auth);
+
+    if (runnable.kind === "today" && options.format === "table" && !options.fields) {
+      stdout(`${renderToday(value as ReturnType<typeof buildToday>, process.stdout.columns || 120)}\n`);
+      return 0;
+    }
+    stdout(`${renderValue(value, options)}\n`);
+    if ("confirm" in runnable && approvalPendingOutcome(value)) {
+      stderr(`${JSON.stringify({
+        outcome: "approval_pending",
+        kind: "approval_pending",
+        exit_code: exitCodeFor("approval_pending"),
+        hint: "company-os approval list --status pending",
+      })}\n`);
+      return exitCodeFor("approval_pending");
+    }
+    if (checkFailed(runnable, value)) return exitCodeFor("check_failed");
     return 0;
   } catch (error) {
-    stderr(`${JSON.stringify(errorPayload(error), null, 2)}\n`);
-    return 1;
+    const spec = commandForArgv(argv);
+    const list = spec ? findCommand([spec.path[0], "list"]) : undefined;
+    const classified = classifyError(error, argv, {
+      command: spec?.path.join(" "),
+      listCommand: list?.path.join(" "),
+    });
+    writeError(classified, stderr, terminal.stderrIsTTY);
+    return classified.exitCode;
   }
 }

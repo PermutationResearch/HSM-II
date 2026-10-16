@@ -571,3 +571,54 @@ test('production worker defaults to a read-only workspace kernel profile', () =>
     'only an explicit 1 opts back in',
   );
 });
+
+test('terminal cancellation before Linux confirmation retains closure without inventing enforcement', {
+  skip: process.platform !== 'linux',
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hsm-early-linux-abort-'));
+  const script = join(root, 'worker.mjs');
+  const launcher = join(root, 'quiet-launcher');
+  const previousLauncher = process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
+  await writeFile(script, 'setInterval(() => {}, 1000);');
+  // Trusted launcher double deliberately never confirms policy installation.
+  await writeFile(launcher, '#!/bin/sh\nexec /bin/sleep 30\n', { mode: 0o700 });
+  process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = launcher;
+  const controller = new AbortController();
+  controller.abort();
+  try {
+    const result = await runSubprocess(process.execPath, script, root, process.env, 5_000, controller.signal);
+    assert.equal(result.closed, true, 'the direct child and pipes must close');
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.equal(result.failure, undefined, 'intentional early cancellation is not a launch failure');
+    assert.equal(result.sandbox, undefined, 'cancellation must never invent enforcement evidence');
+  } finally {
+    if (previousLauncher === undefined) delete process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
+    else process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = previousLauncher;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('terminal cancellation does not hide a Linux launcher spawn failure', {
+  skip: process.platform !== 'linux',
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hsm-linux-spawn-failure-'));
+  const script = join(root, 'worker.mjs');
+  const launcher = join(root, 'broken-launcher');
+  const previousLauncher = process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
+  await writeFile(script, 'console.log("must not execute");');
+  await writeFile(launcher, '#!/nonexistent-hsm-test-interpreter\n', { mode: 0o700 });
+  process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = launcher;
+  const controller = new AbortController();
+  controller.abort();
+  try {
+    const result = await runSubprocess(process.execPath, script, root, process.env, 5_000, controller.signal);
+    assert.equal(result.closed, true);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.failure?.message ?? '', /ENOENT|spawn failed/);
+    assert.equal(result.sandbox, undefined);
+  } finally {
+    if (previousLauncher === undefined) delete process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
+    else process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = previousLauncher;
+    await rm(root, { recursive: true, force: true });
+  }
+});

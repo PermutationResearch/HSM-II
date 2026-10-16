@@ -48,7 +48,7 @@ const openvidHeaders = securityHeaders.map((header) =>
   header.key === "Permissions-Policy"
     ? {
         key: "Permissions-Policy",
-        value: 'camera=(self "https://openvid.dev"), microphone=(self "https://openvid.dev"), display-capture=(self "https://openvid.dev"), geolocation=()',
+        value: 'camera=(self "https://openvid.dev" "http://localhost:3210"), microphone=(self "https://openvid.dev" "http://localhost:3210"), display-capture=(self "https://openvid.dev" "http://localhost:3210"), geolocation=()',
       }
     : header,
 );
@@ -102,6 +102,10 @@ const nextConfig = {
   async headers() {
     return [
       {
+        source: "/vendor/effectcraft/:path*",
+        headers: beadsViewerFrameHeaders,
+      },
+      {
         source: "/api/beads-viewer",
         headers: beadsViewerFrameHeaders,
       },
@@ -114,7 +118,7 @@ const nextConfig = {
         headers: openvidHeaders,
       },
       {
-        source: "/((?!api/beads-viewer|workspace/openvid(?:/|$)).*)",
+        source: "/((?!api/beads-viewer|vendor/effectcraft/|workspace/openvid(?:/|$)).*)",
         headers: securityHeaders,
       },
     ];

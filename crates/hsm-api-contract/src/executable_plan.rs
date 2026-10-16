@@ -363,6 +363,102 @@ pub struct ExecutablePlanCall {
     pub arguments: PlanExpression,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_binding: Option<String>,
+    /// Declared retry behaviour for this leaf. Absent means one attempt, and
+    /// an absent field serializes away so existing plan digests are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<ExecutablePlanRetryPolicy>,
+}
+
+pub const MAX_PLAN_RETRY_ATTEMPTS: u8 = 10;
+pub const MAX_PLAN_RETRY_MULTIPLIER: u8 = 10;
+pub const MAX_PLAN_RETRY_BACKOFF_MS: u32 = 60_000;
+
+/// The plan-wire form of a step retry policy.
+///
+/// The runtime evaluates it as `company_os_core::step_policy::RetryPolicy`.
+/// This mirror exists because the contract crate sits below `company-os-core`
+/// and because a sealed plan is hashed: the multiplier is an integer so the
+/// canonical digest never depends on float formatting. Bounds are small on
+/// purpose; the scheduler waits between attempts while it holds the run lock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExecutablePlanRetryPolicy {
+    /// Total attempts including the first.
+    pub max_attempts: u8,
+    pub initial_backoff_ms: u32,
+    pub max_backoff_ms: u32,
+    pub backoff_multiplier: u8,
+    /// Retryable failure classes. `None` means all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<Vec<PlanRetryableFailure>>,
+}
+
+/// Failure classes a plan may declare retryable. Permanent failures, refusals,
+/// budget exhaustion, and cancellation are absent because no declaration can
+/// make them retryable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanRetryableFailure {
+    Transient,
+    RateLimited,
+    Timeout,
+}
+
+impl ExecutablePlanRetryPolicy {
+    pub fn validate(&self) -> Result<(), ExecutablePlanError> {
+        if !(1..=MAX_PLAN_RETRY_ATTEMPTS).contains(&self.max_attempts) {
+            return Err(invalid(
+                "call.retry.maxAttempts",
+                format!("must be 1..={MAX_PLAN_RETRY_ATTEMPTS}"),
+            ));
+        }
+        if !(1..=MAX_PLAN_RETRY_MULTIPLIER).contains(&self.backoff_multiplier) {
+            return Err(invalid(
+                "call.retry.backoffMultiplier",
+                format!("must be 1..={MAX_PLAN_RETRY_MULTIPLIER}"),
+            ));
+        }
+        if self.max_backoff_ms > MAX_PLAN_RETRY_BACKOFF_MS
+            || self.initial_backoff_ms > self.max_backoff_ms
+        {
+            return Err(invalid(
+                "call.retry",
+                format!("backoff must satisfy initialBackoffMs <= maxBackoffMs <= {MAX_PLAN_RETRY_BACKOFF_MS}"),
+            ));
+        }
+        if let Some(classes) = &self.retryable {
+            let unique = classes.iter().collect::<BTreeSet<_>>();
+            if classes.is_empty() || unique.len() != classes.len() {
+                return Err(invalid(
+                    "call.retry.retryable",
+                    "must name at least one class, each at most once",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn allows(&self, class: PlanRetryableFailure) -> bool {
+        self.retryable
+            .as_ref()
+            .is_none_or(|classes| classes.contains(&class))
+    }
+}
+
+/// Identity of one attempt of a retrying `call` occurrence.
+///
+/// Every attempt of a leaf that declares a retry policy crosses the effect
+/// boundary under its own key, so a retry is a new materialized operation and
+/// never a replay of the attempt that failed. The node occurrence key itself is
+/// reserved for the leaf's final settlement.
+#[must_use]
+pub fn plan_attempt_invocation_key(invocation_key: &str, attempt: u32) -> String {
+    canonical_input_digest(&serde_json::json!({
+        "schema": "hsm.company_os.plan_node_attempt.v1",
+        "invocationKey": invocation_key,
+        "attempt": attempt,
+    }))
 }
 
 impl ExecutablePlanCall {
@@ -721,6 +817,9 @@ fn validate_call(
         ));
     }
     validate_expression_in_scope(&call.arguments, bindings)?;
+    if let Some(retry) = &call.retry {
+        retry.validate()?;
+    }
     call.materialize_company_op(Value::Object(Map::new()), Vec::new())?;
     Ok(())
 }
@@ -1088,6 +1187,7 @@ mod tests {
                     fields: BTreeMap::new(),
                 },
                 result_binding: None,
+                retry: None,
             };
             let error = validate_call(&call, &BTreeSet::from(["inputs".into()])).unwrap_err();
             assert!(
@@ -1107,6 +1207,7 @@ mod tests {
                 fields: BTreeMap::from([("issueId".into(), get(reference("inputs"), "issueId"))]),
             },
             result_binding: Some("closed_issue".into()),
+            retry: None,
         };
         let plan = ExecutablePlanV1::new(
             Uuid::new_v4(),

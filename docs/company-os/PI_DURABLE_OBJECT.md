@@ -7,13 +7,16 @@ Status: MVP, tested in local `workerd` only, never deployed to Cloudflare.
 
 This is the October 2026 request for a "Pi Durable with OptChat memory that
 runs in a durable object and can hack itself", and the question "how do we
-have something like optchat and pi durable". Until this package, only
-`services/companyos-durable` existed: a local SQLite terminal sketch with no
-summary tree.
+have something like optchat and pi durable". Before this package, only
+`services/companyos-durable` existed: a local SQLite terminal host. It now has
+its own OptChat summary tree and is the reference port that
+[optchat.v1.json](optchat.v1.json) is checked against.
 
 ## Shape
 
-- **One Durable Object per agent name.** It hosts an
+- **One Durable Object per company bot** (`bot:<company UUID>:<agent UUID>`,
+  reached through `POST /wake`); the older name-addressed operator lane is off
+  unless `ALLOW_LEGACY_OPERATOR_AGENTS=true`. Each object hosts an
   `@earendil-works/pi-durable` harness whose transcript, tasks and checkpoints
   live in the object's SQLite.
 - **Fresh turns over OptChat memory.** Every turn starts fresh from an OptChat

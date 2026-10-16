@@ -3,6 +3,21 @@ import { parseFormProps, validateFormValues } from './form-values.mjs';
 import { decodeOpenUISurface } from '../../web/company-console/app/lib/openui-surface-storage.ts';
 import { handleOpenUI, OpenUIRequestError } from '../../web/company-console/app/lib/openui-server.ts';
 
+// Backend calls cross a JSON boundary; object key order is not part of that contract.
+// Keep field presence, array order, scalar types and opaque strings exact.
+function sameJson(left, right) {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== typeof right) return false;
+  if (typeof left !== 'object') return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((value, index) => sameJson(value, right[index]));
+  }
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length
+    && keys.every(key => Object.prototype.hasOwnProperty.call(right, key) && sameJson(left[key], right[key]));
+}
+
 // A bounded request/response trampoline keeps all authority and IO in Rust.
 // The compiler process receives inert JSON only; it has no credentials or database access.
 export async function dispatch(input) {
@@ -32,7 +47,7 @@ export async function dispatch(input) {
       const call = { method, path, ...(body === undefined ? {} : { body }) };
       const cached = responses[cursor++];
       if (!cached) throw Object.assign(new Error('Backend read required'), { call });
-      if (JSON.stringify(cached.call) !== JSON.stringify(call)) throw new Error('Compiler backend transcript mismatch');
+      if (!sameJson(cached.call, call)) throw new Error('Compiler backend transcript mismatch');
       return cached.result;
     });
     return { result };

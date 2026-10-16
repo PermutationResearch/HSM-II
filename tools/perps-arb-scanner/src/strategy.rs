@@ -61,6 +61,14 @@ impl StrategyBoard {
             .cloned()
             .collect()
     }
+
+    /// Withdraw estimates whose source data is being refreshed.
+    pub fn clear_prefix(&self, prefix: &str) {
+        self.snapshots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|id, _| !id.starts_with(prefix));
+    }
 }
 
 /// Delta-neutral carry: hold `1` unit of the staked asset and short `1` unit of
@@ -96,6 +104,39 @@ pub fn annualise_funding(rate_per_period: f64, period_hours: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshing_strategy_family_removes_missing_markets_and_preserves_other_strategies() {
+        let board = StrategyBoard::default();
+        for id in [
+            "loop:jito:kamino:old",
+            "loop:jito:juplend:old",
+            "carry:jito",
+        ] {
+            board.set(StrategySnapshot {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                kind: StrategyKind::Carry,
+                apy_pct: Some(8.0),
+                edge_bps: None,
+                capacity_usd: Some(100.0),
+                status: "ready".to_owned(),
+                inputs: serde_json::json!({}),
+                risks: Vec::new(),
+                updated_at_unix_ms: 1,
+            });
+        }
+        board.clear_prefix("loop:");
+        assert_eq!(
+            board
+                .all()
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["carry:jito"],
+            "an empty or partial lending refresh must withdraw every previous loop estimate"
+        );
+    }
 
     #[test]
     fn delta_neutral_at_1x_splits_income_over_spot_plus_margin() {

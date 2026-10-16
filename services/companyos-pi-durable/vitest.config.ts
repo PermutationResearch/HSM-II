@@ -17,7 +17,7 @@ export default defineConfig({
           COMPANY_OS_BEARER_TOKEN: "test-transport-token",
           COMPANY_OS_PRINCIPAL_TOKEN: "test-principal-token",
           ALLOW_LEGACY_OPERATOR_AGENTS: "true",
-          COMPANY_OS_AGENT_TOKENS: JSON.stringify(Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`11111111-1111-4111-8111-111111111111:33333333-3333-4333-8333-${String(i+1).padStart(12, "0")}`, `test-agent-token-${i+1}-secret`]))),
+          COMPANY_OS_AGENT_TOKENS: JSON.stringify(Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`11111111-1111-4111-8111-111111111111:33333333-3333-4333-8333-${String(i+1).padStart(12, "0")}`, `test-agent-token-${i+1}-secret`]))),
           OPERATOR_TOKEN: "test-operator-token-0123456789abcdef",
           OPTCHAT_VIEW_BYTES: "1200",
           // Tests drive sweeps through the alarm or sweepWorld(); none fire on their own.

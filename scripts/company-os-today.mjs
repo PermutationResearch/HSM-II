@@ -7,8 +7,9 @@
 //
 //   node scripts/company-os-today.mjs
 //
-// Read-only. Company OS reads run one at a time: the CLI's refresh token is
-// single use, so concurrent commands can log this computer out.
+// Read-only. The product command is `company-os today`; this prototype adds
+// the Beads rows and the stack check for the Tern tab. Company OS reads run one
+// at a time to keep each launcher call simple.
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";

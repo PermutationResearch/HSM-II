@@ -5,7 +5,7 @@
 //! backed by fresh, durable company-scoped evidence.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Extension, Json, Router,
@@ -18,6 +18,14 @@ use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
+
+mod worker_credentials;
+
+#[derive(Default, Deserialize)]
+struct ReadinessQuery {
+    #[serde(default)]
+    live_credentials: bool,
+}
 
 pub(crate) const SETUP_READINESS_SCHEMA_V1: &str = "company_os.setup_readiness.v1";
 const OBSERVATION_SCHEMA_V1: &str = "company_os.setup_readiness_observation.v1";
@@ -289,6 +297,7 @@ fn evidence_check(
 async fn get_setup_readiness(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    Query(query): Query<ReadinessQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(pool) = state.company_db.as_ref() else {
@@ -465,14 +474,21 @@ async fn get_setup_readiness(
         })
         .collect::<Vec<_>>();
 
-    Ok(Json(json!({
+    let mut projection = json!({
         "schema": SETUP_READINESS_SCHEMA_V1,
         "company_id": company_id,
         "observed_at": now,
         "overall": {"status": if ready {"ready"} else {"blocked"}, "ready": ready},
         "checks": checks.iter().map(EvidenceCheck::projection).collect::<Vec<_>>(),
         "next_actions": next_actions,
-    })))
+    });
+    // Explicitly opt in to network I/O. The durable setup checks and overall
+    // readiness retain their original meaning and are not promoted by key validity.
+    if query.live_credentials {
+        projection["worker_credentials"] =
+            json!(worker_credentials::current_worker_credentials().await);
+    }
+    Ok(Json(projection))
 }
 
 fn observation_evidence(payload: Value, receipt_at: DateTime<Utc>) -> Option<ModelEvidence> {

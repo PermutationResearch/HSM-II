@@ -55,7 +55,7 @@ jar="$(mktemp)"
 trap 'rm -f "$jar"' EXIT
 curl -sf -m 10 -c "$jar" -o /dev/null -X POST -H 'content-type: application/json' -H "origin: $console" \
   --data '{"mode":"local_device"}' "$console/api/operator-session" \
-  || { echo "The console at $console refused local operator sign-in; is it running?" >&2; exit 1; }
+  || { echo "The console at $console refused local operator sign-in; is it running? Local sign-in needs a console started with HSM_OPERATOR_AUTH_OPEN=1 and no OPERATOR_SECRET; otherwise sign in with the operator key from ${HSM_OPERATOR_SECRET_FILE:-$home/company-os-operator.secret}." >&2; exit 1; }
 status="$(curl -s -m 30 -b "$jar" -o "$jar.body" -w '%{http_code}' -X POST -H 'content-type: application/json' \
   -H "origin: $console" --data '{}' "$console/api/human-session")"
 if [[ "$status" == "200" ]]; then
