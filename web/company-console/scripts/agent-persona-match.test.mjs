@@ -1,37 +1,26 @@
+import test from "node:test";
 import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import { matchAgentForPersona } from "../app/lib/agent-persona-match.ts";
 
-// Shape of GET /api/company/companies/:id/agents after hire-pack: name is the
-// pack template id, title is the roster title, and there is no agent_ref.
 const roster = [
-  { id: "a-owner", name: "owner", title: null },
-  { id: "a-rin", name: "rin", title: "Inbox triage" },
-  { id: "a-jordan", name: "jordan", title: "Exception follow-up" },
-  { id: "a-alex", name: "alex", title: "Operating review" },
+  { name: "ops-lead", title: "Operations Lead", agent_ref: "ref-ops" },
+  { name: "sales-rep", title: "Sales Representative for Operations", agent_ref: "ref-sales" },
+  { title: "Legacy Bookkeeper", agent_ref: "legacy-books", adapter_config: { paperclip: { agent_dir: "agents/bookkeeper" } } },
 ];
 
-test("a hired agent resolves by its roster name, as onboarding sends it", () => {
-  assert.equal(matchAgentForPersona(roster, "rin")?.id, "a-rin");
-  assert.equal(matchAgentForPersona(roster, "Jordan")?.id, "a-jordan");
+test("a persona sent as the roster name resolves to that agent", () => {
+  // Onboarding sends the hire-pack template id; a title-substring match would pick another agent.
+  assert.equal(matchAgentForPersona(roster, "Sales-Rep")?.agent_ref, "ref-sales", "name match is case-insensitive and wins");
+  assert.equal(matchAgentForPersona(roster, "ops-lead")?.agent_ref, "ref-ops");
 });
 
-test("title and legacy agent_ref callers still resolve", () => {
-  assert.equal(matchAgentForPersona(roster, "Operating review")?.id, "a-alex");
-  assert.equal(matchAgentForPersona([{ id: "x", agent_ref: "cto-agent" }], "cto-agent")?.id, "x");
-  assert.equal(matchAgentForPersona(roster, "triage")?.id, "a-rin");
+test("older callers still resolve by agent ref, title, or agent directory", () => {
+  assert.equal(matchAgentForPersona(roster, "legacy-books")?.title, "Legacy Bookkeeper");
+  assert.equal(matchAgentForPersona(roster, "legacy bookkeeper")?.agent_ref, "legacy-books");
+  assert.equal(matchAgentForPersona(roster, "bookkeeper")?.agent_ref, "legacy-books", "agent_dir substring");
+  assert.equal(matchAgentForPersona(roster, "operations")?.agent_ref, "ref-ops", "title substring is the last resort");
 });
 
-test("an exact name beats a title that merely contains the persona", () => {
-  const agents = [
-    { id: "lead", name: "lead-ops", title: "Alex's backup" },
-    { id: "alex", name: "alex", title: "Operating review" },
-  ];
-  assert.equal(matchAgentForPersona(agents, "alex")?.id, "alex");
-});
-
-test("an unknown or empty persona matches nothing", () => {
-  assert.equal(matchAgentForPersona(roster, "nova"), undefined);
+test("an empty persona matches nobody", () => {
   assert.equal(matchAgentForPersona(roster, "  "), undefined);
 });

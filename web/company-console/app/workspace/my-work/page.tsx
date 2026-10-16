@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Clock, UserCheck } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/app/components/ui/card";
@@ -162,6 +163,7 @@ export default function MyWorkPage() {
         <p className="pc-page-eyebrow">Workspace</p>
         <h1 className="pc-page-title">My Work</h1>
         <p className="pc-page-desc">Tasks that need your attention across this company.</p>
+        <Link href="/workspace/task-workspaces" className="mt-2 inline-block text-xs text-primary hover:underline">Open saved task workspaces</Link>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">

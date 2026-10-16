@@ -7,7 +7,6 @@ use ollama_rs::generation::chat::request::ChatMessageRequest;
 use ollama_rs::generation::chat::ChatMessage as OllamaChatMsg;
 use ollama_rs::Ollama;
 
-
 // ─── Stage 0: Compile-Time Signature Templates (backward compat) ───
 
 /// The compile-time signature template — static strings, baked at build time.
@@ -66,7 +65,6 @@ impl ResolvedSignature {
             version: 0,
         }
     }
-
 }
 
 /// Project a resolved DSPy signature into the provider-neutral optimizer
@@ -524,7 +522,6 @@ impl DspyMutationStyle {
 ///
 /// When `gepa_mutation_names` is set (from [`crate::gepa::collect_bundle`] / bundle JSON),
 /// mutation order follows failure clusters first instead of a flat `trial % 6` rotation.
-
 
 /// Evaluate a config variant on the eval set.
 /// Runs the signature with the given system/prompt/demos on each eval trace's question,

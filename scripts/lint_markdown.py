@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from dataclasses import dataclass
@@ -166,11 +167,15 @@ def lint_links(path: Path, lines: list[str]) -> list[LintIssue]:
     return issues
 
 
-def lint() -> list[LintIssue]:
+def lint(paths: list[Path] | None = None) -> list[LintIssue]:
     issues: list[LintIssue] = []
     allowlist = load_allowlist()
-    stale_allowlist = set(allowlist)
-    for path in iter_markdown_files():
+    files = iter_markdown_files() if paths is None else paths
+    # A narrow invocation cannot establish whether an unselected allowlist
+    # entry is stale. Preserve that check for the selected files only.
+    selected = {path.relative_to(REPO_ROOT).as_posix() for path in files}
+    stale_allowlist = set(allowlist) if paths is None else allowlist & selected
+    for path in files:
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
         issues.extend(lint_titles(path, lines))
         fence_issues, saw_unlabeled = lint_unlabeled_fences(path, lines, allowlist)
@@ -191,7 +196,22 @@ def lint() -> list[LintIssue]:
 
 
 def main() -> int:
-    issues = lint()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "files", nargs="*", type=Path,
+        help="Markdown files inside the repository; defaults to docs/ and documentation/",
+    )
+    args = parser.parse_args()
+    paths = []
+    for requested in args.files:
+        path = requested.resolve()
+        if not path.is_relative_to(REPO_ROOT):
+            parser.error(f"file must be inside the repository: {requested}")
+        if not path.is_file() or path.suffix.lower() != ".md":
+            parser.error(f"expected an existing Markdown file: {requested}")
+        if path not in paths:
+            paths.append(path)
+    issues = lint(paths if args.files else None)
     if issues:
         print("Markdown lint failed:")
         for issue in issues:

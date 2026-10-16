@@ -270,6 +270,7 @@ def test_evaluate_turn_authenticates_as_the_turn_persona(monkeypatch, tmp_path):
         raise Stop
 
     monkeypatch.setattr(eval_auth, "load", fake_load)
+    monkeypatch.setenv("HSM_META_HARNESS_HOST_MODEL_BINDING", json.dumps(gv.adopted_fallback_binding(MODEL)))
     monkeypatch.setattr(sys, "argv", ["evaluate_turn.py", "--company-id", "c1", "--persona", "rin",
                                       "--prompt", "hi", "--out", str(tmp_path / "o.ndjson")])
 

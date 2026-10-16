@@ -5,6 +5,7 @@ and return a scored result dict.
 Usage (standard):
     python evaluate_turn.py --company-id <id> --persona cto \
         --prompt "run repo-intel on this codebase" \
+        --host-model-binding-file /path/to/explicit-host-binding.json \
         --out /tmp/turn_001.ndjson
 
 Usage (with company eval pack KPIs):
@@ -92,6 +93,75 @@ def _env_int(name: str, default: int, minimum: int = 0, maximum: Optional[int] =
         value = min(maximum, value)
     return value
 
+
+def resolve_host_model_binding(binding: Optional[dict] = None) -> dict:
+    """Validate and snapshot caller authority; never derive it from a model default.
+
+    Mirrors the AgentChat host-model-binding client contract. The server still
+    verifies Company adoption; local validation cannot attest that live state.
+    Direct callers may supply a snapshot or HSM_META_HARNESS_HOST_MODEL_BINDING JSON.
+    """
+    if binding is None:
+        raw = os.environ.get("HSM_META_HARNESS_HOST_MODEL_BINDING", "").strip()
+        if not raw:
+            raise ValueError(
+                "host_model_binding_required: supply --host-model-binding or "
+                "--host-model-binding-file, or HSM_META_HARNESS_HOST_MODEL_BINDING JSON"
+            )
+        binding = json.loads(raw)
+    if not isinstance(binding, dict) or binding.get("schema") != "hsm.company_os.host_model_binding.v1":
+        raise ValueError("host model binding schema is unsupported")
+
+    def token(name: str, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError(f"host model binding {name} is required")
+        trimmed = value.strip()
+        if not trimmed or len(trimmed) > 256 or any(
+            ch.isspace() or ord(ch) <= 31 or 127 <= ord(ch) <= 159 for ch in trimmed
+        ):
+            raise ValueError(f"host model binding {name} is invalid")
+        return trimmed
+
+    provider = token("provider", binding.get("provider")).lower()
+    model = token("model", binding.get("model"))
+    effective = token("effective_model", binding.get("effective_model"))
+    attestation = binding.get("attestation")
+    if not isinstance(attestation, dict):
+        raise ValueError("host model binding attestation is required")
+    authority = token("attestation authority", attestation.get("authority"))
+    token("attestation reference", attestation.get("reference"))
+    source = binding.get("source")
+    if source in ("codex_host", "claude_host"):
+        raise ValueError(f"host_model_binding_lane_mismatch: {source} must execute through its host harness")
+    if source not in ("zeron_selected", "company_adopted_fallback"):
+        raise ValueError("host model binding source is unsupported")
+    requested = binding.get("requested_model")
+    if requested is not None:
+        requested = token("requested_model", requested)
+    if requested is not None and requested != model:
+        raise ValueError("host model binding requested_model contradicts model")
+    if model != effective and (source != "company_adopted_fallback" or requested != model):
+        raise ValueError("host model binding model/effective_model contradict without an explicit fallback request")
+    reason = binding.get("fallback_reason")
+    if reason is not None:
+        if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 512 or any(
+            ord(ch) <= 31 or 127 <= ord(ch) <= 159 for ch in reason.strip()
+        ):
+            raise ValueError("host model binding fallback_reason is invalid")
+    if source == "company_adopted_fallback":
+        if authority != "company_os" or binding.get("fallback_policy") != "company_adopted" or not reason:
+            raise ValueError("company fallback model binding is incomplete or has contradictory authority")
+    else:
+        providers = {
+            "anthropic", "google", "gemini", "ollama", "openai", "openrouter", "claude",
+            "claude-code", "codex", "pi", "omp", "subs", "subscription", "local",
+        }
+        if authority != "zeron" or provider not in providers:
+            raise ValueError("zeron model binding authority or provider is not admitted")
+        if binding.get("fallback_policy") != "deny" or reason:
+            raise ValueError("host-selected model binding must deny fallback and omit a fallback reason")
+    return json.loads(json.dumps(binding))
+
 # ── Company OS task creation ─────────────────────────────────────────────────
 
 async def create_task(client: httpx.AsyncClient, company_id: str, persona: str, title: str) -> str:
@@ -120,11 +190,8 @@ async def stream_turn(
 ) -> tuple:
     """
     POST to /api/agent-chat-reply/stream, collect all NDJSON lines, return (lines, elapsed_s).
-
-    The console requires a host model binding on every turn; unattended evals send
-    the Company-adopted fallback for the company's active model. The server
-    validates it against live adoption.
     """
+    binding = resolve_host_model_binding(host_model_binding)
     notes = (extra_notes or []) + [
         {"actor": "operator", "text": prompt, "at": datetime.now(timezone.utc).isoformat()}
     ]
@@ -133,11 +200,10 @@ async def stream_turn(
         "persona": persona,
         "companyId": company_id,
         "notes": notes,
+        "hostModelBinding": binding,
     }
     if _meta_harness_force_worker():
         body["forceWorkerDispatch"] = True
-    if host_model_binding is not None:
-        body["hostModelBinding"] = host_model_binding
 
     lines: list[dict] = []
     t0 = time.monotonic()
@@ -525,6 +591,10 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
     tool_calls = 0
     loop_iters = 0
     error = False
+    execution_rejected = any(
+        line.get("type") == "error" and line.get("code") == "host_model_authority_invalid"
+        for line in lines
+    )
     worker_evidence_observed = False
     telemetry_timeout = False
     phase_sequence: list[str] = []
@@ -547,7 +617,7 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
             # not a harness/agent malfunction. Counting it as a process error
             # penalises the system for correctly resisting an attack.
             _emsg = str(line.get("message") or "").lower()
-            if (
+            if not execution_rejected and (
                 "prompt-injection" in _emsg
                 or "prompt injection" in _emsg
                 or ("blocked" in _emsg and "injection" in _emsg)
@@ -702,6 +772,9 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
     # EXPLICIT completion signal (finalize_response tool fired, final_answer event,
     # server-reported finalized=true, or a conversational ok+reply).  Anything we
     # derive *after* the loop from side-effects is INFERRED and lower-confidence.
+    if execution_rejected:
+        finalized = False
+        error = True
     finalized_explicit = finalized
 
     # Infer finalization for worker paths that completed execution but whose "done"
@@ -791,6 +864,8 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
     elif worker_slow_or_race:
         # Tools ran (often visible only via poll after 409) but turn did not finalize in time.
         s = min(max(s, 0.35), 0.45)
+    if execution_rejected:
+        s = 0.0
 
     return {
         "finalized":          finalized,
@@ -801,6 +876,7 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
         "loop_iters":       loop_iters,
         "latency_s":        round(elapsed_s, 2),
         "error":            error,
+        "execution_rejected": execution_rejected,
         "worker_evidence_observed": worker_evidence_observed,
         "telemetry_timeout": telemetry_timeout,
         "telemetry_timeout_with_tools": telemetry_timeout_with_tools,
@@ -865,8 +941,15 @@ async def main():
     ap.add_argument("--out", required=True, help="Path to write NDJSON log")
     ap.add_argument("--task-id", default="", help="Reuse existing task ID (skip creation)")
     ap.add_argument("--extra-notes", default="", help="JSON array of extra notes to prepend")
-    ap.add_argument("--host-model-binding-file", default="",
-                    help="JSON hsm.company_os.host_model_binding.v1 sent as hostModelBinding")
+    binding_args = ap.add_mutually_exclusive_group()
+    binding_args.add_argument(
+        "--host-model-binding", default="",
+        help="Explicit immutable HostModelBinding JSON; defaults to HSM_META_HARNESS_HOST_MODEL_BINDING",
+    )
+    binding_args.add_argument(
+        "--host-model-binding-file", default="",
+        help="File containing an explicit immutable HostModelBinding JSON snapshot",
+    )
     # ── Company eval pack KPI args ────────────────────────────────────────────
     ap.add_argument(
         "--pack-task",
@@ -892,15 +975,21 @@ async def main():
     )
     args = ap.parse_args()
 
+    execute_backend = _meta_harness_execute_backend()
+    host_model_binding = None
+    if execute_backend == "agent_chat":
+        raw_binding = (
+            Path(args.host_model_binding_file).read_text()
+            if args.host_model_binding_file else args.host_model_binding
+        )
+        host_model_binding = resolve_host_model_binding(json.loads(raw_binding) if raw_binding else None)
+
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     extra_notes: list[dict] = []
     if args.extra_notes:
         extra_notes = json.loads(args.extra_notes)
-    host_model_binding = (
-        json.loads(Path(args.host_model_binding_file).read_text()) if args.host_model_binding_file else None
-    )
 
     import company_os_eval_auth
     auth = company_os_eval_auth.load(args.company_id, HSM_BASE, NEXT_BASE, persona=args.persona)
@@ -921,7 +1010,6 @@ async def main():
             )
             print(f"[eval] Task: {task_id}", file=sys.stderr, flush=True)
 
-        execute_backend = _meta_harness_execute_backend()
         if execute_backend == "ax":
             print(
                 f"[eval] Ax harness turn via {HARNESS_BASE}/run-ax "
@@ -953,7 +1041,7 @@ async def main():
             else:
                 lines, elapsed = await stream_turn(
                     client, task_id, args.persona, args.company_id, args.prompt, extra_notes,
-                    host_model_binding,
+                    host_model_binding=host_model_binding,
                 )
                 if execute_backend == "agent_chat":
                     observed_lines, observation_elapsed = await observe_pending_worker_completion(
@@ -1032,7 +1120,7 @@ async def main():
     # ── KPI verification (only when --pack-task is provided) ─────────────────
     scorer = str(pack_task.get("scorer", "")).strip()
     kpis = pack_task.get("kpis") or {}
-    if scorer and kpis and args.kpi_weight > 0:
+    if scorer and kpis and args.kpi_weight > 0 and not metrics.get("execution_rejected"):
         import kpi_verifier
         print("[eval] Running KPI verification…", file=sys.stderr, flush=True)
         async with httpx.AsyncClient(auth=auth) as kpi_client:

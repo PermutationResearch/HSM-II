@@ -1,8 +1,10 @@
+import { sentinelReputationRequest } from "@/app/lib/sentinel-reputation-server";
 import { OPENUI_PROMPT } from "@/app/lib/generated/openui-prompt";
-import { matchAgentForPersona } from "./agent-persona-match";
+import { parseSentinelReputation } from "@/app/lib/sentinel-reputation";
 /** Shared server-only helpers for Company OS operator chat and skill execution. */
 
 import { readFile, stat } from "node:fs/promises";
+import { matchAgentForPersona } from "./agent-persona-match";
 import path from "node:path";
 import {
   backendPhaseFromMode,
@@ -1520,10 +1522,6 @@ export function parseSentinelReputationCommand(text: string): SentinelReputation
   return null;
 }
 
-function sentinelReputationBaseUrl(): string {
-  return (process.env.HSM_SENTINEL_REPUTATION_URL ?? "http://127.0.0.1:8091").replace(/\/+$/, "");
-}
-
 export async function querySentinelReputation(params: {
   query: string;
   timeoutMs?: number;
@@ -1533,8 +1531,7 @@ export async function querySentinelReputation(params: {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const q = encodeURIComponent(params.query);
-    const url = `${sentinelReputationBaseUrl()}/reputation?query=${q}`;
+    const { url, headers } = sentinelReputationRequest(params.query);
     if (strictSecurityEnabled()) {
       const deny = assertUrlAllowed(url);
       if (deny) return { ok: false, status: 403, error: deny };
@@ -1544,7 +1541,8 @@ export async function querySentinelReputation(params: {
       : ctrl.signal;
     const res = await fetch(url, {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers,
+      redirect: "error",
       signal: requestSignal,
     });
     const raw = await res.json().catch(() => ({}));
@@ -1558,6 +1556,7 @@ export async function querySentinelReputation(params: {
         data,
       };
     }
+    if (!parseSentinelReputation(data).available) return { ok: false, status: 502, error: "Invalid Sentinel reputation response" };
     return { ok: true, status: res.status, data };
   } catch (e) {
     return { ok: false, status: 502, error: e instanceof Error ? e.message : String(e) };
@@ -4391,7 +4390,10 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     externalSystem,
     externalRunId,
     summary: runSummary ?? `Skill dispatched to worker (${externalSystem}): ${skillSlug}`,
-    executionMode: "pending",
+    // Company OS admits a Company-adopted fallback binding only on worker or
+    // unattended runs (host_model_binding::binding_matches_run); this dispatch
+    // is that worker run, so a fallback-bound run is created as one.
+    executionMode: hostModelBinding?.source === "company_adopted_fallback" ? "worker" : "pending",
     hostModelBinding,
     signal,
   });

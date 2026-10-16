@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 // The inventory must walk the SERVED application, not one subtree of it.
@@ -216,7 +216,7 @@ const mutationScopeRules = [
     // the runtime had one, and read `resilience/provider-observations` as SCOPE_VALIDATION
     // through the `/intelligence/` fallback when the runtime scopes it SCOPE_TASKS. A rule
     // this parser cannot see is a rule the gate silently models wrong.
-    /MutationScopeRule::(exact|prefix|contains)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*,?\s*\)/g,
+    /MutationScopeRule::(exact|prefix|contains|template)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*,?\s*\)/g,
   ),
 ].map((match) => ({
   kind: match[1],
@@ -235,6 +235,12 @@ function routeScope(path) {
   const rule = mutationScopeRules.find((candidate) => {
     if (candidate.kind === 'exact') return path === candidate.pattern
     if (candidate.kind === 'prefix') return path.startsWith(candidate.pattern)
+    if (candidate.kind === 'template') {
+      const want = candidate.pattern.split('/').filter(Boolean)
+      const got = path.split('/').filter(Boolean)
+      return want.length === got.length && want.every((segment, index) =>
+        segment === '*' ? got[index].length > 0 : segment === got[index])
+    }
     if (candidate.kind === 'company_root') {
       const suffix = path.startsWith(candidate.pattern) ? path.slice(candidate.pattern.length) : ''
       return suffix.length > 0 && !suffix.includes('/')
@@ -330,17 +336,136 @@ for (const [file, defs] of defsByFile) {
   }
 }
 
+// Rust child modules have their own namespace. Resolve explicit module paths
+// and `use super::*` before considering globally unique function names, so
+// same-named handlers cannot lend one another authorization evidence.
+const childModules = new Map()
+const parentModules = new Map()
+for (const [file, source] of sources) {
+  const children = new Map()
+  const moduleDir = ['mod.rs', 'lib.rs', 'main.rs'].includes(basename(file))
+    ? dirname(file) : file.replace(/\.rs$/, '')
+  for (const match of source.matchAll(
+    /(?:#\[path\s*=\s*"([^"]+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g,
+  )) {
+    const candidates = match[1]
+      ? [resolve(dirname(file), match[1])]
+      : [join(moduleDir, `${match[2]}.rs`), join(moduleDir, match[2], 'mod.rs')]
+    const child = candidates.find((candidate) => sources.has(candidate))
+    if (!child) continue
+    children.set(match[2], child)
+    parentModules.set(child, file)
+  }
+  childModules.set(file, children)
+}
+function resolveFunction(file, expression, seen = new Set()) {
+  const parts = expression.split('::')
+  const name = parts.pop()
+  let target = file
+  for (const part of parts) {
+    target = part === 'self' ? target
+      : part === 'super' ? parentModules.get(target)
+        : childModules.get(target)?.get(part)
+    if (!target) return undefined
+  }
+  const localKey = `${target}::${name}`
+  if (functionEntries.has(localKey)) return functionEntries.get(localKey)
+  if (seen.has(target)) return undefined
+  seen.add(target)
+  // Compatibility facades re-export the authoritative guard's original module.
+  for (const match of (sources.get(target) ?? '').matchAll(/\buse\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::\{([\s\S]*?)\}\s*;/g)) {
+    for (const binding of match[2].split(',')) {
+      const imported = /^\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$/.exec(binding)
+      if (imported && (imported[2] ?? imported[1]) === name) {
+        const resolved = resolveFunction(target, `${match[1]}::${imported[1]}`, new Set(seen))
+        if (resolved) return resolved
+      }
+    }
+  }
+  if (/\buse\s+super::\*\s*;/.test(sources.get(target) ?? '')) {
+    const parent = parentModules.get(target)
+    if (parent) {
+      const inherited = resolveFunction(parent, name, seen)
+      if (inherited) return inherited
+    }
+  }
+  if (parts.length > 0) return undefined
+  const candidates = functionRefs.get(name) ?? []
+  return candidates.length === 1 ? functionEntries.get(candidates[0]) : undefined
+}
+
 // Bodies of the functions a given body calls, resolved one level deep and ACROSS
 // files. The handler-owned binding check resolves same-file delegates only, which is
 // right for it — but a claim about what a route WRITES has to follow the call, because
 // a helper in another module is exactly where the rewind-restore write was (tbh.1.2.3).
 // Callee names are extracted from the body first and then looked up, so this stays
 // proportional to the calls made rather than to the size of the function index.
+// Method calls such as tx.rollback() must never resolve to an unrelated
+// free route handler named rollback and borrow that handler's authority lock.
+const freeCallsByBody = new Map()
+function maskRustTrivia(body) {
+  const masked = body.split('')
+  const blank = (start, end) => {
+    for (let i = start; i < end; i += 1) if (masked[i] !== '\n') masked[i] = ' '
+  }
+  for (let i = 0; i < body.length; i += 1) {
+    if (body.startsWith('//', i)) {
+      const end = body.indexOf('\n', i)
+      const stop = end < 0 ? body.length : end
+      blank(i, stop); i = stop - 1
+    } else if (body.startsWith('/*', i)) {
+      let depth = 1, end = i + 2
+      while (end < body.length && depth > 0) {
+        if (body.startsWith('/*', end)) { depth += 1; end += 2 }
+        else if (body.startsWith('*/', end)) { depth -= 1; end += 2 }
+        else end += 1
+      }
+      blank(i, end); i = end - 1
+    } else {
+      const raw = /^(?:br|r)(#*)"/.exec(body.slice(i))
+      if (raw) {
+        const close = body.indexOf(`"${raw[1]}`, i + raw[0].length)
+        const end = close < 0 ? body.length : close + 1 + raw[1].length
+        blank(i, end); i = end - 1
+      } else if (body[i] === '"') {
+        let end = i + 1
+        while (end < body.length) {
+          if (body[end] === '\\') end += 2
+          else if (body[end++] === '"') break
+        }
+        blank(i, end); i = end - 1
+      } else if (body[i] === "'" && (body[i + 1] === '\\' || body[i + 2] === "'")) {
+        let end = i + 1
+        while (end < body.length) {
+          if (body[end] === '\\') end += 2
+          else if (body[end++] === "'") break
+        }
+        blank(i, end); i = end - 1
+      }
+    }
+  }
+  return masked.join('')
+}
+const freeFunctionCalls = (body) => {
+  if (freeCallsByBody.has(body)) return freeCallsByBody.get(body)
+  const code = maskRustTrivia(body)
+  const calls = []
+  for (const match of code.matchAll(/\b([a-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/g)) {
+    let prefix = match.index - 1
+    while (prefix >= 0 && /\s/.test(code[prefix])) prefix -= 1
+    if (prefix >= 0 && code[prefix] === '.') continue
+    calls.push({ expression: match[1], name: match[1].split('::').at(-1) })
+  }
+  freeCallsByBody.set(body, calls)
+  return calls
+}
+const hasAuthorityLock = (body) => freeFunctionCalls(body)
+  .some((call) => call.name === 'lock_mutation_authority_tx')
+
 const calledHelperBodies = (body, selfName) => {
   const bodies = []
   const seen = new Set([selfName])
-  for (const match of body.matchAll(/\b([a-z_][A-Za-z0-9_]*)\s*\(/g)) {
-    const name = match[1]
+  for (const { name } of freeFunctionCalls(body)) {
     if (seen.has(name)) continue
     seen.add(name)
     for (const key of functionRefs.get(name) ?? []) {
@@ -354,7 +479,7 @@ const callNamesByBody = new Map()
 const callNames = (body) => {
   if (!callNamesByBody.has(body)) {
     callNamesByBody.set(body, new Set(
-      [...body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((match) => match[1]),
+      freeFunctionCalls(body).map((call) => call.name),
     ))
   }
   return callNamesByBody.get(body)
@@ -367,17 +492,12 @@ const guardedFunctions = new Set(
 let guardChanged = true
 while (guardChanged) {
   guardChanged = false
-  const guardedNames = new Set([...guardedFunctions].map((key) => functionEntries.get(key).name))
   for (const [key, entry] of functionEntries) {
     if (guardedFunctions.has(key)) continue
-    for (const guardName of callNames(entry.fn.body)) {
-      if (!guardedNames.has(guardName)) continue
-      const localKey = `${entry.file}::${guardName}`
-      const globalTargets = functionRefs.get(guardName) ?? []
-      const targets = functionEntries.has(localKey)
-        ? [localKey]
-        : globalTargets.length === 1 ? globalTargets : []
-      if (targets.some((target) => guardedFunctions.has(target))) {
+    for (const call of freeFunctionCalls(entry.fn.body)) {
+      const target = resolveFunction(entry.file, call.expression)
+      if (!target) continue
+      if (guardedFunctions.has(`${target.file}::${target.name}`)) {
         guardedFunctions.add(key)
         guardChanged = true
         break
@@ -391,7 +511,7 @@ for (const file of sourceFiles) {
   const source = sources.get(file)
   const defs = defsByFile.get(file)
   const localRouteBindings = new Map(
-    [...source.matchAll(/\blet\s+([A-Za-z0-9_]+)\s*=\s*"([^"]+)"\s*;/g)]
+    [...source.matchAll(/\b(?:let\s+|const\s+)([A-Za-z0-9_]+)\s*(?::\s*&str\s*)?=\s*"([^"]+)"\s*;/g)]
       .map((match) => [match[1], match[2]]),
   )
   // Resolve `let x = format!("{base}/suffix");` chains so a route composed by interpolation is
@@ -431,12 +551,8 @@ for (const file of sourceFiles) {
     )]
     for (const match of mutations) {
       const handler = match[2].split('::').at(-1)
-      const localHandlerKey = `${file}::${handler}`
-      const handlerCandidates = functionEntries.has(localHandlerKey)
-        ? [localHandlerKey]
-        : (functionRefs.get(handler) ?? [])
-      const handlerKey = handlerCandidates.length === 1 ? handlerCandidates[0] : undefined
-      const handlerEntry = handlerKey ? functionEntries.get(handlerKey) : undefined
+      const handlerEntry = resolveFunction(file, match[2])
+      const handlerKey = handlerEntry ? `${handlerEntry.file}::${handler}` : undefined
       const fn = handlerEntry?.fn
       const tenantBinding = Boolean(
         fn
@@ -473,7 +589,11 @@ for (const file of sourceFiles) {
 rows.sort((a, b) => `${a.file}:${a.path}:${a.method}`.localeCompare(`${b.file}:${b.path}:${b.method}`))
 // Issuers moved row locks out of runtime Rust into privileged SQL. Inspect the
 // last migration definition, so an earlier locked version cannot mask weakening.
-const issuerMigrationSql = readdirSync(join(root, 'migrations')).sort()
+const issuerMigrationSql = readdirSync(join(root, 'migrations')).sort((left, right) => {
+  const a = BigInt(left.match(/^\d+/)?.[0] ?? '0')
+  const b = BigInt(right.match(/^\d+/)?.[0] ?? '0')
+  return a < b ? -1 : a > b ? 1 : left.localeCompare(right)
+})
   .filter((name) => name.endsWith('.sql'))
   .map((name) => readFileSync(join(root, 'migrations', name), 'utf8')).join('\n')
 const humanGrantIssuers = new Map([
@@ -482,6 +602,7 @@ const humanGrantIssuers = new Map([
   ['approve_outbox_worker_enrollment', 'company_outbox_worker_enrollment_approve'],
 ])
 function latestIssuerDefinition(routine) {
+  if (!/^[a-z_][a-z0-9_]*$/.test(routine)) return undefined
   const definitions = [...issuerMigrationSql.matchAll(new RegExp(
     `CREATE (?:OR REPLACE )?FUNCTION public\\.${routine}\\b([\\s\\S]*?)\\$\\$([\\s\\S]*?)\\$\\$`, 'g',
   ))]
@@ -558,6 +679,116 @@ function outboxEnrollmentIssuerProven(handler) {
   ].every((pattern) => pattern.test(approver[1] + approver[2]))
 }
 
+function mcpCredentialIssuerProven() {
+  const resolver = defsByFile.get(join(root, 'src/company_os/cli_auth.rs'))?.get('resolve_cli_principal')
+  const issuer = latestIssuerDefinition('company_cli_mcp_refresh_token_issue_authenticated')
+  return Boolean(resolver) && [
+    /company_cli_authenticate_refresh_token\(\$1,\$2,FALSE\)/,
+    /let Some\(\(token_id, principal\)\) = refresh else/,
+    /agent\.adapter_type='companyos-cli'/, /scopes\.is_empty\(\)/,
+  ].every((proof) => proof.test(resolver.body))
+    && Boolean(issuer) && /LANGUAGE plpgsql SECURITY DEFINER/.test(issuer[1])
+    && [
+      /company_cli_bind_refresh_actor\(p_company_id,p_actor,p_caller_refresh_hash\)/,
+      /token\.company_id=p_company_id/, /token\.token_hash=p_caller_refresh_hash/,
+      /purpose\.client_kind='unknown_client'/, /deadline<=clock_timestamp\(\)/,
+      /VALUES \(new_id,p_company_id,'company_os_mcp_client'\)/,
+    ].every((proof) => proof.test(issuer[2]))
+}
+
+// Structured evidence follows the served route to the reviewed helper instead of
+// accepting a same-named function somewhere else in the repository. Ordinary
+// traversal retains freeFunctionCalls' comment/string/method filtering.
+const methodEntries = new Map()
+function scopedMethod(file, owner, name) {
+  const key = `${file}::${owner}::${name}`
+  if (methodEntries.has(key)) return methodEntries.get(key)
+  const source = sources.get(file) ?? ''
+  const matches = []
+  for (const match of source.matchAll(/\bimpl\s+(?:[A-Za-z_][A-Za-z0-9_:]*\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\{/g)) {
+    if (match[1] !== owner) continue
+    const block = balancedSlice(source, match.index + match[0].length - 1, '{', '}')
+    const fn = functions(block, true).get(name)
+    if (fn) matches.push({ file, owner, name, fn })
+  }
+  const entry = matches.length === 1 ? matches[0] : undefined
+  methodEntries.set(key, entry)
+  return entry
+}
+const entryIdentity = (entry) => `${entry.file}::${entry.owner ? `${entry.owner}::` : ''}${entry.name}`
+function reviewedMethodCalls(entry) {
+  const code = maskRustTrivia(entry.fn.body)
+  const file = join(root, 'src/company_os/extension_transport.rs')
+  if (entry.file !== file) return []
+  // This one transport constructs its receiver from a known host type. Other
+  // methods named invoke cannot borrow that host's token or state authority.
+  if (entry.name === 'company_os_application' && !entry.owner
+      && /\blet\s+host\s*=\s*CompanyOsLifecycleHost::new\s*\(/.test(code)
+      && /\bhost\s*\.\s*invoke\s*\(/.test(code)) {
+    return [scopedMethod(file, 'CompanyOsLifecycleHost', 'invoke')].filter(Boolean)
+  }
+  if (entry.owner !== 'CompanyOsLifecycleHost') return []
+  return [...code.matchAll(/\bself\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)]
+    .map((match) => scopedMethod(file, entry.owner, match[1])).filter(Boolean)
+}
+function reachesEvidenceHelper(start, target) {
+  const pending = start ? [{ entry: start, depth: 0 }] : []
+  const seen = new Set()
+  while (pending.length > 0) {
+    const { entry, depth } = pending.pop()
+    const key = entryIdentity(entry)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (key === entryIdentity(target)) return true
+    if (depth >= 12) continue
+    for (const { expression, name } of freeFunctionCalls(entry.fn.body)) {
+      const called = resolveFunction(entry.file, expression)
+      if (called) pending.push({ entry: called, depth: depth + 1 })
+      // PKCE/mode checks are synchronous, explicitly local helpers. A global
+      // namesake or a method call is never enough to prove their reachability.
+      if (!target.owner && expression === name && name === target.name
+          && entry.file === target.file) return true
+    }
+    for (const called of reviewedMethodCalls(entry)) {
+      pending.push({ entry: called, depth: depth + 1 })
+    }
+  }
+  return false
+}
+function classificationEvidenceHolds(entry, evidence) {
+  if (typeof evidence === 'string') return Boolean(entry?.fn.body.includes(evidence))
+  if (!evidence || !Array.isArray(evidence.includes) || evidence.includes.length === 0
+      || !evidence.includes.every((value) => typeof value === 'string' && value.length > 0)) return false
+  let at = entry
+  if (evidence.helper) {
+    const file = join(root, evidence.file ?? '')
+    if (evidence.method_owner) at = scopedMethod(file, evidence.method_owner, evidence.helper)
+    else {
+      const fn = sources.has(file) ? functions(sources.get(file), true).get(evidence.helper) : undefined
+      at = fn ? { file, name: evidence.helper, fn } : undefined
+    }
+    if (!at || !reachesEvidenceHelper(entry, at)
+        || (evidence.requires_transaction !== false && !/Transaction\s*<'?_?/.test(at.fn.params))) return false
+  }
+  if (evidence.routine) {
+    const definition = latestIssuerDefinition(evidence.routine)
+    const caller = evidence.via_routine ? latestIssuerDefinition(evidence.via_routine) : definition
+    return Boolean(definition && /SECURITY DEFINER/.test(definition[1])
+      && typeof evidence.call === 'string' && at?.fn.body.includes(evidence.call)
+      && caller && (!evidence.via_routine || caller[2].includes(`public.${evidence.routine}(`))
+      && evidence.includes.every((value) => definition[2].includes(value)))
+  }
+  return Boolean(evidence.helper && evidence.includes.every((value) => at.fn.body.includes(value)))
+}
+
+const CLASSIFICATION_TRANSACTION_DELEGATES = new Map([
+  ['exchange_desktop_agent', {
+    site: 'src/company_os/human_access/desktop_agent.rs',
+    helper: 'issue_in_transaction',
+    call: 'issue_in_transaction(&mut tx, company_id, &headers, &body).await',
+  }],
+])
+
 const usedClassifications = new Set()
 for (const row of rows) {
   const key = `${row.method} ${row.path} ${row.handler}`
@@ -566,10 +797,24 @@ for (const row of rows) {
   usedClassifications.add(key)
   const evidenceFile = row.handler_file ?? row.file
   const fn = defsByFile.get(join(root, evidenceFile))?.get(row.handler)
+  const evidenceBodies = [fn?.body ?? '']
+  const delegate = CLASSIFICATION_TRANSACTION_DELEGATES.get(row.handler)
+  if (delegate && evidenceFile === delegate.site) {
+    const helper = defsByFile.get(join(root, delegate.site))?.get(delegate.helper)
+    if (!fn?.body.includes(delegate.call) || !helper || !/&mut\s+Transaction/.test(helper.params)) {
+      classificationErrors.push(`classification transaction delegate changed: ${key}: ${delegate.helper}`)
+    } else {
+      evidenceBodies.push(helper.body)
+    }
+  }
   for (const evidence of classification.evidence) {
-    if (typeof evidence !== 'string' || !fn?.body.includes(evidence)) {
+    if (!classificationEvidenceHolds(functionEntries.get(`${join(root, evidenceFile)}::${row.handler}`), evidence)
+        && !(typeof evidence === 'string' && evidenceBodies.some((body) => body.includes(evidence)))) {
       classificationErrors.push(`classification evidence not found for ${key}: ${JSON.stringify(evidence)}`)
     }
+  }
+  if (row.handler === 'issue_mcp_credential' && !mcpCredentialIssuerProven()) {
+    classificationErrors.push(`specialized MCP issuer lacks live refresh-purpose/session proof: ${key}`)
   }
   const issuer = humanGrantIssuers.get(row.handler)
   if (issuer && (!fn?.body.includes(`${issuer}(`) || !humanGrantIssuerProven(issuer))) {
@@ -762,6 +1007,8 @@ for (const entry of nonMutatingPatterns) {
 // revalidating stops qualifying and every route relying on it fails the gate.
 const REVALIDATION_EQUIVALENTS = [
   'task_mutation_guard_tx',
+  // Task guards share the same locked principal/governance/delegation core.
+  'task_authority_guard_tx',
   'scenario_governance_tx',
   'work_package_mutation_guard_tx',
   // The HITL preference family revalidates with the same primitive
@@ -818,19 +1065,12 @@ const REVALIDATION_EQUIVALENTS = [
 // lock. Deleting `FOR SHARE` from the SQL fails the gate exactly as deleting it
 // from the Rust used to. Duck-typed as a RegExp (`test`/`toString`) so it drops
 // into a `requires` array unchanged.
-const migrationSql = readdirSync(join(root, 'migrations'))
-  .filter((name) => name.endsWith('.sql'))
-  .map((name) => readFileSync(join(root, 'migrations', name), 'utf8'))
-  .join('\n')
-
 const definerBackedProperty = ({ call, routine, proof }) => {
-  const body = new RegExp(
-    `CREATE OR REPLACE FUNCTION public\\.${routine}\\b[\\s\\S]*?\\$\\$([\\s\\S]*?)\\$\\$`,
-  ).exec(migrationSql)
-  const provenInSql = Boolean(body) && proof.test(body[1])
+  const definition = latestIssuerDefinition(routine)
+  const provenInSql = Boolean(definition) && /SECURITY DEFINER/.test(definition[1]) && proof.test(definition[2])
   return {
     test: (source) => call.test(source) && provenInSql,
-    toString: () => `${routine}() with ${proof} in its migration body`,
+    toString: () => `${routine}() with ${proof} in its latest migration body`,
   }
 }
 
@@ -849,26 +1089,116 @@ const humanAuthority = humanAuthorityDefinitions?.get('active_human_decider_auth
 const humanAuthoritySql = humanAuthorityDefinitions?.get('human_decider_authority_tx')
 // The write-authority wrapper must require an unexpired token; the separate
 // standing-grant wrapper intentionally passes false and cannot prove a new write.
-const humanAuthorityProof = Boolean(humanAuthority) && Boolean(humanAuthoritySql)
+// This lookup owns restricted column reads and all five row locks. Runtime
+// authority must not depend on direct SELECT/FOR SHARE privileges on those tables.
+const humanAuthorityRoutine = latestIssuerDefinition('company_human_decider_authority_lock')
+function sqlPrivilegeCode(source) {
+  const chunks = []
+  let cursor = 0
+  const blank = (start, end) => {
+    chunks.push(source.slice(cursor, start), source.slice(start, end).replace(/[^\n]/g, ' '))
+    cursor = end
+  }
+  for (let index = 0; index < source.length; index += 1) {
+    if (source.startsWith('--', index)) {
+      const next = source.indexOf('\n', index)
+      const end = next < 0 ? source.length : next
+      blank(index, end); index = end - 1
+    } else if (source.startsWith('/*', index)) {
+      let depth = 1, end = index + 2
+      while (end < source.length && depth > 0) {
+        if (source.startsWith('/*', end)) { depth += 1; end += 2 }
+        else if (source.startsWith('*/', end)) { depth -= 1; end += 2 }
+        else end += 1
+      }
+      blank(index, end); index = end - 1
+    } else if (source[index] === "'") {
+      const escaped = index > 0 && /[eE]/.test(source[index - 1])
+        && (index < 2 || !/[A-Za-z0-9_]/.test(source[index - 2]))
+      let end = index + 1
+      while (end < source.length) {
+        if (escaped && source[end] === '\\') end += 2
+        else if (source[end] === "'" && source[end + 1] === "'") end += 2
+        else if (source[end++] === "'") break
+      }
+      blank(index, end); index = end - 1
+    } else if (source[index] === '"') {
+      let end = index + 1
+      while (end < source.length) {
+        if (source[end] === '"' && source[end + 1] === '"') end += 2
+        else if (source[end++] === '"') break
+      }
+      index = end - 1
+    }
+  }
+  return chunks.join('') + source.slice(cursor)
+}
+function protectedHumanExecutionProven() {
+  // Ignore examples in SQL literals/comments when inspecting effective GRANTs.
+  const code = sqlPrivilegeCode(issuerMigrationSql)
+  const signature = String.raw`public\.company_human_decider_authority_lock\s*\(\s*UUID\s*,\s*UUID\s*,\s*TEXT\s*,\s*BOOLEAN\s*\)`
+  const privileges = new Map([['public', true]])
+  for (const match of code.matchAll(new RegExp(
+    String.raw`\b(GRANT|REVOKE)\s+(?:EXECUTE|ALL(?:\s+PRIVILEGES)?)\s+ON\s+FUNCTION\s+${signature}\s+(TO|FROM)\s+([^;]+);`, 'gi',
+  ))) {
+    if ((match[1].toUpperCase() === 'GRANT') !== (match[2].toUpperCase() === 'TO')) return false
+    for (const role of match[3].split(',')) {
+      const text = role.trim()
+      const name = text.startsWith('"') ? text.slice(1, -1) : text.toLowerCase()
+      privileges.set(name === 'public' && text.startsWith('"') ? 'quoted:public' : name,
+        match[1].toUpperCase() === 'GRANT')
+    }
+  }
+  const owners = [...code.matchAll(new RegExp(
+    String.raw`\bALTER\s+FUNCTION\s+${signature}\s+OWNER\s+TO\s+([^;]+);`, 'gi',
+  ))]
+  // Without ALTER OWNER, the repository's migration capability is the creator;
+  // actual ownership remains a required five-role runtime assertion.
+  return privileges.get('public') === false && privileges.get('hsm_company_runtime') === true
+    && [...privileges].every(([role, granted]) => !granted || ['hsm_company_runtime', 'hsm_company_migration_owner'].includes(role))
+    && (owners.length === 0 || owners.at(-1)[1].trim().replace(/^"|"$/g, '') === 'hsm_company_migration_owner')
+}
+const standingHumanAuthority = humanAuthorityDefinitions?.get('standing_grant_issuer_authority_tx')
+const humanAuthorityProof = Boolean(humanAuthority) && Boolean(humanAuthoritySql) && Boolean(standingHumanAuthority)
   && /Transaction\s*<'?_?/.test(humanAuthority.params)
   && /^\{\s*human_decider_authority_tx\s*\(\s*tx\s*,\s*company_id\s*,\s*actor\s*,\s*governance\s*,\s*true\s*\)\s*\.await\s*\}$/.test(humanAuthority.body.trim())
+  && /human_decider_authority_tx\s*\(\s*tx\s*,\s*company_id\s*,\s*actor\s*,\s*governance\s*,\s*false\s*\)/.test(maskRustTrivia(standingHumanAuthority.body))
+  && /role_is_owner_or_admin\(&authority\.role\)/.test(maskRustTrivia(standingHumanAuthority.body))
   && /Transaction\s*<'?_?/.test(humanAuthoritySql.params)
   && /require_unexpired_token\s*:\s*bool/.test(humanAuthoritySql.params)
+  && /!=\s*Some\(actor\)/.test(humanAuthoritySql.body)
+  && /FROM company_human_decider_authority_lock\(\$1,\$2,\$3,\$4\)/.test(humanAuthoritySql.body)
   && /\.bind\(company_id\)\s*\.bind\(token_id\)\s*\.bind\(actor\)\s*\.bind\(require_unexpired_token\)/.test(humanAuthoritySql.body)
+  && Boolean(humanAuthorityRoutine)
+  && /RETURNS TABLE\(membership_id UUID, human_identity_id UUID, role TEXT\)/.test(humanAuthorityRoutine[1])
+  && /LANGUAGE plpgsql VOLATILE SECURITY DEFINER/.test(humanAuthorityRoutine[1])
+  && /SET search_path = pg_catalog, public/.test(humanAuthorityRoutine[1])
   && [
-    /!=\s*Some\(actor\)/,
-    /token\.principal_kind='human_membership'/,
-    /token\.status='active'/,
-    /AND \(NOT \$4 OR token\.expires_at IS NULL OR token\.expires_at>clock_timestamp\(\)\)/,
+    /PERFORM public\.company_authority_assert_tenant\(p_company_id\);/,
+    /SELECT membership\.id, identity\.id, membership\.role/,
+    /membership\.company_id=token\.company_id/,
+    /membership\.id=token\.principal_id/,
+    /identity\.id=membership\.human_identity_id/,
+    /device_authorization\.company_id=token\.company_id/,
+    /device_authorization\.id=token\.device_authorization_id/,
+    /device_authorization\.membership_id=membership\.id/,
+    /device\.id=device_authorization\.device_id/,
+    /device\.human_identity_id=membership\.human_identity_id/,
+    /WHERE token\.company_id=p_company_id AND token\.id=p_token_id/,
+    /token\.principal=p_actor AND token\.principal_kind='human_membership'/,
+    /token\.status='active' AND token\.revoked_at IS NULL/,
+    /AND \(NOT p_require_unexpired_token OR token\.expires_at IS NULL OR token\.expires_at>clock_timestamp\(\)\)/,
     /token\.authorization_version=membership\.authorization_version/,
     /membership\.status='active' AND identity\.status='active'/,
     /device_authorization\.status='active'/,
     /device_authorization\.expires_at>clock_timestamp\(\)/,
     /device\.status='active'/,
-    /FOR SHARE OF token,membership,identity,device_authorization,device/,
-  ].every((pattern) => pattern.test(humanAuthoritySql.body))
+    /FOR SHARE OF token,membership,identity,device_authorization,device;/,
+  ].every((pattern) => pattern.test(humanAuthorityRoutine[2]))
+  && protectedHumanExecutionProven()
 const humanAuthorityProperty = {
-  test: (body) => humanAuthorityProof && /active_human_decider_authority_tx\s*\(/.test(body),
+  test: (body) => humanAuthorityProof && freeFunctionCalls(body)
+    .some((call) => call.name === 'active_human_decider_authority_tx'),
   toString: () => 'live, share-locked human membership/device/token authority',
 }
 
@@ -1019,7 +1349,7 @@ for (const name of REVALIDATION_EQUIVALENTS) {
   const reach = [found.body]
   for (const [siblingName, sibling] of siblings) {
     if (siblingName === name) continue
-    if (!new RegExp(`\\b${siblingName}\\s*\\(`).test(found.body)) continue
+    if (!callNames(found.body).has(siblingName)) continue
     if (/Transaction\s*<'?_?/.test(sibling.params)) reach.push(sibling.body)
   }
   const anyReach = (pattern) => reach.some((body) => pattern.test(body))
@@ -1030,7 +1360,7 @@ for (const name of REVALIDATION_EQUIVALENTS) {
     && (anyReach(/resolve_principal_tx\s*\(/) || anyReach(/verify_principal_token_tx\s*\(/))
     && anyReach(/governance_context_tx\s*\(/)
     && anyReach(/delegation_enforced_tx\s*\(/)
-  if (anyReach(/lock_mutation_authority_tx/)) lockingHelpers.add(name)
+  if (reach.some(hasAuthorityLock)) lockingHelpers.add(name)
   if (revalidates) {
     revalidationHelpers.add(name)
     revalidationClassOf.set(name, 'generic-triple')
@@ -1062,7 +1392,7 @@ for (const klass of REVALIDATION_CLASSES) {
     const reach = [found.body]
     for (const [siblingName, sibling] of siblings) {
       if (siblingName === helperName) continue
-      if (!new RegExp(`\\b${siblingName}\\s*\\(`).test(found.body)) continue
+      if (!callNames(found.body).has(siblingName)) continue
       if (/Transaction\s*<'?_?/.test(sibling.params)) reach.push(sibling.body)
     }
     const anyReach = (pattern) => reach.some((body) => pattern.test(body))
@@ -1175,7 +1505,7 @@ for (const [name, fn] of workPackageFunctions) {
 const discoveredLockingHelperSites = new Map()
 for (const file of sourceFiles) {
   for (const [name, fn] of defsByFile.get(file)) {
-    if (/\block_mutation_authority_tx\s*\(/.test(fn.body)) {
+    if (hasAuthorityLock(fn.body)) {
       const sites = discoveredLockingHelperSites.get(name) ?? []
       sites.push(relative(root, file))
       discoveredLockingHelperSites.set(name, sites)
@@ -1191,11 +1521,14 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // Enterprise-context mutation routes share one helper that opens the transaction, takes the
   // canonical company lock, and revalidates before handing that transaction back to the handler.
   ['begin_mutation', ['src/company_os/enterprise_context.rs']],
+  // Existing public routes now delegate their unchanged authority sequence.
+  ['issue_principal_token_with_owner_recovery', ['src/company_os/work_package_api.rs']],
+  ['parity_probe_inner', ['src/company_os/model_governance.rs']],
   // Living world: one helper per lane opens the tenant transaction, takes the canonical
   // company lock and revalidates (SCOPE_TOOLS for proposals and calls, the human-approval
   // lane for decisions, rollbacks and retirements) before handing it back to the handler.
-  ['tools_mutation_tx', ['src/company_os/world_http.rs']],
-  ['human_decision_tx', ['src/company_os/world_http.rs']],
+  ['tools_mutation_tx_for_task', ['src/company_os/world_http.rs']],
+  ['human_decision_tx_for_task', ['src/company_os/world_http.rs']],
   ['admit_apply_proposal', ['src/company_os/self_improvement.rs']],
   ['admit_call_tool', ['src/company_os/tool_catalog.rs']],
   ['admit_manual_trigger_delivery', ['src/company_os/trigger_delivery.rs']],
@@ -1204,6 +1537,7 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // `_inner`; the public `admitted_task_company_context` is now a pure wrapper
   // (see REVIEWED_DELEGATING_ADMISSION_WRAPPERS) and reaches no lock itself.
   ['admitted_task_company_context_inner', ['src/company_os/http_worker.rs']],
+  ['claim_executor_elicitation_dispatch_tx', ['src/company_os/execution_controller.rs']],
   // The navigator action family's scope-selecting gate on the caller's transaction:
   // canonical SCOPE_TASKS lock, admission revalidation, then a per-company
   // navigator advisory lock. Its routes still have to be registered
@@ -1327,7 +1661,7 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
   }],
   // World grant routes are in a child module and call this parent-owned
   // transaction constructor. Verify the full human authority proof there.
-  ['human_decision_tx', {
+  ['human_decision_tx_for_task', {
     site: 'src/company_os/world_http.rs',
     params: [/&'a\s+PgPool/],
     body: [
@@ -1339,6 +1673,21 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
       /role_is_owner_or_admin\s*\(/,
       /if let Some\(refusal\)/,
       /return Err\(refusal\)/,
+    ],
+  }],
+  ['tools_mutation_tx_for_task', {
+    site: 'src/company_os/world_http.rs',
+    params: [/&'a\s+ConsoleState/],
+    body: [/begin_tenant_transaction\s*\(/, /lock_mutation_authority_tx\s*\(/, /revalidate_mutation_admission_tx\s*\(/, /Ok\s*\(\s*\(\s*tx\s*,/],
+  }],
+  ['claim_executor_elicitation_dispatch_tx', {
+    site: 'src/company_os/execution_controller.rs',
+    params: [/&sqlx::PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(/, /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/, /HUMAN_APPROVAL_SCOPE/,
+      humanAuthorityProperty, /role_is_owner_or_admin\s*\(/,
+      /record_governed_receipt(?:_returning_id)?_tx\s*\(/, /tx\s*\.\s*commit\s*\(/,
     ],
   }],
   ['admitted_tx', {
@@ -1485,6 +1834,12 @@ for (const [name, expected] of POOL_OWNED_REVALIDATION_HELPERS) {
 // behind a reviewed name), and the delegate must have passed its own check
 // above in this same run.
 const REVIEWED_DELEGATING_ADMISSION_WRAPPERS = new Map([
+  ['tools_mutation_tx', {
+    site: 'src/company_os/world_http.rs', delegate: 'tools_mutation_tx_for_task',
+  }],
+  ['human_decision_tx', {
+    site: 'src/company_os/world_http.rs', delegate: 'human_decision_tx_for_task',
+  }],
   ['review_candidate', {
     site: 'src/company_os/memory_review.rs',
     delegate: 'review_candidate_tx',
@@ -1634,19 +1989,21 @@ for (const row of handlerOwnedRoutes) {
   // Follow same-file request/transaction delegates transitively. Pool helpers
   // are credited separately by their reviewed transaction/lock/revalidation proof.
   const delegates = []
-  const pending = fn ? [fn] : []
-  const seen = new Set([row.handler])
+  const pending = fn ? [{ file: join(root, evidenceFile), fn }] : []
+  const seen = new Set([`${evidenceFile}::${row.handler}`])
   while (pending.length > 0) {
     const caller = pending.pop()
-    for (const match of caller.body.matchAll(/\b([a-z_][A-Za-z0-9_]*)\s*\(/g)) {
-      const name = match[1]
-      const candidate = defs.get(name)
-      if (seen.has(name) || !candidate) continue
+    for (const call of freeFunctionCalls(caller.fn.body)) {
+      const entry = resolveFunction(caller.file, call.expression)
+      if (!entry) continue
+      const name = `${relative(root, entry.file)}::${entry.name}`
+      const candidate = entry.fn
+      if (seen.has(name)) continue
       if (!(/Transaction\s*<'?_?/.test(candidate.params)
         || /\bConsoleState\b/.test(candidate.params))) continue
       seen.add(name)
       delegates.push([name, candidate])
-      pending.push(candidate)
+      pending.push(entry)
     }
   }
   const provides = (evidence) =>
@@ -1655,7 +2012,8 @@ for (const row of handlerOwnedRoutes) {
   const isSafeModeTransition = row.method === 'POST'
     && row.path === '/api/company/companies/:company_id/capability-home/safe-mode'
     && row.handler === 'set_safe_mode'
-  const takesLock = provides('lock_mutation_authority_tx')
+  const takesLock = hasAuthorityLock(fn?.body ?? '')
+    || delegates.some(([, candidate]) => hasAuthorityLock(candidate.body))
     || callsLockingHelper(fn?.body ?? '')
     || delegates.some(([, candidate]) => callsLockingHelper(candidate.body))
     || (isSafeModeTransition && provides('lock_mutation_authority_unchecked_tx'))
@@ -1689,12 +2047,12 @@ for (const row of rows.filter((candidate) => !matchesHandlerOwned(candidate.meth
   // literal search misses: those helpers live in a different file from many of their callers, and
   // some callers reach them through a same-file impl function, so neither the direct check nor
   // the one-level same-file check sees the lock at all.
-  const reaches = fn.body.includes('lock_mutation_authority_tx')
+  const reaches = hasAuthorityLock(fn.body)
     || callsLockingHelper(fn.body)
     || [...defs.entries()].some(([name, candidate]) =>
       name !== row.handler
-      && new RegExp(`\\b${name}\\s*\\(`).test(fn.body)
-      && (candidate.body.includes('lock_mutation_authority_tx')
+      && callNames(fn.body).has(name)
+      && (hasAuthorityLock(candidate.body)
         || callsLockingHelper(candidate.body)))
   if (reaches) {
     classificationErrors.push(
@@ -1731,8 +2089,81 @@ const bypassBody = bypassBlock.slice(0, bypassBlock.indexOf('\n}'))
 // Mirror of `specialized_or_bootstrap_mutation`, written out rather than reassembled from the
 // literals it contains: the suffixes are only meaningful paired with their prefixes, and a naive
 // "ends_with any of these" reading credits every `/reconcile` route in the tree as bypassed.
+// These executor routes already authenticate in their own tenant transaction.
+// Pin the runtime predicate and each live handler proof before crediting the bypass.
+const worldExecutorFile = join(root, 'src/company_os/http_ops/world_repair_admission.rs')
+const worldExecutorDefinitions = functions(sources.get(worldExecutorFile) ?? '', true)
+const worldExecutorPredicate = worldExecutorDefinitions?.get('world_repair_executor_route')
+const worldExecutorUuid = worldExecutorDefinitions?.get('uuid_shape')
+const expectedWorldExecutorLiterals = [
+  '/api/company/companies/', 'world', 'repairs', 'intake', 'world', 'repairs',
+  'publication', 'begin', 'observe', 'reconcile', 'world', 'repairs', 'gates',
+  'observe', 'world', 'repairs', 'claim',
+]
+const predicateLiterals = [...(worldExecutorPredicate?.body ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1])
+const executorPredicateProven = bypassBody.includes('world_repair_executor_route(path)')
+  && JSON.stringify(predicateLiterals) === JSON.stringify(expectedWorldExecutorLiterals)
+  && /parts\.first\(\)\.is_none_or\(\|company\| !uuid_shape\(company\)\)/.test(worldExecutorPredicate?.body ?? '')
+  && (worldExecutorPredicate?.body.match(/uuid_shape\(/g)?.length === 4)
+  && /_\s*=>\s*false/.test(worldExecutorPredicate?.body ?? '')
+  && /value\.len\(\) == 36/.test(worldExecutorUuid?.body ?? '')
+  && /matches!\(index, 8 \| 13 \| 18 \| 23\)/.test(worldExecutorUuid?.body ?? '')
+  && /byte == b'-'/.test(worldExecutorUuid?.body ?? '')
+  && /byte\.is_ascii_hexdigit\(\)/.test(worldExecutorUuid?.body ?? '')
+if (!executorPredicateProven) {
+  classificationErrors.push('world repair executor bypass differs from its reviewed exact UUID/path predicate')
+}
+const worldExecutorBoundaries = classificationDocument.world_repair_executor_boundaries ?? []
+const expectedWorldExecutorPaths = [
+  '/api/company/companies/:company_id/world/repairs/intake',
+  ...['claim', 'gates/observe', 'publication/begin', 'publication/observe', 'publication/reconcile']
+    .map((suffix) => `/api/company/companies/:company_id/world/repairs/:episode_id/${suffix}`),
+]
+if (JSON.stringify(worldExecutorBoundaries.map((entry) => entry.path).sort())
+    !== JSON.stringify([...expectedWorldExecutorPaths].sort())) {
+  classificationErrors.push('world repair executor boundary manifest must name exactly the six reviewed routes')
+}
+const executorDefinitions = defsByFile.get(join(root, 'src/company_os/bead_outbox.rs'))
+const executorCredential = functions(sources.get(join(root, 'src/company_os/bead_outbox.rs')) ?? '', true).get('trusted_executor_for_company')
+const executorAuthentication = executorDefinitions?.get('authenticate_executor_tx')
+const executorAuthorityProven = revalidationHelpers.has('authenticate_executor_tx')
+  && /if !trusted_executor\(headers\)/.test(executorCredential?.body ?? '')
+  && /HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID/.test(executorCredential?.body ?? '')
+  && /== Some\(company_id\)/.test(executorCredential?.body ?? '')
+  && /if !trusted_executor_for_company\(headers, company_id\)/.test(executorAuthentication?.body ?? '')
+  && /require_company_agent_principal_tx\(tx, company_id, headers\)\.await/.test(executorAuthentication?.body ?? '')
+for (const boundary of worldExecutorBoundaries) {
+  const row = rows.find((row) => row.method === 'POST' && row.path === boundary.path)
+  const definitions = defsByFile.get(join(root, boundary.site))
+  const handler = definitions?.get(boundary.handler)
+  const transactionHandler = definitions?.get(boundary.transaction_handler)
+  const delegateProven = boundary.handler === boundary.transaction_handler
+    || new RegExp(`\\b${boundary.transaction_handler}\\s*\\(`).test(handler?.body ?? '')
+  const evidenceProven = (boundary.evidence ?? []).every((evidence) => transactionHandler?.body.includes(evidence))
+  const constructor = boundary.transaction_constructor ? definitions?.get(boundary.transaction_constructor) : null
+  const ownsTransaction = constructor
+    ? transactionHandler?.body.includes(`${boundary.transaction_constructor}(&st, c, &h).await?`)
+      && /begin_tenant_transaction\s*\(/.test(constructor.body)
+      && /authenticate_executor_tx\(&mut tx, c, h\)/.test(constructor.body)
+      && /Ok\(\(tx, actor\)\)/.test(constructor.body)
+    : /begin_tenant_transaction\s*\(/.test(transactionHandler?.body ?? '')
+  const repairAuth = defsByFile.get(join(root, 'src/company_os/world_repairs/publication.rs'))?.get('authenticate_repair_executor_tx')
+  const wrappedAuthProven = /authenticate_executor_tx\(tx, c, h\)\.await/.test(repairAuth?.body ?? '')
+  const authenticates = constructor || (
+    /authenticate_executor_tx\(&mut tx, c, &h\)/.test(transactionHandler?.body ?? '')
+    || (wrappedAuthProven && /authenticate_repair_executor_tx\(\s*&?st, &mut tx, c, &?h\)/.test(transactionHandler?.body ?? ''))
+  )
+  if (!row || row.handler !== boundary.handler || row.handler_file !== boundary.site
+      || !delegateProven || !ownsTransaction || !authenticates || !executorAuthorityProven
+      || !Array.isArray(boundary.evidence) || boundary.evidence.length === 0 || !evidenceProven) {
+    classificationErrors.push(`world repair executor transaction authority is not proven: ${boundary.path}`)
+  }
+}
+const worldRepairExecutorRoute = (path) => executorPredicateProven && expectedWorldExecutorPaths.includes(path)
+
 const guardBypassed = (path) =>
-  !reachesCentralAdmission(path)
+  worldRepairExecutorRoute(path)
+  || !reachesCentralAdmission(path)
   || path === '/api/company/companies'
   // A company with no usable owner/admin credential self-issues its first owner token here,
   // so this lane predates any principal the guard could admit.
@@ -1859,7 +2290,9 @@ const output = {
       (row) => row.central_admission && !row.classification,
     ).length,
     central_lock_guard_only: rows.filter(
-      (row) => row.central_preflight && !row.principal_guard && !allowedException(row),
+      // Reaching middleware is not taking its lock: device/executor lanes bypass it.
+      (row) => row.central_preflight && !guardBypassed(row.path)
+        && !row.principal_guard && !allowedException(row),
     ).length,
     classified_exceptions: classifiedExceptions.length,
     guard_held_across_handler: guardHeldRoutes.length,

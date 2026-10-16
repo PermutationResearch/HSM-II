@@ -423,7 +423,7 @@ fn bounded_ref(value: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn review() -> Value {
         json!({
@@ -521,14 +521,12 @@ mod tests {
             input: None,
         };
         action.validate(&draft).unwrap();
-        assert!(
-            SurfaceInteraction {
-                input: Some("approve".into()),
-                ..action
-            }
-            .validate(&draft)
-            .is_err()
-        );
+        assert!(SurfaceInteraction {
+            input: Some("approve".into()),
+            ..action
+        }
+        .validate(&draft)
+        .is_err());
     }
 
     #[test]

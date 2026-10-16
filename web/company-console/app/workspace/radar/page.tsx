@@ -84,9 +84,14 @@ function factorLabel(value: number): string {
 }
 
 function factorTone(value: number): string {
-  if (value >= 0.8) return "text-amber-700";
-  if (value >= 0.55) return "text-[color:var(--apple-secondary-label)]";
-  return "text-[color:var(--apple-tertiary-label)]";
+  if (value >= 0.8) return "text-money";
+  if (value >= 0.55) return "text-foreground";
+  return "text-muted-foreground";
+}
+
+/** Rank numerals: top 3 amber, the rest muted. Color only, no medals. */
+function rankClass(index: number): string {
+  return index < 3 ? "pc-rank pc-rank--top" : "pc-rank";
 }
 
 function timeLabel(value: string): string {
@@ -113,16 +118,19 @@ function RadarFactors({ factors }: { factors: RankingFactors }) {
     ["Risk", factors.risk],
   ] as const;
   return (
-    <dl className="grid grid-cols-2 gap-x-5 gap-y-2 sm:grid-cols-5">
+    <dl className="grid grid-cols-3 gap-x-5 gap-y-2 sm:grid-cols-5">
       {rows.map(([label, value]) => (
         <div key={label}>
-          <dt className="text-[10px] uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">{label}</dt>
-          <dd className={`mt-0.5 text-[12px] font-medium ${factorTone(value)}`}>{factorLabel(value)}</dd>
+          <dt className="nd-label">{label}</dt>
+          <dd className={`mt-0.5 text-[12px] font-medium leading-[18px] ${factorTone(value)}`}>{factorLabel(value)}</dd>
         </div>
       ))}
     </dl>
   );
 }
+
+/** Leaderboard columns: rank | opportunity | priority | status | actions. */
+const RADAR_GRID = "grid gap-x-4 gap-y-3 grid-cols-[32px_minmax(0,1fr)] lg:grid-cols-[48px_minmax(0,1fr)_88px_140px_176px]";
 
 function OpportunityRow({
   opportunity,
@@ -138,36 +146,41 @@ function OpportunityRow({
   busy: boolean;
 }) {
   return (
-    <li className="border-b border-[color:var(--apple-separator)] py-6 first:border-t first:border-[color:var(--apple-separator)]">
-      <div className="grid gap-5 lg:grid-cols-[44px_minmax(0,1fr)_auto] lg:items-start">
-        <div className="flex size-8 items-center justify-center rounded-full bg-[color:var(--apple-fill-secondary)] font-mono text-[12px] text-[color:var(--apple-secondary-label)]">
-          {String(index + 1).padStart(2, "0")}
+    <li className={`pc-table-row ${RADAR_GRID} items-start py-4`}>
+      <span className={`${rankClass(index)} pt-0.5`}><span className="sr-only">Rank </span>{index + 1}</span>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-mint">{kindLabel(opportunity.kind)}</span>
+          <span className="text-[11px] text-muted-foreground">{opportunity.source.replaceAll("_", " ")}</span>
+          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"><Clock3 className="size-3" aria-hidden />{timeLabel(opportunity.created_at)}</span>
         </div>
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.1em] text-primary">{kindLabel(opportunity.kind)}</span>
-            <span className="text-[10px] text-[color:var(--apple-tertiary-label)]">{opportunity.source.replaceAll("_", " ")}</span>
-            <span className="inline-flex items-center gap-1 text-[10px] text-[color:var(--apple-tertiary-label)]"><Clock3 className="size-3" />{timeLabel(opportunity.created_at)}</span>
-          </div>
-          <h2 className="mt-2 max-w-3xl text-[18px] font-semibold tracking-[-0.02em] text-[color:var(--apple-label)]">{opportunity.title}</h2>
-          <p className="mt-2 max-w-3xl text-[13px] leading-6 text-[color:var(--apple-secondary-label)]">{opportunity.summary}</p>
-          <p className="mt-3 text-[12px] font-medium text-[color:var(--apple-label)]">Next: <span className="font-normal text-[color:var(--apple-secondary-label)]">{opportunity.next_action}</span></p>
-          <div className="mt-5"><RadarFactors factors={opportunity.ranking_factors} /></div>
-          <details className="mt-5 max-w-3xl">
-            <summary className="flex cursor-pointer list-none items-center gap-2 text-[11px] font-medium text-[color:var(--apple-secondary-label)] hover:text-[color:var(--apple-label)]"><Eye className="size-3.5" />Show evidence ({opportunity.evidence_refs.length})</summary>
-            <ul className="mt-3 space-y-1 border-l border-[color:var(--apple-separator-strong)] pl-3 font-mono text-[10px] text-[color:var(--apple-tertiary-label)]">
-              {opportunity.evidence_refs.map((reference) => <li key={reference} className="break-all">{reference}</li>)}
-            </ul>
-          </details>
-        </div>
-        <div className="flex flex-wrap gap-2 lg:max-w-[190px] lg:justify-end">
-          <Button type="button" size="sm" className="h-8 text-[11px]" disabled={busy} onClick={() => onAccept(opportunity)}>
-            <Check className="mr-1.5 size-3.5" />Create governed task
-          </Button>
-          <Button type="button" size="sm" variant="ghost" className="h-8 text-[11px] text-[color:var(--apple-secondary-label)]" disabled={busy} onClick={() => onDismiss(opportunity)}>
-            <X className="mr-1.5 size-3.5" />Dismiss
-          </Button>
-        </div>
+        <h2 className="mt-1.5 max-w-3xl text-[14px] font-semibold leading-5 text-foreground">{opportunity.title}</h2>
+        <p className="mt-1 max-w-3xl text-[12px] leading-[18px] text-muted-foreground">{opportunity.summary}</p>
+        <p className="mt-2 text-[12px] font-medium leading-[18px] text-foreground">Next: <span className="font-normal text-muted-foreground">{opportunity.next_action}</span></p>
+        <div className="mt-3"><RadarFactors factors={opportunity.ranking_factors} /></div>
+        <details className="mt-3 max-w-3xl">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-2 text-[11px] font-medium text-muted-foreground hover:text-foreground"><Eye className="size-3.5" aria-hidden />Show evidence ({opportunity.evidence_refs.length})</summary>
+          <ul className="mt-2 space-y-1 border-l border-border pl-3 font-mono text-[11px] text-muted-foreground">
+            {opportunity.evidence_refs.map((reference) => <li key={reference} className="break-all">{reference}</li>)}
+          </ul>
+        </details>
+      </div>
+      <div className="col-start-2 flex items-center gap-2 lg:col-start-auto lg:block lg:pt-0.5">
+        <span className="nd-label lg:hidden">Priority</span>
+        <span className={`pc-num block text-[12px] leading-[18px] ${index < 3 ? "font-medium text-money" : "text-foreground"}`}>{opportunity.priority}</span>
+      </div>
+      <div className="col-start-2 lg:col-start-auto lg:pt-0.5">
+        <span className={opportunity.requires_human ? "pc-pill pc-pill--warning" : "pc-pill pc-pill--positive"}>
+          {opportunity.requires_human ? "Needs decision" : "Agent-ready"}
+        </span>
+      </div>
+      <div className="col-start-2 flex flex-wrap gap-2 lg:col-start-auto lg:justify-end">
+        <Button type="button" size="sm" disabled={busy} onClick={() => onAccept(opportunity)}>
+          <Check className="size-3.5" aria-hidden />Create governed task
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => onDismiss(opportunity)}>
+          <X className="size-3.5" aria-hidden />Dismiss
+        </Button>
       </div>
     </li>
   );
@@ -219,51 +232,69 @@ export default function OutcomeRadarPage() {
 
   const opportunities = radar.data?.opportunities ?? [];
   return (
-    <div className="mx-auto w-full max-w-[1120px] pb-14">
-      <header className="border-b border-[color:var(--apple-separator)] pb-7 pt-1">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">Decision queue</p>
-          <Button type="button" variant="ghost" size="sm" className="h-8 text-[11px]" disabled={radar.isFetching} onClick={() => void radar.refetch()}>
-            <RefreshCw className={`mr-1.5 size-3.5 ${radar.isFetching ? "animate-spin" : ""}`} />Refresh
-          </Button>
-        </div>
-        <h1 className="mt-3 text-[32px] font-semibold tracking-[-0.04em] text-[color:var(--apple-label)] sm:text-[40px]">What deserves attention next?</h1>
-        <p className="mt-3 max-w-2xl text-[13px] leading-6 text-[color:var(--apple-secondary-label)]">Outcome Radar turns company signals into a short, explainable list of proposed moves. Review the evidence, then create ordinary governed work when the opportunity is real.</p>
-        <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] text-[color:var(--apple-tertiary-label)]">
-          <span>{radar.data?.summary.count ?? "—"} proposals</span>
-          <span className="inline-flex items-center gap-1.5"><CircleAlert className="size-3.5 text-amber-600" />Proposal-only · no external action</span>
-          {radar.data?.generated_at ? <span>Updated {timeLabel(radar.data.generated_at)}</span> : null}
-        </div>
+    <div className="mx-auto w-full max-w-[1440px] space-y-[18px] pb-14">
+      <header className="pt-1">
+        <p className="pc-page-eyebrow">Decision queue</p>
+        <h1 className="pc-page-title mt-2">What deserves attention next?</h1>
+        <p className="pc-page-desc">Outcome Radar turns company signals into a short, explainable list of proposed moves. Review the evidence, then create ordinary governed work when the opportunity is real.</p>
       </header>
 
       {completedTaskId ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[color:var(--apple-separator)] py-4 text-[12px]" role="status">
-          <span className="inline-flex items-center gap-2 text-emerald-700"><Check className="size-4" />Governed task created and Radar decision recorded.</span>
-          <Link href={`/workspace/issues?focus=${encodeURIComponent(completedTaskId)}`} className="inline-flex items-center gap-1 font-medium text-primary hover:underline">Open task <ArrowUpRight className="size-3.5" /></Link>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-positive-soft px-4 py-3 text-[12px]" role="status">
+          <span className="inline-flex items-center gap-2 font-medium text-positive"><Check className="size-4" aria-hidden />Governed task created and Radar decision recorded.</span>
+          <Link href={`/workspace/issues?focus=${encodeURIComponent(completedTaskId)}`} className="inline-flex items-center gap-1 font-medium text-mint hover:underline">Open task <ArrowUpRight className="size-3.5" aria-hidden /></Link>
         </div>
       ) : null}
-      {actionError ? <p className="border-b border-red-200 bg-red-50 px-3 py-3 text-[12px] leading-5 text-red-700" role="alert">{actionError}</p> : null}
-      {radar.isLoading ? <p className="py-10 text-[13px] text-[color:var(--apple-secondary-label)]">Reading company signals…</p> : null}
-      {radar.error ? <p className="py-10 text-[13px] text-red-700" role="alert">{radar.error instanceof Error ? radar.error.message : "Outcome Radar failed to load."}</p> : null}
-      {!radar.isLoading && !radar.error && opportunities.length === 0 ? (
-        <section className="border-b border-[color:var(--apple-separator)] py-14">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-emerald-700">Clear for now</p>
-          <h2 className="mt-2 text-[22px] font-semibold tracking-[-0.03em] text-[color:var(--apple-label)]">No unresolved opportunities.</h2>
-          <p className="mt-2 max-w-xl text-[13px] leading-6 text-[color:var(--apple-secondary-label)]">New anomalies, quality warnings, intelligence signals, and unlinked goals will appear here when the company has something worth deciding.</p>
-        </section>
-      ) : null}
-      <ol aria-label="Ranked company opportunities">
-        {opportunities.map((opportunity, index) => (
-          <OpportunityRow
-            key={opportunity.id}
-            opportunity={opportunity}
-            index={index}
-            busy={decision.isPending}
-            onAccept={(item) => decision.mutate({ opportunity: item, action: "accept" })}
-            onDismiss={(item) => decision.mutate({ opportunity: item, action: "dismiss" })}
-          />
-        ))}
-      </ol>
+      {actionError ? <p className="rounded-lg border border-[color:var(--negative-line)] bg-negative-soft px-4 py-3 text-[12px] leading-5 text-negative" role="alert">{actionError}</p> : null}
+
+      <section className="pc-panel pc-leaderboard overflow-hidden" aria-labelledby="radar-board-title">
+        <div className="pc-card-head">
+          <div className="min-w-0">
+            <h2 id="radar-board-title" className="pc-card-title">Ranked next moves</h2>
+            <p className="pc-card-meta mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-mono tabular-nums">{radar.data?.summary.count ?? "—"} proposals</span>
+              <span className="inline-flex items-center gap-1"><CircleAlert className="size-3 text-money" aria-hidden />Proposal-only · no external action</span>
+              {radar.data?.generated_at ? <span>Updated {timeLabel(radar.data.generated_at)}</span> : null}
+            </p>
+          </div>
+          <Button type="button" variant="ghost" size="sm" disabled={radar.isFetching} onClick={() => void radar.refetch()}>
+            <RefreshCw className={`size-3.5 ${radar.isFetching ? "animate-spin" : ""}`} aria-hidden />Refresh
+          </Button>
+        </div>
+
+        {opportunities.length > 0 ? (
+          <div className={`pc-table-header hidden lg:grid ${RADAR_GRID}`} aria-hidden>
+            <span>#</span>
+            <span>Opportunity</span>
+            <span className="text-right">Priority</span>
+            <span>Status</span>
+            <span className="text-right">Decision</span>
+          </div>
+        ) : null}
+
+        {radar.isLoading ? <p className="px-4 py-10 text-[13px] text-muted-foreground">Reading company signals…</p> : null}
+        {radar.error ? <p className="px-4 py-10 text-[13px] text-negative" role="alert">{radar.error instanceof Error ? radar.error.message : "Outcome Radar failed to load."}</p> : null}
+        {!radar.isLoading && !radar.error && opportunities.length === 0 ? (
+          <div className="px-4 py-10 text-center">
+            <span className="pc-pill pc-pill--positive">Clear for now</span>
+            <h3 className="mt-3 text-[14px] font-semibold text-foreground">No unresolved opportunities.</h3>
+            <p className="mx-auto mt-1 max-w-xl text-[12px] leading-[18px] text-muted-foreground">New anomalies, quality warnings, intelligence signals, and unlinked goals will appear here when the company has something worth deciding.</p>
+          </div>
+        ) : null}
+        <ol aria-label="Ranked company opportunities" className="[&>li:last-child]:border-b-0">
+          {opportunities.map((opportunity, index) => (
+            <OpportunityRow
+              key={opportunity.id}
+              opportunity={opportunity}
+              index={index}
+              busy={decision.isPending}
+              onAccept={(item) => decision.mutate({ opportunity: item, action: "accept" })}
+              onDismiss={(item) => decision.mutate({ opportunity: item, action: "dismiss" })}
+            />
+          ))}
+        </ol>
+      </section>
+      <p className="text-[12px] leading-[18px] text-muted-foreground">Ranked by the five factors (impact, urgency, and confidence raise a move; effort and risk lower it), then by priority. Refreshes every 30 seconds; nothing here acts until you create a governed task.</p>
     </div>
   );
 }

@@ -9,7 +9,7 @@ catch real defects and stay fast enough that no one bypasses them.
 | When | Entry point | Checks | Typical time |
 | --- | --- | --- | --- |
 | `git commit` | `.githooks/pre-commit` → `scripts/check-before-commit.sh` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint | ~1–2 s warm |
-| `git push` | `.githooks/pre-push` → `scripts/check-before-push.sh` | the same hooks over every file the branch changed vs `origin/main`, gitleaks over the branch's commits, an offline replay of recorded tool trajectories against `eval-packs/golden/`, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1–2 s, up to ~25 s with typechecks |
+| `git push` | `.githooks/pre-push` → `scripts/check-before-push.sh`, once per pushed commit | the same hooks over every file the pushed branch changed vs `origin/main`, gitleaks over the branch's commits, an offline replay of recorded tool trajectories against `eval-packs/golden/`, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1–2 s, up to ~25 s with typechecks |
 | opt-in | `HSM_PRE_PUSH_RUST=1 git push` or `check-before-push.sh --rust` | `cargo check --lib`, only if no other Rust build is running and `/` has 4 GiB free | minutes |
 
 Nothing at commit time compiles Rust or rewrites files. The Clippy complexity
@@ -31,12 +31,20 @@ brew install gitleaks
 ```
 
 ```bash
-git config core.hooksPath .githooks
+bash scripts/install-git-hook-dispatch.sh
 ```
 
 ```bash
 npm --prefix web/company-console ci
 ```
+
+The installer copies one dispatcher into the git common dir and points
+`core.hooksPath` at it, so every worktree runs it. It runs the branch's own
+`.githooks/<hook>`, except a pre-commit from before this gate: that one cold-built
+Clippy, could not block, and pushed agents to `--no-verify`. On such a branch the
+commit goes through with a message to merge `origin/main`. Check the install with
+`bash scripts/install-git-hook-dispatch.sh --check`; `--uninstall` restores
+`.githooks`.
 
 Do not run `pre-commit install`. It refuses while `core.hooksPath` is set, and
 `.githooks/pre-commit` already calls pre-commit. The first commit downloads the
@@ -68,6 +76,19 @@ The same, plus a Rust compile:
 bash scripts/check-before-push.sh --rust
 ```
 
+`git push` checks each commit it pushes, not this checkout's `HEAD`. Pushing a
+branch that is not checked out here (`git push origin other-branch` from the
+shared checkout) runs that branch's own checks in a temporary worktree of it,
+which borrows this checkout's `node_modules` for typechecks. Before this, such a
+push was judged by whatever branch the checkout had out. To check another
+branch the same way by hand:
+
+```bash
+HSM_PUSH_COMMIT=other-branch bash scripts/check-before-push.sh
+```
+
+`bash scripts/hooks/pre-push.test.sh` is the regression for this.
+
 Use `scripts/check-before-commit.sh` rather than calling pre-commit directly.
 It handles two hazards of this shared checkout:
 
@@ -89,7 +110,9 @@ gitleaks dir scripts/check-before-push.sh --redact --no-banner
 ## Fixing failures
 
 - **rustfmt**: format only the reported file. `rustfmt path.rs` also rewrites
-  every child module. The hook prints the exact one-file command.
+  every child module. The hook checks HEAD's copy: if HEAD was clean or the
+  file is new it prints the one-file command; if HEAD was already unformatted
+  it tells you to format only your own hunks.
 - **oxlint / ruff / shellcheck**: fix the reported line. Ruff runs only
   pyflakes rules (`F`), so failures are undefined names, unused variables and
   bad imports, not style.

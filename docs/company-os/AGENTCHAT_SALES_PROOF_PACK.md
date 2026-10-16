@@ -139,7 +139,7 @@ Current implementation: `web_interface/index.html` section `#sales-proof`.
 | Risky actions pause | `web/company-console/app/workspace/approvals/page.tsx`, task human-gate APIs | `company-os-e2e-smoke.sh`, inbox route checks | `/workspace/approvals` |
 | Results carry evidence | `web/company-console/app/components/console/VerifiedRunTimeline.tsx`, `web/company-console/app/lib/verified-task-run.ts` | `web/company-console/scripts/verified-task-run-contract.test.mjs` | `/workspace/runs` |
 | Voice can become reviewed work | `web/company-console/app/components/workspace/VoiceToVerifiedTaskPanel.tsx`, `config/FREEFLOW_COMPANY_OS.md` | `web/company-console/scripts/voice-to-verified-task-contract.test.mjs` | `/workspace/voice` |
-| Reputation changes control | `src/company_os/reputation.rs`, `web/company-console/app/api/sentinel/reputation/[[...path]]` | reputation product-surface tests | Agent cards, Beads triage, Sentinel panels |
+| Agent evidence supports review | `src/company_os/reputation_v1.rs`, `web/company-console/app/api/sentinel/reputation/[[...path]]` | typed reputation contract tests; live acceptance still required | Agent cards, Beads triage, Sentinel panels; observation by default, existing human approval policy when enabled |
 | Market readiness is measurable | `scripts/company-os-market-readiness.sh`, `scripts/company-os-browser-smoke.mjs` | `runs/market-readiness/*/report.md` | report artifact |
 
 ## Business Panel Synthesis

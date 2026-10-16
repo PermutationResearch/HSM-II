@@ -53,7 +53,7 @@ test("real Console components stream and recover inside a network-isolated ifram
     await page.goto(`http://127.0.0.1:${server.address().port}/openui-fixture`);
     const frame = page.frameLocator('iframe[title="Agent-generated visual"]');
     await frame.getByRole("heading", { name: "Quarterly revenue" }).waitFor();
-    assert.equal(await frame.locator("svg").count(), 1);
+    assert.equal(await frame.getByRole("listitem", { name: /^Q[12]: / }).count(), 2, "each bar renders as a labeled row");
     assert.equal(await frame.getByText("$120k", { exact: true }).count(), 1);
     await frame.getByText("View chart data").click();
     assert.equal(await frame.getByRole("columnheader", { name: "Value" }).count(), 1);
@@ -77,6 +77,31 @@ test("real Console components stream and recover inside a network-isolated ifram
     await page.getByText("Update calculator caption", { exact: true }).click();
     await frame.getByText("Illustrative monthly price updated", { exact: true }).waitFor();
     assert.equal(await slider.inputValue(), "9", "streamed updates must preserve the seat choice");
+    await page.getByText("Route explorer", { exact: true }).evaluate(button => button.click());
+    await frame.getByRole("heading", { name: "City walk" }).waitFor();
+    await frame.getByRole("button", { name: "Show Museum" }).click();
+    await frame.getByRole("button", { name: "Add to route" }).click();
+    await frame.getByText("2 of 2 stops in your route").waitFor();
+    await frame.getByRole('button',{name:'Outside'}).click();
+    await frame.getByRole('heading',{name:'Park'}).waitFor({timeout:3000});
+    await frame.getByRole('button',{name:'All',exact:true}).click();
+    await page.getByText("Update route caption", { exact: true }).evaluate(button => button.click());
+    await frame.getByText("Updated coordinate overview; connections are illustrative, not directions").waitFor();
+    assert.equal(await frame.getByText("2 of 2 stops in your route").count(), 1, "route edit was lost on a streamed update");
+    await page.getByText("Formula tool", { exact: true }).evaluate(button => button.click());
+    await frame.getByRole("heading", { name: "Split a bill" }).waitFor();
+    await frame.getByText("$20.00").waitFor();
+    const bill = frame.getByRole("slider", { name: /Bill/ });
+    await bill.focus();
+    await bill.press("ArrowRight");
+    await frame.getByText("$20.25").waitFor();
+    await page.getByText("3D explainer", { exact: true }).evaluate(button => button.click());
+    await frame.getByRole("heading", { name: "Axes" }).waitFor();
+    const originalX = await frame.locator("svg line").getAttribute("x2");
+    const yaw = frame.getByRole("slider", { name: /Yaw/ });
+    await yaw.focus();
+    await yaw.press("ArrowRight");
+    assert.notEqual(await frame.locator("svg line").getAttribute("x2"), originalX, "3D view did not rotate");
     const isolation = await page.frames()[1].evaluate(() => {
       let denied = false;
       try { void parent.document.body; } catch { denied = true; }
@@ -148,7 +173,7 @@ test("actual Zeron host document renders the same OpenUI fixture in its nested s
     await page.setContent(document);
     const frame = page.frameLocator("iframe#visualization");
     await frame.getByRole("heading", { name: "Quarterly revenue" }).waitFor();
-    assert.equal(await frame.locator("svg").count(), 1);
+    assert.equal(await frame.getByRole("listitem", { name: /^Q[12]: / }).count(), 2, "each bar renders as a labeled row");
     assert.equal(await frame.getByText("$120k", { exact: true }).count(), 1);
     assert.equal(await frame.getByText("</script><script>parent.postMessage", { exact: false }).count(), 1);
     await page.waitForFunction(() => document.title.startsWith("zeron-visual-height:"));
@@ -165,5 +190,34 @@ test("actual Zeron host document renders the same OpenUI fixture in its nested s
     assert.deepEqual(finishedRequests, []);
     assert.deepEqual(errors, []);
     await page.screenshot({ path: "/private/tmp/company-os-openui-native.png", fullPage: true });
+  } finally { await browser.close(); }
+});
+
+test("actual Zeron compiled host runs map, calculator and 3D controls offline", { timeout: 30000, skip: !process.env.COMPANY_OS_OPENUI_INTERACTIVE_NATIVE_DOCUMENT }, async () => {
+  const document = await readFile(process.env.COMPANY_OS_OPENUI_INTERACTIVE_NATIVE_DOCUMENT, 'utf8');
+  const source = await readFile(path.resolve(root, '../../integrations/company-os-openui/fixtures/interactive.openui'), 'utf8');
+  const compiled = await compileVisual(source);
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({viewport:{width:800,height:900}});
+    const external = [];
+    page.on('request', request => external.push(request.url()));
+    await page.setContent(document);
+    await page.waitForFunction(() => 'zeronOpenUIUpdate' in window && document.title.startsWith('zeron:openui:'));
+    await page.evaluate(data => window.zeronOpenUIUpdate(data), {type:'company-os:openui-compiled',document:compiled,state:{},canSubmit:false});
+    const frame = page.frameLocator('iframe#visualization');
+    await frame.getByRole('heading',{name:'City walk'}).waitFor();
+    await frame.getByRole('button',{name:'Show Museum'}).click();
+    await frame.getByRole('button',{name:'Add to route'}).click();
+    await frame.getByText('2 of 2 stops in your route').waitFor();
+    await frame.getByText('$20.00').waitFor();
+    const bill = frame.getByRole('slider',{name:/Bill/});
+    await bill.focus(); await bill.press('ArrowRight');
+    await frame.getByText('$20.25').waitFor();
+    const x = await frame.locator('svg[role="img"] line').getAttribute('x2');
+    const yaw = frame.getByRole('slider',{name:/Yaw/});
+    await yaw.focus(); await yaw.press('ArrowRight');
+    assert.notEqual(await frame.locator('svg[role="img"] line').getAttribute('x2'),x);
+    assert.deepEqual(external, []);
   } finally { await browser.close(); }
 });

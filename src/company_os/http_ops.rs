@@ -1214,6 +1214,9 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/companies/*/runtime-policy/versions/*/rollback",
     "api/company/companies/*/context-map-proposals/*/verify",
     "api/company/companies/*/extensions/effects/approval/finish",
+    // Answering a pending executor elicitation resumes an agent run on a
+    // person's behalf; an agent or CLI session holding tasks scope must not.
+    "api/company/companies/*/agent-runs/*/interactions/*/respond",
     // Living world: accepting a definition, moving a head back, retiring one.
     "api/company/companies/*/world/definitions/*/decision",
     "api/company/companies/*/world/heads/*/rollback",
@@ -1584,6 +1587,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // Surface publication revalidates SCOPE_TASKS with its revision/event DML
     // under the same company authority lock.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
+    // OpenUI delegates writes to the same transaction-owning Surface handlers.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/openui"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces/compact"),
     MutationRoutePattern::method_template("PUT", "/api/company/companies/*/surfaces/*"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces/*/events"),
@@ -2506,6 +2511,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // The tool-call approval decision: SCOPE_TOOLS lock and revalidation, then
     // the decision and its governed receipt, in one transaction.
     MutationRoutePattern::template("/api/company/companies/*/tool-call-approvals/decision"),
+    // An executor elicitation response: the human-approval lock and
+    // revalidation, the run row lock, a one-shot dispatch claim and its receipt
+    // commit before the executor call; settlement appends a second receipt.
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/interactions/*/respond"),
     // Resilience policy approvals are owner-only and revalidate the human
     // membership on the same policy transaction as the decision receipt.
     MutationRoutePattern::method_template(
@@ -2696,7 +2705,6 @@ pub(crate) fn handler_owns_admission(method: &str, path: &str) -> bool {
 /// A route that starts writing therefore breaks the gate before it can silently lose
 /// serialization.
 const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
-    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/interactions/*/respond"),
     MutationRoutePattern::exact("/api/company/connectors/openapi/import"),
     MutationRoutePattern::exact("/api/company/external-adapter/diagnose"),
     MutationRoutePattern::template("/api/company/companies/*/admission-control/policy/preview"),
@@ -3229,14 +3237,30 @@ pub(crate) async fn require_company_mutation_admission(
     mut request: Request,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    if let Some(context) = super::run_capability_actions::validate_bound_mcp_request(
+    let bound = super::run_capability_actions::validate_bound_mcp_request(
         &state,
         request.headers(),
+        request.method(),
         request.uri().path(),
     )
-    .await?
-    {
-        request.extensions_mut().insert(context);
+    .await;
+    match bound {
+        Ok(Some(context)) => {
+            request.extensions_mut().insert(context);
+        }
+        Ok(None) => {}
+        Err(refusal) => {
+            super::run_capability_actions::record_bound_mcp_refusal(
+                &state,
+                request.headers(),
+                request.method(),
+                request.uri().path(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
     }
     if is_company_mutation(request.method(), request.uri().path()) {
         require_company_api_transport(request.headers(), request.uri().path()).map_err(
@@ -9315,6 +9339,21 @@ mod centralized_mutation_admission_tests {
 
         assert_eq!(mutation_scope(path), SCOPE_POLICY);
         assert!(handler_owns_admission("POST", path));
+    }
+
+    /// Before this lane, the route fell to `/agent-runs` → SCOPE_TASKS, which CLI
+    /// sessions and task agents hold, and was released as non-mutating.
+    #[test]
+    fn executor_elicitation_responses_use_the_human_approval_lane() {
+        let path = "/api/company/companies/11111111-1111-1111-1111-111111111111/agent-runs/22222222-2222-4222-8222-222222222222/interactions/exec-a/respond";
+
+        assert_eq!(mutation_scope(path), HUMAN_APPROVAL_SCOPE);
+        assert!(handler_owns_admission("POST", path));
+        assert!(!route_performs_no_mutation("POST", path));
+        assert!(!member_may_decide(path));
+        // A resume token spelling another route's suffix cannot widen the lane.
+        let decoy = "/api/company/companies/11111111-1111-1111-1111-111111111111/agent-runs/22222222-2222-4222-8222-222222222222/interactions/exec-a/respond/extra";
+        assert!(!human_approval_mutation_path(decoy));
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GOVERNANCE_DOC, type PiAgent, type WorldSweep } from "../src/agent.ts";
 import { pump, type Summarize } from "../src/optchat/compactor.ts";
 import { DEFAULT_MEMORY_CONFIG, type MemoryConfig, OptChatMemory, partCount, partStart, type WorldEvent, worldEventText } from "../src/optchat/memory.ts";
-import { agentStub, call, COMPANY_ID, FakeCompanyOs, GRANT, RUN_ID, scriptModels } from "./helpers.ts";
+import { agentStub, BASE_GRANT, call, COMPANY_ID, FakeCompanyOs, GRANT, RUN_ID, scriptModels } from "./helpers.ts";
 
 let fake: FakeCompanyOs;
 beforeEach(() => {
@@ -199,7 +199,7 @@ describe("world tools", () => {
     expect(waiting.text).toMatch(/requires a human approval .*That call did not execute; earlier completed calls retain their receipts/);
     fake.mcpDecision = "deny";
     const denied = await turnCalling(stub, name, "world_propose", { source: "(defn f)", examples: [] });
-    expect(denied.text).toBe("Company OS refused company_os_world_propose: outside the signed tool ceiling. That call did not execute; earlier completed calls retain their receipts.");
+    expect(denied.text).toBe("Company OS refused company_os_world_propose: refused by company policy. That call did not execute; earlier completed calls retain their receipts.");
     expect(fake.requests.every((request) => request.path.endsWith("/authorize"))).toBe(true);
     expect(fake.settled).toEqual([]);
 
@@ -296,7 +296,9 @@ describe("OptChat world messages", () => {
         next = partStart(part) + partCount(part);
       }
       expect(next).toBe(12);
-      expect(memory.render()).toContain("6+1|s(world: invoice-total call failed: divisi)");
+      // Batching may merge message 6 into an older line; its leaf summary stays one zoom away.
+      expect(memory.render()).toContain("world: invoice-t");
+      expect(memory.zoom(6, 2)).toContain("6+1|s(world: invoice-total call failed: divisi)");
       expect(memory.zoom(3, 1)).toContain("world: invoice-total call failed: division by zero in step 3");
 
       const count = memory.count();
@@ -446,6 +448,17 @@ describe("world steward", () => {
     expect(await sweep(stub)).toMatchObject({ status: "error", reason: expect.stringContaining("HTTP 503") });
     fake.worldEventsStatus = 200;
     expect(await sweep(stub)).toMatchObject({ status: "done", projected: 1, enqueued: 0 });
+  });
+
+  it("never rings the approval doorbell when the bound grant cannot read the world", async () => {
+    const agent = agentStub();
+    fake.grant = BASE_GRANT;
+    await call(agent.stub, "bindRun", agent.name, BASE_GRANT);
+    await enable(agent.stub, agent.name);
+    fake.requests.length = 0;
+    expect(await sweep(agent.stub)).toMatchObject({ status: "refused", reason: expect.stringContaining("company_os:tools"), projected: 0 });
+    expect(fake.requests.filter((request) => request.path.endsWith("/authorize"))).toEqual([]);
+    expect(fake.pendingApprovals()).toEqual([]);
   });
 
   it("does no observation after disable or when Company OS refuses authority", async () => {

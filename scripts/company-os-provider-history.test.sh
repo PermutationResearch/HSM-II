@@ -17,6 +17,7 @@ chmod 700 "$TEST_TMP/home/protected"
 chmod 600 "$TEST_TMP/home/protected/cli-refresh.json"
 printf '%s\n' '{"tokens":{"access_token":"e30.eyJleHAiOjQwMDAwMDAwMDB9.sig","refresh_token":"private-refresh","account_id":"00000000-0000-4000-8000-000000000003"}}' >"$TEST_TMP/home/.codex/auth.json"
 printf '%s\n' 'OPENROUTER_API_KEY=private-provider-secret' >"$TEST_TMP/provider.env"
+chmod 600 "$TEST_TMP/provider.env"
 printf '%s\n' 'export default function adapter() {}' >"$TEST_TMP/pi-mcp-adapter/index.ts"
 ln -s "$NODE" "$TEST_TMP/bin/node"
 cat >"$TEST_TMP/bin/adapter" <<'PY'

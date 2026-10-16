@@ -15,19 +15,28 @@ const INTERFACES: readonly { kind: InterfaceFilter; label: string; heading: stri
   { kind: "SDK", label: "SDK", heading: "Featured SDKs" },
   { kind: "CLI", label: "CLI", heading: "Featured CLI tools" },
   { kind: "WebSocket", label: "Streams", heading: "Featured streams" },
+  { kind: "gRPC", label: "gRPC", heading: "Streaming infrastructure" },
+  { kind: "Skill", label: "Skills", heading: "Development skills" },
+  { kind: "Monitoring", label: "Monitoring", heading: "Monitoring stacks" },
+  { kind: "Application", label: "Apps", heading: "Reference applications" },
+  { kind: "Directory", label: "Directories", heading: "Ecosystem directories" },
 ];
 
 const STATUS_DESCRIPTION = {
   "Repo-backed": "A gateway or venue path exists in this repository. Configuration may still be needed.",
   "Official interface": "The provider documents this interface. A Company OS adapter is not implied.",
-  "Community project": "An independent MCP server with an upstream source. Review its code, credentials and permissions before use.",
+  "Community project": "An independent project with an upstream source. Review its code, credentials and permissions before use.",
   Researched: "Repository research describes the interface; a direct adapter is not implemented.",
 } satisfies Record<FinancialConnector["availability"], string>;
 
 const PAGE_SIZE = 12;
 
+function hasInterface(connector: FinancialConnector, kind: InterfaceFilter) {
+  return kind === "All" || (connector.interfaces ?? [connector.kind]).includes(kind);
+}
+
 function matches(connector: FinancialConnector, query: string) {
-  return [connector.name, connector.category, connector.kind, connector.access, connector.description, ...connector.tags]
+  return [connector.name, connector.category, connector.kind, connector.access, connector.description, connector.setup, connector.agentUse, ...(connector.interfaces ?? []), ...(connector.capabilities ?? []), ...connector.tags]
     .join(" ").toLowerCase().includes(query);
 }
 
@@ -46,7 +55,7 @@ export function FinancialExplore() {
   const normalizedQuery = query.trim().toLowerCase();
 
   const filtered = useMemo(() => FINANCIAL_CONNECTORS.filter((connector) =>
-    (kind === "All" || connector.kind === kind) &&
+    hasInterface(connector, kind) &&
     (category === "All" || connector.category === category) &&
     matches(connector, normalizedQuery),
   ), [kind, category, normalizedQuery]);
@@ -88,13 +97,19 @@ export function FinancialExplore() {
         <span className={styles.description}>{connector.description}</span>
         <span className={styles.cardFoot}>
           <span className={`${styles.badge} ${connector.availability === "Repo-backed" ? styles.badgeRepo : connector.availability === "Researched" ? styles.badgeResearch : connector.availability === "Community project" ? styles.badgeCommunity : styles.badgeOfficial}`}>{connector.availability}</span>
-          <span className={styles.kindTag}>{connector.kind}</span>
+          <span className={styles.kindTag}>{connector.kind}{connector.maintenance === "Archived" ? " · Archived" : ""}</span>
         </span>
       </button>
       {expanded && <div id={`${connector.id}-details`} className={styles.cardDetails}>
         <p className={styles.statusDescription}>{STATUS_DESCRIPTION[connector.availability]}</p>
         <div className={styles.detailFacts}><span><small>INTERFACE</small>{connector.kind}</span><span><small>ACCESS</small>{connector.access}</span></div>
-        <div className={styles.detailText}><h4>Agent path</h4><p>{connector.agentUse}</p><h4>Setup</h4><p>{connector.setup}</p></div>
+        <div className={styles.detailText}><h4>Agent path</h4><p>{connector.agentUse}</p><h4>Setup</h4><p>{connector.setup}</p>
+          {connector.interfaces && <><h4>Interfaces</h4><p>{connector.interfaces.join(" · ")}</p></>}
+          {connector.endpoint && <><h4>Endpoint</h4><p><code>{connector.endpoint}</code></p></>}
+          {connector.installCommand && <><h4>Install command</h4><p><code>{connector.installCommand}</code></p></>}
+          {connector.authentication && <><h4>Authentication</h4><p>{connector.authentication}</p></>}
+          {connector.capabilities && <><h4>Capabilities</h4><p>{connector.capabilities.join(" · ")}</p></>}
+          {connector.reviewedAt && <p>Source reviewed: {connector.reviewedAt}. Live connection not tested.</p>}</div>
         <div className={styles.detailLinks}><a href={connector.documentation} target="_blank" rel="noopener noreferrer">Documentation <ArrowUpRight size={16} /></a>{repositoryUrl && repositoryUrl !== connector.documentation && <a href={repositoryUrl} target="_blank" rel="noopener noreferrer">Repo source <ArrowUpRight size={16} /></a>}</div>
       </div>}
     </article>;
@@ -111,7 +126,7 @@ export function FinancialExplore() {
       <div className={styles.controls}>
         <div className={styles.tabs} role="group" aria-label="Filter by interface">
           {INTERFACES.map((item) => {
-            const count = item.kind === "All" ? FINANCIAL_CONNECTORS.length : FINANCIAL_CONNECTORS.filter((entry) => entry.kind === item.kind).length;
+            const count = item.kind === "All" ? FINANCIAL_CONNECTORS.length : FINANCIAL_CONNECTORS.filter((entry) => hasInterface(entry, item.kind)).length;
             return <button type="button" key={item.kind} className={`${styles.tab} ${kind === item.kind ? styles.tabActive : ""}`} onClick={() => chooseKind(item.kind)} aria-pressed={kind === item.kind}>{item.label}<span>{count}</span></button>;
           })}
         </div>

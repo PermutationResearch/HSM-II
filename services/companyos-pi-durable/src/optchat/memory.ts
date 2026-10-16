@@ -7,6 +7,10 @@
 // first, and is kept under a byte budget by merging the most "due" adjacent
 // pair into its (already built) parent. Nothing is ever deleted: a merged part
 // can always be zoomed back into its children, down to the verbatim message.
+//
+// Ranking, batching and byte counting follow the reference port
+// (services/companyos-durable/memory-core.mjs) and are checked against
+// docs/company-os/optchat.v1.conformance.json.
 
 export const OPTCHAT_ALGORITHM = "optchat-binary-v1";
 export const UNBUILT_PLACEHOLDER = "(not summarized yet: zoom it)";
@@ -92,11 +96,42 @@ export function partCount(part: Part): number {
   return 2 ** part.level;
 }
 
+/** Newlines shown as spaces, so a line stays one line. */
 function flat(text: string): string {
-  return text.replace(/\s*\n\s*/g, " ");
+  return text.replace(/\r?\n/g, " ");
 }
 
-type ViewPart = Part & { size: number; built: boolean };
+const CHAT_WRAPPER_BYTES = utf8Bytes("<chat>\n</chat>");
+
+/** Bytes of one rendered view line, `${start}+${n}|${flat(text)}` and its newline. */
+function lineBytes(part: Part, text: string): number {
+  return utf8Bytes(`${partStart(part)}+${partCount(part)}|${flat(text)}\n`);
+}
+
+/**
+ * Index of the most due adjacent sibling pair in `parts` whose parent
+ * `isBuilt(level, idx)` reports built, or -1. A pair is due by the age of its
+ * LAST message, (T - last) / 2^l; equal pairs go to the oldest.
+ */
+export function mostDuePair(parts: readonly Part[], total: number, isBuilt: (level: number, idx: number) => boolean): number {
+  let best = -1;
+  let bestDue = -Infinity;
+  for (let k = 0; k + 1 < parts.length; k++) {
+    const a = parts[k]!;
+    const b = parts[k + 1]!;
+    if (a.level !== b.level || a.idx % 2 !== 0 || b.idx !== a.idx + 1 || !isBuilt(a.level + 1, a.idx / 2)) continue;
+    const last = (a.idx + 2) * 2 ** a.level - 1;
+    const due = (total - last) / 2 ** a.level;
+    if (due > bestDue) {
+      bestDue = due;
+      best = k;
+    }
+  }
+  return best;
+}
+
+/** `line` is the part's rendered line bytes; an unbuilt part renders the placeholder. */
+type ViewPart = Part & { line: number; built: boolean };
 
 /**
  * Schema. Triggers make the history tables append-only inside the database, so
@@ -147,6 +182,12 @@ BEGIN SELECT RAISE(ABORT, 'optchat tree nodes are immutable'); END;
 CREATE TABLE IF NOT EXISTS optchat_view (
   start_i INTEGER PRIMARY KEY,
   level INTEGER NOT NULL
+);
+
+-- The active batch target of the view (key 'view_target'), absent between batches.
+CREATE TABLE IF NOT EXISTS optchat_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS optchat_failures (
@@ -341,7 +382,8 @@ export class OptChatMemory {
       .exec<{ i: number }>("SELECT i FROM optchat_messages WHERE source_key = ?", sourceKey)
       .toArray()[0];
     if (existing) return { i: Number(existing.i), duplicate: true };
-    const body = kind === "echo" ? capText(text, this.config.cap) : text;
+    // The contract caps every kind, not only tool results.
+    const body = capText(text, this.config.cap);
     const i = this.count();
     const line = `${kind}: ${body}`;
     this.sql.exec(
@@ -355,12 +397,14 @@ export class OptChatMemory {
     );
     const view = this.loadView();
     this.sql.exec("INSERT INTO optchat_view (start_i, level) VALUES (?, 0)", i);
-    view.push({ level: 0, idx: i, size: utf8Bytes(UNBUILT_PLACEHOLDER), built: false });
+    view.push({ level: 0, idx: i, line: lineBytes({ level: 0, idx: i }, UNBUILT_PLACEHOLDER), built: false });
+    // An active batch keeps merging as lines append; a new one waits for the leaf.
+    this.fit();
     // A short message is its own level-0 line, verbatim, with no model call.
     if (utf8Bytes(line) <= this.config.node) {
       this.insertNode(0, i, line, { free: true, tries: 0, digest: "" });
+      this.fit();
     }
-    this.fit();
     return { i, duplicate: false };
   }
 
@@ -420,7 +464,7 @@ export class OptChatMemory {
     const part = this.loadView().find((candidate) => candidate.level === level && candidate.idx === idx);
     if (part) {
       part.built = true;
-      part.size = utf8Bytes(text);
+      part.line = lineBytes(part, text);
     }
   }
 
@@ -440,21 +484,17 @@ export class OptChatMemory {
   private loadView(): ViewPart[] {
     if (this.parts) return this.parts;
     const rows = this.sql
-      .exec<{ start_i: number; level: number; size: number | null }>(
-        `SELECT v.start_i, v.level, n.size FROM optchat_view v
+      .exec<{ start_i: number; level: number; text: string | null }>(
+        `SELECT v.start_i, v.level, n.text FROM optchat_view v
          LEFT JOIN optchat_nodes n ON n.level = v.level AND n.idx = v.start_i / (1 << v.level)
          ORDER BY v.start_i`,
       )
       .toArray();
     this.parts = rows.map((row) => {
       const level = Number(row.level);
-      const built = row.size !== null;
-      return {
-        level,
-        idx: Number(row.start_i) / 2 ** level,
-        built,
-        size: built ? Number(row.size) : utf8Bytes(UNBUILT_PLACEHOLDER),
-      };
+      const part = { level, idx: Number(row.start_i) / 2 ** level };
+      const built = row.text !== null;
+      return { ...part, built, line: lineBytes(part, built ? row.text! : UNBUILT_PLACEHOLDER) };
     });
     return this.parts;
   }
@@ -464,8 +504,21 @@ export class OptChatMemory {
     return this.loadView().map(({ level, idx }) => ({ level, idx }));
   }
 
+  /** Bytes of the rendered `<chat>` block: every `id+n|line` with its newline, plus the wrapper. */
   viewBytes(): number {
-    return this.loadView().reduce((total, part) => total + part.size, 0);
+    return this.loadView().reduce((total, part) => total + part.line, CHAT_WRAPPER_BYTES);
+  }
+
+  /** The active batch target, or undefined between batches. */
+  viewTarget(): number | undefined {
+    const row = this.sql.exec<{ value: string }>("SELECT value FROM optchat_meta WHERE key = 'view_target'").toArray()[0];
+    const value = row ? Number(row.value) : undefined;
+    return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+
+  private setViewTarget(target: number | undefined): void {
+    if (target === undefined) this.sql.exec("DELETE FROM optchat_meta WHERE key = 'view_target'");
+    else this.sql.exec("INSERT INTO optchat_meta (key, value) VALUES ('view_target', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", String(target));
   }
 
   /** True when every line of the view is a built summary. */
@@ -474,38 +527,36 @@ export class OptChatMemory {
   }
 
   /**
-   * Merge the most due adjacent pair whose parent is built until the view fits.
-   * Parts are only ever appended at the end or merged: never split.
+   * Batch reduction (the sawtooth): once the rendered view passes the budget
+   * and every line is built, merge the most due built pairs until it is at
+   * most half the budget. A batch that runs out of built parents stays active
+   * (persisted) and resumes after the next build or append; one with no
+   * sibling pair left ends. Between batches lines only append, so the view's
+   * prefix stays byte-identical. Parts are never split.
    */
   private fit(): void {
     const parts = this.loadView();
     const total = this.count();
-    let size = parts.reduce((sum, part) => sum + part.size, 0);
-    while (size > this.config.view) {
-      let best = -1;
-      let bestDue = -Infinity;
-      let bestParent: NodeRecord | undefined;
-      for (let k = 0; k + 1 < parts.length; k++) {
-        const a = parts[k]!;
-        const b = parts[k + 1]!;
-        if (a.level !== b.level || a.idx % 2 !== 0 || b.idx !== a.idx + 1) continue;
-        const parent = this.node(a.level + 1, a.idx / 2);
-        if (!parent) continue;
-        const due = (total - partStart(a)) / 2 ** (a.level + 2);
-        if (due > bestDue) {
-          bestDue = due;
-          best = k;
-          bestParent = parent;
-        }
-      }
-      if (best < 0 || !bestParent) break;
+    let target = this.viewTarget();
+    const before = target;
+    let bytes = this.viewBytes();
+    // A placeholder is not the line's size: start a batch only once every line is built.
+    if (target === undefined && bytes > this.config.view && parts.every((part) => part.built)) target = this.config.view / 2;
+    while (target !== undefined && bytes > target) {
+      const best = mostDuePair(parts, total, (level, idx) => this.built(level, idx));
+      if (best < 0) break; // resume once a parent is built
       const a = parts[best]!;
       const b = parts[best + 1]!;
+      const parent = { level: a.level + 1, idx: a.idx / 2 };
       this.sql.exec("DELETE FROM optchat_view WHERE start_i IN (?, ?)", partStart(a), partStart(b));
-      this.sql.exec("INSERT INTO optchat_view (start_i, level) VALUES (?, ?)", partStart(a), a.level + 1);
-      parts.splice(best, 2, { level: a.level + 1, idx: a.idx / 2, built: true, size: bestParent.size });
-      size += bestParent.size - a.size - b.size;
+      this.sql.exec("INSERT INTO optchat_view (start_i, level) VALUES (?, ?)", partStart(a), parent.level);
+      const merged = { ...parent, built: true, line: lineBytes(parent, this.node(parent.level, parent.idx)!.text) };
+      parts.splice(best, 2, merged);
+      bytes += merged.line - a.line - b.line;
     }
+    const active = target !== undefined && bytes > target && mostDuePair(parts, total, () => true) >= 0;
+    const after = active ? target : undefined;
+    if (after !== before) this.setViewTarget(after);
   }
 
   /** First message whose view line is not yet built, or T when the view is settled. */
@@ -518,10 +569,10 @@ export class OptChatMemory {
     return this.node(part.level, part.idx)?.text ?? UNBUILT_PLACEHOLDER;
   }
 
-  /** Render parts as `id+n|text` lines inside `<chat>` tags. */
+  /** Render parts as `id+n|text` lines inside `<chat>` tags; viewBytes() is its exact size. */
   render(parts: readonly Part[] = this.view()): string {
-    const lines = parts.map((part) => `${partStart(part)}+${partCount(part)}|${flat(this.lineText(part))}`);
-    return `<chat>\n${lines.join("\n")}\n</chat>`;
+    const lines = parts.map((part) => `${partStart(part)}+${partCount(part)}|${flat(this.lineText(part))}\n`);
+    return `<chat>\n${lines.join("")}</chat>`;
   }
 
   /** Open line id+n into its two halves; n = 1 gives the message whole. */

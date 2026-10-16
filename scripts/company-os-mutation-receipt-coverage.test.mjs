@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import test from 'node:test'
-import { resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const script = resolve(root, 'scripts/company-os-mutation-receipt-coverage.mjs')
@@ -83,19 +84,22 @@ test('non-atomic external routes are explicit and carry an authenticated intent 
     readFileSync(resolve(root, 'config/company-os-mutation-receipt-baseline.json'), 'utf8'),
   )
   const external = baseline.known_non_atomic_receipt_routes_current
-  assert.equal(external.length, 4)
+  assert.equal(external.length, 5)
 
   const result = run()
-  for (const path of [
-    '/api/company/companies/:company_id/dialogue/sessions/:session_id/fork',
-    '/api/company/companies/:company_id/dialogue/sessions/:session_id/ingest',
-    '/api/company/companies/:company_id/dialogue/sessions/:session_id/rewind',
-    '/api/company/companies/:company_id/agent-runs/:run_id/workflow-frames/:frame_id/successor/prepare',
+  const intentReceipt = /record_(dialogue_intent|successor_preparation_request)_tx/
+  for (const [path, receiptVia] of [
+    ['/api/company/companies/:company_id/dialogue/sessions/:session_id/fork', intentReceipt],
+    ['/api/company/companies/:company_id/dialogue/sessions/:session_id/ingest', intentReceipt],
+    ['/api/company/companies/:company_id/dialogue/sessions/:session_id/rewind', intentReceipt],
+    ['/api/company/companies/:company_id/agent-runs/:run_id/workflow-frames/:frame_id/successor/prepare', intentReceipt],
+    // The elicitation claim receipt commits before the executor call.
+    ['/api/company/companies/:company_id/agent-runs/:run_id/interactions/:resume_token/respond', /claim_executor_elicitation_dispatch_tx/],
   ]) {
     const route = result.routes.find((row) => row.path === path)
     assert.ok(route, `route missing from receipt inventory: ${path}`)
     assert.equal(route.carries_receipt, true)
-    assert.match(route.receipt_via, /record_(dialogue_intent|successor_preparation_request)_tx/)
+    assert.match(route.receipt_via, receiptVia)
   }
 })
 
@@ -141,4 +145,48 @@ test('a handler name shared by several modules is analysed in its registering fi
   // same-named `bind_successor`.
   assert.equal(frame.receipt_via, 'bind_successor')
   assert.deepEqual(run('--summary').unresolved_handlers, [])
+})
+
+
+test('candidate publication receipt is required by the public coverage gate', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'hsm-candidate-receipt-gate-'))
+  try {
+    for (const path of [
+      'scripts/company-os-mutation-auth-inventory.mjs',
+      'scripts/company-os-mutation-receipt-coverage.mjs',
+      'config/company-os-mutation-auth-classifications.json',
+      'config/company-os-mutation-receipt-baseline.json',
+      'crates/company-os-api/src/http.rs', 'migrations', 'src/console/mod.rs', 'src/company_os',
+    ]) {
+      const target = join(fixture, path)
+      mkdirSync(dirname(target), { recursive: true })
+      cpSync(join(root, path), target, { recursive: true })
+    }
+    const inspect = () => JSON.parse(execFileSync(process.execPath,
+      [join(fixture, 'scripts/company-os-mutation-receipt-coverage.mjs')],
+      { cwd: fixture, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
+    const path = '/api/company/companies/:company_id/world/repairs/:episode_id/candidate'
+    const candidate = (inventory) => inventory.routes.find((row) => row.path === path)
+    assert.equal(candidate(inspect())?.carries_receipt, true, 'the fixed candidate must carry its own receipt')
+    const sourcePath = join(fixture, 'src/company_os/world_repairs/verification.rs')
+    const source = readFileSync(sourcePath, 'utf8')
+    const withoutReceipt = source.replace(
+      /    super::super::super::tool_catalog::record_governed_receipt_tx\([\s\S]*?"world_repair_candidate_bound"[\s\S]*?    \.await\?;/,
+      '')
+    assert.notEqual(withoutReceipt, source, 'receipt removal must apply to the public candidate handler')
+    writeFileSync(sourcePath, withoutReceipt)
+    const unreceipted = inspect()
+    assert.equal(candidate(unreceipted)?.carries_receipt, false, 'a removed receipt must be detected')
+    assert.equal(unreceipted.summary.missing_receipt, 1)
+    assert.ok(unreceipted.ratchet_errors.some((error) => error.includes(path)))
+    const refusal = spawnSync(process.execPath,
+      [join(fixture, 'scripts/company-os-mutation-receipt-coverage.mjs'), '--check', '--summary'],
+      { cwd: fixture, encoding: 'utf8' })
+    assert.equal(refusal.status, 1, 'the public --check gate must reject the removed receipt')
+    writeFileSync(sourcePath, source)
+    const restored = inspect()
+    assert.equal(candidate(restored)?.carries_receipt, true, 'restoring the fix restores coverage')
+    assert.equal(restored.summary.missing_receipt, 0)
+    assert.deepEqual(restored.ratchet_errors, [])
+  } finally { rmSync(fixture, { recursive: true, force: true }) }
 })

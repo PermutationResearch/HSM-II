@@ -51,7 +51,7 @@ test("the no-project state always offers clear create, choose, and join actions"
 
 test("invitation destination survives operator sign-in without allowing an external redirect", () => {
   const context = read("app/context/WorkspaceContext.tsx");
-  const login = read("app/operator-login/page.tsx");
+  const login = read("app/operator-login/OperatorLoginForm.tsx");
 
   assert.match(context, /operator-login\?next=/);
   assert.match(login, /candidate\.startsWith\(["']\/workspace\/["']\)/);

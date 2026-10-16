@@ -41,7 +41,9 @@ COMPANYOS_SESSION=release-review COMPANYOS_HTTP_TOKEN="$LOCAL_CHAT_TOKEN" node s
 Set `LOCAL_CHAT_TOKEN` to a private token of at least 16 characters. The service
 binds only to `127.0.0.1`, on `COMPANYOS_HTTP_PORT` (default 8787). All routes require
 `Authorization: Bearer <token>`. `GET /status` returns runtime status, `GET /view`
-returns the memory view, and `POST /chat` accepts
+returns the memory view, `GET /memory/tree` returns `{ tree, openui }` (a read-only
+snapshot of the summary tree's view lines and a `MemoryTree` visual built from it;
+see `memory-tree-visual.mjs`; no model call), and `POST /chat` accepts
 `{"content":"your message","requestId":"stable-client-request-id"}`. The response
 contains the durable submission status and final `text`. Reusing a request ID
 recovers the original submission, including after restarting the process; do not

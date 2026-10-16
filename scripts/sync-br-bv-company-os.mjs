@@ -5,14 +5,18 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  fsyncSync,
   lstatSync,
   openSync,
   readFileSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, isAbsolute, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
@@ -168,14 +172,114 @@ export async function readStableBeadsEpoch({
   throw new Error(`canonical Beads epoch changed during ${maxAttempts} observation attempts`)
 }
 
-function readBinding() {
-  if (!existsSync(bindingPath)) return {}
-  const out = {}
-  for (const line of readFileSync(bindingPath, 'utf8').split(/\r?\n/)) {
-    const match = line.match(/^([A-Z0-9_]+)=([A-Za-z0-9._-]*)$/)
-    if (match) out[match[1]] = match[2]
+function bindingSnapshot(path, allowMissing = false) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  } catch (error) {
+    if (allowMissing && error.code === 'ENOENT') return null
+    throw new Error('binding is unavailable or unsafe')
   }
-  return out
+  try {
+    const metadata = fstatSync(fd)
+    if (!metadata.isFile() || metadata.size > 64 * 1024 || metadata.mode & 0o077
+      || (process.getuid && metadata.uid !== process.getuid())) throw new Error('binding must be a private owned regular file')
+    const raw = readFileSync(fd, 'utf8'), values = {}
+    for (const line of raw.split(/\r?\n/)) {
+      const match = line.match(/^([A-Z0-9_]+)=([A-Za-z0-9._-]*)(?:[ \t]+#.*)?$/)
+      if (!match && /^(HSM_COMPANY_ID|HSM_PRINCIPAL_TOKEN|HSM_BEADS_OUTBOX_EXECUTOR_TOKEN)=/.test(line)) {
+        throw new Error('binding authority fields require unquoted safe values')
+      }
+      if (!match) continue
+      if (Object.hasOwn(values, match[1]) && ['HSM_COMPANY_ID', 'HSM_PRINCIPAL_TOKEN', 'HSM_BEADS_OUTBOX_EXECUTOR_TOKEN'].includes(match[1])) {
+        throw new Error('binding contains an ambiguous authority field')
+      }
+      values[match[1]] = match[2]
+    }
+    return { raw, values, ino: metadata.ino, dev: metadata.dev, mode: metadata.mode & 0o777 }
+  } finally { closeSync(fd) }
+}
+
+function readBinding() {
+  return bindingSnapshot(bindingPath, true)?.values ?? {}
+}
+
+export async function checkOrRefreshBinding({
+  mode = 'check', selectedBindingPath = bindingPath, expectedWorkspace = workspaceRoot,
+  selectedCompanyId = '', selectedPrincipalToken = '', selectedTransportBearer = transportBearer,
+  apiBase = base, fetchImpl = fetch,
+} = {}) {
+  if (!['check', 'refresh'].includes(mode)) throw new Error('binding mode must be check or refresh')
+  const result = { schema: 'hsm.company_os.beads_binding_check.v1', status: 'failed',
+    transport: 'unverified', principal: 'unverified', workspace: 'unverified', refreshed: false,
+    claim_boundary: 'Transport, principal identity and workspace only; executor heartbeat/claim/close admission is unverified.' }
+  const fail = (check, code, httpStatus) => ({ ...result, check, code, ...(httpStatus ? { http_status: httpStatus } : {}) })
+  let release, staging
+  try {
+    if (mode === 'refresh') {
+      try { release = acquireSyncProcessLock(projectionSyncLockPath(selectedBindingPath)) }
+      catch { return fail('binding', 'binding_locked') }
+    }
+    let snapshot
+    try { snapshot = bindingSnapshot(selectedBindingPath) }
+    catch { return fail('binding', 'unsafe_or_unavailable_binding') }
+    const id = selectedCompanyId || snapshot.values.HSM_COMPANY_ID
+    const token = selectedPrincipalToken || snapshot.values.HSM_PRINCIPAL_TOKEN
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id ?? '') || id !== snapshot.values.HSM_COMPANY_ID) {
+      return fail('binding', 'company_selection_mismatch')
+    }
+    if (!token || !/^[A-Za-z0-9._-]+$/.test(token)) return fail('principal', 'principal_credential_required')
+    if (!selectedTransportBearer || /\s/.test(selectedTransportBearer)) return fail('transport', 'transport_credential_required')
+    const transportHeaders = { accept: 'application/json', authorization: `Bearer ${selectedTransportBearer}` }
+    const headers = { ...transportHeaders,
+      'x-hsm-principal-token': token, 'x-hsm-principal-company-id': id }
+    const get = async (path, check, selectedHeaders = headers) => {
+      try {
+        const response = await fetchImpl(`${apiBase.replace(/\/$/, '')}${path}`, {
+          method: 'GET', headers: selectedHeaders, redirect: 'error', signal: AbortSignal.timeout(15_000),
+        })
+        if (!response.ok) return { failure: fail(check, 'credential_or_api_rejected', response.status) }
+        return { value: await response.json() }
+      } catch { return { failure: fail(check, 'request_unavailable') } }
+    }
+    const health = await get('/api/company/health', 'transport', transportHeaders)
+    if (health.failure) return health.failure
+    result.transport = 'verified'
+    const session = await get(`/api/company/companies/${id}/work-packages/principal-session`, 'principal')
+    if (session.failure) return session.failure
+    if (session.value?.ok !== true || session.value.company_id !== id || typeof session.value.principal !== 'string' || !session.value.principal.trim()) {
+      return fail('principal', 'principal_session_mismatch')
+    }
+    result.principal = 'verified'
+    const envelope = await get(`/api/company/companies/${id}`, 'workspace')
+    if (envelope.failure) return envelope.failure
+    const company = envelope.value?.company ?? envelope.value
+    if (company?.id !== id || typeof company.hsmii_home !== 'string' || !isAbsolute(company.hsmii_home)
+      || resolve(company.hsmii_home) !== resolve(expectedWorkspace)) return fail('workspace', 'company_workspace_mismatch')
+    result.workspace = 'verified'
+    if (mode === 'refresh') {
+      const updated = /^HSM_PRINCIPAL_TOKEN=/m.test(snapshot.raw)
+        ? snapshot.raw.replace(/^(HSM_PRINCIPAL_TOKEN=)[A-Za-z0-9._-]*/m, (_match, prefix) => `${prefix}${token}`)
+        : `${snapshot.raw}${snapshot.raw.endsWith('\n') ? '' : '\n'}HSM_PRINCIPAL_TOKEN=${token}\n`
+      staging = `${selectedBindingPath}.${randomUUID()}.tmp`
+      const fd = openSync(staging, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, snapshot.mode)
+      try { writeFileSync(fd, updated); fsyncSync(fd) } finally { closeSync(fd) }
+      chmodSync(staging, snapshot.mode)
+      let current
+      try { current = bindingSnapshot(selectedBindingPath) } catch { return fail('binding', 'binding_changed') }
+      if (current.raw !== snapshot.raw || current.ino !== snapshot.ino || current.dev !== snapshot.dev || current.mode !== snapshot.mode) {
+        return fail('binding', 'binding_changed')
+      }
+      renameSync(staging, selectedBindingPath)
+      staging = null
+      result.refreshed = true
+    }
+    return { ...result, status: 'verified' }
+  } catch { return fail('binding', 'local_refresh_failed') }
+  finally {
+    if (staging) { try { unlinkSync(staging) } catch { /* Preserve the binding on cleanup failure. */ } }
+    release?.()
+  }
 }
 
 let binding = readBinding()
@@ -225,6 +329,7 @@ async function request(path, { method = 'GET', body, evidence = false } = {}) {
   const response = await fetch(`${base}${path}`, {
     method,
     headers,
+    redirect: 'error',
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   })
@@ -232,7 +337,7 @@ async function request(path, { method = 'GET', body, evidence = false } = {}) {
   let value = null
   try { value = text ? JSON.parse(text) : null } catch { value = { error: text } }
   if (!response.ok) {
-    throw new Error(`${method} ${path} returned HTTP ${response.status}: ${value?.error ?? text}`)
+    throw new Error(`${method} ${path} returned HTTP ${response.status}`)
   }
   return value
 }
@@ -785,10 +890,13 @@ async function syncOnce() {
 }
 
 function parseCliOptions(argv) {
-  const options = { watch: false, intervalMs: null, iterations: null }
+  const options = { watch: false, intervalMs: null, iterations: null, bindingMode: null }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
-    if (argument === '--watch') {
+    if (argument === '--check-binding' || argument === '--refresh-binding') {
+      if (options.bindingMode) throw new Error('choose only one binding maintenance mode')
+      options.bindingMode = argument === '--check-binding' ? 'check' : 'refresh'
+    } else if (argument === '--watch') {
       options.watch = true
     } else if (argument === '--interval-ms') {
       options.intervalMs = Number(argv[index += 1])
@@ -802,6 +910,9 @@ function parseCliOptions(argv) {
       throw new Error(`unknown argument: ${argument}`)
     }
   }
+  if (options.bindingMode && (options.watch || options.intervalMs !== null || options.iterations !== null)) {
+    throw new Error('binding maintenance cannot run with synchronization or watch options')
+  }
   if (options.watch && options.intervalMs === null) {
     throw new Error('--watch requires --interval-ms')
   }
@@ -814,6 +925,12 @@ function parseCliOptions(argv) {
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : ''
 if (invokedPath === fileURLToPath(import.meta.url)) {
   const options = parseCliOptions(process.argv.slice(2))
+  if (options.bindingMode) {
+    const result = await checkOrRefreshBinding({ mode: options.bindingMode,
+      selectedCompanyId: companyId, selectedPrincipalToken: principalToken })
+    process.stdout.write(`${JSON.stringify(result)}\n`)
+    process.exit(result.status === 'verified' ? 0 : 1)
+  }
   const lockPath = projectionSyncLockPath(bindingPath)
   const releaseLock = acquireSyncProcessLock(lockPath)
   try {

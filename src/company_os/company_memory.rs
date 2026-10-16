@@ -286,8 +286,13 @@ async fn fetch_memory_rows_ordered(
     }
     // Tenant isolation must not depend solely on the id set handed in by the
     // caller (e.g. hybrid_search_memory_debug); scope this read to the company too.
+    // Search results serve `redacted_body` in place of `body` once ingestion has
+    // set `contains_pii`, the same projection unified search uses; `list_memory`'s
+    // fallback queries below do the same.
     sqlx::query_as::<_, CompanyMemoryRow>(
-        r#"SELECT e.id, e.company_id, e.scope, e.company_agent_id, e.title, e.body, e.tags, e.source,
+        r#"SELECT e.id, e.company_id, e.scope, e.company_agent_id, e.title,
+                  CASE WHEN e.contains_pii THEN coalesce(e.redacted_body, '') ELSE e.body END AS body,
+                  e.tags, e.source,
                   e.summary_l0, e.summary_l1, e.kind, e.created_at::text, e.updated_at::text,
                   e.written_by, e.writer_model, e.run_id
            FROM company_memory_entries e
@@ -459,7 +464,9 @@ async fn list_memory(
 
     let surface_full = matches!(search_options.surface, RetrievalSurface::Full);
     let fallback_sql = if surface_full {
-        r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
+        r#"SELECT id, company_id, scope, company_agent_id, title,
+                  CASE WHEN contains_pii THEN coalesce(redacted_body, '') ELSE body END AS body,
+                  tags, source,
                   summary_l0, summary_l1, kind, created_at::text, updated_at::text,
                   written_by, writer_model, run_id
            FROM company_memory_entries
@@ -508,7 +515,9 @@ async fn list_memory(
              updated_at DESC
            LIMIT 200"#
     } else {
-        r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
+        r#"SELECT id, company_id, scope, company_agent_id, title,
+                  CASE WHEN contains_pii THEN coalesce(redacted_body, '') ELSE body END AS body,
+                  tags, source,
                   summary_l0, summary_l1, kind, created_at::text, updated_at::text,
                   written_by, writer_model, run_id
            FROM company_memory_entries
@@ -3049,3 +3058,7 @@ mod entity_key_tests {
 #[cfg(test)]
 #[path = "memory_capture_removal_tests.rs"]
 mod memory_capture_removal_tests;
+
+#[cfg(test)]
+#[path = "memory_search_pii_tests.rs"]
+mod memory_search_pii_tests;

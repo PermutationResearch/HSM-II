@@ -183,6 +183,7 @@ mod eval_packs;
 mod event_provenance;
 pub mod fleet_telemetry;
 mod improvement_episodes_http;
+
 // One test per escalation-emitting site, calling the same named seams the
 // production paths call (bead hsm-doctrine-escalation-envelope-66ki).
 #[cfg(test)]
@@ -284,6 +285,7 @@ pub mod news_feed;
 pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 mod outcome_quality;
+mod outside_agents;
 pub(crate) mod pack_registry;
 mod policy_rules;
 pub(crate) mod process_instances;
@@ -359,6 +361,7 @@ pub mod signing_broker;
 mod snapshot_service;
 mod spend;
 pub(crate) mod spend_identity;
+pub mod spend_projection;
 pub(crate) mod sql_read_policy;
 pub mod state_first_runtime;
 pub mod step_events;

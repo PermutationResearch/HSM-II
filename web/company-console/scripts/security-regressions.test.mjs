@@ -36,7 +36,7 @@ test("unrelated upstream proxies never receive browser credentials", () => {
 test("production operator authentication has a same-origin HttpOnly session flow", () => {
   const auth = read("app/lib/auth.ts");
   const session = read("app/api/operator-session/route.ts");
-  const login = read("app/operator-login/page.tsx");
+  const login = read("app/operator-login/OperatorLoginForm.tsx");
 
   assert.match(auth, /verifyOperatorCandidate/);
   assert.match(session, /sameOrigin/);

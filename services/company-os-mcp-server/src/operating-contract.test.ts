@@ -54,6 +54,10 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /If no commissioned company exists/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_get_document_profile/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /\/workspace\/crm/);
+  // Both application kernels are named, with the human decision the world requires.
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_world_propose/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /You can never accept a definition/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /share no state, grants or approvals/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /instead of building or installing a separate CRM application/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /never accept, dismiss, or mark them won or lost on a person's behalf/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Never infer either confirmation/);

@@ -12,6 +12,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::host_model_binding::HostModelBinding;
+pub use super::spend_projection::ProjectedUsage;
+use super::spend_projection::{
+    self, ModelPrice, PriceSource, PricedRung, SpendDecision, SpendHeadroom,
+};
 
 #[derive(Clone)]
 pub struct ActiveLlmGateway {
@@ -449,9 +453,16 @@ async fn release_provider_capacity(
 
 /// Charge the provider attempt and acquire its cross-process capacity lease in
 /// one transaction before the external request crosses the network boundary.
+///
+/// `usage` is the call's projected token volume. Besides refusing once
+/// recorded spend has reached a ceiling, the call is refused when recorded
+/// plus projected spend would cross one (see [`super::spend_projection`]).
+/// This check never substitutes a model; callers that may step down ask
+/// [`plan_active_spend_step_down`] first.
 pub async fn acquire_active_provider_capacity(
     provider: &str,
     model: &str,
+    usage: ProjectedUsage,
 ) -> Result<Option<ActiveProviderCapacityLease>, String> {
     let Some(gateway) = peek_active() else {
         return Ok(None);
@@ -465,8 +476,9 @@ pub async fn acquire_active_provider_capacity(
     // Company-wide kill switch and daily/monthly spend caps are re-checked on
     // every provider call, not only when the run entered its gateway scope.
     // Refusal (with its receipt) commits before returning.
+    let window = read_company_spend_window_tx(&mut tx, gateway.company_id).await?;
     if let Some(message) =
-        enforce_company_spend_caps_tx(&mut tx, gateway.company_id, gateway.run_id).await?
+        refuse_company_spend_tx(&mut tx, gateway.company_id, gateway.run_id, &window).await?
     {
         if let Err(error) = tx.commit().await {
             tracing::warn!(target: "hsm_llm_gateway", %error, "company spend refusal commit failed; refusal stands");
@@ -477,16 +489,16 @@ pub async fn acquire_active_provider_capacity(
     // for every run of the tree: a child over the tree's ceiling is refused
     // even when its own sealed per-run budget has room. The refusal is a
     // durable system receipt on the run before this transaction commits.
-    if let Some(verdict) = company_os_core::guardrail_contract::check_run_tree_spend_tx(
+    let tree = company_os_core::guardrail_contract::check_run_tree_spend_tx(
         &mut tx,
         gateway.company_id,
         gateway.run_id,
     )
     .await
-    .map_err(|error| format!("run tree spend check failed: {error}"))?
-    {
+    .map_err(|error| format!("run tree spend check failed: {error}"))?;
+    if let Some(verdict) = tree.as_ref() {
         if verdict.refused {
-            record_tree_spend_refusal_tx(&mut tx, gateway.company_id, gateway.run_id, &verdict)
+            record_tree_spend_refusal_tx(&mut tx, gateway.company_id, gateway.run_id, verdict)
                 .await
                 .map_err(|error| format!("run tree spend refusal receipt failed: {error}"))?;
             tx.commit().await.map_err(|error| error.to_string())?;
@@ -496,6 +508,24 @@ pub async fn acquire_active_provider_capacity(
                 verdict.root_run_id, verdict.spent_micros, verdict.ceiling_micros
             ));
         }
+    }
+    if let Some(message) = enforce_projected_spend_tx(
+        &mut tx,
+        gateway.company_id,
+        gateway.run_id,
+        &window,
+        tree.as_ref(),
+        spend_projection::run_cap_from_env(),
+        provider,
+        model,
+        usage,
+    )
+    .await?
+    {
+        if let Err(error) = tx.commit().await {
+            tracing::warn!(target: "hsm_llm_gateway", %error, "projected spend refusal commit failed; refusal stands");
+        }
+        return Err(message);
     }
     company_os_core::guardrail_contract::charge_run_budget_tx(
         &mut tx,
@@ -901,11 +931,34 @@ fn company_spend_refusal(
 /// caller commits (the receipt is evidence, not control flow) and returns it.
 /// Gateway cost rows are written after a call completes, so concurrent
 /// in-flight calls are not counted until they are recorded.
+///
+/// Capacity acquisition composes the same two steps itself so it can reuse
+/// the window for the projected check; this pair is the tested seam.
+#[cfg(test)]
 async fn enforce_company_spend_caps_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
     run_id: Uuid,
 ) -> Result<Option<String>, String> {
+    let window = read_company_spend_window_tx(tx, company_id).await?;
+    refuse_company_spend_tx(tx, company_id, run_id, &window).await
+}
+
+/// Recorded company spend against its effective caps, read under the
+/// company budget advisory lock.
+#[derive(Clone, Copy, Debug)]
+struct CompanySpendWindow {
+    kill_switch: bool,
+    /// `(spent, cap)` in USD for the current UTC day.
+    day: (f64, f64),
+    /// `(spent, cap)` in USD for the current UTC month.
+    month: (f64, f64),
+}
+
+async fn read_company_spend_window_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+) -> Result<CompanySpendWindow, String> {
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('hsm.company-budget.v1'),hashtext($1::text))",
     )
@@ -930,11 +983,20 @@ async fn enforce_company_spend_caps_tx(
                 .map_err(|error| format!("company monthly spend check failed: {error}"))?,
         )
     };
-    let Some(refusal) = company_spend_refusal(
-        policy.llm_kill_switch,
-        (spent_day, daily_cap),
-        (spent_month, monthly_cap),
-    ) else {
+    Ok(CompanySpendWindow {
+        kill_switch: policy.llm_kill_switch,
+        day: (spent_day, daily_cap),
+        month: (spent_month, monthly_cap),
+    })
+}
+
+async fn refuse_company_spend_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    window: &CompanySpendWindow,
+) -> Result<Option<String>, String> {
+    let Some(refusal) = company_spend_refusal(window.kill_switch, window.day, window.month) else {
         return Ok(None);
     };
     let message = refusal.message();
@@ -979,6 +1041,304 @@ async fn record_company_spend_refusal_tx(
     })))
     .fetch_one(&mut **tx)
     .await
+}
+
+/// Remaining room under every ceiling that applies to this run's next call.
+/// `run_cap` is the opt-in per-run ceiling
+/// ([`spend_projection::RUN_PROJECTED_CAP_ENV`]); its spend is the run's
+/// recorded `llm_gateway_events` cost. Gateway cost rows land after a call
+/// completes, so calls still in flight are not yet counted.
+async fn spend_headroom_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    window: &CompanySpendWindow,
+    tree: Option<&company_os_core::guardrail_contract::TreeSpendVerdict>,
+    run_cap: Option<f64>,
+) -> Result<SpendHeadroom, String> {
+    let run = match run_cap {
+        Some(cap) => {
+            let spent: f64 = sqlx::query_scalar(
+                r#"SELECT COALESCE(SUM(cost_usd), 0)::float8 FROM llm_gateway_events
+                   WHERE company_id = $1 AND run_id = $2"#,
+            )
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| format!("run spend check failed: {error}"))?;
+            Some((spent, cap))
+        }
+        None => None,
+    };
+    Ok(SpendHeadroom {
+        company_day: Some(window.day),
+        company_month: Some(window.month),
+        run_tree: tree.map(|verdict| {
+            (
+                verdict.spent_micros as f64 / 1_000_000.0,
+                verdict.ceiling_micros as f64 / 1_000_000.0,
+            )
+        }),
+        run,
+    })
+}
+
+fn is_local_provider(provider: &str) -> bool {
+    matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "ollama" | "local"
+    )
+}
+
+/// Price one model for projection: a local provider is free, then the
+/// `model_pricing` row, then the global output price. `None` when nothing
+/// prices the model; scope entry already refuses paid work in that state, so
+/// the per-call projection is skipped rather than guessed.
+async fn resolve_model_price_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    provider: &str,
+    model: &str,
+) -> Result<Option<ModelPrice>, String> {
+    if is_local_provider(provider) {
+        return Ok(Some(ModelPrice::LOCAL));
+    }
+    let row: Option<(f64, f64)> = sqlx::query_as(
+        r#"SELECT input_cost_per_mtok::float8, output_cost_per_mtok::float8
+           FROM model_pricing WHERE model_id = $1"#,
+    )
+    .bind(spend_projection::pricing_key(model))
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| format!("model price lookup failed: {error}"))?;
+    if let Some((input, output)) = row {
+        return Ok(Some(ModelPrice {
+            input_usd_per_mtok: input,
+            output_usd_per_mtok: output,
+            source: PriceSource::ModelPricing,
+        }));
+    }
+    Ok(super::spend::configured_output_price_per_1k_usd()
+        .map(ModelPrice::from_global_output_price_per_1k))
+}
+
+/// The transport a ladder rung runs on, inferred the same way the company
+/// fallback binding infers it.
+fn rung_provider(model: &str) -> Option<String> {
+    HostModelBinding::company_adopted_fallback(model)
+        .ok()
+        .map(|binding| binding.provider)
+}
+
+/// Per-call projected admission inside the provider-attempt transaction,
+/// after the recorded-spend checks have admitted the call. Refuses when the
+/// call's projected cost exceeds the tightest remaining headroom, writing a
+/// `company_llm_budget.refused` receipt with a `projected_*` reason code.
+/// Never substitutes a model.
+#[allow(clippy::too_many_arguments)]
+async fn enforce_projected_spend_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    window: &CompanySpendWindow,
+    tree: Option<&company_os_core::guardrail_contract::TreeSpendVerdict>,
+    run_cap: Option<f64>,
+    provider: &str,
+    model: &str,
+    usage: ProjectedUsage,
+) -> Result<Option<String>, String> {
+    let Some(price) = resolve_model_price_tx(tx, provider, model).await? else {
+        return Ok(None);
+    };
+    let headroom = spend_headroom_tx(tx, company_id, run_id, window, tree, run_cap).await?;
+    let SpendDecision::Refuse {
+        projected_usd,
+        limit,
+        remaining_usd,
+    } = spend_projection::decide(model, price, usage, &headroom, &[], false)
+    else {
+        return Ok(None);
+    };
+    let message = SpendDecision::refusal_message(model, projected_usd, limit, remaining_usd);
+    // As with the cap refusal, a lost receipt does not admit the call.
+    if let Err(error) = sqlx::query(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, 'system', $2, 'agent_run', $3, $4, 'warning', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(COMPANY_SPEND_REFUSED_ACTION)
+    .bind(run_id.to_string())
+    .bind(sqlx::types::Json(serde_json::json!({
+        "schema": "hsm.company_os.company_llm_budget_refusal.v1",
+        "reason_code": limit.refusal_reason_code(),
+        "run_id": run_id,
+        "model": model,
+        "price_source": price.source.as_str(),
+        "prompt_tokens": usage.prompt_tokens,
+        "max_output_tokens": usage.max_output_tokens,
+        "projected_usd": projected_usd,
+        "remaining_usd": remaining_usd,
+        "message": message,
+        "refused_at": "provider_capacity_acquisition",
+    })))
+    .execute(&mut **tx)
+    .await
+    {
+        tracing::warn!(target: "hsm_llm_gateway", %error, %company_id, %run_id, "projected spend refusal receipt failed; refusal stands");
+    }
+    Ok(Some(message))
+}
+
+/// Governance action recorded when a call is stepped down the ladder.
+pub const COMPANY_SPEND_DEGRADED_ACTION: &str = "company_llm_budget.degraded";
+
+/// A planned step-down: dispatch `model` instead, under `binding` when the
+/// call was host-bound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpendStepDown {
+    pub model: String,
+    pub binding: Option<HostModelBinding>,
+}
+
+/// Plan whether the next call for `model` should step down the configured
+/// degradation ladder instead of being refused at capacity acquisition.
+///
+/// Returns `Ok(None)` (dispatch `model` unchanged) when there is no gateway
+/// scope, no ladder, the call fits, no rung fits, or the active host binding
+/// forbids substitution. Only an unbound call or a company-adopted fallback
+/// binding may step down; attended host bindings deny model fallback, so
+/// their calls are refused by [`acquire_active_provider_capacity`] instead.
+///
+/// The plan is advisory: capacity acquisition re-checks the stepped-down
+/// call under the company budget lock. A planned step-down writes a
+/// `company_llm_budget.degraded` receipt.
+pub async fn plan_active_spend_step_down(
+    model: &str,
+    usage: ProjectedUsage,
+) -> Result<Option<SpendStepDown>, String> {
+    let Some(gateway) = peek_active() else {
+        return Ok(None);
+    };
+    let ladder = spend_projection::ladder_from_env();
+    if ladder.is_empty() {
+        return Ok(None);
+    }
+    let binding = active_host_model_binding();
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(&gateway.pool, gateway.company_id)
+            .await
+            .map_err(|error| error.to_string())?;
+    let step = plan_spend_step_down_tx(
+        &mut tx,
+        gateway.company_id,
+        gateway.run_id,
+        binding.as_ref(),
+        model,
+        usage,
+        &ladder,
+        spend_projection::run_cap_from_env(),
+    )
+    .await?;
+    if step.is_some() {
+        tx.commit().await.map_err(|error| error.to_string())?;
+    }
+    Ok(step)
+}
+
+/// [`plan_active_spend_step_down`] inside the caller's tenant transaction.
+/// On a step-down the degradation receipt is written to `tx`; the caller
+/// commits.
+#[allow(clippy::too_many_arguments)]
+async fn plan_spend_step_down_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    binding: Option<&HostModelBinding>,
+    model: &str,
+    usage: ProjectedUsage,
+    ladder: &[String],
+    run_cap: Option<f64>,
+) -> Result<Option<SpendStepDown>, String> {
+    if binding.is_some_and(|binding| {
+        binding.source != super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK
+    }) {
+        return Ok(None);
+    }
+    let provider = binding
+        .map(|binding| binding.provider.clone())
+        .or_else(|| rung_provider(model))
+        .unwrap_or_else(|| "openrouter".to_owned());
+    let window = read_company_spend_window_tx(tx, company_id).await?;
+    if window.kill_switch {
+        return Ok(None);
+    }
+    let tree = company_os_core::guardrail_contract::check_run_tree_spend_tx(tx, company_id, run_id)
+        .await
+        .map_err(|error| format!("run tree spend check failed: {error}"))?;
+    let headroom =
+        spend_headroom_tx(tx, company_id, run_id, &window, tree.as_ref(), run_cap).await?;
+    let Some(price) = resolve_model_price_tx(tx, &provider, model).await? else {
+        return Ok(None);
+    };
+    let mut priced = Vec::with_capacity(ladder.len());
+    for rung in ladder {
+        let Some(rung_provider) = rung_provider(rung) else {
+            continue;
+        };
+        if let Some(rung_price) = resolve_model_price_tx(tx, &rung_provider, rung).await? {
+            priced.push(PricedRung {
+                model: rung.clone(),
+                price: rung_price,
+            });
+        }
+    }
+    let SpendDecision::StepDown {
+        model: to_model,
+        price: to_price,
+        projected_usd,
+        original_projected_usd,
+        limit,
+        remaining_usd,
+    } = spend_projection::decide(model, price, usage, &headroom, &priced, true)
+    else {
+        return Ok(None);
+    };
+    let reason = format!(
+        "spend_degradation: {model} projected {original_projected_usd:.4} USD exceeds {} headroom {remaining_usd:.4} USD",
+        limit.refusal_reason_code()
+    );
+    let degraded_binding = binding
+        .map(|binding| binding.spend_degraded(&to_model, &reason))
+        .transpose()?;
+    sqlx::query(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, 'system', $2, 'agent_run', $3, $4, 'warning', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(COMPANY_SPEND_DEGRADED_ACTION)
+    .bind(run_id.to_string())
+    .bind(sqlx::types::Json(serde_json::json!({
+        "schema": "hsm.company_os.company_llm_budget_degradation.v1",
+        "reason_code": limit.refusal_reason_code(),
+        "run_id": run_id,
+        "from_model": model,
+        "from_price_source": price.source.as_str(),
+        "from_projected_usd": original_projected_usd,
+        "to_model": to_model,
+        "to_price_source": to_price.source.as_str(),
+        "to_projected_usd": projected_usd,
+        "remaining_usd": remaining_usd,
+        "prompt_tokens": usage.prompt_tokens,
+        "max_output_tokens": usage.max_output_tokens,
+        "host_bound": degraded_binding.is_some(),
+    })))
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| format!("spend degradation receipt failed: {error}"))?;
+    Ok(Some(SpendStepDown {
+        model: to_model,
+        binding: degraded_binding,
+    }))
 }
 
 /// Validates quotas, resolves OpenRouter key mode, and installs the active gateway scope.
@@ -1995,5 +2355,301 @@ mod tests {
         .await
         .expect("the spend row must be persisted once the awaited task completes");
         assert_eq!(cost, 0.5);
+    }
+
+    async fn seed_model_price(pool: &PgPool, model_id: &str, input: f64, output: f64) {
+        sqlx::query(
+            "INSERT INTO model_pricing(model_id,provider,input_cost_per_mtok,output_cost_per_mtok) VALUES($1,'openrouter',$2,$3)",
+        )
+        .bind(model_id)
+        .bind(input)
+        .bind(output)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn record_gateway_cost(pool: &PgPool, company_id: Uuid, run_id: Uuid, cost_usd: f64) {
+        sqlx::query(
+            "INSERT INTO llm_gateway_events(company_id,run_id,provider,model,cost_usd) VALUES($1,$2,'gateway','fixture',$3)",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(cost_usd)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn receipt_payloads(pool: &PgPool, company_id: Uuid, action: &str) -> Vec<Value> {
+        sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action=$2 ORDER BY created_at",
+        )
+        .bind(company_id)
+        .bind(action)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    /// 10k prompt + 4k output at 15/75 USD per Mtok projects 0.45 USD.
+    const FRONTIER_USAGE: ProjectedUsage = ProjectedUsage {
+        prompt_tokens: 10_000,
+        max_output_tokens: 4_000,
+    };
+
+    /// Runs the recorded-spend checks and then the projected check, as
+    /// capacity acquisition does, and returns the projected verdict.
+    async fn projected_verdict(
+        pool: &PgPool,
+        company_id: Uuid,
+        run_id: Uuid,
+        run_cap: Option<f64>,
+        provider: &str,
+        model: &str,
+    ) -> Option<String> {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+            .await
+            .unwrap();
+        let window = read_company_spend_window_tx(&mut tx, company_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            refuse_company_spend_tx(&mut tx, company_id, run_id, &window)
+                .await
+                .unwrap(),
+            None,
+            "fixture must stay under every recorded-spend cap"
+        );
+        let verdict = enforce_projected_spend_tx(
+            &mut tx,
+            company_id,
+            run_id,
+            &window,
+            None,
+            run_cap,
+            provider,
+            model,
+            FRONTIER_USAGE,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        verdict
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn projected_check_refuses_a_call_that_would_cross_the_daily_cap(pool: PgPool) {
+        let company_id = seed_company_with_gateway_policy(&pool, "projected-day", 1.0, false).await;
+        seed_model_price(&pool, "test/frontier", 15.0, 75.0).await;
+        record_gateway_cost(&pool, company_id, Uuid::new_v4(), 0.9).await;
+        let run_id = Uuid::new_v4();
+
+        let refused = projected_verdict(
+            &pool,
+            company_id,
+            run_id,
+            None,
+            "openrouter",
+            "openrouter/test/frontier",
+        )
+        .await
+        .expect("0.9 recorded + 0.45 projected crosses the 1.0 daily cap");
+
+        assert!(refused.starts_with("projected LLM spend"), "{refused}");
+        let receipts = receipt_payloads(&pool, company_id, COMPANY_SPEND_REFUSED_ACTION).await;
+        assert_eq!(
+            receipts.len(),
+            1,
+            "exactly one refusal receipt: {receipts:?}"
+        );
+        assert_eq!(receipts[0]["reason_code"], "projected_daily_spend_cap");
+        assert_eq!(receipts[0]["price_source"], "model_pricing");
+        assert_eq!(receipts[0]["run_id"], run_id.to_string());
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn projected_check_admits_a_call_that_fits_without_a_receipt(pool: PgPool) {
+        let company_id = seed_company_with_gateway_policy(&pool, "projected-fit", 1.0, false).await;
+        seed_model_price(&pool, "test/frontier", 15.0, 75.0).await;
+        record_gateway_cost(&pool, company_id, Uuid::new_v4(), 0.1).await;
+
+        let verdict = projected_verdict(
+            &pool,
+            company_id,
+            Uuid::new_v4(),
+            None,
+            "openrouter",
+            "test/frontier",
+        )
+        .await;
+
+        assert_eq!(verdict, None, "0.1 + 0.45 stays under the 1.0 daily cap");
+        assert!(
+            receipt_payloads(&pool, company_id, COMPANY_SPEND_REFUSED_ACTION)
+                .await
+                .is_empty()
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn opt_in_run_cap_refuses_on_the_runs_own_recorded_spend(pool: PgPool) {
+        let company_id =
+            seed_company_with_gateway_policy(&pool, "projected-run", 100.0, false).await;
+        seed_model_price(&pool, "test/frontier", 15.0, 75.0).await;
+        let run_id = Uuid::new_v4();
+        record_gateway_cost(&pool, company_id, run_id, 0.3).await;
+        // Another run's spend does not count against this run's cap.
+        record_gateway_cost(&pool, company_id, Uuid::new_v4(), 5.0).await;
+
+        assert_eq!(
+            projected_verdict(
+                &pool,
+                company_id,
+                run_id,
+                None,
+                "openrouter",
+                "test/frontier"
+            )
+            .await,
+            None,
+            "without the opt-in cap only company caps apply"
+        );
+        projected_verdict(
+            &pool,
+            company_id,
+            run_id,
+            Some(0.5),
+            "openrouter",
+            "test/frontier",
+        )
+        .await
+        .expect("0.3 recorded + 0.45 projected crosses the 0.5 run cap");
+
+        let receipts = receipt_payloads(&pool, company_id, COMPANY_SPEND_REFUSED_ACTION).await;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0]["reason_code"], "projected_run_spend_cap");
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_local_provider_call_is_never_refused_by_projection(pool: PgPool) {
+        let company_id =
+            seed_company_with_gateway_policy(&pool, "projected-local", 100.0, false).await;
+        let run_id = Uuid::new_v4();
+        record_gateway_cost(&pool, company_id, run_id, 0.5).await;
+
+        assert_eq!(
+            projected_verdict(&pool, company_id, run_id, Some(0.5), "ollama", "qwen3:8b").await,
+            None
+        );
+    }
+
+    async fn plan_step_down(
+        pool: &PgPool,
+        company_id: Uuid,
+        run_id: Uuid,
+        binding: Option<&HostModelBinding>,
+        ladder: &[&str],
+    ) -> Option<SpendStepDown> {
+        let ladder: Vec<String> = ladder.iter().map(|rung| (*rung).to_owned()).collect();
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+            .await
+            .unwrap();
+        let step = plan_spend_step_down_tx(
+            &mut tx,
+            company_id,
+            run_id,
+            binding,
+            "test/frontier",
+            FRONTIER_USAGE,
+            &ladder,
+            Some(0.5),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        step
+    }
+
+    async fn seed_ladder_fixture(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
+        let company_id = seed_company_with_gateway_policy(pool, slug, 100.0, false).await;
+        seed_model_price(pool, "test/frontier", 15.0, 75.0).await;
+        seed_model_price(pool, "test/mid", 3.0, 15.0).await;
+        let run_id = Uuid::new_v4();
+        record_gateway_cost(pool, company_id, run_id, 0.3).await;
+        (company_id, run_id)
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn worker_lane_call_steps_down_to_the_first_rung_that_fits_with_a_receipt(pool: PgPool) {
+        let (company_id, run_id) = seed_ladder_fixture(&pool, "ladder-worker").await;
+        let adopted = HostModelBinding::company_adopted_fallback("test/frontier").unwrap();
+
+        let step = plan_step_down(
+            &pool,
+            company_id,
+            run_id,
+            Some(&adopted),
+            &["test/frontier", "test/mid", "qwen3:8b"],
+        )
+        .await
+        .expect("0.45 projected against 0.2 run headroom must step down");
+
+        assert_eq!(step.model, "test/mid", "mid (0.09) fits and precedes local");
+        let binding = step
+            .binding
+            .expect("a bound call steps down under a derived binding");
+        assert_eq!(binding.model, "test/frontier");
+        assert_eq!(binding.effective_model, "test/mid");
+        binding.validate_for_event().unwrap();
+        let receipts = receipt_payloads(&pool, company_id, COMPANY_SPEND_DEGRADED_ACTION).await;
+        assert_eq!(receipts.len(), 1, "{receipts:?}");
+        assert_eq!(receipts[0]["from_model"], "test/frontier");
+        assert_eq!(receipts[0]["to_model"], "test/mid");
+        assert_eq!(receipts[0]["reason_code"], "projected_run_spend_cap");
+        assert_eq!(receipts[0]["host_bound"], true);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn exhausted_headroom_falls_through_to_the_local_rung(pool: PgPool) {
+        let (company_id, run_id) = seed_ladder_fixture(&pool, "ladder-local").await;
+        record_gateway_cost(&pool, company_id, run_id, 0.2).await;
+
+        let step = plan_step_down(&pool, company_id, run_id, None, &["test/mid", "qwen3:8b"])
+            .await
+            .expect("an exhausted run cap must fall through to the free rung");
+
+        assert_eq!(step.model, "qwen3:8b");
+        assert_eq!(step.binding, None, "an unbound call stays unbound");
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn attended_host_bindings_never_step_down(pool: PgPool) {
+        let (company_id, run_id) = seed_ladder_fixture(&pool, "ladder-attended").await;
+        let attended = HostModelBinding::host_selected(
+            crate::company_os::host_model_binding::SOURCE_ZERON_SELECTED,
+            "openrouter",
+            "test/frontier",
+            "zeron:test",
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan_step_down(
+                &pool,
+                company_id,
+                run_id,
+                Some(&attended),
+                &["test/mid", "qwen3:8b"]
+            )
+            .await,
+            None,
+            "an attended binding denies fallback, so capacity acquisition refuses instead"
+        );
+        assert!(
+            receipt_payloads(&pool, company_id, COMPANY_SPEND_DEGRADED_ACTION)
+                .await
+                .is_empty()
+        );
     }
 }

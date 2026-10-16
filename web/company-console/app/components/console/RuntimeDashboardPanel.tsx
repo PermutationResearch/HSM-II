@@ -1,5 +1,7 @@
 "use client";
 
+import { parseSentinelReputation } from "@/app/lib/sentinel-reputation";
+
 /**
  * RuntimeDashboardPanel — Statica-style "Unified Runtime Dashboard".
  *
@@ -50,22 +52,6 @@ type DaemonResponse = {
   online: number;
   cli_inventory: string[];
 };
-
-type ReputationSnapshot = {
-  score: number | null;
-  verdict: string;
-  route: "ready" | "review" | "approval";
-};
-
-function scoreFromPayload(payload: JsonValue | null): number | null {
-  const obj = isRecordValue(payload) ? payload : null;
-  if (!obj) return null;
-  for (const key of ["score", "reputation", "confidence", "trust_score"]) {
-    const value = obj[key];
-    if (isNumberValue(value) && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
-  }
-  return null;
-}
 
 function readJsonValue(response: Response): Promise<JsonValue | null> {
   return response.json().catch(() => null);
@@ -128,21 +114,11 @@ function useReputation(query: string, enabled: boolean) {
   return useQuery({
     queryKey: ["hsm", "sentinel", "reputation", query],
     queryFn: async () => {
+      // A company aggregate is not a supported reputation subject.
+      if (query.startsWith("company:") && !query.includes(":agent:")) return parseSentinelReputation(null, false, query);
       const r = await fetch(`/api/sentinel/reputation/reputation?query=${encodeURIComponent(query)}`, { cache: "no-store" });
       const payload = await readJsonValue(r);
-      const payloadObject = isRecordValue(payload) ? payload : null;
-      const score = scoreFromPayload(payload);
-      const verdict = isStringValue(payloadObject?.verdict) ? payloadObject.verdict : r.ok ? "unknown" : "unavailable";
-      const v = verdict.toLowerCase();
-      const route =
-        score != null && score < 0.4
-          ? "approval"
-          : ["blocked", "untrusted", "risky", "low"].includes(v)
-            ? "approval"
-            : score != null && score < 0.7
-              ? "review"
-              : "ready";
-      return { score, verdict, route } satisfies ReputationSnapshot;
+      return parseSentinelReputation(payload, r.ok, query);
     },
     enabled,
     refetchInterval: 15_000,
@@ -264,7 +240,7 @@ export function RuntimeDashboardPanel() {
   const { companyId } = useWorkspace();
   const apiBase = getConsoleApiBase();
   const { data, isLoading, isError, refetch, isFetching } = useDaemons(apiBase, companyId);
-  const sentinel = useReputation(`company:${companyId ?? "none"} security sentinel runtime`, !!companyId);
+  const sentinel = useReputation(`company:${companyId ?? "none"}`, !!companyId);
 
   if (isLoading) {
     return (
@@ -314,7 +290,7 @@ export function RuntimeDashboardPanel() {
       </div>
 
       <div className="bg-[#0e0e0e] border border-[#1e1e1e] rounded-xl p-3">
-        <p className="text-[10px] text-gray-500 uppercase tracking-wide mb-2">Security / Sentinel reputation</p>
+        <p className="text-[10px] text-gray-500 uppercase tracking-wide mb-2">Agent evidence / Sentinel</p>
         <div className="flex flex-wrap items-center gap-2 text-[12px] text-gray-300">
           <Badge
             variant="secondary"
@@ -322,15 +298,15 @@ export function RuntimeDashboardPanel() {
               "font-mono text-[10px] uppercase",
               sentinel.data?.route === "approval"
                 ? "bg-red-500/10 text-red-300 border-red-500/20"
-                : sentinel.data?.route === "review"
+                : (!sentinel.data?.available || sentinel.data?.route === "review")
                   ? "bg-amber-500/10 text-amber-300 border-amber-500/20"
                   : "bg-emerald-500/10 text-emerald-300 border-emerald-500/20",
             )}
           >
-            reputation {sentinel.data?.score == null ? "n/a" : sentinel.data.score.toFixed(2)}
+            {sentinel.data?.available ? `reputation ${sentinel.data.score?.toFixed(2)}` : "Agent evidence unavailable"}
           </Badge>
           <span className="text-gray-500">
-            {sentinel.isLoading ? "Checking reputation-api..." : `route: ${sentinel.data?.route ?? "review"}`}
+            {sentinel.isLoading ? "Checking outcome evidence..." : `recommendation: ${sentinel.data?.verdict ?? "unavailable"}`}
           </span>
         </div>
       </div>

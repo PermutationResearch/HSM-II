@@ -39,3 +39,26 @@ test("world lines use the contract's line format", () => {
   const line = worldText({ id: "e-1", kind: "accepted", name: "invoice-total", actor: "alice", payload: {} });
   assert.match(line, /^world: /, "a world message renders as '<kind>: <text>'");
 });
+
+// Behavioural conformance (docs/company-os/optchat.v1.conformance.json). This
+// package is the reference: the fixture is regenerated from it, so a change to
+// ranking, batching or byte counting here must also update every other port.
+const fixtureUrl = new URL("../../docs/company-os/optchat.v1.conformance.json", import.meta.url);
+
+test("the conformance fixture is exactly what this reference generates", async () => {
+  const { generate, serialize } = await import("../../scripts/optchat-conformance-fixture.mjs");
+  assert.equal(
+    readFileSync(fixtureUrl, "utf8"),
+    serialize(generate()),
+    "regenerate with: node scripts/optchat-conformance-fixture.mjs --write",
+  );
+});
+
+test("ranking picks the pair due by its last message, ties to the oldest", async () => {
+  const { mostDuePair } = await import("./memory-core.mjs");
+  const fixture = JSON.parse(readFileSync(fixtureUrl, "utf8"));
+  assert.ok(fixture.ranking.length > 0);
+  for (const { name, total, view, expected } of fixture.ranking) {
+    assert.equal(mostDuePair(view.map(([l, i]) => ({ l, i })), total, () => true), expected, name);
+  }
+});

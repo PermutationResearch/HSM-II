@@ -1032,6 +1032,18 @@ pub struct MetricsSnapshot {
     pub avg_latency_ms: u64,
 }
 
+/// Projected token volume of `request` for gateway spend admission: prompt
+/// text counted with the model's own counter, and its output bound.
+fn projected_usage(request: &LlmRequest) -> crate::company_os::model_gateway::ProjectedUsage {
+    let prompt_bytes: usize = request.messages.iter().map(|m| m.content.len()).sum();
+    let counter = crate::llm::token_counting::counter_for_model(&request.model);
+    let prompt_tokens = hsm_agent_context::TokenCounter::count_bytes(&*counter, prompt_bytes);
+    crate::company_os::model_gateway::ProjectedUsage::new(
+        prompt_tokens as u64,
+        request.max_tokens.map(|tokens| tokens as u64),
+    )
+}
+
 fn provider_slot_matches_binding(
     slot_label: &str,
     binding: &crate::company_os::host_model_binding::HostModelBinding,
@@ -1600,6 +1612,7 @@ impl LlmClient {
                 crate::company_os::model_gateway::acquire_active_provider_capacity(
                     slot.label,
                     &request.model,
+                    projected_usage(&request),
                 )
                 .await
                 .map_err(anyhow::Error::msg)?;
@@ -1758,22 +1771,11 @@ impl LlmClient {
                     "top_p": request.top_p,
                     "stream": true,
                 });
-                let mut req = self
+                let req = self
                     .http_stream
                     .post(&url)
                     .header("Authorization", format!("Bearer {}", api_key))
                     .header("Content-Type", "application/json");
-                if provider_label.eq_ignore_ascii_case("xai")
-                    && std::env::var("HSM_XAI_PROMPT_CACHE").ok().as_deref() == Some("1")
-                {
-                    req = req.header("x-ai-prompt-cache", "true");
-                    if let Ok(cache_key) = std::env::var("XAI_PROMPT_CACHE_KEY") {
-                        let trimmed = cache_key.trim();
-                        if !trimmed.is_empty() {
-                            req = req.header("x-ai-prompt-cache-key", trimmed);
-                        }
-                    }
-                }
                 req.json(&body).send().await.map_err(anyhow::Error::from)
             }
             LlmProvider::Anthropic => {
@@ -1885,6 +1887,7 @@ impl LlmClient {
                 crate::company_os::model_gateway::acquire_active_provider_capacity(
                     provider_label,
                     &request.model,
+                    projected_usage(&request),
                 )
                 .await
                 .map_err(anyhow::Error::msg)?;
@@ -2080,22 +2083,11 @@ impl LlmClient {
             "stream": request.stream,
         });
 
-        let mut req = self
+        let req = self
             .http
             .post(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json");
-        if provider_label.eq_ignore_ascii_case("xai")
-            && std::env::var("HSM_XAI_PROMPT_CACHE").ok().as_deref() == Some("1")
-        {
-            req = req.header("x-ai-prompt-cache", "true");
-            if let Ok(cache_key) = std::env::var("XAI_PROMPT_CACHE_KEY") {
-                let trimmed = cache_key.trim();
-                if !trimmed.is_empty() {
-                    req = req.header("x-ai-prompt-cache-key", trimmed);
-                }
-            }
-        }
         let response = req.json(&body).send().await?;
 
         self.handle_response(response, LlmProvider::OpenAi).await

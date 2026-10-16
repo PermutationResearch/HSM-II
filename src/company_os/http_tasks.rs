@@ -31,6 +31,7 @@ use super::http_goals::compute_goal_ancestry_tx;
 use super::http_governance::normalize_decision;
 use super::no_db;
 use super::reputation_v1::{query, record_event, ReputationSubject};
+use super::run_status::RunStatus;
 use super::separate_verifier;
 use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, hash_principal_token, redact_secret_text,
@@ -262,6 +263,10 @@ async fn assignment_mutation_guard_tx(
 ///   * an unattached agent — `reports_to IS NULL` and no reports — can still only target
 ///     itself, which is what it could reach before anyway.
 ///
+/// A device-issued `zeron-desktop-*` worker holding a live owner/admin-rooted
+/// `company_os:assignments` delegation is treated like the first hole: it acts for a
+/// human who is not in the chart (`company_desktop_agent_assignment_root_is_live`).
+///
 /// The predicate lives in SQL (`company_agent_can_direct`) rather than here so the task
 /// layer and the sub-delegation trigger cannot disagree about what "inside my subtree"
 /// means.
@@ -281,7 +286,8 @@ async fn enforce_assignment_within_subtree_tx(
              JOIN company_agents target
                ON target.company_id = actor.company_id
               AND (target.name = $3 OR target.id::text = $3)
-            WHERE actor.company_id = $1 AND actor.name = $2"#,
+            WHERE actor.company_id = $1 AND actor.name = $2
+              AND NOT company_desktop_agent_assignment_root_is_live($1, actor.id)"#,
     )
     .bind(company_id)
     .bind(actor)
@@ -827,6 +833,23 @@ pub(crate) struct TaskRunSnapRow {
     pub(crate) log_tail: String,
     pub(crate) finished_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+fn task_projection_terminal_run_statuses() -> Vec<&'static str> {
+    [
+        RunStatus::Idle,
+        RunStatus::Running,
+        RunStatus::Waiting,
+        RunStatus::Deferred,
+        RunStatus::SettlementPending,
+        RunStatus::Success,
+        RunStatus::Error,
+        RunStatus::Cancelled,
+    ]
+    .into_iter()
+    .filter(|status| status.is_finished())
+    .map(RunStatus::as_str)
+    .collect()
 }
 
 async fn upsert_run_snapshot_running(
@@ -1761,13 +1784,28 @@ async fn get_task(
         )
     })?;
     let snapshot = sqlx::query_as::<_, TaskRunSnapRow>(
-        r#"SELECT task_id, run_id, dispatch_generation, run_status, tool_calls,
-                  log_tail, finished_at, updated_at
-             FROM task_run_snapshots
-            WHERE company_id=$1 AND task_id=$2"#,
+        r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
+                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
+                       THEN CASE WHEN canonical.status=$4 THEN $5 ELSE canonical.status END
+                       ELSE snapshot.run_status END AS run_status,
+                  snapshot.tool_calls, snapshot.log_tail,
+                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
+                       THEN COALESCE(canonical.finished_at, snapshot.finished_at)
+                       ELSE snapshot.finished_at END AS finished_at,
+                  snapshot.updated_at
+             FROM task_run_snapshots snapshot
+             LEFT JOIN agent_runs canonical
+               ON canonical.company_id=snapshot.company_id
+              AND canonical.task_id=snapshot.task_id
+              AND canonical.id=snapshot.run_id
+            WHERE snapshot.company_id=$1 AND snapshot.task_id=$2"#,
     )
     .bind(company_id)
     .bind(task_id)
+    .bind(task_projection_terminal_run_statuses())
+    .bind(RunStatus::Cancelled.as_str())
+    .bind(RunStatus::Error.as_str())
+    .bind(RunStatus::Running.as_str())
     .fetch_optional(pool)
     .await
     .map_err(task_db_err)?;
@@ -2194,12 +2232,22 @@ async fn list_tasks(
     let task_ids = rows.iter().map(|task| task.id).collect::<Vec<_>>();
     let snaps = sqlx::query_as::<_, TaskRunSnapRow>(
         r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
-                  snapshot.run_status, snapshot.tool_calls,
-                  snapshot.log_tail, snapshot.finished_at, snapshot.updated_at
+                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
+                       THEN CASE WHEN canonical.status=$4 THEN $5 ELSE canonical.status END
+                       ELSE snapshot.run_status END AS run_status,
+                  snapshot.tool_calls, snapshot.log_tail,
+                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
+                       THEN COALESCE(canonical.finished_at, snapshot.finished_at)
+                       ELSE snapshot.finished_at END AS finished_at,
+                  snapshot.updated_at
            FROM task_run_snapshots snapshot
            JOIN tasks task
              ON task.company_id=snapshot.company_id
             AND task.id=snapshot.task_id
+           LEFT JOIN agent_runs canonical
+             ON canonical.company_id=snapshot.company_id
+            AND canonical.task_id=snapshot.task_id
+            AND canonical.id=snapshot.run_id
            WHERE snapshot.company_id = $1
              AND snapshot.task_id=ANY($2)
            AND (
@@ -2214,6 +2262,10 @@ async fn list_tasks(
     )
     .bind(company_id)
     .bind(&task_ids)
+    .bind(task_projection_terminal_run_statuses())
+    .bind(RunStatus::Cancelled.as_str())
+    .bind(RunStatus::Error.as_str())
+    .bind(RunStatus::Running.as_str())
     .fetch_all(pool)
     .await
     .map_err(|e| {

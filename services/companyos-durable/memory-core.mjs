@@ -485,6 +485,38 @@ export class Memory {
 
   pending() { return this.view.filter(part => !this.built(part.l, part.i)).length; }
 
+  /** A node's progress: a failed node stays busy until its retry, so failure is checked first. */
+  nodeState(l, i) {
+    if (this.failed.has(key(l, i))) return "failed";
+    if (this.built(l, i)) return "built";
+    if (this.busy.has(key(l, i))) return "building";
+    return "waiting";
+  }
+
+  /**
+   * Read-only picture of the summary tree for display: each view line with the
+   * messages it covers, its level, progress and size, plus the budgets. Makes
+   * no model call and writes nothing. `excerpt` caps each summary's bytes.
+   */
+  snapshot({ excerpt = 160 } = {}) {
+    const line = part => {
+      const text = this.text(part.l, part.i);
+      return {
+        l: part.l, i: part.i,
+        first: this.start(part), last: this.start(part) + 2 ** part.l - 1,
+        state: this.nodeState(part.l, part.i),
+        bytes: text === undefined ? null : byteLength(text),
+        summary: text === undefined ? null : cutBytes(flat(text), excerpt),
+      };
+    };
+    return {
+      messages: this.log.length,
+      levels: this.levels.map(level => level.size),
+      view: { bytes: this.viewBytes(), limit: this.limits.view, batching: this.viewTarget !== undefined, lines: this.view.map(line) },
+      compact: { bytes: this.compactViewBytes(), limit: this.limits.compact, lines: this.compactView.map(part => ({ l: part.l, i: part.i, first: this.start(part), last: this.start(part) + 2 ** part.l - 1 })) },
+    };
+  }
+
   wake() {
     if (this.pending() > 0 && !this.closed) return;
     for (const resolve of this.waiters.splice(0)) resolve();

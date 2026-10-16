@@ -13,7 +13,7 @@ test("OMP connection uses its own CLI command and agent-directory option", () =>
     kind: "connect_omp",
     agentDir: "/tmp/omp-agent",
   });
-  assert.throws(() => parseCliArgs(["connect", "omp", "--no-start"]), /does not accept boolean options/);
+  assert.throws(() => parseCliArgs(["connect", "omp", "--no-start"]), /connect omp does not accept --no-start/);
 });
 
 test("OMP profile refresh preserves other servers and contains no credential", async () => {
@@ -53,6 +53,7 @@ test("OMP connection refuses a missing CLI grant before writing a profile", asyn
 test("OMP connection verifies the selected company before probing and installing its profile", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "companyos-omp-connect-"));
   writeFileSync(join(agentDir, "company-os-active-company.env"), "stale desktop binding", { mode: 0o600 });
+  writeFileSync(join(agentDir, "company-os-api.bearer"), "local-transport-bearer\n", { mode: 0o600 });
   const companyId = "44444444-4444-4444-8444-444444444444";
   const requests: string[] = [];
   const originalFetch = globalThis.fetch;
@@ -67,13 +68,16 @@ test("OMP connection verifies the selected company before probing and installing
       loginDevice: async () => ({}),
       status: async () => ({}),
       logout: async () => ({}),
-      access: async () => ({
-        accessToken: "scoped-cli-access",
-        apiBase: "http://127.0.0.1:3847",
-        companyId,
-        principal: "owner@example.test",
-        scopes: ["company_os:tools"],
-      }),
+      access: async (options) => {
+        const host = options?.localHost?.();
+        return {
+          accessToken: "scoped-cli-access",
+          apiBase: host?.apiBase ?? "http://127.0.0.1:3847",
+          companyId,
+          principal: "owner@example.test",
+          scopes: ["company_os:tools"],
+        };
+      },
     };
     let probed = false;
     const result = await connectCompanyOsOmp({

@@ -30,6 +30,30 @@ unset CARGO_TARGET_DIR || true
 # onto an external volume); the free-space watchdog follows it.
 export CARGO_TARGET_DIR="${HSM_CARGO_TARGET_DIR:-${ROOT}/target}"
 
+# A platform name alone has previously cleared the shared native cache too.
+# Require an explicit artifact directory before forwarding that cleanup shape.
+# Package-scoped cleanup and ordinary Cargo commands retain their behavior.
+if [[ "${1:-}" == clean ]]; then
+  clean_platform_requested=false
+  clean_directory_explicit=false
+  clean_directory_next=false
+  for clean_argument in "$@"; do
+    if [[ "$clean_directory_next" == true ]]; then
+      [[ -n "$clean_argument" && "$clean_argument" != -* ]] && clean_directory_explicit=true
+      clean_directory_next=false
+    fi
+    case "$clean_argument" in
+      --target|--target=*) clean_platform_requested=true ;;
+      --target-dir) clean_directory_next=true ;;
+      --target-dir=?*) clean_directory_explicit=true ;;
+    esac
+  done
+  if [[ "$clean_platform_requested" == true && "$clean_directory_explicit" != true ]]; then
+    echo 'cargo-reliable: refusing platform-only clean; select the exact artifact subtree with --target-dir PATH to protect the shared native cache.' >&2
+    exit 64
+  fi
+fi
+
 # The root crate's unit-test harness is a single very large macOS linker job.
 # A filtered command such as `cargo test --lib shared_packages` still links the
 # entire harness before it can select the test names.  That link has produced

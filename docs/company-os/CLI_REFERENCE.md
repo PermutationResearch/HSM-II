@@ -1,60 +1,54 @@
 # Company OS command line
 
-This page is the terminal reference for operators of Company OS. It lists the
-commands that exist in the launcher and the operator CLI, their flags, and a few
-short recipes. For connecting an AI client (Claude Code, Codex, Cursor, and
-others) see [Connect agents](./CONNECT_AGENTS.md).
+This page is the terminal reference for Company OS, for people at a terminal
+and for coding agents that shell out to it. It covers every command, the flags
+all commands share, the exit codes, and a few short recipes. For connecting an
+AI client (Claude Code, Codex, Cursor, and others) see
+[Connect agents](./CONNECT_AGENTS.md).
 
-## Two layers, one command name
+The command surface is defined once, in
+`services/company-os-mcp-server/src/cli-spec.ts`. The parser, per-command help,
+`company-os schema`, shell completion, and the agent skill file are all
+generated from that table. When this page and `company-os <command> --help`
+disagree, the help is right.
 
-Company OS has two command-line layers that share the names `company-os` and
-`companyos`.
+## One command, three names
 
-| Layer | What it is | Where it runs |
-|-------|------------|---------------|
-| Launcher | A small shell script that starts, stops, installs, and diagnoses the local stack, and hands everything else to the operator CLI. | On the machine that hosts Company OS. |
-| Operator CLI | A Node program that signs in to a Company OS host and calls its API: tasks, runs, approvals, receipts, memory, usage, MCP. | Anywhere that can reach the host, local or remote. |
+| Name | What it is |
+|------|------------|
+| `company-os` | The canonical name. Help, hints, and docs use it. |
+| `cos` | A short alias of the same program. |
+| `companyos` | The older spelling, kept as an alias. |
 
-How the names relate, from the source:
+In a source checkout, `./company-os` runs `scripts/company-os`, the launcher.
+The launcher owns the local-stack verbs and hands every other verb to the
+operator CLI. It rebuilds the CLI first when the CLI is missing or any file
+in `src/` is newer than the build. No list of forwarded verbs exists that could
+drift from the CLI; an unknown verb is the CLI's own usage error (exit 2).
 
-- The operator CLI is the `company-os` / `companyos` package binary. Both names
-  point at the same file, `dist/company-os-cli.js`, so
-  `companyos task list` and `company-os task list` are the same program. The
-  help text uses both spellings.
-- In a source checkout, `./company-os` is the launcher entrypoint. It runs
-  `scripts/company-os`, which handles the lifecycle verbs itself (`up`, `down`,
-  `desktop`, `install`, and so on) and runs the operator CLI for the rest. If the
-  CLI is not built yet, the launcher builds it first.
-- Installed, the command is `company-os`. This page writes `company-os` in
-  synopses; from a checkout, type `./company-os`.
+The installed `company-os` binary is the operator CLI itself. Its local-stack
+verbs (`up`, `down`, `stack …`, `desktop`, `run dump`, `doctor --execution-path`)
+hand off to the launcher: the source checkout's `scripts/company-os`, or the file
+named by `COMPANY_OS_LAUNCHER`.
 
-> **Older checkouts.** Routing the operator commands (`task`, `approvals`,
-> `receipt`, `events`, `ps`, and the rest) through `./company-os` is recent.
-> If `./company-os task list` is not recognised, your launcher only forwards
-> `login`, `logout`, `connect`, and `mcp`. Run the operator CLI directly with
-> `node services/company-os-mcp-server/dist/company-os-cli.js task list`, after
-> `npm --prefix services/company-os-mcp-server run build`.
+Two words keep their launcher meaning in a checkout for compatibility:
 
-A few words mean different things in each layer. Check which one you are in:
+| You type | In a checkout | Canonical spelling |
+|----------|---------------|--------------------|
+| `company-os status` | Workspace readiness: prints the workspace URL (Tern and `action` parse it). | `company-os stack status` |
+| `company-os run RUN_ID` | Database dump of one run. | `company-os run dump RUN_ID` |
 
-| Word | Launcher (`./company-os`) | Operator CLI (`companyos`) |
-|------|---------------------------|-----------------------------|
-| `status` | Prints the workspace URL when the stack is healthy. | Shows whether this CLI is signed in. |
-| `doctor` | Static host check; requires `--execution-path codex`. | Client preflight plus the server's own checks. |
-| `chat` | Opens the host-governed OMP terminal UI. | Plain terminal chat client (`--thread-id`). |
-| `run` | `run RUN_ID` prints a read-only JSON dump; `run pause` and `run resume` go to the operator CLI. | Only `run pause` and `run resume`. |
-
-From a checkout, the launcher definitions win for `status`, `doctor`, `chat`, and
-`run RUN_ID`. To see CLI sign-in state from a checkout, use `./company-os mcp status`.
-The operator CLI's `doctor` is reachable through the installed `companyos` binary.
+For CLI sign-in state use `company-os auth status` or `company-os whoami`. With
+the installed binary, bare `status` is an alias of `auth status`.
 
 ## Signing in
 
 Operator commands need a signed-in session.
 
 ```bash
-company-os login                                   # local host, opens a browser
+company-os login                                       # local host, opens a browser
 company-os login --console-url https://HOST --device   # remote or headless
+company-os auth status                                 # who, which company, which host (also: whoami)
 company-os logout
 ```
 
@@ -73,63 +67,137 @@ company-os logout
   On Linux it uses `secret-tool`; on Windows it uses the Credential Manager
   vault. `logout` revokes the CLI session on the host, then deletes the local
   credential.
+- Refreshes are serialized across processes by a lock next to the credential,
+  so parallel `company-os` commands (an agent running several at once) share
+  one refreshed session instead of logging each other out.
 - Credentials supplied in the process environment take precedence over the saved
   session. A saved session takes precedence over an old local host binding.
+- `auth login` and `auth logout` are aliases of `login` and `logout`.
 
-## Output and safety flags
+## Flags every command accepts
 
-These apply to the operator CLI.
+The CLI removes these before the command parses its own flags, so they behave
+the same everywhere. A `--` ends them; anything after it belongs to the command.
+
+| Flag | Environment | Meaning |
+|------|-------------|---------|
+| `--json` | `COS_FORMAT=json` | Print the canonical JSON payload. This is the default whenever stdout is not a terminal. |
+| `--format json\|table\|ids` | `COS_FORMAT` | Choose the output format. `table` is the default on a terminal. |
+| `--table` | | Alias of `--format table`. A payload that is not a list still prints as JSON. |
+| `--quiet` | | Alias of `--format ids`: primary ids only, one per line. |
+| `--fields a,b.c` | | Project list rows, or the payload, onto these fields (dotted paths reach into objects). A bare `--fields` lists the field names available. A list projection prints an array of rows and drops the paging envelope. |
+| `--all` | | Follow offset pagination to the last page. Applies to `task list`, `run list`, and `approval list`. Pages are fetched with `--limit 200` unless you pass a limit. The merged payload reports `page.pages`, `page.rows`, and `page.truncated` (true if the 100-page bound cut it short). |
+| `--company ID` | `COS_COMPANY` | Act on this company (alias `--company-id`). Defaults to the company bound to your session. |
+| `--no-input` | `COS_NO_INPUT=1` | Never prompt; fail with the missing flag instead. Prompting is already off unless both stdin and stderr are terminals. |
+| `--no-color` | `NO_COLOR` | Disable color. Also off when `TERM=dumb` or stdout is not a terminal. |
+| `--help`, `-h` | | Help for the command. With `--json`, the command's machine-readable schema. |
+| `--version`, `-V` | | Print the CLI version. |
+| `--map[=tree\|paths\|json]` | | Print every visible command in one call (first argument only). Offline. |
+
+The `mcp` and `action` sub-CLIs keep their own flag handling (see their help).
+
+### Safety flags on mutations
 
 | Flag | Meaning |
 |------|---------|
-| (default) | The canonical Company OS response as pretty-printed JSON. Errors go to stderr as JSON with an `error` field (`approval_required`, `company_os_api_error`, or `company_os_cli_error`) and the exit code is 1. |
-| `--table` | Render list payloads as an aligned table. Falls back to JSON when the payload is not a list. |
-| `--quiet` | Print primary ids only, one per line. Cannot be combined with `--table`. |
-| `--company-id ID` | Act on a specific company instead of the one bound to your session. Most commands accept it. |
-| `--dry-run` | Mutating commands only. Runs the real handler, including reads, then prints the planned request instead of sending it. No `--confirm` is needed. |
-| `--confirm` | Required on mutating commands in the default strict mode. See below. |
+| `--dry-run` | Runs the real handler, including reads, then prints the planned request instead of sending it. No `--confirm` is needed. |
+| `--confirm` | Required on mutating commands in strict mode (the default). |
 | `--idempotency-key KEY` | Sent as the `Idempotency-Key` header so a retry of the same request is safe. |
 
-`--json` is not a general flag, and the operator CLI rejects it as an unknown
-option on most commands. JSON is already the default. `--json` exists on the
-`mcp` subcommands (except `serve`), on `doctor --execution-path codex`, and on
-`run RUN_ID` (the launcher dump), where it is a no-op because JSON is the only
-format.
+On a terminal, a mutation without `--confirm` does not fail. The CLI prints the
+dry-run plan to stderr and asks `Send this request to Company OS? [y/N]`.
+Answering anything but `y` sends nothing and exits 4. With `--no-input`, or off
+a terminal (scripts and agents), the command fails with exit 4 and a hint that
+is the same command with `--confirm` added.
 
 ### What `--confirm` means
 
 `--confirm` acknowledges that you asked for a mutation. It is not a human
 approval and does not grant authority. The host still applies its own principal,
-idempotency, spend, settlement, and Gate checks, and can refuse. Without
-`--confirm`, a mutating command in strict mode (the default) fails with
-`approval_required`. Use `--dry-run` to see what would be sent.
+idempotency, spend, settlement, and Gate checks, and can refuse. Use `--dry-run`
+to see what would be sent.
 
 A recorded approval is a separate object. See [Approvals](#approvals).
 
 ### Idempotency keys
 
 - `task run` requires `--idempotency-key`. The host binds an exact retry to one
-  normalized execution intent and refuses conflicting reuse with HTTP 409.
-- `task create`, `run pause`, `run resume`, and `mcp connectors enable|disable`
-  accept it optionally.
+  normalized execution intent and refuses conflicting reuse with HTTP 409
+  (exit 7).
+- `task create`, `run pause`, `run resume`, `api`, and
+  `mcp connectors enable|disable` accept it optionally.
 - Pick a key that names the intent, for example `task:TASK_ID:run:1`.
 
-## Start and status
+## Exit codes and errors
 
-These are launcher verbs.
+Each failure kind has one exit code. A caller can branch on `$?` without
+parsing stderr. `company-os schema` publishes the same table.
+
+| Code | Kind | Retryable | Meaning |
+|------|------|-----------|---------|
+| 0 | | | Success. |
+| 1 | `error` | no | Unexpected failure, including a host defect (HTTP 500); read the message. |
+| 2 | `usage` | no | Bad command, flag, or argument. Also HTTP 400/422 input refusals. |
+| 3 | `auth_required` | no | Not signed in, or the session expired or was revoked (HTTP 401). |
+| 4 | `confirmation_required` | no | A mutation ran without `--confirm` in strict mode, or you declined the prompt. |
+| 5 | `approval_pending` | no | The host accepted a write but parked it for a human approval. The payload still prints. |
+| 6 | `not_found` | no | The company, task, run, approval, or receipt does not exist (HTTP 404). |
+| 7 | `conflict` | no | Idempotency-key reuse or stale state (HTTP 409/412). |
+| 8 | `policy_denied` | no | Principal, Gate, spend, or policy refusal (HTTP 403). |
+| 9 | `unavailable` | yes | Host unreachable, timed out, rate limited (429), or 502/503/504. Safe to retry. A plain 500 is a host defect and exits 1 (`error`). |
+| 10 | `check_failed` | no | `doctor` found a failing check, or `verify task|run|receipt` found drift or a failed verification. |
+
+Off a terminal, an error is one JSON line on stderr, so the last stderr line is
+always the error:
+
+```json
+{"error":"approval_required","message":"Approval confirmation required before …","kind":"confirmation_required","exit_code":4,"retryable":false,"hint":"company-os task create --title Draft --confirm"}
+```
+
+- `error` keeps its historical values (`approval_required`,
+  `company_os_api_error` with `status` and `body`, `company_os_cli_error`), so
+  older parsers keep working.
+- `hint` is the host's own remediation when a refusal carries a `detail`.
+  Otherwise it is the one command most likely to move you forward: the command's
+  `--help` for a usage error, `company-os login` for auth, the confirmed command
+  for exit 4, `company-os doctor` for an unreachable host.
+- On a terminal the same error reads `Error (kind): message` and `Hint: …`.
+
+Exit 5 also prints one JSON line on stderr with `"outcome":"approval_pending"`
+and the hint `company-os approval list --status pending`.
+
+`mcp doctor` and `mcp status` keep their own nonzero exit for a failed check.
+The launcher's local-stack verbs (`up`, `stack status`, …) keep their own exit
+codes and their `company-os failed: … / log: …` stderr contract.
+
+## Start here
 
 | Command | Purpose |
 |---------|---------|
-| `company-os` or `company-os up` | Start or reuse the local workspace and open it. Prints one workspace URL. |
+| `company-os today [--limit N]` | What needs you now, most urgent first: pending approvals, failed runs, tasks waiting on an admin, then running agents. Each row carries the command that acts on it. A table on a terminal, `company_os.today.v1` JSON elsewhere. Read-only. |
+| `company-os doctor [--company ID] [--limit N]` | Client preflight (credentials, active company binding, server health) plus the host's authoritative checks. Exit 10 if any check fails. |
+| `company-os doctor --execution-path codex [--offline]` | The static host check for the native Codex execution path. Needs no running stack (launcher). |
+
+`scripts/company-os-today.mjs` stays as the Tern prototype; it adds Beads rows
+and the stack check.
+
+## Local stack
+
+These run the launcher (see [One command, three names](#one-command-three-names)).
+
+| Command | Purpose |
+|---------|---------|
+| `company-os` or `company-os up` (`stack up`) | Start or reuse the local workspace and open it. Prints one workspace URL. |
 | `company-os up --no-open` | Start or reuse without opening a browser. |
 | `company-os up --force-restart` | Stop checkout-owned listeners first, then start. |
 | `company-os up --smoke` | Start or reuse, then run the live chat smoke check. |
-| `company-os status` | Print the workspace URL if API, runtime, and Workspace are healthy. |
-| `company-os down` (alias `stop`) | Stop local services started from this checkout. |
+| `company-os stack status` (`status` in a checkout) | Print the workspace URL if API, runtime, and Workspace are healthy. |
+| `company-os down` (`stop`, `stack down`) | Stop local services started from this checkout. |
 | `company-os desktop` | Start or reuse Company OS through the Zeron desktop app. |
-| `company-os chat [--company ID] [--model MODEL] [--prompt TEXT \| --start TEXT]` | Open the host-governed terminal UI. `--prompt` runs one turn and exits; `--start` opens the UI with TEXT as the first message. `--prompt` and `--start` cannot be combined. |
+| `company-os chat [--company ID] [--model MODEL] [--prompt TEXT \| --start TEXT]` | In a checkout: the host-governed OMP terminal UI. Installed: a plain terminal chat (`--thread-id`). |
 | `company-os tui [--model MODEL] [--company ID]` | Open the Zeron terminal projection. |
-| `company-os run RUN_ID [--company ID] [--database-url URL]` | Print everything recorded about one run as JSON. Read-only; RUN_ID must be a UUID. |
+| `company-os run dump RUN_ID [--company ID] [--database-url URL]` | Print everything recorded about one run as JSON. Read-only; RUN_ID must be a UUID. |
+| `company-os map [--summary]` | Measure source lines, tests, and recent edits as JSON. |
 
 The launcher refuses to stop processes it does not own that happen to use the
 same ports. Ports are set with `HSM_COMPANY_CONSOLE_PORT` and `HSM_CONSOLE_PORT`.
@@ -138,10 +206,8 @@ Defaults and the first-run path are in
 
 ### Install lifecycle
 
-Launcher verbs that run the installer (`install.sh`):
-
 ```bash
-company-os install   [options]
+company-os install   [options]    # stack install
 company-os upgrade   [options]    # same as install --upgrade
 company-os rollback  [options]    # restore the previous stack and desktop
 company-os uninstall [options]    # stop the stack, keep data volumes
@@ -159,7 +225,6 @@ Installer options: `--dir PATH` (default `~/.hsm-ii`), `--image REF`,
 |---------|---------|
 | `company-os pack validate\|preview\|test\|export PATH [options]` | Offline pack tooling. Example: `pack preview packs/example --task prepare_report`. |
 | `company-os registry [args]` | Command-registry policy and validation (runs the `company-os-command-registry` binary through cargo). |
-| `company-os doctor --execution-path codex [--json] [--offline]` | Static host check for the native Codex execution path. Needs no running stack. |
 | `company-os external-runner claim\|progress\|complete\|reconcile --company-id UUID [--run-id UUID --runner-id ID] [options]` | Drive an external runner lane. Needs `HSM_COMPANY_PRINCIPAL_TOKEN` and a bearer token or a 0600 bearer file. |
 
 ## Companies and profiles
@@ -168,10 +233,10 @@ Installer options: `--dir PATH` (default `~/.hsm-ii`), `--image REF`,
 |---------|---------|
 | `company-os company list` | List the companies you can reach. |
 | `company-os company use ID_OR_SLUG` | Bind the CLI session to another company. Runs a new authorization, so it may open the browser. |
-| `company-os company profile show [--company-id ID]` | Show the active document brand profile. |
-| `company-os company profile set --file PROFILE.json [--company-id ID] [--confirm \| --dry-run]` | Store a governed profile override. |
-| `company-os company invoice-format show [--company-id ID]` | Show the invoice format section. |
-| `company-os company invoice-format set --file FILE.json [--company-id ID] [--confirm \| --dry-run]` | Store an invoice format. The file may be a full profile or only the format. |
+| `company-os company profile show` | Show the active document brand profile. |
+| `company-os company profile set --file PROFILE.json [--confirm \| --dry-run]` | Store a governed profile override. |
+| `company-os company invoice-format show` | Show the invoice format section. |
+| `company-os company invoice-format set --file FILE.json [--confirm \| --dry-run]` | Store an invoice format. The file may be a full profile or only the format. |
 
 The file must be a JSON regular file of at most 128 KiB. A full profile has the
 schema `company_os.document_brand_profile.v1` with `brand` and `invoice_format`
@@ -185,7 +250,7 @@ company-os company profile set --file PROFILE.json --dry-run
 
 | Command | Purpose |
 |---------|---------|
-| `company-os task list [--state S] [--agent REF] [--limit N] [--offset N]` | List tasks. `--limit` is 1 to 200. |
+| `company-os task list [--state S] [--agent REF] [--limit N] [--offset N]` (`tasks`) | List tasks. `--limit` is 1 to 200; `--all` reads every page. |
 | `company-os task show TASK_ID` | Show one task. |
 | `company-os task create --title TEXT [--specification TEXT] [--owner REF] [--priority N] [--idempotency-key KEY] --confirm` | Create a task. `--priority` is 0 to 100. |
 | `company-os task assign TASK_ID --agent REF --confirm` | Assign a task to an agent. |
@@ -201,44 +266,53 @@ company-os task run TASK_ID --prompt "Collect evidence" \
 
 ## Runs and events
 
-Read commands:
+Every run command lives under `run`. The older top-level spellings remain as
+aliases and behave identically.
 
-| Command | Purpose |
-|---------|---------|
-| `company-os ps [--task-id ID] [--status S] [--limit N] [--offset N]` | List agent runs. |
-| `company-os inspect RUN_ID` | The run story: canonical status and recorded steps. |
-| `company-os what RUN_ID` / `company-os why RUN_ID` | Aliases of `inspect`. In the current source all three call the same run-story endpoint and return the same payload. |
-| `company-os events RUN_ID [--after-seq N] [--through-seq N] [--limit N] [--follow] [--poll-ms N]` | Page through execution events, or stream them. |
-| `company-os timeline RUN_ID` | The run's workflow frames. |
-| `company-os diff RUN_ID FROM_FRAME_ID TO_FRAME_ID` | Compare two frames. |
-| `company-os preview RUN_ID FRAME_ID --operation rewind\|fork\|replay` | Preview a frame operation before proposing it. |
+| Command | Alias | Purpose |
+|---------|-------|---------|
+| `company-os run list [--task-id ID] [--status S] [--limit N] [--offset N]` | `ps`, `runs` | List agent runs. `--all` reads every page. |
+| `company-os run show RUN_ID` | `inspect`, `what`, `why` | The run story: canonical status and recorded steps. |
+| `company-os run events RUN_ID [--after-seq N] [--through-seq N] [--limit N] [--follow] [--poll-ms N]` | `events` | Page through execution events, or stream them. |
+| `company-os run timeline RUN_ID` | `timeline` | The run's workflow frames. |
+| `company-os run diff RUN_ID FROM_FRAME_ID TO_FRAME_ID` | `diff` | Compare two frames. |
+| `company-os run preview RUN_ID FRAME_ID --operation rewind\|fork\|replay` | `preview` | Preview a frame operation before proposing it. |
 
-`events` details:
+`run events` details:
 
 - Without `--follow` it returns one JSON page. `--limit` is 0 to 200.
 - With `--follow` it prints one JSON event per line, advances by the server's
   `last_seq`, drains once after the run reaches a terminal status, and ends with
-  one summary line (`run_id`, `status`, `last_seq`).
-- `--follow` cannot be combined with `--through-seq` or `--limit 0`.
+  one summary line (`run_id`, `status`, `last_seq`). Resume an interrupted
+  stream with `--after-seq` set to the last `last_seq` you saw.
+- `--follow` cannot be combined with `--through-seq`, `--limit 0`, `--fields`,
+  or `--all`.
 - `--poll-ms` is 100 to 60000 (default 1000).
 
 Governed controls (all need `--confirm` unless noted):
 
-| Command | Purpose |
-|---------|---------|
-| `company-os run pause RUN_ID [--reason TEXT] [--for 30m\|2h\|3d] [--idempotency-key KEY] --confirm` | Pause a run. `--for` sets a hold of up to 7 days. |
-| `company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] --confirm` | Resume a paused run. |
-| `company-os steer RUN_ID --text TEXT --confirm` | Send guidance to a live run. |
-| `company-os rewind RUN_ID FRAME_ID` | Rewind a run to a frame. Takes no `--confirm` or `--dry-run`; the host decides. Run `preview` first. |
-| `company-os replay RUN_ID FRAME_ID` | Replay from a frame. Same rules as `rewind`. |
-| `company-os prepare-fork RUN_ID FRAME_ID --source-checkpoint-id ID --branches JSON --confirm` | Prepare a successor fork. |
-| `company-os select-winner FORK_ID WINNER_BRANCH_ID --rationale TEXT --confirm` | Pick the winning branch of a fork. |
+| Command | Alias | Purpose |
+|---------|-------|---------|
+| `company-os run pause RUN_ID [--reason TEXT] [--for 30m\|2h\|3d] [--idempotency-key KEY] --confirm` | | Ask the host to pause a run. `--for` sets a hold of up to 7 days. See the note below. |
+| `company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] --confirm` | | Release a run's operator hold (`POST …/agent-runs/RUN_ID/wait-resume`); the wait poller re-admits the run. |
+
+`run pause` is not usable on a running worker yet. The host refuses it with
+409 `pause_pending_worker_yield` (exit 7) until the cooperative yield lands,
+and records nothing. The vocabulary (`company-os vocabulary`) marks pause
+`unsupported` for the same reason. To hold a run today, `run steer` it,
+`task cancel` it, or have the agent park itself on the `operator_release`
+predicate; `run resume` releases that hold.
+| `company-os run steer RUN_ID --text TEXT --confirm` | `steer` | Send guidance to a live run. |
+| `company-os run rewind RUN_ID FRAME_ID` | `rewind` | Rewind a run to a frame. Takes no `--confirm` or `--dry-run`; the host decides. Run `run preview` first. |
+| `company-os run replay RUN_ID FRAME_ID` | `replay` | Replay from a frame. Same rules as `rewind`. |
+| `company-os run fork RUN_ID FRAME_ID --source-checkpoint-id ID --branches JSON --confirm` | `prepare-fork` | Prepare a successor fork. |
+| `company-os run select-winner FORK_ID WINNER_BRANCH_ID --rationale TEXT --confirm` | `select-winner` | Pick the winning branch of a fork. |
 
 `--branches` is a JSON array of 2 to 16 objects, each with `label`,
 `workspace_slug`, and `budget_scope`:
 
 ```bash
-company-os prepare-fork RUN_ID FRAME_ID --source-checkpoint-id CKPT \
+company-os run fork RUN_ID FRAME_ID --source-checkpoint-id CKPT \
   --branches '[{"label":"a","workspace_slug":"ws-a","budget_scope":"scope-a"},
                {"label":"b","workspace_slug":"ws-b","budget_scope":"scope-b"}]' \
   --dry-run
@@ -248,25 +322,25 @@ company-os prepare-fork RUN_ID FRAME_ID --source-checkpoint-id CKPT \
 
 | Command | Purpose |
 |---------|---------|
-| `company-os approvals [--status S] [--limit N] [--offset N]` | List the approval inbox. Rows from before the current envelope format are labelled `legacy_unverifiable`. |
+| `company-os approval list [--status S] [--limit N] [--offset N]` (`approvals`) | List the approval inbox. Rows from before the current envelope format are labelled `legacy_unverifiable`. `--all` reads every page. |
 | `company-os approval show APPROVAL_ID` | Show one approval. |
-| `company-os approval decide APPROVAL_ID --decision approved\|rejected [--reason TEXT] --confirm` | Record a decision. |
-| `company-os approval approve APPROVAL_ID [--reason TEXT] --confirm` | Shorthand for `--decision approved`. |
-| `company-os approval reject APPROVAL_ID [--reason TEXT] --confirm` | Shorthand for `--decision rejected`. |
+| `company-os approval approve APPROVAL_ID [--reason TEXT] --confirm` | Record approved. |
+| `company-os approval reject APPROVAL_ID [--reason TEXT] --confirm` | Record rejected. |
+| `company-os approval decide APPROVAL_ID --decision approved\|rejected [--reason TEXT] --confirm` | The same, with the decision as a flag. |
 
-`decide` refreshes the host's inbox first and binds your choice to the stored
+A decision refreshes the host's inbox first and binds your choice to the stored
 presentation, subject, and request digests. It never accepts an approval shape
-you supply. The host still checks that your principal may decide it. Review with
-`approval show` before you decide.
+you supply. The host still checks that your principal may decide it, and it
+refuses model-driven principals. Review with `approval show` before you decide.
 
 ## Receipts and verification
 
 | Command | Purpose |
 |---------|---------|
-| `company-os receipt list` | List receipts. |
+| `company-os receipt list` (`receipts`) | List receipts. |
 | `company-os receipt show RECEIPT_ID` | Show one receipt. |
-| `company-os receipt verify RECEIPT_ID` | Check a receipt against its source. |
-| `company-os verify task TASK_ID` | Replay a task's lifecycle history and compare it with the live projection. |
+| `company-os receipt verify RECEIPT_ID` | Check a receipt against its source. Exit 10 when a supported verification fails. |
+| `company-os verify task TASK_ID` | Replay a task's lifecycle history and compare it with the live projection. Exit 10 on drift. |
 | `company-os verify run RUN_ID` | The same check for a run. |
 
 Receipt ids carry a family prefix: `terminal:`, `run_event:`, `governance:`, or
@@ -276,7 +350,8 @@ Receipt ids carry a family prefix: `terminal:`, `run_event:`, `governance:`, or
 - Terminal receipts are verified by recomputing the stored canonical hash and
   checking chain linkage and the company head.
 - Families without a digest contract return `verification_supported=false`. That
-  means "not verifiable", never "verified".
+  means "not verifiable", never "verified", and exits 0: there was nothing to
+  check, not a failed check.
 - `verify task` and `verify run` return `verified`, `has_drift`, and
   `drift_kind`. Missing history or a replay failure is not reported as verified.
 
@@ -285,7 +360,7 @@ Receipt ids carry a family prefix: `terminal:`, `run_event:`, `governance:`, or
 | Command | Purpose |
 |---------|---------|
 | `company-os memory search [QUERY] [--scope SCOPE] [--latest-only] [--artifact-type TYPE]` | Search company memory. |
-| `company-os context --run-id RUN_ID` | Show the host's context utility output for a run. `--run-id` is required. |
+| `company-os context --run-id RUN_ID` | Show the host's context utility output for a run. |
 
 ## Usage and cost
 
@@ -294,25 +369,90 @@ Receipt ids carry a family prefix: `terminal:`, `run_event:`, `governance:`, or
 | `company-os usage [--limit N]` | Usage report from the host. |
 | `company-os cost [--limit N]` | Cost report from the host. |
 | `company-os stats [--limit N]` | Operator statistics from the host. |
+| `company-os operator-status [--limit N]` | The host's operator status utility. |
+| `company-os utilities` | List the operator utilities the host offers. |
+| `company-os vocabulary` | List the host's operator verb vocabulary and dispositions. |
 
-All three accept `--company-id ID`; `--limit` is 1 to 200. Add `--table` for a
-readable view.
+`--limit` is 1 to 200.
 
-## Diagnostics
+## Agents
 
 | Command | Purpose |
 |---------|---------|
-| `companyos doctor [--company-id ID] [--limit N]` | Client preflight (credentials, active company binding, server health) plus the host's authoritative checks. Prints a JSON report and exits nonzero if any check fails. |
-| `company-os operator-status [--company-id ID] [--limit N]` | The host's operator status utility. |
-| `company-os utilities` | List the operator utilities the host offers. |
-| `company-os vocabulary` | List the host's operator command vocabulary. |
-| `company-os completions zsh` | Print a zsh completion script. Only zsh is supported. |
+| `company-os agent setup --client claude-code\|claude-desktop\|codex\|cursor\|gemini\|windsurf [--yes \| --dry-run \| --status] [--api-base URL] [--no-skill]` | Connect one coding agent: register the Company OS MCP server in its config and, for agents with a skills directory, install the CLI skill. |
+| `company-os agent skill` | Print the CLI skill (`SKILL.md`) for any agent that reads skills or rules files. |
+| `company-os setup [--agents detected\|all\|LIST] [--yes \| --dry-run]` | Register the MCP server with every detected agent (guided on a terminal). |
+| `company-os connect CLIENT [options]` | Configure one MCP client, starting the local companion unless `--no-start`. |
 
-The script registers itself for both `company-os` and `companyos`. Source it, or
-save it as `_company-os` in a directory on your `fpath`.
+`agent setup` writes two things:
 
-The prototype `scripts/company-os-today.mjs` (a "what needs me" list) is surfaced
-in Tern. It is read-only and is not a stable launcher verb.
+- The agent's MCP config, exactly as `setup --agents CLIENT` does.
+- A short skill file generated from the command spec. Claude Code loads it from
+  `~/.claude/skills/company-os/SKILL.md` (or `$CLAUDE_CONFIG_DIR`), Codex from
+  `~/.codex/skills/company-os/SKILL.md` (or `$CODEX_HOME`). Other agents have no
+  user skills directory; the report says so, and `agent skill` prints the text to
+  paste into their rules.
+
+`--status` and `--dry-run` write nothing and report `add`, `update`, or
+`unchanged` for each part. On a terminal without `--yes`, the CLI shows that
+preview and asks first; off a terminal it needs `--yes`.
+
+The skill tells agents to read before writing, to save tokens with `--fields`,
+to dry-run before any change, to add `--confirm` only when the user asked for
+the change, and never to decide an approval on their own.
+
+## Machine interface
+
+| Command | Purpose |
+|---------|---------|
+| `company-os schema [COMMAND…]` | The command tree as versioned JSON (`company_os.cli.schema.v1`): every command's path, aliases, arguments, flags with types and ranges, effect, mutation contract, output kind, paging, handler, and examples, plus the global flags and exit codes. Works offline, without signing in. |
+| `company-os COMMAND --help --json` | The same, for one command. |
+| `company-os --map[=tree\|paths\|json]` | Every visible command with its summary, as an indented tree, one path per line, or JSON with effects and aliases. |
+
+When a coding agent runs the CLI (it sets `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`,
+`CODEX_SANDBOX`, `CURSOR_AGENT`, `GEMINI_CLI`, `CLINE_ACTIVE`, `OPENCODE`, or
+`AI_AGENT`), root help ends with an `[Agent guidance]` block: how to discover
+commands, preview with `--dry-run`, read exit codes, and hand sign-in links to
+a person. People running the CLI never see it.
+| `company-os api [METHOD] PATH [--query K=V]… [-f K=V]… [--input FILE\|-] [--idempotency-key KEY] [--confirm \| --dry-run]` | Call any host API path with this session's credentials. |
+| `company-os completion bash\|zsh\|fish` | Print a shell completion script. |
+
+### `api`
+
+The escape hatch for routes that have no command.
+
+- The method defaults to `GET`. `POST`, `PUT`, `PATCH`, and `DELETE` are
+  mutations and follow `--confirm` and `--dry-run` like every other write.
+- The path must start with `/api/`. Dot segments, encoded separators, query
+  strings, fragments, spaces, and control characters are refused; pass
+  parameters with `--query`.
+- `--field`/`-f KEY=VALUE` sets a string field of the JSON body. `--input FILE`
+  (or `-` for stdin) supplies a JSON body of at most 1 MiB; fields merge over it.
+  `GET` takes no body.
+- The host applies the same principal and policy checks as for any other call.
+
+```bash
+company-os api /api/company/operator-vocabulary
+company-os api GET /api/company/companies/ID/tasks --query state=open --fields id,title
+company-os api POST /api/company/companies/ID/tasks -f title=Draft --dry-run
+```
+
+### Shell completion
+
+```bash
+company-os completion zsh  > "${fpath[1]}/_company-os"
+company-os completion bash > ~/.local/share/bash-completion/completions/company-os
+company-os completion fish > ~/.config/fish/completions/company-os.fish
+```
+
+Each script registers `company-os`, `cos`, and `companyos`, and asks the CLI
+itself for candidates (`company-os __complete WORDS…`), so the scripts never
+encode the command surface. Commands, subcommands, flags, and enum values come
+from the spec. Task, run, approval, receipt, and company ids come from the host:
+one bounded read (2.5 s) per resource, cached for 60 seconds in
+`$XDG_CACHE_HOME/companyos/` (on macOS `~/Library/Caches/companyos/`, mode 0600).
+Completion never prompts and prints nothing when you are signed out or the host
+is down.
 
 ## MCP
 
@@ -344,21 +484,19 @@ connector keys). `CLIENT` is `omp`, `codex`, `claude`, `cursor`, `windsurf`,
 
 ```bash
 ./company-os up --no-open        # start or reuse the stack
-./company-os status              # prints the workspace URL when healthy
+./company-os stack status        # prints the workspace URL when healthy
 company-os login                 # once per machine, or when the session lapses
-company-os mcp status            # host, grant, tools, connectors
-companyos doctor                 # client and server checks; nonzero exit on failure
+company-os doctor                # client and server checks; exit 10 on failure
+company-os today                 # what needs you
 ```
 
 ### See what needs approval and decide one
 
 ```bash
-company-os approvals --status pending --table
+company-os approval list --status pending
 company-os approval show APPROVAL_ID
-company-os approval decide APPROVAL_ID --decision approved \
-  --reason "Checked the draft" --dry-run     # preview the request
-company-os approval decide APPROVAL_ID --decision approved \
-  --reason "Checked the draft" --confirm     # record the decision
+company-os approval approve APPROVAL_ID --reason "Checked the draft" --dry-run   # preview
+company-os approval approve APPROVAL_ID --reason "Checked the draft"             # asks, then records
 ```
 
 Read `approval show` before deciding. `--confirm` does not replace your own
@@ -367,10 +505,10 @@ review and does not widen what your principal may approve.
 ### Follow a run
 
 ```bash
-company-os ps --status running --table
-company-os events RUN_ID --follow           # JSONL until the run ends
-company-os inspect RUN_ID                   # canonical status and story
-company-os run pause RUN_ID --for 2h --reason "Waiting on data" --confirm
+company-os run list --status running
+company-os run events RUN_ID --follow       # NDJSON until the run ends
+company-os run show RUN_ID                  # canonical status and story
+company-os run steer RUN_ID --text "Wait for the Q3 data before posting" --confirm
 ```
 
 To start and watch in one step, use `task run ... --watch`.
@@ -378,7 +516,7 @@ To start and watch in one step, use `task run ... --watch`.
 ### Verify a receipt
 
 ```bash
-company-os receipt list --table
+company-os receipt list
 company-os receipt show terminal:RECEIPT_UUID
 company-os receipt verify terminal:RECEIPT_UUID
 company-os verify run RUN_ID                # replay history against the live run
@@ -387,12 +525,16 @@ company-os verify run RUN_ID                # replay history against the live ru
 A receipt whose family has no digest contract reports
 `verification_supported=false`. Treat that as unverifiable, not as a pass.
 
-## Exit codes and errors
+### Script it
 
-| Situation | Result |
-|-----------|--------|
-| Operator CLI success | Exit 0. |
-| Operator CLI error (bad flag, API error, refused mutation) | Exit 1, JSON error on stderr. |
-| `doctor` or `mcp doctor` with a failed check | Nonzero exit. |
-| Unknown launcher command | Exit 2, with the launcher log path on stderr. |
-| `Not logged in. Run \`companyos login\` first.` | Run `company-os login`. |
+```bash
+company-os task list --all --fields id,title,state > tasks.json
+company-os run list --status error --quiet | xargs -n1 company-os run show
+company-os verify task "$TASK_ID" >/dev/null
+case $? in
+  0) ;;
+  10) echo "drift in $TASK_ID" ;;
+  9) echo "host unavailable; retry" ;;
+  *) echo "verify did not run" ;;
+esac
+```
