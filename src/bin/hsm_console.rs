@@ -534,13 +534,21 @@ async fn run() -> anyhow::Result<()> {
     // were merged onto the finished app, outside every layer, unlisted.
     let app = console_app(
         state,
-        PublicRoutes::new().foreign(
-            hyper_stigmergy::observability::observability_router(metrics, health),
-            &["/health", "/metrics", "/ready", "/live"],
-            PublicReason(
-                "liveness/readiness probes and Prometheus scrape cannot carry the API bearer",
+        PublicRoutes::new()
+            .foreign(
+                hyper_stigmergy::observability::observability_router(metrics, health),
+                &["/health", "/metrics", "/ready", "/live"],
+                PublicReason(
+                    "liveness/readiness probes and Prometheus scrape cannot carry the API bearer",
+                ),
+            )
+            .foreign(
+                hyper_stigmergy::company_os::session_gateway::router(),
+                &["/api/session-gateway/:upstream/*path"],
+                PublicReason(
+                    "model sessions must not hold the API bearer; every request is checked against a run-scoped session token",
+                ),
             ),
-        ),
     );
 
     tracing::info!(%addr, home = %home.display(), "HSM company console API");

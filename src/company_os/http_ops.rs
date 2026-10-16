@@ -1642,6 +1642,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/capability-actions/finish",
     ),
+    // A run's own session credential: the signed grant is revalidated under the
+    // canonical task lock before an in-memory gateway token is minted.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/session-credential",
+    ),
     // The separate high-risk desktop surface prepares and durably claims an
     // exact frame/snapshot-bound effect, then re-takes the same task authority
     // lock immediately before input and holds it through settlement.

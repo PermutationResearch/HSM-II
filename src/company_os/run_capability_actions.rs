@@ -8,6 +8,7 @@
 mod identity;
 mod mcp_transport;
 mod refusal;
+mod session_credential;
 pub(crate) use refusal::record_bound_mcp_refusal;
 
 use axum::{
@@ -276,7 +277,10 @@ fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let run_id = Uuid::parse_str(segments[5]).ok()?;
     let terminal_read = segments.len() == 9 && matches!(segments[8], "settle" | "status");
     let authorization = segments.len() == 8
-        && matches!(segments[7], "authorize" | "events" | "finish" | "identity");
+        && matches!(
+            segments[7],
+            "authorize" | "events" | "finish" | "identity" | "session-credential"
+        );
     (authorization || terminal_read).then_some((company_id, run_id, terminal_read))
 }
 
@@ -342,6 +346,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/authorize",
             post(authorize_action),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/session-credential",
+            post(session_credential::session_credential),
         )
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/:action_id/settle",

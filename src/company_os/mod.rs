@@ -101,6 +101,7 @@ pub(crate) mod run_cancellation;
 pub mod run_fork;
 pub mod run_fork_execution;
 mod run_story;
+pub mod session_gateway;
 pub mod session_kernel;
 mod session_projection;
 pub(crate) mod setup_readiness;
