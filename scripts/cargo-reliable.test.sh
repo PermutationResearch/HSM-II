@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hsm-cargo-reliable.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
+# cargo-reliable takes the machine's build slot; never evict real caches from a test.
+export HSM_BUILD_QUEUE_MAKE_ROOM=0
 
 cat >"${TMP_DIR}/cargo" <<'EOF'
 #!/usr/bin/env bash

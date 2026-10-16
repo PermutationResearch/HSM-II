@@ -15,6 +15,8 @@ trap cleanup EXIT
 
 export HSM_BUILD_QUEUE_DIR="${TMP_DIR}/queue"
 export HSM_BUILD_QUEUE_POLL_SECS=0.1
+# Never evict real build caches from a test run.
+export HSM_BUILD_QUEUE_MAKE_ROOM=0
 unset HSM_BUILD_QUEUE HSM_BUILD_QUEUE_TICKET HSM_BUILD_QUEUE_TIMEOUT_SECS
 QUEUE="${ROOT}/scripts/build-queue.sh"
 LOG="${TMP_DIR}/events.log"
