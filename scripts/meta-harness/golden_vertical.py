@@ -32,7 +32,12 @@ the server records, because a new fixture has no parity evidence. `run` sends
 the matching Company-adopted fallback binding.
 
 Fixture identity: the eval runner creates the fixture, so it is that company's
-owner. Its bootstrap owner token is written to
+owner. Each roster agent acts with its own credential, because Company OS
+requires the acting agent to match the authenticated principal: the owner
+grants it the tasks, assignments, tools, and memory scopes and issues it a
+24-hour token.
+`run` re-issues tokens older than 20 hours. The owner token is used only to
+set the fixture up. Its bootstrap owner token is written to
 ${HSMII_HOME:-~/.hsmii}/eval-fixtures/<company id>.json (0600), where
 company_os_eval_auth.load() picks it up for that company only. `run` refuses
 any --company-id that has no such fixture file, so it never writes to an
@@ -70,6 +75,9 @@ from golden_trajectory import parse_trajectory
 HERE = Path(__file__).resolve().parent
 PACKS_FILE = HERE.parent.parent / "config" / "company-passport-industry-packs.v1.json"
 FIXTURE_SCHEMA = "hsm.company_os.golden_vertical_fixture.v1"
+AGENT_SCOPES = ("company_os:tasks", "company_os:assignments", "company_os:tools", "company_os:memory")
+AGENT_TOKEN_HOURS = 24
+AGENT_TOKEN_REFRESH_AFTER_S = 20 * 3600
 
 MEMORY, CREATE, LIST, UPDATE, HUMAN, FINAL = (
     "company_memory_search", "company_create_task", "company_list_tasks",
@@ -214,6 +222,51 @@ def write_fixture_state(state: dict) -> Path:
     return path
 
 
+def update_fixture_state(state: dict) -> None:
+    path = company_os_eval_auth.fixture_path(state["company_id"])
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(state, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def owner_headers(state: dict) -> dict:
+    return {
+        "Authorization": f"Bearer {company_os_eval_auth.host_bearer()}",
+        "x-hsm-principal-token": state["principal_token"],
+        "x-hsm-principal-company-id": state["company_id"],
+    }
+
+
+def ensure_agent_identities(client: httpx.Client, state: dict, names: list[str], now: float | None = None) -> list[str]:
+    """Give each roster agent its own scoped, expiring token; return the names (re)issued."""
+    now = time.time() if now is None else now
+    base = f"/api/company/companies/{state['company_id']}"
+    owner = owner_headers(state)
+    agents = dict(state.get("agents") or {})
+    issued = []
+    for name in names:
+        current = agents.get(name)
+        if current and now - current["issued_at"] < AGENT_TOKEN_REFRESH_AFTER_S:
+            continue
+        for scope in AGENT_SCOPES:
+            _ok(client.post(f"{base}/work-packages/delegations", headers=owner, json={
+                "grantor": "owner", "grantee": name, "action_scope": scope,
+                "expires_in_hours": AGENT_TOKEN_HOURS, "actor": "owner",
+            }), f"delegate {scope} to {name}")
+        minted = _ok(client.post(f"{base}/work-packages/principal-tokens", headers=owner, json={
+            "principal": name, "expires_in_hours": AGENT_TOKEN_HOURS, "actor": "owner",
+        }), f"issue token for {name}")
+        agents[name] = {"token": minted["token"], "issued_at": now, "expires_at": minted.get("expires_at")}
+        issued.append(name)
+    if issued:
+        state["agents"] = agents
+        update_fixture_state(state)
+    return issued
+
+
 def provision(client: httpx.Client, pack_id: str, model: str) -> dict:
     """Create a fixture company, hire the pack roster, adopt a model, and store its owner credential."""
     bearer = {"Authorization": f"Bearer {company_os_eval_auth.host_bearer()}"}
@@ -255,6 +308,7 @@ def provision(client: httpx.Client, pack_id: str, model: str) -> dict:
     # evidence, so adoption is forced; the server records forced=true.
     _ok(client.post(f"{base}/models/adopt", headers=owner,
                     json={"model_id": model, "adopted_by": "owner", "force": True}), "adopt model")
+    ensure_agent_identities(client, state, names)
     return {"company_id": company_id, "slug": slug, "industry_pack": pack_id,
             "pack_version": (hired.get("pack") or {}).get("version"), "hired": names, "model": model}
 
@@ -302,6 +356,10 @@ def run(args: argparse.Namespace) -> int:
             fixture = provision(client, args.industry, args.model)
             print(f"provisioned fixture {fixture['company_id']} ({fixture['slug']}) hired {fixture['hired']}")
             company_id = fixture["company_id"]
+        state = company_os_eval_auth.read_fixture(company_id)
+        reissued = ensure_agent_identities(client, state, [m["template_id"] for m in pack["starter_roster"]])
+        if reissued:
+            print(f"issued agent tokens for {reissued}")
     pack_path = args.out_dir / "golden-pack.yaml"
     pack_path.parent.mkdir(parents=True, exist_ok=True)
     pack_path.write_text(yaml.safe_dump(compile_golden_pack(pack, company_id), sort_keys=False, allow_unicode=True))

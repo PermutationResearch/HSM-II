@@ -309,6 +309,15 @@ it uses that company's bootstrap owner token from
 when it says `lifecycle: fixture`. `run --company-id` refuses any company it
 did not provision, so it never writes to an operating company.
 
+Each turn runs as its own roster agent. Company OS refuses a task checkout
+whose acting agent differs from the authenticated principal. So the owner
+grants every roster agent `company_os:tasks`, `company_os:assignments`
+(creating a task assigns it), `company_os:tools`, and `company_os:memory`,
+and issues it a 24-hour principal token. The tokens are
+kept in the same fixture file, and `run` re-issues any token older than 20
+hours. `load(company_id, ..., persona=...)` returns that agent's token and
+refuses a persona with no identity. It never falls back to the owner token.
+
 ```bash
 python3 scripts/meta-harness/golden_vertical.py list
 python3 scripts/meta-harness/golden_vertical.py run --industry retail_ecommerce \

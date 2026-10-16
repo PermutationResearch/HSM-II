@@ -19,6 +19,9 @@ created the disposable company, so it holds that company's bootstrap owner
 token in ${HSMII_HOME:-~/.hsmii}/eval-fixtures/<company id>.json (mode 0600).
 `load()` uses that file only when it names the same company and says
 `lifecycle: fixture`; owner authority never reaches an operating company.
+A turn for a roster persona uses that agent's own short-lived token from the
+same file, because Company OS requires the acting agent to match the
+authenticated principal.
 """
 
 from __future__ import annotations
@@ -94,15 +97,23 @@ def read_fixture(company_id: str) -> dict:
     return state
 
 
-def load(company_id: str, hsm_base: str, next_base: str) -> CompanyOsEvalAuth | None:
+def load(company_id: str, hsm_base: str, next_base: str, persona: str | None = None) -> CompanyOsEvalAuth | None:
     """Return auth for this company's eval principal, or None when no eval session exists.
 
-    Raises when a session exists but cannot be used, so an eval never silently
-    falls back to unauthenticated requests.
+    For a fixture, `persona` selects that roster agent's own token; without one
+    the owner token is used. Raises when a session exists but cannot be used,
+    so an eval never silently falls back to unauthenticated requests or to a
+    principal other than the one it acts as.
     """
     if fixture_path(company_id).exists():
         state = read_fixture(company_id)
-        return _with_host_credentials(state["principal_token"], state["company_id"], hsm_base, next_base)
+        token = state["principal_token"]
+        if persona:
+            identity = (state.get("agents") or {}).get(persona)
+            if not identity:
+                raise RuntimeError(f"fixture {company_id} has no identity for persona {persona!r}")
+            token = identity["token"]
+        return _with_host_credentials(token, state["company_id"], hsm_base, next_base)
     if not store_path().exists():
         return None
     proc = subprocess.run(

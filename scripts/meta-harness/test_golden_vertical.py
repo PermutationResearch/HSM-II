@@ -2,6 +2,7 @@
 import asyncio
 import json
 import stat
+import sys
 
 import httpx
 import pytest
@@ -118,6 +119,12 @@ def fake_api(seen):
             return httpx.Response(200, json={"agent": {}})
         if path.endswith("/models/adopt"):
             return httpx.Response(200, json={"active_model": json.loads(req.content)["model_id"], "forced": True})
+        if path.endswith("/work-packages/delegations"):
+            return httpx.Response(201, json={"ok": True})
+        if path.endswith("/work-packages/principal-tokens"):
+            name = json.loads(req.content)["principal"]
+            minted = sum(1 for r in seen if r.url.path.endswith("/principal-tokens"))
+            return httpx.Response(200, json={"token": f"tok-{name}-{minted}", "expires_at": "later"})
         return httpx.Response(404)
 
     return httpx.Client(base_url=HSM, transport=httpx.MockTransport(handle)), company
@@ -205,3 +212,68 @@ def test_evaluate_turn_sends_the_binding_with_the_turn():
 
     assert bodies[0]["hostModelBinding"] == binding and bodies[0]["persona"] == "rin"
     assert lines == [{"type": "done", "ok": True}]
+
+
+def test_each_roster_agent_gets_its_own_scoped_token(home):
+    seen = []
+    client, company = fake_api(seen)
+
+    gv.provision(client, "general_business", MODEL)
+
+    grants = sorted((b["grantee"], b["action_scope"]) for b in
+                    (json.loads(r.content) for r in seen if r.url.path.endswith("/delegations")))
+    assert grants == sorted((n, s) for n in ("alex", "rin") for s in gv.AGENT_SCOPES)
+    issued = [json.loads(r.content) for r in seen if r.url.path.endswith("/principal-tokens")]
+    assert all(r.headers["x-hsm-principal-token"] == "owner-1"
+               for r in seen if r.url.path.endswith(("/principal-tokens", "/delegations")))
+    assert sorted(b["principal"] for b in issued) == ["alex", "rin"]
+    assert all(b["expires_in_hours"] == gv.AGENT_TOKEN_HOURS for b in issued)
+    path = eval_auth.fixture_path(company)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_turn_authenticates_as_its_own_agent_and_never_falls_back_to_owner(home):
+    seen = []
+    client, company = fake_api(seen)
+    gv.provision(client, "general_business", MODEL)
+    rin_token = eval_auth.read_fixture(company)["agents"]["rin"]["token"]
+
+    assert eval_auth.load(company, HSM, NEXT, persona="rin").access_token == rin_token
+    assert eval_auth.load(company, HSM, NEXT).access_token == "owner-1"
+    with pytest.raises(RuntimeError, match="no identity for persona 'nova'"):
+        eval_auth.load(company, HSM, NEXT, persona="nova")
+
+
+def test_stale_agent_tokens_are_reissued_and_fresh_ones_kept(home):
+    seen = []
+    client, company = fake_api(seen)
+    gv.provision(client, "general_business", MODEL)
+    state = eval_auth.read_fixture(company)
+    issued_at = state["agents"]["rin"]["issued_at"]
+
+    fresh = gv.ensure_agent_identities(client, state, ["rin", "alex"], now=issued_at + 3600)
+    stale = gv.ensure_agent_identities(client, state, ["rin", "alex"],
+                                       now=issued_at + gv.AGENT_TOKEN_REFRESH_AFTER_S + 1)
+
+    assert fresh == [] and stale == ["rin", "alex"]
+    assert eval_auth.read_fixture(company)["agents"]["rin"]["issued_at"] > issued_at
+
+
+def test_evaluate_turn_authenticates_as_the_turn_persona(monkeypatch, tmp_path):
+    calls = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_load(company_id, hsm, nxt, persona=None):
+        calls.append(persona)
+        raise Stop
+
+    monkeypatch.setattr(eval_auth, "load", fake_load)
+    monkeypatch.setattr(sys, "argv", ["evaluate_turn.py", "--company-id", "c1", "--persona", "rin",
+                                      "--prompt", "hi", "--out", str(tmp_path / "o.ndjson")])
+
+    with pytest.raises(Stop):
+        asyncio.run(evaluate_turn.main())
+
+    assert calls == ["rin"]
