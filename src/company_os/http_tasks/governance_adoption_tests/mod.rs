@@ -11,6 +11,7 @@ use tower::ServiceExt;
 
 mod assignment_authority_tests;
 mod close_pending_state_regression_tests;
+mod conversation_delete_tests;
 mod evidence_class_tests;
 mod verification_tests;
 

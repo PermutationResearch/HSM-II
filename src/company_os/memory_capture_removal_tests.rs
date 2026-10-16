@@ -269,6 +269,43 @@ async fn public_retrieval_defaults_to_current_claims_and_preserves_explicit_hist
 }
 
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn as_of_retrieval_returns_the_version_that_held_then(pool: PgPool) {
+    let (_, company, _, _) = fixture(&pool, "capture-as-of-supersession").await;
+    let changed_at = Utc::now() - chrono::Duration::hours(1);
+    let former: Uuid = sqlx::query_scalar("INSERT INTO company_memory_entries(company_id,scope,title,body,summary_l0,is_latest,valid_to) VALUES($1,'shared','synthetic quasar owner','former quasar owner','synthetic quasar owner',false,$2) RETURNING id")
+        .bind(company).bind(changed_at).fetch_one(&pool).await.unwrap();
+    let current: Uuid = sqlx::query_scalar("INSERT INTO company_memory_entries(company_id,scope,title,body,summary_l0,valid_from) VALUES($1,'shared','synthetic quasar owner','current quasar owner','synthetic quasar owner',$2) RETURNING id")
+        .bind(company).bind(changed_at).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO memory_edges(company_id,from_memory_id,to_memory_id,relation_type,metadata) VALUES($1,$2,$3,'supersedes',jsonb_build_object('supersession','change','effective_at',$4::text))")
+        .bind(company).bind(current).bind(former).bind(changed_at.to_rfc3339())
+        .execute(&pool).await.unwrap();
+    for id in [former, current] {
+        capture(&pool, company, Some(id), None).await;
+    }
+    let mut options = hybrid::HybridSearchOptions::for_scope("shared", Uuid::nil());
+    options.path = RetrievalPath::Fast;
+    options.surface = RetrievalSurface::L0L1;
+    options.valid_at = Some(changed_at - chrono::Duration::hours(1));
+    let (then, _) = hybrid::hybrid_search_memory_debug(&pool, company, "quasar", &options)
+        .await
+        .unwrap();
+    assert_eq!(
+        then.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![former],
+        "with supersession resolved, an earlier instant returns the version that held then"
+    );
+    options.valid_at = Some(Utc::now());
+    let (now, _) = hybrid::hybrid_search_memory_debug(&pool, company, "quasar", &options)
+        .await
+        .unwrap();
+    assert_eq!(
+        now.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![current],
+        "the present instant returns only the successor"
+    );
+}
+
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn runtime_role_human_delete_succeeds_without_token_table_access(pool: PgPool) {
     let (_, company, memory, headers) = fixture(&pool, "runtime-role-memory-delete").await;
     let (_, foreign, foreign_memory, _) = fixture(&pool, "runtime-role-memory-foreign").await;

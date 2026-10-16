@@ -48,7 +48,10 @@ struct PublishContent {
     title: String,
 }
 
-fn load_publish_content(root: PathBuf, session_key: String) -> Result<PublishContent, (StatusCode, Json<Value>)> {
+fn load_publish_content(
+    root: PathBuf,
+    session_key: String,
+) -> Result<PublishContent, (StatusCode, Json<Value>)> {
     let repo_container = root.parent().ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
@@ -87,7 +90,9 @@ fn load_publish_content(root: PathBuf, session_key: String) -> Result<PublishCon
     if !manifest_path.is_file() || !index_path.is_file() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "manifest.json and INDEX.md are required under the context repo root" })),
+            Json(
+                json!({ "error": "manifest.json and INDEX.md are required under the context repo root" }),
+            ),
         ));
     }
     let manifest_raw = read_context_repo_text(&manifest_path)
@@ -451,16 +456,15 @@ async fn post_publish(
     let root = repo_root_for_company_home(&home, sk);
     let read_root = root.clone();
     let read_session_key = sk.to_string();
-    let content = tokio::task::spawn_blocking(move || {
-        load_publish_content(read_root, read_session_key)
-    })
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": format!("context repo reader worker failed: {error}")})),
-        )
-    })??;
+    let content =
+        tokio::task::spawn_blocking(move || load_publish_content(read_root, read_session_key))
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": format!("context repo reader worker failed: {error}")})),
+                )
+            })??;
     let PublishContent {
         manifest_sha,
         canonical,
@@ -549,7 +553,15 @@ async fn post_publish(
         .bind(company_id)
         .bind(memory_id)
         .bind(old_id)
-        .bind(SqlxJson(json!({ "kind": "context_repo_publish" })))
+        // A publish is the moment the document changed, so its time is the
+        // predecessor's valid end. It stays on the edge rather than in
+        // valid_to: rollback deletes the edge and must reinstate the
+        // predecessor, and widening valid_to again is not allowed.
+        .bind(SqlxJson(json!({
+            "kind": "context_repo_publish",
+            "supersession": "change",
+            "effective_at": chrono::Utc::now().to_rfc3339(),
+        })))
         .execute(&mut *tx)
         .await
         .map_err(|e| db_err("publish_edge", &e))?;
@@ -619,8 +631,8 @@ fn read_context_repo_text(path: &Path) -> Result<String, String> {
     // notes/, manifest.json, or INDEX.md cannot disclose an arbitrary host
     // file. The opened handle's metadata also closes the check-then-open race
     // present in a separate symlink_metadata/read_to_string pair.
-    let path_meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("metadata {}: {e}", path.display()))?;
+    let path_meta =
+        std::fs::symlink_metadata(path).map_err(|e| format!("metadata {}: {e}", path.display()))?;
     if path_meta.file_type().is_symlink() {
         return Err(format!(
             "{} is a symlink, which is not allowed in a context repo",

@@ -5368,7 +5368,7 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
              AND scope = 'shared'
              AND is_latest = true
              AND (valid_from IS NULL OR valid_from <= NOW())
-             AND (valid_to IS NULL OR valid_to >= NOW())
+             AND (valid_to IS NULL OR valid_to > NOW())
              AND artifact_type = 'context_map'
            ORDER BY CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END, updated_at DESC
            LIMIT 4"#,
@@ -5383,6 +5383,11 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
                 "Compact reusable map of this recurring company context. Use it to orient first; verify details with tools/memory before acting.\n\n",
             );
             out.push_str(super::task_note_fence::UNTRUSTED_MEMORY_PREAMBLE);
+            let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+            let contested =
+                super::memory_arbitrator::unresolved_contradictions(pool, company_id, &ids)
+                    .await
+                    .unwrap_or_default();
             for row in &rows {
                 let body = row
                     .summary_l1
@@ -5395,6 +5400,7 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
                     writer_model: row.writer_model.as_deref(),
                     source: Some(row.source.as_str()),
                     run_id: row.run_id.map(|r| r.to_string()),
+                    contested_with: super::memory_arbitrator::contested_ids(&contested, row.id),
                 };
                 out.push_str(&super::task_note_fence::render_untrusted_memory(
                     &provenance,

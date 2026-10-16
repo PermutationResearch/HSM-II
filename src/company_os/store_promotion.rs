@@ -565,6 +565,23 @@ async fn rollback_promotion(
 
     if target_table == "company_memory_entries" {
         if let Some(tid) = target_id {
+            // A rollback must not end an unresolved contradiction by removing
+            // one side; a human owner or admin resolves it first.
+            let contested =
+                super::memory_arbitrator::unresolved_contradictions(&mut *tx, company_id, &[tid])
+                    .await
+                    .map_err(db_err)?;
+            if let Some(others) = contested.get(&tid) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "the promoted memory has an unresolved contradiction",
+                        "reason_code": "memory_contradiction_unresolved",
+                        "contested_with": others,
+                        "detail": "a human owner or admin resolves it through memory-contradictions/resolve before rollback",
+                    })),
+                ));
+            }
             sqlx::query("DELETE FROM company_memory_entries WHERE id = $1 AND company_id = $2")
                 .bind(tid)
                 .bind(company_id)
@@ -856,6 +873,75 @@ mod tests {
             token.parse().expect("principal token header"),
         );
         headers
+    }
+
+    /// Rolling back a promotion deletes its memory; while that memory is one
+    /// side of an unresolved contradiction the rollback waits for a human
+    /// resolution instead of quietly ending the conflict.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn rollback_refuses_while_the_promoted_memory_is_contested(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('promotion-contested','Promotion contested') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role) VALUES($1,'import-reviewer','owner') RETURNING id",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        let token = "hsm_principal_promotion_contested";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id)
+             VALUES($1,'import-reviewer',$2,'import-reviewer','company_agent',$3)",
+        ).bind(company_id)
+            .bind(crate::company_os::work_package_governance::hash_principal_token(token))
+            .bind(owner_id).execute(&pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "import-reviewer".into(),
+            platform_authority: false,
+        };
+        let promoted: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_memory_entries(company_id,scope,title,body) VALUES($1,'shared','owner','Alice owns billing') RETURNING id",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        let rival: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_memory_entries(company_id,scope,title,body) VALUES($1,'shared','owner','Bob owns billing') RETURNING id",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO memory_edges(company_id,from_memory_id,to_memory_id,relation_type) VALUES($1,$2,$3,'contradicts')",
+        ).bind(company_id).bind(rival).bind(promoted).execute(&pool).await.unwrap();
+        let promotion_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO store_promotions(company_id,source_store,source_id,target_table,target_id)
+             VALUES($1,'roodb','skill-one','company_memory_entries',$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(promoted)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-promotion-contested"),
+            Some(pool.clone()),
+        );
+
+        let refused = rollback_promotion(
+            State(state),
+            Path((company_id, promotion_id)),
+            headers,
+            Extension(admission),
+        )
+        .await
+        .expect_err("a contested promoted memory is not rolled back");
+        assert_eq!(refused.0, StatusCode::CONFLICT, "{:?}", refused.1);
+        let still_there: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_memory_entries WHERE id=$1)")
+                .bind(promoted)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(still_there, "the refused rollback deletes nothing");
     }
 
     /// Promoted memory ids, promoting actors, and source snapshots are company
