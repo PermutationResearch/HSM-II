@@ -230,6 +230,7 @@ impl MemoryWriteRequest {
             },
             admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
+            supersession: None,
             ingest: None,
         }
     }
