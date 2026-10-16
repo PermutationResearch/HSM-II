@@ -184,3 +184,10 @@ bash scripts/dev-shell.test.sh
    base if build time matters.
 4. Only then consider building `infrastructure/docker/Dockerfile` from the
    same flake (`dockerTools.buildLayeredImage`).
+
+## Deploying Company OS with Nix
+
+`templates/company-os-deployment/` applies the same overlay idea to
+deployment. It is a flake you fork into a private repository: Company OS is a
+pinned input, and one composed package set feeds the dev shell, checks, a
+NixOS VM test, host images and `nix run .#deploy`. Its README is the runbook.
