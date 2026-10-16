@@ -1128,6 +1128,12 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // Living-world definition names are caller-chosen path text (`/world/heads/<name>/…`),
     // so the world family claims its scope before any name-like rule below can match.
     MutationScopeRule::contains("/world/", SCOPE_TOOLS),
+    // Agent instances: sends and alarms are coordination; the approved-email
+    // outbox is drained by a connector worker. `/instance/workspace/` falls to
+    // the `/workspace/` rule below.
+    MutationScopeRule::contains("/instance/outbox/", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/instance/send", SCOPE_TASKS),
+    MutationScopeRule::contains("/instance/alarm", SCOPE_TASKS),
     MutationScopeRule::contains("/process-definitions", SCOPE_TASKS),
     MutationScopeRule::contains("/process-instances", SCOPE_TASKS),
     MutationScopeRule::exact("/api/company/telemetry/v1/ingest", SCOPE_ANY),
@@ -1731,6 +1737,29 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/group-turns"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/moderation"),
+    // Agent instances (`agent_instance/mod.rs`): each handler owns one tenant
+    // transaction that takes the canonical lock for its scope, revalidates the
+    // admission, and commits its DML (channel message + wake, approval request
+    // or outbox row, alarm, outbox settlement, workspace-git receipt) together
+    // with its receipt. Refusals roll back and are receipted afterwards.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/instance/send"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/instance/alarm"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/claim",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/sent",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/failed",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/workspace/git",
+    ),
     // zwzy D1, agent-principal class: these handlers own one transaction and
     // authenticate with `require_company_agent_principal_tx`, which is stronger
     // than the generic triple on identity (it demands an actual principal token
@@ -3647,6 +3676,9 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     }
     if let Err(e) = trigger_delivery::trigger_subscription_tick(pool).await {
         tracing::warn!(target: "hsm_trigger_delivery", "trigger_subscription_tick failed: {e}");
+    }
+    if let Err(e) = super::agent_instance::instance_tick(pool).await {
+        tracing::warn!(target: "hsm.agent_instance", "instance_tick failed: {e}");
     }
     if let Err(e) = crate::company_os::cxo_insights::insight_check_tick(pool).await {
         tracing::warn!(target: "hsm_cxo_insights", "insight_check_tick failed: {e}");

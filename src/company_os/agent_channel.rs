@@ -1139,6 +1139,37 @@ pub(crate) async fn send_message_tx(
     .await
 }
 
+/// Transaction-composable top-level send that takes the channel lock and
+/// refuses an archived channel itself, for callers that commit other rows
+/// (an instance wake, say) atomically with the message. The caller owns
+/// commit/rollback.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_message_locking_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    scope: &EnvelopeScope,
+) -> Result<(ChannelMessage, bool), ChannelError> {
+    send_message_with_reply_tx(
+        tx,
+        company_id,
+        channel_id,
+        sender,
+        idempotency_key,
+        body,
+        None,
+        json!([]),
+        scope,
+        false,
+        None,
+        None,
+    )
+    .await
+}
+
 /// Create typed task-decision evidence in a collaboration channel. This is a
 /// projection-only operation: the caller must route any task mutation through
 /// the governed task module in its own transaction.

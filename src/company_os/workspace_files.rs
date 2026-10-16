@@ -130,6 +130,11 @@ async fn complete_workspace_mutation(
     path: &str,
     result: Value,
 ) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    let git = commit_workspace_mutation(pool, company_id, &authority.actor, action, path).await;
+    let mut payload = json!({ "intent_id": authority.intent_id, "result": result });
+    if !git.is_null() {
+        payload["git"] = git;
+    }
     let mut tx = pool.begin().await.map_err(workspace_db_err)?;
     let origin = if authority
         .governance
@@ -152,16 +157,47 @@ async fn complete_workspace_mutation(
     .bind(action)
     .bind(WORKSPACE_MUTATION_SUBJECT)
     .bind(redact_secret_text(path.trim()))
-    .bind(SqlxJson(with_governance(
-        json!({ "intent_id": authority.intent_id, "result": result }),
-        &authority.governance,
-    )))
+    .bind(SqlxJson(with_governance(payload, &authority.governance)))
     .bind(origin)
     .fetch_one(&mut *tx)
     .await
     .map_err(workspace_db_err)?;
     tx.commit().await.map_err(workspace_db_err)?;
     Ok(receipt_id)
+}
+
+/// When the company opened its workspace for git, commit exactly the mutated
+/// path under the writer's name and report the outcome for the receipt.
+/// `Null` means the workspace is not a git repository. A failed commit never
+/// fails the mutation (the file is already written); the receipt records it
+/// and the next write to the path picks the change up.
+async fn commit_workspace_mutation(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    path: &str,
+) -> Value {
+    let home = match fetch_hsmii_home_cell(pool, company_id).await {
+        Ok(Some(Some(home))) if !home.trim().is_empty() => PathBuf::from(home.trim()),
+        _ => return Value::Null,
+    };
+    if !super::agent_instance::git_workspace::is_repo(&home) {
+        return Value::Null;
+    }
+    let path = path.trim();
+    if path.is_empty() || parse_rel_path(path).is_err() {
+        return json!({ "skipped": "path is not workspace-relative" });
+    }
+    let message = format!("{action}: {path}");
+    match super::agent_instance::git_workspace::commit_path(&home, path, actor, &message).await {
+        Ok(Some(commit)) => json!({ "commit": commit }),
+        Ok(None) => json!({ "commit": null, "unchanged": true }),
+        Err(error) => {
+            tracing::warn!(%company_id, %error, "workspace git commit failed");
+            json!({ "error": error.to_string() })
+        }
+    }
 }
 
 async fn acquire_workspace_mutation_lease(

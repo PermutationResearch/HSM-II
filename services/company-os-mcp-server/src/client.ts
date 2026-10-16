@@ -2096,6 +2096,33 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         query: { after_seq: params.after_seq, through_seq: params.through_seq, limit: params.limit },
       });
     },
+
+    company_os_instance_send: (
+      params: WithCompany & WithConfirm & { to: string; body: string; subject?: string; idempotency_key?: string },
+    ) => {
+      requireConfirmation(client, "sending a message to a Company OS address", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(`/api/company/companies/${encode(companyId)}/instance/send`, {
+        to: params.to,
+        body: params.body,
+        subject: params.subject ?? null,
+        idempotency_key: params.idempotency_key?.trim() || randomUUID(),
+      });
+    },
+
+    company_os_instance_events: (params: WithCompany & { agent: string; limit?: number; before?: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/instance/agents/${encode(params.agent)}/events`, {
+        query: { limit: params.limit, before: params.before },
+      });
+    },
+
+    company_os_instance_journal: (params: WithCompany & { agent: string; limit?: number; before?: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/instance/agents/${encode(params.agent)}/journal`, {
+        query: { limit: params.limit, before: params.before },
+      });
+    },
   };
 }
 
