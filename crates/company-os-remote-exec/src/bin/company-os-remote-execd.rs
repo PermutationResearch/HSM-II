@@ -28,6 +28,7 @@ fn main() {
 #[cfg(unix)]
 fn run() -> anyhow::Result<()> {
     use anyhow::{anyhow, bail, Context};
+    use company_os_remote_exec::protocol::LISTENING_BANNER;
     use company_os_remote_exec::server::{serve, ServerConfig};
     use company_os_run_capability::decode_base64_key_material;
     use std::io::Write;
@@ -85,11 +86,7 @@ fn run() -> anyhow::Result<()> {
         std::process::exit(0);
     });
     let mut stdout = std::io::stdout().lock();
-    writeln!(
-        stdout,
-        "company-os-remote-execd listening {}",
-        listener.local_addr()?
-    )?;
+    writeln!(stdout, "{LISTENING_BANNER}{}", listener.local_addr()?)?;
     stdout.flush()?;
     drop(stdout);
     serve(listener, config)

@@ -1,14 +1,13 @@
 //! The provider seam: who creates and destroys sandboxes, and what they cost.
 //!
-//! A provider owns only lifecycle (provision, address, destroy). Everything a
+//! A provider owns only lifecycle (provision, endpoint, destroy). Everything a
 //! run does inside the sandbox goes through the exec server protocol, so the
-//! same server binary and client work against any provider. See the design
-//! note for the E2B and self-hosted Firecracker providers this seam is shaped
-//! for; only [`LocalProcessProvider`] is implemented here.
+//! same server binary and client work against any provider. The E2B-protocol
+//! provider lives in [`crate::e2b`]; [`LocalProcessProvider`] is here.
 
+use crate::client::SandboxEndpoint;
 use crate::protocol::MemoryProjection;
 use anyhow::{bail, Result};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -66,6 +65,13 @@ pub struct SandboxSpec {
     /// Sandbox-side backstop: the exec server exits after this even if the
     /// host never tears it down. Mirrors E2B's sandbox timeout.
     pub max_lifetime: Duration,
+    /// Outbound destinations the sandbox may reach: domains, `*.` wildcard
+    /// domains, IPs, or CIDRs. Empty means no internet. The host provisions
+    /// before it issues the run grant, so it passes the egress ceiling it
+    /// will sign here; this must never exceed the grant's `egress_domains`.
+    /// Loopback entries name the sandbox itself and are ignored.
+    /// [`LocalProcessProvider`] has no network policy and ignores this.
+    pub egress_allow: Vec<String>,
 }
 
 impl SandboxSpec {
@@ -85,7 +91,8 @@ impl SandboxSpec {
 
 pub trait Sandbox: Send + Sync {
     fn id(&self) -> &str;
-    fn address(&self) -> SocketAddr;
+    /// Where the exec server answers, with any provider edge headers.
+    fn endpoint(&self) -> SandboxEndpoint;
     /// The workspace path as the exec server sees it. Run grants must list
     /// it (or a parent) in `workspace_roots`.
     fn workspace_root(&self) -> &Path;
@@ -106,8 +113,8 @@ pub use local::LocalProcessProvider;
 
 #[cfg(unix)]
 mod local {
-    use super::{RateCard, Sandbox, SandboxProvider, SandboxShape, SandboxSpec};
-    use crate::protocol::PROJECTION_FILE;
+    use super::{RateCard, Sandbox, SandboxEndpoint, SandboxProvider, SandboxShape, SandboxSpec};
+    use crate::protocol::{LISTENING_BANNER, PROJECTION_FILE};
     use anyhow::{anyhow, Context, Result};
     use company_os_run_capability::encode_base64_key_material;
     use std::fs::{self, OpenOptions};
@@ -123,7 +130,6 @@ mod local {
     use uuid::Uuid;
 
     const BOOT_TIMEOUT: Duration = Duration::from_secs(10);
-    const LISTENING_PREFIX: &str = "company-os-remote-execd listening ";
 
     /// Runs the exec server as a host process in a private temp directory.
     ///
@@ -234,7 +240,7 @@ mod local {
                 .recv_timeout(BOOT_TIMEOUT)
                 .map_err(|_| anyhow!("exec server did not report a listening address"))??;
             line.trim()
-                .strip_prefix(LISTENING_PREFIX)
+                .strip_prefix(LISTENING_BANNER)
                 .ok_or_else(|| anyhow!("unexpected exec server banner: {}", line.trim()))?
                 .parse()
                 .context("parse exec server address")
@@ -267,8 +273,8 @@ mod local {
         fn id(&self) -> &str {
             &self.id
         }
-        fn address(&self) -> SocketAddr {
-            self.address
+        fn endpoint(&self) -> SandboxEndpoint {
+            SandboxEndpoint::Socket(self.address)
         }
         fn workspace_root(&self) -> &Path {
             &self.workspace

@@ -1,9 +1,42 @@
 #!/bin/sh
 # Blocking pre-push gate. Rust compilation is opt-in:
 #   HSM_PRE_PUSH_RUST=1 git push
+#
+# git lists each pushed ref on stdin as "<local ref> <local sha> <remote ref>
+# <remote sha>". The checks run against every pushed commit, not this
+# checkout's HEAD: `git push origin other-branch` from a shared checkout used to
+# check whatever branch that checkout had out, and fail or pass on its code.
 repository_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 
+set --
 if [ "${HSM_PRE_PUSH_RUST:-0}" = "1" ]; then
-  exec sh "$repository_root/scripts/check-before-push.sh" --rust
+  set -- --rust
 fi
-exec sh "$repository_root/scripts/check-before-push.sh"
+
+# Run by hand at a terminal: check HEAD, as before.
+if [ -t 0 ]; then
+  exec sh "$repository_root/scripts/check-before-push.sh" "$@"
+fi
+
+status=0
+saw_ref=0
+checked=
+while read -r local_ref local_sha remote_ref _; do
+  saw_ref=1
+  case $local_sha in
+    '') continue ;;
+    *[!0]*) ;;
+    *) continue ;; # all zeros: a deleted ref has nothing to check
+  esac
+  case " $checked " in
+    *" $local_sha "*) continue ;;
+  esac
+  checked="$checked $local_sha"
+  printf '[pre-push] checking %s at %s for %s\n' "$local_ref" "$local_sha" "$remote_ref" >&2
+  HSM_PUSH_COMMIT=$local_sha sh "$repository_root/scripts/check-before-push.sh" "$@" </dev/null || status=1
+done
+
+if [ "$saw_ref" = 0 ]; then
+  exec sh "$repository_root/scripts/check-before-push.sh" "$@"
+fi
+exit "$status"

@@ -23,17 +23,13 @@ best-effort RooDB message insert were previously reachable as ambient
 
 ## Current isolation boundary
 
-The legacy hub survives **only** for the visual/simulation binary, under
-explicit, unambiguous naming so no path can mistake it for Company OS
-coordination:
-
-- Simulator dispatch: `send_legacy_simulation_message`
-  (`src/main.rs`).
-- Storage accessors: `insert_legacy_simulation_message` /
-  `fetch_legacy_simulation_messages` (`src/database.rs`).
-- HTTP surface: `GET /api/legacy-simulation/messages` (the former ambiguous
-  `/api/messages` route is removed).
-- Module doc (`src/communication/mod.rs`) states the simulation-only contract.
+The removal condition below fired on 2026-10-05: `565e6687` deleted the
+`src/main.rs` simulator, `src/bin/hypergraphd.rs`, and the RooDB `database`
+module. That took the simulator dispatch (`send_legacy_simulation_message`),
+the storage accessors (`insert_legacy_simulation_message` /
+`fetch_legacy_simulation_messages`), and the `GET /api/legacy-simulation/messages`
+route with them. Only the in-memory `CommunicationHub` module remains, and its
+doc (`src/communication/mod.rs`) states the simulation-only contract.
 
 ### Enforcing regressions
 

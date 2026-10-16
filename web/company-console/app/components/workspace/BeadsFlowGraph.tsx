@@ -1,32 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo } from "react";
-import {
-  Background,
-  Controls,
-  MiniMap,
-  ReactFlow,
-  useEdgesState,
-  useNodesState,
-  type Edge,
-  type Node,
-  type NodeChange,
-  type NodeMouseHandler,
-} from "@xyflow/react";
-import { isBooleanValue, isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
+import { useMemo } from "react";
+import { orderBeadRows, type BeadsFlowEdge, type BeadsFlowNode } from "@/app/lib/bead-rows";
+import { isBooleanValue, isNumberValue, isStringValue } from "@/app/lib/json-value";
 
-export type BeadsFlowNode = {
-  id: string;
-  label: string;
-  attributes?: Record<string, string | number | boolean | null | undefined>;
-};
-
-export type BeadsFlowEdge = {
-  from: string;
-  to: string;
-  relation: string;
-  attributes?: Record<string, string | number | boolean | null | undefined>;
-};
+export type { BeadsFlowEdge, BeadsFlowNode, BeadsFlowRow } from "@/app/lib/bead-rows";
 
 type BeadsFlowGraphProps = {
   nodes: BeadsFlowNode[];
@@ -39,8 +17,6 @@ type BeadsFlowGraphProps = {
   onSelectNode?: (nodeId: string) => void;
   onHoverNode?: (nodeId: string | null) => void;
 };
-
-const STORAGE_KEY = "company-os-beads-flow-positions";
 
 function attrString(node: BeadsFlowNode, key: string): string | undefined {
   const value = node.attributes?.[key];
@@ -69,32 +45,6 @@ function statusColor(status?: string): string {
   return "#3b82f6";
 }
 
-function statusBackground(status?: string): string {
-  const normalized = String(status ?? "").toLowerCase();
-  if (normalized.includes("blocked")) return "#451a1a";
-  if (normalized.includes("progress") || normalized.includes("claim")) return "#422006";
-  if (normalized.includes("closed") || normalized.includes("done") || normalized.includes("complete")) return "#052e16";
-  if (normalized.includes("defer")) return "#2e1065";
-  return "#172554";
-}
-
-function savedPositions(): Record<string, { x: number; y: number }> {
-  const browserWindow = globalThis.window;
-  if (!browserWindow) return {};
-  try {
-    const parsed = JSON.parse(browserWindow.localStorage.getItem(STORAGE_KEY) ?? "{}");
-    if (!isRecordValue(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).flatMap(([id, value]) => {
-        if (!isRecordValue(value) || !isNumberValue(value.x) || !isNumberValue(value.y)) return [];
-        return [[id, { x: value.x, y: value.y }]];
-      }),
-    );
-  } catch {
-    return {};
-  }
-}
-
 function nodePriority(node: BeadsFlowNode): string {
   const priority = attrString(node, "priority");
   return priority ? `P${priority}` : "P?";
@@ -104,73 +54,12 @@ function nodeType(node: BeadsFlowNode): string {
   return attrString(node, "issue_type") ?? attrString(node, "type") ?? "task";
 }
 
-function buildFlowNodes(inputNodes: BeadsFlowNode[], sizeMetric = "pagerank"): Node[] {
-  const positions = savedPositions();
-  const metricMax = Math.max(1, ...inputNodes.map((node) => attrNumber(node, sizeMetric)));
-  const cols = Math.max(1, Math.ceil(Math.sqrt(inputNodes.length)));
-  return inputNodes.map((node, index) => {
-    const metric = attrNumber(node, sizeMetric);
-    const size = 148 + Math.min(64, (metric / metricMax) * 64);
-    const status = attrString(node, "status");
-    const position = positions[node.id] ?? {
-      x: (index % cols) * 250,
-      y: Math.floor(index / cols) * 145,
-    };
-
-    return {
-      id: node.id,
-      position,
-      data: {
-        label: (
-          <div className="min-w-0 text-left">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate font-mono text-[10px] text-white/70">{node.id}</span>
-              <span className="rounded border border-white/15 px-1 font-mono text-[9px] text-white/70">{nodePriority(node)}</span>
-            </div>
-            <div className="mt-1 line-clamp-2 text-xs font-medium leading-snug text-white">{node.label || node.id}</div>
-            <div className="mt-1 flex items-center gap-1.5 text-[10px] text-white/60">
-              <span className="truncate">{status ?? "open"}</span>
-              <span>/</span>
-              <span className="truncate">{nodeType(node)}</span>
-            </div>
-          </div>
-        ),
-      },
-      style: {
-        width: size,
-        minHeight: 76,
-        borderRadius: 8,
-        border: `1px solid ${statusColor(status)}`,
-        background: statusBackground(status),
-        boxShadow: "0 18px 40px rgba(0,0,0,0.24)",
-        color: "white",
-        padding: 10,
-      },
-    };
-  });
+function formatMetric(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(3);
 }
 
-function buildFlowEdges(inputEdges: BeadsFlowEdge[], showRelationshipLabels: boolean): Edge[] {
-  return inputEdges.map((edge, index) => {
-    const isBlocking = edge.relation.toLowerCase().includes("block");
-    return {
-      id: `${edge.from}-${edge.to}-${edge.relation}-${index}`,
-      source: edge.from,
-      target: edge.to,
-      label: showRelationshipLabels ? edge.relation : undefined,
-      animated: isBlocking,
-      type: "smoothstep",
-      style: {
-        stroke: isBlocking ? "#ef4444" : "#64748b",
-        strokeWidth: isBlocking ? 2.5 : 1.5,
-      },
-      labelStyle: {
-        fill: "#94a3b8",
-        fontSize: 10,
-        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-      },
-    };
-  });
+function relationsFor(edges: BeadsFlowEdge[], id: string, side: "incoming" | "outgoing") {
+  return edges.filter((edge) => (side === "incoming" ? edge.to === id : edge.from === id));
 }
 
 export function BeadsFlowGraph({
@@ -184,103 +73,134 @@ export function BeadsFlowGraph({
   onSelectNode,
   onHoverNode,
 }: BeadsFlowGraphProps) {
-  const flowNodes = useMemo(() => buildFlowNodes(inputNodes, sizeMetric), [inputNodes, sizeMetric]);
-  const flowEdges = useMemo(() => buildFlowEdges(inputEdges, showRelationshipLabels), [inputEdges, showRelationshipLabels]);
-  const [nodes, setNodes, onNodesChange] = useNodesState(flowNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(flowEdges);
-
-  useEffect(() => {
-    setNodes(flowNodes);
-  }, [flowNodes, setNodes]);
-
-  useEffect(() => {
-    setEdges(flowEdges);
-  }, [flowEdges, setEdges]);
-
-  useEffect(() => {
-    setNodes((current) =>
-      current.map((node) => ({
-        ...node,
-        selected: node.id === selectedNodeId,
-        style: {
-          ...node.style,
-          outline: node.id === selectedNodeId ? "2px solid rgba(255,255,255,0.92)" : prerequisiteIds?.includes(node.id) ? "3px solid #fb923c" : dependentIds?.includes(node.id) ? "3px solid #38bdf8" : "none",
-        },
-      })),
-    );
-  }, [selectedNodeId, prerequisiteIds, dependentIds, flowNodes, setNodes]);
-
-  const handleNodesChange = useCallback(
-    (changes: NodeChange[]) => {
-      onNodesChange(changes);
-      const browserWindow = globalThis.window;
-      if (!browserWindow) return;
-      const nextPositions = { ...savedPositions() };
-      for (const change of changes) {
-        if (change.type === "position" && change.position) {
-          nextPositions[change.id] = change.position;
-        }
-      }
-      browserWindow.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextPositions));
-    },
-    [onNodesChange],
+  const rows = useMemo(() => orderBeadRows(inputNodes, inputEdges), [inputNodes, inputEdges]);
+  const metricMax = useMemo(
+    () => Math.max(1, ...inputNodes.map((node) => attrNumber(node, sizeMetric))),
+    [inputNodes, sizeMetric],
   );
-
-  const handleNodeClick = useCallback<NodeMouseHandler>(
-    (_event, node) => {
-      onSelectNode?.(node.id);
-    },
-    [onSelectNode],
-  );
-
-  const handleNodeMouseEnter = useCallback<NodeMouseHandler>(
-    (_event, node) => {
-      onHoverNode?.(node.id);
-    },
-    [onHoverNode],
-  );
-
-  const resetLayout = useCallback(() => {
-    if (globalThis.window) globalThis.window.localStorage.removeItem(STORAGE_KEY);
-    setNodes(buildFlowNodes(inputNodes, sizeMetric));
-  }, [inputNodes, setNodes, sizeMetric]);
 
   return (
-    <div className="relative h-[520px] w-full overflow-hidden bg-background">
-      <button
-        type="button"
-        className="absolute right-3 top-3 z-10 rounded-md border border-admin-border bg-card px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
-        onClick={resetLayout}
-      >
-        Reset layout
-      </button>
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        onNodesChange={handleNodesChange}
-        onEdgesChange={onEdgesChange}
-        onNodeClick={handleNodeClick}
-        onNodeMouseEnter={handleNodeMouseEnter}
-        onNodeMouseLeave={() => onHoverNode?.(null)}
-        fitView
-        fitViewOptions={{ padding: 0.22 }}
-        minZoom={0.15}
-        maxZoom={3}
-        nodesDraggable
-        nodesConnectable={false}
-        elementsSelectable
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background color="rgba(148,163,184,0.18)" gap={18} />
-        <Controls position="bottom-left" />
-        <MiniMap
-          position="bottom-right"
-          pannable
-          zoomable
-          nodeColor={(node) => String(node.style?.border ?? "#64748b").replace("1px solid ", "")}
-          maskColor="rgba(2,6,23,0.52)"
-        />
-      </ReactFlow>
+    <div className="h-[520px] w-full overflow-auto bg-background">
+      <table className="w-full min-w-[880px] border-collapse text-left text-xs">
+        <thead className="sticky top-0 z-10 bg-background text-[10px] uppercase tracking-wide text-muted-foreground">
+          <tr className="border-b border-admin-border">
+            <th className="px-3 py-2 font-medium">Step</th>
+            <th className="px-3 py-2 font-medium">ID</th>
+            <th className="px-3 py-2 font-medium">Task</th>
+            <th className="px-3 py-2 font-medium">Status</th>
+            <th className="px-3 py-2 font-medium">Priority</th>
+            <th className="px-3 py-2 font-medium">Type</th>
+            <th className="px-3 py-2 text-right font-medium">{sizeMetric}</th>
+            <th className="px-3 py-2 font-medium">Waits on</th>
+            <th className="px-3 py-2 font-medium">Unblocks</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ node, depth, inCycle }) => {
+            const status = attrString(node, "status");
+            const selected = node.id === selectedNodeId;
+            const prerequisite = prerequisiteIds?.includes(node.id) ?? false;
+            const dependent = dependentIds?.includes(node.id) ?? false;
+            const accent = selected
+              ? "bg-white/10"
+              : prerequisite
+                ? "bg-orange-500/10"
+                : dependent
+                  ? "bg-blue-500/10"
+                  : "hover:bg-white/5";
+            const waitsOn = relationsFor(inputEdges, node.id, "incoming");
+            const unblocks = relationsFor(inputEdges, node.id, "outgoing");
+            const metric = attrNumber(node, sizeMetric);
+
+            return (
+              <tr
+                key={node.id}
+                tabIndex={0}
+                aria-selected={selected}
+                className={`cursor-pointer border-b border-admin-border/60 align-top outline-none focus-visible:ring-1 focus-visible:ring-white/60 ${accent}`}
+                onClick={() => onSelectNode?.(node.id)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    onSelectNode?.(node.id);
+                  }
+                }}
+                onMouseEnter={() => onHoverNode?.(node.id)}
+                onMouseLeave={() => onHoverNode?.(null)}
+              >
+                <td className="px-3 py-2 font-mono text-[10px] text-muted-foreground">
+                  <span
+                    className="inline-flex items-center gap-1.5"
+                    style={{ paddingLeft: depth * 16 }}
+                  >
+                    {depth > 0 ? <span aria-hidden>└</span> : null}
+                    <span
+                      className="inline-block size-2 rounded-full"
+                      style={{ backgroundColor: statusColor(status) }}
+                      aria-hidden
+                    />
+                    {depth}
+                  </span>
+                </td>
+                <td className="px-3 py-2 font-mono text-[11px] text-foreground">{node.id}</td>
+                <td className="min-w-[220px] px-3 py-2">
+                  <div className="font-medium text-foreground">{node.label || node.id}</div>
+                  {inCycle ? (
+                    <div className="mt-1 text-[10px] text-red-400">part of a dependency cycle</div>
+                  ) : null}
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">
+                  {status ?? "open"}
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-muted-foreground">
+                  {nodePriority(node)}
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{nodeType(node)}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-[11px] text-muted-foreground">
+                  {formatMetric(metric)}
+                  <span className="ml-1 text-[9px] text-muted-foreground/60">
+                    {metric > 0 ? `${Math.round((metric / metricMax) * 100)}%` : ""}
+                  </span>
+                </td>
+                <td className="px-3 py-2 font-mono text-[11px]">
+                  <EdgeList edges={waitsOn} side="from" showRelations={showRelationshipLabels} />
+                </td>
+                <td className="px-3 py-2 font-mono text-[11px]">
+                  <EdgeList edges={unblocks} side="to" showRelations={showRelationshipLabels} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
+  );
+}
+
+function EdgeList({
+  edges,
+  side,
+  showRelations,
+}: {
+  edges: BeadsFlowEdge[];
+  side: "from" | "to";
+  showRelations: boolean;
+}) {
+  if (edges.length === 0) return <span className="text-muted-foreground/60">—</span>;
+  return (
+    <ul className="space-y-0.5">
+      {edges.map((edge, index) => {
+        const blocking = edge.relation.toLowerCase().includes("block");
+        return (
+          <li
+            key={`${edge.from}-${edge.to}-${edge.relation}-${index}`}
+            className={blocking ? "text-red-400" : "text-muted-foreground"}
+          >
+            {side === "from" ? edge.from : edge.to}
+            {showRelations ? <span className="ml-1 text-[10px] text-muted-foreground/70">({edge.relation})</span> : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

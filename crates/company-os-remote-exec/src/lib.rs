@@ -20,11 +20,16 @@
 //!   teardown. The host must submit them through governed memory admission;
 //!   nothing in this crate writes company memory.
 //!
-//! [`LocalProcessProvider`] is the only provider here. It runs the exec server
-//! as a host process in a temp directory: it exercises the full protocol but
-//! is **not** an isolation boundary.
+//! Two providers ship here:
+//!
+//! - [`E2bProvider`] runs each sandbox as a Firecracker microVM on hosted E2B,
+//!   or on a self-hosted SPACE cluster through its E2B Compatibility Wrapper.
+//! - [`LocalProcessProvider`] runs the exec server as a host process in a temp
+//!   directory: it exercises the full protocol but is **not** an isolation
+//!   boundary.
 
 pub mod client;
+pub mod e2b;
 pub mod executor;
 pub mod http;
 pub mod protocol;
@@ -32,7 +37,8 @@ pub mod provider;
 #[cfg(unix)]
 pub mod server;
 
-pub use client::SandboxClient;
+pub use client::{SandboxClient, SandboxEndpoint};
+pub use e2b::{E2bConfig, E2bProvider};
 pub use executor::{RemoteExecutor, RemoteRunReport};
 pub use protocol::{
     ExecRequest, ExecResponse, HealthResponse, MemoryEntry, MemoryProjection, MemoryProposal,

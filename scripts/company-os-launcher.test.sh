@@ -228,4 +228,51 @@ set -e
   exit 1
 }
 
+# Help never compiles: pack and registry run through cargo, but their help must
+# not (a help request once waited in the machine-wide build queue).
+help_cargo_log="$fixture/help-cargo.log"
+: >"$help_cargo_log"
+for verb in pack registry; do
+  for flag in --help -h help; do
+    set +e
+    help_output="$(PATH="$fixture/bin:$PATH" HSM_TEST_CARGO_LOG="$help_cargo_log" CARGO_TARGET_DIR="$fixture/help-target" "$ROOT/company-os" "$verb" "$flag" 2>&1)"
+    help_status=$?
+    set -e
+    [[ "$help_status" == "0" && "$help_output" == "Usage: company-os $verb"* ]] || {
+      printf '%s %s did not print static help (%s): %s\n' "$verb" "$flag" "$help_status" "$help_output" >&2
+      exit 1
+    }
+  done
+done
+[[ ! -s "$help_cargo_log" ]] || {
+  printf 'pack/registry help invoked cargo: %s\n' "$(<"$help_cargo_log")" >&2
+  exit 1
+}
+
+# `stack --help` (anywhere in the stack args) is stack help, not a usage error
+# or the AgentChat launcher's own usage.
+for args in "stack --help" "stack status --help" "stack -h"; do
+  set +e
+  # shellcheck disable=SC2086
+  stack_help="$("$ROOT/company-os" $args 2>&1)"
+  stack_help_status=$?
+  set -e
+  [[ "$stack_help_status" == "0" && "$stack_help" == "Usage: company-os stack VERB"* ]] || {
+    printf '%s did not print stack help (%s): %s\n' "$args" "$stack_help_status" "$stack_help" >&2
+    exit 1
+  }
+done
+
+# --version is the operator CLI's, not an unknown launcher option.
+for flag in --version -V; do
+  set +e
+  version_output="$("$ROOT/company-os" "$flag" 2>&1)"
+  version_status=$?
+  set -e
+  [[ "$version_status" == "0" && "$version_output" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || {
+    printf '%s did not print the CLI version (%s): %s\n' "$flag" "$version_status" "$version_output" >&2
+    exit 1
+  }
+done
+
 echo 'Company OS public launcher: PASS'
