@@ -7744,9 +7744,26 @@ mod tests {
             .expect("configured flag");
         let recipients = dispatch["recipients"].as_array().expect("recipients");
         assert_eq!(recipients.len(), 2, "{dispatch}");
+        // The room is told the dispatcher's own verdict: evaluate the same
+        // task gates independently (group-turn tasks carry a bead ticket, so
+        // today they are held back unless marked unattended).
         for recipient in recipients {
-            assert_eq!(recipient["auto_dispatch"], configured, "{dispatch}");
-            assert_eq!(recipient["reason"].is_null(), configured, "{dispatch}");
+            let task_id = Uuid::parse_str(recipient["task_id"].as_str().expect("task id"))
+                .expect("task uuid");
+            let eligible: bool = sqlx::query_scalar(&format!(
+                "SELECT ({gates}) FROM tasks t {assignment} WHERE t.company_id=$1 AND t.id=$2",
+                gates = super::super::http_ops::auto_dispatch_task_gates_sql("$3"),
+                assignment = super::super::http_ops::AUTO_DISPATCH_ASSIGNMENT_SQL,
+            ))
+            .bind(company_id)
+            .bind(task_id)
+            .bind(super::super::http_ops::auto_dispatch_max_attempts())
+            .fetch_one(&pool)
+            .await
+            .expect("dispatcher gates");
+            let runs = configured && eligible;
+            assert_eq!(recipient["auto_dispatch"], runs, "{dispatch}");
+            assert_eq!(recipient["reason"].is_null(), runs, "{dispatch}");
         }
         assert!(
             recipients
