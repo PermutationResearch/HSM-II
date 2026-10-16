@@ -166,10 +166,17 @@ warmest_target() {
   printf '%s\n' "${best}"
 }
 
-# Names of every local (path) package in the slot's workspace.
+# Names of every local (path) package in the slot's workspace: the Cargo.lock
+# entries without a source. `cargo metadata` is no substitute; it resolves every
+# platform's dependencies and fails offline on crates never downloaded here.
 local_packages() {
-  (cd "$1" && cargo metadata --format-version 1 --frozen 2>/dev/null) |
-    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const p of JSON.parse(s).packages)if(p.source==null)console.log(p.name)})'
+  [[ -f "$1/Cargo.lock" ]] || return 1
+  awk '
+    function flush() { if (name != "" && !sourced) print name; name = ""; sourced = 0 }
+    /^\[\[package\]\]/ { flush() }
+    /^name = "/ { name = $3; gsub(/"/, "", name) }
+    /^source = / { sourced = 1 }
+    END { flush() }' "$1/Cargo.lock" | sort -u
 }
 
 # Clone a warm target into slot $1 and invalidate its local packages.
@@ -186,7 +193,7 @@ seed_target() {
   fi
   names="$(local_packages "${sp}")" || names=""
   if [[ -z "${names}" ]]; then
-    say "could not list slot-${n}'s local packages (cargo metadata --frozen failed); slot-${n} starts cold"
+    say "could not list slot-${n}'s local packages (no Cargo.lock); slot-${n} starts cold"
     return 0
   fi
   tmp="${sp}/target.seeding.$$"

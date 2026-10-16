@@ -31,10 +31,27 @@ unset CARGO_TARGET_DIR HSM_SLOT_CACHE_ROOT
 git init -q -b main "${REPO}"
 mkdir -p "${REPO}/crates/a/src"
 printf '[workspace]\nmembers = ["crates/a"]\nresolver = "2"\n' >"${REPO}/Cargo.toml"
-printf '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n' >"${REPO}/crates/a/Cargo.toml"
+# The registry dependency is never downloaded, as on this host, where
+# `cargo metadata` fails offline for crates other platforms need.
+printf '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nnever-downloaded-zz = "=0.0.1"\n' >"${REPO}/crates/a/Cargo.toml"
 printf 'pub fn n() -> u32 { 1 }\n' >"${REPO}/crates/a/src/lib.rs"
 printf '/target/\n' >"${REPO}/.gitignore"
-(cd "${REPO}" && cargo generate-lockfile --offline -q)
+cat >"${REPO}/Cargo.lock" <<'EOF'
+version = 4
+
+[[package]]
+name = "a"
+version = "0.1.0"
+dependencies = [
+ "never-downloaded-zz",
+]
+
+[[package]]
+name = "never-downloaded-zz"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+EOF
 git -C "${REPO}" add -A
 git -C "${REPO}" -c user.email=t@t -c user.name=t commit -qm init
 git -C "${REPO}" branch feat/x
