@@ -91,6 +91,8 @@ export type CompanyOsToolDefinition = {
  * Contextual tools remain separate because their authority depends on input.
  */
 export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
+  "company_os_instance_events",
+  "company_os_instance_journal",
   "company_os_health",
   "company_os_application_inspect",
   "company_os_list_companies",
@@ -1480,6 +1482,41 @@ tool(
     limit: z.number().int().min(0).max(2000).optional(),
   },
   (input) => tools.company_os_list_run_events(input),
+);
+
+tool(
+  "company_os_instance_send",
+  "Send a message to a Company OS address as your principal: instance:<agent> (also agent:, run:) delivers into your direct channel with that agent and wakes it; mcp:<principal> delivers to an outside harness; email:<address> goes to a known contact only after a person approves (first call returns approval_required, repeat it after approval) and is queued for the mail worker, never transmitted by Company OS. Requires confirm=true.",
+  {
+    company_id: companyId,
+    to: z.string().trim().min(3).max(400),
+    body: z.string().trim().min(1).max(16_384),
+    subject: z.string().trim().min(1).max(500).optional(),
+    idempotency_key: z.string().trim().min(1).max(300).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_instance_send(input),
+);
+
+const instanceView = {
+  company_id: companyId,
+  agent: z.string().trim().min(1).max(200).describe("Agent name or id."),
+  limit: z.number().int().min(1).max(200).optional(),
+  before: z.string().datetime({ offset: true }).optional().describe("Page with the previous result's next_before."),
+};
+
+tool(
+  "company_os_instance_events",
+  "Read-only. What reached an agent instance, newest first: direct messages from others (ids and channels, never bodies) and the wakes recorded for it.",
+  instanceView,
+  (input) => tools.company_os_instance_events(input),
+);
+
+tool(
+  "company_os_instance_journal",
+  "Read-only. What an agent instance did, newest first: its runs and their execution events, messages it sent, and email it asked to send with each one's status.",
+  instanceView,
+  (input) => tools.company_os_instance_journal(input),
 );
 
   assertCompanyOsMcpToolScopeSatisfied(toolScope, registeredTools);

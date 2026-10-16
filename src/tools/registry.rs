@@ -272,6 +272,8 @@ fn required_principal_scope_for_tool(tool_name: &str, params: &Value) -> Option<
             | "company_promote_feedback_to_task"
             | "company_agent_mail_send"
             | "company_agent_mail_ack"
+            | "company_instance_send"
+            | "company_instance_alarm"
             | "agent_channel"
     );
     if tasks {

@@ -33,6 +33,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(shared_packages::router())
         .merge(super::control_plane::router())
         .merge(agent_channel::router())
+        .merge(super::agent_instance::router())
         .merge(super::run_steer::router())
         .merge(dialogue_api::router())
         .merge(dialogue_continuation::router())

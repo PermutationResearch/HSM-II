@@ -207,6 +207,53 @@ test("run-event queries forward an inclusive child-report sequence bound", async
   );
 });
 
+test("instance send needs confirmation and posts the addressed message", async () => {
+  const { fetchImpl, requests } = mockFetch({ status: "delivered", transport: "instance" });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    approvalMode: "strict",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  const params = { to: "instance:specter", body: "Ship the digest.", idempotency_key: "k1" };
+  assert.throws(() => tools.company_os_instance_send({ ...params, confirm: false }), ApprovalRequiredError);
+  assert.equal(requests.length, 0, "an unconfirmed send makes no request");
+  await tools.company_os_instance_send({ ...params, confirm: true });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, "POST");
+  assert.equal(requests[0].url, "http://company.test/api/company/companies/company-1/instance/send");
+  assert.deepEqual(requests[0].body, {
+    to: "instance:specter",
+    body: "Ship the digest.",
+    subject: null,
+    idempotency_key: "k1",
+  });
+});
+
+test("instance views read events and journal by agent", async () => {
+  const { fetchImpl, requests } = mockFetch({ items: [], next_before: null });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  await tools.company_os_instance_events({ agent: "specter", limit: 5 });
+  await tools.company_os_instance_journal({ agent: "spec ter", before: "2026-10-13T00:00:00Z" });
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url]),
+    [
+      ["GET", "http://company.test/api/company/companies/company-1/instance/agents/specter/events?limit=5"],
+      [
+        "GET",
+        "http://company.test/api/company/companies/company-1/instance/agents/spec%20ter/journal?before=2026-10-13T00%3A00%3A00Z",
+      ],
+    ],
+  );
+});
+
 test("tenant-bound company discovery returns only the verified company", async () => {
   const company = { id: "company-1", display_name: "Gestion Velora" };
   const { fetchImpl, requests } = mockFetch({ company });
