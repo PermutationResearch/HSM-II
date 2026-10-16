@@ -1032,6 +1032,7 @@ dependencies = [
  "company-os-core",
  "company-os-run-capability",
  "libc",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1051,6 +1052,13 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-bash",
  "uuid",
+]
+
+[[package]]
+name = "company-os-vcs-merge"
+version = "0.1.0"
+dependencies = [
+ "similar",
 ]
 
 [[package]]

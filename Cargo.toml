@@ -20,6 +20,7 @@ members = [
     "crates/company-os-remote-exec",
     "crates/company-os-decision-engine",
     "crates/company-os-world",
+    "crates/company-os-vcs-merge",
     "crates/companyos-device",
     "crates/companyos-ida-broker",
     "external_integrations/hermes/hermes-bridge",

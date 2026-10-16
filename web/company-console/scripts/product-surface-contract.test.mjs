@@ -194,10 +194,10 @@ test("Beads Viewer mirrors upstream bv robot-mode workbench breadth", () => {
   assert.match(packageJson, /"@xyflow\/react"/, "Company OS Beads must use mgalpert-style React Flow graph dependency");
   assert.match(packageJson, /"@dnd-kit\/core"/, "Company OS Beads must use mgalpert-style drag board dependency");
   assert.match(layout, /@xyflow\/react\/dist\/style\.css/, "React Flow global styles must be loaded");
-  assert.match(flowGraph, /ReactFlow/, "graph camera must render with React Flow");
-  assert.match(flowGraph, /MiniMap/, "graph camera must expose upstream-style minimap");
-  assert.match(flowGraph, /Controls/, "graph camera must expose upstream-style graph controls");
-  assert.match(flowGraph, /localStorage/, "graph camera must save dragged node positions");
+  assert.doesNotMatch(flowGraph, /@xyflow\/react/, "task graph renders as rows, not a canvas");
+  assert.match(flowGraph, /<table/, "task graph must render one row per task");
+  assert.match(flowGraph, /orderBeadRows\(/, "rows must be ordered so prerequisites sit above dependents");
+  assert.match(flowGraph, /onSelectNode\?\.\(node\.id\)/, "selecting a row must report the task id");
   assert.match(page, /BeadsKanbanBoard/, "page must expose mgalpert-style Kanban board");
   assert.match(page, /DndContext/, "Kanban board must use dnd-kit drag-and-drop");
 });

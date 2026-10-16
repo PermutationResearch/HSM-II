@@ -61,7 +61,7 @@ impl RemoteExecutor {
         grant: &SignedGrant,
         expected_memory_digest: &str,
     ) -> Result<Self> {
-        let client = SandboxClient::new(sandbox.address(), grant);
+        let client = SandboxClient::new(sandbox.endpoint(), grant);
         let health = client.health().context("sandbox health check")?;
         if health.memory_projection_digest != expected_memory_digest {
             bail!(
@@ -173,6 +173,8 @@ impl CommandExecutor for &RemoteExecutor {
             streamed: false,
             exit_status: response.exit_status,
             timed_out: response.timed_out,
+            stdout_truncated: response.stdout_truncated,
+            stderr_truncated: response.stderr_truncated,
             // The command ran inside the sandbox; nothing it did reached the
             // host. Proposed memory writes are reported by `finish`.
             observed_side_effects: Vec::new(),

@@ -10,6 +10,9 @@ pub const MEMORY_PROPOSAL_SCHEMA: &str = "hsm.company_os.sandbox_memory_proposal
 /// File name of the projection inside the sandbox memory directory.
 pub const PROJECTION_FILE: &str = "projection.json";
 
+/// First stdout line of the exec server once bound, followed by its address.
+pub const LISTENING_BANNER: &str = "company-os-remote-execd listening ";
+
 /// Upper bound on one proposal file; larger files are rejected, not truncated.
 pub const MAX_PROPOSAL_BYTES: u64 = 64 * 1024;
 /// Upper bound on the number of proposal files collected from one sandbox.
