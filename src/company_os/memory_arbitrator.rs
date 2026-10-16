@@ -185,6 +185,55 @@ impl MemoryWriteRequest {
         }
     }
 
+    /// Lessons a delegated child declared in its close block. They are
+    /// model-generated claims, so admission retains them as a review
+    /// candidate (the `task_completion` code path requires evidence review);
+    /// they carry no entity identity, so they never supersede the child
+    /// task's own completion fact.
+    pub fn subagent_lessons(
+        company_id: Uuid,
+        child_task_id: Uuid,
+        role: &str,
+        lessons: &[String],
+        actor: impl Into<String>,
+    ) -> Self {
+        let body = lessons
+            .iter()
+            .map(|lesson| format!("- {lesson}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Self {
+            company_id,
+            scope: "shared".into(),
+            company_agent_id: None,
+            project_id: None,
+            title: format!("Lessons from a {role} subagent"),
+            body,
+            tags: vec![
+                "subagent_lesson".into(),
+                format!("role:{role}"),
+                format!("task:{child_task_id}"),
+            ],
+            source: "subagent_close".into(),
+            kind: Some("general".into()),
+            context_key: None,
+            artifact_type: None,
+            summary_l0: None,
+            summary_l1: None,
+            source_type: Some("task_completion".into()),
+            source_uri: None,
+            entity_type: None,
+            entity_id: None,
+            provenance: MemoryWriteProvenance {
+                written_by: Some(actor.into()),
+                ..Default::default()
+            },
+            admission: MemoryWriteAdmission::RequireReview,
+            is_latest: None,
+            ingest: None,
+        }
+    }
+
     pub fn context_map_promotion(
         company_id: Uuid,
         title: impl Into<String>,

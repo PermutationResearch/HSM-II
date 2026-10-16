@@ -770,6 +770,30 @@ function runtimeControlNeedsConfirmation(operation: RuntimeControlOperation): bo
 type McpLifecycleAction = "enable" | "disable" | "reconnect" | "oauth_begin";
 type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats";
 
+/**
+ * Appends the structured brief fields as the labelled lines the spawn
+ * boundary requires (`Scope:`, `Done when:`, `Do not:`). The server hashes the
+ * composed text into the spawn key, so retries with the same fields stay
+ * idempotent.
+ */
+export function composeDelegationDirective(params: {
+  directive: string;
+  scope?: string;
+  done_when?: string;
+  do_not?: string;
+}): string {
+  const sections: Array<[string, string | undefined]> = [
+    ["Scope", params.scope],
+    ["Done when", params.done_when],
+    ["Do not", params.do_not],
+  ];
+  return sections.reduce(
+    (directive, [label, value]) =>
+      value?.trim() ? `${directive}\n${label}: ${value.trim()}` : directive,
+    params.directive.trim(),
+  );
+}
+
 export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
   // These helpers are the one route implementation for the canonical read
   // surfaces. The short operator names below are vocabulary aliases, not
@@ -1482,6 +1506,9 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           parent_run_id: string;
           role: "scout" | "researcher" | "reviewer" | "oracle" | "worker";
           directive: string;
+          scope?: string;
+          done_when?: string;
+          do_not?: string;
           spawn_key?: string;
           approval_event_id?: string;
           dispatch?: boolean;
@@ -1494,7 +1521,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           `/api/company/companies/${encode(companyId)}/runs/${encode(params.parent_run_id)}/subagents`,
           {
             role: params.role,
-            directive: params.directive,
+            directive: composeDelegationDirective(params),
             spawn_key: params.spawn_key,
             approval_event_id: params.approval_event_id,
             confirm: params.confirm === true,

@@ -860,12 +860,15 @@ tool(
 
 tool(
   "company_os_delegate_subagent",
-  "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. When RuntimePolicy requires approval, confirm=true is necessary but not sufficient: approval_event_id must identify an immutable confirmed agent_spawn HITL event whose context exactly binds the parent run, role, directive digest, and spawn key.",
+  "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. Do trivial work yourself: directives under 12 words are refused. Every directive must name Scope (files or area to look at), Done when (the exact deliverable), and Do not (what is out of bounds), as labelled lines or the scope/done_when/do_not fields. A cap on children in flight per run tree applies; wait for a completion before delegating more. Each child ends with a close block (completed, omitted, lessons), and your final response must list the subagents that contributed. When RuntimePolicy requires approval, confirm=true is necessary but not sufficient: approval_event_id must identify an immutable confirmed agent_spawn HITL event whose context exactly binds the parent run, role, directive digest, and spawn key.",
   {
     company_id: companyId,
     parent_run_id: z.string().uuid(),
     role: z.enum(["scout", "researcher", "reviewer", "oracle", "worker"]),
     directive: z.string().min(1).max(8_192),
+    scope: z.string().max(2_000).optional(),
+    done_when: z.string().max(2_000).optional(),
+    do_not: z.string().max(2_000).optional(),
     spawn_key: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
     approval_event_id: z.string().uuid().optional(),
     dispatch: z.boolean().optional(),

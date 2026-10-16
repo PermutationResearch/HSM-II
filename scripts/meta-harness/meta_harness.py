@@ -622,7 +622,6 @@ def build_proposer_context(candidate_id: str, agg: dict, results: list[dict]) ->
     taxonomy_section = ""
     classified = [r for r in results if "failure_classification" in r]
     if classified:
-        from failure_taxonomy import FailureType
         type_counts: dict[str, list[str]] = {}
         for r in classified:
             fc = r["failure_classification"]
@@ -1069,7 +1068,7 @@ Create exactly three independent child runs in parallel. Every call must set wai
 
 Child directives must each require a final JSON object in the child's Company OS run summary with schema 'hsm.company_os.delegated_child_result.v1', the matching workflow_role, status, input_sha256='{packet_digest}', and evidence. The harness child must return evidence.root_cause, evidence.fix, and one evidence-supported evidence.scenario_card object with scenario_id, expected_end_state, expected_tools (an empty array only when no tool is required), and non-empty deterministic_evidence. The simulator child must run the proposed case through both speech_to_speech and cascaded voice paths. For each completed matrix, run scripts/meta-harness/delegated_matrix_artifacts.py with the matrix path, runtime mode, candidate ID, company ID, its current Company OS task ID, and --input-sha256 {packet_digest}. The helper resolves the current child run, uploads the matrix and referenced scenario/audio/result/trace files through the governed Company OS blob store, and prints bundle_artifact_id, bundle_sha256, matrix_sha256, and matrix_artifact. Copy those fields unchanged into evidence.runtimes[mode] together with verdict=pass only if that mode passed. If the helper or the required credentials/object store are unavailable, report blocked. The grader reviewer must independently return evidence.cases with scenario_id, deterministic_evidence, and judge_provenance for the harness scenario, and must identify missing assertions instead of inventing values. The parent will retrieve each blob from the tenant-authorized artifact API, verify the child task/run index and all bytes, and materialize both matrices under '{candidate_dir}'. Children work in isolated governed workspaces; never claim parent-local paths were written directly. Do not merge, activate, or promote any child changes.
 
-Call company_tools_batch once with mode=parallel and exactly these three calls to company_delegate_subagent. Set company_id='{company_id}' and workflow_role to 'harness', 'simulator', or 'grader' as appropriate. Use role='worker' for harness and simulator, role='reviewer' for grader, a self-contained directive containing the complete INPUT_PACKET, wait_for_completion=true, and wait_timeout_s=600. Give them ids 'harness', 'simulator', and 'grader'. Each successful tool result is a JSON string using schema 'hsm.company_os.delegated_child_receipt.v1'; copy its complete receipt and exact summary into the workflow report. Parse the summary as JSON and copy its evidence unchanged. Do not invent or reconstruct receipts from memory.
+Call company_tools_batch once with mode=parallel and exactly these three calls to company_delegate_subagent. Set company_id='{company_id}' and workflow_role to 'harness', 'simulator', or 'grader' as appropriate. Use role='worker' for harness and simulator, role='reviewer' for grader, a self-contained directive containing the complete INPUT_PACKET plus `Scope:`, `Done when:`, and `Do not:` lines (Company OS refuses directives without them), wait_for_completion=true, and wait_timeout_s=600. Give them ids 'harness', 'simulator', and 'grader'. Each successful tool result is a JSON string using schema 'hsm.company_os.delegated_child_receipt.v1'; copy its complete receipt and exact summary into the workflow report. Parse the summary as JSON and copy its evidence unchanged. Do not invent or reconstruct receipts from memory.
 
 Return exactly one JSON object with schema 'hsm.company_os.delegated_improvement_workflow.v1', candidate_id='{candidate_id}', input_sha256='{packet_digest}', status ('complete' only if all three child reports validate and all stated voice/grader evidence passes; otherwise 'blocked'), and children (one object per role with role, receipt, spawn_id, run_id, status, summary, evidence). Copy the complete receipt object, run IDs, and summaries from tool results. A policy refusal, pending approval, timeout, child error, invalid summary, missing runtime matrix, or missing grader evidence is blocked. Do not fabricate evidence.
 
@@ -1199,7 +1198,7 @@ async def run_iteration(
         _try_apply_overlay_from_filled(cand_dir, apply_overlay_task_id.strip())
 
     # ── Failure taxonomy: aggregate classifications ──────────────────────────
-    from failure_taxonomy import classify_eval_run, FailureType
+    from failure_taxonomy import classify_eval_run
     taxonomy_inputs = []
     for r in results:
         if "failure_classification" in r:
@@ -1386,7 +1385,7 @@ async def main():
             print("warning: smoke flags override --single-turn", file=sys.stderr)
         tasks = select_eval_tasks(args)
 
-    print(f"Meta-Harness — Company OS agent-chat")
+    print("Meta-Harness — Company OS agent-chat")
     print(f"Company:    {company_id}")
     print(f"Iterations: {args.iterations}")
     print(f"Tasks/iter: {len(tasks)}  ({', '.join(t['label'] for t in tasks)})")
