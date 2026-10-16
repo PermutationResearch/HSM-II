@@ -27,6 +27,15 @@
 # bounds the wait (0 = forever, exit 75 on expiry); HSM_BUILD_QUEUE_POLL_SECS
 # sets the poll interval. Queue I/O failures warn and build unqueued rather than
 # blocking work. Written for bash 3.2 (macOS /bin/bash).
+#
+# The build that wins the slot first runs hsm_bq_make_room from
+# build-queue-make-room.sh beside this file (absent file = no eviction): it
+# evicts stale cargo caches when the build-cache volume is low.
+
+if [[ -r "$(dirname "${BASH_SOURCE[0]}")/build-queue-make-room.sh" ]]; then
+  # shellcheck source=scripts/build-queue-make-room.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/build-queue-make-room.sh"
+fi
 
 hsm_bq_dir() {
   printf '%s\n' "${HSM_BUILD_QUEUE_DIR:-/tmp/hsm-build-queue-$(id -u)}"
@@ -211,6 +220,10 @@ hsm_build_queue_acquire() {
       if [[ -z "${holder}" ]] && ln -s "${name}" "${dir}/slot" 2>/dev/null; then
         export HSM_BUILD_QUEUE_TICKET="${name}"
         trap - INT TERM HUP
+        # Only the slot holder evicts, so sessions never evict concurrently.
+        if declare -F hsm_bq_make_room >/dev/null; then
+          hsm_bq_make_room || true
+        fi
         now="$(date +%s)"
         if [[ -n "${last_note}" ]]; then
           hsm_bq_log "slot acquired after $(hsm_bq_duration $((now - began)))"

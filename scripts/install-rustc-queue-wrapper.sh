@@ -7,9 +7,9 @@
 #   bash scripts/install-rustc-queue-wrapper.sh --apply      # install or refresh
 #   bash scripts/install-rustc-queue-wrapper.sh --uninstall  # restore the old wrapper
 #
-# The wrapper and build-queue.sh are copied to HSM_RUSTC_QUEUE_HOME (default
-# ~/.hsmii/build-queue), so the config never points into a checkout whose
-# branch can change. The `build.rustc-wrapper` it replaces in
+# The wrapper, build-queue.sh and build-queue-make-room.sh are copied to
+# HSM_RUSTC_QUEUE_HOME (default ~/.hsmii/build-queue), so the config never
+# points into a checkout whose branch can change. The `build.rustc-wrapper` it replaces in
 # ${CARGO_HOME:-~/.cargo}/config.toml (for example sccache) is kept in
 # `next-wrapper` and still runs after the queue. The config is backed up first.
 set -euo pipefail
@@ -60,7 +60,8 @@ set_wrapper() {
 
 copies_current() {
   cmp -s "${ROOT}/scripts/rustc-queue-wrapper.sh" "${WRAPPER}" &&
-    cmp -s "${ROOT}/scripts/build-queue.sh" "${DEST}/build-queue.sh"
+    cmp -s "${ROOT}/scripts/build-queue.sh" "${DEST}/build-queue.sh" &&
+    cmp -s "${ROOT}/scripts/build-queue-make-room.sh" "${DEST}/build-queue-make-room.sh"
 }
 
 case "${1:-}" in
@@ -84,6 +85,7 @@ case "${1:-}" in
     mkdir -p "${DEST}"
     install -m 0755 "${ROOT}/scripts/rustc-queue-wrapper.sh" "${WRAPPER}"
     install -m 0644 "${ROOT}/scripts/build-queue.sh" "${DEST}/build-queue.sh"
+    install -m 0644 "${ROOT}/scripts/build-queue-make-room.sh" "${DEST}/build-queue-make-room.sh"
     configured="$(current_wrapper)"
     if [[ "${configured}" != "${WRAPPER}" ]]; then
       if [[ -f "${CONFIG}" ]]; then
