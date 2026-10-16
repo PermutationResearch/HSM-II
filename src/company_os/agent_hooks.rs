@@ -196,6 +196,95 @@ async fn insert_agent_hook_event(
     .map_err(|error| internal("insert agent hook governance event", error))
 }
 
+/// A separate human's approval of one exact high-stakes call, claimed for a
+/// single admission.
+struct ClaimedVerifier {
+    approval_request_id: Uuid,
+    decided_by: String,
+}
+
+/// Lock and consume the live approval for this exact call, decided by someone
+/// other than `actor`. The approval is one-shot: once claimed it is no longer
+/// `approved`, so a repeated or concurrent admission of the same call cannot
+/// reuse it. The caller links the consumption to its admission receipt with
+/// [`link_verifier_receipt_tx`] and commits both together.
+#[allow(clippy::too_many_arguments)]
+async fn claim_high_stakes_verifier_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    call_id: &str,
+    tool_name: &str,
+    input_digest: &str,
+    expected_effect: &Value,
+    actor: &str,
+) -> Result<Option<ClaimedVerifier>, sqlx::Error> {
+    // Match the approval to this exact call, not just its call_id: a call_id
+    // is client-chosen and reusable, so without pinning
+    // tool_name/input_digest/effect an approval granted for one benign input
+    // would admit any other high-stakes tool/input under the same call_id.
+    let row = sqlx::query(
+        r#"SELECT id,decided_by FROM company_approval_requests
+           WHERE company_id=$1 AND action_type='agent_tool_call'
+             AND subject_type='task' AND subject_id=$2
+             AND request_payload->>'call_id'=$3
+             AND request_payload->>'tool_name'=$4
+             AND request_payload->>'input_digest'=$5
+             AND request_payload->'effect'=$6
+             AND status='approved' AND decided_at IS NOT NULL
+             AND (expires_at IS NULL OR expires_at>clock_timestamp())
+             AND decided_by IS NOT NULL AND lower(btrim(decided_by))<>lower(btrim($7))
+           ORDER BY decided_at DESC,id DESC LIMIT 1
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .bind(call_id)
+    .bind(tool_name)
+    .bind(input_digest)
+    .bind(expected_effect)
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let approval_request_id: Uuid = row.get("id");
+    sqlx::query(
+        r#"UPDATE company_approval_requests
+           SET status='consumed', consumed_at=clock_timestamp(), updated_at=clock_timestamp()
+           WHERE company_id=$1 AND id=$2 AND status='approved'"#,
+    )
+    .bind(company_id)
+    .bind(approval_request_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Some(ClaimedVerifier {
+        approval_request_id,
+        decided_by: row.get("decided_by"),
+    }))
+}
+
+/// Record which admission consumed a claimed verifier approval.
+async fn link_verifier_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    approval_request_id: Uuid,
+    admission_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE company_approval_requests
+           SET consumed_receipt_id=$3, updated_at=clock_timestamp()
+           WHERE company_id=$1 AND id=$2 AND status='consumed'"#,
+    )
+    .bind(company_id)
+    .bind(approval_request_id)
+    .bind(admission_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn refused(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
@@ -446,38 +535,23 @@ async fn post_admission(
         }
     }
 
+    let mut claimed_verifier = None;
     let verifier = if body.effect.high_stakes {
-        // Match the approval to this exact call, not just its call_id: a
-        // call_id is client-chosen and reusable, so without pinning
-        // tool_name/input_digest/effect an approval granted for one benign
-        // input would admit any other high-stakes tool/input submitted under
-        // the same call_id.
         let expected_effect = serde_json::to_value(&body.effect)
             .map_err(|error| internal("serialize hook effect for verifier match", error))?;
-        let row = sqlx::query(
-            r#"SELECT id,decided_by FROM company_approval_requests
-               WHERE company_id=$1 AND action_type='agent_tool_call'
-                 AND subject_type='task' AND subject_id=$2
-                 AND request_payload->>'call_id'=$3
-                 AND request_payload->>'tool_name'=$4
-                 AND request_payload->>'input_digest'=$5
-                 AND request_payload->'effect'=$6
-                 AND status='approved' AND decided_at IS NOT NULL
-                 AND (expires_at IS NULL OR expires_at>clock_timestamp())
-                 AND decided_by IS NOT NULL AND lower(btrim(decided_by))<>lower(btrim($7))
-               ORDER BY decided_at DESC,id DESC LIMIT 1"#,
+        let claimed = claim_high_stakes_verifier_tx(
+            &mut tx,
+            company_id,
+            body.task_id,
+            &body.call_id,
+            &body.tool_name,
+            &body.input_digest,
+            &expected_effect,
+            &actor,
         )
-        .bind(company_id)
-        .bind(body.task_id.to_string())
-        .bind(&body.call_id)
-        .bind(&body.tool_name)
-        .bind(&body.input_digest)
-        .bind(expected_effect)
-        .bind(&actor)
-        .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| internal("load separate hook verifier", error))?;
-        let Some(row) = row else {
+        .map_err(|error| internal("claim separate hook verifier", error))?;
+        let Some(claimed) = claimed else {
             return refused(
                 tx,
                 company_id,
@@ -492,11 +566,14 @@ async fn post_admission(
             )
             .await;
         };
-        json!({
+        let verifier = json!({
             "separate": true,
-            "receipt_id": row.get::<Uuid, _>("id"),
-            "verifier": row.get::<String, _>("decided_by"),
-        })
+            "receipt_id": claimed.approval_request_id,
+            "verifier": claimed.decided_by,
+            "one_shot": true,
+        });
+        claimed_verifier = Some(claimed.approval_request_id);
+        verifier
     } else {
         json!({"separate": false, "reason": "not_high_stakes"})
     };
@@ -530,6 +607,11 @@ async fn post_admission(
         "info",
     )
     .await?;
+    if let Some(approval_request_id) = claimed_verifier {
+        link_verifier_receipt_tx(&mut tx, company_id, approval_request_id, admission_id)
+            .await
+            .map_err(|error| internal("link hook verifier to admission", error))?;
+    }
     tx.commit()
         .await
         .map_err(|error| internal("commit agent hook admission", error))?;
@@ -998,5 +1080,128 @@ mod tests {
             ..effect
         };
         assert_ne!(serde_json::to_value(&mismatched).unwrap(), value);
+    }
+
+    const HOOK_DIGEST: &str =
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn high_stakes_effect() -> Value {
+        serde_json::to_value(ToolEffect {
+            mutating: true,
+            cost_incurring: false,
+            vcs: false,
+            high_stakes: true,
+        })
+        .expect("serialize effect")
+    }
+
+    /// Record a separate person's decision on one exact high-stakes call.
+    async fn seed_hook_verifier(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        decided_by: &str,
+        expires_in_seconds: i64,
+    ) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO company_approval_requests
+                 (company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+                  request_payload,policy_reason,status,requested_by,decided_by,decided_at,
+                  expires_at)
+               VALUES($1,'agent_tool_calls','high','agent_tool_call','task',$2,$3,
+                      'high-stakes hook call','approved','agent:deployer',$4,
+                      clock_timestamp(),
+                      clock_timestamp() + ($5::bigint * interval '1 second'))
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .bind(json!({
+            "call_id": "call-1",
+            "tool_name": "deploy",
+            "input_digest": HOOK_DIGEST,
+            "effect": high_stakes_effect(),
+        }))
+        .bind(decided_by)
+        .bind(expires_in_seconds)
+        .fetch_one(pool)
+        .await
+        .expect("seed hook verifier approval")
+    }
+
+    async fn claim(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        actor: &str,
+    ) -> Option<Uuid> {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+            .await
+            .expect("begin");
+        let claimed = claim_high_stakes_verifier_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            "call-1",
+            "deploy",
+            HOOK_DIGEST,
+            &high_stakes_effect(),
+            actor,
+        )
+        .await
+        .expect("claim verifier");
+        tx.commit().await.expect("commit");
+        claimed.map(|claimed| claimed.approval_request_id)
+    }
+
+    async fn seed_hook_company(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed company")
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_high_stakes_verifier_admits_its_call_only_once(pool: sqlx::PgPool) {
+        let company_id = seed_hook_company(&pool, "hook-verifier-once").await;
+        let task_id = Uuid::new_v4();
+        let approval = seed_hook_verifier(&pool, company_id, task_id, "operator:alice", 600).await;
+
+        let first = claim(&pool, company_id, task_id, "agent:deployer").await;
+        assert_eq!(first, Some(approval), "the approved call is admitted");
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
+                .bind(approval)
+                .fetch_one(&pool)
+                .await
+                .expect("load approval");
+        assert_eq!(status, "consumed", "admission consumes the approval");
+
+        let replay = claim(&pool, company_id, task_id, "agent:deployer").await;
+        assert_eq!(
+            replay, None,
+            "a consumed approval cannot admit the call again"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_lapsed_or_self_decided_verifier_admits_nothing(pool: sqlx::PgPool) {
+        let company_id = seed_hook_company(&pool, "hook-verifier-refused").await;
+        let lapsed_task = Uuid::new_v4();
+        seed_hook_verifier(&pool, company_id, lapsed_task, "operator:alice", -1).await;
+        assert_eq!(
+            claim(&pool, company_id, lapsed_task, "agent:deployer").await,
+            None,
+            "an expired approval admits nothing"
+        );
+
+        let own_task = Uuid::new_v4();
+        seed_hook_verifier(&pool, company_id, own_task, "agent:deployer", 600).await;
+        assert_eq!(
+            claim(&pool, company_id, own_task, " Agent:Deployer ").await,
+            None,
+            "the acting agent cannot verify its own call"
+        );
     }
 }
