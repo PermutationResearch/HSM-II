@@ -1,0 +1,12 @@
+diff --git a/crates/company-os-remote-exec/src/e2b.rs b/crates/company-os-remote-exec/src/e2b.rs
+index eca079bbf..15d258d03 100644
+--- a/crates/company-os-remote-exec/src/e2b.rs
++++ b/crates/company-os-remote-exec/src/e2b.rs
+@@ -652,7 +652,6 @@ impl E2bSandbox {
+             return Ok(());
+         }
+         // A failed delete leaves `destroyed` false so Drop tries once more.
+-        self.control.delete_sandbox(&self.id)?;
+         self.destroyed = true;
+         // The stream ends with the sandbox; join its thread if it finishes
+         // promptly, and otherwise leave it to end with its request timeout.
