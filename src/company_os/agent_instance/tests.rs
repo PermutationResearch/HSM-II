@@ -66,8 +66,15 @@ async fn token_for(pool: &PgPool, company_id: Uuid, name: &str, agent_id: Option
         .execute(pool)
         .await
         .expect("agent token"),
+        // An outside harness is an agent binding: active tokens must name a
+        // live identity (company_principal_tokens_active_identity_chk).
         None => sqlx::query(
-            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by) VALUES($1,$2,$3,'test')",
+            r#"WITH binding AS (
+                 INSERT INTO agent_bindings(company_id,label,runtime_kind)
+                 VALUES($1,$2,'mcp') RETURNING id)
+               INSERT INTO company_principal_tokens
+                 (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               SELECT $1,$2,$3,'test','agent_binding',binding.id FROM binding"#,
         )
         .bind(company_id)
         .bind(name)

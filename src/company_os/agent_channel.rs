@@ -7604,6 +7604,23 @@ mod tests {
     async fn a_mentioned_bot_alone_gets_the_turn_and_the_reply_says_if_it_will_run(pool: PgPool) {
         let company_id = company(&pool).await;
         let alice = group_edit_principal(&pool, company_id, "alice", "worker").await;
+        // A group turn assigns a task to each addressed bot, so its sender needs
+        // the assignments scope as well as tasks (owners and admins are exempt).
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               SELECT $1,'delegation-root','alice',$2,now()+interval '1 hour',
+                      'company_agent',g.id,'company_agent',a.id
+               FROM company_agents g, company_agents a
+               WHERE g.company_id=$1 AND g.name='delegation-root'
+                 AND a.company_id=$1 AND a.name='alice'"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_ASSIGNMENTS)
+        .execute(&pool)
+        .await
+        .expect("assignment delegation");
         let group = ensure_channel(
             &pool,
             company_id,
@@ -7617,8 +7634,10 @@ mod tests {
             ("Vera Lin", Some("hsm_native"), "Answers release questions."),
             ("Builder", None, "Builds things."),
         ] {
+            // Seated bots report to alice: work goes only to yourself or
+            // someone who reports to you (company_agent_can_direct).
             let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO company_agents(company_id,name,role,status,adapter_type,briefing) VALUES($1,$2,'worker','active',$3,$4) RETURNING id",
+                "INSERT INTO company_agents(company_id,name,role,status,adapter_type,briefing,reports_to) VALUES($1,$2,'worker','active',$3,$4,(SELECT id FROM company_agents WHERE company_id=$1 AND name='alice')) RETURNING id",
             )
             .bind(company_id)
             .bind(name)
@@ -7725,9 +7744,26 @@ mod tests {
             .expect("configured flag");
         let recipients = dispatch["recipients"].as_array().expect("recipients");
         assert_eq!(recipients.len(), 2, "{dispatch}");
+        // The room is told the dispatcher's own verdict: evaluate the same
+        // task gates independently (group-turn tasks carry a bead ticket, so
+        // today they are held back unless marked unattended).
         for recipient in recipients {
-            assert_eq!(recipient["auto_dispatch"], configured, "{dispatch}");
-            assert_eq!(recipient["reason"].is_null(), configured, "{dispatch}");
+            let task_id = Uuid::parse_str(recipient["task_id"].as_str().expect("task id"))
+                .expect("task uuid");
+            let eligible: bool = sqlx::query_scalar(&format!(
+                "SELECT ({gates}) FROM tasks t {assignment} WHERE t.company_id=$1 AND t.id=$2",
+                gates = super::super::http_ops::auto_dispatch_task_gates_sql("$3"),
+                assignment = super::super::http_ops::AUTO_DISPATCH_ASSIGNMENT_SQL,
+            ))
+            .bind(company_id)
+            .bind(task_id)
+            .bind(super::super::http_ops::auto_dispatch_max_attempts())
+            .fetch_one(&pool)
+            .await
+            .expect("dispatcher gates");
+            let runs = configured && eligible;
+            assert_eq!(recipient["auto_dispatch"], runs, "{dispatch}");
+            assert_eq!(recipient["reason"].is_null(), runs, "{dispatch}");
         }
         assert!(
             recipients

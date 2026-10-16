@@ -169,7 +169,7 @@ async fn without_a_model_adapter_or_delegation_the_rule_does_not_apply(pool: PgP
     let grok = model_worker_headers(&pool, company_id, "grok-remote").await;
     let own = create_as(&state, company_id, &grok, "grok-remote").await;
     sqlx::query(
-        "UPDATE company_delegations SET revoked_at=clock_timestamp() WHERE company_id=$1 AND grantee='grok-remote'",
+        "UPDATE company_delegations SET status='revoked', revoked_at=clock_timestamp() WHERE company_id=$1 AND grantee='grok-remote'",
     )
     .bind(company_id)
     .execute(&pool)
