@@ -71,7 +71,7 @@
       }
     ],
     "badge": "Invite-only private alpha",
-    "worksWithLabel": "Works with",
+    "worksWithLabel": "Preview connections",
     "worksWith": [
       {
         "name": "Claude Code",
@@ -99,7 +99,7 @@
         "tone": "dark"
       }
     ],
-    "alsoNote": "Also available through the Company Console, the desktop app, and APIs when configured."
+    "alsoNote": "Reachable through the Company Console and APIs when configured. The desktop app is not yet published. Access is by invitation during the private preview."
   },
   "operatingPath": [
     {
@@ -243,11 +243,11 @@
       },
       {
         "title": "Desktop app",
-        "text": "Direct governed agents inside project folders and inspect their work."
+        "text": "Direct governed agents inside project folders and inspect their work. Preview build not yet published."
       },
       {
         "title": "Agent runtimes",
-        "text": "Use Codex, Claude Code, OMP, or another admitted execution environment."
+        "text": "Use Codex, Claude Code, OMP, or another admitted execution environment. Connection paths exist for each; cross-agent conformance is not yet proven."
       },
       {
         "title": "Approvals",
@@ -265,7 +265,7 @@
   },
   "try": {
     "headline": "Start with one bounded outcome.",
-    "copy": "Open the guide, choose the Company Console or desktop path, and run one small task with clear boundaries and proof. Learn the operating loop before expanding authority.",
+    "copy": "Open the guide, start the Company Console, and run one small task with clear boundaries and proof. The desktop app is not yet published. Learn the operating loop before expanding authority.",
     "primaryCta": {
       "label": "Read the start guide",
       "href": "docs/guide/reference/company-os-start-here.html"
@@ -325,7 +325,7 @@
       },
       {
         "q": "Which agents does it work with?",
-        "a": "Use Codex, Claude Code, OMP, or another admitted execution environment. Company identity, policy, tasks, evidence, and outcomes remain under Company OS."
+        "a": "Use Codex, Claude Code, OMP, or another admitted execution environment. Connection paths exist for each, and they are preview: cross-agent conformance is not yet proven. Company identity, policy, tasks, evidence, and outcomes remain under Company OS."
       },
       {
         "q": "What happens to company data?",
@@ -341,7 +341,7 @@
       },
       {
         "q": "How should I start?",
-        "a": "Open the guide, choose the Company Console or desktop path, and run one small task with clear boundaries and proof. Learn the operating loop before expanding authority."
+        "a": "Company OS is in an invite-only private preview, so access is by invitation. Open the guide, start the Company Console, and run one small task with clear boundaries and proof. The desktop app is not yet published. Learn the operating loop before expanding authority."
       }
     ]
   },
