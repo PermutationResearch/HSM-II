@@ -35,6 +35,22 @@ export const DEFAULT_COMPANY_OS_REMOTE_MCP_TOOL_SCOPE = new Set<string>(
   DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS,
 );
 
+/**
+ * The most a remote session may ever write on its own `confirm=true` instead
+ * of a cited human approval: task creation, task evidence, starting and
+ * steering a task's run, and state changes the host allows (owner decision,
+ * 2026-10-15). Approvals, deletes, admin, policy, credentials, catalogs and
+ * generic dispatch are deliberately absent; widening this list is a
+ * governance change, not configuration.
+ */
+export const REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "company_os_create_task",
+  "company_os_append_task_evidence",
+  "company_os_execute_task",
+  "company_os_steer",
+  "company_os_set_task_state",
+]);
+
 /** Tools that are safe to expose without enabling remote mutations. */
 export const COMPANY_OS_REMOTE_MCP_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(
   COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES,
@@ -60,6 +76,8 @@ export type CompanyOsRemoteMcpConfig = {
   maxRateLimitKeys: number;
   toolScope: Set<string>;
   allowMutations: boolean;
+  /** Write tools whose own confirm=true authorizes one write (subset of REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS). */
+  confirmTools?: Set<string>;
   allowedHosts: string[];
   allowedOrigins: string[];
   /** Customer personal-agent endpoint; absent unless its issuer is configured. */
@@ -259,6 +277,20 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     );
   }
 
+  const confirmTools = new Set(
+    parseList(env.HSM_COMPANY_OS_REMOTE_MCP_CONFIRM_TOOLS, "HSM_COMPANY_OS_REMOTE_MCP_CONFIRM_TOOLS"),
+  );
+  const notConfirmable = [...confirmTools].filter((name) => !REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS.has(name));
+  if (notConfirmable.length > 0) {
+    throw new Error(
+      `HSM_COMPANY_OS_REMOTE_MCP_CONFIRM_TOOLS may only name ${[...REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS].join(", ")}: ${notConfirmable.join(", ")}`,
+    );
+  }
+  const unscoped = [...confirmTools].filter((name) => !toolScope.has(name));
+  if (unscoped.length > 0) {
+    throw new Error(`HSM_COMPANY_OS_REMOTE_MCP_CONFIRM_TOOLS names tools outside the allowlist: ${unscoped.join(", ")}`);
+  }
+
   const host = firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_HOST"]) ?? "127.0.0.1";
   const port = parseInteger(
     firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_PORT"]),
@@ -337,6 +369,7 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     ),
     toolScope,
     allowMutations,
+    confirmTools,
     allowedHosts,
     allowedOrigins,
     customerAgent: resolveCustomerAgentConfig(env, companyId, path),

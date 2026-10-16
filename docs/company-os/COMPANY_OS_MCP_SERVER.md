@@ -126,7 +126,7 @@ Approval modes, decided per client (2026-09-15, review finding AG-5):
 |---|---|---|
 | `permissive` | trusted local automation only | nothing; opt-in via `HSM_COMPANY_MCP_APPROVAL_MODE=permissive` |
 | `strict` | a human at a keyboard (the CLI, a local stdio session) | `confirm=true` typed by that human |
-| `bound` | the Remote MCP boundary, always | `approval_id` naming a workflow approval that is approved, decided by someone other than its requester, unconsumed, and unexpired; the client re-reads it from the authoritative inbox inside the mutating request itself, and `confirm=true` is ignored. Approvals themselves cannot be decided through a bound session. |
+| `bound` | the Remote MCP boundary, always | `confirm=true` is intent, never authority. A write on one of the capped confirm-gated tools (`REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS`, only for the bridge's own principal) proceeds on it. Any other write is first sent to Company OS's external-effect approval route, keyed by a digest of the exact planned request (company, method, path, query and body, ignoring `idempotency_key` and `invocationId`). A grant a person approved for exactly that request is consumed once, with a host receipt. Otherwise a pending request is recorded (24 h) and its id is returned, or a recent rejection refuses it. Nothing is sent until admission succeeds. The admitting principal needs `company_os:tools`. Approvals cannot be decided through a bound session. Before 2026-10-15 this mode checked a cited `approval_id` on the client, and that check could be satisfied by any approved approval, never marked it consumed, and was not tied to the action; host admission replaced it. |
 
 Mutating or approval-sensitive MCP tools require `confirm=true` by default:
 

@@ -293,7 +293,7 @@ export function createCompanyOsMcpServer(
           const roundTripsBefore = client.getSuccessfulCompanyOsRoundTripCount();
           const value = await withGovernedMcpCall(client, name, input, definition.authority, async () => {
             recordMcpCallAudit(name);
-            return definition.handler(input);
+            return client.withToolCall(name, () => definition.handler(input));
           }, COMPANY_OS_MCP_TOOL_RISK[name]);
           const completedCompanyOsRoundTrip =
             client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
@@ -802,6 +802,19 @@ tool(
     confirm,
   },
   (input) => tools.company_os_create_task(input as Parameters<typeof tools.company_os_create_task>[0]),
+);
+
+tool(
+  "company_os_set_task_state",
+  "Move one governed Company OS task to a new state. Owners and admins may set any listed state; a model-backed worker holding company_os:tasks may move only a task it created itself between open, blocked, done and cancelled, while no human decision is pending on it. Direct in_progress is refused (runs check tasks out). Requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid(),
+    state: z.enum(["open", "blocked", "done", "cancelled", "closed", "waiting_admin"]),
+    reason: z.string().max(1024).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_set_task_state(input),
 );
 
 tool(

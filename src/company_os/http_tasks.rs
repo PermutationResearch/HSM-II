@@ -317,6 +317,98 @@ async fn enforce_assignment_within_subtree_tx(
 /// a direct authoritative state decision. A display name of "admin" is never
 /// sufficient: the principal token and current Company OS role both bind the
 /// decision to a human/operator identity.
+/// States a model-backed worker may set on a task it created itself, and the
+/// states it may move one from (owner decision, 2026-10-15). Direct
+/// `in_progress` stays with checkout; `closed` and `waiting_admin`, reopening
+/// a finished task, and anything a person must decide stay human.
+const AGENT_OWN_TASK_TARGET_STATES: [&str; 4] = ["open", "blocked", "done", "cancelled"];
+const AGENT_OWN_TASK_SOURCE_STATES: [&str; 3] = ["open", "blocked", "in_progress"];
+
+/// The database-free part of the agent own-task rule.
+fn agent_own_task_transition_allowed(
+    current_state: &str,
+    next_state: &str,
+    requires_human: bool,
+    status_reason: Option<&str>,
+) -> bool {
+    !requires_human
+        && !status_reason.is_some_and(|reason| reason.starts_with("channel_decision_request:"))
+        && current_state != next_state
+        && AGENT_OWN_TASK_SOURCE_STATES.contains(&current_state)
+        && AGENT_OWN_TASK_TARGET_STATES.contains(&next_state)
+}
+
+/// The owner-approved exception to human-only task state authority: an
+/// active model-backed worker, authenticated by its own principal token and
+/// holding a live `company_os:tasks` delegation, may move a task it created
+/// itself (per the append-only `task_created` receipt, never request input)
+/// within `agent_own_task_transition_allowed`. Everything else keeps
+/// `require_human_task_authority_tx`.
+async fn agent_own_task_state_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    next_state: &str,
+) -> Result<bool, ApiError> {
+    let delegated_tasks_principal = governance.get("auth_mode").and_then(Value::as_str)
+        == Some("principal_token")
+        && governance
+            .get("authenticated_principal")
+            .and_then(Value::as_str)
+            == Some(actor)
+        && governance
+            .pointer("/delegation/mode")
+            .and_then(Value::as_str)
+            == Some("delegated")
+        && governance
+            .pointer("/delegation/action_scope")
+            .and_then(Value::as_str)
+            == Some(super::work_package_governance::SCOPE_TASKS);
+    if !delegated_tasks_principal {
+        return Ok(false);
+    }
+    let model_worker: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND adapter_type IS NOT NULL AND lower(role) NOT IN ('owner','admin'))",
+    )
+    .bind(company_id)
+    .bind(actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(task_db_err)?;
+    if !model_worker {
+        return Ok(false);
+    }
+    let created_it: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM governance_events WHERE company_id=$1 AND action='task_created' AND subject_type='task' AND subject_id=$2 AND actor=$3)",
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .bind(actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(task_db_err)?;
+    if !created_it {
+        return Ok(false);
+    }
+    let (current_state, requires_human, status_reason): (String, bool, Option<String>) =
+        sqlx::query_as(
+            "SELECT state,requires_human,status_reason FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(task_db_err)?;
+    Ok(agent_own_task_transition_allowed(
+        &current_state,
+        next_state,
+        requires_human,
+        status_reason.as_deref(),
+    ))
+}
+
 async fn require_human_task_authority_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -4449,9 +4541,19 @@ async fn patch_task_state(
     let company_id = task_company_id_tx(&mut tx, task_id).await?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
-    if let Err(refusal) =
-        require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await
-    {
+    let human_authority =
+        require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await;
+    let agent_own_task = human_authority.is_err()
+        && agent_own_task_state_authority_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            &actor,
+            &governance,
+            &state,
+        )
+        .await?;
+    if let (Err(refusal), false) = (human_authority, agent_own_task) {
         if let Err(error) = tx.rollback().await {
             tracing::warn!(%company_id, %task_id, %error, "task state refusal rollback failed");
         }
