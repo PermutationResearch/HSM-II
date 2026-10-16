@@ -56,7 +56,8 @@ fn ollama_base_url() -> String {
 }
 
 fn embed_model() -> String {
-    std::env::var("HSM_EMBED_MODEL").unwrap_or_else(|_| "qwen3-embedding:0.6b".to_string())
+    std::env::var("HSM_EMBED_MODEL")
+        .unwrap_or_else(|_| crate::model_config::defaults::LOCAL_EMBEDDING.to_string())
 }
 
 /// Stable identity for vectors that may be compared with one another.
@@ -695,7 +696,8 @@ async fn query_expansion_terms(client: &Client, query: &str) -> Vec<String> {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
-            std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| "llama3.2".to_string())
+            std::env::var("OLLAMA_MODEL")
+                .unwrap_or_else(|_| crate::model_config::defaults::LOCAL_CHAT.to_string())
         });
     let payload = json!({
         "model": model,

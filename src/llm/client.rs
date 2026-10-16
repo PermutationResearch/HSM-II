@@ -266,8 +266,9 @@ pub(crate) fn canonical_provider_composition() -> Vec<Value> {
         .ok()
         .flatten()
         .map(|policy| policy.provider);
-    let default_model = std::env::var("DEFAULT_LLM_MODEL")
-        .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("gpt-4o-mini"));
+    let default_model = std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| {
+        crate::model_config::resolve_model_from_env(crate::model_config::defaults::REMOTE_CHAT)
+    });
 
     slots
         .into_iter()
@@ -724,7 +725,9 @@ pub struct LlmRequest {
 impl Default for LlmRequest {
     fn default() -> Self {
         Self {
-            model: crate::model_config::resolve_model_from_env("gpt-4o-mini"),
+            model: crate::model_config::resolve_model_from_env(
+                crate::model_config::defaults::REMOTE_CHAT,
+            ),
             messages: Vec::new(),
             temperature: 0.7,
             max_tokens: Some(2000),
@@ -1283,8 +1286,11 @@ impl LlmClient {
             provider_router,
             stream_watchdogs: provider_guardrails.stream,
             retry_config: crate::llm::policy::retry_config_from_env(),
-            default_model: std::env::var("DEFAULT_LLM_MODEL")
-                .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("gpt-4o-mini")),
+            default_model: std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| {
+                crate::model_config::resolve_model_from_env(
+                    crate::model_config::defaults::REMOTE_CHAT,
+                )
+            }),
             governed_model_policy,
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
@@ -2042,10 +2048,12 @@ impl LlmClient {
             || lowered.contains("openrouter/")
             || m.contains(":free");
         if looks_cloud {
-            let local = crate::model_config::resolve_model_from_env("qwen3.5:4b");
+            let local = crate::model_config::resolve_model_from_env(
+                crate::model_config::defaults::LOCAL_SMALL_CHAT,
+            );
             // OpenRouter-style ids in OLLAMA_MODEL are not valid Ollama tags.
             if local.contains(":free") || local.contains('/') {
-                return "qwen3.5:4b".to_string();
+                return crate::model_config::defaults::LOCAL_SMALL_CHAT.to_string();
             }
             local
         } else {

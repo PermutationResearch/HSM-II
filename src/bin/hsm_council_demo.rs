@@ -223,7 +223,7 @@ async fn chat_once(
 fn resolve_model() -> String {
     std::env::var("OLLAMA_MODEL")
         .or_else(|_| std::env::var("DEFAULT_LLM_MODEL"))
-        .unwrap_or_else(|_| "gpt-4o-mini".to_string())
+        .unwrap_or_else(|_| hyper_stigmergy::model_config::defaults::REMOTE_CHAT.to_string())
 }
 
 async fn run_live_simple(client: &LlmClient, model: &str) -> anyhow::Result<()> {
@@ -403,6 +403,8 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    println!("Delegation: governed subagent_delegation (capability grants, spawn trees, receipts).");
+    println!(
+        "Delegation: governed subagent_delegation (capability grants, spawn trees, receipts)."
+    );
     Ok(())
 }

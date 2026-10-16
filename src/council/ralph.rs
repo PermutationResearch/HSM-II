@@ -82,10 +82,10 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
-    /// Resolve model from `OLLAMA_MODEL` env var, falling back to `qwen2.5:14b`.
+    /// Resolve model from `OLLAMA_MODEL` env var, falling back to [`crate::model_config::defaults::COUNCIL_WORKER`].
     /// When set to `"auto"`, defer to auto-detection (caller should run `OllamaConfig::detect_model`).
     fn resolve_model() -> String {
-        resolve_model_from_env("qwen2.5:14b")
+        resolve_model_from_env(crate::model_config::defaults::COUNCIL_WORKER)
     }
 
     pub fn default_worker() -> Self {

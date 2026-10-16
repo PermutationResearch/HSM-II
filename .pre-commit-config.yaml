@@ -50,6 +50,11 @@ repos:
         entry: scripts/hooks/rustfmt-staged.sh
         language: script
         types: [rust]
+      - id: model-fallback-literals
+        name: no inline fallback model names (use model_config::defaults)
+        entry: scripts/hooks/model-fallback-literals.py
+        language: script
+        files: ^(src|crates)/.*\.rs$
       - id: console-oxlint
         name: oxlint (web/company-console)
         entry: scripts/hooks/console-oxlint.sh
