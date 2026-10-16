@@ -383,6 +383,16 @@ export class SystemKeychainCredentialStore implements CredentialStore {
   }
 }
 
+/** Open `url` in the person's default browser. */
+export async function openInBrowser(url: string, runner: CommandRunner = new SpawnCommandRunner()): Promise<{ stderr: string; code: number }> {
+  const opener = process.platform === "darwin"
+    ? { file: "/usr/bin/open", args: [url] }
+    : process.platform === "win32"
+      ? { file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", url] }
+      : { file: "xdg-open", args: [url] };
+  return await runner.run(opener.file, opener.args);
+}
+
 export class LoopbackBrowserAuthorization implements BrowserAuthorization {
   private readonly openBrowser: boolean;
   private readonly runner: CommandRunner;
@@ -454,12 +464,7 @@ export class LoopbackBrowserAuthorization implements BrowserAuthorization {
         const target = authorization.toString();
         this.onAuthorizationUrl(target);
         if (!this.openBrowser) return;
-        const opener = process.platform === "darwin"
-          ? { file: "/usr/bin/open", args: [target] }
-          : process.platform === "win32"
-            ? { file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", target] }
-            : { file: "xdg-open", args: [target] };
-        const opened = await this.runner.run(opener.file, opener.args);
+        const opened = await openInBrowser(target, this.runner);
         if (opened.code !== 0) finish(new Error(`Could not open Company OS login in a browser: ${opened.stderr.trim() || `exit ${opened.code}`}`));
       });
     });
@@ -592,15 +597,32 @@ export type CliAccessOptions = {
 
 export type CliAccess = { accessToken: string; apiBase: string; companyId: string; principal: string; scopes: string[] };
 
+export type DeviceCodeNotice = (verificationUrl: string, userCode: string, verificationUrlComplete?: string) => void | (() => void);
+
 export type CliAuthOptions = {
   credentialStore: CredentialStore;
   mcpCredentialStore?: CredentialStore;
   browserAuthorization: BrowserAuthorization;
   fetchImpl?: typeof fetch;
   wait?: (milliseconds: number) => Promise<void>;
-  onDeviceCode?: (verificationUrl: string, userCode: string) => void;
+  /**
+   * Show the device code. `verificationUrlComplete` already carries the code
+   * when the Console offers one. A returned function runs once polling ends.
+   */
+  onDeviceCode?: DeviceCodeNotice;
   now?: () => number;
 };
+
+/** A link the CLI may open: only one on the Console it is signing in to. */
+function sameOriginUrl(raw: unknown, origin: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.origin === origin ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function randomBase64Url(bytes = 32): string {
   return randomBytes(bytes).toString("base64url");
@@ -722,7 +744,7 @@ export class CompanyOsCliAuth {
   private get credentialStoreType(): string {
     return this.credentialStore.storageType ?? "os_keychain";
   }
-  private readonly onDeviceCode: (verificationUrl: string, userCode: string) => void;
+  private readonly onDeviceCode: DeviceCodeNotice;
 
   constructor(options: CliAuthOptions) {
     this.credentialStore = options.credentialStore;
@@ -903,34 +925,38 @@ export class CompanyOsCliAuth {
     if (expiresIn < 60 || expiresIn > 900 || interval < 1 || interval > 30) {
       throw new Error("Company OS device authorization response has invalid expiry metadata");
     }
-    this.onDeviceCode(verificationUri, userCode);
+    const endNotice = this.onDeviceCode(verificationUri, userCode, sameOriginUrl(started.verification_uri_complete, origin));
     const deadline = Date.now() + expiresIn * 1000;
     let token: TokenResponse | undefined;
-    while (Date.now() < deadline) {
-      const response = await this.fetchImpl(`${origin}/api/cli-auth/token`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-          device_code: deviceCode,
-          client_id: "companyos-cli",
-        }),
-        redirect: "error",
-        signal: AbortSignal.timeout(30_000),
-      });
-      const text = await response.text();
-      if (text.length > 256 * 1024) throw new Error("Company OS authentication response exceeded 256 KiB");
-      const value = text ? JSON.parse(text) as unknown : {};
-      if (response.ok) {
-        token = parseTokenResponse(value);
-        break;
+    try {
+      while (Date.now() < deadline) {
+        const response = await this.fetchImpl(`${origin}/api/cli-auth/token`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+            device_code: deviceCode,
+            client_id: "companyos-cli",
+          }),
+          redirect: "error",
+          signal: AbortSignal.timeout(30_000),
+        });
+        const text = await response.text();
+        if (text.length > 256 * 1024) throw new Error("Company OS authentication response exceeded 256 KiB");
+        const value = text ? JSON.parse(text) as unknown : {};
+        if (response.ok) {
+          token = parseTokenResponse(value);
+          break;
+        }
+        const pending = isRecord(value) && (value.error === "authorization_pending" || value.error === "slow_down");
+        if (!pending) {
+          const message = isRecord(value) && typeof value.error === "string" ? value.error : `HTTP ${response.status}`;
+          throw new Error(`Company OS device authorization failed: ${message}`);
+        }
+        await this.wait(interval * 1000);
       }
-      const pending = isRecord(value) && (value.error === "authorization_pending" || value.error === "slow_down");
-      if (!pending) {
-        const message = isRecord(value) && typeof value.error === "string" ? value.error : `HTTP ${response.status}`;
-        throw new Error(`Company OS device authorization failed: ${message}`);
-      }
-      await this.wait(interval * 1000);
+    } finally {
+      if (typeof endNotice === "function") endNotice();
     }
     if (!token) throw new Error("Company OS device authorization expired before approval");
     const envelope: RefreshEnvelope = {

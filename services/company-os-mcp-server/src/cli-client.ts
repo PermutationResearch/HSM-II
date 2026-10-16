@@ -6,6 +6,7 @@ import { loadCompanyOsAuthFiles } from "./auth-files.js";
 import {
   CompanyOsCliAuth,
   LoopbackBrowserAuthorization,
+  openInBrowser,
   PrivateFileCredentialStore,
   SystemKeychainCredentialStore,
   type CliAccessOptions,
@@ -47,6 +48,34 @@ function mcpCredentialPath(): string {
   return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "companyos", "mcp-refresh.json");
 }
 
+/** What `companyos login --device` prints while it waits for approval. */
+export function deviceCodeInstructions(verificationUrl: string, userCode: string, verificationUrlComplete: string | undefined, enterOpensBrowser: boolean): string {
+  const link = verificationUrlComplete ?? verificationUrl;
+  const lead = enterOpensBrowser ? "Open this link (or press Enter to open it in your browser)" : "Open this link";
+  const check = verificationUrlComplete
+    ? `Check that the code shown is ${userCode}`
+    : `Enter the code ${userCode}`;
+  return `${lead}: ${link}\n\n1. ${check}, choose your company, and click Authorize CLI with this device.\n`;
+}
+
+/** Open `url` when the person presses Enter; the returned function stops listening. */
+function openOnEnter(url: string): () => void {
+  const input = process.stdin;
+  const onLine = () => {
+    stop();
+    void openInBrowser(url).then((opened) => {
+      if (opened.code !== 0) process.stderr.write(`Could not open a browser (${opened.stderr.trim() || `exit ${opened.code}`}). Open the link above instead.\n`);
+    });
+  };
+  const stop = () => {
+    input.removeListener("data", onLine);
+    input.pause();
+  };
+  input.once("data", onLine);
+  input.resume();
+  return stop;
+}
+
 export function defaultCliAuth(openBrowser = true): CompanyOsCliAuth {
   return new CompanyOsCliAuth({
     credentialStore: process.platform === "darwin"
@@ -57,8 +86,10 @@ export function defaultCliAuth(openBrowser = true): CompanyOsCliAuth {
       openBrowser,
       onAuthorizationUrl: (url) => process.stderr.write(`Open this URL to authorize Company OS CLI:\n${url}\n`),
     }),
-    onDeviceCode: (verificationUrl, userCode) => {
-      process.stderr.write(`Open ${verificationUrl} and enter code ${userCode}\n`);
+    onDeviceCode: (verificationUrl, userCode, verificationUrlComplete) => {
+      const enterOpensBrowser = openBrowser && process.stdin.isTTY === true;
+      process.stderr.write(deviceCodeInstructions(verificationUrl, userCode, verificationUrlComplete, enterOpensBrowser));
+      return enterOpensBrowser ? openOnEnter(verificationUrlComplete ?? verificationUrl) : undefined;
     },
   });
 }
