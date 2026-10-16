@@ -992,7 +992,7 @@ async def main():
         extra_notes = json.loads(args.extra_notes)
 
     import company_os_eval_auth
-    auth = company_os_eval_auth.load(args.company_id, HSM_BASE, NEXT_BASE)
+    auth = company_os_eval_auth.load(args.company_id, HSM_BASE, NEXT_BASE, persona=args.persona)
     if auth is None:
         print(
             "[eval] No eval principal; requests are unauthenticated. "

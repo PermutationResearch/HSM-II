@@ -94,10 +94,15 @@ the complete loop and leave independently verified task-trail evidence.
 ## Console-session CLI login
 
 ```bash
-companyos login
-companyos status
-companyos logout
+company-os login
+company-os auth status     # `status` also works with the installed binary
+company-os logout
 ```
+
+The CLI ships as `company-os`, `cos`, and `companyos`. Its whole surface
+(commands, flags, exit codes) is defined in `src/cli-spec.ts` and published by
+`company-os schema`; the terminal reference is
+[docs/company-os/CLI_REFERENCE.md](../../docs/company-os/CLI_REFERENCE.md).
 
 `companyos login` opens Company OS Console with an OAuth-style Authorization
 Code + PKCE request. The existing HttpOnly operator and company-principal

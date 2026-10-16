@@ -13,7 +13,7 @@ test("OMP connection uses its own CLI command and agent-directory option", () =>
     kind: "connect_omp",
     agentDir: "/tmp/omp-agent",
   });
-  assert.throws(() => parseCliArgs(["connect", "omp", "--no-start"]), /does not accept boolean options/);
+  assert.throws(() => parseCliArgs(["connect", "omp", "--no-start"]), /connect omp does not accept --no-start/);
 });
 
 test("OMP profile refresh preserves other servers and contains no credential", async () => {

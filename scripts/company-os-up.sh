@@ -266,6 +266,13 @@ fi
 # shellcheck source=scripts/company-os-local-auth.sh
 source "$ROOT/scripts/company-os-local-auth.sh"
 
+# Operator routes never default to open auth: with no OPERATOR_SECRET the helper
+# generates one into a private file under the auth home (open mode needs an
+# explicit HSM_OPERATOR_AUTH_OPEN=1). It exports before any child starts so
+# hsm_console and the agent tools hold the same secret as the Console.
+# shellcheck source=scripts/company-os-operator-auth.sh
+source "$ROOT/scripts/company-os-operator-auth.sh"
+
 # Parent-shell / CLI preset wins over .env.local Ollama defaults (e.g. OpenRouter :free stack).
 if [[ -n "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET:-}" ]]; then
   case "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET}" in
@@ -1852,13 +1859,16 @@ NEXT_STARTED_AT=0
 NEXT_SUPERVISED=0
 start_next_console() {
   # Operator routes fail closed unless a secret is configured or open mode is
-  # opted into explicitly (web/company-console/app/lib/auth.ts). The launcher
-  # binds the console to 127.0.0.1, so opt in here for the no-secret local
-  # path and say so; a deployed console must set OPERATOR_SECRET instead.
-  if [[ -z "${OPERATOR_SECRET:-}" && -z "${HSM_OPERATOR_AUTH_OPEN:-}" ]]; then
-    export HSM_OPERATOR_AUTH_OPEN=1
-    echo "company-console: OPERATOR_SECRET is unset; operator routes run in OPEN mode on 127.0.0.1 (HSM_OPERATOR_AUTH_OPEN=1). Set OPERATOR_SECRET before exposing the console."
-  fi
+  # opted into explicitly (web/company-console/app/lib/auth.ts). The secret was
+  # resolved by company-os-operator-auth.sh; never print it, only where it lives.
+  case "${OPERATOR_AUTH_SOURCE:-}" in
+    file)
+      echo "company-console: operator key is stored in ${HSM_OPERATOR_SECRET_FILE} (mode 0600). Paste its contents at /operator-login to sign in."
+      ;;
+    open)
+      echo "company-console: OPERATOR_SECRET is unset and HSM_OPERATOR_AUTH_OPEN=1 was set explicitly; operator routes run in OPEN mode on 127.0.0.1. Local development only."
+      ;;
+  esac
   bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p "$HSM_COMPANY_CONSOLE_PORT" &
   NEXT_PID=$!
   NEXT_STARTED_AT="$(date +%s)"
