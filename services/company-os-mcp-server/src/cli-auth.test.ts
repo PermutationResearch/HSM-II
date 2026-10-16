@@ -561,6 +561,44 @@ test("macOS keychain writes secrets through stdin rather than process arguments"
   assert.equal(calls.some((call) => call.args.some((arg) => arg.includes(".hsm-ii"))), false);
 });
 
+test("device login passes the Console's code-filled link to the notice and ends it after polling", async () => {
+  for (const [complete, expected] of [
+    ["https://console.example/cli/device?user_code=ABCD-EFGH", "https://console.example/cli/device?user_code=ABCD-EFGH"],
+    ["https://phish.example/cli/device?user_code=ABCD-EFGH", undefined],
+  ] as const) {
+    const notices: Array<string | undefined> = [];
+    let ended = 0;
+    let calls = 0;
+    const auth = new CompanyOsCliAuth({
+      credentialStore: new MemoryCredentialStore(),
+      browserAuthorization: { authorize: async () => { throw new Error("browser callback must not run"); } },
+      wait: async () => {},
+      onDeviceCode: (_verificationUrl, _userCode, verificationUrlComplete) => {
+        notices.push(verificationUrlComplete);
+        return () => { ended += 1; };
+      },
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return Response.json({
+            device_code: "device-secret",
+            user_code: "ABCD-EFGH",
+            verification_uri: "https://console.example/cli/device",
+            verification_uri_complete: complete,
+            expires_in: 600,
+            interval: 1,
+          });
+        }
+        return Response.json({ error: "access_denied" }, { status: 400 });
+      },
+    });
+
+    await assert.rejects(auth.loginDevice({ consoleUrl: "https://console.example" }), /access_denied/);
+    assert.deepEqual(notices, [expected], `link ${complete} must only be offered on the Console origin`);
+    assert.equal(ended, 1, "the notice must be ended when polling stops, even on failure");
+  }
+});
+
 test("device login displays a verification code and polls without a browser callback", async () => {
   const store = new MemoryCredentialStore();
   const notices: Array<{ verificationUrl: string; userCode: string }> = [];
@@ -569,7 +607,7 @@ test("device login displays a verification code and polls without a browser call
     credentialStore: store,
     browserAuthorization: { authorize: async () => { throw new Error("browser callback must not run"); } },
     wait: async () => {},
-    onDeviceCode: (verificationUrl, userCode) => notices.push({ verificationUrl, userCode }),
+    onDeviceCode: (verificationUrl, userCode) => { notices.push({ verificationUrl, userCode }); },
     fetchImpl: async (input, init) => {
       calls += 1;
       if (calls === 1) {
