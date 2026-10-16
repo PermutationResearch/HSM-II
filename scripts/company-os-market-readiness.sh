@@ -196,6 +196,13 @@ run_step "Dependency boundaries" \
 run_step "Mutation-auth inventory" \
   node "$ROOT/scripts/company-os-mutation-auth-inventory.mjs" --summary --check
 
+# The tenant-crossing and recovery proof suite seeds throwaway companies, so its
+# evidence comes only from the isolated five-role release lane. The gate refuses
+# a lane that resolves to any database this run already names, including the one
+# the ledger gates above audit. Unset release-lane inputs are a failure, not a skip.
+run_step "Sacred loops" \
+  bash "$ROOT/scripts/company-os-sacred-loops-release-gate.sh"
+
 run_step "Fixed-budget eval release matrix" \
   run_eval_release_matrix
 
