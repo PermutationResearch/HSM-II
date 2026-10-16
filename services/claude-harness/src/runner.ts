@@ -671,15 +671,34 @@ export function buildArgs(req: RunRequest, mcpConfigPath?: string): string[] {
   return args;
 }
 
+/**
+ * Environment for a Claude CLI child working for Company OS.
+ *
+ * Built from the child-env allowlist, so service credentials never reach the
+ * CLI. Company context lives in Company OS, so the CLI's own auto memory is
+ * off: it neither loads the operator's memory for this directory into a
+ * company turn nor writes company facts into it. Both flags are applied after
+ * `explicit`, so a request env cannot turn them back off.
+ */
+export function governedClaudeEnv(
+  source: NodeJS.ProcessEnv,
+  explicit: Record<string, string> = {},
+): NodeJS.ProcessEnv {
+  return claudeChildEnv(source, {
+    ...explicit,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  });
+}
+
 export function buildClaudeCliEnv(
   req: RunRequest,
   source: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  return claudeChildEnv(source, {
+  return governedClaudeEnv(source, {
     ...(req.env ?? {}),
     ...(req.resume_token ? { HSM_RESUME_TOKEN: req.resume_token } : {}),
     ...(req.checkpoint_ref ? { HSM_CHECKPOINT_REF: req.checkpoint_ref } : {}),
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   });
 }
 

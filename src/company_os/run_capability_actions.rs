@@ -279,7 +279,7 @@ fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let authorization = segments.len() == 8
         && matches!(
             segments[7],
-            "authorize" | "events" | "finish" | "identity" | "session-credential"
+            "authorize" | "events" | "finish" | "identity" | "session-credential" | "conversation"
         );
     (authorization || terminal_read).then_some((company_id, run_id, terminal_read))
 }
@@ -4334,5 +4334,173 @@ mod tests {
         issued_unset["budget_monthly_cents"] = Value::Null;
         issued_unset["guardrail_contract_digest"] = Value::Null;
         assert!(issuance_matches_claims(&issued_unset, &unset));
+    }
+
+    async fn conversation_call(
+        fixture: &GovernedActionFixture,
+        headers: &HeaderMap,
+        body: Value,
+    ) -> Result<Value, (StatusCode, Json<Value>)> {
+        super::super::provider_conversation::post_conversation(
+            State(fixture.state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            headers.clone(),
+            Json(serde_json::from_value(body).expect("conversation body")),
+        )
+        .await
+        .map(|Json(value)| value)
+    }
+
+    /// A desktop provider chat lives in Company OS: the recorder's appends
+    /// land in the grant principal's thread and reload from Postgres, which
+    /// is what rebuilds a session whose provider transcript is gone.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn provider_chat_is_recorded_in_company_os_and_reloads(pool: sqlx::PgPool) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "provider-conversation",
+            "chat-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            RUN_CAPABILITY_GRANT_HEADER,
+            fixture.signed.payload.parse().unwrap(),
+        );
+        headers.insert(
+            RUN_CAPABILITY_SIGNATURE_HEADER,
+            fixture.signed.signature.parse().unwrap(),
+        );
+        assert!(
+            run_capability_transport_authorized(
+                &headers,
+                &format!(
+                    "/api/company/companies/{}/agent-runs/{}/capability-actions/conversation",
+                    fixture.company_id, fixture.run_id
+                ),
+            ),
+            "the run grant is transport authority for the conversation route"
+        );
+
+        let schema = super::super::provider_conversation::CONVERSATION_SCHEMA;
+        let turn_id = Uuid::new_v4();
+        let append = |role: &str, text: &str, key: &str| {
+            json!({
+                "schema": schema,
+                "operation": "append",
+                "session_id": "sess-desktop-1",
+                "turn_id": turn_id,
+                "role": role,
+                "text": text,
+                "idempotency_key": key,
+            })
+        };
+        let user = conversation_call(
+            &fixture,
+            &headers,
+            append(
+                "user",
+                "What does Dupont still owe?",
+                "sess-desktop-1:1:user",
+            ),
+        )
+        .await
+        .expect("record user prompt");
+        assert_eq!(user["turn_seq"], 1);
+        conversation_call(
+            &fixture,
+            &headers,
+            append(
+                "assistant",
+                "The March invoice.",
+                "sess-desktop-1:1:assistant",
+            ),
+        )
+        .await
+        .expect("record assistant reply");
+        let replay = conversation_call(
+            &fixture,
+            &headers,
+            append(
+                "user",
+                "What does Dupont still owe?",
+                "sess-desktop-1:1:user",
+            ),
+        )
+        .await
+        .expect("retried append is idempotent");
+        assert_eq!(replay["duplicate"], true);
+
+        let loaded = conversation_call(
+            &fixture,
+            &headers,
+            json!({ "schema": schema, "operation": "load", "session_id": "sess-desktop-1" }),
+        )
+        .await
+        .expect("reload conversation");
+        assert_eq!(loaded["found"], true, "{loaded}");
+        let texts: Vec<(String, String)> = loaded["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .map(|message| {
+                (
+                    message["role"].as_str().unwrap_or_default().to_string(),
+                    message["text"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                (
+                    "user".to_string(),
+                    "What does Dupont still owe?".to_string()
+                ),
+                ("assistant".to_string(), "The March invoice.".to_string()),
+            ]
+        );
+
+        let unknown = conversation_call(
+            &fixture,
+            &headers,
+            json!({ "schema": schema, "operation": "load", "session_id": "sess-never-seen" }),
+        )
+        .await
+        .expect("load unknown session");
+        assert_eq!(unknown["found"], false);
+
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='provider_conversation_message'",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            receipts, 2,
+            "one receipt per new message, none for the retry"
+        );
+
+        let missing_grant = conversation_call(
+            &fixture,
+            &HeaderMap::new(),
+            json!({ "schema": schema, "operation": "load", "session_id": "sess-desktop-1" }),
+        )
+        .await
+        .expect_err("no grant, no conversation");
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+        assert_eq!(missing_grant.0, StatusCode::UNAUTHORIZED);
     }
 }

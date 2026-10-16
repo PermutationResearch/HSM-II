@@ -1018,13 +1018,13 @@ export type HsmCompanyOpsOverview = {
     by_kind: Array<{ kind: string; amount_usd: number }>;
     by_agent_ref: Array<{ agent_ref: string; amount_usd: number }>;
   };
+  /** Counted from Company OS run records over the last `window_days`. */
   audit: {
-    path?: string;
-    turns?: number;
-    avg_tool_prompt_tokens?: number;
-    avg_skill_prompt_tokens?: number;
-    avg_exposed_tools?: number;
-    avg_hidden_tools?: number;
+    source?: "company_os";
+    window_days?: number;
+    runs?: number;
+    tool_calls?: number;
+    failed_tool_calls?: number;
     error?: string;
   };
   roi?: {

@@ -34,6 +34,7 @@ pub mod chat_history;
 pub mod chat_memory;
 pub mod chat_memory_store;
 mod human_preferences;
+mod provider_conversation;
 mod run_capability_actions;
 mod run_capability_evidence;
 pub(crate) mod run_capability_grant;

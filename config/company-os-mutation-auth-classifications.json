@@ -203,6 +203,18 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/conversation",
+      "handler": "post_conversation",
+      "classification": "specialized_auth",
+      "reason": "The broker's ACP recorder writes and reloads a desktop provider chat under the SIGNED, run-bound capability grant, not a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists conversation), and the handler re-verifies the same grant as live inside its own tenant transaction through validate_live_grant_tx before anything is read or written. The thread owner is the grant's own principal, resolved through user_identities, so a caller cannot name another user's thread; every new message is receipted in governance_events.",
+      "evidence": [
+        "validate_live_grant_tx(",
+        "header(&headers, RUN_CAPABILITY_GRANT_HEADER)",
+        "provider_conversation_message"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/human-access/cli-grants",
       "handler": "issue_cli_grant",
       "classification": "specialized_auth",

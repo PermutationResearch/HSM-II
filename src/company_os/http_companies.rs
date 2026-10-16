@@ -4421,7 +4421,7 @@ pub(crate) async fn company_ops_overview(
     };
     let cost_per_resolved_operation =
         (tasks_closed_14d > 0).then(|| spend_last_14d_usd / tasks_closed_14d as f64);
-    let audit = load_company_audit_summary(company.hsmii_home.as_deref()).await;
+    let audit = load_company_audit_summary(pool, company_id).await;
     let heartbeat_runtime = if let Some(home_str) = company
         .hsmii_home
         .as_deref()
@@ -4570,7 +4570,7 @@ pub(crate) async fn company_ops_overview(
                 "bundle_export_import": true,
             },
             "persistent_audit_views": {
-                "task_trail_available": audit.available,
+                "run_audit_available": audit.available,
                 "governance_events_available": true,
                 "spend_events_available": true,
             },
@@ -6198,6 +6198,10 @@ async fn bot_persona_for_thread(
     let Some(Some(companion_key)) = companion_key else {
         return Ok(None);
     };
+    // Provider chat sessions (`acp-session:…`) have no roster persona.
+    if !companion_key.starts_with("agent:") {
+        return Ok(None);
+    }
     type PersonaRow = (
         String,
         String,
@@ -6643,10 +6647,9 @@ async fn run_admitted_agent_chat_inner(
             )
             .map_err(|error| error.to_string())?;
 
+        // No agent-home task trail: this turn's tool executions are journaled
+        // per run in Company OS (`RunScopeToolExecutionJournal` below).
         let mut registry = crate::tools::ToolRegistry::new();
-        registry.set_audit_trail(Some(crate::personal::task_trail::TaskTrail::from_home(
-            &st.home,
-        )));
         crate::tools::register_all_tools(&mut registry);
         crate::tools::chat_memory_tool::register_for_conversation(
             &mut registry,

@@ -48,6 +48,16 @@ This preserves evidence, not a promise of native-provider resume from every
 deleted profile. Retained logs must be queried or explicitly recovered using the
 provider's supported mechanisms; a new grant starts a separate launch.
 
+These transcripts are the provider's working copy, not the company record.
+Every governed ACP launch runs through `scripts/company-os-acp-recorder.py`,
+which writes each user prompt and final reply to Company OS
+(`POST …/agent-runs/<run>/capability-actions/conversation`, the grant
+principal's `chat_threads` row keyed `acp-session:<desktop session id>`). When
+a provider refuses `session/load` because its transcript is gone, the recorder
+reads the conversation back from Company OS, opens a fresh provider session,
+replays the stored turns to the desktop, and gives the provider that history
+with the next prompt. The desktop keeps its session id throughout.
+
 Harness JSON files remain snapshots, not new append-only ledgers. Their writes
 publish a complete private temporary file with atomic rename. Corrupt JSON and
 identity mismatches fail visibly; they are not treated as empty history to overwrite.

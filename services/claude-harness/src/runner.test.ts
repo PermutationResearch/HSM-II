@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   bindHostModel,
   buildArgs,
+  buildClaudeCliEnv,
+  governedClaudeEnv,
   builtinEditsAllowed,
   resolveToolArgs,
   runTask,
@@ -199,4 +201,20 @@ test('Zeron host binding accepts broker, subscription, adapter, local, and OpenR
     attestation: { authority: 'zeron', reference: 'zeron-run:test' },
     fallback_policy: 'deny',
   }), /admitted Zeron lane/);
+});
+
+test('a Claude child for Company OS runs without its own auto memory', () => {
+  const env = governedClaudeEnv({
+    PATH: '/usr/bin',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0',
+    HSM_COMPANY_API_TOKEN: 'company-token',
+  });
+  assert.equal(env['CLAUDE_CODE_DISABLE_AUTO_MEMORY'], '1', 'company context comes from Company OS');
+  assert.equal(env['PATH'], '/usr/bin');
+  assert.equal(env['HSM_COMPANY_API_TOKEN'], undefined, 'company credentials never reach the CLI');
+});
+
+test('a run request cannot turn the CLI auto memory back on', () => {
+  const env = buildClaudeCliEnv(req({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0' } }));
+  assert.equal(env['CLAUDE_CODE_DISABLE_AUTO_MEMORY'], '1');
 });

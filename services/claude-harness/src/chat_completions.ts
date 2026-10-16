@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import * as http from 'node:http';
-import { claudeChildEnv } from './child_env.js';
-import { resolveClaudeCommand, validateHostModelBinding } from './runner.js';
+import { governedClaudeEnv, resolveClaudeCommand, validateHostModelBinding } from './runner.js';
 import type { HostModelBinding } from './types.js';
 
 /**
@@ -192,7 +191,7 @@ export async function handleChatCompletions(
     return;
   }
 
-  const env = claudeChildEnv(process.env, { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
+  const env = governedClaudeEnv(process.env);
 
   const child = spawn(claudeExec.cmd, [...claudeExec.argsPrefix, ...args], {
     env,
