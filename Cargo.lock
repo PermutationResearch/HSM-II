@@ -2785,6 +2785,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hsm-lsp-bridge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "hsm-research"
 version = "0.1.0"
 dependencies = [
@@ -2991,6 +3003,7 @@ dependencies = [
  "hsm-extension-sdk",
  "hsm-extension-wasi-runtime",
  "hsm-hashline",
+ "hsm-lsp-bridge",
  "hsm-session-mux",
  "imap",
  "jsonwebtoken",

@@ -255,7 +255,7 @@ impl Default for LLMDeliberationConfig {
     fn default() -> Self {
         Self {
             model: std::env::var("OLLAMA_MODEL")
-                .unwrap_or_else(|_| "qwen3-coder:480b-cloud".to_string()),
+                .unwrap_or_else(|_| crate::model_config::defaults::OLLAMA_CLOUD_CODER.to_string()),
             endpoint: format!(
                 "{}:{}",
                 std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://localhost".to_string()),
@@ -569,9 +569,11 @@ impl LLMDebateCouncil {
         // recorded Stance can't contradict the generated argument text; only
         // fall back to a target-based heuristic if the LLM omitted a STANCE line.
         let (parsed_stance, content, _key_points) = self.parse_argument_response(&response);
-        let stance_is_explicit = response
-            .lines()
-            .any(|line| line.trim_start().to_ascii_uppercase().starts_with("STANCE:"));
+        let stance_is_explicit = response.lines().any(|line| {
+            line.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("STANCE:")
+        });
         let stance = if stance_is_explicit {
             parsed_stance
         } else {
@@ -705,7 +707,8 @@ impl LLMDebateCouncil {
         let client = builder.build()?;
 
         // Auto-detect model if set to "auto"
-        let fallback = crate::model_config::resolve_model_from_env("llama3.2");
+        let fallback =
+            crate::model_config::resolve_model_from_env(crate::model_config::defaults::LOCAL_CHAT);
         let model = if self.config.model == "auto" {
             let tags_url = ollama_url(&self.config.endpoint, "/api/tags")?;
             match client.get(tags_url).send().await {

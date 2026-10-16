@@ -25,6 +25,14 @@ add plain stdout to the model context:
 - Codex CLI 0.160.0: codex-rs/hooks/src/events/session_start.rs
   (SessionStartSource::Compact; plain stdout becomes developer context).
 
+Governed tasks (operating rule "memory loss", docs/company-os/OPERATING_RULES.md):
+when the session holds a Company OS task (HSM_TASK_ID and the governed hook
+context are set) and the source is compact, resume, or clear, the hook also
+reports the wipe to Company OS and prints the task's current ledger state, read
+back through the agent-hooks state-readback endpoint. Until a readback follows
+a reported wipe, Company OS refuses the agent's governed tool calls on that
+task, so a failed readback here is recovered by the PreToolUse hook.
+
 Fail-safe: any error prints nothing and exits 0. A reminder hook must never
 block a session from starting.
 
@@ -118,20 +126,43 @@ def render(files: list[str]) -> str:
     return "\n".join(lines)
 
 
+def governed_readback(payload: dict) -> str:
+    source = payload.get("source")
+    if source not in ("compact", "resume", "clear") or not os.environ.get("HSM_TASK_ID", "").strip():
+        return ""
+    import company_os_governance_hook as governance
+
+    if governance.hook_mode() == "off":
+        return ""
+    session_id = payload.get("session_id")
+    try:
+        governance.report_context_reset(source, session_id)
+        state = governance.read_back_state(session_id)
+    except governance.HookRefusal as exc:
+        return (
+            f"Company OS state readback failed after the context {source} ({exc}). "
+            "Governed tool calls on this task are refused until the task state is read back."
+        )
+    return (
+        f"Context was reset ({source}). Before doing anything, read the task's current "
+        "Company OS state, read back from the ledger:\n" + governance.render_state(state)
+    )
+
+
 def main(argv: list[str], stdin: str) -> str:
     parser = argparse.ArgumentParser()
     parser.add_argument("--harness", choices=["claude", "codex"], required=True)
     args = parser.parse_args(argv)
     payload = json.loads(stdin) if stdin.strip() else {}
-    if payload.get("source") != "compact":
-        return ""
-    cwd = Path(payload.get("cwd") or os.getcwd())
-    top = git(["rev-parse", "--show-toplevel"], cwd)
-    if not top:
-        return ""
-    root = Path(top.strip()).resolve()
-    files = instruction_files(root, cwd, args.harness)
-    return render(files) if files else ""
+    sections = [governed_readback(payload)]
+    if payload.get("source") == "compact":
+        cwd = Path(payload.get("cwd") or os.getcwd())
+        top = git(["rev-parse", "--show-toplevel"], cwd)
+        if top:
+            root = Path(top.strip()).resolve()
+            files = instruction_files(root, cwd, args.harness)
+            sections.append(render(files) if files else "")
+    return "\n\n".join(section for section in sections if section)
 
 
 if __name__ == "__main__":

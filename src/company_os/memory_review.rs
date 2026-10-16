@@ -155,6 +155,7 @@ impl Candidate {
             admission: crate::company_os::memory_arbitrator::MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         }
     }
 

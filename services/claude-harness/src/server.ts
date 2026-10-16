@@ -7,6 +7,7 @@ import {
   getSessionHistory,
   getSessionHistoryWithCompanyOs,
   runTask,
+  sweepOrphanedMcpConfigs,
 } from './runner.js';
 import { CLAUDE_DRIVERS, resolveHarnessDriver } from './driver.js';
 import { handleChatCompletions } from './chat_completions.js';
@@ -492,6 +493,14 @@ export function startServer(): http.Server {
 
   server.listen(PORT, HOST, () => {
     warnLegacySessions();
+    sweepOrphanedMcpConfigs().then(
+      (removed) => {
+        if (removed.length > 0) {
+          console.log(`[claude-harness] removed ${removed.length} orphaned MCP config file(s)`);
+        }
+      },
+      (error) => console.warn(`[claude-harness] orphaned MCP config sweep failed: ${String(error)}`),
+    );
     console.log(
       `[claude-harness] listening on http://${HOST}:${PORT}  (pid ${process.pid})`,
     );

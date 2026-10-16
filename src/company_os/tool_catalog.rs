@@ -340,15 +340,25 @@ pub(crate) async fn require_governed_principal_read_only_tx(
             .and_then(Value::as_str)
             != Some("delegated")
     {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": format!("delegation required for {scope}"),
-                "code": "delegation_required",
-                "scope": scope,
-                "actor": principal,
-            })),
-        ));
+        // Same exemption as the mutating path: an active owner/admin, agent or
+        // device-authorized human, holds root authority without a
+        // self-delegation, so it may read what it may already change.
+        let is_owner_or_admin = super::http_ops::principal_holds_owner_authority_tx(
+            tx, company_id, token_id, &principal,
+        )
+        .await
+        .map_err(|error| db_err("tool governance", error))?;
+        if !is_owner_or_admin {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": format!("delegation required for {scope}"),
+                    "code": "delegation_required",
+                    "scope": scope,
+                    "actor": principal,
+                })),
+            ));
+        }
     }
     Ok((principal, governance))
 }

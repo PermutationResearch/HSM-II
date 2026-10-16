@@ -295,15 +295,41 @@ fn worker_loop_guard() -> Option<hsm_agent_transport::ToolLoopGuard> {
     hsm_agent_transport::ToolLoopGuard::new(policy).ok()
 }
 
+/// Corrective re-asks the worker loop sent because the model's reply was
+/// unusable (prose instead of tool JSON, a missing or unknown tool, missing
+/// task fields). Each one is an extra paid model call that a stronger model
+/// may not need, so the counts ride on the loop-stop event, whose completion
+/// carries the run's model, and can be compared per model before any of
+/// these guards is relaxed or removed.
+#[derive(Debug, Default)]
+struct WorkerNudges(BTreeMap<&'static str, usize>);
+
+impl WorkerNudges {
+    fn record(&mut self, kind: &'static str) {
+        *self.0.entry(kind).or_default() += 1;
+    }
+
+    fn evidence(&self) -> serde_json::Value {
+        serde_json::json!({
+            "total": self.0.values().sum::<usize>(),
+            "by_kind": &self.0,
+        })
+    }
+}
+
 /// Publishes why the worker loop ended, for the run trace and failure class:
 /// `finalize_tool`, `plain_answer`, `turn_cap`, `loop_guard`,
 /// `provider_unavailable`, `provider_reconciliation`, or `harness_checkpoint`.
+/// `post_loop_finalize` says whether one more model call follows to force a
+/// final answer out of a loop that ended without one.
 fn publish_agent_loop_stop(
     reason: &str,
     turns_used: usize,
     max_turns: usize,
     tool_calls: usize,
     loop_strikes: usize,
+    nudges: &WorkerNudges,
+    post_loop_finalize: bool,
 ) {
     let mut event = crate::runtime_control::CompletionEvent::model_call(
         true,
@@ -316,6 +342,8 @@ fn publish_agent_loop_stop(
         "max_turns": max_turns,
         "tool_calls": tool_calls,
         "loop_strikes": loop_strikes,
+        "nudges": nudges.evidence(),
+        "post_loop_finalize": post_loop_finalize,
     }));
     crate::runtime_control::publish_completion(event);
 }
@@ -701,6 +729,10 @@ pub struct EnhancedPersonalAgent {
     /// `world_state.ladybug.bincode` write-back, so an ephemeral run cannot
     /// pollute the ambient store. Set by [`Self::initialize_fresh`].
     pub ephemeral: bool,
+    /// Company OS worker turn: company context comes only from Company OS
+    /// records (the DB-built prompt prefix and memory tools), never from this
+    /// agent's own home. Set by [`Self::scope_to_company`].
+    company_scoped: bool,
     /// Messages since last RLM reflection
     pub messages_since_reflection: u64,
     /// Last time we attempted a disk skill-bank reload (`HSM_SKILL_BANK_RELOAD_SECS`).
@@ -826,6 +858,38 @@ impl EnhancedPersonalAgent {
         let mut agent = Self::finish_from_world(base_path, world, config).await?;
         agent.ephemeral = true;
         Ok(agent)
+    }
+
+    /// Load the agent for a Company OS worker turn; see [`Self::scope_to_company`].
+    pub async fn initialize_for_company(base_path: impl AsRef<Path>) -> Result<Self> {
+        let mut agent = Self::initialize(base_path).await?;
+        agent.scope_to_company();
+        Ok(agent)
+    }
+
+    /// Keep company context outside this agent's own memory.
+    ///
+    /// The agent home (`~/.hsmii`) is shared by every company, so its
+    /// `MEMORY.md`, `USER.md`, business pack, AutoContext hints, world beliefs,
+    /// journal, extracts, and Honcho profile are agent-private memory. A company
+    /// turn reads none of them into its prompt and writes nothing back to them;
+    /// what it learns belongs in Company OS memory (`company_memory_append`).
+    /// Tools, skills, `AGENTS.md`, and `prompt.template.md` stay: they are
+    /// instructions, not company context.
+    pub fn scope_to_company(&mut self) {
+        self.company_scoped = true;
+        self.ephemeral = true;
+        self.memory_md_excerpt = None;
+        self.user_md_excerpt = None;
+        self.business_pack = None;
+        self.autocontext.knowledge_base = Default::default();
+        // Turns and tool receipts are journaled per run in Company OS.
+        self.task_trail = super::task_trail::TaskTrail::disabled();
+        self.tool_registry.set_audit_trail(None);
+    }
+
+    pub fn is_company_scoped(&self) -> bool {
+        self.company_scoped
     }
 
     /// Assemble an enhanced agent around an existing world (used by the integration layer).
@@ -1018,6 +1082,7 @@ impl EnhancedPersonalAgent {
             agent_metrics,
             last_save: Instant::now(),
             ephemeral: false,
+            company_scoped: false,
             messages_since_reflection: 0,
             last_skill_bank_reload: Instant::now(),
             gateway_tx: None,
@@ -1113,14 +1178,18 @@ impl EnhancedPersonalAgent {
 
     /// Reload `AGENTS.md`, `prompt.template.md`, `MEMORY.md`, `USER.md` into prompt excerpts (disk → RAM).
     pub async fn reload_instruction_excerpts(&mut self) {
-        self.memory_md_excerpt = Self::load_markdown_excerpt(
-            &self.base_path.join("MEMORY.md"),
-            max_memory_md_inject_bytes(),
-        )
-        .await;
-        self.user_md_excerpt =
-            Self::load_markdown_excerpt(&self.base_path.join("USER.md"), MAX_USER_MD_INJECT_BYTES)
-                .await;
+        if !self.company_scoped {
+            self.memory_md_excerpt = Self::load_markdown_excerpt(
+                &self.base_path.join("MEMORY.md"),
+                max_memory_md_inject_bytes(),
+            )
+            .await;
+            self.user_md_excerpt = Self::load_markdown_excerpt(
+                &self.base_path.join("USER.md"),
+                MAX_USER_MD_INJECT_BYTES,
+            )
+            .await;
+        }
         self.agents_md_excerpt = Self::load_markdown_excerpt(
             &self.base_path.join("AGENTS.md"),
             max_agents_md_inject_bytes(),
@@ -1234,6 +1303,9 @@ impl EnhancedPersonalAgent {
     }
 
     fn memory_journal_enabled(&self) -> bool {
+        if self.company_scoped {
+            return false;
+        }
         self.config.memory_journal
             || std::env::var("HSM_MEMORY_JOURNAL")
                 .map(|v| {
@@ -2182,6 +2254,7 @@ impl EnhancedPersonalAgent {
                 })
                 .unwrap_or(false);
             if autocontext_periodic_enabled
+                && !self.company_scoped
                 && self.agent_metrics.total_messages_processed > 0
                 && self.agent_metrics.total_messages_processed % 20 == 0
             {
@@ -2309,12 +2382,13 @@ impl EnhancedPersonalAgent {
 
         self.post_turn_hooks(&msg, &response);
 
-        if std::env::var("HSM_MEMORY_EXTRACT")
-            .map(|v| {
-                let s = v.trim();
-                s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes")
-            })
-            .unwrap_or(false)
+        if !self.company_scoped
+            && std::env::var("HSM_MEMORY_EXTRACT")
+                .map(|v| {
+                    let s = v.trim();
+                    s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes")
+                })
+                .unwrap_or(false)
         {
             let home = self.base_path.clone();
             let u = msg.content.clone();
@@ -2332,7 +2406,7 @@ impl EnhancedPersonalAgent {
         // Runs an async inference pass over today's journal every N turns,
         // extracting a psychological profile of the user and upserting it into
         // the EntitySummary network of the shared HybridMemory.
-        if crate::plugins::memory::honcho::enabled() {
+        if !self.company_scoped && crate::plugins::memory::honcho::enabled() {
             self.honcho_turn_count = self.honcho_turn_count.saturating_add(1);
             let interval: u32 = std::env::var("HSM_HONCHO_INTERVAL")
                 .ok()
@@ -2801,6 +2875,7 @@ impl EnhancedPersonalAgent {
         let mut collaborative_planning_block_attempts: u32 = 0;
         let mut discovery_redirect_attempts: u32 = 0;
         let mut create_intent_enforce_attempts: u32 = 0;
+        let mut nudges = WorkerNudges::default();
         let mut task_fields_satisfied = false;
 
         let mut loop_guard = worker_loop_guard();
@@ -3060,6 +3135,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("unavailable_tool");
                         current_query = nudge;
                         continue;
                     }
@@ -3085,6 +3161,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("premature_task_creation");
                         current_query = nudge;
                         continue;
                     }
@@ -3125,6 +3202,7 @@ impl EnhancedPersonalAgent {
                                 &response_text,
                                 &llm_result,
                             ));
+                            nudges.record("missing_task_fields");
                             current_query = nudge;
                             continue;
                         }
@@ -3164,6 +3242,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("tool_discovery_redirect");
                         current_query = nudge;
                         continue;
                     }
@@ -3199,6 +3278,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("create_intent_finalize");
                         current_query = nudge;
                         continue;
                     }
@@ -3401,6 +3481,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("unknown_tool");
                         current_query = format!(
                             "Tool '{}' does not exist. Pick from the available tools list.",
                             tool_name
@@ -3420,6 +3501,7 @@ impl EnhancedPersonalAgent {
                     turn + 1
                 );
                 conversation.push(completed_turn(&current_query, &response_text, &llm_result));
+                nudges.record("invalid_json");
                 current_query = "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
                      Your response must start with { and end with }. Nothing else.\n\n\
                      Pick the most relevant tool for the task. Examples:\n\
@@ -3447,6 +3529,7 @@ impl EnhancedPersonalAgent {
                     create_intent_enforce_attempts
                 );
                 conversation.push(completed_turn(&current_query, &response_text, &llm_result));
+                nudges.record("create_intent_prose");
                 current_query =
                     "System: Do not answer in prose yet. A notes-only company_update_task does NOT \
                      count. Do ONE of these, emitting ONLY the JSON:\n\
@@ -3464,18 +3547,20 @@ impl EnhancedPersonalAgent {
             break;
         }
 
+        let post_loop_finalize = final_content.is_empty()
+            && !tools_executed.is_empty()
+            && !self.tool_registry.private_tool_cycle_journal_scope_active();
         publish_agent_loop_stop(
             stop_reason.unwrap_or("turn_cap"),
             turns_used,
             max_turns,
             tools_executed.len(),
             loop_strikes,
+            &nudges,
+            post_loop_finalize,
         );
 
-        if final_content.is_empty()
-            && !tools_executed.is_empty()
-            && !self.tool_registry.private_tool_cycle_journal_scope_active()
-        {
+        if post_loop_finalize {
             let finalize_query = if is_company_os_worker {
                 "You have already gathered enough tool evidence. Produce the final answer now. \
                  Do not call any more tools. If the original task includes a Company OS \
@@ -4216,12 +4301,13 @@ impl EnhancedPersonalAgent {
             .await;
 
         let mut prefetch_block = String::new();
-        let prefetch_on = std::env::var("HSM_MEMORY_PREFETCH")
-            .map(|v| {
-                let s = v.trim();
-                !(s == "0" || s.eq_ignore_ascii_case("false") || s.eq_ignore_ascii_case("no"))
-            })
-            .unwrap_or(false);
+        let prefetch_on = !self.company_scoped
+            && std::env::var("HSM_MEMORY_PREFETCH")
+                .map(|v| {
+                    let s = v.trim();
+                    !(s == "0" || s.eq_ignore_ascii_case("false") || s.eq_ignore_ascii_case("no"))
+                })
+                .unwrap_or(false);
         if prefetch_on {
             let n = std::env::var("HSM_MEMORY_PREFETCH_N")
                 .ok()
@@ -4675,6 +4761,10 @@ impl EnhancedPersonalAgent {
         &self,
         content: &str,
     ) -> Result<Vec<crate::hyper_stigmergy::Belief>> {
+        // World beliefs live in the shared agent home, not in any one company.
+        if self.company_scoped {
+            return Ok(Vec::new());
+        }
         // Use extracted keywords when available (filters noise like "what", "when")
         let keywords = self.extract_search_keywords(content);
         let words: Vec<String> = if keywords.is_empty() {
@@ -4962,7 +5052,7 @@ mod telemetry_contract_tests {
     use super::{
         agent_loop_failure_class, build_visible_tool_lines, offload_large_tool_output,
         provider_turn_max_attempts, remember_exchange, stable_tool_call_identity,
-        tool_output_preview, worker_loop_guard, EnhancedPersonalAgent,
+        tool_output_preview, worker_loop_guard, EnhancedPersonalAgent, WorkerNudges,
     };
 
     #[test]
@@ -5044,6 +5134,24 @@ mod telemetry_contract_tests {
                 .expect("answering is exempt");
             guard.complete(token, true, "done");
         }
+    }
+
+    #[test]
+    fn worker_nudges_report_each_corrective_reask_by_kind() {
+        let mut nudges = WorkerNudges::default();
+        assert_eq!(
+            nudges.evidence(),
+            serde_json::json!({"total": 0, "by_kind": {}}),
+            "a clean run reports zero nudges"
+        );
+        nudges.record("invalid_json");
+        nudges.record("invalid_json");
+        nudges.record("unknown_tool");
+        assert_eq!(
+            nudges.evidence(),
+            serde_json::json!({"total": 3, "by_kind": {"invalid_json": 2, "unknown_tool": 1}}),
+            "each re-ask is counted under its kind"
+        );
     }
 
     #[test]
@@ -5230,5 +5338,127 @@ impl crate::personal::gateway::MessageHandler for ChannelMessageHandler {
         self.sender.send((msg, tx)).await?;
         let response = rx.await?;
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod company_scope_tests {
+    use super::EnhancedPersonalAgent;
+    use crate::personal::task_trail::AppendTurnParams;
+
+    async fn record_turn(agent: &EnhancedPersonalAgent) {
+        agent
+            .task_trail
+            .append_turn(AppendTurnParams {
+                message_id: "turn-1",
+                user_preview: "what does Dupont owe?",
+                assistant_preview: "the March invoice",
+                skills_used: &[],
+                council_used: false,
+                tool_step_count: 0,
+                tool_prompt_tokens: 0,
+                skill_prompt_tokens: 0,
+                tool_prompt_exposed_count: 0,
+                tool_prompt_hidden_count: 0,
+                world_edges: 0,
+                world_beliefs: 0,
+            })
+            .await
+            .expect("append turn");
+    }
+
+    const PRIVATE_NOTE: &str = "agent-home note: Dupont still owes the March invoice";
+    const USER_NOTE: &str = "operator profile: prefers replies in French";
+    const INSTRUCTION: &str = "Cite the evidence behind every claim.";
+
+    async fn agent_with_home_memory(home: &std::path::Path) -> EnhancedPersonalAgent {
+        std::fs::write(home.join("MEMORY.md"), PRIVATE_NOTE).expect("seed MEMORY.md");
+        std::fs::write(home.join("USER.md"), USER_NOTE).expect("seed USER.md");
+        std::fs::write(home.join("AGENTS.md"), INSTRUCTION).expect("seed AGENTS.md");
+        EnhancedPersonalAgent::initialize_fresh(home)
+            .await
+            .expect("construct agent")
+    }
+
+    #[tokio::test]
+    async fn personal_agent_reads_its_own_home_memory() {
+        let home = tempfile::tempdir().expect("agent home");
+        let agent = agent_with_home_memory(home.path()).await;
+
+        let addon = agent.persistent_memory_addon();
+        assert!(
+            addon.contains(PRIVATE_NOTE),
+            "seeded MEMORY.md reaches the prompt: {addon}"
+        );
+        assert!(
+            addon.contains(USER_NOTE),
+            "seeded USER.md reaches the prompt: {addon}"
+        );
+        assert!(
+            !agent
+                .get_relevant_beliefs("human seeking assistance")
+                .await
+                .expect("belief lookup")
+                .is_empty(),
+            "the fresh world's seed beliefs are retrievable"
+        );
+        if agent.task_trail.is_enabled() {
+            record_turn(&agent).await;
+            assert!(
+                home.path().join("memory/task_trail.jsonl").is_file(),
+                "a personal turn lands in the agent home trail"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn company_turn_keeps_agent_home_memory_out_of_its_prompt() {
+        let home = tempfile::tempdir().expect("agent home");
+        let mut agent = agent_with_home_memory(home.path()).await;
+        agent.scope_to_company();
+
+        let addon = agent.persistent_memory_addon();
+        assert!(
+            !addon.contains(PRIVATE_NOTE),
+            "MEMORY.md is agent-private: {addon}"
+        );
+        assert!(
+            !addon.contains(USER_NOTE),
+            "USER.md is agent-private: {addon}"
+        );
+        assert!(
+            addon.contains(INSTRUCTION),
+            "AGENTS.md instructions still apply"
+        );
+
+        agent.reload_instruction_excerpts().await;
+        let reloaded = agent.persistent_memory_addon();
+        assert!(
+            !reloaded.contains(PRIVATE_NOTE) && !reloaded.contains(USER_NOTE),
+            "a hot reload must not bring agent-home memory back: {reloaded}"
+        );
+        assert!(
+            agent
+                .get_relevant_beliefs("human seeking assistance")
+                .await
+                .expect("belief lookup")
+                .is_empty(),
+            "world beliefs from the shared home stay out of company turns"
+        );
+        assert!(
+            agent.ephemeral,
+            "a company turn writes nothing back to the shared home"
+        );
+        assert!(
+            !agent.memory_journal_enabled(),
+            "no turn journal in the agent home"
+        );
+        assert!(agent.is_company_scoped());
+
+        record_turn(&agent).await;
+        assert!(
+            !home.path().join("memory/task_trail.jsonl").exists(),
+            "company turns are journaled in Company OS, not the shared agent-home trail"
+        );
     }
 }

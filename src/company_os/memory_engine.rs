@@ -1219,6 +1219,7 @@ async fn persist_memory_from_artifact(
             redacted_body: redacted.clone(),
             chunk_count,
         }),
+        supersession: None,
     };
     let memory_id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req).await? {
         super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
@@ -1436,6 +1437,7 @@ async fn persist_watched_source_artifact(
             },
             is_latest: None,
             ingest: None,
+            supersession: None,
         };
         match super::memory_arbitrator::write_memory_tx(&mut tx, &mut request).await? {
             super::memory_arbitrator::MemoryWriteTxOutcome::Stored { .. } => {
@@ -2275,6 +2277,8 @@ pub async fn build_memory_context_addon(
         .fetch_all(pool)
         .await?;
     let row_map: HashMap<Uuid, _> = rows.into_iter().map(|row| (row.0, row)).collect();
+    let contested =
+        super::memory_arbitrator::unresolved_contradictions(pool, company_id, &ids).await?;
     let mut markdown = format!("## {heading}\n\n{UNTRUSTED_MEMORY_PREAMBLE}");
     for matched in &matches {
         let Some((
@@ -2335,6 +2339,7 @@ pub async fn build_memory_context_addon(
             writer_model: writer_model.as_deref(),
             source: source_type.as_deref(),
             run_id: run_id.map(|r| r.to_string()),
+            contested_with: super::memory_arbitrator::contested_ids(&contested, *id),
         };
         markdown.push_str(&render_untrusted_memory(
             &provenance,

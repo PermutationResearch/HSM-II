@@ -285,12 +285,21 @@ async fn lock_live_approval(
         )));
     };
     let decided_by: String = row.get("decided_by");
-    if let Some(actor) = request.actor.as_deref() {
-        if decided_by.trim().eq_ignore_ascii_case(actor.trim()) {
-            return Ok(Err(format!(
-                "approval {approval_id} was decided by the acting principal; a separate approver is required"
-            )));
-        }
+    // Separation of duties needs to know who is acting: without an actor the
+    // approver could be the caller itself, so the approval is not live.
+    let Some(actor) = request
+        .actor
+        .as_deref()
+        .filter(|actor| !actor.trim().is_empty())
+    else {
+        return Ok(Err(format!(
+            "approval {approval_id} requires an acting principal so a separate approver can be verified"
+        )));
+    };
+    if decided_by.trim().eq_ignore_ascii_case(actor.trim()) {
+        return Ok(Err(format!(
+            "approval {approval_id} was decided by the acting principal; a separate approver is required"
+        )));
     }
     Ok(Ok(ApprovalEvidence {
         approval_id,
@@ -502,6 +511,37 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("seed approval")
+    }
+
+    #[sqlx::test]
+    async fn an_approval_without_an_acting_principal_is_refused_and_kept(pool: PgPool) {
+        let company_id = install(&pool).await;
+        let approval_id = approve(&pool, company_id, "deploy-input", "reviewer").await;
+
+        for actor in [None, Some("  ".to_owned())] {
+            let mut anonymous = request(Uuid::new_v4(), "key-anon", "deploy-input");
+            anonymous.idempotency_key_digest = None;
+            anonymous.company_id = Some(company_id);
+            anonymous.approval_reference = Some(approval_id);
+            anonymous.actor = actor.clone();
+            let refused = admit_command_execution(&pool, &anonymous)
+                .await
+                .expect("actor-less admission");
+            assert!(
+                matches!(&refused, Admission::Refuse(reason) if reason.contains("acting principal")),
+                "actor {actor:?}: got {refused:?}"
+            );
+        }
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
+                .bind(approval_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load approval");
+        assert_eq!(
+            status, "approved",
+            "a refused admission leaves the approval live"
+        );
     }
 
     #[sqlx::test]

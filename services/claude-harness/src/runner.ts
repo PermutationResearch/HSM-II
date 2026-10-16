@@ -12,7 +12,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as readline from 'node:readline';
-import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -33,6 +33,7 @@ import {
   ingestCompanyOsDialogueTurn,
   type CompanyOsSessionProjection,
 } from './session_bridge.js';
+import { claudeChildEnv } from './child_env.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -72,9 +73,56 @@ async function writeMcpConfig(executorUrl: string, _taskId: string): Promise<str
       },
     },
   };
-  const path = join(tmpdir(), `hsm-mcp-${randomUUID()}.json`);
+  // The owner pid in the name lets a later harness remove the file if this
+  // process dies before its `finally` unlinks it: the file holds a token.
+  const path = join(tmpdir(), `hsm-mcp-${process.pid}-${randomUUID()}.json`);
   await writeFile(path, JSON.stringify(config), { encoding: 'utf8', mode: 0o600 });
   return path;
+}
+
+const OWNED_MCP_CONFIG = /^hsm-mcp-(\d+)-[0-9a-f-]{36}\.json$/;
+/** Pre-pid file names; only a crash can leave one behind. */
+const LEGACY_MCP_CONFIG = /^hsm-mcp-[0-9a-f-]{36}\.json$/;
+const LEGACY_MCP_CONFIG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process exists but belongs to someone else.
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Remove MCP config files whose owning harness process is gone. Returns the
+ * removed file names.
+ */
+export async function sweepOrphanedMcpConfigs(
+  dir: string = tmpdir(),
+  isAlive: (pid: number) => boolean = processIsAlive,
+  nowMs: number = Date.now(),
+): Promise<string[]> {
+  const removed: string[] = [];
+  for (const name of await readdir(dir)) {
+    const owned = OWNED_MCP_CONFIG.exec(name);
+    if (owned) {
+      const pid = Number(owned[1]);
+      if (pid === process.pid || isAlive(pid)) continue;
+    } else if (LEGACY_MCP_CONFIG.test(name)) {
+      const info = await lstat(join(dir, name)).catch(() => null);
+      if (!info?.isFile() || nowMs - info.mtimeMs < LEGACY_MCP_CONFIG_MAX_AGE_MS) continue;
+    } else {
+      continue;
+    }
+    // Another harness may sweep concurrently; a missing file is fine.
+    await unlink(join(dir, name)).then(
+      () => removed.push(name),
+      () => undefined,
+    );
+  }
+  return removed;
 }
 
 function now(): number {
@@ -623,19 +671,35 @@ export function buildArgs(req: RunRequest, mcpConfigPath?: string): string[] {
   return args;
 }
 
-function buildClaudeCliEnv(req: RunRequest): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
+/**
+ * Environment for a Claude CLI child working for Company OS.
+ *
+ * Built from the child-env allowlist, so service credentials never reach the
+ * CLI. Company context lives in Company OS, so the CLI's own auto memory is
+ * off: it neither loads the operator's memory for this directory into a
+ * company turn nor writes company facts into it. Both flags are applied after
+ * `explicit`, so a request env cannot turn them back off.
+ */
+export function governedClaudeEnv(
+  source: NodeJS.ProcessEnv,
+  explicit: Record<string, string> = {},
+): NodeJS.ProcessEnv {
+  return claudeChildEnv(source, {
+    ...explicit,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  });
+}
+
+export function buildClaudeCliEnv(
+  req: RunRequest,
+  source: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return governedClaudeEnv(source, {
     ...(req.env ?? {}),
     ...(req.resume_token ? { HSM_RESUME_TOKEN: req.resume_token } : {}),
     ...(req.checkpoint_ref ? { HSM_CHECKPOINT_REF: req.checkpoint_ref } : {}),
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-  };
-  delete env['HSM_EXECUTOR_CONTROL_TOKEN'];
-  delete env['HSM_EXECUTOR_SOURCE_ADMIN_TOKEN'];
-  delete env['HSM_COMPANY_API_BEARER_TOKEN'];
-  delete env['HSM_COMPANY_API_TOKEN'];
-  return env;
+  });
 }
 
 export function resolveClaudeCommand(): { cmd: string; argsPrefix: string[] } {

@@ -203,6 +203,18 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/conversation",
+      "handler": "post_conversation",
+      "classification": "specialized_auth",
+      "reason": "The broker's ACP recorder writes and reloads a desktop provider chat under the SIGNED, run-bound capability grant, not a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists conversation), and the handler re-verifies the same grant as live inside its own tenant transaction through validate_live_grant_tx before anything is read or written. The thread owner is the grant's own principal, resolved through user_identities, so a caller cannot name another user's thread; every new message is receipted in governance_events.",
+      "evidence": [
+        "validate_live_grant_tx(",
+        "header(&headers, RUN_CAPABILITY_GRANT_HEADER)",
+        "provider_conversation_message"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/human-access/cli-grants",
       "handler": "issue_cli_grant",
       "classification": "specialized_auth",
@@ -223,6 +235,19 @@
         "verify_device_request_tx(",
         "membership_inactive",
         "company_human_agent_app_session_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/session-credential",
+      "handler": "session_credential",
+      "classification": "specialized_auth",
+      "reason": "A governed run asks for its own model-provider session credential, authorised by its SIGNED, run-bound capability grant rather than a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists session-credential) and refuses a grant whose company, run or delegability does not match the path. The handler takes the canonical SCOPE_TASKS lock and re-verifies the same grant in its own tenant transaction through validate_live_grant_tx (signed grant, issuance receipt, the bound run still running, an active company_agents row). It writes nothing to the database: it reads the company provider credential and mints an in-memory session gateway token bound to this company, run and upstream, whose lifetime cannot exceed the grant's expiry. The company key is never returned.",
+      "evidence": [
+        "lock_mutation_authority_tx(",
+        "validate_live_grant_tx(",
+        "session_credential_upstream_unsupported",
+        "session_gateway::issuer().issue("
       ]
     },
     {

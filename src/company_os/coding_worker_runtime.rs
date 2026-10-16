@@ -83,6 +83,8 @@ use super::worker_kill_switch::WorkerKillSwitches;
 use super::worker_lane::WorkerLane;
 use crate::tools::agent_channel_tool::AttestedAgentPrincipal;
 
+mod vendor_scratch;
+
 /// Adapter name kill switches and receipts identify this lane by.
 pub const CODING_WORKER_ADAPTER: &str = "coding_worker";
 
@@ -2036,6 +2038,7 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     // never query the tenant API-key vault or silently switch auth modes when
     // a company credential happens to exist; the binding source is immutable
     // in the run envelope and recovery re-enters this same branch.
+    let mut provider_credential_note: Option<String> = None;
     let (injected_credentials, codex_auth_file) = if provider == VendorProvider::Codex
         && binding.source == super::host_model_binding::SOURCE_CODEX_HOST
     {
@@ -2057,7 +2060,11 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     } else {
         match super::vendor_cli_lane::resolve_provider_credential(pool, company_id, provider).await
         {
-            Ok(Some(secret)) => (vec![(provider.api_key_env_var().to_string(), secret)], None),
+            Ok(Some(secret)) => {
+                let (env, note) = vendor_provider_env(provider, company_id, run_id, secret);
+                provider_credential_note = Some(note);
+                (env, None)
+            }
             Ok(None) if provider == VendorProvider::Codex => {
                 match super::vendor_cli_lane::resolve_codex_subscription_auth_file() {
                     Ok(Some(path)) => (Vec::new(), Some(path)),
@@ -2134,22 +2141,17 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     // than a child of it — see `Containment::VendorCli`.  It is fresh for every
     // attempt, including recovery, so a crashed run can never cause a later
     // attempt to reuse an unverified HOME/config/auth tree.
-    let scratch_root =
-        std::env::temp_dir().join(format!("hsm-vendor-scratch-{}", Uuid::new_v4().simple()));
-    let mut scratch_builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        scratch_builder.mode(0o700);
-    }
-    if let Err(error) = scratch_builder.create(&scratch_root) {
-        return error_run(
-            format!("{label}: scratch creation failed: {error}\n"),
-            "Vendor CLI could not prepare a scratch directory.",
-        );
-    }
-
-    let mut scratch_cleanup = VendorScratchCleanup::new(scratch_root.clone());
+    // Creating it also sweeps trees left by runs whose process was killed.
+    let mut scratch = match vendor_scratch::VendorScratch::create(&std::env::temp_dir()) {
+        Ok(scratch) => scratch,
+        Err(error) => {
+            return error_run(
+                format!("{label}: scratch creation failed: {error}\n"),
+                "Vendor CLI could not prepare a scratch directory.",
+            );
+        }
+    };
+    let scratch_root = scratch.root().to_path_buf();
     // The run's own deadline plus a minute for the post-run revoke; within the
     // executor's 65-minute ceiling because the lane TTL is clamped to an hour.
     let run_capability_ttl_ms = resolve_ttl_ms(|key| std::env::var(key).ok(), VENDOR_VARS) + 60_000;
@@ -2192,6 +2194,12 @@ async fn run_execute_worker_vendor_cli_with_workspace(
         ),
     )
     .await;
+    if let Some(note) = provider_credential_note {
+        let revoked = super::session_gateway::issuer().revoke_run(run_id);
+        outcome.log_append.push_str(&format!(
+            "{label}: {note}; {revoked} session credential(s) revoked at settlement\n"
+        ));
+    }
     if let Err(error) = executor.revoke_run(&executor_run_token).await {
         outcome.run_status = "error".to_string();
         outcome.log_append.push_str(&format!(
@@ -2199,7 +2207,7 @@ async fn run_execute_worker_vendor_cli_with_workspace(
         ));
         outcome.agent_reply = Some("Vendor CLI executor capability revocation failed.".to_string());
     }
-    if let Err(error) = scratch_cleanup.cleanup() {
+    if let Err(error) = scratch.cleanup() {
         outcome.run_status = "error".to_string();
         outcome.log_append.push_str(&format!(
             "{label}: disposable vendor scratch cleanup failed: {error}\n"
@@ -2209,54 +2217,52 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     outcome
 }
 
-/// Removes the per-run vendor HOME, generated provider configuration, MCP
-/// evidence journal, and any staged subscription auth.  The clone is kept
-/// separate because it is the reviewable workspace artifact.
-struct VendorScratchCleanup {
-    root: PathBuf,
-    cleaned: bool,
-}
-
-impl VendorScratchCleanup {
-    fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            cleaned: false,
-        }
-    }
-
-    fn cleanup(&mut self) -> Result<(), String> {
-        let metadata = match std::fs::symlink_metadata(&self.root) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.cleaned = true;
-                return Ok(());
-            }
-            Err(_) => return Err("vendor scratch root could not be inspected".into()),
-        };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err("vendor scratch root is not a regular directory".into());
-        }
-        std::fs::remove_dir_all(&self.root)
-            .map_err(|_| "vendor scratch root could not be removed".to_string())?;
-        self.cleaned = true;
-        Ok(())
-    }
-}
-
-impl Drop for VendorScratchCleanup {
-    fn drop(&mut self) {
-        if !self.cleaned {
-            if let Err(error) = self.cleanup() {
-                tracing::error!(
-                    target: "hsm_worker_receipts",
-                    root = %self.root.display(),
-                    %error,
-                    "vendor scratch cleanup was not confirmed"
-                );
-            }
-        }
-    }
+/// The provider credential env for one vendor run.
+///
+/// A CLI with a verified base-URL override gets a run-scoped session token and
+/// the gateway URL; the company key stays in this process. Any other CLI still
+/// gets the vault key directly, and the run log says so.
+fn vendor_provider_env(
+    provider: VendorProvider,
+    company_id: Uuid,
+    run_id: Uuid,
+    secret: String,
+) -> (Vec<(String, String)>, String) {
+    let Some((upstream, base_url_env)) = provider.session_gateway() else {
+        return (
+            vec![(provider.api_key_env_var().to_string(), secret)],
+            format!(
+                "provider credential: company vault key passed directly ({provider} has no session gateway route)"
+            ),
+        );
+    };
+    // Same lifetime as the run's executor capability: the run deadline plus a
+    // minute for settlement.
+    let ttl = std::time::Duration::from_millis(
+        resolve_ttl_ms(|key| std::env::var(key).ok(), VENDOR_VARS) + 60_000,
+    );
+    let credential = super::session_gateway::issuer().issue(
+        company_id,
+        run_id,
+        upstream,
+        secret,
+        ttl,
+        super::session_gateway::configured_token_budget(),
+        &super::session_gateway::api_base_for_sessions(),
+    );
+    let note = format!(
+        "provider credential: session token {} for {} (expires in {}s)",
+        credential.credential_id,
+        upstream.slug(),
+        credential.expires_in.as_secs()
+    );
+    (
+        vec![
+            (provider.api_key_env_var().to_string(), credential.token),
+            (base_url_env.to_string(), credential.base_url),
+        ],
+        note,
+    )
 }
 
 struct CodingWorkerTurnExecutor {

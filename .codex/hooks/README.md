@@ -39,8 +39,23 @@ POST /api/company/companies/{company_id}/agent-hooks/admission
 POST /api/company/companies/{company_id}/agent-hooks/receipts
 ```
 
-They can be overridden with `HSM_COMPANY_OS_HOOK_ADMISSION_URL` and
-`HSM_COMPANY_OS_HOOK_RECEIPT_URL` for a local authority adapter. The admission
+The context-continuity endpoints (operating rule "memory loss",
+`docs/company-os/OPERATING_RULES.md`) are:
+
+```text
+POST /api/company/companies/{company_id}/agent-hooks/context-reset
+POST /api/company/companies/{company_id}/agent-hooks/state-readback
+```
+
+`post_compact_reread.py` calls both on `SessionStart` for compact, resume, and
+clear when the session holds a governed task. While a reported reset has no
+readback after it, admission answers `reason:"state_readback_required"`; the
+pre-hook then reads the state and denies the call with that state in the
+reason.
+
+They can be overridden with `HSM_COMPANY_OS_HOOK_ADMISSION_URL`,
+`HSM_COMPANY_OS_HOOK_RECEIPT_URL`, `HSM_COMPANY_OS_HOOK_CONTEXT_RESET_URL`, and
+`HSM_COMPANY_OS_HOOK_STATE_READBACK_URL` for a local authority adapter. The admission
 response must include `allowed:true` and `admission_id`; cost-incurring calls
 also require `budget.allowed:true`; VCS calls require
 `execution_lane:"vcs_broker"`; high-stakes calls require a separate verifier

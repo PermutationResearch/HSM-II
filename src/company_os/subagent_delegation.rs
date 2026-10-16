@@ -136,6 +136,11 @@ pub struct SubagentSpawnLimits {
     /// company/role monthly hard stop, and depth + count bound the tree, so
     /// this cap is an additional per-tree ceiling, not the only one.
     pub max_tree_spend_micros: Option<i64>,
+    /// Children of one run tree that may be in flight at once (`prepared`,
+    /// `dispatching`, or `bound`). The cumulative cap bounds how many children
+    /// a tree ever spawns; this one paces them, so a parent cannot fan out its
+    /// whole budget in one burst.
+    pub max_concurrent_children: i64,
 }
 
 impl Default for SubagentSpawnLimits {
@@ -144,6 +149,7 @@ impl Default for SubagentSpawnLimits {
             max_depth: 3,
             max_tree_spawns: 16,
             max_tree_spend_micros: None,
+            max_concurrent_children: 4,
         }
     }
 }
@@ -165,7 +171,104 @@ impl SubagentSpawnLimits {
                 .ok()
                 .and_then(|raw| raw.trim().parse::<i64>().ok())
                 .filter(|value| *value >= 1),
+            max_concurrent_children: read(
+                "HSM_SUBAGENT_MAX_CONCURRENT",
+                defaults.max_concurrent_children,
+            ),
         }
+    }
+}
+
+/// Fewest words a delegated directive may carry. Below this the work is a
+/// lookup the parent should run inline, not a child run with its own model
+/// calls, workspace, and grant.
+pub const MIN_DIRECTIVE_WORDS: usize = 12;
+
+/// The sections every delegated directive must name, each accepted under any
+/// of its labels at the start of a line (`Scope:`, `**Done when:**`,
+/// `## Do not`, `- Files: ...`).
+const DIRECTIVE_SECTIONS: [(&str, &[&str]); 3] = [
+    ("Scope", &["scope", "files", "look at"]),
+    ("Done when", &["done when", "done", "deliverable"]),
+    ("Do not", &["do not", "don't", "avoid", "out of scope"]),
+];
+
+/// Why a delegation directive was refused before any ledger work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectiveRefusal {
+    /// Too small to be worth a child run.
+    Trivial { words: usize },
+    /// One or more required sections are absent.
+    Unstructured { missing: Vec<&'static str> },
+}
+
+impl DirectiveRefusal {
+    /// Stable reason code for the refusal receipt.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Trivial { .. } => "subagent_directive_trivial",
+            Self::Unstructured { .. } => "subagent_directive_unstructured",
+        }
+    }
+}
+
+impl std::fmt::Display for DirectiveRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Trivial { words } => write!(
+                f,
+                "subagent directive is too small to delegate ({words} words, minimum \
+                 {MIN_DIRECTIVE_WORDS}); run it inline instead of spawning a child"
+            ),
+            Self::Unstructured { missing } => write!(
+                f,
+                "subagent directive is missing required section(s): {}. Every directive \
+                 names `Scope:` (the files or area to look at), `Done when:` (the exact \
+                 deliverable), and `Do not:` (what is out of bounds)",
+                missing.join(", ")
+            ),
+        }
+    }
+}
+
+fn line_has_section_label(line: &str, labels: &[&str]) -> bool {
+    let trimmed = line.trim_start();
+    let is_heading = trimmed.starts_with('#');
+    let rest = trimmed
+        .trim_start_matches(|c: char| c == '#' || c == '-' || c == '*' || c == '>' || c == '(')
+        .trim_start()
+        .to_ascii_lowercase();
+    labels.iter().any(|label| {
+        rest.strip_prefix(label).is_some_and(|after| {
+            let after = after.trim_start_matches('*').trim_start();
+            after.starts_with(':') || (is_heading && after.is_empty())
+        })
+    })
+}
+
+/// Admission check for a delegation directive at the governed spawn
+/// boundary: refuse trivial work outright, then require the three sections
+/// that make a brief executable by a child that cannot see the parent's
+/// conversation. The directive text itself is unchanged, so the spawn key and
+/// approval digest stay exactly as before.
+pub fn validate_delegation_directive(directive: &str) -> Result<(), DirectiveRefusal> {
+    let words = directive.split_whitespace().count();
+    if words < MIN_DIRECTIVE_WORDS {
+        return Err(DirectiveRefusal::Trivial { words });
+    }
+    let missing: Vec<&'static str> = DIRECTIVE_SECTIONS
+        .iter()
+        .filter(|(_, labels)| {
+            !directive
+                .lines()
+                .any(|line| line_has_section_label(line, labels))
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(DirectiveRefusal::Unstructured { missing })
     }
 }
 
@@ -619,10 +722,12 @@ fn child_task_specification(
     parent_task_id: Uuid,
 ) -> String {
     format!(
-        "{charter}\n\n## Delegated directive\n\n{directive}\n\n## Provenance\n\n\
+        "{charter}\n\n## Delegated directive\n\n{directive}\n\n## Close block\n\n\
+         {close}\n\n## Provenance\n\n\
          Delegated by run `{parent_run_id}` (task `{parent_task_id}`) as a \
          `{role}` subagent. Worker lane: `{lane}`.",
         charter = role.charter(),
+        close = company_os_core::subagent_close::CLOSE_BLOCK_INSTRUCTIONS,
         role = role.as_str(),
         lane = role.worker_lane().as_str(),
     )
@@ -857,6 +962,24 @@ pub async fn prepare_subagent_spawn_with_approval(
             "subagent spawn budget exhausted: run tree {root_run_id} already holds \
              {tree_spawns} of {} spawns",
             limits.max_tree_spawns
+        ));
+    }
+    let in_flight: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_os_subagent_spawns
+          WHERE company_id = $1 AND root_run_id = $2
+            AND state IN ('prepared', 'dispatching', 'bound')",
+    )
+    .bind(company_id)
+    .bind(root_run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("subagent in-flight count failed: {error}"))?;
+    if in_flight >= limits.max_concurrent_children {
+        return Err(format!(
+            "subagent concurrency cap reached: run tree {root_run_id} already has \
+             {in_flight} of {} children in flight; wait for one to finish (its \
+             completion arrives as a nudge) before delegating more",
+            limits.max_concurrent_children
         ));
     }
     // The tree spend ceiling counts every task in the tree — the root run's
@@ -1401,15 +1524,18 @@ pub async fn settle_subagent_spawn(
     tx.commit()
         .await
         .map_err(|error| format!("subagent settlement commit failed: {error}"))?;
+    // Lessons outlive the child only through governed memory: they enter as
+    // review candidates (model-generated claims never self-publish), and a
+    // close that violated its role's authority contributes none. Best effort,
+    // after the durable settlement, like the nudge below.
+    let lessons_offered =
+        offer_subagent_lessons(pool, company_id, &snapshot, &close_review, actor).await;
     // Push the completion to the parent instead of leaving it to poll: the
     // child's terminal status becomes a durable nudge on the parent task —
     // injected mid-run if the parent is live, waiting at dispatch otherwise.
     // Best effort: settlement is already durable, so a failed notification
     // is logged, never unwound.
-    let notice = format!(
-        "subagent `{}` (spawn {}) on task {} finished: {}",
-        snapshot.role, spawn_id, snapshot.child_task_id, status
-    );
+    let notice = settlement_notice(&snapshot, spawn_id, &status, &close_review, lessons_offered);
     if let Err(error) = super::run_steer::send_nudge(
         pool,
         company_id,
@@ -1426,6 +1552,152 @@ pub async fn settle_subagent_spawn(
         settled: true,
         child_status: status,
     })
+}
+
+/// The parent-facing completion notice: what the child did (from its close),
+/// and the instruction that makes attribution part of the parent's answer.
+fn settlement_notice(
+    snapshot: &ChildGrantSettlementSnapshot,
+    spawn_id: Uuid,
+    status: &str,
+    close_review: &SubagentCloseReview,
+    lessons_offered: usize,
+) -> String {
+    let outcome = match (&close_review.close, &close_review.rejection) {
+        (Some(close), _) => format!("Completed: {}", close.completed),
+        (None, Some(rejection)) => format!("Its close block was rejected: {rejection}"),
+        (None, None) => "It returned no close block.".to_owned(),
+    };
+    let lessons = if lessons_offered == 0 {
+        String::new()
+    } else {
+        format!(" {lessons_offered} lesson(s) were offered to company memory for review.")
+    };
+    format!(
+        "subagent `{role}` (spawn {spawn_id}, child run {child_run}) on task {child_task} \
+         finished: {status}. {outcome}{lessons} List this subagent (role and child run id) \
+         among the contributors in your final response.",
+        role = snapshot.role,
+        child_run = snapshot.child_run_id,
+        child_task = snapshot.child_task_id,
+    )
+}
+
+/// Offers a settled child's declared lessons to governed memory as one
+/// review candidate. Returns how many lessons were offered.
+async fn offer_subagent_lessons(
+    pool: &PgPool,
+    company_id: Uuid,
+    snapshot: &ChildGrantSettlementSnapshot,
+    close_review: &SubagentCloseReview,
+    actor: &str,
+) -> usize {
+    let Some(close) = close_review.close.as_ref() else {
+        return 0;
+    };
+    if close.lessons.is_empty() || close_review.violation.is_some() {
+        return 0;
+    }
+    let mut request = super::memory_arbitrator::MemoryWriteRequest::subagent_lessons(
+        company_id,
+        snapshot.child_task_id,
+        &snapshot.role,
+        &close.lessons,
+        actor,
+    );
+    request.provenance.run_id = Some(snapshot.child_run_id);
+    match super::memory_arbitrator::write_memory_disposition(pool, request).await {
+        Ok(_) => close.lessons.len(),
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_worker_receipts",
+                %error,
+                spawn_id = %snapshot.spawn_id,
+                "subagent lessons could not be offered to memory"
+            );
+            0
+        }
+    }
+}
+
+/// Records a delegated child's close block as its `subagent_close` run event,
+/// which settlement reviews. Called with the child's full final reply before
+/// its terminal settlement; a reply without a close records nothing, and
+/// settlement then reports the close as missing. Best effort: a failed append
+/// is logged and settlement still runs.
+pub(crate) async fn record_subagent_close(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+    reply: &str,
+) -> bool {
+    let Some(payload) = company_os_core::subagent_close::extract_close_block(reply) else {
+        return false;
+    };
+    let body = super::run_execution_events::AppendRunEventBody {
+        event_type: "subagent_close".into(),
+        phase: Some("completed".into()),
+        lane: Some("subagent_close".into()),
+        backend: Some("company_os".into()),
+        model: None,
+        tool_name: None,
+        duration_ms: None,
+        error_code: None,
+        fallback_reason: None,
+        payload: Some(payload),
+    };
+    match super::run_execution_events::append(pool, run_id, company_id, Some(task_id), &body).await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_worker_receipts",
+                %error,
+                %run_id,
+                "subagent close block could not be recorded; settlement will report it missing"
+            );
+            false
+        }
+    }
+}
+
+/// Every child a run delegated, for the parent's terminal receipt: the
+/// ledger-side half of attribution (the prose half is the settlement notice
+/// asking the parent to name its contributors).
+pub(crate) async fn subagent_contributors_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    parent_run_id: Uuid,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows: Vec<(Uuid, String, Uuid, Option<Uuid>, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT spawn.id, spawn.role, spawn.child_task_id, spawn.child_run_id,
+                  spawn.state, child.status
+             FROM company_os_subagent_spawns spawn
+             LEFT JOIN agent_runs_stored child
+               ON child.company_id = spawn.company_id AND child.id = spawn.child_run_id
+            WHERE spawn.company_id = $1 AND spawn.parent_run_id = $2
+            ORDER BY spawn.created_at, spawn.id"#,
+    )
+    .bind(company_id)
+    .bind(parent_run_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(spawn_id, role, child_task_id, child_run_id, state, child_status)| {
+                json!({
+                    "spawn_id": spawn_id,
+                    "role": role,
+                    "child_task_id": child_task_id,
+                    "child_run_id": child_run_id,
+                    "spawn_state": state,
+                    "child_status": child_status,
+                })
+            },
+        )
+        .collect())
 }
 
 /// Recover terminal child runs whose owner lost its lease after the child run
@@ -1746,6 +2018,105 @@ mod close_review_tests {
         let close = close_declaring(json!({"mode": "mutating", "domains": ["workspace"]}));
         let review = review_subagent_close(Uuid::nil(), "invented_role", Some(&close));
         assert_eq!(review.violation, Some("mutation_not_permitted_for_role"));
+    }
+
+    const STRUCTURED: &str = "Scope: src/company_os/subagent_delegation.rs and its tests.\n\
+        Done when: you report every caller of prepare_subagent_spawn with file:line.\n\
+        Do not: edit files, run cargo, or open the network.";
+
+    #[test]
+    fn a_structured_directive_is_admitted() {
+        assert_eq!(validate_delegation_directive(STRUCTURED), Ok(()));
+        let markdown = "## Scope\nThe spawn ledger in src/company_os.\n\n\
+            **Done when:** a ranked list of race windows with evidence lines.\n\
+            - Don't: change code or touch the live database.";
+        assert_eq!(validate_delegation_directive(markdown), Ok(()));
+    }
+
+    #[test]
+    fn a_trivial_directive_is_refused_before_structure() {
+        let refusal = validate_delegation_directive("grep for TODO").unwrap_err();
+        assert_eq!(refusal, DirectiveRefusal::Trivial { words: 3 });
+        assert_eq!(refusal.code(), "subagent_directive_trivial");
+        assert!(refusal.to_string().contains("inline"), "{refusal}");
+    }
+
+    #[test]
+    fn an_unstructured_directive_names_every_missing_section() {
+        let refusal = validate_delegation_directive(
+            "Please look through the delegation module carefully and tell me \
+             everything you think might be wrong with how spawns are settled.",
+        )
+        .unwrap_err();
+        assert_eq!(
+            refusal,
+            DirectiveRefusal::Unstructured {
+                missing: vec!["Scope", "Done when", "Do not"]
+            }
+        );
+        let partial = STRUCTURED.replace("Do not:", "Also:");
+        assert_eq!(
+            validate_delegation_directive(&partial).unwrap_err(),
+            DirectiveRefusal::Unstructured {
+                missing: vec!["Do not"]
+            }
+        );
+    }
+
+    #[test]
+    fn a_label_must_open_its_line() {
+        let buried = "Review the scope: of the work and say when done: it is \
+                      finished, and what you do not: want to touch at all.";
+        assert!(matches!(
+            validate_delegation_directive(buried),
+            Err(DirectiveRefusal::Unstructured { .. })
+        ));
+    }
+
+    #[test]
+    fn the_child_specification_carries_the_close_instructions() {
+        let spec =
+            child_task_specification(SubagentRole::Reviewer, STRUCTURED, Uuid::nil(), Uuid::nil());
+        assert!(spec.contains("## Close block"), "{spec}");
+        assert!(
+            spec.contains(company_os_core::subagent_close::CLOSE_BLOCK_INSTRUCTIONS),
+            "{spec}"
+        );
+    }
+
+    fn snapshot() -> ChildGrantSettlementSnapshot {
+        ChildGrantSettlementSnapshot {
+            receipt_id: Uuid::nil(),
+            parent_run_id: Uuid::nil(),
+            root_run_id: Uuid::nil(),
+            spawn_id: Uuid::from_u128(1),
+            child_task_id: Uuid::from_u128(2),
+            child_run_id: Uuid::from_u128(3),
+            role: "scout".into(),
+            model: "test-model".into(),
+            budget_monthly_cents: None,
+            tools: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_settlement_notice_reports_the_close_and_asks_for_attribution() {
+        let mut close = close_declaring(json!({"mode": "read_only"}));
+        close["lessons"] = json!(["the spawn ledger is tenant-scoped"]);
+        let review = review_subagent_close(Uuid::from_u128(1), "scout", Some(&close));
+        let notice = settlement_notice(&snapshot(), Uuid::from_u128(1), "success", &review, 1);
+        assert!(notice.contains("Completed: reviewed the diff"), "{notice}");
+        assert!(notice.contains("1 lesson(s)"), "{notice}");
+        assert!(notice.contains(&Uuid::from_u128(3).to_string()), "{notice}");
+        assert!(
+            notice.contains("contributors in your final response"),
+            "{notice}"
+        );
+
+        let missing = review_subagent_close(Uuid::from_u128(1), "scout", None);
+        let notice = settlement_notice(&snapshot(), Uuid::from_u128(1), "error", &missing, 0);
+        assert!(notice.contains("no close block"), "{notice}");
+        assert!(!notice.contains("lesson"), "{notice}");
     }
 
     #[test]
@@ -2713,6 +3084,7 @@ mod tests {
             max_depth: 2,
             max_tree_spawns: 3,
             max_tree_spend_micros: None,
+            max_concurrent_children: 8,
         };
 
         // Depth 1 spawn, bound so a grandchild can resolve its lineage.
@@ -2841,5 +3213,58 @@ mod tests {
             .await
             .expect_err("failed spawn cannot bind");
         assert!(error.contains("failed subagent spawn"), "{error}");
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn concurrent_children_are_capped_per_tree(pool: PgPool) {
+        let company_id = company(&pool, "subagent-concurrency").await;
+        let parent_task = task(&pool, company_id, "parent", 1).await;
+        let parent_run = running_run(&pool, company_id, parent_task).await;
+        let limits = SubagentSpawnLimits {
+            max_concurrent_children: 2,
+            ..SubagentSpawnLimits::default()
+        };
+        let prepare = |directive: &'static str| {
+            let pool = pool.clone();
+            async move {
+                prepare_subagent_spawn(
+                    &pool,
+                    company_id,
+                    parent_run,
+                    SubagentRole::Scout,
+                    directive,
+                    "operator",
+                    None,
+                    &limits,
+                )
+                .await
+            }
+        };
+
+        let first = prepare("first in flight").await.expect("first spawn");
+        prepare("second in flight").await.expect("second spawn");
+        let error = prepare("third waits")
+            .await
+            .expect_err("a third in-flight child must be refused");
+        assert!(error.contains("concurrency cap reached"), "{error}");
+        assert!(error.contains("2 of 2"), "{error}");
+
+        // A child leaving flight frees its slot; the cumulative cap is untouched.
+        let generation = Uuid::new_v4();
+        claim_subagent_dispatch(&pool, company_id, first.spawn_id, generation, "rt")
+            .await
+            .expect("claim first");
+        assert!(fail_subagent_dispatch(
+            &pool,
+            company_id,
+            first.spawn_id,
+            "worker_never_started",
+            "rt"
+        )
+        .await
+        .expect("fail first"));
+        prepare("third waits")
+            .await
+            .expect("a freed slot admits the next child");
     }
 }

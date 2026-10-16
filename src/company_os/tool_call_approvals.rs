@@ -849,6 +849,14 @@ async fn decide_tool_call_approval(
     .await
     {
         Ok(receipt) => receipt,
+        Err(refusal) if refusal.1 .0["error"] == "tool_call_approval_expired" => {
+            // The refusal marked the lapsed request expired; keep that write
+            // so the ledger shows the request closed, not still pending.
+            tx.commit()
+                .await
+                .map_err(db_error("tool_call_approval_commit_failed"))?;
+            return Err(refusal);
+        }
         Err(refusal) => {
             if super::agent_oversight::is_reserved_authority_refusal(&refusal) {
                 drop(tx);
@@ -1383,6 +1391,94 @@ mod tests {
             .await
             .expect_err("self-approval refused");
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    async fn lapse(pool: &PgPool, company_id: Uuid, status: &str) {
+        sqlx::query(
+            "UPDATE company_approval_requests SET expires_at=clock_timestamp() - interval '1 second' WHERE company_id=$1 AND subject_id=$2 AND status=$3",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .bind(status)
+        .execute(pool)
+        .await
+        .expect("lapse approval");
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_lapsed_request_cannot_be_decided(pool: PgPool) {
+        let company_id = seed_company(&pool, "tool-approval-lapsed-request").await;
+        let run_id = Uuid::new_v4();
+        admit_tool_call(&pool, company_id, run_id, None, KEY, "bash", "tool=bash")
+            .await
+            .expect("admit");
+        lapse(&pool, company_id, "pending").await;
+
+        let alice =
+            seed_test_human_decision_authority(&pool, company_id, "operator:alice", "owner").await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            alice.principal_token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let (status, body) = decide_tool_call_approval(
+            State(state),
+            Path(company_id),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: alice.actor,
+                platform_authority: false,
+            }),
+            Json(DecisionBody {
+                approval_key: KEY.into(),
+                decision: "approve".into(),
+                reason: None,
+            }),
+        )
+        .await
+        .expect_err("a lapsed request is not decided");
+        assert_eq!(status, StatusCode::CONFLICT, "{body:?}");
+        let recorded: String = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .fetch_one(&pool)
+        .await
+        .expect("load approval");
+        assert_eq!(recorded, "expired", "the refusal closes the lapsed request");
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_lapsed_grant_is_not_consumed(pool: PgPool) {
+        let company_id = seed_company(&pool, "tool-approval-lapsed-grant").await;
+        let run_id = Uuid::new_v4();
+        admit_tool_call(&pool, company_id, run_id, None, KEY, "bash", "tool=bash")
+            .await
+            .expect("admit");
+        decide(&pool, company_id, "operator:alice", "approve")
+            .await
+            .expect("approve");
+        lapse(&pool, company_id, "approved").await;
+
+        let after = admit_tool_call(&pool, company_id, run_id, None, KEY, "bash", "tool=bash")
+            .await
+            .expect("admit after the grant lapsed");
+        assert!(
+            matches!(after, ToolCallApproval::Pending { .. }),
+            "a grant past its TTL needs a fresh decision: {after:?}"
+        );
+        let statuses: Vec<String> = sqlx::query_scalar(
+            "SELECT status FROM company_approval_requests WHERE company_id=$1 AND subject_id=$2 ORDER BY created_at",
+        )
+        .bind(company_id)
+        .bind(KEY)
+        .fetch_all(&pool)
+        .await
+        .expect("load approvals");
+        assert_eq!(statuses, ["expired", "pending"]);
     }
 
     /// The run reads an MCP result: the server-observed tool result taints it.

@@ -43,7 +43,9 @@ impl Default for ScenarioSimulatorConfig {
                 .ok()
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(11434),
-            model: crate::model_config::resolve_model_from_env("llama3.2"),
+            model: crate::model_config::resolve_model_from_env(
+                crate::model_config::defaults::LOCAL_CHAT,
+            ),
             max_tokens: 1024,
             temperature: 0.8,
         }
@@ -126,14 +128,13 @@ impl ScenarioSimulator {
         // Phase 2: Simulate each branch in parallel
         use futures::stream::StreamExt;
         use futures::TryStreamExt;
-        let branches: Vec<ScenarioBranch> = futures::stream::iter(
-            variants.into_iter().map(|variant| async move {
+        let branches: Vec<ScenarioBranch> =
+            futures::stream::iter(variants.into_iter().map(|variant| async move {
                 self.simulate_branch(topic, seeds, vars, &variant).await
-            }),
-        )
-        .buffered(MAX_PARALLEL_BRANCH_SIMULATIONS)
-        .try_collect()
-        .await?;
+            }))
+            .buffered(MAX_PARALLEL_BRANCH_SIMULATIONS)
+            .try_collect()
+            .await?;
 
         // Phase 3: Synthesize
         let synthesis = self.synthesize(topic, &branches).await?;

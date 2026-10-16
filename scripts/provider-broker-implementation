@@ -1429,6 +1429,39 @@ record_admitted_provider_evidence() {
     || fail 'grant-bound provider readiness evidence could not be recorded'
 }
 
+# A broker killed with SIGKILL never runs its EXIT trap, so the run directories
+# it created (some hold copied provider logins) would stay behind. Each one
+# records its owner pid; a later broker removes those whose owner is gone.
+sweep_orphaned_run_dirs() {
+  local root="$1" dir owner
+  for dir in "$root"/company-os-native-guard.* "$root"/company-os-omp-codex.* \
+    "$root"/company-os-omp-claude.* "$root"/company-os-pi-mcp.* "$root"/company-os-omp-mcp.*; do
+    [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || continue
+    owner=""
+    if [[ -f "$dir/.owner-pid" && ! -L "$dir/.owner-pid" ]]; then
+      owner="$(head -c 16 -- "$dir/.owner-pid" | tr -cd '0-9')"
+    fi
+    if [[ -n "$owner" ]]; then
+      [[ "$owner" == "$$" ]] && continue
+      kill -0 "$owner" 2>/dev/null && continue
+    else
+      # Directories from before owner markers: remove only once clearly abandoned.
+      [[ -n "$(find "$dir" -maxdepth 0 -mmin +1440 2>/dev/null)" ]] || continue
+    fi
+    rm -rf -- "$dir"
+  done
+}
+
+# Create a run directory owned by this broker. Runs inside $(...), where $$
+# is still the broker's pid.
+new_run_dir() {
+  local root="$1" prefix="$2" dir
+  sweep_orphaned_run_dirs "$root"
+  dir="$(mktemp -d "$root/$prefix.XXXXXX")" || return 1
+  printf '%s\n' "$$" > "$dir/.owner-pid" || { rm -rf -- "$dir"; return 1; }
+  printf '%s\n' "$dir"
+}
+
 cleanup_omp_codex_bridge() {
   # Only remove a directory created by this invocation under the exact temp
   # root we selected. This guard keeps the EXIT trap from becoming a broad
@@ -1483,7 +1516,7 @@ prepare_native_action_guard() {
   tmp_root="${tmp_root%/}"
   [[ -n "$tmp_root" && "$tmp_root" == /* ]] || tmp_root="/tmp"
   native_guard_tmp_root="$tmp_root"
-  native_guard_root="$(mktemp -d "$tmp_root/company-os-native-guard.XXXXXX")" \
+  native_guard_root="$(new_run_dir "$tmp_root" company-os-native-guard)" \
     || fail 'could not create the governed native-action runtime'
   state_dir="$native_guard_root/state"
   mkdir -p "$state_dir"
@@ -1591,7 +1624,11 @@ document = {
     "hooks": {
         "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": command + " pre"}]}],
         "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": command + " post"}]}],
-    }
+    },
+    # Company context lives in Company OS, not in Claude's own memory: the
+    # projects tree above is durable per company, so auto memory written
+    # there would become a second, ungoverned copy of company facts.
+    "autoMemoryEnabled": False,
 }
 pathlib.Path(output).write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
 os.chmod(output, 0o600)
@@ -1658,6 +1695,9 @@ if payload:
     os.chmod(seeded_credential, 0o600)
 PY
     export CLAUDE_CONFIG_DIR="$provider_config"
+    # Outranks any settings layer, so a user- or project-level
+    # autoMemoryEnabled cannot turn it back on for a governed run.
+    export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
   fi
 }
 
@@ -1692,7 +1732,7 @@ prepare_omp_codex_auth_bridge() {
   [[ -n "$tmp_root" ]] || tmp_root="/tmp"
   [[ "$tmp_root" == /* ]] || tmp_root="/tmp"
   bridge_tmp_root="$tmp_root"
-  bridge_root="$(mktemp -d "$tmp_root/company-os-omp-codex.XXXXXX")" \
+  bridge_root="$(new_run_dir "$tmp_root" company-os-omp-codex)" \
     || fail 'could not create the temporary OMP Codex credential store'
   mkdir -p "$bridge_root/agent"
   mkdir -p "$bridge_root/home/.omp"
@@ -2095,7 +2135,7 @@ prepare_pi_mcp_bridge() {
   tmp_root="${tmp_root%/}"
   [[ -n "$tmp_root" && "$tmp_root" == /* ]] || tmp_root="/tmp"
   bridge_tmp_root="$tmp_root"
-  bridge_root="$(mktemp -d "$tmp_root/company-os-pi-mcp.XXXXXX")" \
+  bridge_root="$(new_run_dir "$tmp_root" company-os-pi-mcp)" \
     || fail 'could not create the temporary governed Pi MCP runtime'
   isolated_home="$bridge_root/home"
   launch_dir="$bridge_root/launch"
@@ -2408,7 +2448,7 @@ prepare_omp_mcp_bridge() {
     tmp_root="${tmp_root%/}"
     [[ -n "$tmp_root" && "$tmp_root" == /* ]] || tmp_root="/tmp"
     omp_mcp_bridge_tmp_root="$tmp_root"
-    omp_mcp_bridge_root="$(mktemp -d "$tmp_root/company-os-omp-mcp.XXXXXX")" \
+    omp_mcp_bridge_root="$(new_run_dir "$tmp_root" company-os-omp-mcp)" \
       || fail 'could not create the governed OMP MCP runtime'
     agent_dir="$omp_mcp_bridge_root/agent"
     mkdir -p "$agent_dir"
@@ -2790,6 +2830,20 @@ if [[ "$provider" == "omp" && -n "$omp_launch_dir" && -d "$omp_launch_dir" ]]; t
   cd -- "$omp_launch_dir" || fail 'could not enter the governed OMP launch directory'
 fi
 
+launch=("$adapter")
+if (( ${#args[@]} > 0 )); then
+  launch+=("${args[@]}")
+fi
+# A governed ACP chat is company context: the recorder writes each user
+# prompt and final reply to Company OS under the run grant, and rebuilds a
+# session from there when the provider's own transcript is gone.
+if [[ "$protocol" == "acp" && -n "${HSM_COMPANY_OS_RUN_GRANT:-}" ]]; then
+  acp_recorder="$ROOT/scripts/company-os-acp-recorder.py"
+  [[ -n "${HSM_COMPANY_OS_NATIVE_GUARD_PYTHON:-}" && -f "$acp_recorder" && ! -L "$acp_recorder" ]] \
+    || fail 'the governed ACP conversation recorder is not installed'
+  launch=("$HSM_COMPANY_OS_NATIVE_GUARD_PYTHON" -I "$acp_recorder" -- "${launch[@]}")
+fi
+
 if [[ -n "$bridge_root" || -n "$omp_mcp_bridge_root" || -n "$native_guard_root" ]]; then
   # Keep the broker alive as the process parent so temporary credentials and
   # config are removed when the adapter exits. Durable transcripts stay outside
@@ -2801,11 +2855,7 @@ if [[ -n "$bridge_root" || -n "$omp_mcp_bridge_root" || -n "$native_guard_root" 
   # stream first so OMP still receives the desktop's initialize/session/prompt
   # frames while the broker waits for cleanup.
   exec 3<&0
-  if (( ${#args[@]} > 0 )); then
-    "$adapter" "${args[@]}" <&3 &
-  else
-    "$adapter" <&3 &
-  fi
+  "${launch[@]}" <&3 &
   bridge_child_pid=$!
   wait "$bridge_child_pid"
   status=$?
@@ -2814,7 +2864,4 @@ if [[ -n "$bridge_root" || -n "$omp_mcp_bridge_root" || -n "$native_guard_root" 
   exit "$status"
 fi
 
-if (( ${#args[@]} > 0 )); then
-  exec "$adapter" "${args[@]}"
-fi
-exec "$adapter"
+exec "${launch[@]}"

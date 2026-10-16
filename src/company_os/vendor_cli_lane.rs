@@ -137,6 +137,23 @@ impl VendorProvider {
         }
     }
 
+    /// The session gateway upstream this CLI can be pointed at, and the env
+    /// name that sets its API root. `None` means the CLI has no verified
+    /// base-URL override yet, so it still receives the vault key directly.
+    ///
+    /// Claude Code: `ANTHROPIC_BASE_URL` is an origin; the CLI appends
+    /// `/v1/messages` and sends `ANTHROPIC_API_KEY` as `x-api-key`.
+    #[must_use]
+    pub fn session_gateway(self) -> Option<(super::session_gateway::Upstream, &'static str)> {
+        match self {
+            Self::ClaudeCode => Some((
+                super::session_gateway::Upstream::Anthropic,
+                "ANTHROPIC_BASE_URL",
+            )),
+            Self::Codex | Self::Gemini | Self::OpenCode => None,
+        }
+    }
+
     /// `company_credentials.provider_key` values accepted for this provider,
     /// most specific first.
     #[must_use]

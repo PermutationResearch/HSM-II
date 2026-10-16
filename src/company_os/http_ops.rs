@@ -1275,6 +1275,12 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // Living-world definition names are caller-chosen path text (`/world/heads/<name>/…`),
     // so the world family claims its scope before any name-like rule below can match.
     MutationScopeRule::contains("/world/", SCOPE_TOOLS),
+    // Agent instances: sends and alarms are coordination; the approved-email
+    // outbox is drained by a connector worker. `/instance/workspace/` falls to
+    // the `/workspace/` rule below.
+    MutationScopeRule::contains("/instance/outbox/", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/instance/send", SCOPE_TASKS),
+    MutationScopeRule::contains("/instance/alarm", SCOPE_TASKS),
     MutationScopeRule::contains("/process-definitions", SCOPE_TASKS),
     MutationScopeRule::contains("/process-instances", SCOPE_TASKS),
     MutationScopeRule::exact("/api/company/telemetry/v1/ingest", SCOPE_ANY),
@@ -1642,6 +1648,16 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/capability-actions/finish",
     ),
+    // A run's own session credential: the signed grant is revalidated under the
+    // canonical task lock before an in-memory gateway token is minted.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/session-credential",
+    ),
+    // The broker's ACP recorder appends and reloads one principal's provider
+    // chat; the handler revalidates the live grant in its own transaction.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/conversation",
+    ),
     // The separate high-risk desktop surface prepares and durably claims an
     // exact frame/snapshot-bound effect, then re-takes the same task authority
     // lock immediately before input and holds it through settlement.
@@ -1880,6 +1896,29 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/group-turns"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/moderation"),
+    // Agent instances (`agent_instance/mod.rs`): each handler owns one tenant
+    // transaction that takes the canonical lock for its scope, revalidates the
+    // admission, and commits its DML (channel message + wake, approval request
+    // or outbox row, alarm, outbox settlement, workspace-git receipt) together
+    // with its receipt. Refusals roll back and are receipted afterwards.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/instance/send"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/instance/alarm"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/claim",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/sent",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/failed",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/workspace/git",
+    ),
     // zwzy D1, agent-principal class: these handlers own one transaction and
     // authenticate with `require_company_agent_principal_tx`, which is stronger
     // than the generic triple on identity (it demands an actual principal token
@@ -1897,6 +1936,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/admission-control/llm-gateway-policy"),
     MutationRoutePattern::template("/api/company/companies/*/agent-hooks/admission"),
     MutationRoutePattern::template("/api/company/companies/*/agent-hooks/receipts"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-hooks/context-reset"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-hooks/state-readback"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-canary"),
     MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas"),
     MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas/*/review"),
@@ -3816,6 +3857,9 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     if let Err(e) = trigger_delivery::trigger_subscription_tick(pool).await {
         tracing::warn!(target: "hsm_trigger_delivery", "trigger_subscription_tick failed: {e}");
     }
+    if let Err(e) = super::agent_instance::instance_tick(pool).await {
+        tracing::warn!(target: "hsm.agent_instance", "instance_tick failed: {e}");
+    }
     if let Err(e) = crate::company_os::cxo_insights::insight_check_tick(pool).await {
         tracing::warn!(target: "hsm_cxo_insights", "insight_check_tick failed: {e}");
     }
@@ -4774,55 +4818,72 @@ async fn note_native_worker_reclaim_refusal(
 /// default (`None`) skipped the reviewer entirely.
 const UNATTENDED_REVIEW_ITERATIONS: u8 = 1;
 
-/// Dispatch newly eligible unattended work through the canonical native
-/// execute-worker lane. This creates a renewable lease, stable run/session,
-/// generation-fenced receipts, and the private recovery journal. Historical
-/// `hsm_auto` rows remain reconciled above, but no new row is created here.
-async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleState) {
-    let dispatch_cap = std::env::var("HSM_FRONTIER_MAX_DISPATCH")
+/// How many tasks one scheduler tick may dispatch (`HSM_FRONTIER_MAX_DISPATCH`,
+/// 0..=32, default 3). Zero turns automatic dispatch off.
+pub(crate) fn auto_dispatch_cap() -> i64 {
+    std::env::var("HSM_FRONTIER_MAX_DISPATCH")
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .map(|value| value.clamp(0, 32))
-        .unwrap_or(3);
-    if dispatch_cap == 0 {
-        return;
-    }
-    let max_attempts = std::env::var("HSM_TASK_MAX_ATTEMPTS")
+        .unwrap_or(3)
+}
+
+/// Failed runs after which a task stops being re-dispatched
+/// (`HSM_TASK_MAX_ATTEMPTS`, 1..=20, default 3).
+pub(crate) fn auto_dispatch_max_attempts() -> i64 {
+    std::env::var("HSM_TASK_MAX_ATTEMPTS")
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .map(|value| value.clamp(1, 20))
-        .unwrap_or(3);
-    let sql = format!(
-        // Fair share: rank eligible tasks within each company, then fill the
-        // global batch round-robin by that rank. A single company's
-        // high-priority backlog can no longer take every slot on every tick.
-        r#"WITH eligible AS (
-           SELECT t.id AS task_id,
-                  t.company_id,
-                  assignment.actor,
-                  t.priority,
-                  t.updated_at,
-                  row_number() OVER (
-                    PARTITION BY t.company_id
-                    ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
-                  ) AS company_rank
-           FROM tasks t
-           CROSS JOIN LATERAL (
+        .unwrap_or(3)
+}
+
+/// Whether this server is configured to dispatch unattended work at all: the
+/// automation worker runs and a tick may dispatch at least one task.
+pub(crate) fn auto_dispatch_configured() -> bool {
+    optional_worker_enabled("HSM_AUTOMATION_WORKER") && auto_dispatch_cap() > 0
+}
+
+// The automatic dispatcher's eligibility predicates, shared with readiness
+// reports (a Zeron group turn says whether its tasks will be picked up) so the
+// two cannot drift. Each expects the scheduler's aliases: `t` is the `tasks`
+// row and `assignment.actor` comes from `AUTO_DISPATCH_ASSIGNMENT_SQL`.
+
+/// The task's assignee: its checkout, else its owner persona.
+pub(crate) const AUTO_DISPATCH_ASSIGNMENT_SQL: &str = r#"CROSS JOIN LATERAL (
              SELECT COALESCE(
                NULLIF(btrim(t.checked_out_by),''),
                NULLIF(btrim(t.owner_persona),'')
              ) AS actor
-           ) assignment
-           WHERE t.state='open'
-             AND assignment.actor IS NOT NULL
-             -- Unattended execution cannot inherit an ambient model. Keep
-             -- unconfigured companies out of the bounded dispatch batch;
-             -- the canonical worker still validates authority at admission.
-             AND EXISTS (
+           ) assignment"#;
+
+/// Unattended execution cannot inherit an ambient model. Keep unconfigured
+/// companies out of the bounded dispatch batch; the canonical worker still
+/// validates authority at admission.
+pub(crate) const AUTO_DISPATCH_ADOPTED_MODEL_GATE_SQL: &str = r#"EXISTS (
                SELECT 1 FROM company_active_model adopted
                 WHERE adopted.company_id=t.company_id
                   AND NULLIF(btrim(adopted.model_id),'') IS NOT NULL
-             )
+             )"#;
+
+/// The assignee names an active company agent, by name or roster ID.
+pub(crate) const AUTO_DISPATCH_ACTIVE_ASSIGNEE_GATE_SQL: &str = r#"EXISTS (
+               SELECT 1 FROM company_agents agent
+               WHERE agent.company_id=t.company_id
+                 AND agent.status='active'
+                 AND (
+                   lower(agent.name)=lower(assignment.actor)
+                   OR agent.id::text=assignment.actor
+                 )
+             )"#;
+
+/// Every other task-level gate except the 10-second settle delay.
+/// `max_attempts_param` is the SQL placeholder bound to
+/// [`auto_dispatch_max_attempts`].
+pub(crate) fn auto_dispatch_task_gates_sql(max_attempts_param: &str) -> String {
+    format!(
+        r#"t.state='open'
+             AND assignment.actor IS NOT NULL
              -- A selected governed session may create a parent task solely
              -- to anchor its subagents. Reopening that anchor does not opt
              -- it into autonomous execution.
@@ -4839,16 +4900,6 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
                OR t.capability_refs @>
                   '[{{"kind":"mode","ref":"unattended"}}]'::jsonb
              )
-             AND EXISTS (
-               SELECT 1 FROM company_agents agent
-               WHERE agent.company_id=t.company_id
-                 AND agent.status='active'
-                 AND (
-                   lower(agent.name)=lower(assignment.actor)
-                   OR agent.id::text=assignment.actor
-                 )
-             )
-             AND t.updated_at < NOW() - INTERVAL '10 seconds'
              AND t.requires_human=false
              AND NOT t.capability_refs @>
                  '[{{"kind":"replanner","ref":"replan_proposal"}}]'::jsonb
@@ -4873,16 +4924,53 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
                WHERE failed.company_id=t.company_id
                  AND failed.task_id=t.id
                  AND failed.status='error'
-             ) < $2
+             ) < {max_attempts_param}
              AND {dependency_gate}
-             AND {external_claim_gate}
+             AND {external_claim_gate}"#,
+        dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
+        external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
+    )
+}
+
+/// Dispatch newly eligible unattended work through the canonical native
+/// execute-worker lane. This creates a renewable lease, stable run/session,
+/// generation-fenced receipts, and the private recovery journal. Historical
+/// `hsm_auto` rows remain reconciled above, but no new row is created here.
+async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleState) {
+    let dispatch_cap = auto_dispatch_cap();
+    if dispatch_cap == 0 {
+        return;
+    }
+    let max_attempts = auto_dispatch_max_attempts();
+    let sql = format!(
+        // Fair share: rank eligible tasks within each company, then fill the
+        // global batch round-robin by that rank. A single company's
+        // high-priority backlog can no longer take every slot on every tick.
+        r#"WITH eligible AS (
+           SELECT t.id AS task_id,
+                  t.company_id,
+                  assignment.actor,
+                  t.priority,
+                  t.updated_at,
+                  row_number() OVER (
+                    PARTITION BY t.company_id
+                    ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
+                  ) AS company_rank
+           FROM tasks t
+           {assignment}
+           WHERE {task_gates}
+             AND {adopted_model_gate}
+             AND {active_assignee_gate}
+             AND t.updated_at < NOW() - INTERVAL '10 seconds'
            )
            SELECT task_id, company_id, actor
            FROM eligible
            ORDER BY company_rank ASC, priority DESC, updated_at ASC, task_id ASC
            LIMIT $1"#,
-        dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
-        external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
+        assignment = AUTO_DISPATCH_ASSIGNMENT_SQL,
+        task_gates = auto_dispatch_task_gates_sql("$2"),
+        adopted_model_gate = AUTO_DISPATCH_ADOPTED_MODEL_GATE_SQL,
+        active_assignee_gate = AUTO_DISPATCH_ACTIVE_ASSIGNEE_GATE_SQL,
     );
     let candidates = match sqlx::query_as::<_, CanonicalAutomaticWorkerCandidate>(&sql)
         .bind(dispatch_cap)
@@ -5143,9 +5231,8 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                 None
             };
 
-            let (mut run_status, agent_reply) = match EnhancedPersonalAgent::initialize(&home_bg)
-                .await
-            {
+            let init_result = EnhancedPersonalAgent::initialize_for_company(&home_bg).await;
+            let (mut run_status, agent_reply) = match init_result {
                 Ok(mut agent) => {
                     // Attach capture handle before execution
                     agent.sft_capture = sft_capture.clone();
@@ -7477,95 +7564,43 @@ pub(super) struct AuditSummary {
     pub(super) payload: Value,
 }
 
-pub(super) async fn load_company_audit_summary(hsmii_home: Option<&str>) -> AuditSummary {
-    let Some(home_str) = hsmii_home.map(str::trim).filter(|s| !s.is_empty()) else {
-        return AuditSummary {
-            available: false,
-            payload: json!({ "error": "company has no hsmii_home configured" }),
-        };
-    };
-    let path = StdPath::new(home_str)
-        .join("memory")
-        .join("task_trail.jsonl");
-    if !path.is_file() {
-        return AuditSummary {
-            available: false,
+/// Company audit summary read from Company OS records only.
+///
+/// It used to aggregate `<hsmii_home>/memory/task_trail.jsonl`, a file the
+/// agent home shares across every company. Company turns are recorded per run
+/// in Postgres (`agent_runs`, `task_events` tool receipts), so the summary is
+/// computed there and never mixes in another company's or a personal turn.
+pub(super) async fn load_company_audit_summary(pool: &PgPool, company_id: Uuid) -> AuditSummary {
+    let row: Result<(i64, i64, i64), sqlx::Error> = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*)::bigint FROM agent_runs
+               WHERE company_id = $1 AND started_at >= now() - interval '30 days'),
+             (SELECT count(*)::bigint FROM task_events
+               WHERE company_id = $1 AND event_type = 'tool_complete'
+                 AND created_at >= now() - interval '30 days'),
+             (SELECT count(*)::bigint FROM task_events
+               WHERE company_id = $1 AND event_type = 'tool_complete'
+                 AND payload->>'success' = 'false'
+                 AND created_at >= now() - interval '30 days')"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await;
+    match row {
+        Ok((runs, tool_calls, failed_tool_calls)) => AuditSummary {
+            available: true,
             payload: json!({
-                "path": path.display().to_string(),
-                "error": "task_trail.jsonl not found",
+                "source": "company_os",
+                "window_days": 30,
+                "runs": runs,
+                "tool_calls": tool_calls,
+                "failed_tool_calls": failed_tool_calls,
             }),
-        };
-    }
-    let raw = match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => raw,
-        Err(e) => {
-            return AuditSummary {
-                available: false,
-                payload: json!({
-                    "path": path.display().to_string(),
-                    "error": e.to_string(),
-                }),
-            };
-        }
-    };
-    let mut turns = 0usize;
-    let mut tool_prompt_tokens = 0f64;
-    let mut skill_prompt_tokens = 0f64;
-    let mut exposed_tools = 0f64;
-    let mut hidden_tools = 0f64;
-    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        turns += 1;
-        tool_prompt_tokens += v
-            .get("tool_prompt_tokens")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_tokens")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        skill_prompt_tokens += v
-            .get("skill_prompt_tokens")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("skill_prompt_tokens")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        exposed_tools += v
-            .get("tool_prompt_exposed_count")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_exposed_count")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        hidden_tools += v
-            .get("tool_prompt_hidden_count")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_hidden_count")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-    }
-    let denom = if turns == 0 { 1.0 } else { turns as f64 };
-    AuditSummary {
-        available: turns > 0,
-        payload: json!({
-            "path": path.display().to_string(),
-            "turns": turns,
-            "avg_tool_prompt_tokens": tool_prompt_tokens / denom,
-            "avg_skill_prompt_tokens": skill_prompt_tokens / denom,
-            "avg_exposed_tools": exposed_tools / denom,
-            "avg_hidden_tools": hidden_tools / denom,
-        }),
+        },
+        Err(error) => AuditSummary {
+            available: false,
+            payload: json!({ "source": "company_os", "error": error.to_string() }),
+        },
     }
 }
 
@@ -7597,6 +7632,60 @@ mod company_health_supervision_tests {
         assert!(health["worker_supervision"]["failing_workers"].is_array());
         assert!(health["worker_supervision"]["reasons"].is_array());
         assert!(health["worker_supervision"]["workers"].is_object());
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn company_audit_counts_only_that_companys_run_records(pool: PgPool) {
+        let mut seeded = Vec::new();
+        for slug in ["audit-scope-a", "audit-scope-b"] {
+            let company_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+            )
+            .bind(slug)
+            .fetch_one(&pool)
+            .await
+            .expect("seed company");
+            let task_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Audit','in_progress',1) RETURNING id",
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("seed task");
+            seeded.push((company_id, task_id));
+        }
+        let (company_a, task_a) = seeded[0];
+        let (company_b, task_b) = seeded[1];
+        let mut tx = pool.begin().await.expect("begin");
+        for (company_id, task_id, success) in [
+            (company_a, task_a, true),
+            (company_a, task_a, false),
+            (company_b, task_b, true),
+            (company_b, task_b, true),
+            (company_b, task_b, false),
+        ] {
+            crate::company_os::execution_log::append_tx(
+                &mut tx,
+                task_id,
+                company_id,
+                "tool_complete",
+                "worker-test",
+                json!({ "tool_name": "read", "success": success }),
+            )
+            .await
+            .expect("seed tool receipt");
+        }
+        tx.commit().await.expect("commit receipts");
+
+        let audit = load_company_audit_summary(&pool, company_a).await;
+        assert!(audit.available, "{}", audit.payload);
+        assert_eq!(audit.payload["source"], "company_os");
+        assert_eq!(
+            audit.payload["tool_calls"], 2,
+            "company B's receipts never count toward company A: {}",
+            audit.payload
+        );
+        assert_eq!(audit.payload["failed_tool_calls"], 1, "{}", audit.payload);
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
@@ -10194,6 +10283,51 @@ mod centralized_mutation_admission_tests {
             platform.expect("the platform operator passes"),
             "rust-space-platform-operator"
         );
+    }
+
+    /// Trusting a registered MCP server is a person's judgement, so the people
+    /// who may trust it (human owners and admins) must be able to read the
+    /// registry they review, even where delegation is enforced: a person can
+    /// only ever hold a `company_os:tools` delegation, and owners/admins skip
+    /// the delegation requirement on writes already. Plain members and viewers
+    /// stay refused, and the company's own owner agent keeps its read.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn mcp_registry_list_admits_human_owners_and_admins(pool: PgPool) {
+        let _env = pinned_transport_env().await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        let (company_id, agent_token, owner_id) = seed_company(&pool, "mcp-registry-read").await;
+        sqlx::query(
+            r#"UPDATE companies SET metadata=COALESCE(metadata,'{}'::jsonb) || jsonb_build_object(
+                   'work_package_policy',jsonb_build_object(
+                       'require_principal_token',true,'enforce_delegation',true))
+                WHERE id=$1"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("enforce delegation");
+        let member = human_membership_token(&pool, company_id, owner_id, "member").await;
+        let viewer = human_membership_token(&pool, company_id, owner_id, "viewer").await;
+        let owner = human_membership_token(&pool, company_id, owner_id, "owner").await;
+        let admin = human_membership_token(&pool, company_id, owner_id, "admin").await;
+        let uri = format!("/api/company/companies/{company_id}/connectors/registry");
+
+        let (status, body) = routed_read(&pool, &uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "bare bearer: {body}");
+        for (label, token) in [("member", member.as_str()), ("viewer", viewer.as_str())] {
+            let (status, body) = routed_read(&pool, &uri, Some(token), Some(company_id)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {body}");
+        }
+        for (label, token) in [
+            ("human owner", owner.as_str()),
+            ("human admin", admin.as_str()),
+            ("company agent", agent_token.as_str()),
+        ] {
+            let (status, body) = routed_read(&pool, &uri, Some(token), Some(company_id)).await;
+            assert_eq!(status, StatusCode::OK, "{label}: {body}");
+            assert!(body["connectors"].is_array(), "{label}: {body}");
+        }
     }
 
     async fn shared_memory(pool: &PgPool, company_id: Uuid, title: &str) -> Uuid {

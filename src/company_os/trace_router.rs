@@ -629,7 +629,8 @@ pub async fn route_worker_path(
     let model_band = if escalate { "frontier" } else { "local" }.to_string();
     let frontier_model = if escalate {
         Some(frontier_model_for_escalation(
-            &std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| "llama3.2".into()),
+            &std::env::var("DEFAULT_LLM_MODEL")
+                .unwrap_or_else(|_| crate::model_config::defaults::LOCAL_CHAT.into()),
         ))
     } else {
         None

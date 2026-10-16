@@ -15,6 +15,8 @@
 //   node scripts/company-os-grok.mjs status      # bridge, funnel, connections, public probe
 //   node scripts/company-os-grok.mjs token       # copy the connector token again
 //   node scripts/company-os-grok.mjs rotate      # new connector token and credential
+//   node scripts/company-os-grok.mjs grant-write [--days 30]  # scoped task writes (see WRITE_TOOLS)
+//   node scripts/company-os-grok.mjs revoke-write             # back to read-only, in one command
 //   node scripts/company-os-grok.mjs disconnect [--revoke]
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -28,6 +30,37 @@ const MCP_DIST = join(ROOT, "services/company-os-mcp-server/dist");
 const AGENT = "grok-remote";
 const PUBLIC_PATH = "/mcp";
 const CREDENTIAL_HOURS = 720;
+/**
+ * The owner-approved write scope (2026-10-15): these tools write on Grok's own
+ * confirm=true, the bridge caps them (REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS), and
+ * the host admits them only under grok-remote's company_os:tasks delegation.
+ */
+const WRITE_TOOLS = [
+  "company_os_create_task",
+  "company_os_append_task_evidence",
+  "company_os_execute_task",
+  "company_os_steer",
+  "company_os_set_task_state",
+];
+const WRITE_SCOPE = "company_os:tasks";
+const READ_TOOLS = [
+  "company_os_health",
+  "company_os_list_companies",
+  "company_os_get_company",
+  "company_os_get_document_profile",
+  "company_os_dashboard",
+  "company_os_list_tasks",
+  "company_os_get_task",
+  "company_os_list_agent_runs",
+  "company_os_run_story",
+  "company_os_list_run_surfaces",
+  "company_os_trace_query",
+  "company_os_search_memory",
+  "company_os_list_approvals",
+  "company_os_show_approval",
+  "company_os_verify_task",
+  "company_os_verify_run",
+];
 const RENEW_BEFORE_MS = 7 * 24 * 3600 * 1000;
 
 const args = process.argv.slice(2);
@@ -84,6 +117,20 @@ function parseEnv(text) {
  * resolver is the fallback when no active-company selection exists.
  */
 async function ownerBinding() {
+  const ownerFile = option("owner-file", undefined);
+  if (ownerFile) {
+    // An explicit owner credential (e.g. a device-access recovery file), used
+    // for this command only; never copied into the active binding.
+    const parsed = JSON.parse(readPrivate(ownerFile, "owner credential file"));
+    const companyId = String(parsed.company_id ?? parsed.companyId ?? "").toLowerCase();
+    const ownerToken = parsed.principal_token ?? parsed.token;
+    if (!/^[0-9a-f-]{36}$/.test(companyId) || typeof ownerToken !== "string" || !ownerToken) {
+      fail(`owner credential file lacks a company id and token: ${ownerFile}`);
+    }
+    const bearerPath = process.env.HSM_COMPANY_API_BEARER_FILE ?? join(authRoot, "company-os-api.bearer");
+    const bearer = existsSync(bearerPath) ? readPrivate(bearerPath, "Company OS API bearer").trim() : undefined;
+    return { companyId, ownerToken, bearer };
+  }
   requireDist("active-company-binding.js");
   const { readActiveCompanyBinding } = await import(
     pathToFileURL(join(MCP_DIST, "active-company-binding.js")).href
@@ -184,6 +231,75 @@ async function ensureCredentials(owner, { rotate = false } = {}) {
   return state;
 }
 
+/** A write grant counts only while its delegation has not expired. */
+function writeGrantLive(state) {
+  return Boolean(state?.write?.delegation_id && Date.parse(state.write.expires_at) > Date.now());
+}
+
+function saveState(companyId, state) {
+  writePrivate(statePath(companyId), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/** grok-remote's live delegation for the write scope, if one exists. */
+async function findWriteDelegation(client, companyId) {
+  const listed = await client.get(`/api/company/companies/${companyId}/work-packages/delegations`, {
+    principalCompanyId: companyId,
+  });
+  const rows = Array.isArray(listed) ? listed : listed?.delegations ?? listed?.items ?? [];
+  return rows.find(
+    (row) => row?.grantee === AGENT && row?.action_scope === WRITE_SCOPE && !row?.revoked_at && row?.status !== "revoked",
+  );
+}
+
+async function grantWrite() {
+  const owner = await ownerBinding();
+  const state = loadState(owner.companyId);
+  if (!state?.principal_token) fail("run connect first");
+  const days = Number(option("days", "30"));
+  if (!Number.isInteger(days) || days < 1 || days > 30) fail("--days must be a whole number from 1 to 30");
+  const { client } = await ownerClient(owner);
+  let delegation = await findWriteDelegation(client, owner.companyId);
+  if (!delegation) {
+    const created = await client.post(
+      `/api/company/companies/${owner.companyId}/work-packages/delegations`,
+      { grantor: "owner", grantee: AGENT, action_scope: WRITE_SCOPE, expires_in_hours: days * 24, actor: "owner" },
+      { principalCompanyId: owner.companyId },
+    );
+    delegation = created?.delegation ?? created;
+  }
+  const delegationId = delegation?.id ?? delegation?.delegation_id;
+  if (!delegationId) fail("Company OS did not return the delegation id");
+  const expiresAt = delegation.expires_at ?? new Date(Date.now() + days * 86_400_000).toISOString();
+  saveState(owner.companyId, { ...state, write: { delegation_id: delegationId, scope: WRITE_SCOPE, expires_at: expiresAt, tools: WRITE_TOOLS } });
+  console.log(`Granted ${AGENT} ${WRITE_SCOPE} until ${expiresAt} (delegation ${delegationId}).
+Write tools: ${WRITE_TOOLS.join(", ")}
+Each write needs Grok's confirm=true; approvals, deletes, admin, policy and other companies stay refused.
+Restarting the bridge so the tools appear (Grok keeps its sign-in)...`);
+  await connect();
+}
+
+async function revokeWrite() {
+  const owner = await ownerBinding();
+  const state = loadState(owner.companyId);
+  const { client } = await ownerClient(owner);
+  const delegation = state?.write?.delegation_id ? { id: state.write.delegation_id } : await findWriteDelegation(client, owner.companyId);
+  if (delegation?.id) {
+    await client.post(
+      `/api/company/companies/${owner.companyId}/work-packages/delegations/${encodeURIComponent(delegation.id)}/revoke`,
+      { actor: "owner", reason: "grok-remote write access revoked" },
+      { principalCompanyId: owner.companyId },
+    );
+    console.log(`Revoked ${AGENT} ${WRITE_SCOPE} delegation ${delegation.id}.`);
+  } else {
+    console.log(`${AGENT} holds no ${WRITE_SCOPE} delegation.`);
+  }
+  if (state) {
+    const { write: _write, ...rest } = state;
+    saveState(owner.companyId, rest);
+  }
+  if (bridgePid()) await connect();
+}
+
 async function revokeCredential(client, companyId, credentialId) {
   try {
     await client.post(
@@ -260,6 +376,11 @@ async function startBridge(owner, state, host) {
     HSM_COMPANY_OS_REMOTE_MCP_PATH: PUBLIC_PATH,
     HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS: [host, `127.0.0.1:${port}`, `localhost:${port}`].join(","),
   });
+  if (writeGrantLive(state)) {
+    env.HSM_COMPANY_OS_REMOTE_MCP_TOOLS = [...READ_TOOLS, ...WRITE_TOOLS].join(",");
+    env.HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS = "1";
+    env.HSM_COMPANY_OS_REMOTE_MCP_CONFIRM_TOOLS = WRITE_TOOLS.join(",");
+  }
   if (pairingSupported()) {
     env.HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL = `https://${host}`;
     env.HSM_COMPANY_OS_REMOTE_MCP_PAIRING_STATE_FILE = pairingStatePath(owner.companyId);
@@ -405,11 +526,11 @@ function printConnection(url, state, tools, signIn) {
     : `Needs OAuth sign-in, which this bridge build lacks. Build
              services/company-os-mcp-server from a checkout with pairing-oauth.ts.`;
   console.log(`
-Grok can reach Company OS (read-only, as ${AGENT}).
+Grok can reach Company OS (${writeGrantLive(state) ? `reads + scoped task writes until ${state.write.expires_at}` : "read-only"}, as ${AGENT}).
 
   Server URL   ${url}
   Token        ${flag("print-token") ? state.connector_token : copied ? "copied to the clipboard" : "run with --print-token to show it"}
-  Tools        ${tools.length} read-only: ${tools.join(", ")}
+  Tools        ${tools.length}: ${tools.join(", ")}
   Credential   expires ${state.expires_at}; rerun connect to renew
 
 grok.com     ${grokCom}
@@ -448,6 +569,9 @@ async function status() {
   console.log(`Credential   ${state ? `${AGENT}, expires ${state.expires_at}` : "none (run connect)"}`);
   console.log(`Bridge       ${bridgePid() ? `running (pid ${bridgePid()})` : "stopped"}, local health ${(await localHealthy()) ? "ok" : "down"}`);
   console.log(`Funnel       ${ourFunnelPaths(host).length > 0 ? url : "off"}`);
+  console.log(
+    `Writes       ${writeGrantLive(state) ? `on until ${state.write.expires_at} (${state.write.scope}): ${WRITE_TOOLS.join(", ")}` : "off (read-only)"}`,
+  );
   if (state?.connector_token && bridgePid() && pairingSupported()) {
     try {
       const { grants } = await bridgeAdmin("GET", "/oauth/grants", state);
@@ -512,9 +636,20 @@ async function token() {
   else console.log(copyToClipboard(state.connector_token) ? "Connector token copied to the clipboard." : "pbcopy failed; rerun with --print-token");
 }
 
-const commands = { connect: () => connect(), rotate: () => connect({ rotate: true }), pair, status, disconnect, token };
+const commands = {
+  connect: () => connect(),
+  rotate: () => connect({ rotate: true }),
+  pair,
+  status,
+  disconnect,
+  token,
+  "grant-write": grantWrite,
+  "revoke-write": revokeWrite,
+};
 if (!commands[command] || flag("help")) {
-  console.log("usage: node scripts/company-os-grok.mjs connect|pair|status|token|rotate|disconnect [--revoke] [--port N] [--print-token]");
+  console.log(
+    "usage: node scripts/company-os-grok.mjs connect|pair|status|token|rotate|grant-write|revoke-write|disconnect [--revoke] [--days N] [--owner-file PATH] [--port N] [--print-token]",
+  );
   process.exit(commands[command] ? 0 : 2);
 }
 try {

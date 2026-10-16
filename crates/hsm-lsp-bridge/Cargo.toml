@@ -1,0 +1,23 @@
+[package]
+name = "hsm-lsp-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only Language Server Protocol client for Company OS: Content-Length framed JSON-RPC over a managed server's stdio, answering references, definition and rename previews as evidence confined to one workspace root."
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+tokio = { version = "1.36", features = ["fs", "io-util", "time"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.36", features = ["macros", "process", "rt-multi-thread"] }
+
+[lints]
+workspace = true

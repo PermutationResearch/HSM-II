@@ -3,6 +3,16 @@ use serde_json::{json, Value};
 
 pub const COMPANY_URI_RESOLUTION_SCHEMA: &str = "company_os.uri_resolution.v1";
 pub const LSP_BRIDGE_SCHEMA: &str = "company_os.lsp_bridge_request.v1";
+pub const LSP_BRIDGE_RESULT_SCHEMA: &str = "company_os.lsp_bridge_result.v1";
+pub const LSP_BRIDGE_ERROR_SCHEMA: &str = "company_os.lsp_bridge_error.v1";
+pub const LSP_SUPPORTED_ACTIONS: &[&str] = &[
+    "start",
+    "status",
+    "stop",
+    "references",
+    "definition",
+    "rename_preview",
+];
 pub const DAP_BRIDGE_SCHEMA: &str = "company_os.dap_bridge_request.v1";
 pub const WORKTREE_SWARM_SCHEMA: &str = "company_os.worktree_swarm_plan.v1";
 pub const EDIT_PREVIEW_SCHEMA: &str = "company_os.preview_edit.v1";
@@ -38,9 +48,7 @@ pub fn resolve_company_uri(uri: &str) -> Result<CompanyUriResolution, String> {
     if resource_id.is_empty() {
         return Err("Company OS URI resource id is empty".to_string());
     }
-    if resource_id.contains('/')
-        || resource_id.contains('\\')
-        || matches!(resource_id, "." | "..")
+    if resource_id.contains('/') || resource_id.contains('\\') || matches!(resource_id, "." | "..")
     {
         return Err("Company OS URI resource id must be a single safe path segment".to_string());
     }
@@ -113,7 +121,7 @@ pub fn lsp_bridge_request(
     action: &str,
     file: Option<&str>,
 ) -> Value {
-    let action_supported = matches!(action, "start" | "status" | "stop");
+    let action_supported = LSP_SUPPORTED_ACTIONS.contains(&action);
     json!({
         "schema": LSP_BRIDGE_SCHEMA,
         "workspace": workspace,
@@ -121,14 +129,16 @@ pub fn lsp_bridge_request(
         "action": action,
         "file": file,
         "actionStatus": if action_supported { "available" } else { "unavailable" },
-        // Only start/status/stop drive a real managed language-server process
-        // (see LspBridgeRequestTool::execute); diagnostics/hover/references/
-        // definition/rename_preview/code_action have no JSON-RPC implementation
-        // and must not be advertised as supported until one exists.
-        "supportedActions": ["start", "status", "stop"],
-        "plannedActions": ["diagnostics", "hover", "references", "definition", "rename_preview", "code_action"],
-        "evidenceKinds": ["diagnostics", "symbol_resolution", "safe_edit_preconditions"],
-        "agentchatUtility": "Use start/status/stop to manage a language-server process. Diagnostics/hover/references citation is not implemented yet; do not claim it happened.",
+        // start/status/stop manage the language-server process; references,
+        // definition and rename_preview run over LSP JSON-RPC through
+        // hsm_lsp_bridge (see LspBridgeRequestTool::execute). diagnostics/
+        // hover/code_action have no implementation and must not be advertised
+        // as supported until one exists.
+        "supportedActions": LSP_SUPPORTED_ACTIONS,
+        "plannedActions": ["diagnostics", "hover", "code_action"],
+        "evidenceKinds": ["symbol_resolution", "rename_preview"],
+        "positionEncoding": "0-based line and UTF-16 character",
+        "agentchatUtility": "Use start/status/stop to manage a language-server process, then references/definition/rename_preview with file, line and character (0-based) to cite symbol locations from the server. rename_preview returns the server's proposed edits and never applies them. Diagnostics/hover/code actions are not implemented; do not claim they happened.",
     })
 }
 
@@ -215,6 +225,45 @@ mod tests {
     fn rejects_unknown_company_uri_scheme() {
         let err = resolve_company_uri("unknown://abc").unwrap_err();
         assert!(err.contains("unsupported Company OS URI scheme"));
+    }
+
+    #[test]
+    fn lsp_contract_advertises_exactly_the_implemented_actions() {
+        let names = |value: &Value| -> Vec<String> {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        let references = lsp_bridge_request(".", "rust", "references", Some("src/lib.rs"));
+        assert_eq!(
+            names(&references["supportedActions"]),
+            [
+                "start",
+                "status",
+                "stop",
+                "references",
+                "definition",
+                "rename_preview"
+            ]
+        );
+        assert_eq!(
+            names(&references["plannedActions"]),
+            ["diagnostics", "hover", "code_action"]
+        );
+        assert_eq!(references["actionStatus"], "available");
+        for action in ["definition", "rename_preview"] {
+            assert_eq!(
+                lsp_bridge_request(".", "rust", action, None)["actionStatus"],
+                "available"
+            );
+        }
+        assert_eq!(
+            lsp_bridge_request(".", "rust", "hover", None)["actionStatus"],
+            "unavailable"
+        );
     }
 
     #[test]

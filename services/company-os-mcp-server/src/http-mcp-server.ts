@@ -290,6 +290,9 @@ function createDefaultRuntime(
     });
   }
 
+  // Only the bridge's own server-held principal gets confirm-gated writes;
+  // a person's agent-app session keeps citing human approvals.
+  client.remoteConfirmTools = config.confirmTools ?? new Set();
   return createCompanyOsMcpServer({
     client,
     toolScope: config.toolScope,
@@ -297,9 +300,18 @@ function createDefaultRuntime(
     protocol: "mcp_streamable_http",
     reloadAuth: () => {
       // Credential files may rotate, but a rotation that changes the tenant
-      // binding is never adopted by an existing remote session.
-      loadCompanyOsAuthFiles(process.env, { refreshHostBinding: true });
+      // binding is never adopted by an existing remote session. Only an
+      // explicit binding file (HSM_COMPANY_OS_BINDING_FILE) may rotate this
+      // bridge's principal: the machine's active company selection belongs to
+      // the person at the keyboard, and adopting it would let a remote caller
+      // act as them (seen live on 2026-10-15: writes went out as the owner).
+      const explicitBinding = Boolean(process.env.HSM_COMPANY_OS_BINDING_FILE?.trim());
+      loadCompanyOsAuthFiles(process.env, { refreshHostBinding: explicitBinding });
       client.reloadAuthFromEnv();
+      if (!explicitBinding && client.principalToken !== config.principalToken) {
+        client.principalToken = config.principalToken;
+        throw new Error("Company OS remote MCP principal changed outside its binding file; restart the bridge");
+      }
       if (
         client.defaultCompanyId === undefined ||
         normalizeCompanyId(client.defaultCompanyId) !== normalizeCompanyId(config.companyId) ||
@@ -321,7 +333,10 @@ function createDefaultRefusalRecorder(config: CompanyOsRemoteMcpConfig): RecordR
     principalCompanyId: config.principalCompanyId,
     defaultCompanyId: config.companyId,
     actor: config.actor,
-    approvalMode: "bound",
+    // The bridge writes this receipt itself; no tool call and no model input
+    // reach this client. Bound mode would demand a human approval for every
+    // refusal receipt, so none could ever be recorded.
+    approvalMode: "strict",
   });
   return async (observation) => {
     await client.recordRemoteMcpRefusal(observation);
