@@ -21,7 +21,7 @@ export type CliErrorKind =
 export type ExitCodeContract = { kind: CliErrorKind; code: number; retryable: boolean; meaning: string };
 
 export const EXIT_CODES: readonly ExitCodeContract[] = [
-  { kind: "error", code: 1, retryable: false, meaning: "Unexpected failure; read the message." },
+  { kind: "error", code: 1, retryable: false, meaning: "Unexpected failure, including a host defect (HTTP 500); read the message." },
   { kind: "usage", code: 2, retryable: false, meaning: "Bad command, flag, or argument (also HTTP 400/422 input refusals)." },
   { kind: "auth_required", code: 3, retryable: false, meaning: "Not signed in, or the session expired or was revoked (HTTP 401)." },
   { kind: "confirmation_required", code: 4, retryable: false, meaning: "A mutating command ran without --confirm in strict mode." },
@@ -29,7 +29,7 @@ export const EXIT_CODES: readonly ExitCodeContract[] = [
   { kind: "not_found", code: 6, retryable: false, meaning: "The named company, task, run, approval, or receipt does not exist (HTTP 404)." },
   { kind: "conflict", code: 7, retryable: false, meaning: "Idempotency-key reuse or stale state (HTTP 409/412)." },
   { kind: "policy_denied", code: 8, retryable: false, meaning: "Principal, Gate, spend, or policy refusal (HTTP 403)." },
-  { kind: "unavailable", code: 9, retryable: true, meaning: "Host unreachable, timed out, rate limited, or 5xx; safe to retry." },
+  { kind: "unavailable", code: 9, retryable: true, meaning: "Host unreachable, timed out, rate limited, or 502/503/504; safe to retry." },
   { kind: "check_failed", code: 10, retryable: false, meaning: "doctor or verify ran and found a failing check or drift." },
 ];
 
@@ -76,7 +76,9 @@ function apiKind(status: number): CliErrorKind {
   if (status === 404) return "not_found";
   if (status === 409 || status === 412) return "conflict";
   if (status === 400 || status === 422) return "usage";
-  if (status === 408 || status === 429 || status >= 500) return "unavailable";
+  // A plain 500 is a host defect (for example a missing database grant):
+  // retrying cannot fix it, so it is not "unavailable".
+  if (status === 408 || status === 429 || (status >= 502 && status <= 504)) return "unavailable";
   return "error";
 }
 
