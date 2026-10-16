@@ -5052,7 +5052,7 @@ mod telemetry_contract_tests {
     use super::{
         agent_loop_failure_class, build_visible_tool_lines, offload_large_tool_output,
         provider_turn_max_attempts, remember_exchange, stable_tool_call_identity,
-        tool_output_preview, worker_loop_guard, EnhancedPersonalAgent,
+        tool_output_preview, worker_loop_guard, EnhancedPersonalAgent, WorkerNudges,
     };
 
     #[test]
