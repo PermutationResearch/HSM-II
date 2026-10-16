@@ -6,7 +6,7 @@
  *
  * Runtime telemetry is emitted strictly as `{ type: "runtime", payload }` NDJSON lines, where
  * `payload` matches **CompletionEvent** (see `src/runtime_control.rs` and
- * `services/claude-harness/src/types.ts` — same contract as the TypeScript Claude harness).
+ * the retired TypeScript Claude harness `types.ts`).
  * Only genuine model stream events are sent as Claude SDK-compatible `{ type: "stream_event", event }`.
  *
  * **Primary execution path** for “do work in the repo / company” turns: **`execute-worker`** on

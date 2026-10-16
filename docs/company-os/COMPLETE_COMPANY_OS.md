@@ -55,7 +55,6 @@ Default profile:
 | Model | `openai/gpt-oss-120b:free` | Canonical OpenRouter-free chat/worker model |
 | Execution backend | `hsm_native_worker` | HSM-II native execution path |
 | Worker backend | `hsm_native_worker` | HSM-II native ReAct worker |
-| Claude/Ax harness | off | Enable explicitly with `HSM_CLAUDE_HARNESS=1` |
 | Executor/RLM | off | Enable explicitly with `HSM_EXECUTOR=1` and `HSM_CONSOLE_CODE_AGENT=rlm_repl` |
 | OpenRouter | on | Uses `OPENROUTER_API_KEY`; missing credentials degrade visibly |
 | OpenCode escalation | off | Enable explicitly with `HSM_OPENCODE_ESCALATION=1` |

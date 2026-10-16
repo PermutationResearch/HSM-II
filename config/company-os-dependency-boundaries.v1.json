@@ -105,11 +105,6 @@
       "reason": "launcher compatibility branches await operation-level migration; reviewed 2026-10-08: map execs its Node read adapter, operator verbs forward to the operator CLI, and run pause/resume forward without building the Rust runtime"
     },
     {
-      "path": "scripts/company-os-meta-harness-ax.sh",
-      "sha256": "3f1a1cc62cd2bd969420845f859ecc2c0616713c4b4199cf31e407c74b85d343",
-      "reason": "legacy evaluation adapter remains isolated from Company execution"
-    },
-    {
       "path": "scripts/company-os-meta-harness-ideal.sh",
       "sha256": "0675abb0d19cc280488e523dce7e04239d4ed9c585ff1078c9281eda7a5266e8",
       "reason": "deprecated alias remains frozen until its callers disappear"

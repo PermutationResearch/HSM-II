@@ -19,7 +19,6 @@ const INSERT_RE = /INSERT\s+INTO\s+agent_runs\b/gi;
 const CANONICAL_ADMISSIONS = new Set([
   "src/company_os/agent_runs.rs",
   "src/company_os/http_worker.rs",
-  "src/company_os/execution_controller.rs",
   "src/company_os/http_api/auto_dispatch.rs",
   "src/company_os/external_adapter.rs",
   "src/company_os/prompt_receipts.rs",

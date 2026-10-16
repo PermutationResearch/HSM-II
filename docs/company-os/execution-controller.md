@@ -1,6 +1,6 @@
 # Execution controller (google/ax adoption)
 
-HSM-II implements a subset of [google/ax](https://github.com/google/ax) (Agent Executor) as **Company OS execution substrate** — durable seq-based logs, fork, single controller routing, and trace UI. This is separate from [@ax-llm/ax](https://github.com/ax-llm/ax) (typed signatures / GEPA); see [`ax-harness-evolution-stack.md`](./ax-harness-evolution-stack.md).
+HSM-II implements a subset of [google/ax](https://github.com/google/ax) (Agent Executor) as **Company OS execution substrate** — durable seq-based logs, fork, single controller routing, and trace UI.
 
 ## API
 
@@ -19,16 +19,8 @@ HSM-II implements a subset of [google/ax](https://github.com/google/ax) (Agent E
 |-----------|----------|
 | `hsm_native_worker` | HSM-owned ReAct agent loop (`POST …/execute-worker`, `backend=hsm_native_worker`) — thin chat / meta / Ralph. `native_hermes` is a legacy input alias. |
 | `rlm_repl` (default substantive) | Executor TypeScript REPL + `…/rlm-tools` host bridge — tool results in variables, not inlined ReAct |
-| `claude_harness` / `ax_harness` | Refused with `410 Gone` — legacy harness execution is isolated from Company task settlement |
+| `claude_harness` / `ax_harness` | Refused with `410 Gone`. The sidecar is deleted; a one-shot startup reaper fails any run a previous release left `running` |
 | `remote_daemon` | **Retired.** Refused with `410 Gone`, code `remote_daemon_execution_retired`, plus a durable `dispatch_refused` receipt. Daemons (`hsm_daemon`) are presence-only — register/heartbeat for the Runtime Dashboard; work runs through the governed execute-worker or external-adapter path |
-
-## Harness mirror
-
-`claude-harness` appends each `CompletionEvent` when `HSM_COMPANY_OS_URL` is set:
-
-```bash
-export HSM_COMPANY_OS_URL=http://127.0.0.1:3847
-```
 
 ## UI
 

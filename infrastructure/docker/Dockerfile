@@ -73,7 +73,6 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY native ./native
 COPY research ./research
-COPY external_integrations/hermes/hermes-bridge ./external_integrations/hermes/hermes-bridge
 COPY src ./src
 
 # `sqlx::migrate!("../../migrations")` embeds every migration into the binary at

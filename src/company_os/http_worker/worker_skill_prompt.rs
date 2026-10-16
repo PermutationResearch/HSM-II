@@ -238,7 +238,7 @@ pub(crate) fn company_os_retrieved_content_policy_markdown() -> &'static str {
 }
 
 /// Ask-first policy + optional structured elicitation JSON (matches `services/executor` +
-/// `services/claude-harness` `waiting_for_interaction` contract).
+/// retired Claude harness `waiting_for_interaction` contract).
 /// Injected into Company OS **agent-chat** and **execute-worker** prompts.
 pub(crate) fn company_os_clarification_policy_markdown() -> &'static str {
     "## Underspecification and operator input\n\n\

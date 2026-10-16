@@ -260,7 +260,7 @@ sequenceDiagram
 | Reusable runtime kernel | `crates/hsm-agent-core/`, `crates/hsm-agent-runtime/`, `crates/hsm-agent-context/`, `crates/hsm-agent-tools/`, `crates/hsm-agent-transport/`, `crates/hsm-agent-provider-http/`, `crates/hsm-agent-adapters/` |
 | API and core contracts | `crates/company-os-api/`, `crates/company-os-core/`, `crates/hsm-api-contract/` |
 | Persistence | `migrations/`, `src/company_os/*store*`, `src/object_storage.rs`, `src/company_os/workspace_*`, `src/company_os/vcs_*` |
-| External services | `services/company-os-mcp-server/`, `services/company-os-gateway-transports/`, `services/executor/`, `services/agent-chat-harness/`, `services/claude-harness/`, `services/company-os-attune/` |
+| External services | `services/company-os-mcp-server/`, `services/company-os-gateway-transports/`, `services/executor/`, `services/company-os-attune/` |
 | SDK and schemas | `company-os-sdk/`, `schemas/` |
 | Native bridge | `native/company_os_native/` |
 | Evaluation and research | `src/eval/`, `src/harness/`, `src/bin/hsm_eval.rs`, `src/bin/hsm_meta_harness.rs`, `research/hsm-research/`, `scripts/meta-harness/` |

@@ -14,8 +14,6 @@ from governed OMP/Pi launches.
 | Surface | Default history location | Identity |
 |---|---|---|
 | Pi Durable sketch | `~/.hsmii/company-os/pi-durable/sessions/<session>/companyos.sqlite` | Explicit `COMPANYOS_SESSION`, otherwise hash of common Git directory or non-Git working directory |
-| Claude harness | `~/.hsmii/company-os/claude-harness/sessions/<task>.json` | Existing task key |
-| AgentChat harness | `~/.hsmii/company-os/agent-chat-harness/sessions/<run>.json` | Existing run key |
 | Governed Pi broker | `~/.hsmii/company-os/runs/<company>/<run>/pi/launch-<unique>/session.jsonl` | Grant-bound company/run plus a distinct launch attempt |
 | Governed OMP broker | `~/.hsmii/company-os/sessions/<company>/omp/<workspace-hash>/sessions/`, linked from `runs/<company>/<run>/omp/launch-<unique>/sessions` | One store per company, provider and workspace; each launch keeps its own provenance; provider owns session filenames |
 | Governed Codex broker | `~/.hsmii/company-os/sessions/<company>/codex/<workspace-hash>/{sessions,archived_sessions}/`, linked from each launch directory | Same store rule; provider owns rollout IDs |
@@ -69,9 +67,7 @@ and any JSON sessions in the old checkout-local defaults. When a requested sessi
 exists only in that old location, access fails with recovery guidance. Stop the
 harness, copy missing files to the new directory without overwriting destinations,
 and verify them through the session endpoint before removing the old checkout.
-An explicit `HSM_CLAUDE_HARNESS_SESSION_DIR` or
-`HSM_AGENT_CHAT_HARNESS_SESSION_DIR` override preserves its prior semantics, including
-relative paths. Put production overrides outside disposable directories.
+Put production overrides outside disposable directories.
 
 The Pi Durable sketch provides `--storage-info` and `--import-storage PATH`.
 SQLite import includes committed WAL data, retains the source and sidecars, and
@@ -123,10 +119,6 @@ claim to reproduce provider-private transcript or cache files.
 
 ```sh
 node --test services/companyos-durable/*.test.mjs
-npm --prefix services/claude-harness test
-npm --prefix services/agent-chat-harness test
-npm --prefix services/claude-harness run typecheck
-npm --prefix services/agent-chat-harness run typecheck
 bash scripts/company-os-provider-history.test.sh
 bash scripts/company-os-provider-broker.test.sh
 ```

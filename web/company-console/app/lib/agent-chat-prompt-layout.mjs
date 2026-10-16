@@ -70,16 +70,3 @@ export function layoutTurnMessages({ system, summary, history, turnContext }) {
   }
   return messages;
 }
-
-/**
- * Number of oldest notes to fold into the compacted summary, rounded down to
- * a whole `block` so the fold boundary, and with it the summary and verbatim
- * window, only moves every `block` notes instead of on every turn.
- * @param {number} total notes in the thread
- * @param {number} keepRecent minimum notes kept verbatim
- * @param {number} block fold granularity
- */
-export function alignedFoldCount(total, keepRecent, block) {
-  const foldable = Math.max(0, total - keepRecent);
-  return Math.floor(foldable / block) * block;
-}

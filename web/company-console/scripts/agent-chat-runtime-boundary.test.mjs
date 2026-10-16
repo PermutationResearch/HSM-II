@@ -95,13 +95,12 @@ test("Console and ops model utilities enter RuntimeSession", async () => {
 });
 
 test("Console execution fallbacks cannot bypass Company OS", async () => {
-  const [canonicalDispatch, profileServer, chatServer, skillRoute, controller, claudeHarnessServer] = await Promise.all([
+  const [canonicalDispatch, profileServer, chatServer, skillRoute, controller] = await Promise.all([
     source("app/lib/canonical-worker-dispatch.ts"),
     source("app/lib/execution-profiles-server.ts"),
     source("app/lib/agent-chat-server.ts"),
     source("app/api/skill-run/route.ts"),
     source("../../src/company_os/execution_controller.rs"),
-    source("../../services/claude-harness/src/server.ts"),
   ]);
 
   await assert.rejects(
@@ -111,8 +110,11 @@ test("Console execution fallbacks cannot bypass Company OS", async () => {
   );
   assert.doesNotMatch(canonicalDispatch, /agent-chat-company-harness|harnessCompleted|runExtractedCompanyHarnessTurn/);
   assert.doesNotMatch(chatServer, /handleCanonicalHarness|finalizeCanonicalHarnessSuccess/);
-  assert.doesNotMatch(claudeHarnessServer, /runCompanyTask|company_runner/);
-  assert.match(claudeHarnessServer, /resolveHarnessDriver\(runReq\.driver, process\.env\)/);
+  await assert.rejects(
+    source("../../services/claude-harness/src/server.ts"),
+    { code: "ENOENT" },
+    "the Claude/Ax harness sidecar is deleted",
+  );
   assert.doesNotMatch(canonicalDispatch, /canonicalRunPreferred/, "no harness-preference switch remains");
   assert.doesNotMatch(profileServer, /harnessHealthy|canonicalRunPreferred/, "profile dispatch has no harness inputs");
   assert.match(canonicalDispatch, /companyOsServerFetch\(`\$\{UPSTREAM\}\/api\/company\/health`/);
