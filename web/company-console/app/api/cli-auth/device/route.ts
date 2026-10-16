@@ -26,7 +26,14 @@ export async function POST(req: Request) {
     if (isStringValue(body.company) && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(body.company)) {
       verification.searchParams.set("company", body.company);
     }
-    return Response.json({ ...result.body, verification_uri: verification.toString() }, { headers: { "cache-control": "no-store" } });
+    // RFC 8628 §3.3.1: the complete URI carries the user code so the page opens with it filled in.
+    const complete = new URL(verification);
+    if (isStringValue(result.body.user_code)) complete.searchParams.set("user_code", result.body.user_code);
+    return Response.json({
+      ...result.body,
+      verification_uri: verification.toString(),
+      verification_uri_complete: complete.toString(),
+    }, { headers: { "cache-control": "no-store" } });
   } catch {
     return Response.json({
       state: "S-UNKNOWN",
