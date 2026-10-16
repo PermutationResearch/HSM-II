@@ -762,6 +762,9 @@ pub struct EnhancedPersonalAgent {
     /// SFT capture handle — set by Company OS dispatch before `handle_message`; `None` in
     /// interactive sessions. When set, every Agent Loop turn is recorded to `sft_traces.jsonl`.
     pub sft_capture: Option<crate::sft::SftCapture>,
+    /// Turn cap set by Company OS dispatch from the run's worker lane. `None`
+    /// (interactive sessions) falls back to `HSM_HERMES_MAX_TURNS`, then 10.
+    max_tool_turns: Option<usize>,
 
     // ── Honcho cross-session user inference ───────────────────────────────────
     /// Shared HybridMemory used exclusively by the Honcho inference worker.
@@ -1062,11 +1065,19 @@ impl EnhancedPersonalAgent {
             prompt_router,
             hermes_enabled,
             sft_capture: None,
+            max_tool_turns: None,
             honcho_memory,
             honcho_turn_count: 0,
             skill_md_catalog,
             last_skill_md_reload: Instant::now(),
         })
+    }
+
+    /// Cap the native tool loop at `turns` for this agent's runs. Company OS
+    /// dispatch sets it from the worker lane, so the ambient
+    /// `HSM_HERMES_MAX_TURNS` cannot lengthen a lane's runs.
+    pub fn cap_tool_turns(&mut self, turns: usize) {
+        self.max_tool_turns = Some(turns);
     }
 
     /// Bind this agent to the model selected at Company OS admission.
@@ -2591,10 +2602,12 @@ impl EnhancedPersonalAgent {
         // Native multi-turn tool loop (OpenRouter/Qwen + tool_registry). Every
         // turn runs here, under the governed ToolRegistry; there is no
         // external-daemon path.
-        let max_turns: usize = std::env::var("HSM_HERMES_MAX_TURNS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(10);
+        let max_turns: usize = self.max_tool_turns.unwrap_or_else(|| {
+            std::env::var("HSM_HERMES_MAX_TURNS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(10)
+        });
 
         info!("Agent Loop: {}", crate::text_boundary::prefix(&task, 80));
         context.skills_accessed.push("hermes_agentic".to_string());

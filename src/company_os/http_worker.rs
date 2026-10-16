@@ -350,6 +350,19 @@ mod shared_package_merge_tests {
 #[cfg(test)]
 type PrivateRecoveryTestAgent = EnhancedPersonalAgent;
 
+/// Cap the native tool loop at the run's worker-lane turn limit. The ambient
+/// `HSM_HERMES_MAX_TURNS` can tune a run only within its lane's ceiling.
+fn apply_worker_lane_turn_cap(
+    agent: &mut EnhancedPersonalAgent,
+    lane: super::worker_lane::WorkerLane,
+) {
+    let env_turns = std::env::var("HSM_HERMES_MAX_TURNS").ok();
+    agent.cap_tool_turns(super::worker_lane::native_loop_max_turns(
+        lane,
+        env_turns.as_deref(),
+    ));
+}
+
 const NATIVE_WORKER_ACTIVE_RUN_SQL: &str = r#"SELECT id,
               meta->>'dispatch_generation',
               meta->>'execution_backend',
@@ -6860,6 +6873,7 @@ async fn execute_worker_inner_for_surface_timed(
                     let (iter_status, iter_tool_calls, iter_log, iter_reply) = match init_result {
                         Ok(mut agent) => {
                             agent.sft_capture = sft_cap_manual.clone();
+                            apply_worker_lane_turn_cap(&mut agent, worker_lane_bg);
                             if let Some(allowed_tools) = child_native_tools_bg.as_ref() {
                                 agent.tool_registry.set_permissions(
                                 crate::tools::tool_permissions::ToolPermissionContext::allow_only(
