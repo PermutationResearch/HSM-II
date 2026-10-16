@@ -399,12 +399,15 @@ cmd_prune_report() {
     printf '| Target | Size | Last build | Tagged | Owner | Verdict |\n|---|---|---|---|---|---|\n'
     for d in ${candidates[@]+"${candidates[@]}"}; do
       local last idle owner verdict size tagged wt branch
+      # make-room may evict a target while the report runs; report what is left.
+      [[ -d "${d}" ]] || continue
       last="$(last_build "${d}")"
       if [[ -n "${last}" ]]; then idle=$((t - last)); else idle=999999999; fi
       tagged=no
       [[ -f "${d}/CACHEDIR.TAG" ]] && tagged=yes
       size="-"
-      if [[ "${sizes}" == true ]]; then size="$(du -sh "${d}" 2>/dev/null | awk '{print $1}')"; fi
+      if [[ "${sizes}" == true ]]; then size="$( (du -sh "${d}" 2>/dev/null || true) | awk '{print $1}')"; fi
+      [[ -n "${size}" ]] || size="?"
       owner="none on record"
       verdict=review
       case "${d}" in

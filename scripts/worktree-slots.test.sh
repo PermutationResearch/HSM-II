@@ -142,4 +142,11 @@ printf '%s\n' "${report}" | grep -q "fresh-target\` .* \*\*keep\*\*" || fail "fr
 printf '%s\n' "${report}" | grep -q not-a-target && fail "a plain dir was reported as a target"
 [[ -d "${CACHE}/old-target/debug/deps" ]] || fail "prune-report deleted something"
 
+# 10. --sizes survives a target du cannot fully read (or one evicted mid-report).
+mkdir -p "${CACHE}/old-target/locked"
+chmod 000 "${CACHE}/old-target/locked"
+report="$(HSM_SLOT_CACHE_ROOT="${CACHE}" slots prune-report --sizes)" || fail "prune-report --sizes stopped on an unreadable target"
+chmod 755 "${CACHE}/old-target/locked"
+printf '%s\n' "${report}" | grep -q "fresh-target" || fail "prune-report --sizes dropped later rows"
+
 printf 'worktree-slots contract: ok\n'
