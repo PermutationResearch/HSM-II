@@ -7604,6 +7604,23 @@ mod tests {
     async fn a_mentioned_bot_alone_gets_the_turn_and_the_reply_says_if_it_will_run(pool: PgPool) {
         let company_id = company(&pool).await;
         let alice = group_edit_principal(&pool, company_id, "alice", "worker").await;
+        // A group turn assigns a task to each addressed bot, so its sender needs
+        // the assignments scope as well as tasks (owners and admins are exempt).
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               SELECT $1,'delegation-root','alice',$2,now()+interval '1 hour',
+                      'company_agent',g.id,'company_agent',a.id
+               FROM company_agents g, company_agents a
+               WHERE g.company_id=$1 AND g.name='delegation-root'
+                 AND a.company_id=$1 AND a.name='alice'"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_ASSIGNMENTS)
+        .execute(&pool)
+        .await
+        .expect("assignment delegation");
         let group = ensure_channel(
             &pool,
             company_id,

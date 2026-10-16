@@ -2909,7 +2909,9 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
-    async fn verified_predecessor_accepts_change_but_not_other_validity_edits(pool: PgPool) {
+    async fn verified_predecessor_holds_a_change_for_review_and_refuses_other_validity_edits(
+        pool: PgPool,
+    ) {
         let company_id = admission_test_company(&pool, "memory-supersession-verified").await;
         let first = write_memory(
             &pool,
@@ -2943,12 +2945,19 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
             "validity of a verified row cannot change outside supersession"
         );
 
+        // A change to a reviewed (memory_revs-committed) memory does not
+        // self-commit: admission holds it for evidence review, and the
+        // predecessor keeps its validity until a reviewer settles it.
         let effective_at = at("2026-10-01T00:00:00Z");
         let mut change = governed_entity_request(company_id, "Bob owns billing");
         change.supersession = Some(SupersessionIntent::Change { effective_at });
-        write_memory(&pool, change)
+        let held = write_memory(&pool, change)
             .await
-            .expect("a change may narrow a verified predecessor's validity");
+            .expect_err("a change to a verified predecessor waits for evidence review");
+        assert!(
+            held.to_string().contains("evidence_review_required"),
+            "{held}"
+        );
         let valid_to: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
             "SELECT valid_to FROM company_memory_entries WHERE company_id=$1 AND id=$2",
         )
@@ -2957,7 +2966,15 @@ writer_model=\"unrecorded\" source=\"test\" run=\"unrecorded\" title=\"first\">>
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(valid_to, Some(effective_at));
+        assert_eq!(valid_to, None, "the verified predecessor stays valid");
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_quarantine WHERE company_id=$1 AND review_state='pending'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending, 1, "the change survives as a pending candidate");
     }
 
     /// The structured-opposition arm must not disturb the two decisions that
