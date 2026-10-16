@@ -1,10 +1,7 @@
 import type { Metadata } from "next";
 import { GeistMono } from "geist/font/mono";
+import { GeistSans } from "geist/font/sans";
 import "@fontsource/instrument-serif/400.css";
-import "@fontsource/inter/400.css";
-import "@fontsource/inter/500.css";
-import "@fontsource/inter/600.css";
-import "@fontsource/inter/700.css";
 import "@xyflow/react/dist/style.css";
 import { Providers } from "./providers";
 import "./globals.css";
@@ -38,19 +35,19 @@ const suppressWalletExtensionNoise = `
 `;
 
 /**
- * Editorial typography (dench-inspired):
- * - Serif: Instrument Serif — page titles, display headings, large numerals.
- * - Sans:  Inter — body, UI, controls.
- * - Mono:  Geist Mono — ALL CAPS labels, data, IDs.
- * All three are self-hosted via npm (@fontsource/* + geist) — there is NO
- * build-time or runtime Google Fonts egress (honors the prior local-only policy).
+ * Typography (Company OS, Marina-led):
+ * - Sans:  Geist Sans — all UI, body, controls, page titles.
+ * - Mono:  Geist Mono — KPIs, numbers, IDs, code.
+ * - Serif: Instrument Serif — kept only for the few display headings that use it.
+ * All are self-hosted via npm (geist + @fontsource) — there is NO build-time or
+ * runtime Google Fonts egress (honors the prior local-only policy).
  * Family CSS vars (--font-sans/-serif/-mono) are defined in app/globals.css;
- * Geist Mono's --font-geist-mono is provided by the GeistMono.variable class below.
+ * --font-geist-sans/--font-geist-mono come from the GeistSans/GeistMono.variable classes below.
  * Company OS + console: `/api/company` & `/api/console` → proxies to `HSM_CONSOLE_URL`.
  */
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={GeistMono.variable}>
+    <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`}>
       <body className="min-h-screen font-sans antialiased">
         {process.env.NODE_ENV === "development" ? (
           <script dangerouslySetInnerHTML={{ __html: suppressWalletExtensionNoise }} />
