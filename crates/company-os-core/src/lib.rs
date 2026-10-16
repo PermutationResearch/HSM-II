@@ -36,6 +36,7 @@ pub mod memory_consolidation;
 pub mod migration_provenance;
 pub mod pack;
 pub mod run_advisor;
+pub mod run_failure;
 pub mod run_launch;
 pub mod runtime_policy;
 pub mod step_policy;
