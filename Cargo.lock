@@ -1055,6 +1055,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-vcs-merge"
+version = "0.1.0"
+dependencies = [
+ "similar",
+]
+
+[[package]]
 name = "company-os-world"
 version = "0.1.0"
 dependencies = [
