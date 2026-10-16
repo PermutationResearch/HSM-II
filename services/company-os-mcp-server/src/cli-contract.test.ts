@@ -85,6 +85,13 @@ test("every failure kind has a distinct, documented exit code", () => {
   assert.equal(kinds(new CompanyOsMcpApiError(422, "no", {})), "usage");
   assert.equal(kinds(new CompanyOsMcpApiError(429, "no", {})), "unavailable");
   assert.equal(kinds(new CompanyOsMcpApiError(503, "no", {})), "unavailable");
+  assert.equal(kinds(new CompanyOsMcpApiError(502, "no", {})), "unavailable");
+  assert.equal(kinds(new CompanyOsMcpApiError(504, "no", {})), "unavailable");
+  assert.equal(
+    kinds(new CompanyOsMcpApiError(500, "operator doctor: permission denied for table company_active_model", {})),
+    "error",
+    "a host 500 is a defect, not a retryable outage",
+  );
   assert.equal(kinds(new TypeError("fetch failed")), "unavailable");
   assert.equal(kinds(Object.assign(new Error("timeout"), { name: "TimeoutError" })), "unavailable");
   assert.equal(kinds(new Error("Not logged in. Run `companyos login` first.")), "auth_required");

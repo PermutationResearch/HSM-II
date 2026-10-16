@@ -6,6 +6,9 @@
 #   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
 #
 # HSM_PUSH_BASE overrides the comparison base (default origin/main).
+# HSM_PUSH_COMMIT checks another commit than HEAD (the pre-push hook sets it to
+# each pushed commit); that commit's own checks then run in a temporary
+# worktree of it, because every check below reads the working tree.
 
 run_rust=0
 for argument do
@@ -17,6 +20,47 @@ done
 
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
+
+target=${HSM_PUSH_COMMIT:-HEAD}
+target_sha=$(git rev-parse --verify --quiet "$target^{commit}") || {
+  printf 'check-before-push: %s is not a commit\n' "$target" >&2
+  exit 2
+}
+if [ "$target_sha" != "$(git rev-parse --verify --quiet 'HEAD^{commit}')" ]; then
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/hsm-push-check.XXXXXX") || exit 1
+  tree="$scratch/tree"
+  links=
+  cleanup() {
+    for link in $links; do rm -f "$link"; done
+    git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1
+    rm -rf "$scratch"
+  }
+  trap cleanup EXIT
+  trap 'exit 130' INT TERM
+  printf 'check-before-push: %s is not checked out here; checking it in a temporary worktree\n' \
+    "$target_sha"
+  git worktree add --quiet --detach "$tree" "$target_sha" || exit 1
+  if [ ! -f "$tree/scripts/check-before-push.sh" ]; then
+    # Same policy as scripts/hooks/git-hook-dispatch.sh for a branch cut
+    # before the local check gate.
+    printf '%s\n' \
+      "check-before-push: $target_sha predates the local check gate, so its push checks are skipped." \
+      'check-before-push: Merge origin/main into it to get them. Do not use --no-verify.' >&2
+    exit 0
+  fi
+  # Typechecks need installed packages, which a fresh worktree lacks. Borrow
+  # this checkout's, one package at a time.
+  for package_dir in web/company-console/ services/*/; do
+    package=${package_dir%/}
+    if [ -d "$root/$package/node_modules" ] && [ -d "$tree/$package" ] &&
+      [ ! -e "$tree/$package/node_modules" ]; then
+      ln -s "$root/$package/node_modules" "$tree/$package/node_modules" &&
+        links="$links $tree/$package/node_modules"
+    fi
+  done
+  (cd "$tree" && HSM_PUSH_COMMIT='' sh scripts/check-before-push.sh "$@")
+  exit $?
+fi
 
 base_ref=${HSM_PUSH_BASE:-origin/main}
 base=$(git merge-base HEAD "$base_ref") || {

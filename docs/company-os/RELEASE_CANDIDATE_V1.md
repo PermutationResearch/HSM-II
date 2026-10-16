@@ -68,12 +68,15 @@ gate the script executes; "started" never counts as "usable".
 | Mutation-auth inventory passes with zero unexplained findings | `Mutation-auth inventory` (`node scripts/company-os-mutation-auth-inventory.mjs --summary --check`) | every mutation route carries central or handler-owned admission, or a reviewed classification in `config/company-os-mutation-auth-classifications.json`; lock-taking routes are registered handler-owned so the central guard cannot deadlock against them |
 | TypeScript, lint, dependency boundaries green | `Console TypeScript`, `Console lint`, `Dependency boundaries` | no broad ignores; a frozen wrapper that changes needs a reviewed migration |
 | API and Console readiness and smoke pass | `Company OS status`, `AgentChat endpoint gate`, `Workspace browser smoke` | health plus a real governed turn plus a rendered workspace, all authenticated the way a customer would be |
-| Tenant-crossing and recovery tests pass | `bash scripts/company-os-sacred-loops.sh` against an isolated test database (see below) | the Postgres-backed proof suite; never against the operating database |
+| Tenant-crossing and recovery tests pass | `Sacred loops` (`scripts/company-os-sacred-loops-release-gate.sh`, which delegates to `scripts/company-os-release-lane-proof.sh`) | the Postgres-backed proof suite on the isolated five-role release lane; the gate refuses a lane that resolves to any database the run already names, so never the operating database |
 | Ten-case Velora lighthouse has independent evidence | `Velora lighthouse evidence` (`node scripts/gestion-velora-lighthouse.mjs --results …`) | operator-collected result records for all three arms; the tool never infers a missing measurement |
 | Fixed-budget eval matrix | `Fixed-budget eval release matrix` | candidate and baseline `hsm.eval_release_matrix.v1` artifacts |
 
-Evidence-only gates (lighthouse, eval matrix) fail when no evidence is
-supplied. That is deliberate: a missing measurement is not a skip.
+Evidence-only gates (lighthouse, eval matrix, sacred loops) fail when no
+evidence is supplied. That is deliberate: a missing measurement is not a skip.
+For the `Sacred loops` row, run the market-readiness script with
+`HSM_RELEASE_LANE_RUN=1` and the five `HSM_RELEASE_LANE_*_PASSWORD_URLENCODED`
+inputs for a lane provisioned by `scripts/company-os-release-lane-provision.sh`.
 
 ### Running the tenant and recovery proof suite
 
