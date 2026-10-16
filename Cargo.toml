@@ -39,6 +39,7 @@ members = [
     "crates/hsm-api-contract",
     "crates/hsm-core",
     "crates/hsm-hashline",
+    "crates/hsm-lsp-bridge",
     "crates/hsm-extension-sdk",
     "crates/hsm-extension-wasi-runtime",
     "crates/hsm-session-mux",
@@ -92,6 +93,9 @@ hsm-core = { path = "crates/hsm-core" }
 hsm-extension-sdk = { path = "crates/hsm-extension-sdk" }
 hsm-extension-wasi-runtime = { path = "crates/hsm-extension-wasi-runtime", optional = true }
 hsm-hashline = { path = "crates/hsm-hashline" }
+# Read-only LSP JSON-RPC client behind lsp_bridge_request (references,
+# definition, rename_preview).
+hsm-lsp-bridge = { path = "crates/hsm-lsp-bridge" }
 
 # Async Runtime
 tokio = { version = "1.36", features = ["full", "rt-multi-thread"] }

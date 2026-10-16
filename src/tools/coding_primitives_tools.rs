@@ -5,7 +5,8 @@ use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use tokio::process::Child;
 
 use super::{Tool, ToolOutput};
@@ -152,6 +153,36 @@ fn process_table() -> &'static Mutex<HashMap<String, Child>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+type SharedLspSession = Arc<tokio::sync::Mutex<hsm_lsp_bridge::LspSession>>;
+
+/// JSON-RPC clients for running language servers, keyed like the process
+/// table. The session owns the server's stdin/stdout; the `Child` stays in
+/// the process table for status/stop.
+fn lsp_session_table() -> &'static Mutex<HashMap<String, SharedLspSession>> {
+    static TABLE: OnceLock<Mutex<HashMap<String, SharedLspSession>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lsp_session(id: &str) -> Option<SharedLspSession> {
+    lsp_session_table()
+        .lock()
+        .ok()
+        .and_then(|table| table.get(id).cloned())
+}
+
+fn forget_lsp_session(id: &str) {
+    if let Ok(mut table) = lsp_session_table().lock() {
+        table.remove(id);
+    }
+}
+
+/// What a managed process's stdout is wired to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManagedStdio {
+    Discard,
+    LspJsonRpc,
+}
+
 fn env_bridge_command(prefix: &str, name: &str) -> Option<(String, Vec<String>)> {
     let key = format!(
         "HSM_{}_{}_COMMAND",
@@ -240,6 +271,7 @@ async fn start_managed_process(
     args: &[String],
     workspace: &Path,
     kind: &str,
+    stdio: ManagedStdio,
 ) -> ToolOutput {
     if process_table()
         .lock()
@@ -252,13 +284,17 @@ async fn start_managed_process(
     let resolved_program = resolve_process_program(program, workspace);
     let mut cmd = tokio::process::Command::new(&resolved_program);
     crate::tools::subprocess_env::apply_minimal_env_tokio(&mut cmd);
+    let stdout = match stdio {
+        ManagedStdio::Discard => Stdio::null(),
+        ManagedStdio::LspJsonRpc => Stdio::piped(),
+    };
     cmd.args(args)
         .current_dir(workspace)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(stdout)
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let child = match cmd.spawn() {
+    let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(err) => {
             return ToolOutput::error(format!(
@@ -267,6 +303,18 @@ async fn start_managed_process(
             ));
         }
     };
+    if stdio == ManagedStdio::LspJsonRpc {
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return ToolOutput::error(format!("{kind} process `{id}` has no stdio pipes"));
+        };
+        let session = match hsm_lsp_bridge::LspSession::new(stdin, stdout, workspace) {
+            Ok(session) => session,
+            Err(err) => return ToolOutput::error(format!("failed to attach LSP client: {err}")),
+        };
+        if let Ok(mut table) = lsp_session_table().lock() {
+            table.insert(id.clone(), Arc::new(tokio::sync::Mutex::new(session)));
+        }
+    }
     if let Ok(mut table) = process_table().lock() {
         table.insert(id.clone(), child);
     }
@@ -295,6 +343,7 @@ fn status_managed_process(id: &str, kind: &str) -> ToolOutput {
         Ok(Some(status)) => {
             let code = status.code();
             table.remove(id);
+            forget_lsp_session(id);
             ToolOutput::success(format!("{kind} process exited: {id}")).with_metadata(json!({
                 "processId": id,
                 "status": "exited",
@@ -308,6 +357,7 @@ fn status_managed_process(id: &str, kind: &str) -> ToolOutput {
 }
 
 async fn stop_managed_process(id: &str, kind: &str) -> ToolOutput {
+    forget_lsp_session(id);
     let child = match process_table().lock() {
         Ok(mut table) => table.remove(id),
         Err(_) => return ToolOutput::error("process table lock poisoned"),
@@ -320,6 +370,182 @@ async fn stop_managed_process(id: &str, kind: &str) -> ToolOutput {
         Ok(()) => ToolOutput::success(format!("{kind} process stopped: {id}"))
             .with_metadata(json!({"processId": id, "status": "stopped"})),
         Err(err) => ToolOutput::error(format!("failed to stop {kind} process `{id}`: {err}")),
+    }
+}
+
+const DEFAULT_LSP_TIMEOUT_MS: u64 = 30_000;
+const MIN_LSP_TIMEOUT_MS: u64 = 50;
+const MAX_LSP_TIMEOUT_MS: u64 = 120_000;
+
+fn lsp_failure(action: &str, kind: &str, message: String, session_stopped: bool) -> ToolOutput {
+    ToolOutput::error(message).with_metadata(json!({
+        "schema": crate::company_os::coding_primitives::LSP_BRIDGE_ERROR_SCHEMA,
+        "action": action,
+        "errorKind": kind,
+        "sessionStopped": session_stopped,
+    }))
+}
+
+fn u32_param(params: &Value, key: &str) -> Option<u32> {
+    params
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+/// Runs references, definition or rename_preview against the language server
+/// that `start` attached to `process_id`. Read-only: rename_preview returns
+/// the server's WorkspaceEdit and never applies it. A failure that leaves the
+/// JSON-RPC stream untrustworthy stops the server.
+async fn run_lsp_symbol_action(
+    params: &Value,
+    process_id: &str,
+    workspace: &str,
+    language: &str,
+    action: &str,
+    request: Value,
+) -> ToolOutput {
+    let Some(file) = string_param(params, "file") else {
+        return lsp_failure(
+            action,
+            "invalid_request",
+            "missing required file".into(),
+            false,
+        );
+    };
+    let (Some(line), Some(character)) = (u32_param(params, "line"), u32_param(params, "character"))
+    else {
+        return lsp_failure(
+            action,
+            "invalid_request",
+            "line and character are required 0-based integers".into(),
+            false,
+        );
+    };
+    let new_name = string_param(params, "new_name");
+    if action == "rename_preview" && new_name.is_none() {
+        return lsp_failure(
+            action,
+            "invalid_request",
+            "missing required new_name".into(),
+            false,
+        );
+    }
+    let include_declaration = params
+        .get("include_declaration")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let timeout = Duration::from_millis(
+        params
+            .get("timeout_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_LSP_TIMEOUT_MS)
+            .clamp(MIN_LSP_TIMEOUT_MS, MAX_LSP_TIMEOUT_MS),
+    );
+
+    let workspace_root = match resolve_bridge_workspace(workspace).and_then(|path| {
+        path.canonicalize()
+            .map_err(|err| format!("workspace {}: {err}", path.display()))
+    }) {
+        Ok(path) => path,
+        Err(err) => return lsp_failure(action, "path_refused", err, false),
+    };
+    let Some(session) = lsp_session(process_id) else {
+        return lsp_failure(
+            action,
+            "not_running",
+            format!("no language server is running for `{language}` in `{workspace}`; call action=start first"),
+            false,
+        );
+    };
+    let mut session = session.lock().await;
+    // The process table is keyed by the raw workspace string, so a later run
+    // with a different active workspace must not reuse a server rooted elsewhere.
+    if session.workspace_root() != workspace_root.as_path() {
+        return lsp_failure(
+            action,
+            "workspace_mismatch",
+            format!(
+                "the running `{language}` server is rooted at {}, not {}; stop and start it again",
+                session.workspace_root().display(),
+                workspace_root.display()
+            ),
+            false,
+        );
+    }
+    // Apply the tool-wide path policy (active thread workspace, sensitive-path
+    // denylist) before the session's own workspace-root confinement.
+    let file_path = Path::new(file);
+    let candidate = if file_path.is_absolute() {
+        file_path.to_path_buf()
+    } else {
+        session.workspace_root().join(file_path)
+    };
+    if let Err(err) = crate::harness::resolve_tool_fs_path(&candidate.to_string_lossy()) {
+        return lsp_failure(action, "path_refused", err, false);
+    }
+
+    let query = hsm_lsp_bridge::SymbolQuery {
+        file: file_path,
+        line,
+        character,
+    };
+    let outcome = match action {
+        "references" => session
+            .references(&query, include_declaration, timeout)
+            .await
+            .map(|set| {
+                let summary = format!(
+                    "{} reference(s) in the workspace; {} outside the workspace root omitted",
+                    set.locations.len(),
+                    set.filtered_outside_workspace
+                );
+                (summary, serde_json::to_value(set))
+            }),
+        "definition" => session.definition(&query, timeout).await.map(|set| {
+            let summary = format!("{} definition location(s)", set.locations.len());
+            (summary, serde_json::to_value(set))
+        }),
+        _ => session
+            .rename_preview(&query, new_name.unwrap_or_default(), timeout)
+            .await
+            .map(|preview| {
+                let summary = format!(
+                    "rename preview: {} edit(s) in {} file(s); not applied",
+                    preview.edit_count,
+                    preview.files.len()
+                );
+                (summary, serde_json::to_value(preview))
+            }),
+    };
+    let session_closed = session.is_closed();
+    let root_display = session.workspace_root().display().to_string();
+    drop(session);
+
+    match outcome {
+        Ok((summary, Ok(result))) => ToolOutput::success(summary).with_metadata(json!({
+            "schema": crate::company_os::coding_primitives::LSP_BRIDGE_RESULT_SCHEMA,
+            "action": action,
+            "language": language,
+            "workspaceRoot": root_display,
+            "file": file,
+            "position": {"line": line, "character": character},
+            "positionEncoding": "utf-16",
+            "result": result,
+            "request": request,
+        })),
+        Ok((_, Err(err))) => lsp_failure(
+            action,
+            "serialization",
+            format!("failed to encode LSP evidence: {err}"),
+            false,
+        ),
+        Err(err) => {
+            if session_closed {
+                stop_managed_process(process_id, "lsp").await;
+            }
+            lsp_failure(action, err.kind(), err.to_string(), session_closed)
+        }
     }
 }
 
@@ -391,7 +617,7 @@ impl Tool for LspBridgeRequestTool {
     }
 
     fn description(&self) -> &str {
-        "Create a typed LSP bridge request and manage live language-server processes with start/status/stop before code intelligence actions."
+        "Manage a live language server (start/status/stop), then ask it read-only symbol questions over LSP JSON-RPC: references, definition, and rename_preview (returns the proposed edits, never applies them). Positions are 0-based line/character; results are confined to the workspace root."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -400,8 +626,13 @@ impl Tool for LspBridgeRequestTool {
             "properties": {
                 "workspace": {"type": "string", "description": "Workspace root or logical workspace id."},
                 "language": {"type": "string", "description": "Language server family, such as rust, typescript, python."},
-                "action": {"type": "string", "description": "start, status, stop, diagnostics, hover, references, definition, rename_preview, or code_action."},
-                "file": {"type": "string", "description": "Optional file path for scoped LSP work."}
+                "action": {"type": "string", "description": "start, status, stop, references, definition, or rename_preview. diagnostics, hover, and code_action are planned and not implemented."},
+                "file": {"type": "string", "description": "File for references/definition/rename_preview, relative to the workspace root."},
+                "line": {"type": "integer", "minimum": 0, "description": "0-based line of the symbol."},
+                "character": {"type": "integer", "minimum": 0, "description": "0-based character of the symbol, in UTF-16 code units."},
+                "new_name": {"type": "string", "description": "Replacement name for rename_preview."},
+                "include_declaration": {"type": "boolean", "description": "references only; defaults to true."},
+                "timeout_ms": {"type": "integer", "minimum": 50, "maximum": 120000, "description": "Bound for the whole request; defaults to 30000."}
             },
             "required": ["workspace", "language", "action"]
         })
@@ -427,11 +658,29 @@ impl Tool for LspBridgeRequestTool {
                         "no known LSP command for language `{language}`"
                     ));
                 };
-                return start_managed_process(process_id, &program, &args, &workspace_path, "lsp")
-                    .await;
+                return start_managed_process(
+                    process_id,
+                    &program,
+                    &args,
+                    &workspace_path,
+                    "lsp",
+                    ManagedStdio::LspJsonRpc,
+                )
+                .await;
             }
             "status" => return status_managed_process(&process_id, "lsp"),
             "stop" => return stop_managed_process(&process_id, "lsp").await,
+            "references" | "definition" | "rename_preview" => {
+                return run_lsp_symbol_action(
+                    &params,
+                    &process_id,
+                    workspace,
+                    language,
+                    action,
+                    request,
+                )
+                .await;
+            }
             _ => {}
         }
         ToolOutput::success(format!("LSP {action} request prepared for {language}"))
@@ -493,8 +742,15 @@ impl Tool for DapBridgeRequestTool {
                         "no known DAP command for adapter `{adapter}`"
                     ));
                 };
-                return start_managed_process(process_id, &program, &args, &workspace_path, "dap")
-                    .await;
+                return start_managed_process(
+                    process_id,
+                    &program,
+                    &args,
+                    &workspace_path,
+                    "dap",
+                    ManagedStdio::Discard,
+                )
+                .await;
             }
             "status" => return status_managed_process(&process_id, "dap"),
             "stop" => return stop_managed_process(&process_id, "dap").await,
@@ -847,6 +1103,148 @@ mod tests {
                 .and_then(Value::as_str),
             Some("stopped")
         );
+    }
+
+    fn fake_lsp_command(mode: &str) -> String {
+        format!(
+            "python3 {}/crates/hsm-lsp-bridge/tests/fixtures/fake_lsp_server.py {mode}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    fn lsp_fixture_workspace() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("src/lib.rs"),
+            "pub struct Widget;\npub fn build_widget() -> Widget {\n    Widget\n}\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    fn metadata_of(out: &ToolOutput) -> Value {
+        out.metadata.clone().unwrap_or(Value::Null)
+    }
+
+    #[tokio::test]
+    async fn lsp_symbol_actions_answer_over_json_rpc_within_the_workspace() {
+        std::env::set_var("HSM_LSP_FAKE_TOOL_COMMAND", fake_lsp_command("normal"));
+        let dir = lsp_fixture_workspace();
+        let workspace = dir.path().to_str().unwrap();
+        let tool = LspBridgeRequestTool::new();
+        let call = |extra: Value| {
+            let mut params = json!({"workspace": workspace, "language": "fake-tool"});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            params
+        };
+
+        let start = tool.execute(call(json!({"action": "start"}))).await;
+        assert!(start.success, "{:?}", start.error);
+
+        let refs = tool
+            .execute(call(json!({
+                "action": "references", "file": "src/lib.rs", "line": 1, "character": 7
+            })))
+            .await;
+        let refs_meta = metadata_of(&refs);
+        assert!(refs.success, "{:?} {refs_meta}", refs.error);
+        assert_eq!(refs_meta["schema"], "company_os.lsp_bridge_result.v1");
+        let first = &refs_meta["result"]["locations"][0];
+        assert_eq!(first["path"], "src/lib.rs", "{refs_meta}");
+        assert_eq!(first["range"]["start"], json!({"line": 1, "character": 7}));
+        assert_eq!(first["excerpt"], "pub fn build_widget() -> Widget {");
+        assert_eq!(refs_meta["result"]["filteredOutsideWorkspace"], 2);
+
+        let definition = tool
+            .execute(call(json!({
+                "action": "definition", "file": "src/lib.rs", "line": 1, "character": 7
+            })))
+            .await;
+        let definition_meta = metadata_of(&definition);
+        assert!(
+            definition.success,
+            "{:?} {definition_meta}",
+            definition.error
+        );
+        assert_eq!(
+            definition_meta["result"]["locations"][0]["range"]["start"],
+            json!({"line": 1, "character": 7})
+        );
+
+        let before = std::fs::read_to_string(dir.path().join("src/lib.rs")).unwrap();
+        let rename = tool
+            .execute(call(json!({
+                "action": "rename_preview", "file": "src/lib.rs", "line": 1, "character": 7,
+                "new_name": "make_widget"
+            })))
+            .await;
+        let rename_meta = metadata_of(&rename);
+        assert!(rename.success, "{:?} {rename_meta}", rename.error);
+        assert_eq!(rename_meta["result"]["applied"], false);
+        assert_eq!(rename_meta["result"]["files"][0]["path"], "src/lib.rs");
+        assert_eq!(
+            rename_meta["result"]["files"][0]["edits"][0]["newText"],
+            "make_widget"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("src/lib.rs")).unwrap(),
+            before,
+            "rename_preview must never write"
+        );
+
+        let stop = tool.execute(call(json!({"action": "stop"}))).await;
+        std::env::remove_var("HSM_LSP_FAKE_TOOL_COMMAND");
+        assert!(stop.success, "{:?}", stop.error);
+    }
+
+    #[tokio::test]
+    async fn lsp_symbol_action_without_a_started_server_fails_closed() {
+        let dir = lsp_fixture_workspace();
+        let tool = LspBridgeRequestTool::new();
+        let out = tool
+            .execute(json!({
+                "workspace": dir.path().to_str().unwrap(), "language": "never-started",
+                "action": "references", "file": "src/lib.rs", "line": 1, "character": 7
+            }))
+            .await;
+
+        assert!(!out.success, "{:?}", out.metadata);
+        assert_eq!(metadata_of(&out)["errorKind"], "not_running");
+    }
+
+    #[tokio::test]
+    async fn lsp_protocol_failure_stops_the_managed_server() {
+        std::env::set_var("HSM_LSP_FAKE_GARBAGE_COMMAND", fake_lsp_command("garbage"));
+        let dir = lsp_fixture_workspace();
+        let workspace = dir.path().to_str().unwrap();
+        let tool = LspBridgeRequestTool::new();
+        let start = tool
+            .execute(json!({"workspace": workspace, "language": "fake-garbage", "action": "start"}))
+            .await;
+        std::env::remove_var("HSM_LSP_FAKE_GARBAGE_COMMAND");
+        assert!(start.success, "{:?}", start.error);
+
+        let out = tool
+            .execute(json!({
+                "workspace": workspace, "language": "fake-garbage",
+                "action": "definition", "file": "src/lib.rs", "line": 1, "character": 7
+            }))
+            .await;
+        let meta = metadata_of(&out);
+        assert!(!out.success, "{meta}");
+        assert_eq!(meta["errorKind"], "protocol");
+        assert_eq!(meta["sessionStopped"], true);
+
+        let status = tool
+            .execute(
+                json!({"workspace": workspace, "language": "fake-garbage", "action": "status"}),
+            )
+            .await;
+        assert_eq!(metadata_of(&status)["status"], "not_running");
     }
 
     #[tokio::test]
