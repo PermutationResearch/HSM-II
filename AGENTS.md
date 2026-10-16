@@ -39,6 +39,7 @@ Report outcomes exactly as the evidence supports.
 - Console typecheck: `npm --prefix web/company-console run typecheck` (red-squigglies runs it when Console TypeScript changes)
 - Rust check/test: `bash scripts/cargo-reliable.sh check --lib` and `bash scripts/cargo-reliable.sh test --lib`
 - Build queue: compiles through `cargo-reliable.sh` take turns machine-wide, one at a time; prefer it over raw `cargo` so builds do not swap the host. `bash scripts/build-queue.sh status` shows the line; `HSM_BUILD_QUEUE_TIMEOUT_SECS` bounds the wait. Raw `cargo` and ad hoc build scripts join the same line once `bash scripts/install-rustc-queue-wrapper.sh --apply` sets the user-wide rustc wrapper (`--check` reports it); do not add `pgrep` build gates of your own.
+- Worktree slots: for a Rust change in its own worktree, claim a warm slot instead of creating a worktree: `cd "$(bash scripts/worktree-slots.sh claim --new-branch <name>)"` (or `--branch <name>`, or a ref to detach at), unset `CARGO_TARGET_DIR`/`HSM_CARGO_TARGET_DIR`, and `bash scripts/worktree-slots.sh release` when the work is committed. `status` lists slots. Never point two checkouts at one target dir.
 - Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`
 - Market-readiness gate: `bash scripts/company-os-market-readiness.sh`
 - Post-edit drift guard: `bash scripts/agent-red-squigglies.sh`
