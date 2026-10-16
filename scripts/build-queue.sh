@@ -18,6 +18,10 @@
 # or SIGKILLed build frees the slot without cleanup; the head waiter reclaims
 # it. Callers may `exec` the build after acquiring: the pid and start time carry
 # over, so the slot is held exactly as long as the build process lives.
+# HSM_BQ_OWNER_PID makes the ticket belong to another live process instead,
+# as scripts/rustc-queue-wrapper.sh does for the cargo that invoked it. A
+# caller whose ticket owner, or any of whose ancestors, holds the slot is
+# already inside that build and proceeds without waiting.
 #
 # Knobs: HSM_BUILD_QUEUE=0 disables queueing; HSM_BUILD_QUEUE_TIMEOUT_SECS
 # bounds the wait (0 = forever, exit 75 on expiry); HSM_BUILD_QUEUE_POLL_SECS
@@ -92,6 +96,29 @@ hsm_bq_describe() {
   printf 'pid %s, %s, %s: %s' "${pid}" "$(hsm_bq_duration $(($(date +%s) - enqueued)))" "${cwd}" "${cmd}"
 }
 
+# True when pid $1 is this shell or one of its ancestors.
+hsm_bq_is_self_or_ancestor() {
+  local target="$1" pid="$$" hops=0
+  [[ "${target}" =~ ^[0-9]+$ ]] || return 1
+  while [[ "${pid}" =~ ^[0-9]+$ ]] && ((pid > 1 && hops < 64)); do
+    [[ "${pid}" == "${target}" ]] && return 0
+    pid="$(ps -o ppid= -p "${pid}" 2>/dev/null | tr -d ' ')"
+    hops=$((hops + 1))
+  done
+  return 1
+}
+
+# True when the live slot holder is this caller's ticket owner or an ancestor:
+# the caller is part of the build that holds the machine.
+hsm_bq_slot_is_ours() {
+  local dir="$1" owner="$2" holder="" holder_pid=""
+  holder="$(readlink "${dir}/slot" 2>/dev/null || true)"
+  [[ -n "${holder}" && -e "${dir}/tickets/${holder}" ]] || return 1
+  hsm_bq_ticket_alive "${dir}/tickets/${holder}" || return 1
+  IFS= read -r holder_pid <"${dir}/tickets/${holder}" 2>/dev/null || return 1
+  [[ "${holder_pid}" == "${owner}" ]] || hsm_bq_is_self_or_ancestor "${holder_pid}"
+}
+
 hsm_bq_prepare_dir() {
   local dir="$1"
   mkdir -p -m 700 "${dir}/tickets" 2>/dev/null || return 1
@@ -102,8 +129,12 @@ hsm_bq_prepare_dir() {
 # Wait for the build slot. Arguments describe the command for `status`.
 hsm_build_queue_acquire() {
   [[ "${HSM_BUILD_QUEUE:-1}" != 0 ]] || return 0
-  local dir
+  local dir owner="${HSM_BQ_OWNER_PID:-$$}"
   dir="$(hsm_bq_dir)"
+  [[ "${owner}" =~ ^[0-9]+$ ]] || {
+    hsm_bq_log "HSM_BQ_OWNER_PID must be a pid; got '${owner}'"
+    exit 64
+  }
 
   # A build launched by the current holder already owns the machine.
   if [[ -n "${HSM_BUILD_QUEUE_TICKET:-}" &&
@@ -125,11 +156,14 @@ hsm_build_queue_acquire() {
     hsm_bq_log "cannot use queue dir ${dir}; building without the queue"
     return 0
   fi
+  if hsm_bq_slot_is_ours "${dir}" "${owner}"; then
+    return 0
+  fi
 
   local name tmp
   name="$(printf '%012d-%010d' "$(date +%s)" "$$")"
   tmp="${dir}/tickets/.${name}.tmp"
-  if ! printf '%s\n' "$$" "$(hsm_bq_proc_start "$$")" "$(date +%s)" "${PWD}" "$*" >"${tmp}" 2>/dev/null ||
+  if ! printf '%s\n' "${owner}" "$(hsm_bq_proc_start "${owner}")" "$(date +%s)" "${PWD}" "$*" >"${tmp}" 2>/dev/null ||
     ! mv -f "${tmp}" "${dir}/tickets/${name}" 2>/dev/null; then
     rm -f "${tmp}" 2>/dev/null
     hsm_bq_log "cannot write a ticket in ${dir}; building without the queue"
@@ -145,6 +179,14 @@ hsm_build_queue_acquire() {
   local began now live holder ticket ahead stale note last_note="" last_print=0
   began="$(date +%s)"
   while :; do
+    # Another ticket of the same build (a sibling rustc of this cargo, or a
+    # nested build's parent) took the slot: drop this ticket and proceed.
+    if hsm_bq_slot_is_ours "${dir}" "${owner}"; then
+      rm -f "${dir}/tickets/${name}"
+      HSM_BQ_ACTIVE_NAME=""
+      trap - INT TERM HUP
+      return 0
+    fi
     live="$(hsm_bq_live_tickets "${dir}")"
     holder="$(readlink "${dir}/slot" 2>/dev/null || true)"
     stale=0
