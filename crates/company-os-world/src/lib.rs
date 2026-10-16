@@ -30,8 +30,8 @@ pub use eval::CallOptions;
 pub use state::{StateTxn, StateWrite};
 pub use value::Value;
 pub use world::{
-    CallOutcome, CheckIssue, CheckReport, DefinitionSummary, Effect, Example, ExampleResult, ParsedDefinition,
-    RegressionResult, World,
+    CallOutcome, CheckIssue, CheckReport, DefinitionSummary, Effect, Example, ExampleResult,
+    ParsedDefinition, RegressionResult, World,
 };
 
 /// What went wrong.

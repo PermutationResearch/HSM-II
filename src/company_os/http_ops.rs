@@ -10285,6 +10285,51 @@ mod centralized_mutation_admission_tests {
         );
     }
 
+    /// Trusting a registered MCP server is a person's judgement, so the people
+    /// who may trust it (human owners and admins) must be able to read the
+    /// registry they review, even where delegation is enforced: a person can
+    /// only ever hold a `company_os:tools` delegation, and owners/admins skip
+    /// the delegation requirement on writes already. Plain members and viewers
+    /// stay refused, and the company's own owner agent keeps its read.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn mcp_registry_list_admits_human_owners_and_admins(pool: PgPool) {
+        let _env = pinned_transport_env().await;
+        std::env::remove_var(PLATFORM_PRINCIPAL_TOKEN_ENV);
+        std::env::remove_var(PLATFORM_PRINCIPAL_ENV);
+        let (company_id, agent_token, owner_id) = seed_company(&pool, "mcp-registry-read").await;
+        sqlx::query(
+            r#"UPDATE companies SET metadata=COALESCE(metadata,'{}'::jsonb) || jsonb_build_object(
+                   'work_package_policy',jsonb_build_object(
+                       'require_principal_token',true,'enforce_delegation',true))
+                WHERE id=$1"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("enforce delegation");
+        let member = human_membership_token(&pool, company_id, owner_id, "member").await;
+        let viewer = human_membership_token(&pool, company_id, owner_id, "viewer").await;
+        let owner = human_membership_token(&pool, company_id, owner_id, "owner").await;
+        let admin = human_membership_token(&pool, company_id, owner_id, "admin").await;
+        let uri = format!("/api/company/companies/{company_id}/connectors/registry");
+
+        let (status, body) = routed_read(&pool, &uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "bare bearer: {body}");
+        for (label, token) in [("member", member.as_str()), ("viewer", viewer.as_str())] {
+            let (status, body) = routed_read(&pool, &uri, Some(token), Some(company_id)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {body}");
+        }
+        for (label, token) in [
+            ("human owner", owner.as_str()),
+            ("human admin", admin.as_str()),
+            ("company agent", agent_token.as_str()),
+        ] {
+            let (status, body) = routed_read(&pool, &uri, Some(token), Some(company_id)).await;
+            assert_eq!(status, StatusCode::OK, "{label}: {body}");
+            assert!(body["connectors"].is_array(), "{label}: {body}");
+        }
+    }
+
     async fn shared_memory(pool: &PgPool, company_id: Uuid, title: &str) -> Uuid {
         sqlx::query_scalar(
             "INSERT INTO company_memory_entries(company_id,scope,title,body) VALUES($1,'shared',$2,'tenant-private body') RETURNING id",

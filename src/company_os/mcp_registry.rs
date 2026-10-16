@@ -1105,7 +1105,8 @@ async fn list_registry(
     // Endpoints, credential reference names, and discovered tools are company
     // data: the transport bearer alone does not bind this read to the company,
     // so require one of its principals (as `mcp_lifecycle::list_connectors`).
-    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
+    // Human owners and admins review and trust these servers, so they read it too.
+    super::http_ops::require_company_owner_admin_read_principal(pool, company_id, &headers).await?;
     verify_company(pool, company_id).await?;
 
     let mut tx = pool.begin().await.map_err(|e| db_err("mcp registry", e))?;
