@@ -7,11 +7,11 @@
 
 | Metric | Count |
 | --- | ---: |
-| Registered compatibility paths | 231 |
+| Registered compatibility paths | 233 |
 | Typed execution operations | 15 |
 | Script-owned implementations | 93 |
-| Commands without receipt schemas | 223 |
-| Commands declaring risky side effects | 137 |
+| Commands without receipt schemas | 225 |
+| Commands declaring risky side effects | 138 |
 | Deprecated or frozen compatibility paths | 7 |
 
 ## Capability ownership and migration
@@ -23,7 +23,7 @@
 | ledger-evidence-receipts | company-os-core | 34 | 3 | 11 | 21 | 31 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli |
 | evaluation-meta-harness | hsm-eval | 45 | 0 | 31 | 38 | 44 | research/hsm-research, services/company-os-mcp-server, web/company-console |
 | integrations-adapters | hsm-agent-tools | 25 | 1 | 9 | 14 | 24 | crates/company-os-api, crates/company-os-provider-broker-cli, crates/hsm-agent-tools, services/company-os-mcp-server, web/company-console |
-| distribution-operations | company-os-core | 46 | 1 | 14 | 27 | 44 | crates/company-os-core, crates/company-os-pack-cli, crates/x, services/company-os-desktop-mcp-server, services/company-os-mcp-server, web/company-console |
+| distribution-operations | company-os-core | 48 | 1 | 14 | 28 | 46 | crates/company-os-core, crates/company-os-pack-cli, crates/x, services/company-os-desktop-mcp-server, services/company-os-mcp-server, web/company-console |
 
 ## Capability-owned verification commands
 

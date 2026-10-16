@@ -116,11 +116,11 @@
   "pricing": {
     "meta": {
       "title": "Pricing | Company OS",
-      "description": "Company OS pricing: a free tier with daily work credits, an Operator plan, and a Company plan with pooled credits per seat. Approvals and receipts are never metered."
+      "description": "Planned Company OS pricing: a free tier with daily work credits, an Operator plan, and a Company plan with pooled credits per seat. Credit metering is not built yet and nothing is charged."
     },
     "headline": "Pricing",
-    "lede": "Credits are used when Company OS runs agent work. Longer tasks use more. Approvals and receipts are free.",
-    "preview": "Preview pricing. Paid plans cannot be purchased yet: Company OS is in an invite-only private alpha, and these tiers may change before general availability.",
+    "lede": "Planned model: credits are used when Company OS runs agent work. Longer tasks would use more. Approvals and receipts would be free.",
+    "preview": "Preview pricing. Credit metering is not built yet: nothing is metered or charged today, and the allowances below are planned, not delivered. Paid plans cannot be purchased: Company OS is in an invite-only private alpha, and these tiers may change before general availability.",
     "billing": {
       "monthly": "Monthly",
       "annual": "Annual",
@@ -138,16 +138,16 @@
             "label": "Free",
             "monthly": 0,
             "unit": "",
-            "credits": "3,000 credits to start"
+            "credits": "Planned: 3,000 credits to start"
           }
         ],
         "includesLabel": "Includes:",
         "features": [
-          "3,000 credits to start",
-          "+100 credits daily, capped at 1,000",
+          "Planned: 3,000 credits to start",
+          "Planned: +100 credits daily, capped at 1,000",
           "All 40 templates, run on demand",
           "Approvals and receipts on every action",
-          "Console and desktop app"
+          "Console now; desktop app to follow"
         ],
         "cta": {
           "label": "Download Company OS",
@@ -236,19 +236,19 @@
     "faq": [
       {
         "q": "What is a work credit?",
-        "a": "One agent step: reading a page, calling a tool, or drafting an artifact. A typical scheduled template run uses 20 to 80 credits."
+        "a": "Planned unit: one agent step, such as reading a page, calling a tool, or drafting an artifact. Metering is not built, so typical per-run costs are not yet measured."
       },
       {
         "q": "Does an approval cost credits?",
-        "a": "No. Approving, rejecting, or reading a receipt is never metered."
+        "a": "No. The plan is that approving, rejecting, or reading a receipt is never metered."
       },
       {
         "q": "Can I run it on my own machine?",
-        "a": "Yes. The desktop app keeps the company record local. Credits meter model work, not storage."
+        "a": "Yes. The local stack keeps the company record on your machine; the packaged desktop app is not yet published. Credits are planned to meter model work, not storage."
       },
       {
         "q": "What happens when I run out?",
-        "a": "Scheduled workflows pause and read-only templates keep running from the daily allowance. Nothing is deleted."
+        "a": "Nothing is metered today, so this cannot happen yet. The plan is that scheduled workflows pause, read-only templates keep running from the daily allowance, and nothing is deleted."
       }
     ]
   },
@@ -264,7 +264,8 @@
     "didntStart": "Didn't start?",
     "manualLabel": "Download manually",
     "pendingLabel": "Preview build not yet published",
-    "pendingNote": "The packaged desktop build will appear here as soon as it is published to this site. Until then, use the Company Console or build the app from source.",
+    "pendingNote": "No desktop build is published: it is unsigned, not notarized, and not available to download. During the invite-only private preview, access is by invitation and runs through the Company Console or a build from source.",
+    "stepsPendingNote": "The steps below describe the installer once a signed, notarized build is published. They do not apply today.",
     "platform": "Apple silicon, macOS 12 or later",
     "unsignedNote": "This preview build is not notarized. On first launch, right-click the app and choose Open.",
     "steps": [

@@ -26,6 +26,12 @@ function isFixedScopeParam(raw: string | null): boolean {
   return requested.length === FIXED_SCOPES.length && requested.every((scope, index) => scope === FIXED_SCOPES[index]);
 }
 
+/** The code a `verification_uri_complete` link carries, in the ABCD-EFGH form the terminal shows. */
+function linkedUserCode(raw: string | null): string {
+  const compact = (raw ?? "").trim().toUpperCase().replace(/-/g, "");
+  return /^[A-Z0-9]{8}$/.test(compact) ? `${compact.slice(0, 4)}-${compact.slice(4)}` : "";
+}
+
 async function timedFetch(input: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   return fetch(input, { ...init, cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
 }
@@ -43,7 +49,8 @@ export default function CliAuthorizationFlow({ mode }: { mode: Mode }) {
   const [missing, setMissing] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
   const [scopeMismatch, setScopeMismatch] = useState(false);
-  const [userCode, setUserCode] = useState("");
+  const linkedCode = useMemo(() => (mode === "device" ? linkedUserCode(query.get("user_code")) : ""), [mode, query]);
+  const [userCode, setUserCode] = useState(linkedCode);
   const [grant, setGrant] = useState<JsonObject | null>(null);
   const [refusalCode, setRefusalCode] = useState("");
   const [reference, setReference] = useState("");
@@ -166,7 +173,7 @@ export default function CliAuthorizationFlow({ mode }: { mode: Mode }) {
   const company = missing ?? selected?.displayName ?? "this company";
   const here = `${globalThis.window?.location.pathname ?? `/cli/${mode === "device" ? "device" : "authorize"}`}${globalThis.window?.location.search ?? ""}`;
   const eligibleOthers = rows.filter((row) => row.status === "eligible" && row.id !== selected?.id);
-  const copy = copyFor(state, { company, role: selected?.role ?? "", code: refusalCode, reference, lapsed, mode, attempts });
+  const copy = copyFor(state, { company, role: selected?.role ?? "", code: refusalCode, reference, lapsed, mode, attempts, linked: Boolean(linkedCode) });
   const showPicker = rows.length > 1 && !["S-GRANTING", "S-GRANTED", "S-LOADING"].includes(state);
   const isError = !["S-LOADING", "S-READY", "S-GRANTING", "S-GRANTED", "S-CODE-ENTRY"].includes(state);
 
@@ -227,14 +234,16 @@ function GrantedDetails({ grant, company, mode }: { grant: JsonObject | null; co
 
 type StateCopy = { headline: string; body: string[] };
 
-type CopyContext = { company: string; role: string; code: string; reference: string; lapsed: boolean; mode: Mode; attempts: number };
+type CopyContext = { company: string; role: string; code: string; reference: string; lapsed: boolean; mode: Mode; attempts: number; linked: boolean };
 
 function copyFor(state: CliStateId, context: CopyContext): StateCopy {
-  const { company, role, code, reference, lapsed, mode, attempts } = context;
+  const { company, role, code, reference, lapsed, mode, attempts, linked } = context;
   const command = mode === "device" ? "companyos login --device" : "companyos login";
   switch (state) {
     case "S-LOADING": return { headline: "Checking this device", body: [] };
-    case "S-CODE-ENTRY": return { headline: "Enter the code from your terminal", body: [`It is shown by \`${command}\`.`] };
+    case "S-CODE-ENTRY": return linked
+      ? { headline: "Check that this code matches your terminal", body: ["Continue only if it is the code shown by the terminal you are signing in from. If it isn't, close this page."] }
+      : { headline: "Enter the code from your terminal", body: [`It is shown by \`${command}\`.`] };
     case "S-REQ-INVALID": return { headline: "This sign-in link can't be used", body: [`It's incomplete, already used, or expired. Nothing was granted. Run \`${command}\` again in your terminal to get a fresh link.${code ? ` Reason: ${code}.` : ""}`] };
     case "S-SIGNIN": return { headline: "Sign in on this device first", body: ["CLI access is granted by a signed-in person on an authorized device. After you sign in, you'll come back here."] };
     case "S-DEVICE-PROOF": return { headline: "This device needs to sign in again", body: ["Its sign-in is out of date, so Company OS can't verify requests from it."] };

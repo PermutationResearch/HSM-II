@@ -39,6 +39,50 @@ Run `company-os help` for the full list, or `company-os <command> --help`.
 EOF
 }
 
+stack_usage() {
+  cat <<'EOF'
+Usage: company-os stack VERB [options]
+
+  status      Print the workspace URL when it is ready (also: company-os status).
+  up          Start or reuse the local workspace (also: company-os up).
+  down|stop   Stop local services started from this checkout.
+  desktop     Start or reuse Company OS through the Zeron desktop app.
+  install     Install or reinstall the local stack (install.sh).
+  upgrade     Upgrade the local stack.
+  rollback    Restore the previous stack and desktop.
+  uninstall   Stop the stack and keep data volumes.
+  purge       Remove the stack, data volumes, desktop app, and config.
+EOF
+}
+
+# Help for verbs that run through cargo must never compile anything.
+pack_usage() {
+  cat <<'EOF'
+Usage: company-os pack COMMAND PACK_DIR [options]
+
+Offline pack tooling. It runs through cargo, so the first real call may compile.
+
+  validate PACK_DIR                       Check the pack manifest and contents.
+  preview PACK_DIR --task TASK            Show what a task would do.
+  test PACK_DIR                           Run the pack's own checks.
+  export PACK_DIR [--redact] --out FILE   Write a portable pack export.
+EOF
+}
+
+registry_usage() {
+  cat <<'EOF'
+Usage: company-os registry validate [REGISTRY_PATH]
+
+Command-registry policy and validation. It runs through cargo, so the first
+real call may compile.
+EOF
+}
+
+is_help_flag() {
+  case "${1:-}" in -h|--help|help) return 0 ;; esac
+  return 1
+}
+
 run_web() {
   exec bash "$WEB_LAUNCHER" "$@"
 }
@@ -73,6 +117,12 @@ run_operator_cli() {
 # onto the same branches so both spellings behave identically.
 if [[ "${1:-}" == "stack" ]]; then
   shift
+  for arg in "$@"; do
+    if is_help_flag "$arg"; then
+      stack_usage
+      exit 0
+    fi
+  done
   case "${1:-status}" in
     status|up|down|stop|install|upgrade|rollback|uninstall|purge|desktop) ;;
     *)
@@ -155,6 +205,10 @@ esac
 # no-argument and launcher flag contract unchanged for AgentChat.
 if [[ "${1:-}" == "pack" ]]; then
   shift
+  if is_help_flag "${1:-}"; then
+    pack_usage
+    exit 0
+  fi
   exec bash "$ROOT/scripts/company-os-pack" "$@"
 fi
 
@@ -162,6 +216,10 @@ fi
 # branch is intentionally only a stable compatibility/launcher seam.
 if [[ "${1:-}" == "registry" ]]; then
   shift
+  if is_help_flag "${1:-}"; then
+    registry_usage
+    exit 0
+  fi
   exec cargo run --quiet -p company-os-core --bin company-os-command-registry -- "$@"
 fi
 
@@ -192,6 +250,10 @@ fi
 case "${1:-}" in
   --no-open|--force-restart|--smoke|--stop)
     run_web "$@"
+    ;;
+  --version|-V|--map|--map=*)
+    # Global flags the operator CLI owns.
+    run_operator_cli "$@"
     ;;
   -*)
     printf 'company-os failed: unknown option %q\n' "${1:-}" >&2
