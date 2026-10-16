@@ -7634,8 +7634,10 @@ mod tests {
             ("Vera Lin", Some("hsm_native"), "Answers release questions."),
             ("Builder", None, "Builds things."),
         ] {
+            // Seated bots report to alice: work goes only to yourself or
+            // someone who reports to you (company_agent_can_direct).
             let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO company_agents(company_id,name,role,status,adapter_type,briefing) VALUES($1,$2,'worker','active',$3,$4) RETURNING id",
+                "INSERT INTO company_agents(company_id,name,role,status,adapter_type,briefing,reports_to) VALUES($1,$2,'worker','active',$3,$4,(SELECT id FROM company_agents WHERE company_id=$1 AND name='alice')) RETURNING id",
             )
             .bind(company_id)
             .bind(name)
