@@ -295,15 +295,41 @@ fn worker_loop_guard() -> Option<hsm_agent_transport::ToolLoopGuard> {
     hsm_agent_transport::ToolLoopGuard::new(policy).ok()
 }
 
+/// Corrective re-asks the worker loop sent because the model's reply was
+/// unusable (prose instead of tool JSON, a missing or unknown tool, missing
+/// task fields). Each one is an extra paid model call that a stronger model
+/// may not need, so the counts ride on the loop-stop event, whose completion
+/// carries the run's model, and can be compared per model before any of
+/// these guards is relaxed or removed.
+#[derive(Debug, Default)]
+struct WorkerNudges(BTreeMap<&'static str, usize>);
+
+impl WorkerNudges {
+    fn record(&mut self, kind: &'static str) {
+        *self.0.entry(kind).or_default() += 1;
+    }
+
+    fn evidence(&self) -> serde_json::Value {
+        serde_json::json!({
+            "total": self.0.values().sum::<usize>(),
+            "by_kind": &self.0,
+        })
+    }
+}
+
 /// Publishes why the worker loop ended, for the run trace and failure class:
 /// `finalize_tool`, `plain_answer`, `turn_cap`, `loop_guard`,
 /// `provider_unavailable`, `provider_reconciliation`, or `harness_checkpoint`.
+/// `post_loop_finalize` says whether one more model call follows to force a
+/// final answer out of a loop that ended without one.
 fn publish_agent_loop_stop(
     reason: &str,
     turns_used: usize,
     max_turns: usize,
     tool_calls: usize,
     loop_strikes: usize,
+    nudges: &WorkerNudges,
+    post_loop_finalize: bool,
 ) {
     let mut event = crate::runtime_control::CompletionEvent::model_call(
         true,
@@ -316,6 +342,8 @@ fn publish_agent_loop_stop(
         "max_turns": max_turns,
         "tool_calls": tool_calls,
         "loop_strikes": loop_strikes,
+        "nudges": nudges.evidence(),
+        "post_loop_finalize": post_loop_finalize,
     }));
     crate::runtime_control::publish_completion(event);
 }
@@ -2847,6 +2875,7 @@ impl EnhancedPersonalAgent {
         let mut collaborative_planning_block_attempts: u32 = 0;
         let mut discovery_redirect_attempts: u32 = 0;
         let mut create_intent_enforce_attempts: u32 = 0;
+        let mut nudges = WorkerNudges::default();
         let mut task_fields_satisfied = false;
 
         let mut loop_guard = worker_loop_guard();
@@ -3106,6 +3135,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("unavailable_tool");
                         current_query = nudge;
                         continue;
                     }
@@ -3131,6 +3161,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("premature_task_creation");
                         current_query = nudge;
                         continue;
                     }
@@ -3171,6 +3202,7 @@ impl EnhancedPersonalAgent {
                                 &response_text,
                                 &llm_result,
                             ));
+                            nudges.record("missing_task_fields");
                             current_query = nudge;
                             continue;
                         }
@@ -3210,6 +3242,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("tool_discovery_redirect");
                         current_query = nudge;
                         continue;
                     }
@@ -3245,6 +3278,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("create_intent_finalize");
                         current_query = nudge;
                         continue;
                     }
@@ -3447,6 +3481,7 @@ impl EnhancedPersonalAgent {
                             &response_text,
                             &llm_result,
                         ));
+                        nudges.record("unknown_tool");
                         current_query = format!(
                             "Tool '{}' does not exist. Pick from the available tools list.",
                             tool_name
@@ -3466,6 +3501,7 @@ impl EnhancedPersonalAgent {
                     turn + 1
                 );
                 conversation.push(completed_turn(&current_query, &response_text, &llm_result));
+                nudges.record("invalid_json");
                 current_query = "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
                      Your response must start with { and end with }. Nothing else.\n\n\
                      Pick the most relevant tool for the task. Examples:\n\
@@ -3493,6 +3529,7 @@ impl EnhancedPersonalAgent {
                     create_intent_enforce_attempts
                 );
                 conversation.push(completed_turn(&current_query, &response_text, &llm_result));
+                nudges.record("create_intent_prose");
                 current_query =
                     "System: Do not answer in prose yet. A notes-only company_update_task does NOT \
                      count. Do ONE of these, emitting ONLY the JSON:\n\
@@ -3510,18 +3547,20 @@ impl EnhancedPersonalAgent {
             break;
         }
 
+        let post_loop_finalize = final_content.is_empty()
+            && !tools_executed.is_empty()
+            && !self.tool_registry.private_tool_cycle_journal_scope_active();
         publish_agent_loop_stop(
             stop_reason.unwrap_or("turn_cap"),
             turns_used,
             max_turns,
             tools_executed.len(),
             loop_strikes,
+            &nudges,
+            post_loop_finalize,
         );
 
-        if final_content.is_empty()
-            && !tools_executed.is_empty()
-            && !self.tool_registry.private_tool_cycle_journal_scope_active()
-        {
+        if post_loop_finalize {
             let finalize_query = if is_company_os_worker {
                 "You have already gathered enough tool evidence. Produce the final answer now. \
                  Do not call any more tools. If the original task includes a Company OS \
@@ -5095,6 +5134,24 @@ mod telemetry_contract_tests {
                 .expect("answering is exempt");
             guard.complete(token, true, "done");
         }
+    }
+
+    #[test]
+    fn worker_nudges_report_each_corrective_reask_by_kind() {
+        let mut nudges = WorkerNudges::default();
+        assert_eq!(
+            nudges.evidence(),
+            serde_json::json!({"total": 0, "by_kind": {}}),
+            "a clean run reports zero nudges"
+        );
+        nudges.record("invalid_json");
+        nudges.record("invalid_json");
+        nudges.record("unknown_tool");
+        assert_eq!(
+            nudges.evidence(),
+            serde_json::json!({"total": 3, "by_kind": {"invalid_json": 2, "unknown_tool": 1}}),
+            "each re-ask is counted under its kind"
+        );
     }
 
     #[test]

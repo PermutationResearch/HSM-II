@@ -78,7 +78,7 @@ impl Default for OllamaConfig {
             port,
             model: std::env::var("HSM_AGENT_CHAT_MODEL")
                 .or_else(|_| std::env::var("OLLAMA_MODEL"))
-                .unwrap_or_else(|_| "qwen3-coder:480b-cloud".to_string()),
+                .unwrap_or_else(|_| crate::model_config::defaults::OLLAMA_CLOUD_CODER.to_string()),
             latency_budget_ms: latency_budget_ms_from_env(60_000),
             enable_batching: false,
             batch_size: 4,
@@ -324,17 +324,18 @@ impl OllamaConfig {
                     }
                 }
                 eprintln!(
-                    "[HSM-II] No suitable chat models found in Ollama. Run: ollama pull qwen3.5:9b"
+                    "[HSM-II] No suitable chat models found in Ollama. Run: ollama pull {}",
+                    crate::model_config::defaults::LOCAL_DETECT_FALLBACK
                 );
                 eprintln!("[HSM-II] Or import: ./scripts/import_qwen9b.sh");
-                "qwen3.5:9b".to_string()
+                crate::model_config::defaults::LOCAL_DETECT_FALLBACK.to_string()
             }
             Err(_) => {
                 eprintln!(
                     "[HSM-II] Cannot reach Ollama at {}:{}. Is it running?",
                     host, port
                 );
-                "qwen3.5:9b".to_string()
+                crate::model_config::defaults::LOCAL_DETECT_FALLBACK.to_string()
             }
         }
     }

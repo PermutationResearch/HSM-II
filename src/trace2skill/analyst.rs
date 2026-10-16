@@ -68,7 +68,7 @@ fn llm_lesson_sync(r: &TrajectoryRecord) -> anyhow::Result<String> {
     let client = LlmClient::new()?;
     let model = std::env::var("OLLAMA_MODEL")
         .or_else(|_| std::env::var("DEFAULT_LLM_MODEL"))
-        .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+        .unwrap_or_else(|_| crate::model_config::defaults::REMOTE_CHAT.to_string());
     let payload = serde_json::json!({
         "user_task": r.user_task,
         "outcome": format!("{:?}", r.outcome),

@@ -39,7 +39,8 @@ pub fn agent_runtime_status_json() -> Value {
             },
         });
     }
-    let ollama_model = crate::model_config::resolve_model_from_env("llama3.2");
+    let ollama_model =
+        crate::model_config::resolve_model_from_env(crate::model_config::defaults::LOCAL_CHAT);
     // Mirrors `LlmProvider::ollama_endpoint` (src/llm/client.rs), which reads
     // only `OLLAMA_URL`. `OLLAMA_HOST` is intentionally not consulted here:
     // the client never reads it, so honoring it would report a host the
