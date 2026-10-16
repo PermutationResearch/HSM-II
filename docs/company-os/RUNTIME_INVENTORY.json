@@ -99,16 +99,18 @@
       {
         "id": "agent-chat-harness",
         "path": "services/agent-chat-harness/src/runner.ts",
-        "decision": "adapter",
+        "decision": "retire",
         "owner": "external-workers",
-        "migration": "NDJSON external-worker adapter to the canonical runtime contract."
+        "migration": "Removed 2026-10-14 with the retired Claude/Ax and agent-chat sidecars: task execution already answered 410 and no default path called it; rollback = git revert of the removal commit.",
+        "status": "removed"
       },
       {
         "id": "claude-harness",
         "path": "services/claude-harness/src/runner.ts",
-        "decision": "adapter",
+        "decision": "retire",
         "owner": "external-workers",
-        "migration": "Claude/Ax process adapter; governed mode stays default."
+        "migration": "Removed 2026-10-14 with the retired Claude/Ax and agent-chat sidecars: task execution already answered 410 and no default path called it; rollback = git revert of the removal commit.",
+        "status": "removed"
       },
       {
         "id": "executor-code-mode",
@@ -359,16 +361,18 @@
       {
         "id": "agent-chat-harness-service",
         "path": "services/agent-chat-harness/package.json",
-        "decision": "adapter",
+        "decision": "retire",
         "owner": "external-workers",
-        "migration": "External NDJSON worker adapter."
+        "migration": "Removed 2026-10-14 with the retired Claude/Ax and agent-chat sidecars: task execution already answered 410 and no default path called it; rollback = git revert of the removal commit.",
+        "status": "removed"
       },
       {
         "id": "claude-harness-service",
         "path": "services/claude-harness/package.json",
-        "decision": "adapter",
+        "decision": "retire",
         "owner": "external-workers",
-        "migration": "External Claude/Ax adapter."
+        "migration": "Removed 2026-10-14 with the retired Claude/Ax and agent-chat sidecars: task execution already answered 410 and no default path called it; rollback = git revert of the removal commit.",
+        "status": "removed"
       },
       {
         "id": "executor-service",

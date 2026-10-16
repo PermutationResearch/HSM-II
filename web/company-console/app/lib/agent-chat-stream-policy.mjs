@@ -4,7 +4,7 @@
  *
  * NDJSON `{ type: "runtime", payload }` lines should mirror **CompletionEvent** from:
  *   - `src/runtime_control.rs` (Rust console SSE), and
- *   - `services/claude-harness/src/types.ts` (same JSON shape; harness translates Claude stream-json).
+ *   - the retired Claude harness `types.ts` (same JSON shape; kept for stored run events).
  *
  * That parity lets Company Console streams behave like the TypeScript Claude harness: tool lifecycle,
  * harness_state transitions, and stream_event passthrough (handled separately in agent-chat-stream-server).

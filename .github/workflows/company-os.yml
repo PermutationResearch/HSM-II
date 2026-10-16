@@ -320,8 +320,6 @@ jobs:
       fail-fast: false
       matrix:
         package:
-          - services/agent-chat-harness
-          - services/claude-harness
           - services/company-os-attune
           - services/company-os-desktop-mcp-server
           - services/company-os-mcp-server

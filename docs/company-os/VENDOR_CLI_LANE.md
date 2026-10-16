@@ -39,7 +39,7 @@ travel the governed path.
 
 The vendor CLI never executes a Company OS tool itself. It is launched with the
 **executor's MCP server** as its only tool source — the same governed registry
-`services/claude-harness` has driven in production — and with its native file
+the retired Claude harness drove in production — and with its native file
 mutators refused.
 
 ```text

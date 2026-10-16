@@ -14,7 +14,6 @@
 !crates
 !native
 !research
-!external_integrations/hermes/hermes-bridge
 !migrations
 
 # Compile-time includes that reach outside `src/` (`include_str!`).

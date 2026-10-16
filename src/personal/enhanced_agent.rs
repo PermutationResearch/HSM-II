@@ -31,8 +31,6 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
-use hermes_bridge::HermesClient;
-
 use super::business_pack::BusinessPack;
 use crate::hyper_stigmergy::{Belief, BeliefSource, Experience, ExperienceOutcome, HyperEdge};
 use crate::skill_markdown::SkillMdCatalog;
@@ -642,9 +640,6 @@ pub struct EnhancedAgentConfig {
     /// Enable Hermes bridge for real tool execution (web, terminal, browser). Override with `HSM_HERMES=1`.
     #[serde(default)]
     pub enable_hermes: bool,
-    /// Hermes Agent endpoint URL. Override with `HSM_HERMES_ENDPOINT`.
-    #[serde(default)]
-    pub hermes_endpoint: Option<String>,
 }
 
 impl Default for EnhancedAgentConfig {
@@ -661,7 +656,6 @@ impl Default for EnhancedAgentConfig {
             heartbeat_interval_secs: None,
             memory_journal: false,
             enable_hermes: false,
-            hermes_endpoint: None,
         }
     }
 }
@@ -765,8 +759,6 @@ pub struct EnhancedPersonalAgent {
     prompt_router: Option<super::agent_memory_pipeline::PromptRouter>,
     /// Hermes-style multi-turn agentic execution enabled (uses existing LLM + tool_registry).
     pub hermes_enabled: bool,
-    /// Optional Hermes extension server client (for when the Hermes Agent daemon is running).
-    pub hermes_client: Option<HermesClient>,
     /// SFT capture handle — set by Company OS dispatch before `handle_message`; `None` in
     /// interactive sessions. When set, every Agent Loop turn is recorded to `sft_traces.jsonl`.
     pub sft_capture: Option<crate::sft::SftCapture>,
@@ -1016,38 +1008,8 @@ impl EnhancedPersonalAgent {
                 .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false);
 
-        // Optionally connect to the Hermes extension server for NousResearch tool ecosystem
-        let hermes_endpoint = config
-            .hermes_endpoint
-            .clone()
-            .or_else(|| std::env::var("HSM_HERMES_ENDPOINT").ok());
-        let hermes_client = if let Some(ref ep) = hermes_endpoint {
-            match hermes_bridge::HermesClientBuilder::new()
-                .endpoint(ep)
-                .build()
-            {
-                Ok(client) => {
-                    info!("Hermes server client ready (endpoint: {})", ep);
-                    Some(client)
-                }
-                Err(e) => {
-                    warn!(
-                        "Hermes server client init failed: {} — will use native tool loop",
-                        e
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
         if hermes_enabled {
-            if hermes_client.is_some() {
-                info!("Hermes agentic mode: server + native fallback (LLM: OpenRouter/Qwen)");
-            } else {
-                info!("Hermes agentic mode: native tool loop (LLM: OpenRouter/Qwen)");
-            }
+            info!("Agent loop mode: native tool loop (LLM: OpenRouter/Qwen)");
         }
 
         info!(
@@ -1099,7 +1061,6 @@ impl EnhancedPersonalAgent {
             task_trail,
             prompt_router,
             hermes_enabled,
-            hermes_client,
             sft_capture: None,
             honcho_memory,
             honcho_turn_count: 0,
@@ -2077,7 +2038,7 @@ impl EnhancedPersonalAgent {
             };
             if task.is_empty() {
                 AgentResponse {
-                    content: "Usage: /agent <task>\n\nRuns the task through the Agent Loop with real tools (web search, terminal, browser).\n(/hermes is still accepted as a legacy alias.)\nRequires HSM_HERMES_ENDPOINT when using the external Hermes daemon path.".to_string(),
+                    content: "Usage: /agent <task>\n\nRuns the task through the Agent Loop with real tools (web search, terminal, browser).\n(/hermes is still accepted as a legacy alias.)".to_string(),
                     primary_agent: 0,
                     council_used: false,
                     confidence: 1.0,
@@ -2627,39 +2588,9 @@ impl EnhancedPersonalAgent {
     ) -> Result<AgentResponse> {
         let start = Instant::now();
 
-        // Strategy 1: Try the Hermes extension server if available
-        if let Some(ref hermes) = self.hermes_client {
-            info!("Hermes server mode: delegating to extension server");
-            context.skills_accessed.push("hermes_server".to_string());
-            match hermes.execute(task).await {
-                Ok(output) => {
-                    info!(
-                        "Hermes server completed task in {:.1}s",
-                        start.elapsed().as_secs_f64()
-                    );
-                    return Ok(AgentResponse {
-                        content: format!(
-                            "{output}\n\n---\n*Hermes server, {:.1}s*",
-                            start.elapsed().as_secs_f64()
-                        ),
-                        primary_agent: 0,
-                        council_used: false,
-                        confidence: 0.9,
-                        skills_used: vec!["hermes_server".to_string()],
-                        joulework_contributions: HashMap::new(),
-                        processing_time_ms: start.elapsed().as_millis() as u64,
-                    });
-                }
-                Err(e) => {
-                    warn!(
-                        "Hermes server failed ({}), falling back to native tool loop",
-                        e
-                    );
-                }
-            }
-        }
-
-        // Strategy 2: Native multi-turn tool loop (OpenRouter/Qwen + tool_registry)
+        // Native multi-turn tool loop (OpenRouter/Qwen + tool_registry). Every
+        // turn runs here, under the governed ToolRegistry; there is no
+        // external-daemon path.
         let max_turns: usize = std::env::var("HSM_HERMES_MAX_TURNS")
             .ok()
             .and_then(|s| s.parse().ok())

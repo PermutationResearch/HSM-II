@@ -7,21 +7,21 @@
 
 | Metric | Count |
 | --- | ---: |
-| Registered compatibility paths | 233 |
+| Registered compatibility paths | 232 |
 | Typed execution operations | 15 |
-| Script-owned implementations | 93 |
-| Commands without receipt schemas | 225 |
-| Commands declaring risky side effects | 138 |
-| Deprecated or frozen compatibility paths | 7 |
+| Script-owned implementations | 92 |
+| Commands without receipt schemas | 224 |
+| Commands declaring risky side effects | 137 |
+| Deprecated or frozen compatibility paths | 6 |
 
 ## Capability ownership and migration
 
 | Capability | Owner | Commands | Typed | Script-owned | Risky | Missing receipts | Inferred package dependencies |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| runtime-lifecycle | hsm-agent-runtime | 45 | 0 | 14 | 25 | 45 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/agent-chat-harness, services/claude-harness, services/com.companyos.daemon.plist, services/company-os-mcp-server, services/companyos-daemon.service, services/executor, services/vendor-cli-shim, web/company-console |
+| runtime-lifecycle | hsm-agent-runtime | 45 | 0 | 14 | 25 | 45 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/com.companyos.daemon.plist, services/company-os-mcp-server, services/companyos-daemon.service, services/executor, services/vendor-cli-shim, web/company-console |
 | governance-admission | company-os-core | 36 | 1 | 14 | 12 | 35 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, web/company-console |
 | ledger-evidence-receipts | company-os-core | 34 | 3 | 11 | 21 | 31 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli |
-| evaluation-meta-harness | hsm-eval | 45 | 0 | 31 | 38 | 44 | research/hsm-research, services/company-os-mcp-server, web/company-console |
+| evaluation-meta-harness | hsm-eval | 44 | 0 | 30 | 37 | 43 | research/hsm-research, services/company-os-mcp-server, web/company-console |
 | integrations-adapters | hsm-agent-tools | 25 | 1 | 9 | 14 | 24 | crates/company-os-api, crates/company-os-provider-broker-cli, crates/hsm-agent-tools, services/company-os-mcp-server, web/company-console |
 | distribution-operations | company-os-core | 48 | 1 | 14 | 28 | 46 | crates/company-os-core, crates/company-os-pack-cli, crates/x, services/company-os-desktop-mcp-server, services/company-os-mcp-server, web/company-console |
 
@@ -32,7 +32,7 @@
 | runtime-lifecycle | cargo test -p hsm-agent-runtime --lib | bash scripts/company-os-acp.test.sh | cargo test -p hsm-agent-transport --test stack | bash scripts/company-os-e2e-smoke.sh | cargo test -p hsm-agent-cli --test replay_streaming_json | bash scripts/nanocodex-parity-eval.sh |
 | governance-admission | cargo test -p company-os-core guardrail_contract | node --test scripts/company-os-run-admission-audit.test.mjs | bash scripts/company-os-run-capability-grant.test.sh | bash scripts/company-os-delegation-expiry-alert-e2e.sh | cargo test -p company-os-core replay | node --test scripts/company-os-paperclip-parity-contract.test.mjs |
 | ledger-evidence-receipts | cargo test -p company-os-core execution_state | node --test scripts/company-os-mutation-receipt-coverage.test.mjs | bash scripts/company-os-gateway-postgres-schema-e2e.sh | bash scripts/company-os-ledger-role-adversarial.sh | cargo test -p company-os-core replaying | node --test scripts/company-os-event-provenance-contract.test.mjs |
-| evaluation-meta-harness | python3 scripts/meta-harness/test_company_os_delta_apply.py | node --test scripts/company-os-execution-harness-contract.test.mjs | python3 scripts/meta-harness/test_company_os_refiner_pass.py | bash scripts/company-os-agent-chat-meta-harness-smoke.sh | node --test scripts/company-os-five-loop-artifact.test.mjs | bash scripts/claude-harness-parity-audit.sh |
+| evaluation-meta-harness | python3 scripts/meta-harness/test_company_os_delta_apply.py | node --test scripts/company-os-execution-harness-contract.test.mjs | python3 scripts/meta-harness/test_company_os_refiner_pass.py | bash scripts/company-os-agent-chat-meta-harness-smoke.sh | node --test scripts/company-os-five-loop-artifact.test.mjs | — |
 | integrations-adapters | npm --prefix services/company-os-mcp-server test | bash scripts/company-os-provider-broker.test.sh | npm --prefix services/executor test | bash scripts/company-os-reflex-openrouter-smoke.sh | cargo test -p hsm-agent-transport replay | node scripts/hermes-hsm-parity-audit.mjs |
 | distribution-operations | cargo test -p company-os-command-runner --lib | bash scripts/company-os-pack.test.sh | bash scripts/company-os-first-run-check.sh | bash scripts/install-company-os-desktop-app.test.sh | cargo test -p company-os-command-runner keyed_idempotency | bash scripts/company-os-pack.test.sh |
 
@@ -61,7 +61,6 @@
 | Path | Migration | Deprecation | Replacement | Parity test | Receipt invocations | Observed statuses |
 | --- | --- | --- | --- | --- | ---: | --- |
 | scripts/company-os | script-owned | frozen-compatibility | — | — | 0 | — |
-| scripts/company-os-meta-harness-ax.sh | script-owned | frozen-compatibility | — | — | 0 | — |
 | scripts/company-os-meta-harness-ideal.sh | script-owned | deprecated | scripts/company-os-harness.sh | — | 0 | — |
 | scripts/company-os-pack | typed-implementation | frozen-compatibility | — | scripts/company-os-pack.test.sh | 0 | — |
 | scripts/company-os-provider-broker | typed-implementation | active | — | scripts/company-os-provider-broker.test.sh | 0 | — |

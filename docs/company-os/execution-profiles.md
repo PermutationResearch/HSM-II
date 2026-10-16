@@ -61,7 +61,7 @@ See [execution-controller.md](./execution-controller.md).
 ## Configuration
 
 - **Per company (browser):** `localStorage` key `hsm.company-console.execution-profile.v1` + cookie `hsm_execution_profile` for server dispatch.
-- **Env overrides (still apply):** `HSM_EXECUTE_WORKER_BACKEND` and `HSM_EXECUTION_BACKEND`. `HSM_CLAUDE_HARNESS_URL` is standalone protocol/eval configuration; `HSM_CANONICAL_WORKER_RUN` is retired and does not change Company dispatch.
+- **Env overrides (still apply):** `HSM_EXECUTE_WORKER_BACKEND` and `HSM_EXECUTION_BACKEND`. `HSM_CANONICAL_WORKER_RUN` is retired and does not change Company dispatch.
 - **Power Mode:** Settings — Ralph iterations slider when Review loop feature is enabled.
 
 ## Verification
