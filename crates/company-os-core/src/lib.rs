@@ -34,6 +34,7 @@ pub mod improvement_episode_store;
 pub mod inventory_pilot_episode;
 pub mod memory_consolidation;
 pub mod migration_provenance;
+pub mod operating_rules;
 pub mod pack;
 pub mod run_advisor;
 pub mod run_launch;
