@@ -60,6 +60,11 @@ repos:
         entry: '(\.len\(\)|\.chars\(\)\.count\(\))\s*/\s*4\b'
         language: pygrep
         files: ^(src|crates)/.*\.rs$
+      - id: ledger-column-guard
+        name: ledger-table column changes rebase their ledger in the same migration
+        entry: node scripts/ledger-column-guard.mjs
+        language: system
+        files: ^migrations/.*\.sql$
       - id: agents-md-budget
         name: root AGENTS.md stays within 60 lines
         entry: scripts/hooks/agents-md-budget.sh

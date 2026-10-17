@@ -51,13 +51,12 @@ A lesson is a mistake that happened plus the check that now stops it. When no ch
 - What happened: an installed app or runtime that lagged the source was shown as current work several times; opening a window proved only that something launched.
 - Check: `scripts/install-company-os-desktop-app.sh` publishes the runtime atomically and byte-compares the installed `hsm_console` (`bash scripts/install-company-os-desktop-app.test.sh`). It only helps when the installer is used.
 
-## Open: needs a check
-
 ### 2026-10-13 — ADD COLUMN on a whole-row-snapshot ledger table needs a rebase in the same migration
 
 - What happened: three times (companies, runs, memory entries) a column change made every ledger snapshot drift from its row, so UPDATE and DELETE failed with "projection drift". It was fixed each time by a later rebase migration.
-- Covering test: `tests/memory_entry_ledger_embedding_rebase.rs`, for one table.
-- None yet: a pre-commit lint beside `scripts/migration-version-guard.mjs` that fails when a staged migration alters a ledgered table without appending rebase events. Ledgered tables are `companies`, `agent_runs_stored`, `company_memory_entries_stored`, `memory_edges`, and any table with a `*_append_transition` trigger. Probe drift as `hsm_company_migration_owner` with `TimeZone=UTC`, because psql renders `to_jsonb(timestamptz)` in the session zone.
+- Check: the pre-commit hook `ledger-column-guard` (`scripts/ledger-column-guard.mjs`) fails a migration that adds, drops, renames or retypes a column on a whole-row ledger table without rebase events in the same file. It derives the ledgers from the migrations; `--list` prints them. A provable exception says `-- ledger-rebase: not needed: <reason>`. Tests: `node --test scripts/ledger-column-guard.test.mjs`, which flag exactly the three incidents across every existing migration. Probe live drift as `hsm_company_migration_owner` with `TimeZone=UTC`, because psql renders `to_jsonb(timestamptz)` in the session zone.
+
+## Open: needs a check
 
 ### 2026-08-27 — A harness plugin can register tools named like the built-ins
 

@@ -127,6 +127,14 @@ if [ -n "$(git diff --name-only "$base" HEAD -- Cargo.toml src config/company-os
   node --test scripts/plugin-ring-contract.test.mjs || status=1
 fi
 
+# The ledger column guard re-derives its ledgers from migrations/, and its tests
+# lock in that only the three historical incidents are flagged.
+if [ -n "$(git diff --name-only "$base" HEAD -- migrations scripts/ledger-column-guard.mjs \
+  scripts/ledger-column-guard.test.mjs)" ]; then
+  step "ledger column guard tests"
+  node --test scripts/ledger-column-guard.test.mjs || status=1
+fi
+
 # The agent command blocks (.cass/traumas.jsonl) and the hook that applies them.
 if [ -n "$(git diff --name-only "$base" HEAD -- .codex/hooks .cass)" ]; then
   step "agent hook tests (.codex/hooks)"

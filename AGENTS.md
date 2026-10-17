@@ -25,7 +25,7 @@ The map, the commands, and where this repo's rules are enforced. A rule here is 
 
 ## What Fails, And Where
 
-- Commit (`.githooks/pre-commit`): duplicate migration versions, secrets, rustfmt, Pyflakes, shellcheck errors, console oxlint, inline fallback model names, `len()/4` token estimates, and this file over 60 lines.
+- Commit (`.githooks/pre-commit`): duplicate migration versions, a column change on a whole-row ledger table without a rebase, secrets, rustfmt, Pyflakes, shellcheck errors, console oxlint, inline fallback model names, `len()/4` token estimates, and this file over 60 lines.
 - Push (`scripts/check-before-push.sh`): the commit hooks over the branch, gitleaks over its commits, golden trajectory replay, the plugin-ring contract, console and `services/*` typechecks, console tests that `npm test` does not run (shrink-only allowlist), the test suites of touched `services/*` packages, and the agent hook tests.
 - Agent shell commands (`.cass/traumas.jsonl`, through the PreToolUse hook): file-discarding git (`checkout --`, `restore`, `reset --hard`, `clean -f`), raw `br` writes, bare `pre-commit run`, `--no-verify` or a repointed `core.hooksPath`, and broad staging (`git add -A`, `git commit -a`) in the shared checkout.
 - `scripts/cargo-reliable.sh`: low disk, and a filtered test run that selects zero tests (exit 66).
