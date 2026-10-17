@@ -320,6 +320,51 @@ async fn unauthorized_stdio_methods_preserve_protocol_and_record_refusals() {
 }
 
 #[tokio::test]
+async fn second_acp_server_on_a_locked_journal_fails_fast_instead_of_hanging() {
+    // An ACP server keeps its provider journal locked for its whole lifetime,
+    // so a second server on the same path must refuse at startup. Waiting for
+    // the lock would stall the host's session forever with no diagnostic.
+    let journal_path = journal_path();
+    let holder = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&journal_path)
+        .unwrap();
+    holder.lock().unwrap();
+
+    let (_client, server) = tokio::io::duplex(16 * 1024);
+    let (server_read, server_write) = split(server);
+    let second = tokio::time::timeout(
+        Duration::from_secs(5),
+        run_acp_stdio(
+            authorized_config(
+                "http://127.0.0.1:1/v1".to_owned(),
+                journal_path.clone(),
+                None,
+            ),
+            BufReader::new(server_read),
+            server_write,
+        ),
+    )
+    .await;
+    // Release before asserting so a blocked open can finish and the runtime
+    // shuts down even when this test is red.
+    drop(holder);
+
+    let error = match second {
+        Err(_) => panic!("ACP server waited on a journal another process holds"),
+        Ok(Ok(())) => panic!("ACP server started on a journal another process holds"),
+        Ok(Err(error)) => format!("{error:#}"),
+    };
+    assert!(
+        error.contains(&journal_path.display().to_string()) && error.contains("locked"),
+        "refusal must name the locked journal path: {error}"
+    );
+    let _ = std::fs::remove_file(journal_path);
+}
+
+#[tokio::test]
 async fn refusal_recorder_failure_cannot_change_the_stdio_refusal() {
     let journal_path = journal_path();
     let recorder = Arc::new(CapturingRefusalRecorder {
