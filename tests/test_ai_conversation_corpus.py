@@ -331,6 +331,22 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertEqual([event["content"] for event in records[0]["events"]], ["I prefer concise answers."])
         self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
 
+    def test_codex_forked_thread_keeps_its_own_identity(self):
+        rows = [
+            {"type": "session_meta", "payload": {"id": "child-thread", "source": "vscode", "forked_from_id": "parent-thread"}},
+            # A fork replays its parent's history, including the parent's session_meta.
+            {"type": "session_meta", "payload": {"id": "parent-thread", "source": "vscode"}},
+            {"type": "event_msg", "timestamp": "2026-01-01T00:00:01Z", "payload": {"type": "user_message", "message": "continue"}},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = Path(directory)
+            (sessions / "rollout-2026-01-01T00-00-00-child.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+            )
+            records = list(self.module.normalize_source("codex", sessions, self.module.RedactionReport()))
+
+        self.assertEqual(records[0]["conversation_id"], self.module.hash_ref("conv", "child-thread"))
+
     def test_codex_labels_subagent_threads_and_injected_context(self):
         def rollout(source, user_blocks):
             return [

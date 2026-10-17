@@ -725,11 +725,11 @@ def normalize_codex_file(path, report):
             created_at = created_at or timestamp
             updated_at = timestamp or updated_at
             if row_type == "session_meta":
-                session_meta = payload
-                created_at = payload.get("timestamp") or created_at
+                # The first session_meta describes this thread; later ones are
+                # replayed from the thread it forked from or was spawned by.
                 if subagent_thread is None:
-                    # The first session_meta describes this thread; later ones
-                    # can describe a thread it forked from.
+                    session_meta = payload
+                    created_at = payload.get("timestamp") or created_at
                     source = payload.get("source")
                     subagent_thread = isinstance(source, dict) and "subagent" in source
                 continue
