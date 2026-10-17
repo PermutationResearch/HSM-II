@@ -241,16 +241,53 @@ traces as they become available.
    its DAG edge (`Call A before calling B.`), never from the task prompt. The
    loop skips a rule that asks for a tool no valid rollout called, or a rule
    already in `--baseline-policy`.
-3. **Evaluate.** Run a fresh baseline arm and a candidate arm, interleaved per
-   seed. The rule is injected as a task note (`injection: task_note` in the
-   verdict), not as a RuntimePolicy layer.
-4. **Gate.** Accept only when every rollout ran, the target task passes more
-   often, no other golden task passes less often, and finalize rate does not
-   drop.
+3. **Evaluate.** Run three fresh arms, interleaved per seed: a baseline, the
+   candidate, and a second untouched baseline (the replica). The rule is
+   injected as a task note (`injection: task_note` in the verdict), not as a
+   RuntimePolicy layer.
+4. **Gate.** Accept only when all of these hold:
+   - every rollout ran;
+   - the target task passes more often than the baseline (`target_improves`);
+   - it clears the noise floor (`target_beats_noise`, below);
+   - no other golden task passes less often;
+   - the finalize rate does not drop.
+5. **Second model (optional).** With `--cross-runner-arg`, an accepted
+   candidate is evaluated again. The baseline and candidate arms run under a
+   second runner, usually another `--host-model-binding-file`. The candidate
+   is rejected if any golden task passes less often there, or if the finalize
+   rate drops (`cross_model_*` checks). The target does not have to improve
+   under the second model. The rule only must not cost anything there. The
+   cross arms use only the `--cross-runner-arg` values, not `--runner-arg`.
+   `verdict.cross_model` is one of:
+   - `evaluated`;
+   - `skipped_primary_rejected`;
+   - `not_requested`.
+
+**Noise floor.** Two runs of an unchanged agent can disagree on their own. On
+HarnessDev (arXiv:2609.01437), rerunning one harness commit moved scores by
+about ±4.75 points. Visible-set gains matched held-out gains in only about half
+of version switches. So the gate measures how far apart the baseline and the
+replica land on the target, and calls that gap the spread. It accepts only
+when both of these hold:
+- the candidate passes more often than each of the two baselines;
+- its gain over their mean is larger than the spread.
+
+A rule that does nothing, and wins 2 of 3 by luck while the replica also wins
+2 of 3, is rejected. `verdict.noise` records the target counts and the
+pack-wide `golden_pass_rate` spread.
+
+With few seeds, the noise estimate is itself rough. A wide spread means you
+should add seeds; it does not mean the gate should be loosened. HarnessDev also
+saw a harness lose more than half its score under a different executor model,
+because it hard-coded one model's step limits and stopping rules. That is why
+the second-model check is there.
 
 An accepted candidate directory holds `golden_delta.filled.json`,
 `before_metrics.json`, `after_metrics.json`, `verdict.json`, and, with
 `--baseline-policy`, `baseline_policy.json` plus `candidate_policy.json`.
+Every evaluated candidate directory also holds the `baseline`, `candidate`,
+and `baseline_replica` scorecards. When the second-model arm ran, it also
+holds the `cross_model_baseline` and `cross_model_candidate` scorecards.
 Those files are the inputs `company_os_promote_delta.py` takes. The loop
 never posts, approves, or activates anything. Exit status is 0 when a
 candidate is accepted, 1 when it is rejected, and 2 when there is nothing
