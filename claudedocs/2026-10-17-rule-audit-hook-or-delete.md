@@ -91,9 +91,50 @@ The "197 SKILL.md, ~48.5k lines" figure counts vendored packs. A Haiku inventory
 
 **Finding:** 35 committed `.claude/skills/*` symlinks point into gitignored `.agents/skills/` content, so they dangle on a fresh clone or in a new worktree.
 
+## Follow-up slice: orphan tests and service suites on push (2026-10-17)
+
+| Change | Proof |
+|---|---|
+| `scripts/console-orphan-tests.mjs`: fails when a tracked console test file is outside the `npm test` chain. The chain is `pretest`/`test`/`posttest` plus every `npm run`/`npm test` it reaches, with their hooks; `npm --prefix` belongs to another package and is not followed. Files are listed with `git ls-files`, so other sessions' untracked files do not count. | 5/5 fixture tests pass. Two mutations each turn one test red: stop following pre/post hooks, and drop the stale-entry check. On the real tree, a new intent-to-add test file fails with exit 1 and the fix; with the file removed, the guard passes. |
+| `scripts/console-orphan-tests.allowlist`: the 102 files outside the chain today, seeded as a ratchet that may only shrink. 34 are run by another script (browser suites, `test:cli-auth`, `test:workspace-control`…); 68 are run by no script. | The guard reports 189 tracked tests, 87 run by `npm test`, 102 allowlisted. |
+| `scripts/service-tests.sh <dirs>`: `npm test` in each package that defines it. A package with dependencies but no `node_modules` fails with the install command. | Fixtures: a passing suite gives exit 0 and a package with no `test` is skipped. A failing suite gives exit 1 (the other packages still run), and a missing install gives exit 1 with the `npm ci` line. |
+| `check-before-push.sh`: the orphan guard and its tests when the console or the guard changed; `service-tests.sh` over each touched `services/*` package. | Shellcheck and `sh -n` pass. The full push script: see "Push check after both commits". |
+
+Real service suites, all passing:
+
+| Service | Tests | Time |
+|---|---|---|
+| gateway-transports | 26 | 0.7 s |
+| host-recovery | 6 | 0.2 s |
+| credential-gateway | 11 | 2.2 s |
+| crm-email-capture | 26 | 0.1 s |
+| companyos-durable | 120 | 20 s |
+| executor | 182 pass, 21 skipped | 15 s |
+| vendor-cli-shim | 34 | 5.4 s |
+| mcp-server | 360, after its build | 8.5 s |
+
+`company-os-attune`, `companyos-pi-durable` and `company-os-desktop-mcp-server` were not run. The first two have no `node_modules` in any checkout, so a push touching them fails with the install command. Desktop-mcp-server has `node_modules` in the main checkout but was not timed.
+
+Shrinking the allowlist is now per-file work: run the file, see it pass, add it to the chain. The 34 already run by a script are the cheapest. The browser ones need Chrome, so they belong in a separate gate rather than `npm test`.
+
+## Push check after both commits
+
+`bash scripts/check-before-push.sh` against `origin/main`, run in this worktree after both commits, exited 0:
+
+| Step | Result |
+|---|---|
+| Pre-commit hooks over the branch | passed |
+| gitleaks over its commits | no leaks found |
+| Console orphan guard | 189 tests, 87 run, 102 allowlisted; guard tests 5/5 |
+| Golden trajectory replay | passed |
+| Plugin-ring contract | 7/7 |
+| Agent hook tests | 74/74 |
+
+No console or `services/*` code changed, so their typechecks and service suites did not run.
+
 ## Not done
 
-- Nothing is committed. `check-before-push.sh` was not run end to end.
+- Not pushed.
 - The rule changes do not take effect in the shared checkout until this branch merges.
 - No ablation (removing prose and rerunning a fixed eval set) was done. That is still the direct test of whether the deleted prose mattered.
 - Market-desk tests, red-squigglies wiring, and the 10-13 P2 diff checks (`mod x;` resolver, hook-weakening trailer, `.bv/baseline.json` guard) were not built.

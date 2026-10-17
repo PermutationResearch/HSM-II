@@ -2,7 +2,7 @@
 # The commit hooks over everything this branch changed, plus checks too slow
 # for every commit. .githooks/pre-push runs it; run it by hand any time:
 #
-#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + contracts + TypeScript typechecks
+#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + contracts + typechecks + touched tests
 #   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
 #
 # HSM_PUSH_BASE overrides the comparison base (default origin/main).
@@ -82,6 +82,15 @@ if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console)" ]; then
   (cd web/company-console && node node_modules/typescript/bin/tsc --noEmit) || status=1
 fi
 
+# A console test that npm test does not run is not coverage. The allowlist of
+# older orphans may only shrink.
+if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console scripts/console-orphan-tests.mjs \
+  scripts/console-orphan-tests.allowlist scripts/console-orphan-tests.test.mjs)" ]; then
+  step "console tests outside npm test"
+  node scripts/console-orphan-tests.mjs || status=1
+  node --test scripts/console-orphan-tests.test.mjs || status=1
+fi
+
 step "golden trajectory replay (offline, eval-packs/golden)"
 # Recorded tool trajectories against their golden packs: no network, no model
 # calls. Needs PyYAML and httpx; a linked worktree reuses the main checkout's venv.
@@ -125,6 +134,17 @@ for service_dir in services/*/; do
   fi
   (cd "$service" && node node_modules/typescript/bin/tsc --noEmit) || status=1
 done
+
+# The test suite of every services/* package the branch touched.
+touched_services=
+for service_dir in services/*/; do
+  service=${service_dir%/}
+  [ -n "$(git diff --name-only "$base" HEAD -- "$service")" ] && touched_services="$touched_services $service"
+done
+if [ -n "$touched_services" ]; then
+  # shellcheck disable=SC2086 # one word per service directory; none has a space
+  sh scripts/service-tests.sh $touched_services || status=1
+fi
 
 if [ "$run_rust" = 1 ]; then
   step "cargo check --lib"
