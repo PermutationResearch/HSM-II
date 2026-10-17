@@ -144,9 +144,38 @@ Fixes, in a third commit:
 - `scripts/hooks/pre-push.test.sh` gains a case that pushes, from a linked worktree, a branch whose service test runs `git init`. Without the scrub it fails with `core.bare=true`; with it the whole regression passes.
 - The plugin-ring step now runs only when the branch touches a file that contract reads. Run unconditionally, it had broken that same regression test, whose fixture repo lacks the contract file.
 
+## Deletions applied (2026-10-17, branch `chore/rule-deletions`)
+
+The PR #106 slices above merged as `fe54ef075`. This pass applies the deletion half.
+
+**Nested AGENTS.md:**
+- `src/api/AGENTS.md` and `web/AGENTS.md` are deleted.
+- `src/AGENTS.md` keeps its two scope lines plus a pointer. Its refusal-receipt contract moved into `docs/company-os/APPROVALS_AND_RECEIPTS.md`.
+- `anti-rust-slop/AGENTS.md` drops a duplicate line.
+
+**`tasks/lessons.md`:** 1,346 → 78 lines. About 100 entries went in, counting the 11 dated sub-entries under "Latest Entry". Out come:
+- 8 entries under Enforced, each a pointer to the check that stops it. Several old entries merged into these: five CDP-launcher entries into one, and four "the installed desktop lags the build" entries into one.
+- 2 entries under Open, each with a proposed check.
+- A list of 7 contract tests that exist but no gate runs, which covers 9 old entries.
+
+Every cited path was checked to exist. Everything else was deleted:
+
+| Why deleted | Entries (by date) |
+|---|---|
+| Duplicates `AGENTS.md`, the global agent instructions, a wrapper, or agent memory; or a judgment call no check can catch | Active Rules bullets; 04-14 claims need evidence; 07-07 integrations.sh/executor.sh (neither file is in the repo); 08-09 proportional review; 08-18 implicit mutation targets (the `br-governed` wrapper refuses them); 08-19 bead description ≠ status; 08-19 rank by leverage; 08-22 "Company OS policy"; 08-25 TTSR wording; 08-26 cleanup scope; 08-26 credential installation; 08-28 committed objects; 09-01 capability discovery; 09-02 stale temp paths; 10-04 vendor contracts; 10-08 browser script names |
+| UI or marketing taste | 08-13 ×3 (backgrounds, diagrams, section continuity); 08-17 supplied icon; 08-18 tool telemetry; 08-18 document selection; 09-07 product references, agent management, form spacing; 09-08 wallpaper; 09-28 opened evidence; 10-02 company identity |
+| Fixed product incident; the code and its test carry the invariant (many live in the desktop repo) | 06-12; 07-08; 07-10; 07-12; 07-22 and 07-29 tldraw (the tldraw-offline skill covers it); 07-30; 08-08 Electron overlay and CDP `isTrusted`; 08-17 ×2; 08-21 ×3; 08-22 ×4; 08-26 ×4; 08-31 operator onboarding and canonical shell; 09-02 tender feeds (MailOps repo); 09-07 Native Connect and connector tools; 09-08 resource guards; 09-14 ×4; 09-15 per-tick writer; 09-26 read-only delegation; 10-03 ×3; 10-04 OMP sidecar; 10-07 transport error (its cause now sits in the `GOVERNED_TURN_PROOF.md` troubleshooting row); 10-08 EffectCraft; 10-09 owner session |
+| Experiment narrative; the evidence lives in `docs/company-os/evidence/` | 09-11 compaction window; 09-27 ×4 (agent-research CLI, OpenJev, answer outcomes, packet ablation) |
+
+Old entries remain in git history: `git show fe54ef075:tasks/lessons.md`.
+
+**Checks:**
+- `node scripts/bead-cite.mjs check`: 0 stale citations.
+- The instruction-freeze check (`node scripts/company-os-harness-constitution.mjs`) reports the same 3 pre-existing SKILL.md ceiling errors before and after; it only fails on growth. Lowering its frozen ceilings to lock in these cuts is a deliberate baseline change, left to the owner.
+
 ## Not done
 
-- Not pushed.
-- The rule changes do not take effect in the shared checkout until this branch merges.
+- `chore/rule-deletions` is not pushed.
+- The rule changes do not take effect in the shared checkout until it merges `main`.
 - No ablation (removing prose and rerunning a fixed eval set) was done. That is still the direct test of whether the deleted prose mattered.
 - Market-desk tests, red-squigglies wiring, and the 10-13 P2 diff checks (`mod x;` resolver, hook-weakening trailer, `.bv/baseline.json` guard) were not built.
