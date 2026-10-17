@@ -2,7 +2,7 @@
 # The commit hooks over everything this branch changed, plus checks too slow
 # for every commit. .githooks/pre-push runs it; run it by hand any time:
 #
-#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + TypeScript typechecks
+#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + contracts + typechecks + touched tests
 #   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
 #
 # HSM_PUSH_BASE overrides the comparison base (default origin/main).
@@ -17,6 +17,13 @@ for argument do
     *) printf 'check-before-push: unknown argument %s\n' "$argument" >&2; exit 2 ;;
   esac
 done
+
+# Git exports GIT_DIR and friends to hooks. The test suites below build scratch
+# repositories, and with GIT_DIR inherited their `git init` rewrote this
+# repository's shared config (core.bare = true) on 2026-10-17, breaking every
+# checkout. Every check here works from the current directory instead.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES
 
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
@@ -82,6 +89,15 @@ if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console)" ]; then
   (cd web/company-console && node node_modules/typescript/bin/tsc --noEmit) || status=1
 fi
 
+# A console test that npm test does not run is not coverage. The allowlist of
+# older orphans may only shrink.
+if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console scripts/console-orphan-tests.mjs \
+  scripts/console-orphan-tests.allowlist scripts/console-orphan-tests.test.mjs)" ]; then
+  step "console tests outside npm test"
+  node scripts/console-orphan-tests.mjs || status=1
+  node --test scripts/console-orphan-tests.test.mjs || status=1
+fi
+
 step "golden trajectory replay (offline, eval-packs/golden)"
 # Recorded tool trajectories against their golden packs: no network, no model
 # calls. Needs PyYAML and httpx; a linked worktree reuses the main checkout's venv.
@@ -102,6 +118,21 @@ else
   "$meta_python" scripts/meta-harness/replay_golden_trajectories.py || status=1
 fi
 
+# Product families stay behind Cargo features; the core chain never merges a
+# family module (docs/company-os/PLUGIN_RING.md). Node only, well under 1 s;
+# it runs when the branch touches a file the contract reads.
+if [ -n "$(git diff --name-only "$base" HEAD -- Cargo.toml src config/company-os-plugin-ring.v1.json \
+  infrastructure/docker/Dockerfile scripts/company-os-up.sh scripts/plugin-ring-contract.test.mjs)" ]; then
+  step "plugin-ring contract"
+  node --test scripts/plugin-ring-contract.test.mjs || status=1
+fi
+
+# The agent command blocks (.cass/traumas.jsonl) and the hook that applies them.
+if [ -n "$(git diff --name-only "$base" HEAD -- .codex/hooks .cass)" ]; then
+  step "agent hook tests (.codex/hooks)"
+  python3 -m unittest discover -s .codex/hooks -p 'test_*.py' || status=1
+fi
+
 for service_dir in services/*/; do
   service=${service_dir%/}
   [ -f "$service/tsconfig.json" ] || continue
@@ -114,6 +145,17 @@ for service_dir in services/*/; do
   fi
   (cd "$service" && node node_modules/typescript/bin/tsc --noEmit) || status=1
 done
+
+# The test suite of every services/* package the branch touched.
+touched_services=
+for service_dir in services/*/; do
+  service=${service_dir%/}
+  [ -n "$(git diff --name-only "$base" HEAD -- "$service")" ] && touched_services="$touched_services $service"
+done
+if [ -n "$touched_services" ]; then
+  # shellcheck disable=SC2086 # one word per service directory; none has a space
+  sh scripts/service-tests.sh $touched_services || status=1
+fi
 
 if [ "$run_rust" = 1 ]; then
   step "cargo check --lib"

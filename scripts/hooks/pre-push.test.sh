@@ -28,6 +28,7 @@ mkdir -p "$repo/.githooks" "$repo/scripts/meta-harness" "$repo/services/demo/nod
 cp "$HOOK" "$repo/.githooks/pre-push"
 chmod 755 "$repo/.githooks/pre-push"
 cp "$CHECK" "$repo/scripts/check-before-push.sh"
+cp "$ROOT/scripts/service-tests.sh" "$repo/scripts/service-tests.sh"
 printf '#!/bin/sh\nexit 0\n' > "$repo/scripts/check-before-commit.sh"
 : > "$repo/scripts/meta-harness/replay_golden_trajectories.py"
 printf 'node_modules/\n' > "$repo/.gitignore"
@@ -75,5 +76,21 @@ g -C "$WORK/remote.git" rev-parse --verify --quiet refs/heads/broken >/dev/null 
 g -C "$repo" checkout -q broken
 g -C "$repo" push -q origin :clean 2> "$WORK/delete.err" || fail "a branch deletion was refused: $(cat "$WORK/delete.err")"
 grep -q 'checking' "$WORK/delete.err" && fail "a deletion ran checks: $(cat "$WORK/delete.err")"
+
+# Git exports an absolute GIT_DIR to hooks run from a linked worktree. A pushed
+# service whose test suite runs `git init` in a scratch directory must not
+# reinitialize this repository: on 2026-10-17 that wrote core.bare = true into
+# the shared config and broke every checkout.
+g -C "$repo" checkout -q -b probe main
+mkdir -p "$repo/services/gitprobe"
+printf '{"scripts":{"test":"sh probe.sh"}}\n' > "$repo/services/gitprobe/package.json"
+printf 'scratch=$(mktemp -d)\n(cd "$scratch" && git init -q)\nrm -rf "$scratch"\n' > "$repo/services/gitprobe/probe.sh"
+g -C "$repo" add -A && g -C "$repo" commit -q -m probe
+g -C "$repo" checkout -q broken
+g -C "$repo" worktree add -q "$WORK/wt" probe
+g -C "$WORK/wt" push -q origin probe 2> "$WORK/probe.err" || fail "the probe branch was refused: $(cat "$WORK/probe.err")"
+bare=$(g -C "$repo" config --get core.bare)
+g -C "$repo" worktree remove --force "$WORK/wt"
+[ "$bare" = false ] || fail "a pushed branch's test suite rewrote the repository config: core.bare=$bare"
 
 printf '%s\n' 'pre-push pushed-ref regression passed'
