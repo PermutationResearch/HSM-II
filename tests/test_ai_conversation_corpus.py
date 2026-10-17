@@ -302,6 +302,35 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
         self.assertTrue(records[0]["provenance"]["source_stable_at_read"])
 
+    def test_pi_brain_claude_user_text_is_not_trusted_as_the_owner(self):
+        def session(identifier, source, text):
+            return {
+                "id": identifier,
+                "source": source,
+                "projectPath": "[path]",
+                "messages": [
+                    {"role": "user", "content": text, "timestamp": "2026-01-01T00:00:01Z"},
+                    {"role": "assistant", "content": "ok", "timestamp": "2026-01-01T00:00:02Z"},
+                ],
+            }
+
+        sessions = [
+            # pi-brain exports Claude subagent transcripts as ordinary sessions, so a
+            # brief Claude wrote arrives as a "user" message with no marker.
+            session("anon-claude", "claude", "I'm building a cost-aware model selector."),
+            session("anon-codex", "codex", "I prefer concise answers."),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sessions.jsonl"
+            path.write_text("".join(json.dumps(item) + "\n" for item in sessions), encoding="utf-8")
+            records = list(
+                self.module.normalize_source("pi-brain", path, self.module.RedactionReport())
+            )
+
+        roles = {record["source"]: [event["role"] for event in record["events"]] for record in records}
+        self.assertEqual(roles["pi-brain-claude"], ["unverified_user", "assistant"])
+        self.assertEqual(roles["pi-brain-codex"], ["user", "assistant"])
+
     def test_atomic_writer_uses_private_permissions_and_verifier_is_clean(self):
         record = {
             "schema_version": "hsm.ai_conversation.v1",

@@ -71,7 +71,11 @@ The adapter streams the portable file, preserves messages and tool call/result
 roles, hashes session and call identifiers again, strips the project path, and
 fails atomically if the source changes while it is hashed or parsed. The output
 source identifies the embedded provider, such as `pi-brain-codex` or
-`pi-brain-claude`.
+`pi-brain-claude`. A pi-brain Claude export includes subagent transcripts as
+ordinary sessions and strips the file names and flags that mark them, so a
+Claude session's user text may be a brief Claude wrote. Since adapter version 3,
+those messages carry role `unverified_user` and owner-only consumers skip them.
+For owner text, normalize the raw Claude Code projects with `--source claude-code`.
 
 The command exits nonzero if another production redaction pass would still
 change any string or if the output is not mode `0600`. Verify an existing

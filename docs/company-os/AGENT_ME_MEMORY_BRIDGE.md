@@ -86,6 +86,12 @@ python3 scripts/ai_conversation_corpus.py normalize \
   --output /private/path/corpus/codex.redacted.jsonl
 ```
 
+A pi-brain Claude export yields no candidates. It mixes subagent briefs into
+ordinary sessions with no marker, so its user messages carry role
+`unverified_user`. Normalize the raw Claude Code projects with
+`--source claude-code` instead. Candidates mined from an older pi-brain Claude
+corpus may be Claude's words, not the owner's.
+
 ## 2. Produce and verify the review pack
 
 `--input` is repeatable. The command prints only counts, paths, and digests;

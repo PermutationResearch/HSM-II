@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = "hsm.ai_conversation.v1"
-ADAPTER_VERSION = "2"
+ADAPTER_VERSION = "3"
 REDACTED = "[redacted]"
 UNTRUSTED = "untrusted_corpus"
 
@@ -805,6 +805,14 @@ def normalize_pi_brain_file(path, report):
                 raise ValueError(
                     "invalid pi-brain session at {}:{}".format(path, line_number)
                 )
+            source = re.sub(
+                r"[^a-z0-9_-]+", "-", str(session.get("source") or "unknown").lower()
+            )
+            # pi-brain exports Claude Code subagent transcripts as ordinary
+            # sessions and strips the file names, flags, and identifiers that
+            # tell them apart, so a Claude session's "user" text may be a brief
+            # Claude wrote. Normalize raw Claude Code projects for owner text.
+            user_role = "unverified_user" if source == "claude" else "user"
             events = []
             for message_index, message in enumerate(messages, 1):
                 if not isinstance(message, dict):
@@ -846,7 +854,7 @@ def normalize_pi_brain_file(path, report):
                     events.append(
                         event_record(
                             "message",
-                            "user" if role in ("human", "user") else role,
+                            user_role if role in ("human", "user") else role,
                             message.get("content") or "",
                             report,
                             **common,
@@ -857,9 +865,6 @@ def normalize_pi_brain_file(path, report):
                 for message in messages
                 if isinstance(message, dict) and message.get("timestamp") is not None
             ]
-            source = re.sub(
-                r"[^a-z0-9_-]+", "-", str(session.get("source") or "unknown").lower()
-            )
             yield conversation_record(
                 "pi-brain-{}".format(source),
                 identifier,
