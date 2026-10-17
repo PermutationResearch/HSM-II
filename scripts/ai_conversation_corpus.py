@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = "hsm.ai_conversation.v1"
-ADAPTER_VERSION = "1"
+ADAPTER_VERSION = "4"
 REDACTED = "[redacted]"
 UNTRUSTED = "untrusted_corpus"
 
@@ -493,6 +493,27 @@ def jsonl_snapshot_reader(path, snapshot):
     )
 
 
+# Claude Code stores harness-generated text as "user" rows: skill bodies and
+# caveats (isMeta), compaction summaries, background-task results, system
+# reminders, local command output, and interrupt markers. None of it is
+# owner-authored, so it must not carry the user role that owner-only consumers
+# trust.
+CLAUDE_CODE_HARNESS_TEXT = re.compile(
+    r"\s*(?:<(?:task-notification|system-reminder|local-command-stdout|local-command-stderr|"
+    r"local-command-caveat|bash-stdout|bash-stderr)>|\[Request interrupted by user)"
+)
+
+
+def claude_code_block_role(row, text):
+    if row.get("type") != "user":
+        return row.get("type")
+    if row.get("isMeta") or row.get("isCompactSummary"):
+        return "harness"
+    if CLAUDE_CODE_HARNESS_TEXT.match(text):
+        return "harness"
+    return "user"
+
+
 def normalize_claude_code_file(path, report):
     events = []
     omitted = Counter()
@@ -531,7 +552,9 @@ def normalize_claude_code_file(path, report):
                     "model": model,
                 }
                 if block_type == "text":
-                    events.append(event_record("message", row_type, block.get("text") or "", report, **common))
+                    text = block.get("text") or ""
+                    role = claude_code_block_role(row, text)
+                    events.append(event_record("message", role, text, report, **common))
                 elif block_type == "thinking":
                     events.append(event_record("reasoning", "assistant", block.get("thinking") or block.get("text") or "", report, **common))
                 elif block_type == "tool_use":
@@ -615,10 +638,45 @@ def codex_message_content(payload):
     return texts
 
 
+# Codex injects context into user turns as separate content blocks. These
+# openings were observed in rollouts and pi-brain exports from 2026-08 to 10.
+CODEX_INJECTED_BLOCK = re.compile(
+    r"\s*(?:<(?:environment_context|external_codex_apps_open_page|turn_aborted|"
+    r"guardian_tool_descriptions|recommended_plugins|codex_internal_context|"
+    r"in-app-browser-context|subagent_notification|skill|codex_delegation)\b"
+    r"|# AGENTS\.md instructions|# Files (?:mentioned|pasted))"
+)
+
+
+def codex_user_parts(payload, subagent_thread):
+    """Split a Codex user turn into (role, content, event-id suffix) parts.
+
+    A subagent thread's user turns come from the parent agent or the approval
+    reviewer, never the owner. In other threads, injected blocks are harness text.
+    """
+    if subagent_thread:
+        return [("harness", codex_message_content(payload), "")]
+    blocks = payload.get("content")
+    if not isinstance(blocks, list):
+        return [("user", codex_message_content(payload), "")]
+    groups = {}
+    for block in blocks:
+        text = block.get("text") if isinstance(block, dict) else None
+        injected = isinstance(text, str) and CODEX_INJECTED_BLOCK.match(text)
+        groups.setdefault("harness" if injected else "user", []).append(block)
+    if len(groups) == 1:
+        return [(next(iter(groups)), codex_message_content(payload), "")]
+    return [
+        (role, codex_message_content({"content": group}), "" if role == "user" else ":harness")
+        for role, group in groups.items()
+    ]
+
+
 def normalize_codex_file(path, report):
     events = []
     omitted = Counter()
     session_meta = {}
+    subagent_thread = None
     created_at = None
     updated_at = None
     snapshot = {}
@@ -638,6 +696,11 @@ def normalize_codex_file(path, report):
             if row_type == "session_meta":
                 session_meta = payload
                 created_at = payload.get("timestamp") or created_at
+                if subagent_thread is None:
+                    # The first session_meta describes this thread; later ones
+                    # can describe a thread it forked from.
+                    source = payload.get("source")
+                    subagent_thread = isinstance(source, dict) and "subagent" in source
                 continue
             payload_type = payload.get("type")
             source_id = payload.get("id") or "{}:{}".format(path.name, line_number)
@@ -646,13 +709,27 @@ def normalize_codex_file(path, report):
                 events.append(
                     event_record(
                         "message",
-                        "user",
+                        "harness" if subagent_thread else "user",
                         payload.get("message") or "",
                         report,
                         timestamp=timestamp,
                         source_event_id=source_id,
                     )
                 )
+                continue
+            if row_type == "response_item" and payload_type == "message" and payload.get("role") == "user":
+                for role, content, suffix in codex_user_parts(payload, subagent_thread):
+                    events.append(
+                        event_record(
+                            "message",
+                            role,
+                            content,
+                            report,
+                            timestamp=timestamp,
+                            source_event_id=source_id + suffix,
+                            phase=payload.get("phase"),
+                        )
+                    )
                 continue
             if row_type == "response_item" and payload_type == "message":
                 events.append(
@@ -820,10 +897,15 @@ def normalize_pi_brain_file(path, report):
                         )
                     )
                 else:
+                    # pi-brain exports Claude Code and Codex subagent threads as
+                    # ordinary sessions and strips the file names, flags, and
+                    # session metadata that tell them apart, so any "user" text
+                    # may be a prompt an agent wrote. Owner text comes from the
+                    # raw histories.
                     events.append(
                         event_record(
                             "message",
-                            "user" if role in ("human", "user") else role,
+                            "unverified_user" if role in ("human", "user") else role,
                             message.get("content") or "",
                             report,
                             **common,

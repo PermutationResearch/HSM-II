@@ -189,6 +189,36 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
         self.assertTrue(records[0]["provenance"]["source_stable_at_read"])
 
+    def test_claude_code_labels_harness_injected_user_rows(self):
+        def user_row(uuid, text, **flags):
+            return {"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}, **flags}
+
+        rows = [
+            user_row("typed", "I prefer short answers."),
+            user_row("shell", "<bash-input>ls</bash-input>"),
+            user_row("skill-body", [{"type": "text", "text": "I usually cite primary sources."}], isMeta=True),
+            user_row("compaction", "This session is being continued from a previous conversation.", isCompactSummary=True),
+            user_row("subagent", "<task-notification>I completed the audit.</task-notification>"),
+            user_row("reminder", "<system-reminder>Use the plan tool.</system-reminder>"),
+            user_row("stdout", "<local-command-stdout>ok</local-command-stdout>"),
+            user_row("interrupt", [{"type": "text", "text": "[Request interrupted by user]"}]),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = Path(directory)
+            (sessions / "session.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+            )
+            records = list(
+                self.module.normalize_source("claude-code", sessions, self.module.RedactionReport())
+            )
+
+        roles = [event["role"] for event in records[0]["events"]]
+        self.assertEqual(
+            roles,
+            ["user", "user", "harness", "harness", "harness", "harness", "harness", "harness"],
+            "only text the owner typed may carry the user role",
+        )
+
     def test_codex_captures_modern_response_item_tool_events(self):
         rows = [
             {"type": "session_meta", "payload": {"id": "session-1", "timestamp": "2026-01-01T00:00:00Z"}},
@@ -271,6 +301,79 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertEqual(records[0]["events"][1]["metadata"]["tool_name"], "shell")
         self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
         self.assertTrue(records[0]["provenance"]["source_stable_at_read"])
+
+    def test_codex_labels_subagent_threads_and_injected_context(self):
+        def rollout(source, user_blocks):
+            return [
+                {"type": "session_meta", "payload": {"id": "thread-" + str(source), "source": source}},
+                {
+                    "type": "response_item",
+                    "timestamp": "2026-01-01T00:00:01Z",
+                    "payload": {"type": "message", "id": "turn", "role": "user", "content": user_blocks},
+                },
+            ]
+
+        def text(value):
+            return {"type": "input_text", "text": value}
+
+        top_level = rollout(
+            "vscode",
+            [
+                text("# AGENTS.md instructions for the repo\nUse the plan tool."),
+                text("<environment_context>\n  <cwd>/tmp</cwd>\n</environment_context>"),
+                text("I prefer concise answers."),
+            ],
+        )
+        guardian = rollout(
+            {"subagent": "other"},
+            [text("The following is the Codex agent history.\n\nRemember: You're an auditor.")],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = Path(directory)
+            for name, rows in (("rollout-top.jsonl", top_level), ("rollout-guardian.jsonl", guardian)):
+                (sessions / name).write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            records = list(self.module.normalize_source("codex", sessions, self.module.RedactionReport()))
+
+        owner_text = [
+            event["content"]
+            for record in records
+            for event in record["events"]
+            if event["role"] == "user"
+        ]
+        self.assertEqual(owner_text, ["I prefer concise answers."])
+        harness_events = sum(
+            event["role"] == "harness" for record in records for event in record["events"]
+        )
+        self.assertEqual(harness_events, 2, "injected context and the subagent prompt are harness text")
+
+    def test_pi_brain_user_text_is_not_trusted_as_the_owner(self):
+        def session(identifier, source, text):
+            return {
+                "id": identifier,
+                "source": source,
+                "projectPath": "[path]",
+                "messages": [
+                    {"role": "user", "content": text, "timestamp": "2026-01-01T00:00:01Z"},
+                    {"role": "assistant", "content": "ok", "timestamp": "2026-01-01T00:00:02Z"},
+                ],
+            }
+
+        sessions = [
+            # pi-brain exports Claude and Codex subagent threads as ordinary sessions,
+            # so a brief an agent wrote arrives as a "user" message with no marker.
+            session("anon-claude", "claude", "I'm building a cost-aware model selector."),
+            session("anon-codex", "codex", "Remember: You're a technical quality auditor."),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sessions.jsonl"
+            path.write_text("".join(json.dumps(item) + "\n" for item in sessions), encoding="utf-8")
+            records = list(
+                self.module.normalize_source("pi-brain", path, self.module.RedactionReport())
+            )
+
+        roles = {record["source"]: [event["role"] for event in record["events"]] for record in records}
+        self.assertEqual(roles["pi-brain-claude"], ["unverified_user", "assistant"])
+        self.assertEqual(roles["pi-brain-codex"], ["unverified_user", "assistant"])
 
     def test_atomic_writer_uses_private_permissions_and_verifier_is_clean(self):
         record = {

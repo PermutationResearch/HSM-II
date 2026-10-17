@@ -86,6 +86,12 @@ python3 scripts/ai_conversation_corpus.py normalize \
   --output /private/path/corpus/codex.redacted.jsonl
 ```
 
+A pi-brain export yields no candidates. It mixes subagent prompts into ordinary
+sessions with no marker, so its user messages carry role `unverified_user`.
+Normalize the raw histories with `--source claude-code` or `--source codex`
+instead. Candidates mined from an older pi-brain corpus may be an agent's
+words, not the owner's.
+
 ## 2. Produce and verify the review pack
 
 `--input` is repeatable. The command prints only counts, paths, and digests;
@@ -146,8 +152,12 @@ competing values; Agent-Me still requires explicit replacement confirmation.
 
 ## Current extraction scope
 
-Version 2 recognizes explicit language such as "My name is...", "I prefer...",
+Version 3 recognizes explicit language such as "My name is...", "I prefer...",
 "I decided to...", "I am building...", "I know how to...", and "I usually...".
+Inside an owner message it skips quoted non-owner turns from a pasted
+transcript: lines from `assistant:` or `[N] assistant:` up to the next `user:`
+line. It accepts "Remember: ..." only as the message's first sentence, because
+skill bodies and pasted prompts end with "Remember:" lines addressed to a model.
 It also proposes a small catalog of recurring cross-conversation operating
 signals for Agent-Me/Company OS projects, review gates, verification, local
 extraction, autonomous execution, artifact explanation, private processing,
