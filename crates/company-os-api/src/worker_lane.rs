@@ -102,8 +102,13 @@ pub fn rlm_max_steps(lane: WorkerLane) -> usize {
         .unwrap_or(default)
 }
 
-pub fn hermes_max_turns(lane: WorkerLane, body_turns: Option<u8>) -> u8 {
-    if let Some(t) = body_turns.filter(|n| *n > 0) {
+/// Tool-loop turns a lane allows: the lane default, or a requested count
+/// clamped to the lane ceiling (Lite 4, Full 12).
+///
+/// Full defaults to 10, the turn count the native loop ran before lanes
+/// governed it, so enforcing lanes changes only Lite runs.
+pub fn hermes_max_turns(lane: WorkerLane, requested_turns: Option<u8>) -> u8 {
+    if let Some(t) = requested_turns.filter(|n| *n > 0) {
         return match lane {
             WorkerLane::Lite => t.min(4),
             WorkerLane::Full => t.min(12),
@@ -111,8 +116,18 @@ pub fn hermes_max_turns(lane: WorkerLane, body_turns: Option<u8>) -> u8 {
     }
     match lane {
         WorkerLane::Lite => 4,
-        WorkerLane::Full => 8,
+        WorkerLane::Full => 10,
     }
+}
+
+/// Turn cap the native tool loop enforces for a worker run in `lane`.
+///
+/// `HSM_HERMES_MAX_TURNS` (passed as `env_turns`) is an operator setting: it
+/// may lower the cap, or raise it up to the lane ceiling, never past it. An
+/// unparsable or zero value is ignored.
+pub fn native_loop_max_turns(lane: WorkerLane, env_turns: Option<&str>) -> usize {
+    let requested = env_turns.and_then(|raw| raw.trim().parse::<u8>().ok());
+    usize::from(hermes_max_turns(lane, requested))
 }
 
 pub fn worker_lane_policy_markdown(lane: WorkerLane) -> String {
@@ -209,6 +224,25 @@ mod tests {
     fn an_unstated_lane_keeps_the_historical_default() {
         assert_eq!(WorkerLane::parse(None).unwrap(), WorkerLane::Full);
         assert_eq!(WorkerLane::parse(Some("   ")).unwrap(), WorkerLane::Full);
+    }
+
+    /// The ambient turn setting tunes a run inside its lane; it never lets a
+    /// scout run longer than the lane allows.
+    #[test]
+    fn the_ambient_turn_setting_cannot_lift_a_lane_past_its_ceiling() {
+        assert_eq!(native_loop_max_turns(WorkerLane::Lite, None), 4);
+        assert_eq!(native_loop_max_turns(WorkerLane::Lite, Some("10")), 4);
+        assert_eq!(native_loop_max_turns(WorkerLane::Lite, Some("2")), 2);
+        assert_eq!(native_loop_max_turns(WorkerLane::Full, None), 10);
+        assert_eq!(native_loop_max_turns(WorkerLane::Full, Some("4")), 4);
+        assert_eq!(native_loop_max_turns(WorkerLane::Full, Some("50")), 12);
+        for ignored in ["0", "", "ten", "-3"] {
+            assert_eq!(
+                native_loop_max_turns(WorkerLane::Lite, Some(ignored)),
+                4,
+                "{ignored:?} falls back to the lane default"
+            );
+        }
     }
 
     /// The label is presentation; `as_str` is data. Swapping them would rename
