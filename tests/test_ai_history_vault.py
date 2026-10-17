@@ -1,0 +1,193 @@
+import importlib.util
+import io
+import json
+import os
+import sqlite3
+import stat
+import tarfile
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE_PATH = ROOT / "scripts" / "ai_history_vault.py"
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("ai_history_vault", MODULE_PATH)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load vault module from {MODULE_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def session_lines(*stamps):
+    return "".join(json.dumps({"type": "user", "timestamp": stamp, "message": "hi"}) + "\n" for stamp in stamps)
+
+
+class AiHistoryVaultTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_module()
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.base = Path(self.scratch.name)
+        self.vault = self.base / "vault"
+        self.assertEqual(self.run_cli("init"), 0)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def run_cli(self, *args):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return self.module.main(["--vault", str(self.vault), "--limit-mbps", "0", *args])
+
+    def catalog(self):
+        return json.loads((self.vault / "CATALOG.json").read_text())["files"]
+
+    def write(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_ingests_folder_and_tar_sessions_with_digests_and_event_span(self):
+        folder = self.base / "projects"
+        self.write(folder / "-proj/a.jsonl", session_lines("2026-07-01T10:00:00Z", "2026-07-02T11:00:00Z"))
+        tar_path = self.base / "older.tar"
+        self.write(self.base / "staging/-proj/b.jsonl", session_lines("2026-06-01T09:00:00Z"))
+        with tarfile.open(tar_path, "w") as archive:
+            archive.add(self.base / "staging/-proj/b.jsonl", arcname="-proj/b.jsonl")
+
+        self.assertEqual(self.run_cli("ingest", "--kind", "claude-code", "--source", str(folder), "--label", "live"), 0)
+        self.assertEqual(self.run_cli("ingest", "--kind", "claude-code", "--source", str(tar_path), "--label", "tar"), 0)
+
+        files = self.catalog()
+        stored = self.vault / "raw/claude-code/projects/-proj/a.jsonl"
+        self.assertEqual(stored.read_text(), (folder / "-proj/a.jsonl").read_text())
+        self.assertEqual(stat.S_IMODE(stored.stat().st_mode), 0o600)
+        entry = files["raw/claude-code/projects/-proj/a.jsonl"]
+        self.assertEqual((entry["first_event"], entry["last_event"]), ("2026-07-01T10:00:00Z", "2026-07-02T11:00:00Z"))
+        self.assertEqual(files["raw/claude-code/projects/-proj/b.jsonl"]["sources"], ["tar"])
+
+    def test_reingest_is_a_no_op_and_a_longer_transcript_replaces_the_shorter(self):
+        folder = self.base / "projects"
+        session = self.write(folder / "-proj/a.jsonl", session_lines("2026-07-01T10:00:00Z"))
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(folder), "--label", "live")
+        first_digest = self.catalog()["raw/claude-code/projects/-proj/a.jsonl"]["sha256"]
+
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(folder), "--label", "live")
+        self.assertEqual(self.catalog()["raw/claude-code/projects/-proj/a.jsonl"]["sha256"], first_digest)
+
+        with session.open("a", encoding="utf-8") as handle:
+            handle.write(session_lines("2026-07-03T08:00:00Z"))
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(folder), "--label", "live")
+        stored = self.vault / "raw/claude-code/projects/-proj/a.jsonl"
+        self.assertEqual(stored.read_text(), session.read_text())
+        self.assertEqual(sorted(p.name for p in stored.parent.iterdir()), ["a.jsonl"], "growth replaces, no variant")
+
+    def test_an_older_shorter_copy_arriving_later_is_already_contained(self):
+        newer, older = self.base / "newer", self.base / "older"
+        self.write(newer / "-proj/a.jsonl", session_lines("2026-07-01T10:00:00Z", "2026-07-05T10:00:00Z"))
+        self.write(older / "-proj/a.jsonl", session_lines("2026-07-01T10:00:00Z"))
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(newer), "--label", "newer")
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(older), "--label", "older")
+
+        folder = self.vault / "raw/claude-code/projects/-proj"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["a.jsonl"], "a prefix is not a variant")
+        self.assertEqual((folder / "a.jsonl").read_text(), (newer / "-proj/a.jsonl").read_text())
+        self.assertEqual(self.catalog()["raw/claude-code/projects/-proj/a.jsonl"]["sources"], ["newer", "older"])
+
+    def test_a_different_copy_is_kept_beside_the_original(self):
+        one, two = self.base / "one", self.base / "two"
+        self.write(one / "-proj/a.jsonl", session_lines("2026-07-01T10:00:00Z"))
+        self.write(two / "-proj/a.jsonl", session_lines("2026-07-09T10:00:00Z"))
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(one), "--label", "one")
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(two), "--label", "two")
+
+        folder = self.vault / "raw/claude-code/projects/-proj"
+        names = sorted(p.name for p in folder.iterdir())
+        self.assertEqual(len(names), 2, names)
+        self.assertEqual((folder / "a.jsonl").read_text(), (one / "-proj/a.jsonl").read_text())
+        variant = next(name for name in names if name != "a.jsonl")
+        self.assertEqual((folder / variant).read_text(), (two / "-proj/a.jsonl").read_text())
+
+    def test_codex_rollouts_are_filed_by_their_own_date(self):
+        name = "rollout-2026-09-18T07-34-38-01a0b44c-0df2-7543-83b4-a07ab10da2b1.jsonl"
+        source = self.base / "anywhere"
+        self.write(source / "nested/deeper" / name, session_lines("2026-09-18T07:34:38Z"))
+        self.write(source / "notes.txt", "not a rollout")
+        self.run_cli("ingest", "--kind", "codex", "--source", str(source), "--label", "tar")
+
+        self.assertTrue((self.vault / "raw/codex/sessions/2026/09/18" / name).is_file())
+        self.assertEqual(
+            [path for path in self.catalog() if path.startswith("raw/codex")],
+            [f"raw/codex/sessions/2026/09/18/{name}"],
+        )
+
+    def test_compressed_codex_rollouts_are_kept_byte_for_byte(self):
+        name = "rollout-2026-10-06T08-00-00-01a0b44c-0df2-7543-83b4-a07ab10da2b2.jsonl.zst"
+        source = self.base / "sessions"
+        compressed = source / "2026/10/06" / name
+        compressed.parent.mkdir(parents=True)
+        compressed.write_bytes(b"\x28\xb5\x2f\xfd opaque compressed bytes")
+        self.run_cli("ingest", "--kind", "codex", "--source", str(source), "--label", "live")
+
+        stored = self.vault / "raw/codex/sessions/2026/10/06" / name
+        self.assertEqual(stored.read_bytes(), compressed.read_bytes())
+
+    def test_appledouble_files_and_symlinks_are_not_ingested(self):
+        folder = self.base / "projects"
+        real = self.write(folder / "-proj/a.jsonl", session_lines("2026-07-01T10:00:00Z"))
+        self.write(folder / "-proj/._a.jsonl", "resource fork")
+        os.symlink(real, folder / "-proj/link.jsonl")
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(folder), "--label", "live")
+
+        self.assertEqual(list(self.catalog()), ["raw/claude-code/projects/-proj/a.jsonl"])
+
+    def test_commands_refuse_when_the_vault_is_not_mounted(self):
+        self.vault = self.base / "not-mounted"
+        self.assertEqual(self.run_cli("capture"), 2)
+        self.assertFalse(self.vault.exists(), "a missing vault is never created by a capture")
+
+    def test_verify_reports_a_changed_file(self):
+        folder = self.base / "projects"
+        self.write(folder / "-proj/a.jsonl", session_lines("2026-07-01T10:00:00Z"))
+        self.run_cli("ingest", "--kind", "claude-code", "--source", str(folder), "--label", "live")
+        self.assertEqual(self.run_cli("verify"), 0)
+
+        (self.vault / "raw/claude-code/projects/-proj/a.jsonl").write_text("tampered")
+        self.assertEqual(self.run_cli("verify"), 1)
+
+    def test_adopt_catalogs_files_written_inside_the_vault(self):
+        produced = self.write(self.vault / "derived/adapter-v4/run/corpus.jsonl", session_lines("2026-10-17T01:00:00Z"))
+        self.assertEqual(self.run_cli("adopt", "--path", "derived/adapter-v4/run", "--label", "normalizer"), 0)
+
+        entry = self.catalog()["derived/adapter-v4/run/corpus.jsonl"]
+        self.assertEqual(entry["size"], produced.stat().st_size)
+        self.assertEqual(entry["sources"], ["normalizer"])
+        self.assertEqual(self.run_cli("verify"), 0)
+        produced.write_text("changed after adoption")
+        self.assertEqual(self.run_cli("verify"), 1, "adopted files are covered by verify")
+
+    def test_snapshot_copies_a_database_once_until_it_changes(self):
+        database = self.base / "thread_history_1.sqlite"
+        connection = sqlite3.connect(database)
+        connection.execute("pragma journal_mode=wal")
+        connection.execute("create table turns (id integer primary key, body text)")
+        connection.executemany("insert into turns (body) values (?)", [("a",), ("b",)])
+        connection.commit()
+
+        self.assertEqual(self.run_cli("snapshot", "--database", str(database), "--label", "live", "--only-if-changed"), 0)
+        self.assertEqual(self.run_cli("snapshot", "--database", str(database), "--label", "live", "--only-if-changed"), 0)
+        copies = [path for path in self.catalog() if path.startswith("db-snapshots/thread_history_1/")]
+        self.assertEqual(len(copies), 1, "an unchanged database is not copied twice")
+        copy = sqlite3.connect(self.vault / copies[0])
+        self.assertEqual(copy.execute("select count(*) from turns").fetchone()[0], 2)
+        connection.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
