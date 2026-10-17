@@ -17,7 +17,11 @@ Company OS memory, training, skills, or an external model.
 ChatGPT branches are bounded to the export's active `current_node` ancestry.
 Claude attachments retain only names, sizes, media types, and timestamps; file
 content is omitted. Claude Code emits text, thinking, tool-call, tool-result,
-and attachment-marker events. Codex emits user/provider messages and modern
+and attachment-marker events. Since adapter version 2, text Claude Code stores
+as a `user` row without the owner typing it (skill bodies and caveats, compaction
+summaries, task notifications, system reminders, local command output, and
+interrupt markers) carries role `harness`, so owner-only consumers skip it.
+Re-normalize version 1 Claude Code artifacts before owner-only use. Codex emits user/provider messages and modern
 `response_item` tool calls/results while recording omitted duplicate
 projections, reasoning records, and telemetry classes in provenance.
 

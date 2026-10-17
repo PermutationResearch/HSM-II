@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = "hsm.ai_conversation.v1"
-ADAPTER_VERSION = "1"
+ADAPTER_VERSION = "2"
 REDACTED = "[redacted]"
 UNTRUSTED = "untrusted_corpus"
 
@@ -493,6 +493,27 @@ def jsonl_snapshot_reader(path, snapshot):
     )
 
 
+# Claude Code stores harness-generated text as "user" rows: skill bodies and
+# caveats (isMeta), compaction summaries, background-task results, system
+# reminders, local command output, and interrupt markers. None of it is
+# owner-authored, so it must not carry the user role that owner-only consumers
+# trust.
+CLAUDE_CODE_HARNESS_TEXT = re.compile(
+    r"\s*(?:<(?:task-notification|system-reminder|local-command-stdout|local-command-stderr|"
+    r"local-command-caveat|bash-stdout|bash-stderr)>|\[Request interrupted by user)"
+)
+
+
+def claude_code_block_role(row, text):
+    if row.get("type") != "user":
+        return row.get("type")
+    if row.get("isMeta") or row.get("isCompactSummary"):
+        return "harness"
+    if CLAUDE_CODE_HARNESS_TEXT.match(text):
+        return "harness"
+    return "user"
+
+
 def normalize_claude_code_file(path, report):
     events = []
     omitted = Counter()
@@ -531,7 +552,9 @@ def normalize_claude_code_file(path, report):
                     "model": model,
                 }
                 if block_type == "text":
-                    events.append(event_record("message", row_type, block.get("text") or "", report, **common))
+                    text = block.get("text") or ""
+                    role = claude_code_block_role(row, text)
+                    events.append(event_record("message", role, text, report, **common))
                 elif block_type == "thinking":
                     events.append(event_record("reasoning", "assistant", block.get("thinking") or block.get("text") or "", report, **common))
                 elif block_type == "tool_use":

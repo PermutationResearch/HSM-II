@@ -189,6 +189,36 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
         self.assertTrue(records[0]["provenance"]["source_stable_at_read"])
 
+    def test_claude_code_labels_harness_injected_user_rows(self):
+        def user_row(uuid, text, **flags):
+            return {"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}, **flags}
+
+        rows = [
+            user_row("typed", "I prefer short answers."),
+            user_row("shell", "<bash-input>ls</bash-input>"),
+            user_row("skill-body", [{"type": "text", "text": "I usually cite primary sources."}], isMeta=True),
+            user_row("compaction", "This session is being continued from a previous conversation.", isCompactSummary=True),
+            user_row("subagent", "<task-notification>I completed the audit.</task-notification>"),
+            user_row("reminder", "<system-reminder>Use the plan tool.</system-reminder>"),
+            user_row("stdout", "<local-command-stdout>ok</local-command-stdout>"),
+            user_row("interrupt", [{"type": "text", "text": "[Request interrupted by user]"}]),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = Path(directory)
+            (sessions / "session.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+            )
+            records = list(
+                self.module.normalize_source("claude-code", sessions, self.module.RedactionReport())
+            )
+
+        roles = [event["role"] for event in records[0]["events"]]
+        self.assertEqual(
+            roles,
+            ["user", "user", "harness", "harness", "harness", "harness", "harness", "harness"],
+            "only text the owner typed may carry the user role",
+        )
+
     def test_codex_captures_modern_response_item_tool_events(self):
         rows = [
             {"type": "session_meta", "payload": {"id": "session-1", "timestamp": "2026-01-01T00:00:00Z"}},
