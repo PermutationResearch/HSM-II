@@ -493,6 +493,36 @@ def jsonl_snapshot_reader(path, snapshot):
     )
 
 
+@contextmanager
+def zstd_snapshot_reader(path, snapshot):
+    """jsonl_snapshot_reader for a zstd-compressed JSONL file; digests the compressed bytes."""
+    try:
+        from compression import zstd
+    except ImportError as error:
+        raise RuntimeError("reading {} needs Python 3.14+ (compression.zstd)".format(path)) from error
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(str(path), flags)
+    with os.fdopen(descriptor, "rb") as raw_handle:
+        before = os.fstat(raw_handle.fileno())
+        compressed = raw_handle.read()
+        after = os.fstat(raw_handle.fileno())
+    snapshot.update(
+        {
+            "sha256": hashlib.sha256(compressed).hexdigest(),
+            "bytes_read": len(compressed),
+            "stable": (
+                before.st_dev == after.st_dev
+                and before.st_ino == after.st_ino
+                and before.st_size == after.st_size == len(compressed)
+                and before.st_mtime_ns == after.st_mtime_ns
+            ),
+        }
+    )
+    yield iter(zstd.decompress(compressed).decode("utf-8").splitlines(keepends=True))
+
+
 # Claude Code stores harness-generated text as "user" rows: skill bodies and
 # caveats (isMeta), compaction summaries, background-task results, system
 # reminders, local command output, and interrupt markers. None of it is
@@ -680,8 +710,9 @@ def normalize_codex_file(path, report):
     created_at = None
     updated_at = None
     snapshot = {}
+    reader = zstd_snapshot_reader if path.name.endswith(".zst") else jsonl_snapshot_reader
 
-    with jsonl_snapshot_reader(path, snapshot) as handle:
+    with reader(path, snapshot) as handle:
         for line_number, line in enumerate(handle, 1):
             try:
                 row = json.loads(line)
@@ -807,7 +838,11 @@ def normalize_codex_file(path, report):
 
 
 def normalize_codex(path, report):
-    for candidate in source_files(path, "rollout-*.jsonl"):
+    candidates = source_files(path, "rollout-*.jsonl")
+    if not path.is_file():
+        # Codex compresses older rollouts in place.
+        candidates = sorted(candidates + source_files(path, "rollout-*.jsonl.zst"))
+    for candidate in candidates:
         record = normalize_codex_file(candidate, report)
         if record:
             yield record
