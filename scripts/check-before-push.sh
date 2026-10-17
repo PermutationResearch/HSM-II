@@ -2,7 +2,7 @@
 # The commit hooks over everything this branch changed, plus checks too slow
 # for every commit. .githooks/pre-push runs it; run it by hand any time:
 #
-#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + TypeScript typechecks
+#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + contracts + TypeScript typechecks
 #   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
 #
 # HSM_PUSH_BASE overrides the comparison base (default origin/main).
@@ -100,6 +100,17 @@ if [ -z "$meta_python" ]; then
   status=1
 else
   "$meta_python" scripts/meta-harness/replay_golden_trajectories.py || status=1
+fi
+
+# Product families stay behind Cargo features; the core chain never merges a
+# family module (docs/company-os/PLUGIN_RING.md). Node only, well under 1 s.
+step "plugin-ring contract"
+node --test scripts/plugin-ring-contract.test.mjs || status=1
+
+# The agent command blocks (.cass/traumas.jsonl) and the hook that applies them.
+if [ -n "$(git diff --name-only "$base" HEAD -- .codex/hooks .cass)" ]; then
+  step "agent hook tests (.codex/hooks)"
+  python3 -m unittest discover -s .codex/hooks -p 'test_*.py' || status=1
 fi
 
 for service_dir in services/*/; do

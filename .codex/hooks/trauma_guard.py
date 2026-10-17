@@ -78,10 +78,28 @@ def load_traumas():
 
     return traumas
 
-def check_command(command, traumas):
+def in_linked_worktree(cwd):
+    """True when cwd is inside a linked git worktree, whose .git is a file."""
+    curr = Path(cwd).resolve()
+    for candidate in (curr, *curr.parents):
+        marker = candidate / ".git"
+        if marker.exists():
+            return marker.is_file()
+    return False
+
+def applies_in(trauma, cwd):
+    """A "shared_checkout" trauma guards the checkout every session shares;
+    private worktrees are exempt. An unknown scope applies everywhere."""
+    if cwd is None or trauma.get("scope") != "shared_checkout":
+        return True
+    return not in_linked_worktree(cwd)
+
+def check_command(command, traumas, cwd=None):
     """Check command against trauma patterns."""
     for trauma in traumas:
         if not isinstance(trauma, dict):
+            continue
+        if not applies_in(trauma, cwd):
             continue
 
         pattern = trauma.get("pattern")
@@ -121,7 +139,7 @@ def main():
         sys.exit(0)
 
     traumas = load_traumas()
-    match = check_command(command, traumas)
+    match = check_command(command, traumas, input_data.get("cwd") or os.getcwd())
 
     if match:
         trigger = match.get("trigger_event")

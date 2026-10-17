@@ -1369,7 +1369,9 @@ def run_trauma_guard(data: dict[str, Any]) -> str | None:
     command = tool_input.get("command")
     if not isinstance(command, str) or not command:
         return None
-    match = trauma_guard.check_command(command, trauma_guard.load_traumas())
+    cwd = data.get("cwd")
+    cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+    match = trauma_guard.check_command(command, trauma_guard.load_traumas(), cwd)
     if not match:
         return None
     trigger = match.get("trigger_event") if isinstance(match, dict) else None

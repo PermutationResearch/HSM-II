@@ -55,6 +55,17 @@ repos:
         entry: scripts/hooks/model-fallback-literals.py
         language: script
         files: ^(src|crates)/.*\.rs$
+      - id: hand-rolled-token-estimate
+        name: no len()/4 token estimates (count with hsm_agent_context::TokenCounter)
+        entry: '(\.len\(\)|\.chars\(\)\.count\(\))\s*/\s*4\b'
+        language: pygrep
+        files: ^(src|crates)/.*\.rs$
+      - id: agents-md-budget
+        name: root AGENTS.md stays within 60 lines
+        entry: scripts/hooks/agents-md-budget.sh
+        language: script
+        files: ^AGENTS\.md$
+        pass_filenames: false
       - id: console-oxlint
         name: oxlint (web/company-console)
         entry: scripts/hooks/console-oxlint.sh
