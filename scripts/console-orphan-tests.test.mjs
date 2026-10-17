@@ -8,6 +8,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const guard = join(dirname(fileURLToPath(import.meta.url)), "console-orphan-tests.mjs");
+// Git hooks export GIT_DIR. Inherited, it points every fixture git command at
+// the real repository instead of the scratch one.
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
 
 // A git repo holding one package. `tracked` files are committed to the index;
 // `untracked` files exist on disk only, like another session's work.
@@ -19,8 +22,8 @@ function fixture(t, { scripts, tracked, untracked = [], allowlist = "" }) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), "");
   }
-  execFileSync("git", ["init", "-q"], { cwd: dir });
-  if (tracked.length) execFileSync("git", ["add", "--", ...tracked], { cwd: dir });
+  execFileSync("git", ["init", "-q"], { cwd: dir, env });
+  if (tracked.length) execFileSync("git", ["add", "--", ...tracked], { cwd: dir, env });
   writeFileSync(join(dir, "orphans.allowlist"), allowlist);
   return dir;
 }
@@ -28,6 +31,7 @@ function fixture(t, { scripts, tracked, untracked = [], allowlist = "" }) {
 function check(dir) {
   const result = spawnSync(process.execPath, [guard, "--package", dir, "--allowlist", join(dir, "orphans.allowlist")], {
     cwd: dir,
+    env,
     encoding: "utf8",
   });
   return { status: result.status, stderr: result.stderr };

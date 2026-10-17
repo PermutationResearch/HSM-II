@@ -18,6 +18,13 @@ for argument do
   esac
 done
 
+# Git exports GIT_DIR and friends to hooks. The test suites below build scratch
+# repositories, and with GIT_DIR inherited their `git init` rewrote this
+# repository's shared config (core.bare = true) on 2026-10-17, breaking every
+# checkout. Every check here works from the current directory instead.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES
+
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
 
@@ -112,9 +119,13 @@ else
 fi
 
 # Product families stay behind Cargo features; the core chain never merges a
-# family module (docs/company-os/PLUGIN_RING.md). Node only, well under 1 s.
-step "plugin-ring contract"
-node --test scripts/plugin-ring-contract.test.mjs || status=1
+# family module (docs/company-os/PLUGIN_RING.md). Node only, well under 1 s;
+# it runs when the branch touches a file the contract reads.
+if [ -n "$(git diff --name-only "$base" HEAD -- Cargo.toml src config/company-os-plugin-ring.v1.json \
+  infrastructure/docker/Dockerfile scripts/company-os-up.sh scripts/plugin-ring-contract.test.mjs)" ]; then
+  step "plugin-ring contract"
+  node --test scripts/plugin-ring-contract.test.mjs || status=1
+fi
 
 # The agent command blocks (.cass/traumas.jsonl) and the hook that applies them.
 if [ -n "$(git diff --name-only "$base" HEAD -- .codex/hooks .cass)" ]; then

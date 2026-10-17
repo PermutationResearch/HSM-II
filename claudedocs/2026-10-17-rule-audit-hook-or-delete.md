@@ -132,6 +132,18 @@ Shrinking the allowlist is now per-file work: run the file, see it pass, add it 
 
 No console or `services/*` code changed, so their typechecks and service suites did not run.
 
+## Incident: the first push rewrote core.bare (2026-10-17 04:39)
+
+The first real push ran the new push-time test steps inside the pre-push hook. Git exports an absolute `GIT_DIR` to hooks in a linked worktree. The orphan guard's fixture `git init` therefore reinitialized the real repository, and that wrote `core.bare = true` into the shared `.git/config`. Every checkout and worktree then failed with "must be run in a work tree" until the owner ran `git config --file .git/config core.bare false` at 04:42.
+
+Nothing else in `.git` changed in that window: no refs, reflogs or template hooks. The hook tests' `git add -A` and `git commit` calls failed with exit 128, so they wrote nothing. The push was rejected, so nothing reached GitHub. Hand runs had passed because no `GIT_DIR` was set.
+
+Fixes, in a third commit:
+- `check-before-push.sh` unsets `GIT_DIR` and the other `GIT_*` location variables before any check.
+- The guard's tests spawn git with `GIT_*` filtered out. They pass 5/5 under a decoy `GIT_DIR`, and the decoy repo is never created.
+- `scripts/hooks/pre-push.test.sh` gains a case that pushes, from a linked worktree, a branch whose service test runs `git init`. Without the scrub it fails with `core.bare=true`; with it the whole regression passes.
+- The plugin-ring step now runs only when the branch touches a file that contract reads. Run unconditionally, it had broken that same regression test, whose fixture repo lacks the contract file.
+
 ## Not done
 
 - Not pushed.
