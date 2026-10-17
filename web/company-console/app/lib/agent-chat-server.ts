@@ -69,6 +69,7 @@ import {
 import { selectCompanyOsQualityContextForPrompt } from "@/app/lib/company-os-quality-context";
 import { hostBoundRuntimeModel } from "@/app/lib/host-bound-runtime-model.mjs";
 import { persistAgentRunFinalization, postTaskNote } from "@/app/lib/agent-run-finalization";
+import { startWorkerExecute } from "@/app/lib/worker-execute-start";
 export { planWorkflowEconomicsConversation, planWorkflowEconomicsFromNotes };
 export {
   buildContextWindowUsage,
@@ -3733,27 +3734,30 @@ async function startDirectWorkerExecution(params: {
   if (params.profileDispatch.ralphIterations > 0) {
     payload.ralph_iterations = Math.min(5, params.profileDispatch.ralphIterations);
   }
-  const response = await fetch(
-    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.activeTaskId)}/execute-worker`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: params.signal,
-    },
-  );
-  if (!response.ok) {
-    const detail = (await readTextCapped(response).catch(() => "")) || response.statusText;
+  const start = await startWorkerExecute({
+    upstream: UPSTREAM,
+    companyId: params.companyId,
+    taskId: params.activeTaskId,
+    runId: params.runId,
+    payload,
+    signal: params.signal,
+    fetchImpl: fetch,
+  });
+  if (!start.ok) {
+    if (!start.runSettled.ok) {
+      logBestEffortFailure("worker start-failure run settle", start.runSettled.detail);
+    }
     return {
       ok: false,
       result: {
         ok: false,
-        error: `worker execute start failed: ${detail || response.statusText}`,
-        httpStatus: response.status || 502,
+        error: start.error,
+        httpStatus: start.httpStatus,
         runId: params.runId,
       },
     };
   }
+  const response = start.response;
   const payloadBody = await readResponseObject(response);
   const canonicalRunId = isStringValue(payloadBody.run_id) && payloadBody.run_id.trim()
     ? payloadBody.run_id.trim()
