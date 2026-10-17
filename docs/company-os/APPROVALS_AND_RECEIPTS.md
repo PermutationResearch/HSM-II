@@ -203,6 +203,18 @@ projection, using the same authenticated company principal.
 - `verified` is `!has_drift`. Missing history or a replay failure is never
   reported as verified.
 
+### Refusal receipts (code contract)
+
+- Every admission, dispatch, delegation, or tool refusal emits
+  `task_events.dispatch_refused` when it is task-anchored, and otherwise the
+  matching reason-coded `governance_events` refusal type.
+- A receipt is evidence, not control flow. Write it at the HTTP or execution
+  choke boundary, after any rollback-prone transaction; reuse existing reason
+  codes; and never let a receipt failure replace the refusal.
+- A refusal test asserts both that the request was refused and that its
+  receipt exists. Example: `dispatch_refusal_is_ledgered_as_task_event` in
+  `src/company_os/http_worker/tests.rs`.
+
 ## 4. Auto-suspension and safety rails for agents
 
 Source: `MEMBER_RESERVED_AUTHORITY_AND_AGENT_AUTO_SUSPEND.md`. Rules live in
