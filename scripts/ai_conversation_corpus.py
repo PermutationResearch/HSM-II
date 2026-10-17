@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = "hsm.ai_conversation.v1"
-ADAPTER_VERSION = "3"
+ADAPTER_VERSION = "4"
 REDACTED = "[redacted]"
 UNTRUSTED = "untrusted_corpus"
 
@@ -638,10 +638,45 @@ def codex_message_content(payload):
     return texts
 
 
+# Codex injects context into user turns as separate content blocks. These
+# openings were observed in rollouts and pi-brain exports from 2026-08 to 10.
+CODEX_INJECTED_BLOCK = re.compile(
+    r"\s*(?:<(?:environment_context|external_codex_apps_open_page|turn_aborted|"
+    r"guardian_tool_descriptions|recommended_plugins|codex_internal_context|"
+    r"in-app-browser-context|subagent_notification|skill|codex_delegation)\b"
+    r"|# AGENTS\.md instructions|# Files (?:mentioned|pasted))"
+)
+
+
+def codex_user_parts(payload, subagent_thread):
+    """Split a Codex user turn into (role, content, event-id suffix) parts.
+
+    A subagent thread's user turns come from the parent agent or the approval
+    reviewer, never the owner. In other threads, injected blocks are harness text.
+    """
+    if subagent_thread:
+        return [("harness", codex_message_content(payload), "")]
+    blocks = payload.get("content")
+    if not isinstance(blocks, list):
+        return [("user", codex_message_content(payload), "")]
+    groups = {}
+    for block in blocks:
+        text = block.get("text") if isinstance(block, dict) else None
+        injected = isinstance(text, str) and CODEX_INJECTED_BLOCK.match(text)
+        groups.setdefault("harness" if injected else "user", []).append(block)
+    if len(groups) == 1:
+        return [(next(iter(groups)), codex_message_content(payload), "")]
+    return [
+        (role, codex_message_content({"content": group}), "" if role == "user" else ":harness")
+        for role, group in groups.items()
+    ]
+
+
 def normalize_codex_file(path, report):
     events = []
     omitted = Counter()
     session_meta = {}
+    subagent_thread = None
     created_at = None
     updated_at = None
     snapshot = {}
@@ -661,6 +696,11 @@ def normalize_codex_file(path, report):
             if row_type == "session_meta":
                 session_meta = payload
                 created_at = payload.get("timestamp") or created_at
+                if subagent_thread is None:
+                    # The first session_meta describes this thread; later ones
+                    # can describe a thread it forked from.
+                    source = payload.get("source")
+                    subagent_thread = isinstance(source, dict) and "subagent" in source
                 continue
             payload_type = payload.get("type")
             source_id = payload.get("id") or "{}:{}".format(path.name, line_number)
@@ -669,13 +709,27 @@ def normalize_codex_file(path, report):
                 events.append(
                     event_record(
                         "message",
-                        "user",
+                        "harness" if subagent_thread else "user",
                         payload.get("message") or "",
                         report,
                         timestamp=timestamp,
                         source_event_id=source_id,
                     )
                 )
+                continue
+            if row_type == "response_item" and payload_type == "message" and payload.get("role") == "user":
+                for role, content, suffix in codex_user_parts(payload, subagent_thread):
+                    events.append(
+                        event_record(
+                            "message",
+                            role,
+                            content,
+                            report,
+                            timestamp=timestamp,
+                            source_event_id=source_id + suffix,
+                            phase=payload.get("phase"),
+                        )
+                    )
                 continue
             if row_type == "response_item" and payload_type == "message":
                 events.append(
@@ -805,14 +859,6 @@ def normalize_pi_brain_file(path, report):
                 raise ValueError(
                     "invalid pi-brain session at {}:{}".format(path, line_number)
                 )
-            source = re.sub(
-                r"[^a-z0-9_-]+", "-", str(session.get("source") or "unknown").lower()
-            )
-            # pi-brain exports Claude Code subagent transcripts as ordinary
-            # sessions and strips the file names, flags, and identifiers that
-            # tell them apart, so a Claude session's "user" text may be a brief
-            # Claude wrote. Normalize raw Claude Code projects for owner text.
-            user_role = "unverified_user" if source == "claude" else "user"
             events = []
             for message_index, message in enumerate(messages, 1):
                 if not isinstance(message, dict):
@@ -851,10 +897,15 @@ def normalize_pi_brain_file(path, report):
                         )
                     )
                 else:
+                    # pi-brain exports Claude Code and Codex subagent threads as
+                    # ordinary sessions and strips the file names, flags, and
+                    # session metadata that tell them apart, so any "user" text
+                    # may be a prompt an agent wrote. Owner text comes from the
+                    # raw histories.
                     events.append(
                         event_record(
                             "message",
-                            user_role if role in ("human", "user") else role,
+                            "unverified_user" if role in ("human", "user") else role,
                             message.get("content") or "",
                             report,
                             **common,
@@ -865,6 +916,9 @@ def normalize_pi_brain_file(path, report):
                 for message in messages
                 if isinstance(message, dict) and message.get("timestamp") is not None
             ]
+            source = re.sub(
+                r"[^a-z0-9_-]+", "-", str(session.get("source") or "unknown").lower()
+            )
             yield conversation_record(
                 "pi-brain-{}".format(source),
                 identifier,

@@ -21,9 +21,15 @@ and attachment-marker events. Since adapter version 2, text Claude Code stores
 as a `user` row without the owner typing it (skill bodies and caveats, compaction
 summaries, task notifications, system reminders, local command output, and
 interrupt markers) carries role `harness`, so owner-only consumers skip it.
-Re-normalize version 1 Claude Code artifacts before owner-only use. Codex emits user/provider messages and modern
-`response_item` tool calls/results while recording omitted duplicate
-projections, reasoning records, and telemetry classes in provenance.
+Re-normalize version 1 Claude Code artifacts before owner-only use. Codex emits
+user/provider messages and modern `response_item` tool calls/results while
+recording omitted duplicate projections, reasoning records, and telemetry
+classes in provenance. Since adapter version 4, two kinds of Codex user text
+carry role `harness`: every user turn in a subagent thread
+(`session_meta.source.subagent`, which includes the approval reviewer), and
+every block Codex injects into a top-level user turn (`<environment_context>`,
+`# AGENTS.md instructions`, `# Files mentioned`, `<skill>`, and similar).
+Re-normalize earlier Codex artifacts before owner-only use.
 
 ## Normalize locally
 
@@ -71,11 +77,15 @@ The adapter streams the portable file, preserves messages and tool call/result
 roles, hashes session and call identifiers again, strips the project path, and
 fails atomically if the source changes while it is hashed or parsed. The output
 source identifies the embedded provider, such as `pi-brain-codex` or
-`pi-brain-claude`. A pi-brain Claude export includes subagent transcripts as
-ordinary sessions and strips the file names and flags that mark them, so a
-Claude session's user text may be a brief Claude wrote. Since adapter version 3,
-those messages carry role `unverified_user` and owner-only consumers skip them.
-For owner text, normalize the raw Claude Code projects with `--source claude-code`.
+`pi-brain-claude`. A pi-brain export includes Claude Code and Codex subagent
+threads as ordinary sessions and strips the file names, flags, and session
+metadata that mark them. The 2026-09-11 Claude export held 306 subagent
+transcripts among 4,010 sessions; the Codex history behind it had 774 subagent
+threads among 1,032 rollouts, and the export kept 1,033 sessions. Any user text
+may therefore be a prompt an agent wrote. Since adapter version 4, every
+pi-brain user message carries role `unverified_user` (version 3 did this for
+Claude only), and owner-only consumers skip it. For owner text, normalize the
+raw histories with `--source claude-code` or `--source codex`.
 
 The command exits nonzero if another production redaction pass would still
 change any string or if the output is not mode `0600`. Verify an existing
