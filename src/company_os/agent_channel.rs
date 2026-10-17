@@ -3229,11 +3229,28 @@ async fn post_group_turn(
     let context = load_group_history_context_tx(&mut tx, company_id, channel_id, prompt)
         .await
         .map_err(channel_api_error)?;
+    // Owner decision (2026-10-16): a message addressed to a bot, by @mention
+    // or as the only bot in the room, runs it unattended. Group-turn tasks
+    // carry a bead ticket, and the dispatcher only auto-runs ticketed tasks
+    // marked unattended. A message that addresses no one in a multi-bot room
+    // stays held back so ordinary chatter does not start every bot at once.
+    // This only selects the task for dispatch: run admission, budgets,
+    // approvals for risky tools, and oversight suspension still apply.
+    let addressed = matches!(
+        routing,
+        group_mentions::GroupRouting::Mentioned | group_mentions::GroupRouting::SingleMember
+    );
     let mut refs = Vec::with_capacity(selected.len());
     let mut recipients = Vec::with_capacity(selected.len());
     for index in selected {
         let member = &members[index];
         let specification = group_turn_specification(member, routing, &context, prompt);
+        let capability_refs = addressed.then(|| {
+            vec![
+                json!({"kind": "mode", "ref": "unattended"}),
+                json!({"kind": "label", "ref": format!("group_turn:{}", routing.as_str())}),
+            ]
+        });
         let created = super::http_tasks::create_task_tx(
             &mut tx,
             company_id,
@@ -3248,6 +3265,7 @@ async fn post_group_turn(
                 // claimed by a different agent that later reuses this name.
                 owner_persona: Some(member.id.to_string()),
                 actor: Some(actor.clone()),
+                capability_refs,
                 ..Default::default()
             },
         )
@@ -7689,6 +7707,54 @@ mod tests {
                 .expect("tasks")
             }
         };
+        // The dispatcher's own task gates, evaluated independently of the
+        // readiness report (the company-level model gate is checked separately).
+        let task_gates_pass = |task_id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, bool>(&format!(
+                    "SELECT ({gates}) FROM tasks t {assignment} WHERE t.company_id=$1 AND t.id=$2",
+                    gates = super::super::http_ops::auto_dispatch_task_gates_sql("$3"),
+                    assignment = super::super::http_ops::AUTO_DISPATCH_ASSIGNMENT_SQL,
+                ))
+                .bind(company_id)
+                .bind(task_id)
+                .bind(super::super::http_ops::auto_dispatch_max_attempts())
+                .fetch_one(&pool)
+                .await
+                .expect("dispatcher gates")
+            }
+        };
+        let task_capability_refs = |task_id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Value>(
+                    "SELECT capability_refs FROM tasks WHERE company_id=$1 AND id=$2",
+                )
+                .bind(company_id)
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .expect("capability refs")
+            }
+        };
+        let unattended = json!([{"kind": "mode", "ref": "unattended"}]);
+        let contains = |refs: &Value, wanted: &Value| {
+            let wanted = wanted.as_array().expect("wanted refs");
+            let refs = refs.as_array().cloned().unwrap_or_default();
+            wanted.iter().all(|w| {
+                refs.iter()
+                    .any(|r| r.get("kind") == w.get("kind") && r.get("ref") == w.get("ref"))
+            })
+        };
+        let recipient_task = |dispatch: &Value, index: usize| {
+            Uuid::parse_str(
+                dispatch["recipients"][index]["task_id"]
+                    .as_str()
+                    .expect("task id"),
+            )
+            .expect("task uuid")
+        };
 
         let mentioned = turn("mention-turn", "@vera-lin what changed in the release?").await;
         let tasks = group_tasks().await;
@@ -7722,6 +7788,23 @@ mod tests {
                 .is_some_and(|reason| !reason.is_empty()),
             "a bot that will not run says why: {dispatch}"
         );
+        // Owner decision (2026-10-16): a message addressed to a bot runs it
+        // unattended, so the mentioned bot's task passes the dispatcher's own
+        // task gates even though it carries a bead ticket.
+        let mentioned_task = recipient_task(dispatch, 0);
+        let refs = task_capability_refs(mentioned_task).await;
+        assert!(contains(&refs, &unattended), "{refs}");
+        assert!(
+            contains(
+                &refs,
+                &json!([{"kind": "label", "ref": "group_turn:mentioned"}])
+            ),
+            "{refs}"
+        );
+        assert!(
+            task_gates_pass(mentioned_task).await,
+            "a mentioned bot is not held back: {refs}"
+        );
 
         sqlx::query(
             "INSERT INTO company_active_model(company_id,model_id,adopted_by) VALUES($1,'qwen2.5:1.5b','test')",
@@ -7745,22 +7828,15 @@ mod tests {
         let recipients = dispatch["recipients"].as_array().expect("recipients");
         assert_eq!(recipients.len(), 2, "{dispatch}");
         // The room is told the dispatcher's own verdict: evaluate the same
-        // task gates independently (group-turn tasks carry a bead ticket, so
-        // today they are held back unless marked unattended).
-        for recipient in recipients {
-            let task_id = Uuid::parse_str(recipient["task_id"].as_str().expect("task id"))
-                .expect("task uuid");
-            let eligible: bool = sqlx::query_scalar(&format!(
-                "SELECT ({gates}) FROM tasks t {assignment} WHERE t.company_id=$1 AND t.id=$2",
-                gates = super::super::http_ops::auto_dispatch_task_gates_sql("$3"),
-                assignment = super::super::http_ops::AUTO_DISPATCH_ASSIGNMENT_SQL,
-            ))
-            .bind(company_id)
-            .bind(task_id)
-            .bind(super::super::http_ops::auto_dispatch_max_attempts())
-            .fetch_one(&pool)
-            .await
-            .expect("dispatcher gates");
+        // task gates independently. A message that addresses no one in a
+        // multi-bot room is not unattended, and its ticketed tasks stay held
+        // back so ordinary chatter does not start every bot at once.
+        for (index, recipient) in recipients.iter().enumerate() {
+            let task_id = recipient_task(dispatch, index);
+            let refs = task_capability_refs(task_id).await;
+            assert!(!contains(&refs, &unattended), "{refs}");
+            let eligible = task_gates_pass(task_id).await;
+            assert!(!eligible, "an unaddressed broadcast is held back: {refs}");
             let runs = configured && eligible;
             assert_eq!(recipient["auto_dispatch"], runs, "{dispatch}");
             assert_eq!(recipient["reason"].is_null(), runs, "{dispatch}");
@@ -7771,6 +7847,48 @@ mod tests {
                 .any(|recipient| recipient["agent_name"] == "Builder"
                     && recipient["has_runtime"] == false),
             "{dispatch}"
+        );
+
+        // A 1:1 room addresses its only bot even without a mention.
+        let solo = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named(format!("zeron-group:{}:Vera", Uuid::new_v4())),
+            "alice",
+        )
+        .await
+        .expect("solo group");
+        add_named_channel_member(&pool, company_id, solo.id, &vera.to_string(), "alice")
+            .await
+            .expect("seat vera");
+        let (status, Json(single)) = post_group_turn(
+            State(state.clone()),
+            Path((company_id, solo.id)),
+            alice.clone(),
+            group_edit_admission(company_id, "alice"),
+            Json(GroupTurnBody {
+                idempotency_key: "solo-turn".into(),
+                body: "hello".into(),
+            }),
+        )
+        .await
+        .expect("solo turn");
+        assert_eq!(status, StatusCode::ACCEPTED, "{single}");
+        let dispatch = &single["dispatch"];
+        assert_eq!(dispatch["routing"], "single_member", "{single}");
+        let solo_task = recipient_task(dispatch, 0);
+        let refs = task_capability_refs(solo_task).await;
+        assert!(contains(&refs, &unattended), "{refs}");
+        assert!(
+            contains(
+                &refs,
+                &json!([{"kind": "label", "ref": "group_turn:single_member"}])
+            ),
+            "{refs}"
+        );
+        assert!(
+            task_gates_pass(solo_task).await,
+            "a 1:1 room's bot is not held back: {refs}"
         );
     }
 
