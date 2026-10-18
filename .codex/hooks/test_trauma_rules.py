@@ -122,6 +122,73 @@ class TraumaRuleTests(unittest.TestCase):
             ],
         )
 
+    def test_skip_hook_flags_after_quoted_arguments_are_blocked_but_mentions_pass(self):
+        self.assert_rule(
+            "trauma-skip-hooks-2026-10-17",
+            blocked=[
+                'git commit -m "msg" --no-verify',
+                "git commit -m 'msg' -n",
+                'git push origin "feature" --no-verify',
+                'bash -c "git commit --no-verify -m x"',
+                "git commit -F - --no-verify <<'EOF'\nmsg\nEOF",
+            ],
+            allowed=[
+                'echo "git commit --no-verify"',
+                'grep -rn "git commit --no-verify" docs',
+                "git commit -F - <<'EOF'\nnever run git commit --no-verify\nEOF",
+                "ls  # git commit --no-verify",
+                'git log --grep="--no-verify"',
+            ],
+        )
+
+    def test_raw_br_in_executed_text_is_blocked_but_mentions_pass(self):
+        self.assert_rule(
+            "trauma-raw-br-mutation-2026-10-17",
+            blocked=[
+                "bash -c 'br close hsm-1'",
+                'sh -c "cd .beads && br reopen hsm-1"',
+                'echo "$(br update hsm-1 --status closed)"',
+                "bash <<'EOF'\nbr close hsm-1\nEOF",
+            ],
+            allowed=[
+                "git commit -F - <<'EOF'\nbr close hsm-1 by hand was wrong\nEOF",
+                'rg "br update" scripts',
+                "echo 'next: br close hsm-1'",
+            ],
+        )
+
+    def test_heredoc_bodies_count_unless_they_feed_a_data_sink(self):
+        self.assert_rule(
+            "trauma-skip-hooks-2026-10-17",
+            blocked=[
+                # Written as a script, or fed to an interpreter: the body is code.
+                "cat > run.sh <<'EOF'\ngit commit --no-verify -m x\nEOF",
+                "cat > .githooks/pre-commit <<'EOF'\ngit commit --no-verify -m x\nEOF",
+                "cat <<'EOF' | bash\ngit commit --no-verify -m x\nEOF",
+                "python3 - <<'PY'\nimport os\nos.system('git commit --no-verify -m x')\nPY",
+            ],
+            allowed=[
+                "cat > notes.md <<'EOF'\nnever run git commit --no-verify\nEOF",
+                "gh pr create --body-file - <<'EOF'\nwe stopped using git commit --no-verify\nEOF",
+            ],
+        )
+
+    def test_worktree_destroying_git_commands_are_blocked_but_mentions_pass(self):
+        self.assert_rule(
+            "trauma-git-worktree-destroy-2026-08-19",
+            blocked=[
+                "git reset --hard",
+                "git checkout -- .",
+                "git clean -fd",
+                "bash -c 'git reset --hard HEAD~1'",
+            ],
+            allowed=[
+                'git commit -m "explain why git reset --hard is banned"',
+                "git checkout -b feature",
+                "git reset --soft HEAD~1",
+            ],
+        )
+
     def test_broad_staging_is_blocked_in_the_shared_checkout_only(self):
         rule_id = "trauma-broad-staging-shared-checkout-2026-10-17"
         broad = [
