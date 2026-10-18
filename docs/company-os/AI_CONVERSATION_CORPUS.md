@@ -29,7 +29,12 @@ carry role `harness`: every user turn in a subagent thread
 (`session_meta.source.subagent`, which includes the approval reviewer), and
 every block Codex injects into a top-level user turn (`<environment_context>`,
 `# AGENTS.md instructions`, `# Files mentioned`, `<skill>`, and similar).
-Re-normalize earlier Codex artifacts before owner-only use.
+Re-normalize earlier Codex artifacts before owner-only use. Since adapter version 5,
+every user message of a Claude Code session that ran in a system temp folder (`/tmp`,
+`/private/tmp`, `/var/folders`, by its first recorded `cwd` or else its project folder
+name) carries role `unverified_user`. Those are scripted `claude -p` runs, such as
+evaluations replaying the owner's prompts; started from inside the Claude desktop app
+they record the desktop's entrypoint, so the folder is the only sign.
 
 ## Normalize locally
 

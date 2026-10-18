@@ -189,6 +189,31 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
         self.assertTrue(records[0]["provenance"]["source_stable_at_read"])
 
+    def test_claude_code_sessions_run_in_a_temp_folder_are_not_owner_text(self):
+        # A `claude -p` started from inside the Claude desktop app records the desktop's
+        # entrypoint, so the folder it ran in is the only sign it was a script's replay.
+        sessions = {
+            ("-private-tmp-claude-501-run-ws-abc", "replay", "/private/tmp/claude-501/run/ws-abc"): "replayed prompt",
+            ("-private-var-folders-xy-T-eval-1", "nocwd", None): "probe prompt",
+            ("-Users-someone-proj", "owner", "/Users/someone/proj"): "typed by the owner",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for (folder, name, cwd), text in sessions.items():
+                row = {"type": "user", "uuid": name, "sessionId": name, "entrypoint": "claude-desktop",
+                       "message": {"role": "user", "content": text}, **({"cwd": cwd} if cwd else {})}
+                path = root / folder / "{}.jsonl".format(name)
+                path.parent.mkdir()
+                path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            records = list(self.module.normalize_source("claude-code", root, self.module.RedactionReport()))
+
+        roles = {record["events"][0]["content"]: record["events"][0]["role"] for record in records}
+        self.assertEqual(
+            roles,
+            {"replayed prompt": "unverified_user", "probe prompt": "unverified_user", "typed by the owner": "user"},
+            "a session that ran in a system temp folder was a script's run, not the owner typing",
+        )
+
     def test_claude_code_labels_harness_injected_user_rows(self):
         def user_row(uuid, text, **flags):
             return {"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}, **flags}

@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = "hsm.ai_conversation.v1"
-ADAPTER_VERSION = "4"
+ADAPTER_VERSION = "5"
 REDACTED = "[redacted]"
 UNTRUSTED = "untrusted_corpus"
 
@@ -504,6 +504,21 @@ CLAUDE_CODE_HARNESS_TEXT = re.compile(
 )
 
 
+# A Claude Code session that ran in a system temp folder was a script's throwaway run,
+# such as an evaluation replaying the owner's prompts. A `claude -p` started from inside
+# the Claude desktop app records the desktop's entrypoint, so the folder is the only sign.
+# Claude Code names a project folder after its path with "/" and "." replaced by "-",
+# which is the fallback when no row records a cwd.
+TEMP_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
+TEMP_PROJECT_FOLDERS = tuple(root.rstrip("/").replace("/", "-") + "-" for root in TEMP_ROOTS)
+
+
+def claude_code_ran_in_temp_folder(cwd, project_folder):
+    if cwd:
+        return (str(cwd).rstrip("/") + "/").startswith(TEMP_ROOTS)
+    return project_folder.startswith(TEMP_PROJECT_FOLDERS)
+
+
 def claude_code_block_role(row, text):
     if row.get("type") != "user":
         return row.get("type")
@@ -521,6 +536,7 @@ def normalize_claude_code_file(path, report):
     created_at = None
     updated_at = None
     snapshot = {}
+    cwd = None
 
     with jsonl_snapshot_reader(path, snapshot) as handle:
         for line in handle:
@@ -534,6 +550,7 @@ def normalize_claude_code_file(path, report):
                 omitted[str(row_type or "unknown")] += 1
                 continue
             identifier = row.get("sessionId") or identifier
+            cwd = cwd or row.get("cwd")
             timestamp = row.get("timestamp")
             created_at = created_at or timestamp
             updated_at = timestamp or updated_at
@@ -602,6 +619,10 @@ def normalize_claude_code_file(path, report):
                     omitted["content_block:{}".format(block_type)] += 1
     if not events:
         return None
+    if claude_code_ran_in_temp_folder(cwd, path.parent.name):
+        for event in events:  # still kept and searchable, but never trusted as the owner's
+            if event["role"] == "user":
+                event["role"] = "unverified_user"
     return conversation_record(
         "claude-code",
         identifier,
