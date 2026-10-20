@@ -89,6 +89,28 @@ tail ~/.hsmii/logs/ai-history-vault-capture.log
 macOS may ask to allow Python access to a removable volume on the first run.
 The job keeps failing until that is allowed.
 
+The job passes `--image /Volumes/LaCie/AI-History-Vault.sparsebundle`. If the vault
+is not mounted at 03:30, `capture` attaches that image with `hdiutil attach
+-nobrowse`, captures, and detaches it again. A vault you mounted yourself is left
+mounted. The passphrase must be in the login keychain (tick "Remember password in
+my keychain" when you first open the image). The script never types or reads a
+passphrase: stdin is closed, and a prompt nobody answers ends after
+`--mount-timeout` seconds (default 120) with an error in the log. Exit 2 with a
+clear error also covers the LaCie not being connected and an image that holds no
+vault, which is detached again. If the detach itself fails, the capture still
+counts and the log carries a warning; the vault simply stays mounted.
+
+After pulling a newer script, refresh the installed copy and the LaunchAgent:
+
+```bash
+cp scripts/ai_history_vault.py ~/.hsmii/bin/ai_history_vault.py
+launchctl bootout gui/$(id -u)/com.hsmii.ai-history-vault-capture
+sed -e "s#__HOME__#$HOME#g" -e "s#__PYTHON__#$(command -v python3)#g" \
+  config/launchd/com.hsmii.ai-history-vault-capture.plist \
+  > ~/Library/LaunchAgents/com.hsmii.ai-history-vault-capture.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.hsmii.ai-history-vault-capture.plist
+```
+
 ## Verification
 
 ```bash

@@ -7,6 +7,7 @@ import stat
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -187,6 +188,96 @@ class AiHistoryVaultTests(unittest.TestCase):
         copy = sqlite3.connect(self.vault / copies[0])
         self.assertEqual(copy.execute("select count(*) from turns").fetchone()[0], 2)
         connection.close()
+
+
+
+FAKE_HDIUTIL = """#!/bin/sh
+echo "$*" >> "$FAKE_HDIUTIL_LOG"
+case "$1" in
+  attach)
+    if [ -n "$FAKE_ATTACH_FAIL" ]; then echo "hdiutil: attach failed - Authentication error" >&2; exit 1; fi
+    if [ -z "$FAKE_ATTACH_EMPTY" ]; then mkdir -p "$(dirname "$FAKE_MOUNT")" && mv "$FAKE_STORE" "$FAKE_MOUNT"; fi
+    printf '/dev/disk9s1\t41504653-0000-11AA-AA11-0030654\t%s\n' "$FAKE_MOUNT"
+    ;;
+  detach)
+    if [ -d "$FAKE_MOUNT" ]; then mv "$FAKE_MOUNT" "$FAKE_STORE"; fi
+    echo '"disk9" ejected.'
+    ;;
+esac
+"""
+
+
+class VaultImageTests(unittest.TestCase):
+    """capture --image: attach an unmounted vault from its disk image, then detach what was attached."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_module()
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        base = Path(self.scratch.name)
+        self.store, self.mount = base / "store", base / "Volumes" / "AI History Vault"
+        self.image = base / "AI-History-Vault.sparsebundle"
+        self.image.mkdir()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.module.main(["--vault", str(self.store), "init"]), 0)
+        self.projects = base / "projects"
+        (self.projects / "p").mkdir(parents=True)
+        (self.projects / "p" / "s.jsonl").write_text(session_lines("2026-10-20T01:00:00Z"), encoding="utf-8")
+        self.hdiutil, self.log = base / "hdiutil", base / "hdiutil.log"
+        self.hdiutil.write_text(FAKE_HDIUTIL, encoding="utf-8")
+        self.hdiutil.chmod(0o755)
+        self.env = {"FAKE_HDIUTIL_LOG": str(self.log), "FAKE_STORE": str(self.store), "FAKE_MOUNT": str(self.mount)}
+
+    def capture(self, *extra, env=None, image=None):
+        out, err = io.StringIO(), io.StringIO()
+        args = ["--vault", str(self.mount), "--limit-mbps", "0", "capture", "--image", str(image or self.image),
+                "--hdiutil", str(self.hdiutil), "--claude-projects", str(self.projects),
+                "--codex-home", str(self.projects / "no-codex"), *extra]
+        with mock.patch.dict(os.environ, {**self.env, **(env or {})}), redirect_stdout(out), redirect_stderr(err):
+            status = self.module.main(args)
+        return status, out.getvalue(), err.getvalue()
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_an_unmounted_vault_is_attached_captured_and_detached(self):
+        status, out, _ = self.capture()
+        self.assertEqual(status, 0)
+        self.assertEqual(self.calls(), [f"attach -nobrowse {self.image}", f"detach {self.mount}"])
+        self.assertFalse(self.mount.exists(), "what the capture attached is detached again")
+        catalog = json.loads((self.store / "CATALOG.json").read_text())["files"]
+        self.assertTrue(any(path.endswith("s.jsonl") for path in catalog), "the session was captured into the vault")
+        self.assertTrue(json.loads(out)["attached"])
+
+    def test_a_vault_that_is_already_mounted_stays_mounted(self):
+        self.mount.parent.mkdir(parents=True)
+        self.store.rename(self.mount)
+        status, out, _ = self.capture()
+        self.assertEqual(status, 0)
+        self.assertEqual(self.calls(), [], "hdiutil is not called for a vault you mounted")
+        self.assertTrue((self.mount / ".ai-history-vault").is_file())
+        self.assertFalse(json.loads(out)["attached"])
+
+    def test_a_missing_image_fails_clearly(self):
+        status, _, err = self.capture(image=self.image.parent / "unplugged.sparsebundle")
+        self.assertEqual(status, 2)
+        self.assertIn("not found", json.loads(err)["error"])
+        self.assertEqual(self.calls(), [])
+
+    def test_a_failed_attach_fails_clearly(self):
+        status, _, err = self.capture(env={"FAKE_ATTACH_FAIL": "1"})
+        self.assertEqual(status, 2)
+        self.assertIn("could not attach", json.loads(err)["error"])
+        self.assertIn("Authentication error", json.loads(err)["error"])
+
+    def test_an_attach_without_a_vault_is_detached_and_fails(self):
+        status, _, err = self.capture("--mount-timeout", "1", env={"FAKE_ATTACH_EMPTY": "1"})
+        self.assertEqual(status, 2)
+        self.assertIn("no vault appeared", json.loads(err)["error"])
+        self.assertEqual(self.calls()[-1], f"detach {self.mount}", "an image that held no vault is not left attached")
 
 
 if __name__ == "__main__":

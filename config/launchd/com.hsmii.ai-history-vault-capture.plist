@@ -10,6 +10,8 @@
     <string>--vault</string>
     <string>/Volumes/AI History Vault</string>
     <string>capture</string>
+    <string>--image</string>
+    <string>/Volumes/LaCie/AI-History-Vault.sparsebundle</string>
   </array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
   <key>StandardOutPath</key><string>__HOME__/.hsmii/logs/ai-history-vault-capture.log</string>

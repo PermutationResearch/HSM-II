@@ -18,7 +18,9 @@ Commands:
   add       copy a file or directory tree into a vault path (a tar is unpacked)
   adopt     catalog files a trusted writer already placed inside the vault
   snapshot  consistent copy of a live SQLite database into db-snapshots/
-  capture   ingest the live Claude Code and Codex folders, snapshot changed Codex DBs
+  capture   ingest the live Claude Code and Codex folders, snapshot changed Codex DBs.
+            With --image, an unmounted vault is attached from its disk image first (the
+            passphrase must be in the keychain; nothing is ever typed) and detached after.
   verify    re-hash every catalogued file
 """
 
@@ -29,6 +31,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tarfile
 import time
@@ -378,6 +381,54 @@ class Vault:
         return problems
 
 
+def _mount_point(attach_output, fallback):
+    """The mounted path from `hdiutil attach` output (tab-separated: device, type, mount point)."""
+    mounted = None
+    for line in attach_output.splitlines():
+        last = line.split("\t")[-1].strip()
+        if last.startswith("/"):
+            mounted = last
+    return mounted or str(fallback)
+
+
+def detach_image(mounted, hdiutil="hdiutil", timeout=120):
+    """(ok, message). Never forced: a detach that fails leaves the vault mounted, which loses nothing."""
+    try:
+        proc = subprocess.run([hdiutil, "detach", str(mounted)], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, str(error)
+    return proc.returncode == 0, (proc.stderr or proc.stdout).strip()[-300:]
+
+
+def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
+    """Attach the vault's disk image when the vault is not mounted. Returns the mount point attached, or
+    None when the vault was already mounted. The passphrase must come from the keychain: stdin is closed,
+    and a prompt nobody answers ends at the timeout."""
+    if (Path(vault_root) / MARKER).is_file():
+        return None
+    image = Path(image)
+    if not image.exists():
+        raise VaultError(f"vault image {image} not found; is its drive connected?")
+    try:
+        proc = subprocess.run([hdiutil, "attach", "-nobrowse", str(image)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise VaultError(f"attaching {image} timed out after {timeout}s; is its passphrase in the keychain?") from None
+    except OSError as error:
+        raise VaultError(f"could not run {hdiutil}: {error}") from None
+    if proc.returncode:
+        raise VaultError(f"could not attach {image}: {(proc.stderr or proc.stdout).strip()[-300:]}")
+    mounted = _mount_point(proc.stdout, vault_root)
+    deadline = time.monotonic() + timeout
+    while not (Path(vault_root) / MARKER).is_file():
+        if time.monotonic() > deadline:
+            detach_image(mounted, hdiutil)  # the image held no vault at that path: leave nothing attached
+            raise VaultError(f"attached {image} at {mounted}, but no vault appeared at {vault_root}")
+        time.sleep(0.5)
+    return mounted
+
+
 def capture(vault, claude_projects, codex_home):
     lock = vault.root / LOCK
     try:
@@ -421,6 +472,9 @@ def main(argv=None):
     capture_command = commands.add_parser("capture")
     capture_command.add_argument("--claude-projects", default=str(Path.home() / ".claude/projects"))
     capture_command.add_argument("--codex-home", default=str(Path.home() / ".codex"))
+    capture_command.add_argument("--image", help="the vault's disk image, attached first when the vault is not mounted")
+    capture_command.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
+    capture_command.add_argument("--mount-timeout", type=float, default=120, help="seconds to wait for the attach")
     commands.add_parser("verify")
     args = parser.parse_args(argv)
 
@@ -429,6 +483,24 @@ def main(argv=None):
             Vault.init(args.vault)
             print(json.dumps({"ok": True, "vault": args.vault, "initialized": True}))
             return 0
+        attached = None
+        if args.command == "capture" and args.image:
+            attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout)
+        try:
+            return _run(args, attached)
+        finally:
+            if attached:
+                ok, message = detach_image(attached, args.hdiutil)
+                if not ok:
+                    print(json.dumps({"ok": True, "warning": f"captured, but could not detach {attached}: {message}"}),
+                          file=sys.stderr)
+    except VaultError as error:
+        print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
+        return 2
+
+
+def _run(args, attached):
+    try:
         vault = Vault(args.vault, limit=args.limit_mbps * 1024 * 1024)
         if args.command == "ingest":
             vault.ingest(args.kind, args.source, args.label)
@@ -444,7 +516,10 @@ def main(argv=None):
             problems = vault.verify()
             print(json.dumps({"ok": not problems, "files": len(vault.catalog["files"]), "problems": problems}, sort_keys=True))
             return 0 if not problems else 1
-        print(json.dumps({"ok": True, "command": args.command, "counts": vault.counts, "files": len(vault.catalog["files"])}, sort_keys=True))
+        result = {"ok": True, "command": args.command, "counts": vault.counts, "files": len(vault.catalog["files"])}
+        if args.command == "capture":
+            result["attached"] = bool(attached)
+        print(json.dumps(result, sort_keys=True))
         return 0
     except VaultError as error:
         print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)

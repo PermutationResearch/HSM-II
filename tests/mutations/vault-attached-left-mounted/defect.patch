@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 4d1cca026..219190425 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -489,7 +489,7 @@ def main(argv=None):
+         try:
+             return _run(args, attached)
+         finally:
+-            if attached:
++            if False:
+                 ok, message = detach_image(attached, args.hdiutil)
+                 if not ok:
+                     print(json.dumps({"ok": True, "warning": f"captured, but could not detach {attached}: {message}"}),
