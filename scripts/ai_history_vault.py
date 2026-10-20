@@ -476,6 +476,11 @@ def main(argv=None):
     capture_command.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
     capture_command.add_argument("--mount-timeout", type=float, default=120, help="seconds to wait for the attach")
     commands.add_parser("verify")
+    with_command = commands.add_parser("with", help="run a command with the vault mounted: with --image IMAGE -- CMD ...")
+    with_command.add_argument("--image", required=True, help="the vault's disk image, attached when the vault is not mounted")
+    with_command.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
+    with_command.add_argument("--mount-timeout", type=float, default=120, help="seconds to wait for the attach")
+    with_command.add_argument("cmd", nargs=argparse.REMAINDER, help="the command, after --")
     args = parser.parse_args(argv)
 
     try:
@@ -483,16 +488,21 @@ def main(argv=None):
             Vault.init(args.vault)
             print(json.dumps({"ok": True, "vault": args.vault, "initialized": True}))
             return 0
+        command = args.cmd[1:] if getattr(args, "cmd", [])[:1] == ["--"] else getattr(args, "cmd", [])
+        if args.command == "with" and not command:
+            raise VaultError("give the command to run after --")
         attached = None
-        if args.command == "capture" and args.image:
+        if args.command in ("capture", "with") and args.image:
             attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout)
         try:
+            if args.command == "with":
+                return subprocess.run(command, stdin=subprocess.DEVNULL).returncode
             return _run(args, attached)
         finally:
             if attached:
                 ok, message = detach_image(attached, args.hdiutil)
                 if not ok:
-                    print(json.dumps({"ok": True, "warning": f"captured, but could not detach {attached}: {message}"}),
+                    print(json.dumps({"ok": True, "warning": f"{args.command} finished, but could not detach {attached}: {message}"}),
                           file=sys.stderr)
     except VaultError as error:
         print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)

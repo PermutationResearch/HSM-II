@@ -111,6 +111,56 @@ sed -e "s#__HOME__#$HOME#g" -e "s#__PYTHON__#$(command -v python3)#g" \
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.hsmii.ai-history-vault-capture.plist
 ```
 
+`with --image IMAGE -- CMD ...` runs any command with the vault mounted, the same
+way: it attaches the image if the vault is not mounted, runs the command with
+stdin closed, detaches only what it attached, and exits with the command's status.
+
+## Monthly rebuild and missed skills
+
+On the 1st of each month at 04:30, `scripts/ai-history-monthly.sh` runs under
+`with`:
+
+1. `aihistory --from-backup "/Volumes/AI History Vault" run` rebuilds
+   `~/AI-History` (corpus, search index, memory candidates) from the vault's raw
+   copies. Live `~/.claude/projects` keeps about a month, so a rebuild from live
+   history alone would lose most of it.
+2. `aihistory optimize mine --run misses-YYYY-MM-DD --missed-since 31` targets every
+   skill you invoked yourself in the past 31 days after the agent loaded none of your
+   skills. The prompts it missed arrive pre-labelled `history:missed-then-invoked`. A
+   month without misses mines nothing.
+
+It makes no model calls and sends nothing anywhere: `mine` runs without `--generate`
+or `--judge`. A run name that already exists is left alone, so a rerun the same day
+never overwrites labels you checked. The job runs from the repository so its own
+skills are on the menu.
+
+The job runs [ai-history-kit](https://github.com/arnaudbellemare/ai-history-kit)
+from a copy of its `aihistory/` package (stdlib only, nothing to build). Until its
+optimize PRs merge, copy it from the branch that has `--missed-since` and
+`--from-backup`:
+
+```bash
+mkdir -p ~/.hsmii/bin ~/.hsmii/logs ~/.hsmii/aihistory
+rm -rf ~/.hsmii/aihistory/aihistory
+git -C ~/ai-history-kit archive feat/monthly-misses aihistory | tar -x -C ~/.hsmii/aihistory
+cp scripts/ai_history_vault.py scripts/ai-history-monthly.sh ~/.hsmii/bin/
+sed -e "s#__HOME__#$HOME#g" -e "s#__PYTHON__#$(command -v python3)#g" -e "s#__REPO__#$PWD#g" \
+  config/launchd/com.hsmii.ai-history-monthly.plist \
+  > ~/Library/LaunchAgents/com.hsmii.ai-history-monthly.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.hsmii.ai-history-monthly.plist
+launchctl kickstart gui/$(id -u)/com.hsmii.ai-history-monthly   # run once now
+tail ~/.hsmii/logs/ai-history-monthly.log
+```
+
+`python3` must be 3.10 or newer (`/usr/bin/python3` on macOS is older).
+
+Each mined run is then yours to finish:
+
+1. `aihistory optimize review --run misses-YYYY-MM-DD`, then `optimize label`.
+2. Evaluate the original descriptions against a one-line control.
+3. Adopt the control if it wins.
+4. Only if it doesn't, try `optimize train`.
+
 ## Verification
 
 ```bash

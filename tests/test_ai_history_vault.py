@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -207,8 +208,8 @@ esac
 """
 
 
-class VaultImageTests(unittest.TestCase):
-    """capture --image: attach an unmounted vault from its disk image, then detach what was attached."""
+class VaultImageFixture(unittest.TestCase):
+    """A vault store, its disk image, and a fake hdiutil that mounts the store when it attaches the image."""
 
     @classmethod
     def setUpClass(cls):
@@ -231,6 +232,13 @@ class VaultImageTests(unittest.TestCase):
         self.hdiutil.chmod(0o755)
         self.env = {"FAKE_HDIUTIL_LOG": str(self.log), "FAKE_STORE": str(self.store), "FAKE_MOUNT": str(self.mount)}
 
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+
+class VaultImageTests(VaultImageFixture):
+    """capture --image: attach an unmounted vault from its disk image, then detach what was attached."""
+
     def capture(self, *extra, env=None, image=None):
         out, err = io.StringIO(), io.StringIO()
         args = ["--vault", str(self.mount), "--limit-mbps", "0", "capture", "--image", str(image or self.image),
@@ -239,9 +247,6 @@ class VaultImageTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {**self.env, **(env or {})}), redirect_stdout(out), redirect_stderr(err):
             status = self.module.main(args)
         return status, out.getvalue(), err.getvalue()
-
-    def calls(self):
-        return self.log.read_text().splitlines() if self.log.exists() else []
 
     def test_an_unmounted_vault_is_attached_captured_and_detached(self):
         status, out, _ = self.capture()
@@ -278,6 +283,45 @@ class VaultImageTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("no vault appeared", json.loads(err)["error"])
         self.assertEqual(self.calls()[-1], f"detach {self.mount}", "an image that held no vault is not left attached")
+
+
+class WithVaultTests(VaultImageFixture):
+    """with --image -- CMD: run another command with the vault mounted, then detach what was attached."""
+
+    def run_with(self, *command, env=None):
+        out, err = io.StringIO(), io.StringIO()
+        args = ["--vault", str(self.mount), "with", "--image", str(self.image), "--hdiutil", str(self.hdiutil), "--", *command]
+        with mock.patch.dict(os.environ, {**self.env, **(env or {})}), redirect_stdout(out), redirect_stderr(err):
+            status = self.module.main(args)
+        return status, out.getvalue(), err.getvalue()
+
+    def sees_vault(self, exit_code=0):
+        return [sys.executable, "-c", f"import os, sys; sys.exit({exit_code} if os.path.isfile(sys.argv[1]) else 9)",
+                str(self.mount / ".ai-history-vault")]
+
+    def test_the_command_runs_on_the_attached_vault_which_is_then_detached(self):
+        status, _, _ = self.run_with(*self.sees_vault())
+        self.assertEqual(status, 0, "the command saw the vault mounted")
+        self.assertEqual(self.calls(), [f"attach -nobrowse {self.image}", f"detach {self.mount}"])
+        self.assertFalse(self.mount.exists())
+
+    def test_the_command_exit_status_is_returned_and_the_vault_still_detached(self):
+        status, _, _ = self.run_with(*self.sees_vault(exit_code=3))
+        self.assertEqual(status, 3)
+        self.assertEqual(self.calls()[-1], f"detach {self.mount}")
+
+    def test_a_vault_you_mounted_is_left_mounted(self):
+        self.mount.parent.mkdir(parents=True)
+        self.store.rename(self.mount)
+        status, _, _ = self.run_with(*self.sees_vault())
+        self.assertEqual(status, 0)
+        self.assertEqual(self.calls(), [], "hdiutil is not called for a vault you mounted")
+
+    def test_no_command_fails_before_attaching(self):
+        status, _, err = self.run_with()
+        self.assertEqual(status, 2)
+        self.assertIn("command", json.loads(err)["error"])
+        self.assertEqual(self.calls(), [], "nothing is attached for nothing to run")
 
 
 if __name__ == "__main__":
