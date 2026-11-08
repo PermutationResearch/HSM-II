@@ -63,9 +63,9 @@ const AUTHORED = Object.freeze([
     not: 'the saved-signal pulse (workspace)', key: ['propose_ideas', 'market_pulse', 'decay_check'], gate: 'candidates are not advice; saving only when asked', returns: 'idea candidates, idea cards, decay verdicts, pulse',
     tools: ['propose_ideas', 'idea_card', 'track_idea', 'decay_check', 'list_ideas', 'close_idea', 'market_pulse'] },
   { id: 'desk', title: 'Desk memory and tools',
-    ask: 'earlier runs in other conversations, pins, what the desk holds, finding a tool or item, playbooks, source health, code over several tools',
-    not: 'this conversation\'s history (core memory tools)', key: ['recall_runs', 'desk_state', 'run_code', 'source_health'], gate: 'run_code only when one tool cannot answer', returns: 'runs, pins, counts, search hits, code results with receipts',
-    tools: ['recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'handoff_packet'] },
+    ask: 'earlier runs in other conversations, pins, what the desk holds, finding things, playbooks, source health, code across tools, policy versions, improving the desk',
+    not: 'this conversation\'s history (core memory tools)', key: ['recall_runs', 'desk_state', 'run_code', 'source_health'], gate: 'run_code when one tool cannot answer', returns: 'runs, pins, counts, hits, code results',
+    tools: ['recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'handoff_packet', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'asset_memory'] },
   { id: 'workspace', title: 'Saved rules and monitoring',
     ask: 'which rules and signals are saved, whether they fire, their forward results, the monitor',
     not: 'a new rule (studies); saved Polymarket watches (polymarket_studies); alert or screener records (flow)', key: ['research_market_pulse', 'review_workspace_catalog', 'workspace_monitor_status'], gate: 'saving or retiring needs an explicit request', returns: 'signal states, observations, receipts',
@@ -96,20 +96,25 @@ export const GROUPS = Object.freeze(AUTHORED.map(g => Object.freeze({ ...g, tool
 /** Always loaded: conversation memory, evidence paging and the loader itself. */
 export const CORE_TOOLS = Object.freeze(['research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'inspect_turn_evidence', 'research_tool_latency', 'load_tools', 'zoom_evidence']);
 export const MAX_GROUPS_PER_LOAD = 2;
+/** The map's size budget: 300 characters plus 400 per group (tests and the policy loop both hold it). */
+export const mapBudget = () => 300 + 400 * GROUPS.length;
 
 const byTool = new Map(GROUPS.flatMap(g => g.tools.map(t => [t, g.id])));
 export const groupOf = name => byTool.get(name) ?? null;
 export const groupById = id => GROUPS.find(g => g.id === id) ?? null;
 
-/** L0: one block per group that has at least one allowed tool. */
-export function mapText(allowedNames) {
+/** L0: one block per group that has at least one allowed tool. `overlay` holds promoted versions of a group's authored
+ * text (ask, not, gate, returns) from the policy store; the tools of a group never change through it. */
+export function mapText(allowedNames, overlay = {}) {
   const allowed = new Set(allowedNames);
-  const lines = GROUPS.filter(g => g.tools.some(t => allowed.has(t))).map(g => {
+  const lines = GROUPS.filter(g => g.tools.some(t => allowed.has(t))).map(base => ({ ...base, ...pickText(overlay[base.id]) })).map(g => {
     const count = g.tools.filter(t => allowed.has(t)).length, key = g.key.filter(t => allowed.has(t));
     return `${g.id} (${count}) — ${g.title}. Ask for: ${g.ask}. Not for: ${g.not}.${key.length ? ` Key: ${key.join(', ')}.` : ''} Gate: ${g.gate}. Returns: ${g.returns}.`;
   });
   return `Tool map. Only the tools of loaded groups are shown to you. Before your first lookup, call load_tools with the group ids you need (at most ${MAX_GROUPS_PER_LOAD} at a time) and a one-line why; groups a playbook names are already loaded. Load another group later only when the question needs it.\n${lines.join('\n')}`;
 }
+
+const pickText = o => Object.fromEntries(['ask', 'not', 'gate', 'returns'].filter(k => typeof o?.[k] === 'string').map(k => [k, o[k]]));
 
 /** L1: one line per tool of a group, written from each tool's own description (its first sentence). */
 export function groupLines(groupId, tools) {

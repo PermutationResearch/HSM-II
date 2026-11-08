@@ -137,7 +137,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
     if (c) { for (const d of c.dashboards) items.push({ type: 'dashboard', id: d.name, title: d.name, detail: `${d.cards} cards`, action: { tool: 'list_cards', args: { dashboard: d.name } } }); for (const k of c.cards) items.push({ type: 'card', id: k.id, title: k.title, detail: `${k.source} card${k.dashboard ? ` on ${k.dashboard}` : ''}`, action: { card_id: k.id } }); }
     for (const s of series.status().series) items.push({ type: 'series', id: s.series_id, title: `${s.symbol} ${s.interval}`, detail: `${s.rows} stored rows from ${s.source}`, action: { tool: 'get_series', args: { series_id: s.series_id } } });
     for (const w of watches.listWatches().watches) items.push({ type: 'watch', id: w.id, title: w.name, detail: `${w.kind} watch, last ${w.last_value ?? '—'}`, action: { tool: 'watch_status', args: { id: w.id } } });
-    for (const i of ideas.listIdeas().ideas) items.push({ type: 'idea', id: i.id, title: i.title, detail: 'saved idea', action: { tool: 'decay_check', args: { id: i.id } } });
+    for (const i of ideas.openIdeas()) items.push({ type: 'idea', id: i.id, title: i.title, detail: 'saved idea', action: { tool: 'decay_check', args: { id: i.id } } });
     for (const h of research.list().hypotheses) items.push({ type: 'hypothesis', id: h.id, title: h.statement, detail: h.rule, action: { tool: 'grade_hypothesis', args: { id: h.id } } });
     for (const p of memory.listPins().pins) items.push({ type: 'pin', id: p.id, title: p.title, detail: `${p.tool} pinned`, action: { tool: 'read_pin', args: { id: p.id } } });
     return items;

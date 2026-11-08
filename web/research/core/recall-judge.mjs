@@ -21,14 +21,16 @@ export function parseVerdict(text, count) {
   } catch { return null; }
 }
 
-/** A judge from any research model call: (question, candidates) → {admitted, why, judged}. */
-export function createRecallJudge(modelCall) {
+/** A judge from any research model call: (question, candidates) → {admitted, why, judged}. With `log`, every verdict
+ * is recorded (judge-data.mjs) so the owner can label it and a small local judge can be trained and gated on the labels. */
+export function createRecallJudge(modelCall, { log = null, judge: judgeLabel = null } = {}) {
   return async function judge(question, candidates) {
     const shown = candidates.slice(0, JUDGE_MAX_CANDIDATES);
     if (!shown.length) return { admitted: [], why: 'no candidates', judged: false };
     const reply = await modelCall({ messages: judgePrompt(question, shown), tools: [] }, { effort: 'low' });
     const verdict = parseVerdict(reply?.content, shown.length);
     if (!verdict) throw new Error('the recall judge gave no usable verdict');
+    try { log?.({ question, candidates: shown, admitted: verdict.admit, why: verdict.why, judge: typeof judgeLabel === 'function' ? judgeLabel() : judgeLabel }); } catch { /* logging never blocks recall */ }
     return { admitted: verdict.admit.map(i => shown[i]), why: verdict.why, judged: true };
   };
 }

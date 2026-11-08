@@ -6,11 +6,16 @@
 // A hit that starts while an earlier hit of the same trigger on the same reference is still open overlaps it and is
 // kept but not counted, so one move is not scored several times. Reputation is per trigger: graded hits, hit rate with
 // a Wilson interval, and the base rate (how often the same move cleared the cost over the reference's recent history).
+// Before an outcome counts, it is attributed (after SPAR): strategy-driven, external or uncertain. A hit whose move the
+// market made anyway (the reference moved with the market, within the cost of it) is external, so a cascade cannot
+// deprecate a rule and beta cannot promote one; a hit with no market price, or a measurement with no market to compare,
+// is uncertain. Only strategy-attributed hits move the hit rate and the Beta-Bernoulli lifecycle (lifecycle.mjs).
 // State lives in <home>/triggers.sqlite.
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { lifecycleStatus, explorationScore } from './lifecycle.mjs';
 
 const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
@@ -28,6 +33,19 @@ export function gradeMove({ entry, exit, direction, cost_bps }) {
   return { move: round(move, 6), hit: move > cost_bps / 10_000 };
 }
 
+/** Strategy, external or uncertain: whether the trigger's call, not the market, decided the outcome. Moves are signed
+ * by the trigger's direction. A quiet market leaves the outcome to the call; a market that moved past the cost the same
+ * way as the reference, with the reference within the cost of it, made the outcome itself. */
+export function attribute({ move, marketMove, cost_bps }) {
+  if (!Number.isFinite(move)) return 'uncertain';
+  if (!Number.isFinite(marketMove)) return 'uncertain';
+  const cost = cost_bps / 10_000;
+  if (Math.abs(marketMove) < cost) return 'strategy';
+  return Math.sign(move) === Math.sign(marketMove) && Math.abs(move - marketMove) < cost ? 'external' : 'strategy';
+}
+const NO_BETA = ['kalshi', 'polymarket', 'divergence'];
+const defaultMarketOf = ref => (ref.binance ? { binance: ref.binance === 'BTCUSDT' ? 'ETHUSDT' : 'BTCUSDT' } : null);
+
 /** The fraction of past horizon-long moves in `direction` that cleared the cost, from closes spaced one horizon apart. */
 export function baseRateFrom(closes, { direction, cost_bps }) {
   const moves = [];
@@ -42,7 +60,7 @@ export function baseRateFrom(closes, { direction, cost_bps }) {
  * @param {(ref: object) => Promise<number|null>} [o.live] live reading of a reference with no price history
  * @param {(ref: object, horizonMinutes: number) => Promise<number[]|null>} [o.history] closes one horizon apart
  */
-export function createTriggerReputation({ home, priceAt, live = async () => null, history = async () => null, now = () => Date.now(), toleranceShare = 0.25 }) {
+export function createTriggerReputation({ home, priceAt, live = async () => null, history = async () => null, now = () => Date.now(), toleranceShare = 0.25, marketOf = defaultMarketOf }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'triggers.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -51,6 +69,7 @@ export function createTriggerReputation({ home, priceAt, live = async () => null
       entry REAL, entry_live INTEGER NOT NULL DEFAULT 0, overlaps TEXT, status TEXT NOT NULL, exit REAL, move REAL, hit INTEGER, base_rate REAL, base_windows INTEGER, graded_at INTEGER, note TEXT);
     CREATE INDEX IF NOT EXISTS trigger_hits_by_trigger ON trigger_hits(trigger, at);
     CREATE INDEX IF NOT EXISTS trigger_hits_pending ON trigger_hits(status, at);`);
+  for (const col of ['attribution TEXT', 'market_move REAL']) { try { db.exec(`ALTER TABLE trigger_hits ADD COLUMN ${col}`); } catch { /* already there */ } }
   const sec = () => Math.floor(now() / 1000);
   const keyOf = ref => JSON.stringify(Object.keys(ref).sort().map(k => [k, ref[k]]));
 
@@ -86,7 +105,10 @@ export function createTriggerReputation({ home, priceAt, live = async () => null
       const g = gradeMove({ entry, exit, direction: r.direction, cost_bps: r.cost_bps });
       if (!g) { db.prepare("UPDATE trigger_hits SET status='missed', note=?, graded_at=? WHERE id=?").run(note ?? 'no price for the entry or the horizon', t, r.id); missed++; continue; }
       const base = await history(ref, r.horizon_minutes).then(c => (c ? baseRateFrom(c, r) : null)).catch(() => null);
-      db.prepare("UPDATE trigger_hits SET status='graded', entry=?, exit=?, move=?, hit=?, base_rate=?, base_windows=?, graded_at=? WHERE id=?").run(entry, exit, g.move, g.hit ? 1 : 0, base?.rate ?? null, base?.windows ?? null, t, r.id);
+      let marketMove = null, attribution;
+      if (ref.binance) { const m = marketOf(ref); if (m) { const [a, b] = await Promise.all([priceAt(m, r.at), priceAt(m, end)]).catch(() => [null, null]); marketMove = a > 0 && Number.isFinite(b) ? (b / a - 1) * Math.sign(r.direction) : null; } attribution = attribute({ move: g.move, marketMove, cost_bps: r.cost_bps }); }
+      else attribution = NO_BETA.includes(ref.probe?.kind) ? 'strategy' : 'uncertain';
+      db.prepare("UPDATE trigger_hits SET status='graded', entry=?, exit=?, move=?, hit=?, base_rate=?, base_windows=?, graded_at=?, attribution=?, market_move=? WHERE id=?").run(entry, exit, g.move, g.hit ? 1 : 0, base?.rate ?? null, base?.windows ?? null, t, attribution, Number.isFinite(marketMove) ? Math.round(marketMove * 1e6) / 1e6 : null, r.id);
       graded++;
     }
     return { graded, missed, waiting };
@@ -99,15 +121,19 @@ export function createTriggerReputation({ home, priceAt, live = async () => null
     const by = new Map();
     for (const r of rows) { if (!by.has(r.trigger)) by.set(r.trigger, []); by.get(r.trigger).push(r); }
     const triggers = [...by].map(([name, hits]) => {
-      const graded = hits.filter(h => h.status === 'graded'), k = graded.filter(h => h.hit).length, bases = graded.map(h => h.base_rate).filter(Number.isFinite);
+      const all = hits.filter(h => h.status === 'graded'), graded = all.filter(h => h.attribution === 'strategy'), k = graded.filter(h => h.hit).length, bases = graded.map(h => h.base_rate).filter(Number.isFinite);
       const hitRate = graded.length ? round(k / graded.length) : null, baseRate = bases.length ? round(bases.reduce((a, b) => a + b, 0) / bases.length) : null;
       return { trigger: name, definition: JSON.parse(hits[0].definition), sources: [...new Set(hits.map(h => h.source))], hits: hits.length, graded: graded.length, hit: k, hit_rate: hitRate, interval_95: wilson(k, graded.length),
         base_rate: baseRate, lift: hitRate !== null && baseRate > 0 ? round(hitRate / baseRate, 2) : null, mean_move: graded.length ? round(graded.reduce((a, h) => a + h.move, 0) / graded.length, 6) : null,
+        external: all.filter(h => h.attribution === 'external').length, uncertain: all.filter(h => h.attribution !== 'strategy' && h.attribution !== 'external').length,
+        lifecycle: lifecycleStatus({ hits: k, n: graded.length, base: baseRate }),
         pending: hits.filter(h => h.status === 'pending').length, overlapping: hits.filter(h => h.status === 'overlap').length, missed: hits.filter(h => h.status === 'missed').length,
-        recent: hits.slice(0, recent).map(h => ({ at: h.at, ref: JSON.parse(h.ref), direction: h.direction, status: h.status, move: h.move, hit: h.hit === null ? null : !!h.hit })) };
+        recent: hits.slice(0, recent).map(h => ({ at: h.at, ref: JSON.parse(h.ref), direction: h.direction, status: h.status, move: h.move, hit: h.hit === null ? null : !!h.hit, attribution: h.attribution ?? null })) };
     }).sort((a, b) => b.graded - a.graded || b.hits - a.hits);
+    const totalN = triggers.reduce((a, x) => a + x.graded, 0);
+    for (const x of triggers) x.exploration = explorationScore({ hits: x.hit, n: x.graded, totalN });
     return { kind: 'trigger_reputation', triggers, observed_at: sec(),
-      note: 'Each hit is graded once its horizon has passed, on prices published after it, under the definition frozen when it fired. Overlapping hits are kept but not counted; a missed hit could not be priced on time. The base rate is how often the same move cleared the cost over the reference\'s recent history; a hit rate means little until its interval clears it.' };
+      note: 'Each hit is graded once its horizon has passed, on prices published after it, under the definition frozen when it fired, and attributed: only strategy-driven hits count; external ones (the market made the move) and uncertain ones are shown but never move the record. Overlapping hits are kept but not counted; a missed hit could not be priced on time. Status is computed from a Beta(1,1) confidence over the counted hits. The base rate is how often the same move cleared the cost over the reference\'s recent history; a hit rate means little until its interval clears it.' };
   }
   const lookup = name => reputation({ trigger: name, recent: 0 }).triggers[0] ?? null;
   const tools = () => [{ name: 'trigger_reputation', description: 'Show the forward record of each trigger that has fired (watch alerts and flow-screener crossings): graded hits, hit rate with a 95% interval against the base rate, mean move, pending and missed hits, under the definition frozen when each fired. Use to judge whether an alert or a screener signal deserves attention.',

@@ -8,6 +8,13 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { lifecycleStatus, explorationScore } from './lifecycle.mjs';
+
+// A saved idea is a hypothesis (after SPAR): preconditions, steps, rationale, success and failure patterns, and one
+// evidence source (a flow trigger, a frozen hypothesis, or a tracked price) whose attributed outcomes give it a computed
+// confidence and status. The book is capped and deduplicated.
+export const MAX_OPEN_IDEAS = 40;
+const normTitle = t => String(t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 const pct = v => (Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : 'n/a');
@@ -18,8 +25,10 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
   chmodSync(path, 0o600);
   db.exec(`CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, title TEXT NOT NULL, thesis TEXT NOT NULL, invalidation TEXT, evidence TEXT, test TEXT, tags TEXT, hypothesis_id TEXT,
     status TEXT NOT NULL, created_at INTEGER NOT NULL, tracking TEXT, outcome TEXT, closed_at INTEGER)`);
+  for (const col of ['shape TEXT', 'trig TEXT']) { try { db.exec(`ALTER TABLE ideas ADD COLUMN ${col}`); } catch { /* already there */ } }
   const sec = () => Math.floor(now() / 1000);
-  const parse = r => r && { ...r, evidence: JSON.parse(r.evidence || '[]'), test: r.test ? JSON.parse(r.test) : null, tags: JSON.parse(r.tags || '[]'), tracking: r.tracking ? JSON.parse(r.tracking) : null };
+  const parse = r => r && { ...r, evidence: JSON.parse(r.evidence || '[]'), test: r.test ? JSON.parse(r.test) : null, tags: JSON.parse(r.tags || '[]'), tracking: r.tracking ? JSON.parse(r.tracking) : null, shape: r.shape ? JSON.parse(r.shape) : null, trigger: r.trig ?? null };
+  const recordOf = rep => (rep && Number.isFinite(rep.graded) ? lifecycleStatus({ hits: rep.hit ?? 0, n: rep.graded, base: rep.base_rate }) : null);
 
   async function proposeIdeas({ focus = 'all', limit = 6 } = {}) {
     const want = f => focus === 'all' || focus === f, ideas = [], errors = [];
@@ -40,11 +49,18 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
         test: { tool: 'get_funding', args: { venue: 'hyperliquid', symbol: c.coin, days: 90 } }, invalidation: 'Funding has sat this high for weeks before without a move.' });
     });
     if (want('flow') && scanners.flowCrossings) await attempt('flow', async () => {
-      const ranked = (await scanners.flowCrossings({ hours: 2 })).map(c => ({ c, rep: reputation(c.trigger) }))
-        .sort((a, b) => ((b.rep?.graded >= 10 ? b.rep.lift ?? 0 : 0) - (a.rep?.graded >= 10 ? a.rep.lift ?? 0 : 0)) || Math.abs(b.c.value) - Math.abs(a.c.value));
-      for (const { c, rep } of ranked.slice(0, 2)) {
-        const record = rep?.graded ? `So far this trigger hit ${rep.hit} of ${rep.graded} graded times (${pct(rep.hit_rate)}, 95% ${rep.interval_95.map(pct).join('–')}) against a ${pct(rep.base_rate)} base rate.` : 'This trigger has no graded record yet, so nothing says it predicts anything.';
-        ideas.push({ title: `${c.symbol} ${c.label} on ${c.interval} bars`, kind: 'flow_crossing', venue: 'flow',
+      // Two slots: exploit (the trigger whose record is surest above its base rate) and explore (the least-tested
+      // trigger by exploration score), so new triggers get looked at instead of the book freezing on early winners.
+      const scored = (await scanners.flowCrossings({ hours: 2 })).map(c => { const rep = reputation(c.trigger); return { c, rep, life: recordOf(rep) }; }).filter(x => x.life?.status !== 'deprecated');
+      const totalN = scored.reduce((a, x) => a + (x.rep?.graded ?? 0), 0), byMagnitude = (a, b) => Math.abs(b.c.value) - Math.abs(a.c.value);
+      const exploit = scored.filter(x => x.life && x.life.n >= 10).sort((a, b) => b.life.lower - a.life.lower || byMagnitude(a, b))[0];
+      const explore = scored.filter(x => x !== exploit).map(x => ({ ...x, score: explorationScore({ hits: x.rep?.hit ?? 0, n: x.rep?.graded ?? 0, totalN }) })).sort((a, b) => b.score - a.score || byMagnitude(a, b));
+      // With no tested trigger yet, both slots explore.
+      const picks = [...(exploit ? [['exploit', exploit]] : []), ...explore.map(x => ['explore', x])].slice(0, 2);
+      for (const [slot, pick] of picks) {
+        const { c, rep, life } = pick;
+        const record = life?.n ? `So far this trigger hit ${life.hits} of ${life.n} strategy-attributed times: confidence ${pct(life.mean)} (80% ${pct(life.lower)}–${pct(life.upper)}) against a ${pct(life.base)} base rate, status ${life.status}.` : 'This trigger has no attributed record yet, so nothing says it predicts anything.';
+        ideas.push({ title: `${c.symbol} ${c.label} on ${c.interval} bars`, kind: 'flow_crossing', venue: 'flow', slot, confidence: life,
           thesis: `The always-on flow screener saw ${c.symbol} cross its ${c.label} threshold (${c.metric} ${round(c.value, 2)}) on the bar closing ${new Date((c.bar_time + c.interval_seconds) * 1000).toISOString().slice(11, 16)} UTC, pointing ${c.direction > 0 ? 'up' : 'down'}. ${record}`,
           evidence: [{ tool: 'flow_screen', figure: c.metric, value: round(c.value, 4), trigger: c.trigger, price: c.price }, ...(rep ? [{ tool: 'trigger_reputation', figure: 'hit rate', value: rep.hit_rate, base_rate: rep.base_rate, graded: rep.graded }] : [])],
           test: { tool: 'flow_state', args: { symbol: c.symbol, interval: c.interval } }, invalidation: `Flow surges are noisy; the trigger's own record is the evidence. The move fails to clear ${c.cost_bps} bps within ${c.horizon_minutes} minutes.` });
@@ -77,14 +93,29 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
       note: 'Candidates for a look, not recommendations: each comes with the figures that raised it, the test that would check it, and what would make it wrong. Nothing is saved until idea_card.' };
   }
 
-  function ideaCard({ title, thesis, invalidation, evidence = [], test = null, tags = [], hypothesis_id = null } = {}) {
+  const lines = (v, max = 6) => (Array.isArray(v) ? v.map(x => String(x).trim().slice(0, 300)).filter(Boolean).slice(0, max) : []);
+  function ideaCard({ title, thesis, invalidation, evidence = [], test = null, tags = [], hypothesis_id = null, trigger = null, preconditions = [], steps = [], rationale = '', success_patterns = [], failure_patterns = [] } = {}) {
     const t = String(title ?? '').trim(), th = String(thesis ?? '').trim();
     if (!t || t.length > 160) throw new Error('title must be 1–160 characters');
     if (th.length < 10 || th.length > 1200) throw new Error('thesis must be 10–1200 characters');
+    const ev = Array.isArray(evidence) ? evidence.slice(0, 8) : [], trig = trigger ?? ev.find(e => typeof e?.trigger === 'string')?.trigger ?? null;
+    const open = db.prepare("SELECT * FROM ideas WHERE status='open'").all().map(parse);
+    const dup = open.find(i => normTitle(i.title) === normTitle(t) || (trig && i.trigger === trig) || (hypothesis_id && i.hypothesis_id === hypothesis_id));
+    if (dup) return { kind: 'idea', duplicate_of: dup.id, idea: dup, note: 'Already on the book (same title, trigger or hypothesis); nothing saved. Add to it instead of a second card.' };
+    if (open.length >= MAX_OPEN_IDEAS) throw new Error(`the book holds ${MAX_OPEN_IDEAS} open ideas, its cap; close one first (list_ideas shows each one's status)`);
+    const shape = { preconditions: lines(preconditions), steps: lines(steps), rationale: String(rationale ?? '').slice(0, 600), success_patterns: lines(success_patterns), failure_patterns: lines(failure_patterns) };
     const id = randomUUID();
-    db.prepare("INSERT INTO ideas (id, title, thesis, invalidation, evidence, test, tags, hypothesis_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)")
-      .run(id, t, th, invalidation ? String(invalidation).slice(0, 600) : null, JSON.stringify(Array.isArray(evidence) ? evidence.slice(0, 8) : []), test ? JSON.stringify(test) : null, JSON.stringify((tags || []).slice(0, 8).map(String)), hypothesis_id, sec());
-    return { kind: 'idea', idea: parse(db.prepare('SELECT * FROM ideas WHERE id=?').get(id)), note: 'Saved as written. track_idea records an entry value to measure it against; decay_check re-tests it.' };
+    db.prepare("INSERT INTO ideas (id, title, thesis, invalidation, evidence, test, tags, hypothesis_id, status, created_at, shape, trig) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)")
+      .run(id, t, th, invalidation ? String(invalidation).slice(0, 600) : null, JSON.stringify(ev), test ? JSON.stringify(test) : null, JSON.stringify((tags || []).slice(0, 8).map(String)), hypothesis_id, sec(), JSON.stringify(shape), trig);
+    return { kind: 'idea', idea: parse(db.prepare('SELECT * FROM ideas WHERE id=?').get(id)), note: 'Saved as a hypothesis. Its confidence comes from its evidence source (trigger, hypothesis or tracked price): list_ideas and decay_check compute it.' };
+  }
+
+  /** The idea's Beta-Bernoulli record from its evidence source: a trigger's attributed hits, a hypothesis's forward fires, or the tracked move. */
+  async function confidenceOf(idea) {
+    if (idea.trigger) return { source: 'trigger', ...recordOf(reputation(idea.trigger)) ?? lifecycleStatus({ hits: 0, n: 0 }) };
+    if (idea.hypothesis_id) { const g = await research.grade({ id: idea.hypothesis_id }).catch(() => null), o = g?.out_of_sample; if (o && Number.isFinite(o.fires)) return { source: 'hypothesis', ...lifecycleStatus({ hits: Math.round((o.hit_rate ?? 0) * o.fires), n: o.fires, base: o.base_rate }) }; }
+    if (idea.tracking && sec() - idea.tracking.entry_at >= 86400) { const p = await price(idea.tracking).catch(() => null); if (Number.isFinite(p)) return { source: 'tracked', ...lifecycleStatus({ hits: (p / idea.tracking.entry - 1) * (idea.tracking.direction === 'down' ? -1 : 1) > 0 ? 1 : 0, n: 1 }) }; }
+    return { source: null, ...lifecycleStatus({ hits: 0, n: 0 }) };
   }
   const getIdea = id => { const r = parse(db.prepare('SELECT * FROM ideas WHERE id=?').get(String(id ?? ''))); if (!r) throw new Error('No such idea; list_ideas shows them'); return r; };
 
@@ -107,14 +138,17 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
       const inLift = g.in_sample?.holdout?.lift ?? g.in_sample?.train?.lift, outLift = g.out_of_sample.lift;
       checks.push({ check: 'hypothesis out of sample', status: g.status, in_sample_lift: inLift, out_of_sample_lift: outLift, fires: g.out_of_sample.fires, decaying: Number.isFinite(inLift) && Number.isFinite(outLift) ? outLift < inLift * 0.8 : null });
     }
-    const verdict = !checks.length ? 'nothing to check: track it or link a hypothesis' : checks.some(c => c.decaying === true) ? 'decaying' : checks.some(c => c.status === 'not_supported') ? 'not supported' : checks.some(c => Number.isFinite(c.move_pct) && c.move_pct < 0) ? 'moving against' : 'holding';
-    return { kind: 'idea_decay', id: idea.id, title: idea.title, checked_at: sec(), verdict, checks, note: 'Decay compares how the idea is doing now with what raised it: the tracked move since entry, and a linked hypothesis\'s out-of-sample lift against its in-sample lift (decaying below 80%).' };
+    const confidence = await confidenceOf(idea);
+    const verdict = confidence.status === 'deprecated' ? 'deprecated: its attributed record fell below its base rate' : !checks.length && !idea.trigger ? 'nothing to check: track it or link a hypothesis or trigger' : checks.some(c => c.decaying === true) ? 'decaying' : checks.some(c => c.status === 'not_supported') ? 'not supported' : checks.some(c => Number.isFinite(c.move_pct) && c.move_pct < 0) ? 'moving against' : 'holding';
+    return { kind: 'idea_decay', id: idea.id, title: idea.title, checked_at: sec(), verdict, checks, confidence, note: 'Decay compares how the idea is doing now with what raised it: the tracked move since entry, and a linked hypothesis\'s out-of-sample lift against its in-sample lift (decaying below 80%).' };
   }
 
-  function listIdeas({ status = 'open' } = {}) {
+  async function listIdeas({ status = 'open' } = {}) {
     const rows = db.prepare(`SELECT * FROM ideas ${status === 'all' ? '' : 'WHERE status=?'} ORDER BY created_at DESC LIMIT 50`).all(...(status === 'all' ? [] : [status])).map(parse);
-    return { kind: 'ideas', ideas: rows.map(i => ({ id: i.id, title: i.title, status: i.status, created_at: i.created_at, tracking: i.tracking, hypothesis_id: i.hypothesis_id, tags: i.tags })) };
+    return { kind: 'ideas', cap: MAX_OPEN_IDEAS, ideas: await Promise.all(rows.map(async i => ({ id: i.id, title: i.title, status: i.status, created_at: i.created_at, tracking: i.tracking, hypothesis_id: i.hypothesis_id, trigger: i.trigger, tags: i.tags, shape: i.shape, confidence: await confidenceOf(i) }))) };
   }
+  /** Open ideas' ids and titles, synchronously (for the launcher). */
+  const openIdeas = () => db.prepare("SELECT id, title FROM ideas WHERE status='open' ORDER BY created_at DESC LIMIT 50").all();
   function closeIdea({ id, outcome } = {}) {
     const idea = getIdea(id);
     db.prepare("UPDATE ideas SET status='closed', outcome=?, closed_at=? WHERE id=?").run(String(outcome ?? '').slice(0, 600), sec(), idea.id);
@@ -136,12 +170,12 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
   const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const tools = () => [
     { name: 'propose_ideas', description: 'Scan live sources for research ideas worth a look: funding spreads between venues and funding extremes with open interest behind them (perps), a supply-rate gap (lending), cross-venue prediction gaps (prediction, slow), frozen hypotheses holding out of sample (series), and the flow screener\'s recent threshold crossings with each trigger\'s forward record (flow). Each comes with evidence, a test and what would invalidate it; nothing is saved.', inputSchema: schema({ focus: { type: 'string', enum: ['all', 'perps', 'flow', 'lending', 'prediction', 'series'] }, limit: { type: 'integer', minimum: 1, maximum: 10 } }), handler: proposeIdeas },
-    { name: 'idea_card', description: 'Save an idea: title, thesis, what would invalidate it, its evidence and the test that checks it (optionally a frozen hypothesis id). Only when the person asks to keep or save an idea.', inputSchema: schema({ title: { type: 'string', maxLength: 160 }, thesis: { type: 'string', maxLength: 1200 }, invalidation: { type: 'string', maxLength: 600 }, evidence: { type: 'array', maxItems: 8 }, test: { type: 'object' }, tags: { type: 'array', items: { type: 'string', maxLength: 30 }, maxItems: 8 }, hypothesis_id: { type: 'string', maxLength: 64 } }, ['title', 'thesis']), handler: ideaCard },
+    { name: 'idea_card', description: 'Save an idea as a hypothesis: title, thesis, what would invalidate it, preconditions, steps, rationale, success and failure patterns, its evidence and the test that checks it, and its evidence source (a frozen hypothesis id or a flow trigger key). Duplicates are refused; the book is capped. Only when the person asks to keep or save an idea.', inputSchema: schema({ preconditions: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, steps: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, rationale: { type: 'string', maxLength: 600 }, success_patterns: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, failure_patterns: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, trigger: { type: 'string', maxLength: 120 }, title: { type: 'string', maxLength: 160 }, thesis: { type: 'string', maxLength: 1200 }, invalidation: { type: 'string', maxLength: 600 }, evidence: { type: 'array', maxItems: 8 }, test: { type: 'object' }, tags: { type: 'array', items: { type: 'string', maxLength: 30 }, maxItems: 8 }, hypothesis_id: { type: 'string', maxLength: 64 } }, ['title', 'thesis']), handler: ideaCard },
     { name: 'track_idea', description: 'Track a saved idea against a price: records the entry value now (asset and series_kind: crypto, perp, equity, fx, rate) and the direction the idea expects.', inputSchema: schema({ id: { type: 'string', maxLength: 64 }, asset: { type: 'string', maxLength: 32 }, series_kind: { type: 'string', enum: ['crypto', 'perp', 'equity', 'fx', 'rate'] }, direction: { type: 'string', enum: ['up', 'down'] } }, ['id', 'asset']), handler: trackIdea },
     { name: 'decay_check', description: 'Check whether a saved idea still holds: the tracked move since entry and a linked hypothesis\'s out-of-sample lift against its in-sample lift, with a verdict (holding, moving against, decaying, not supported).', inputSchema: schema({ id: { type: 'string', maxLength: 64 } }, ['id']), handler: decayCheck },
     { name: 'list_ideas', description: 'List saved ideas (open, closed or all).', inputSchema: schema({ status: { type: 'string', enum: ['open', 'closed', 'all'] } }), handler: listIdeas },
     { name: 'close_idea', description: 'Close a saved idea with its outcome. Only when asked.', inputSchema: schema({ id: { type: 'string', maxLength: 64 }, outcome: { type: 'string', maxLength: 600 } }, ['id']), handler: closeIdea },
     { name: 'market_pulse', description: 'A live cross-venue snapshot: BTC, ETH, SOL and HYPE perp marks with 24 h change, funding and open interest, the funding regime across large perps, Polymarket\'s most traded events, and this desk\'s watches, alerts and open ideas.', inputSchema: schema({}), handler: marketPulse },
   ];
-  return { tools, proposeIdeas, ideaCard, trackIdea, decayCheck, listIdeas, marketPulse, summary: () => ({ open_ideas: db.prepare("SELECT COUNT(*) n FROM ideas WHERE status='open'").get().n }), close: () => db.close() };
+  return { tools, proposeIdeas, ideaCard, trackIdea, decayCheck, listIdeas, openIdeas, marketPulse, summary: () => ({ open_ideas: db.prepare("SELECT COUNT(*) n FROM ideas WHERE status='open'").get().n }), close: () => db.close() };
 }

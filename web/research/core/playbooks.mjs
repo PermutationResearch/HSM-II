@@ -119,14 +119,21 @@ export const PLAYBOOKS = Object.freeze([
 ]);
 
 /** The best playbook for a question, or null. The highest number of matching patterns wins; ties go to list order. */
-export function selectPlaybook(question) {
+/** A playbook with its promoted version applied: groups (routing) and steps or answer (advisory); never its patterns. */
+export function effectivePlaybook(playbook, overlay = {}) {
+  const o = overlay[playbook?.id];
+  if (!playbook || !o) return playbook;
+  return { ...playbook, ...(Array.isArray(o.groups) ? { groups: o.groups } : {}), ...(Array.isArray(o.steps) ? { steps: o.steps } : {}), ...(Array.isArray(o.answer) ? { answer: o.answer } : {}) };
+}
+
+export function selectPlaybook(question, overlay = {}) {
   const text = String(question || '');
   let best = null, bestScore = 0;
   for (const playbook of PLAYBOOKS) {
     const score = playbook.patterns.filter(p => p.test(text)).length;
     if (score > bestScore) { best = playbook; bestScore = score; }
   }
-  return best;
+  return effectivePlaybook(best, overlay);
 }
 
 /** The system message that carries a playbook into a turn. */

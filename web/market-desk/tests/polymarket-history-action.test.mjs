@@ -3,7 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createChatMemory} from '../research/chat-memory.mjs';
-import {openPolymarketHistory} from '../../research/core/polymarket-history-action.mjs';
+import {openPolymarketHistory} from '../research/polymarket-history-action.mjs';
 const home=mkdtempSync(join(tmpdir(),'poly-history-action-')),thread_id='49e85248-1950-46f7-8f2f-6603bdbe129f';
 const memoryStore=createChatMemory({home,modelCall:async()=>({content:'summary'})});
 try{

@@ -30,7 +30,7 @@ test('propose_ideas: a funding spread with size behind it, a lending gap; a fail
   assert.match(r.ideas[0].title, /^ETH funding/, 'a coin with no size behind it is skipped');
   assert.ok(r.ideas.every(i => i.test?.tool && i.invalidation), 'every candidate says how to test it and what would make it wrong');
   assert.deepEqual(r.errors, [{ scanner: 'divergence', error: 'Kalshi rate limit reached' }]);
-  assert.equal(ideas.listIdeas().ideas.length, 0);
+  assert.equal((await ideas.listIdeas()).ideas.length, 0);
 });
 
 test('a saved idea is tracked from an entry price and its decay check reads the move in its direction', async t => {

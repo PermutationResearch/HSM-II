@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createTriggerReputation, wilson, gradeMove, baseRateFrom } from '../core/trigger-reputation.mjs';
+import { createTriggerReputation, wilson, gradeMove, baseRateFrom, attribute } from '../core/trigger-reputation.mjs';
+import { betaConfidence, lifecycleStatus, explorationScore } from '../core/lifecycle.mjs';
 import { createWatchDesk, alertTrigger } from '../core/watch-desk.mjs';
 import { createIdeaDesk } from '../core/idea-desk.mjs';
 import { createJobRunner } from '../core/job-runner.mjs';
@@ -29,7 +30,7 @@ test('grading arithmetic: Wilson interval, a move against the trigger direction,
 test('a Binance-referenced hit waits for its horizon, is graded on the minute closes at the hit and at the horizon, and overlaps are not counted', async t => {
   let clock = T0 * 1000;
   const asked = [], prices = { [T0]: 100, [T0 + 3600]: 101, [T0 + 600]: 100.5, [T0 + 4200]: 99, [T0 + 7200]: 102, [T0 + 10800]: 102.05 };
-  const rep = createTriggerReputation({ home: home(t), now: () => clock, priceAt: async (ref, at) => { asked.push(at); return at * 1000 <= clock - 60_000 ? prices[at] ?? null : null; }, history: async () => Array.from({ length: 41 }, (_, i) => 100 * (i % 4 ? 1 : 1.01)) });
+  const rep = createTriggerReputation({ home: home(t), now: () => clock, priceAt: async (ref, at) => { if (ref.binance !== 'BTCUSDT') return 100; asked.push(at); return at * 1000 <= clock - 60_000 ? prices[at] ?? null : null; }, history: async () => Array.from({ length: 41 }, (_, i) => 100 * (i % 4 ? 1 : 1.01)) });
   t.after(() => rep.close());
   const def = { rule: 'test', horizon_minutes: 60, cost_bps: 10 };
   await rep.recordHit({ trigger: 'flow-v1:x:5m', source: 'screener', ref: { binance: 'BTCUSDT' }, direction: 1, horizon_minutes: 60, definition: def, at: T0 });
@@ -101,11 +102,69 @@ test('flow crossings become idea candidates carrying their trigger record; a gra
   t.after(() => ideas.close());
   const r = await ideas.tools().find(x => x.name === 'propose_ideas').handler({ focus: 'flow' });
   assert.deepEqual(r.errors, []);
-  assert.deepEqual(r.ideas.map(i => i.title), ['BBBUSDT close above the value area on 5m bars', 'AAAUSDT taker-buy surge on 5m bars'], 'the trigger with a graded lift ranks above a bigger raw value');
-  assert.match(r.ideas[0].thesis, /hit 18 of 30 graded times \(60\.0%, 95% 42\.0%–75\.0%\) against a 40\.0% base rate/);
-  assert.match(r.ideas[1].thesis, /no graded record yet/);
+  assert.deepEqual(r.ideas.map(i => [i.title, i.slot]), [['BBBUSDT close above the value area on 5m bars', 'exploit'], ['AAAUSDT taker-buy surge on 5m bars', 'explore']], 'one slot for the surest record, one for the least tested');
+  assert.equal(r.ideas[0].confidence.n, 30);
+  assert.match(r.ideas[0].thesis, /hit 18 of 30 strategy-attributed times: confidence 59\.4% \(80% 48\.4%–70\.3%\) against a 40\.0% base rate, status promoted/);
+  assert.match(r.ideas[1].thesis, /no attributed record yet/);
   assert.deepEqual(r.ideas[1].test, { tool: 'flow_state', args: { symbol: 'AAAUSDT', interval: '5m' } });
   const none = createIdeaDesk({ home: home(t), now: () => T0 * 1000, price: async () => 1, research: { list: () => ({ hypotheses: [] }) }, scanners: {} });
   t.after(() => none.close());
   assert.deepEqual((await none.tools().find(x => x.name === 'propose_ideas').handler({ focus: 'flow' })).ideas, [], 'without a screener, no flow candidates and no error');
+});
+
+test('attribution: a quiet market leaves the outcome to the call; a move the market made anyway is external; no market price is uncertain', () => {
+  assert.equal(attribute({ move: 0.012, marketMove: 0.0004, cost_bps: 10 }), 'strategy', 'market under the cost: the call decided it');
+  assert.equal(attribute({ move: 0.012, marketMove: 0.0115, cost_bps: 10 }), 'external', 'the market moved as much the same way: beta carried it');
+  assert.equal(attribute({ move: -0.03, marketMove: -0.029, cost_bps: 10 }), 'external', 'a cascade cannot deprecate a rule');
+  assert.equal(attribute({ move: 0.03, marketMove: 0.01, cost_bps: 10 }), 'strategy', 'beat the market by more than the cost');
+  assert.equal(attribute({ move: -0.01, marketMove: 0.02, cost_bps: 10 }), 'strategy', 'went against a rising market: the call was wrong');
+  assert.equal(attribute({ move: 0.01, marketMove: null, cost_bps: 10 }), 'uncertain');
+  assert.equal(attribute({ move: 0.0005, marketMove: 0.0003, cost_bps: 10 }), 'strategy', 'a miss in a quiet market counts against the call');
+});
+
+test('only strategy-attributed hits move the record; external ones are shown and the status is computed from them', async t => {
+  let clock = T0 * 1000;
+  const market = { [T0]: 100, [T0 + 3600]: 103, [T0 + 7200]: 100, [T0 + 10800]: 100 }, asset = { [T0]: 100, [T0 + 3600]: 103.05, [T0 + 7200]: 100, [T0 + 10800]: 101 };
+  const rep = createTriggerReputation({ home: home(t), now: () => clock, priceAt: async (ref, at) => (ref.binance === 'ETHUSDT' ? market : asset)[at] ?? null });
+  t.after(() => rep.close());
+  await rep.recordHit({ trigger: 'k', source: 'screener', ref: { binance: 'BTCUSDT' }, direction: 1, horizon_minutes: 60, at: T0 });
+  await rep.recordHit({ trigger: 'k', source: 'screener', ref: { binance: 'BTCUSDT' }, direction: 1, horizon_minutes: 60, at: T0 + 7200 });
+  clock = (T0 + 10800 + 120) * 1000;
+  await rep.gradeDue();
+  const r = rep.reputation({}).triggers[0];
+  assert.deepEqual([r.graded, r.hit, r.external, r.uncertain], [1, 1, 1, 0], 'the 3% rally with the market is external; the 1% move in a flat market counts');
+  assert.deepEqual(r.recent.map(x => x.attribution), ['strategy', 'external']);
+  assert.equal(r.lifecycle.status, 'tentative');
+  assert.equal(r.lifecycle.mean, 0.6667);
+});
+
+test('lifecycle: Beta(1,1) starts at 0.5, promotes or deprecates only on enough evidence against the base rate; exploration favors the untested', () => {
+  assert.deepEqual([betaConfidence(0, 0).mean, betaConfidence(0, 0).n], [0.5, 0]);
+  assert.equal(lifecycleStatus({ hits: 9, n: 9, base: 0.3 }).status, 'tentative', 'nine of nine is still too little');
+  assert.equal(lifecycleStatus({ hits: 16, n: 20, base: 0.4 }).status, 'promoted');
+  assert.equal(lifecycleStatus({ hits: 3, n: 20, base: 0.4 }).status, 'deprecated');
+  assert.equal(lifecycleStatus({ hits: 9, n: 20, base: 0.4 }).status, 'tentative', 'near the base rate stays tentative');
+  assert.ok(explorationScore({ hits: 0, n: 0, totalN: 50 }) > explorationScore({ hits: 18, n: 30, totalN: 50 }), 'an untested trigger outranks a tested one on exploration');
+});
+
+test('idea cards are hypotheses: shaped, deduplicated, capped, with a confidence computed from their trigger; a deprecated trigger is not proposed', async t => {
+  const records = { 'flow-v1:delta_surge_buy:5m': { graded: 20, hit: 3, base_rate: 0.45 }, 'flow-v1:value_area_break_up:5m': { graded: 12, hit: 9, base_rate: 0.4 } };
+  const crossings = [{ symbol: 'AAAUSDT', interval: '5m', interval_seconds: 300, trigger: 'flow-v1:delta_surge_buy:5m', label: 'taker-buy surge', metric: 'delta_z', value: 9, direction: 1, bar_time: T0, price: 1, horizon_minutes: 60, cost_bps: 10 }];
+  const ideas = createIdeaDesk({ home: home(t), now: () => T0 * 1000, price: async () => 1, research: { list: () => ({ hypotheses: [] }), grade: async () => null }, scanners: { flowCrossings: async () => crossings }, reputation: name => records[name] ?? null });
+  t.after(() => ideas.close());
+  const tool = n => ideas.tools().find(x => x.name === n).handler;
+  const proposed = await tool('propose_ideas')({ focus: 'flow' });
+  assert.deepEqual([proposed.ideas, proposed.errors], [[], []], 'a trigger whose record fell below its base rate is not proposed');
+  const saved = tool('idea_card')({ title: 'VA break-up on 5m', thesis: 'Closes above the value area keep going for an hour.', trigger: 'flow-v1:value_area_break_up:5m', preconditions: ['funding not extreme'], success_patterns: ['volume above average'], failure_patterns: ['into a resistance'] });
+  assert.deepEqual(saved.idea.shape.preconditions, ['funding not extreme']);
+  assert.equal(saved.idea.trigger, 'flow-v1:value_area_break_up:5m');
+  const dup = tool('idea_card')({ title: 'va  break up on 5m!', thesis: 'The same idea, worded differently here.' });
+  assert.equal(dup.duplicate_of, saved.idea.id, 'same title after normalizing: refused');
+  assert.equal(tool('idea_card')({ title: 'Another view', thesis: 'Different words, same trigger underneath.', trigger: 'flow-v1:value_area_break_up:5m' }).duplicate_of, saved.idea.id);
+  const listed = (await tool('list_ideas')({})).ideas[0];
+  assert.deepEqual([listed.confidence.source, listed.confidence.n, listed.confidence.status], ['trigger', 12, 'promoted'], 'decay is a number that is always current');
+  const decay = await tool('decay_check')({ id: saved.idea.id });
+  assert.equal(decay.confidence.status, 'promoted');
+  for (let i = 0; i < 39; i++) tool('idea_card')({ title: `idea ${i} unique`, thesis: 'A thesis long enough to save.' });
+  assert.throws(() => tool('idea_card')({ title: 'one too many', thesis: 'A thesis long enough to save.' }), /holds 40 open ideas, its cap/);
 });

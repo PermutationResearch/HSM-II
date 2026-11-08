@@ -64,13 +64,16 @@ export const ROUTING_CASES = Object.freeze([
   c('pulse', 'Give me a quick live pulse of the market', ['ideas'], ['market_pulse']),
   c('recall', 'What did we find about SOL funding in earlier conversations?', ['desk'], ['recall_runs']),
   c('health', 'Are all my data sources working?', ['desk'], ['source_health']),
+  // The learning layer (2026-11-08).
+  c('improve', 'Use what failed recently to improve how the desk routes questions', ['desk'], ['improve_policy']),
+  c('policy-version', 'Which version of the flow group\'s map text is in force, and what did the last gate decide?', ['desk'], ['policy_versions']),
   c('coverage', 'Is there enough data to research Robinhood Chain AAPL flow?', ['catalog'], ['check_data', 'list_data_catalog']),
   c('saved-signals', 'Which of my saved rules are firing now?', ['workspace'], ['research_market_pulse', 'review_workspace_catalog', 'list_workspace_signals']),
   c('dashboard', 'Put a BTC price card on my Morning dashboard', ['present'], ['create_card']),
 ]);
 
 /** Run one case: the real loop and tool descriptions, stubbed handlers, stopped at the first data-tool call. */
-export async function routeOnce({ question, tools, modelCall, signal }) {
+export async function routeOnce({ question, tools, modelCall, signal, policy }) {
   let captured = null;
   const loaded = new Set(), calls = [];
   const stubbed = tools.map(t => ({ ...t, handler: args => { calls.push({ name: t.name, args }); return { kind: 'routing_stub', note: 'Routing eval: no data was read.' }; } }));
@@ -83,7 +86,7 @@ export async function routeOnce({ question, tools, modelCall, signal }) {
     return reply;
   };
   const events = [];
-  await runAgentTurn({ question, tools: stubbed, modelCall: wrapped, emit: e => events.push(e), signal }).catch(e => events.push({ type: 'error', text: e.message }));
+  await runAgentTurn({ question, tools: stubbed, modelCall: wrapped, emit: e => events.push(e), signal, policy }).catch(e => events.push({ type: 'error', text: e.message }));
   for (const e of events) if (e.type === 'route') for (const g of e.groups || []) loaded.add(g);
   return { tool: captured, groups: [...loaded], answered_without_tool: !captured, error: events.find(e => e.type === 'error')?.text ?? null };
 }

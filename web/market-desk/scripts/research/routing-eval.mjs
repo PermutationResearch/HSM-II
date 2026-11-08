@@ -16,7 +16,8 @@ const scratch = mkdtempSync(join(tmpdir(), 'routing-eval-')), flowBinance = crea
 const host = researchTools ? researchTools({}, {}, { flowTools: flow.tools }) : [];
 const desk = createDeskExtensions({ home: scratch, hostTools: () => host, extensions: flow.deskExtensions() }), cards = createResearchCards({ home: scratch, runTool: async () => ({}) });
 const { createVenueCompare } = await import('../../../research/core/venue-compare.mjs'), venueCompare = createVenueCompare({ home: scratch });
-const tools = [...host, venueCompare.tool({ threadId: 'routing-eval', question: '', signal: new AbortController().signal }), ...desk.tools(), ...cards.tools({})];
+const { createLearning } = await import('../../../research/learning/index.mjs'), learning = createLearning({ home: scratch, tools: () => [], research: desk.research, reputation: desk.reputation, jobs: desk.jobs });
+const tools = [...host, venueCompare.tool({ threadId: 'routing-eval', question: '', signal: new AbortController().signal }), ...desk.tools(), ...cards.tools({}), ...learning.tools()];
 const { codexStreamingModelCall, claudeStreamingModelCall } = await import('../../../research/core/streaming-models.mjs'), { createProviders } = await import('../../../research/core/providers.mjs'), { researchHome } = await import('../../../research/core/research-home.mjs');
 const calls = { codex: codexStreamingModelCall, codex2: (i, o) => codexStreamingModelCall(i, { ...o, codexHome: process.env.RESEARCH_CODEX_HOME_2 || join(researchHome(), 'codex-home-2') }), claude: claudeStreamingModelCall, ...createProviders().calls };
 const cases = ROUTING_CASES.filter(k => !only || only.has(k.id)).slice(0, limit);
