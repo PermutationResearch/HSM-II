@@ -75,14 +75,26 @@ export function createMemoryDesk({ home, summaries = () => ({}), now = () => Dat
       note: 'What this desk holds now; each count has its own list tool (series_status, job_status, list_watches, alert_history, list_ideas, list_hypotheses, list_pins, list_cards).' };
   }
 
+  // Judge gate: keyword search proposes, the judge disposes. Without a judge (or when it fails) only the top keyword
+  // hits pass, and the result says the gate did not run.
+  async function gatedRecall(args = {}, { question, judge } = {}) {
+    const found = recallRuns({ ...args, limit: 100 }), limit = Math.min(Math.max(args.limit ?? 10, 1), 30);
+    if (!judge || !question || !found.runs.length) return { ...found, runs: found.runs.slice(0, Math.min(limit, 5)), gate: { judged: false, candidates: found.runs.length, admitted: Math.min(found.runs.length, limit, 5), why: judge ? 'nothing to judge' : 'no judge on this desk: top keyword matches only' } };
+    try {
+      const v = await judge(question, found.runs);
+      return { ...found, runs: v.admitted.slice(0, limit), gate: { judged: true, candidates: Math.min(found.runs.length, 30), admitted: v.admitted.length, why: v.why } };
+    } catch (e) {
+      return { ...found, runs: found.runs.slice(0, Math.min(limit, 5)), gate: { judged: false, candidates: found.runs.length, admitted: Math.min(found.runs.length, 5), why: `judge failed (${String(e.message).slice(0, 120)}): top keyword matches only` } };
+    }
+  }
   const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
-  const tools = () => [
-    { name: 'recall_runs', description: 'Find earlier tool runs in saved conversations by words in the question, tool name or arguments (and optionally one tool), newest first, with thread_id and message to pin one.', inputSchema: schema({ query: { type: 'string', maxLength: 120 }, tool: { type: 'string', maxLength: 64 }, days: { type: 'integer', minimum: 1, maximum: 3650 }, limit: { type: 'integer', minimum: 1, maximum: 100 } }), handler: recallRuns },
+  const tools = ({ question, judge } = {}) => [
+    { name: 'recall_runs', description: 'Find earlier tool runs in saved conversations by words in the question, tool name or arguments (and optionally one tool), newest first, with thread_id and message to pin one. A relevance judge admits only runs that bear on this question; the result says how many were proposed and admitted.', inputSchema: schema({ query: { type: 'string', maxLength: 120 }, tool: { type: 'string', maxLength: 64 }, days: { type: 'integer', minimum: 1, maximum: 3650 }, limit: { type: 'integer', minimum: 1, maximum: 100 } }), handler: args => gatedRecall(args, { question, judge }) },
     { name: 'pin_evidence', description: 'Pin one earlier tool run (thread_id and message from recall_runs) as frozen evidence with a title and note. Only when the person asks to keep or pin something.', inputSchema: schema({ thread_id: { type: 'string', maxLength: 40 }, message: { type: 'integer', minimum: 1 }, title: { type: 'string', maxLength: 120 }, note: { type: 'string', maxLength: 500 } }, ['thread_id', 'message']), handler: pinEvidence },
     { name: 'list_pins', description: 'List pinned evidence.', inputSchema: schema({}), handler: listPins },
     { name: 'read_pin', description: 'Read one pinned result in full, with a check that it is unchanged since pinning.', inputSchema: schema({ id: { type: 'string', maxLength: 64 } }, ['id']), handler: readPin },
     { name: 'unpin', description: 'Hide a pin from the list (the frozen record is kept). Only when asked.', inputSchema: schema({ id: { type: 'string', maxLength: 64 } }, ['id']), handler: unpin },
     { name: 'desk_state', description: 'What this desk holds right now: stored series, running jobs, active watches and unseen alerts, open ideas, hypotheses, pins, cards and dashboards.', inputSchema: schema({}), handler: deskState },
   ];
-  return { tools, recallRuns, pinEvidence, listPins, readPin, deskState, close: () => db.close() };
+  return { tools, recallRuns, gatedRecall, pinEvidence, listPins, readPin, deskState, close: () => db.close() };
 }

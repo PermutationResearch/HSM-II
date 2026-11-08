@@ -109,9 +109,11 @@ export const PLAYBOOKS = Object.freeze([
     ],
   },
   {
-    id: 'thelma', groups: ['catalog', 'workspace'], title: 'THELMA data',
+    id: 'thelma', groups: ['equities', 'catalog'], title: 'THELMA data',
     patterns: [/\bthelma\b/i],
-    steps: ['Call list_data_catalog and read THELMA\'s entry, including its pipeline state. Only then call research_workspace for THELMA if metrics are asked about.'],
+    // Routing eval 2026-11-08: "What does THELMA say about NVDA?" went to the catalog every time; the model view of a
+    // stock is get_thelma_panel.
+    steps: ['For what THELMA says about a stock or its top names (expected return, scores, verdict, constraints), call get_thelma_panel, with the symbol when one is named.', 'For THELMA\'s pipeline state or its recorded data, call list_data_catalog and read THELMA\'s entry; only then research_workspace for THELMA if metrics are asked about.'],
     answer: ['Say what THELMA provides to the research chat today and how fresh it is (last good pipeline run). Do not describe data the tools did not return.'],
   },
 ]);

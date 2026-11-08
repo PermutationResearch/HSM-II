@@ -32,3 +32,13 @@ enforces the first, second and fifth rules.
 - **Watches and schedules must reach the owner.** A watch alert goes out as a macOS notification (title and value as
   `osascript` arguments, never through a shell) and shows in the desk header; checks run only while the workspace runs,
   and a gap is recorded, never hidden. Check: `node --test tests/watch-desk.test.mjs`.
+- **Output shaping is the tool's job.** Every result is kept by evidence handle; over `SHAPE_BUDGET` the model reads a
+  digest and uses `zoom_evidence`, never "narrow the request". A new bulky payload kind gets an envelope and a case in
+  `tests/output-shaping.test.mjs` (budget, handle, zoom back). run_code inner calls stay tapped (progress + handle).
+- **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
+  `node scripts/research/routing-eval.mjs <provider>` before and after; fix a confusion pair where it arises (the
+  losing tool's or group's negative, or a playbook that preempts the map), and correct a case only when its expectation
+  was wrong, with the reason in a comment. Baseline 2026-11-08 (codex): tool accuracy 0.80 → 0.92 after the first fixes.
+- **Cross-thread recall is judge-gated, handoffs are packets.** Anything that brings another conversation into context
+  passes the recall judge first (`recall-judge.mjs`); a context-threshold handoff carries handles, and a stance must
+  cite a handle from its own conversation. Checks: `tests/recall-judge.test.mjs`, `tests/handoff.test.mjs`.

@@ -7,6 +7,7 @@ import { createDeskExtensions } from './desk-extensions.mjs';
 import { sourceTools } from './source-tools.mjs';
 import { runAgentTurn } from './local-research-agent.mjs';
 import { createProviders } from './providers.mjs';
+import { createRecallJudge } from './recall-judge.mjs';
 import { createMarketData } from './market-data.mjs';
 import { createHyperliquidCandles } from './hyperliquid-candles.mjs';
 import { createKalshi } from './kalshi.mjs';
@@ -53,7 +54,7 @@ export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, h
     const call = modelCall ?? providers.calls[provider];
     if (!call) throw new Error('ask needs a modelCall or a provider: anthropic, openai or ollama');
     const events = [];
-    const answer = await runAgentTurn({ question, history, tools: [...host(), ...desk.tools({ emit: e => { events.push(e); emit(e); } })], evidenceStore: desk.evidence, modelCall: (input, options) => call(input, { ...options, signal }), emit: e => { events.push(e); emit(e); }, signal });
+    const answer = await runAgentTurn({ question, history, tools: [...host(), ...desk.tools({ emit: e => { events.push(e); emit(e); }, question, judge: createRecallJudge((input, options) => call(input, { ...options, signal })) })], evidenceStore: desk.evidence, modelCall: (input, options) => call(input, { ...options, signal }), emit: e => { events.push(e); emit(e); }, signal });
     return { answer, events };
   }
   return { home, tools, ask, desk, providers, start: () => desk.start(), close: () => desk.close() };

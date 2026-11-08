@@ -14,6 +14,8 @@ import { createCodeRunner } from './code-runner.mjs';
 import { createSourceHealth } from './source-health.mjs';
 import { createLauncher } from './launcher.mjs';
 import { createEvidenceStore } from './evidence-store.mjs';
+import { createHandoffs } from './handoff.mjs';
+import { labelStats, ruleSearch, backtest, regimes } from './series-compute.mjs';
 import { PLAYBOOKS, playbookMessage } from './playbooks.mjs';
 import { GROUPS } from './tool-map.mjs';
 import { createCoinbase } from './coinbase.mjs';
@@ -41,7 +43,7 @@ import { createThelma } from './thelma.mjs';
 // Desk tools that only read. Everything else here writes to the home or starts work, so schedules and run_code
 // cannot call it.
 const DESK_READS = new Set(['get_series', 'series_status', 'quality_check', 'series_label_stats', 'series_score_rule', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'list_hypotheses',
-  'job_status', 'list_watches', 'watch_status', 'list_ideas', 'market_pulse', 'recall_runs', 'list_pins', 'read_pin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'zoom_evidence']);
+  'job_status', 'list_watches', 'watch_status', 'list_ideas', 'market_pulse', 'recall_runs', 'list_pins', 'read_pin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'zoom_evidence', 'handoff_packet']);
 
 export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now() }) {
   const r = { fetchImpl, now };
@@ -115,11 +117,13 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
     inputSchema: { type: 'object', properties: { id: { type: 'string', enum: PLAYBOOKS.map(p => p.id) } }, additionalProperties: false },
     handler: ({ id } = {}) => { if (!id) return { kind: 'playbooks', playbooks: PLAYBOOKS.map(p => ({ id: p.id, title: p.title, groups: p.groups })) }; const p = PLAYBOOKS.find(x => x.id === id); return { kind: 'playbook', id: p.id, title: p.title, groups: p.groups, group_titles: p.groups.map(g => GROUPS.find(x => x.id === g)?.title).filter(Boolean), guidance: playbookMessage(p), note: 'Call load_tools with these groups if their tools are not shown yet.' }; } };
 
-  const base = () => [...series.tools(), ...research.tools(), ...jobs.tools(), ...watches.tools(), ...ideas.tools(), ...memory.tools(), ...health.tools(), ...launcher.tools(), ...evidence.tools(), playbookTool];
-  own = [...base(), ...code.tools()];
+  const base = (turn = {}) => [...series.tools(), ...research.tools(), ...jobs.tools(), ...watches.tools(), ...ideas.tools(), ...memory.tools(turn), ...health.tools(), ...launcher.tools(), ...evidence.tools(), playbookTool];
+  const handoffs = createHandoffs({ home, evidence, now, desk: { watches, research, memory, jobs, compute: { labelStats, ruleSearch, backtest, regimes } } });
+  own = [...base(), ...handoffs.tools(), ...code.tools()];
   // Per turn: run_code reports each inner call into the turn's progress rows as it happens (emit), so a computed
   // result never arrives from nowhere.
-  const tools = ({ emit } = {}) => (emit ? [...base(), ...code.tools({ emit })] : own);
-  return { jobs, series, research, watches, ideas, memory, code, health, launcher, evidence, runTool, readOnlyTools, summaries, tools, start: () => watches.start(),
-    close: () => { watches.close(); ideas.close(); memory.close(); health.close(); evidence.close(); series.close(); jobs.close(); } };
+  // Per turn: the question and a judge gate recall.
+  const tools = ({ emit, question, judge, threadId } = {}) => (emit || question || threadId ? [...base({ question, judge }), ...handoffs.tools({ threadId }), ...code.tools({ emit })] : own);
+  return { jobs, series, research, watches, ideas, memory, code, health, launcher, evidence, handoffs, runTool, readOnlyTools, summaries, tools, start: () => watches.start(),
+    close: () => { watches.close(); ideas.close(); memory.close(); health.close(); evidence.close(); handoffs.close(); series.close(); jobs.close(); } };
 }
