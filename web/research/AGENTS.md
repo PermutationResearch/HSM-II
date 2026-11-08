@@ -41,6 +41,9 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   A visual's colors go through the theme tokens: write `var(--vt-<role>,<today's color>)` (roles bg, fg, muted, grid,
   accent, on-accent, up, down, series2, series3). Tools → Visual theme sets them from Pinechart's palettes; unset (Desk),
   every rule keeps its own color. Check: `node web/market-desk/tests/visual-theme-browser.test.mjs`.
+  Obel Mono (`ui/fonts/`, with its OFL.txt) sets only what reads like a terminal: tool-call rows, steps, code and
+  receipts, with ss01 masking keys on screen. Visuals and prose keep the system font. The host serves fonts from its own
+  origin, since its CSP loads nothing else. Check: `node web/market-desk/tests/obel-mono-workspace-browser.test.mjs`.
 - **Footprint.** A source module stays under 20 KB. Captures (`.har`), reference dumps, study notes and Python files go
   in `web/market-desk/research-reference/` or the host, never here. Core outside `json-runtime/` measured 549 KB at
   extraction, against the brief's target of about 300 KB. The test's ceiling stops growth; lower it as core shrinks,
