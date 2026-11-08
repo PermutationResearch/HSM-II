@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {chromium} from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 const root=new URL('../',import.meta.url),token='0x'+'1'.repeat(40),now=Math.floor(Date.now()/1000);
 const quoteOnly={token,symbol:'AAPL',name:'Apple',identity_status:'verified',trade_price_usd:null,display_price_usd:220,display_price_kind:'oracle',display_price_at:now,oracle_usd:220,oracle_status:'available',oracle_stale:false,oracle_updated_at:now,observed_trades:0};
 const stockData={schema:'stocks/v1',chain_id:4663,generated_at:now,rows:[quoteOnly],coverage:{verified_contracts:1,observed_contracts:0},stock_buyers:{rows:[],coverage:{qualified_wallets:0}}};
 let requests=0,stockRequests=0,fail=false;
-const b=await chromium.launch();
+const b=await chromium.launch(launchOptions());
 try{
  const p=await b.newPage({viewport:{width:1400,height:900}});const errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.route('**/*',async route=>{

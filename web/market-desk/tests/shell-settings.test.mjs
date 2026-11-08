@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 const dir = mkdtempSync(join(tmpdir(), 'shell-settings-'));
 const base = 'http://127.0.0.1:8138';
 const server = spawn(process.execPath, ['server.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PORT: '8138', RPC_DISABLED: '1', CAPTURE_DB_PATH: '', ISSUER_REGISTRY_PATH: '', STATE_PATH: join(dir, 'state.json') }, stdio: 'ignore' });
@@ -15,7 +15,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.ok(ready, 'fixture server started');
-  browser = await chromium.launch();
+  browser = await chromium.launch(launchOptions());
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));

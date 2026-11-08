@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 
 const root = new URL('../', import.meta.url);
 const names = ['status', 'overview', 'tape', 'closed', 'traders', 'tokens', 'flow', 'radar'];
@@ -19,7 +19,7 @@ data.tokens = [{ token: signalToken, symbol: 'OLDTOKEN', buyers: 4, holders: 2, 
 const providerTokens = [{ token: signalToken, symbol: 'UPSTREAM', buyers: 7, holders: 3, usd_in: 555, usd_out: 20, net_usd: 535 }, { token: '0x' + '9'.repeat(40), symbol: 'UPSTREAM', buyers: 1, holders: null, usd_in: null, usd_out: null, net_usd: null }].map(row => ({ ...row, origin: 'rhtrenches-public' }));
 const tokenSignals = [{ token: signalToken, flags: ['pool drained', 'potential honeypot'], origin: 'rhtrenches-public', source: 'https://rhtrenches.com/api/tokens', fetched_at: now }];
 let fail = false, requests = 0;
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch(launchOptions({ headless: true }));
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];

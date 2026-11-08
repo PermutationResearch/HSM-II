@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {chromium} from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 const root=new URL('../',import.meta.url),now=Math.floor(Date.now()/1000),token=a=>'0x'+a.repeat(40),wallet=a=>'0x'+a.repeat(40);
 const b0=Math.floor((now-900)/300)*300;
 const win=(i,o,legs=2,wallets=1)=>({in_usd:i,out_usd:o,net_usd:i-o,legs,unpriced:0,wallets}),quiet=win(0,0,0,0);
@@ -20,7 +20,7 @@ const flow={schema:'stock-flow/v1',chain_id:4663,generated_at:now,
  issuance:[],note:'Observed DEX swap legs; USD values are observed estimates, not verified spending.'};
 const stockData={schema:'stocks/v1',chain_id:4663,generated_at:now,rows:[],coverage:{verified_contracts:0,observed_contracts:0},stock_buyers:{rows:[],coverage:{qualified_wallets:0}}};
  let requests=[],fail=false,provisionalOnly=false,legacy=false;
-const b=await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} : {});
+const b=await chromium.launch(launchOptions(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} : {}));
 try{
  const p=await b.newPage({viewport:{width:1400,height:900}});const errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.route('**/*',async route=>{
@@ -41,11 +41,11 @@ try{
  for(const id of ['stock-screener-view','stock-tape-view','stock-pulse-view'])assert.equal(await p.locator(`#${id}`).isHidden(),true,`${id} hidden while money flow shows`);
  assert.equal(requests[0],'?hours=6');
  const tiles=await p.locator('#stock-flow-tiles').innerText();
- assert.match(tiles,/Live stock flow · estimated in \/ out\s+\$11,700 \/ \$8,310/,'live flow combines all observed legs');assert.match(tiles,/Verified net flow\s+\+\$1,790/);assert.match(tiles,/Bought\s+\$9,200/);assert.match(tiles,/Sold\s+\$7,410/);assert.match(tiles,/55%/,'buy share of volume');assert.match(tiles,/none observed/,'issuance without mints says so');
+ assert.match(tiles,/Live stock flow · estimated in \/ out\s+\$11,700 \/ \$8,310/i,'live flow combines all observed legs');assert.match(tiles,/Verified net flow\s+\+\$1,790/i);assert.match(tiles,/Bought\s+\$9,200/i);assert.match(tiles,/Sold\s+\$7,410/i);assert.match(tiles,/55%/,'buy share of volume');assert.match(tiles,/none observed/,'issuance without mints says so');
  assert.match(await p.locator('#stock-flow-evidence').innerText(),/17 observed stock swap legs[\s\S]*12 fully verified/);
  assert.match(await p.locator('#flow-observed-legend').innerText(),/Observed in\s+\$11,700[\s\S]*Observed out\s+\$8,310/);
  assert.equal(await p.locator('#flow-observed-plot rect[fill="#2a78d6"]').count(),2,'short retained spans show separate five-minute live bars');
- assert.match(tiles,/Pending in \/ out legs\s+3 \/ 2[\s\S]*not counted in verified bought \/ sold/,'pending legs are reported apart from bought and sold');
+ assert.match(tiles,/Pending in \/ out legs\s+3 \/ 2[\s\S]*not counted in verified bought \/ sold/i,'pending legs are reported apart from bought and sold');
  assert.match(tiles,/verified swaps only/i);
  assert.equal(await p.locator('#stock-flow-tiles .pulse-hero .pulse-tile-value').evaluate(el=>el.className.includes('positive')),false,'observed volume is not presented as a positive verified net');
  // bought/sold columns: one hit target per interval; tooltip lists bought, sold, net

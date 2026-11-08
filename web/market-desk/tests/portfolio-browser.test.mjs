@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright";
+import { chromium, launchOptions } from './playwright-env.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), "portfolio-lab-"));
 const base = "http://127.0.0.1:8135";
@@ -29,7 +29,7 @@ try {
   }
   assert.ok(ready, log);
   assert.equal((await fetch(`${base}/portfolio`)).status, 200, "Portfolio Lab must have its own route");
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch(launchOptions({ headless: true }));
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await context.route("**/api/stocks", (route) => route.fulfill({ json: stockData }));
   const page = await context.newPage();

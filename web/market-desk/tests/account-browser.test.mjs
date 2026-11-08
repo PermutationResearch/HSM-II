@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {chromium} from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 const root=new URL('../',import.meta.url),now=Math.floor(Date.now()/1000),wallet='0x'+'ab'.repeat(20),nonce='n0ncen0ncen0ncen0nce';
 const message=`stocks.test wants you to sign in with your Ethereum account:\n${wallet}\n\nSign in to Robinhood Trenches. This signature proves you control this wallet; it never moves funds and never grants the site any access to them.\n\nURI: http://stocks.test/account\nVersion: 1\nChain ID: 4663\nNonce: ${nonce}\nIssued At: 2026-09-13T00:00:00.000Z\nExpiration Time: 2026-09-13T00:05:00.000Z`;
 const participant={wallet,first_seen:now-3600,last_seen:now,logins:1,method:'injected',provider:null,has_email:false};
 let signedIn=false,calls=[],signInAvailable=true;
 let privy=false,bundleRequests=0;const fakeSurface=`export function mount(el,config,cb){window.__privy={appId:config.email_wallets.app_id,chain:config.chain,calls:[]};const b=document.createElement('button');b.type='button';b.textContent='Log in or sign up';b.id='fake-privy-login';b.addEventListener('click',async()=>{window.__privy.calls.push('login');const r=await fetch('/api/account/privy',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({identity_token:'fake.jwt.token',address:'0x'+'cd'.repeat(20)})});const body=await r.json();if(!r.ok){el.append(Object.assign(document.createElement('p'),{textContent:'Session failed: '+body.error,id:'fake-privy-error'}));return;}b.hidden=true;const out=document.createElement('button');out.type='button';out.id='fake-privy-logout';out.textContent='Log out';out.addEventListener('click',()=>{window.__privy.calls.push('logout');out.remove();b.hidden=false;cb.onSignedOut();});el.append(out);cb.onSession(body.participant);});el.append(b);return {unmount(){el.replaceChildren();}};}`;
 const config=()=>({schema:'account/v1',chain:{chain_id:4663,name:'Robinhood Chain',rpc_url:'https://rpc.example/4663',explorer:'https://robinhoodchain.blockscout.com'},sign_in:signInAvailable?'available':'unavailable',sign_in_note:signInAvailable?'You sign a message this server wrote.':'signature library not installed',email_wallets:privy?{enabled:true,provider:'privy',app_id:'app123456789',script:'/account-privy.js',note:'Log in with your email, a social account or a wallet; Privy creates a wallet only you control.'}:{enabled:false,provider:null,note:'Email wallet sign-up opens when a wallet provider is configured.'},platform_token:null,participants:{participants:41,email_wallets:0,open_challenges:0,session_ttl_seconds:604800},domain:'stocks.test'});
-const b=await chromium.launch();
+const b=await chromium.launch(launchOptions());
 try{
  const p=await b.newPage({viewport:{width:1300,height:900}});const errors=[];p.on('pageerror',e=>errors.push(e.message));
  // A fake EIP-1193 provider: starts on another chain, honours the switch, signs with a fixed signature.
