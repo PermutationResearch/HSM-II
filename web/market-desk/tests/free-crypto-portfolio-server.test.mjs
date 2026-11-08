@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,chmodSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -12,8 +12,10 @@ import {chromium} from '../../company-console/node_modules/playwright/index.mjs'
 import {DatabaseSync} from 'node:sqlite';
 
 test('real workspace serves a saved crypto portfolio replay',async()=>{
- const home=mkdtempSync(join(tmpdir(),'crypto-portfolio-server-')),base=1577836800;let child,jobs,browser;
+ const home=mkdtempSync(join(tmpdir(),'crypto-portfolio-server-')),base=1577836800,provider=join(home,'provider');let child,jobs,browser;
  try{
+  // Summaries run against a provider that never answers, so SIGTERM finds one in flight; the real CLIs are never spent.
+  writeFileSync(provider,"#!/usr/bin/env node\nsetInterval(()=>{},1000);\n");chmodSync(provider,0o700);
   jobs=createResearchJobs({dbPath:join(home,'research.sqlite'),storePath:join(home,'harness.sqlite')});
   const marketData={coinMetrics:async({asset,metrics})=>({asset,metrics,source:'Fixture',observed_at:base+90*86400,rows:Array.from({length:60},(_,i)=>({time:new Date((base+i*86400)*1000).toISOString(),values:{PriceUSD:100+i+(i%5),AdrActCnt:10+i%7}})),has_more:false})};
   const tools=researchTools(jobs,{}, {marketData});
@@ -21,7 +23,7 @@ test('real workspace serves a saved crypto portfolio replay',async()=>{
   const saved=await tools.find(t=>t.name==='save_threshold_experiment').handler({product:'free_crypto',question:'Synthetic portfolio',request_json:JSON.stringify(request)});
   const expected=await tools.find(t=>t.name==='replay_crypto_threshold_portfolio').handler({id:saved.id,initial_cash_usd:10000,fee_bps:10});await jobs.close();jobs=null;
   const memory=createChatMemory({home,modelCall:async()=>({content:'fixture summary'})}),journal=memory.open('d1504cdd-152e-4544-90ef-fad4f0fc516a');journal.append([{kind:'user',text:'Open the synthetic BTC study'},{kind:'tool',text:JSON.stringify({name:'get_threshold_experiment',args:{id:saved.id},payload:saved})},{kind:'talk',text:'Study ready.'}]);memory.close();
-  const startServer=async()=>{child=spawn(process.execPath,['research/local-workspace-server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,MARKET_DESK_HOME:home,MARKET_DESK_RESEARCH_STORE:join(home,'harness.sqlite'),RESEARCH_WORKSPACE_PORT:'0',IRONFLOW_HIP4_RESEARCH_DATASET:''},stdio:['ignore','pipe','pipe']});return await new Promise((resolve,reject)=>{let output='',errors='';const timer=setTimeout(()=>reject(Error(`Server did not start: ${errors}`)),15000);child.on('error',reject);child.stderr.on('data',chunk=>{errors+=chunk});child.stdout.on('data',chunk=>{output+=chunk;const match=output.match(/Research workspace: (http:\/\/[^\s]+)/);if(match){clearTimeout(timer);resolve(match[1])}});child.on('exit',code=>{clearTimeout(timer);reject(Error(`Server exited ${code}: ${errors}`))})})};let url=await startServer();
+  const startServer=async()=>{child=spawn(process.execPath,['research/local-workspace-server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,MARKET_DESK_HOME:home,MARKET_DESK_RESEARCH_STORE:join(home,'harness.sqlite'),RESEARCH_WORKSPACE_PORT:'0',RESEARCH_CODEX_BIN:provider,RESEARCH_CLAUDE_BIN:provider,IRONFLOW_HIP4_RESEARCH_DATASET:''},stdio:['ignore','pipe','pipe']});return await new Promise((resolve,reject)=>{let output='',errors='';const timer=setTimeout(()=>reject(Error(`Server did not start: ${errors}`)),15000);child.on('error',reject);child.stderr.on('data',chunk=>{errors+=chunk});child.stdout.on('data',chunk=>{output+=chunk;const match=output.match(/Research workspace: (http:\/\/[^\s]+)/);if(match){clearTimeout(timer);resolve(match[1])}});child.on('exit',code=>{clearTimeout(timer);reject(Error(`Server exited ${code}: ${errors}`))})})};let url=await startServer();
   const call=body=>fetch(new URL('replay-crypto-portfolio',url),{method:'POST',headers:{origin:new URL(url).origin,'content-type':'application/json'},body:JSON.stringify(body)});
   const response=await call({id:saved.id,initial_cash_usd:10000,fee_bps:10});assert.equal(response.status,200,await response.clone().text());const {visuals}=await response.json();assert.equal(visuals.length,3);assert.equal(visuals[1].rows.at(-1).value,expected.points.at(-1).rule_equity);assert.equal(visuals[1].rows.at(-1).after,expected.points.at(-1).benchmark_equity);assert.match(visuals[1].assumptions,/not actual fills/i);
   assert.equal((await call({id:saved.id,initial_cash_usd:10000})).status,400,'fee must be explicit');assert.equal((await call({id:'missing',initial_cash_usd:10000,fee_bps:10})).status,400,'unknown experiment cannot replay');
