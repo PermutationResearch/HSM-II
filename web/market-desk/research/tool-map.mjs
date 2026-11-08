@@ -90,7 +90,7 @@ import { SOURCE_MANIFESTS } from './sources/index.mjs';
 export const GROUPS = Object.freeze(AUTHORED.map(g => Object.freeze({ ...g, tools: [...new Set([...g.tools, ...fromSources(g.id)])] })));
 
 /** Always loaded: conversation memory, evidence paging and the loader itself. */
-export const CORE_TOOLS = Object.freeze(['research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'inspect_turn_evidence', 'research_tool_latency', 'load_tools']);
+export const CORE_TOOLS = Object.freeze(['research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'inspect_turn_evidence', 'research_tool_latency', 'load_tools', 'zoom_evidence']);
 export const MAX_GROUPS_PER_LOAD = 2;
 
 const byTool = new Map(GROUPS.flatMap(g => g.tools.map(t => [t, g.id])));

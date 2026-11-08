@@ -12,7 +12,7 @@ const SERVER_TOOLS = ['research_tool_latency', 'html_render', 'visualize_data', 
   'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'job_status', 'cancel_job',
   'series_label_stats', 'series_score_rule', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'freeze_hypothesis', 'grade_hypothesis', 'list_hypotheses',
   'create_watch', 'list_watches', 'watch_status', 'alert_history', 'stop_watch', 'schedule_run', 'stop_schedule', 'propose_ideas', 'idea_card', 'track_idea', 'decay_check', 'list_ideas', 'close_idea', 'market_pulse',
-  'recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard'];
+  'recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'zoom_evidence'];
 
 test('every tool sits in exactly one group (or the core), the registry names no missing tool, and the map stays small', () => {
   const names = [...researchTools({}, {}).map(t => t.name), ...SERVER_TOOLS];

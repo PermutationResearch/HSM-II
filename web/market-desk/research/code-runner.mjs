@@ -11,9 +11,17 @@ import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const CHILD = fileURLToPath(new URL('./code-sandbox-child.mjs', import.meta.url));
+/** One line about an inner result: its kind, the sizes of its lists and a few scalars. */
+export function tapDigest(value) {
+  if (!value || typeof value !== 'object') return String(value).slice(0, 120);
+  const parts = [value.kind || value.schema, ...Object.entries(value).filter(([, v]) => Array.isArray(v)).slice(0, 3).map(([k, v]) => `${k}: ${v.length}`), ...Object.entries(value).filter(([k, v]) => typeof v === 'number' && !/_at$|time/.test(k)).slice(0, 3).map(([k, v]) => `${k} ${+v.toPrecision(6)}`)];
+  return parts.filter(Boolean).join(' · ').slice(0, 200);
+}
 
-export function createCodeRunner({ runTool, readOnlyTools, now = () => Date.now() }) {
-  async function runCode({ code, timeout_ms = 20_000, max_calls = 12, signal } = {}) {
+export function createCodeRunner({ runTool, readOnlyTools, now = () => Date.now(), evidence = null }) {
+  // Tapped calls: each inner tool call is kept as evidence (its receipt carries the handle and a one-line digest) and,
+  // when the turn passes onTap, shown in the turn's progress rows while the program runs.
+  async function runCode({ code, timeout_ms = 20_000, max_calls = 12, signal, onTap = () => {} } = {}) {
     const source = String(code ?? '');
     if (!source.trim() || source.length > 20_000) throw new Error('code must be 1–20,000 characters of JavaScript (an async function body; return the result)');
     const wall = Math.min(Math.max(Number(timeout_ms) || 20_000, 1000), 60_000), calls = Math.min(Math.max(Number(max_calls) || 12, 1), 40);
@@ -47,17 +55,21 @@ export function createCodeRunner({ runTool, readOnlyTools, now = () => Date.now(
         const reply = payload => { if (child.connected) child.send({ type: 'result', id: m.id, ...payload }); };
         if (receipts.length > calls) { receipt.ok = false; receipt.error = 'tool-call budget spent'; return reply({ ok: false, error: `tool-call budget of ${calls} spent` }); }
         if (!allowed.has(m.name)) { receipt.ok = false; receipt.error = 'not a read-only research tool'; return reply({ ok: false, error: `${m.name} is not a read-only research tool` }); }
-        const t0 = now();
+        const t0 = now(), tapId = `run_code-${started}-${receipt.n}`;
+        onTap({ type: 'tool_progress', id: tapId, label: `run_code → ${m.name}`, status: 'running', tool: m.name });
         try {
           const value = await runTool(m.name, m.args ?? {}, signal);
           receipt.ms = now() - t0; receipt.ok = !value?.error; receipt.bytes = JSON.stringify(value ?? null).length; if (value?.error) receipt.error = String(value.error).slice(0, 200);
+          if (receipt.ok && evidence) { try { receipt.evidence_id = evidence.put({ tool: m.name, args: m.args ?? {}, payload: value }); } catch { /* too large to keep */ } }
+          receipt.digest = tapDigest(value);
+          onTap({ type: 'tool_progress', id: tapId, label: `run_code → ${m.name}`, status: receipt.ok ? 'done' : 'failed', tool: m.name });
           reply({ ok: true, value });
-        } catch (e) { receipt.ms = now() - t0; receipt.ok = false; receipt.error = String(e.message || e).slice(0, 200); reply({ ok: false, error: receipt.error }); }
+        } catch (e) { receipt.ms = now() - t0; receipt.ok = false; receipt.error = String(e.message || e).slice(0, 200); onTap({ type: 'tool_progress', id: tapId, label: `run_code → ${m.name}`, status: 'failed', tool: m.name }); reply({ ok: false, error: receipt.error }); }
       });
       child.send({ type: 'run', code: source, syncTimeoutMs: Math.min(wall, 5000) });
     });
   }
-  const tools = () => [{ name: 'run_code', description: 'Run a short JavaScript async function body that calls read-only research tools with `await tool(name, args)` and returns a computed result (log() prints). Use only when one tool cannot answer, for example combining several series or a custom statistic. Isolated process, no files; budgets: timeout_ms up to 60,000 and max_calls up to 40. Returns the result, logs and a receipt per tool call.',
-    inputSchema: { type: 'object', properties: { code: { type: 'string', maxLength: 20000 }, timeout_ms: { type: 'integer', minimum: 1000, maximum: 60000 }, max_calls: { type: 'integer', minimum: 1, maximum: 40 } }, required: ['code'], additionalProperties: false }, handler: runCode }];
+  const tools = ({ emit } = {}) => [{ name: 'run_code', description: 'Run a short JavaScript async function body that calls read-only research tools with `await tool(name, args)` and returns a computed result (log() prints). Use only when one tool cannot answer, for example combining several series or a custom statistic. Isolated process, no files; budgets: timeout_ms up to 60,000 and max_calls up to 40. Returns the result, logs and a receipt per tool call.',
+    inputSchema: { type: 'object', properties: { code: { type: 'string', maxLength: 20000 }, timeout_ms: { type: 'integer', minimum: 1000, maximum: 60000 }, max_calls: { type: 'integer', minimum: 1, maximum: 40 } }, required: ['code'], additionalProperties: false }, handler: args => runCode({ ...args, ...(emit ? { onTap: emit } : {}) }) }];
   return { tools, runCode };
 }

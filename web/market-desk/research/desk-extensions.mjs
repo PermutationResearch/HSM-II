@@ -13,6 +13,7 @@ import { createMemoryDesk } from './memory-desk.mjs';
 import { createCodeRunner } from './code-runner.mjs';
 import { createSourceHealth } from './source-health.mjs';
 import { createLauncher } from './launcher.mjs';
+import { createEvidenceStore } from './evidence-store.mjs';
 import { PLAYBOOKS, playbookMessage } from './playbooks.mjs';
 import { GROUPS } from './tool-map.mjs';
 import { createCoinbase } from './coinbase.mjs';
@@ -40,7 +41,7 @@ import { createThelma } from './thelma.mjs';
 // Desk tools that only read. Everything else here writes to the home or starts work, so schedules and run_code
 // cannot call it.
 const DESK_READS = new Set(['get_series', 'series_status', 'quality_check', 'series_label_stats', 'series_score_rule', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'list_hypotheses',
-  'job_status', 'list_watches', 'watch_status', 'list_ideas', 'market_pulse', 'recall_runs', 'list_pins', 'read_pin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health']);
+  'job_status', 'list_watches', 'watch_status', 'list_ideas', 'market_pulse', 'recall_runs', 'list_pins', 'read_pin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'zoom_evidence']);
 
 export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now() }) {
   const r = { fetchImpl, now };
@@ -49,6 +50,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
   const rhChain = createRobinhoodChain(r), desk = createDeskMcp({ fetchImpl }), solana = createSolanaToken(r), dex = createDexscreener(r), llama = createDefillamaProtocols(r), nasdaq = createNasdaqCalendar(r), thelma = createThelma(r);
 
   const jobs = createJobRunner({ home, now });
+  const evidence = createEvidenceStore({ home, now });
   const series = createSeriesDesk({ home, jobs, now, fredIds: Object.keys(FRED_NAMES),
     readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a) } });
   const research = createSeriesResearch({ load: a => series.load(a), db: series.db, now });
@@ -89,7 +91,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
     return { series: series.status().series.length, jobs_running: running.length, jobs: running.slice(0, 5).map(j => j.label), ...watches.summary(), ...ideas.summary(), hypotheses: research.list().hypotheses.length, cards: c ? c.cards.length : null, dashboards: c ? c.dashboards.length : null };
   };
   const memory = createMemoryDesk({ home, now, summaries });
-  const code = createCodeRunner({ runTool, readOnlyTools, now });
+  const code = createCodeRunner({ runTool, readOnlyTools, now, evidence });
   const NVDA = '0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec', USDC_SOL = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
   const health = createSourceHealth({ home, now, probes: {
     hyperliquid: () => hlPerps.openInterest({ coin: 'BTC' }), backpack: () => backpack.openInterest({ symbol: 'BTC' }), okx: () => okx.liquidations({ underlying: 'BTC', limit: 5 }), coinbase: () => coinbase.ticker({ product: 'BTC-USD' }),
@@ -113,7 +115,11 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
     inputSchema: { type: 'object', properties: { id: { type: 'string', enum: PLAYBOOKS.map(p => p.id) } }, additionalProperties: false },
     handler: ({ id } = {}) => { if (!id) return { kind: 'playbooks', playbooks: PLAYBOOKS.map(p => ({ id: p.id, title: p.title, groups: p.groups })) }; const p = PLAYBOOKS.find(x => x.id === id); return { kind: 'playbook', id: p.id, title: p.title, groups: p.groups, group_titles: p.groups.map(g => GROUPS.find(x => x.id === g)?.title).filter(Boolean), guidance: playbookMessage(p), note: 'Call load_tools with these groups if their tools are not shown yet.' }; } };
 
-  own = [...series.tools(), ...research.tools(), ...jobs.tools(), ...watches.tools(), ...ideas.tools(), ...memory.tools(), ...code.tools(), ...health.tools(), ...launcher.tools(), playbookTool];
-  return { jobs, series, research, watches, ideas, memory, code, health, launcher, runTool, readOnlyTools, summaries, tools: () => own, start: () => watches.start(),
-    close: () => { watches.close(); ideas.close(); memory.close(); health.close(); series.close(); jobs.close(); } };
+  const base = () => [...series.tools(), ...research.tools(), ...jobs.tools(), ...watches.tools(), ...ideas.tools(), ...memory.tools(), ...health.tools(), ...launcher.tools(), ...evidence.tools(), playbookTool];
+  own = [...base(), ...code.tools()];
+  // Per turn: run_code reports each inner call into the turn's progress rows as it happens (emit), so a computed
+  // result never arrives from nowhere.
+  const tools = ({ emit } = {}) => (emit ? [...base(), ...code.tools({ emit })] : own);
+  return { jobs, series, research, watches, ideas, memory, code, health, launcher, evidence, runTool, readOnlyTools, summaries, tools, start: () => watches.start(),
+    close: () => { watches.close(); ideas.close(); memory.close(); health.close(); evidence.close(); series.close(); jobs.close(); } };
 }

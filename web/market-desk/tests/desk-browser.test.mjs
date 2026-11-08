@@ -16,7 +16,7 @@ const events=[
   ev('propose_ideas',{kind:'idea_candidates',ideas:[{title:'AERO funding: Hyperliquid 10.9% vs Binance -63.0% a year',thesis:'A delta-neutral pair would collect about 73.9% a year if the gap held.',test:{tool:'get_funding'},invalidation:'The gap closes within days.'}],errors:[{scanner:'divergence',error:'Kalshi rate limit reached'}],note:'Candidates, not recommendations.'}),
   ev('market_pulse',{kind:'market_pulse',majors:[{coin:'BTC',mark:75918,change_24h_pct:-0.05,funding_annualized:0.1095,open_interest_usd:3201053648}],funding:{markets:18,positive_share:0.889,mean_annualized:0.12},prediction:[{title:'Fed decision in December',lead:'Cut',price:0.62,volume_24h:2.5e6}],desk:{active_watches:2,unseen_alerts:1,open_ideas:3},errors:[],note:'Live snapshot.'}),
   ev('source_health',{kind:'source_health',summary:{ok:19,slow:0,failed:1},sources:[{source:'desk_collector',status:'failed',ms:12,error:'The desk collector at 127.0.0.1:8123 is not answering (ECONNREFUSED)',last_ok_at:T-3600},{source:'coinbase',status:'ok',ms:140}],note:'One read per source.'}),
-  ev('run_code',{kind:'code_run',ok:true,result:{corr:0.9417,n:59},logs:['n 59'],receipts:[{n:1,tool:'get_series',args:{asset:'BTC',days:60},ok:true,bytes:6886},{n:2,tool:'create_watch',args:{},ok:false,error:'not a read-only research tool'}],elapsed_ms:209,note:'Check the receipts.'}),
+  ev('run_code',{kind:'code_run',ok:true,result:{corr:0.9417,n:59},logs:['n 59'],receipts:[{n:1,tool:'get_series',args:{asset:'BTC',days:60},ok:true,bytes:6886,digest:'price_series · rows: 60',evidence_id:'ev_0123456789abcdef'},{n:2,tool:'create_watch',args:{},ok:false,error:'not a read-only research tool'}],elapsed_ms:209,note:'Check the receipts.'}),
   ev('pin_evidence',{kind:'pin',pin:{id:'p1',title:'BTC funding baseline',tool:'get_funding',ran_at:'2026-11-07T10:00:00.000Z',sha256:'ab'.repeat(32),bytes:11087},note:'Frozen as returned.'}),
   {type:'answer',text:'Desk reviewed.'},{type:'done'}];
 const server=createServer(async(req,res)=>{
@@ -68,6 +68,7 @@ try{
     assert.match(await health.innerText(),/desk collector\s+failed[\s\S]*ECONNREFUSED/);
     const code=byTitle('Analysis code ran');
     assert.equal(await code.locator('.flow-row.sell').count(),1,'the refused call is marked');
+    assert.match(await code.innerText(),/price_series · rows: 60 · ev_0123456789abcdef/,'each tapped call shows what it returned and its handle');
     assert.match(await code.locator('.code-result').first().innerText(),/"corr": 0\.9417/);
     assert.match(await byTitle('Pinned · BTC funding baseline').innerText(),/get_funding from 2026-11-07 10:00 · 11\.1K bytes · SHA-256 abababababab…/);
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
