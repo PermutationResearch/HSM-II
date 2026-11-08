@@ -122,3 +122,18 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   the load, naming itself. Patterns are owner-edited; the loop never writes them. A guard line is the loop's smallest
   revision (add_condition, eval cadence). A new or changed playbook is measured with the routing eval.
   Check: `node --test web/research/tests/playbook-skills.test.mjs`.
+- **Remember only what would vanish.** The desk state header (`learning/desk-state.mjs`) holds derived entries:
+  stances, tested rules, traps and plans. Each carries the evidence it rests on and whether it is confirmed (graded) or
+  not yet. Prices, books and balances are re-fetched, never stored; counts are read live. Recent runs and assets are
+  links. An entry without evidence is refused.
+- **Dreaming consolidates offline.** At most once a day while the workspace runs, or on `dream_now`
+  (`learning/dream.mjs`), the pass does four things. It corrects episodes against the turn records and the evidence
+  store. It turns graded results into confirmed rules and traps, and recent next steps into unconfirmed plans. It
+  demotes entries whose graded ground fell away or that stayed unconfirmed 14 days, leaving a link. It runs the gated
+  policy cycle. When reflections keep failing validation, it revises the instruction that writes them
+  (`prompt:reflection`), promoted only if it beats the one in force on a replay. Every pass goes to
+  `<home>/dreams.jsonl`.
+- **Prescribe evidence hard, salience lightly.** Receipts, attribution, provenance and safety are rules for every
+  model. What earns a note is light guidance for strong models; weaker fallback models (`openai`, `ollama`) get
+  explicit memory instructions (`memoryGuidance`), because over-scripting salience weakens strong models.
+  Check: `node --test web/research/tests/dreaming.test.mjs`.

@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { GROUPS, mapText, mapBudget, CORE_TOOLS } from '../core/tool-map.mjs';
 import { PLAYBOOKS } from '../core/playbooks.mjs';
+import { REFLECTION_PROMPT } from './episodes.mjs';
 
 // Fields each artifact kind may change, split by the cadence of the reward that can judge them: routing improves at
 // eval cadence (the golden suite and replay judge it within minutes); advice only at the market's (forward grades).
@@ -17,6 +18,8 @@ export const EDITABLE = Object.freeze({
   map: { routing: ['ask', 'not', 'gate', 'returns'], advisory: [] },
   playbook: { routing: ['groups', 'guard'], advisory: ['steps', 'answer'] },
   judge: { routing: ['provider', 'model'], advisory: [] },
+  // Instructions that generate memory (dreaming may revise them when their output keeps failing), judged by replay.
+  prompt: { routing: ['text'], advisory: [] },
 });
 const JUDGE_PROVIDERS = ['turn', 'ollama'];
 
@@ -35,7 +38,8 @@ export function parseArtifact(artifact) {
   if (kind === 'map' && GROUPS.some(g => g.id === id)) return { kind, id };
   if (kind === 'playbook' && PLAYBOOKS.some(p => p.id === id)) return { kind, id };
   if (kind === 'judge' && id === 'recall') return { kind, id };
-  throw new Error(`unknown artifact ${artifact}: map:<group>, playbook:<id> or judge:recall`);
+  if (kind === 'prompt' && id === 'reflection') return { kind, id };
+  throw new Error(`unknown artifact ${artifact}: map:<group>, playbook:<id>, judge:recall or prompt:reflection`);
 }
 
 /** Version 0: the editable fields as the code authors them. */
@@ -43,6 +47,7 @@ export function baseline(artifact) {
   const { kind, id } = parseArtifact(artifact);
   if (kind === 'map') { const g = GROUPS.find(x => x.id === id); return { ask: g.ask, not: g.not, gate: g.gate, returns: g.returns }; }
   if (kind === 'playbook') { const p = PLAYBOOKS.find(x => x.id === id); return { groups: [...p.groups], guard: [...p.guard], steps: [...p.steps], answer: [...p.answer] }; }
+  if (kind === 'prompt') return { text: REFLECTION_PROMPT };
   return { provider: 'turn', model: null };
 }
 
@@ -51,6 +56,7 @@ function validateField(kind, field, value) {
   if (kind === 'map') { if (typeof value !== 'string' || value.trim().length < 3 || value.length > 320) throw new Error(`${field} must be 3–320 characters`); return value.trim(); }
   if (kind === 'playbook' && field === 'groups') { if (!Array.isArray(value) || value.length > 3 || !value.every(g => GROUPS.some(x => x.id === g))) throw new Error('groups must name up to 3 tool-map groups'); return [...new Set(value)]; }
   if (kind === 'playbook') { if (!strings(value, 400, 8)) throw new Error(`${field} must be 1–8 lines of 10–400 characters`); return value.map(s => s.trim()); }
+  if (kind === 'prompt') { if (typeof value !== 'string' || value.trim().length < 80 || value.length > 1500) throw new Error('a prompt is 80–1500 characters'); if (!/JSON/.test(value) || !/figures/i.test(value)) throw new Error('the reflection prompt keeps its hard rules: JSON only, and no figures'); return value.trim(); }
   if (field === 'provider') { if (!JUDGE_PROVIDERS.includes(value)) throw new Error(`provider must be one of ${JUDGE_PROVIDERS.join(', ')}`); return value; }
   if (value !== null && (typeof value !== 'string' || !/^[\w.:/-]{1,80}$/.test(value))) throw new Error('model must be a model name'); return value;
 }
@@ -82,10 +88,10 @@ export function createPolicyStore({ home, now = () => Date.now() }) {
 
   /** The policy an agent turn runs under: every promoted incumbent as an overlay, with its version. */
   function active() {
-    const out = { groups: {}, playbooks: {}, judge: {}, versions: {} };
+    const out = { groups: {}, playbooks: {}, judge: {}, prompts: {}, versions: {} };
     for (const r of db.prepare("SELECT * FROM policy_versions WHERE status='incumbent'").all().map(parse)) {
       const { kind, id } = parseArtifact(r.artifact);
-      (kind === 'map' ? out.groups : kind === 'playbook' ? out.playbooks : out.judge)[id] = r.body;
+      (kind === 'map' ? out.groups : kind === 'playbook' ? out.playbooks : kind === 'prompt' ? out.prompts : out.judge)[id] = r.body;
       out.versions[r.artifact] = r.version;
     }
     return out;
@@ -93,7 +99,7 @@ export function createPolicyStore({ home, now = () => Date.now() }) {
   /** An overlay with one artifact replaced by `body`: what a candidate would run under. */
   function overlayWith(artifact, body) {
     const o = active(), { kind, id } = parseArtifact(artifact);
-    (kind === 'map' ? o.groups : kind === 'playbook' ? o.playbooks : o.judge)[id] = body;
+    (kind === 'map' ? o.groups : kind === 'playbook' ? o.playbooks : kind === 'prompt' ? o.prompts : o.judge)[id] = body;
     return o;
   }
 

@@ -2,7 +2,7 @@
 // maintained object read at the start of every turn.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEpisodes, entityOf, entitiesOfCalls } from '../learning/episodes.mjs';
@@ -52,23 +52,32 @@ test('recall by asset: the judge admits what bears on the question; the same con
   assert.equal((await ep.recallFor('What about DOGE?', { judge })).text, null);
 });
 
-test('the desk state: updated when a run finishes, read at every start, handles whole, bounded, persisted', t => {
+test('the desk state stores only what would vanish: derived entries with evidence status; counts are read live; runs are links; bounded', t => {
   let clock = T0 * 1000;
   const home = temp(t), counts = { active_watches: 2, unseen_alerts: 1, open_ideas: 3, flow_crossings_1h: 7 };
   const s = createDeskState({ home, summaries: () => counts, now: () => clock });
   assert.equal(s.text(), null, 'nothing yet');
-  s.update({ question: 'Is BTC funding stretched?', outcome: 'answered', entities: ['BTC'], handles: ['ev_1111111111111111'] });
+  s.update({ question: 'Is BTC funding stretched?', outcome: 'answered', entities: ['BTC'], handles: ['ev_1111111111111111'], trace_id: 't1' });
+  assert.throws(() => s.note({ key: 'plan:BTC', kind: 'plan', text: 'Check OI next', evidence: [] }), /no provenance, no entry/);
+  s.note({ key: 'plan:BTC', kind: 'plan', text: 'BTC: check open interest next', evidence: ['ev_1111111111111111'] });
+  s.note({ key: 'trigger:flow-v1:x:5m', kind: 'rule', status: 'confirmed', text: 'flow-v1:x:5m has held', evidence: ['trigger:flow-v1:x:5m'] });
   clock += 30 * 60_000;
+  counts.active_watches = 5;
   const text = s.text();
-  assert.match(text, /^Desk state \(maintained, updated 30 min ago\): 2 watches, 1 unseen alerts, 3 open ideas, 7 flow crossings in the last hour\./);
+  assert.match(text, /^Desk state \(derived; prices, books and balances are re-fetched, never remembered\)\. Now: 5 watches, 1 unseen alerts, 3 open ideas, 7 flow crossings in the last hour\./, 'counts are read live, not remembered');
+  assert.ok(text.indexOf('Confirmed (graded):') < text.indexOf('Not yet confirmed:'), 'confirmed entries come first');
+  assert.match(text, /- \[plan, unconfirmed\] BTC: check open interest next \(ev_1111111111111111\)/);
   assert.match(text, /"Is BTC funding stretched\?" → answered \[ev_1111111111111111\]/);
-  assert.match(text, /Assets last researched: BTC 30 min ago \(answered, ev_1111111111111111\)/);
+  assert.equal(JSON.parse(readFileSync(join(home, 'desk-state.json'), 'utf8')).counts, undefined, 'no counts on disk');
+  s.demote('plan:BTC', 'stale');
+  assert.match(s.text(), /Archived: 1 entries/);
+  for (let i = 0; i < 40; i++) s.note({ key: `plan:A${i}`, kind: 'plan', text: `A${i}: ${'x'.repeat(150)}`, evidence: [`ev_${String(i).padStart(16, '0')}`] });
   for (let i = 0; i < 40; i++) s.update({ question: `question number ${i} ${'x'.repeat(100)}`, outcome: 'answered', entities: [`A${i}`], handles: [`ev_${String(i).padStart(16, '0')}`] });
   assert.ok(s.text().length <= MAX_CHARS, `${s.text().length} chars`);
+  assert.match(s.text(), /flow-v1:x:5m has held/, 'confirmed entries survive the bound');
   assert.ok((s.text().match(/ev_[0-9a-f]*/g) ?? []).every(h => h.length === 19), 'bounding drops whole lines; it never cuts a handle in half');
-  assert.match(s.text(), /[.\]]$/, 'and it ends on a complete line');
   assert.equal(statSync(join(home, 'desk-state.json')).mode & 0o777, 0o600);
-  assert.equal(createDeskState({ home, now: () => clock }).get().recent.length, 6, 'the state survives a restart');
+  assert.equal(createDeskState({ home, now: () => clock }).entries().length, 41, 'the state survives a restart');
 });
 
 test('a turn starts from the state and judged episodes, and leaves an episode and an updated state', async t => {

@@ -7,17 +7,26 @@ import { createPolicyLoop } from './policy-loop.mjs';
 import { createTurnTraces } from './turn-traces.mjs';
 import { createCritic } from './critic.mjs';
 import { createJudgeLog } from './judge-data.mjs';
-import { createEpisodes, entitiesOfCalls } from './episodes.mjs';
+import { createEpisodes, entitiesOfCalls, REFLECTION_PROMPT } from './episodes.mjs';
+import { createDreaming } from './dream.mjs';
 import { createDeskState } from './desk-state.mjs';
 import { createFeedback } from './feedback.mjs';
 import { createReports } from './report.mjs';
 import { createProviders } from '../core/providers.mjs';
 import { ROUTING_CASES, routeOnce } from '../eval/routing-eval.mjs';
 
-export function createLearning({ home, tools = () => [], research = null, reputation = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
+// Memory guidance by model capability: strong models get a light touch (over-scripting what earns a note weakens them);
+// weaker fallback models gain most from explicit steering. Evidence and safety rules are hard for every model.
+const FALLBACK = new Set(['openai', 'ollama']);
+export function memoryGuidance(provider) {
+  if (!FALLBACK.has(provider)) return 'Memory: keep only what would vanish (stances, tested rules, plans); figures come from fresh reads.';
+  return 'Memory guidance for this model (explicit): 1. Do not note prices, books or balances: fetch them again each time. 2. Note only what you derived and would lose otherwise: a tested rule (with how you know it is true), a plan, a trap. Use pin_evidence for a result to keep, idea_card for an idea with its evidence, freeze_hypothesis for a rule to test. 3. Call a rule confirmed only after it was graded (grade_hypothesis, trigger_reputation); until then say unconfirmed. 4. When the desk state below lists a confirmed rule or a trap, follow it unless fresh evidence contradicts it, and say so if it does.';
+}
+
+export function createLearning({ home, tools = () => [], research = null, reputation = null, evidence = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
   const policy = createPolicyStore({ home, now }), traces = createTurnTraces({ home, now }), critic = createCritic({ home, now }), judgeLog = createJudgeLog({ home, now });
   // The inner loop first: per-asset episodes and the maintained desk state, read at the start of every turn.
-  const episodes = createEpisodes({ home, now }), deskState = createDeskState({ home, summaries, now });
+  const episodes = createEpisodes({ home, now, prompt: () => policy.active().prompts.reflection?.text ?? REFLECTION_PROMPT }), deskState = createDeskState({ home, summaries, now });
   // Explicit feedback feeds the loop; reports run the held-out split under a separate configuration.
   const feedback = createFeedback({ home, traces, now }), reports = createReports({ home, store: policy, critic, judgeLog, feedback, now });
   const tracesWithFeedback = { list: (...a) => { const fb = feedback.forTraces(); return traces.list(...a).map(t => (fb.has(t.id) ? { ...t, feedback: fb.get(t.id) } : t)); } };
@@ -28,9 +37,9 @@ export function createLearning({ home, tools = () => [], research = null, reputa
     return { text: [deskState.text(), recall.text].filter(Boolean).join('\n\n') || null, recall };
   }
   /** After a turn: its episodes (with a reflection) and the desk state. Never blocks or fails the turn. */
-  async function afterTurn({ threadId, question, calls, outcome, answer, handles, modelCall }) {
+  async function afterTurn({ threadId, question, calls, outcome, answer, handles, modelCall, traceId = null }) {
     try { await episodes.record({ threadId, question, calls, outcome, answer, handles, modelCall }); } catch { /* the episode is lost, the turn is not */ }
-    try { deskState.update({ question, outcome, entities: entitiesOfCalls(calls), handles }); } catch { /* likewise */ }
+    try { deskState.update({ question, outcome, entities: entitiesOfCalls(calls), handles, trace_id: traceId }); } catch { /* likewise */ }
   }
   const routeCase = (question, overlay) => routeOnce({ question, tools: tools().filter(t => !OWN.has(t.name)), modelCall: loopModelCall, policy: overlay });
   const loop = createPolicyLoop({ store: policy, critic, traces: tracesWithFeedback, modelCall: (input, options) => loopModelCall(input, options), routeCase, goldenCases: ROUTING_CASES, now,
@@ -59,7 +68,16 @@ export function createLearning({ home, tools = () => [], research = null, reputa
       inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true },
       handler: () => ({ kind: 'judge_decisions', ...judgeLog.counts(), recent: judgeLog.list({ limit: 10 }).map(d => ({ id: d.id, at: d.at, question: d.question.slice(0, 160), admitted: d.admitted, candidates: d.candidates.length, label: d.label, judge: d.judge })), note: 'Label in a terminal: node web/research/learning/judge-data.mjs list, then label <id> correct|wrong [--admit=0,2]; export <file.jsonl> writes chat-format training data.' }) },
   ];
+  // Dreaming: offline consolidation against ground truth, at most once a day while the workspace runs (dream.mjs).
+  const dreaming = createDreaming({ home, episodes, traces: tracesWithFeedback, evidence, research, reputation, deskState, loop, critic, policy, modelCall: loopModelCall, now });
+  let dreamTimer = null;
+  const startDreaming = ({ everyHours = 24, checkMs = 15 * 60_000 } = {}) => { if (dreamTimer) return; dreamTimer = setInterval(() => { const last = dreaming.lastAt(); if (!last || now() / 1000 - last >= everyHours * 3600) jobs.start('dream', 'Dreaming pass', async ({ signal }) => dreaming.dream({ signal })); }, checkMs); dreamTimer.unref?.(); };
+  own.push(
+    { name: 'dream_now', description: 'Run a dreaming pass now in the background: correct episodes against the turn records, turn graded results into confirmed rules and traps, demote stale or ungrounded entries, run the gated policy cycle, and revise the reflection instruction if its output keeps failing. Only when the person asks.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false }, handler: () => ({ kind: 'job', job: jobs.start('dream', 'Dreaming pass', async ({ signal }) => dreaming.dream({ signal })), note: 'dream_log shows it when done.' }) },
+    { name: 'dream_log', description: 'Show recent dreaming passes (what was corrected, derived, demoted, improved or revised) and the desk state\'s confirmed and unconfirmed entries with their evidence.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true }, handler: () => ({ kind: 'dream_log', passes: dreaming.log().slice(-5), entries: deskState.entries(), archived: deskState.archive().length }) });
   const all = () => [...policy.tools(), ...own, ...episodes.tools()];
   const OWN = new Set(all().map(t => t.name));
-  return { policy, traces, critic, judgeLog, loop, judgeModelCall, episodes, deskState, feedback, reports, contextFor, afterTurn, tools: all, close: () => { policy.close(); traces.close(); judgeLog.close(); episodes.close(); feedback.close(); reports.close(); } };
+  return { policy, traces, critic, judgeLog, loop, judgeModelCall, episodes, deskState, feedback, reports, dreaming, startDreaming, memoryGuidance, contextFor, afterTurn, tools: all, close: () => { clearInterval(dreamTimer); policy.close(); traces.close(); judgeLog.close(); episodes.close(); feedback.close(); reports.close(); } };
 }

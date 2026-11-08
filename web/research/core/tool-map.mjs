@@ -65,7 +65,7 @@ const AUTHORED = Object.freeze([
   { id: 'desk', title: 'Desk memory and tools',
     ask: 'earlier runs in other conversations, pins, what the desk holds, finding things, playbooks, source health, code across tools, policy versions, improving the desk',
     not: 'this conversation\'s history (core memory tools)', key: ['recall_runs', 'desk_state', 'run_code', 'source_health'], gate: 'run_code when one tool cannot answer', returns: 'runs, pins, counts, hits, code results',
-    tools: ['recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'handoff_packet', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'asset_memory', 'policy_report', 'run_policy_report'] },
+    tools: ['recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'handoff_packet', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'asset_memory', 'policy_report', 'run_policy_report', 'dream_now', 'dream_log'] },
   { id: 'workspace', title: 'Saved rules and monitoring',
     ask: 'which rules and signals are saved, whether they fire, their forward results, the monitor',
     not: 'a new rule (studies); saved Polymarket watches (polymarket_studies); alert or screener records (flow)', key: ['research_market_pulse', 'review_workspace_catalog', 'workspace_monitor_status'], gate: 'saving or retiring needs an explicit request', returns: 'signal states, observations, receipts',
