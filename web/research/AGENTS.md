@@ -38,6 +38,9 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
 - **Client renderers are self-contained.** A renderer in `ui/chat-workspace.js` is a function from its payload to an
   element, registered in `RENDERERS`. It uses only the shared helpers (`el`, `card`, `registeredVisual`, `sourceLogo`,
   formatting), with no new page globals or assumptions about the host page.
+  A visual's colors go through the theme tokens: write `var(--vt-<role>,<today's color>)` (roles bg, fg, muted, grid,
+  accent, on-accent, up, down, series2, series3). Tools → Visual theme sets them from Pinechart's palettes; unset (Desk),
+  every rule keeps its own color. Check: `node web/market-desk/tests/visual-theme-browser.test.mjs`.
 - **Footprint.** A source module stays under 20 KB. Captures (`.har`), reference dumps, study notes and Python files go
   in `web/market-desk/research-reference/` or the host, never here. Core outside `json-runtime/` measured 549 KB at
   extraction, against the brief's target of about 300 KB. The test's ceiling stops growth; lower it as core shrinks,

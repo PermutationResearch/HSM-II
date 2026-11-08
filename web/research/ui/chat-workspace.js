@@ -5,6 +5,81 @@ let chats=[];try{chats=JSON.parse(localStorage.getItem('research-chat-v1')||'[]'
 let theme='dark';try{theme=localStorage.getItem('research-theme')==='light'?'light':'dark'}catch{}
 function setTheme(value){theme=value==='light'?'light':'dark';document.documentElement.dataset.theme=theme;const button=$('#theme-toggle');button.textContent=theme==='dark'?'☼':'☾';button.setAttribute('aria-label',theme==='dark'?'Switch to light theme':'Switch to dark theme');try{localStorage.setItem('research-theme',theme)}catch{}for(const frame of document.querySelectorAll('.visual-card iframe'))frame.contentWindow?.postMessage({type:'research-visual-theme',theme},'*')}
 $('#theme-toggle').addEventListener('click',()=>setTheme(theme==='dark'?'light':'dark'));setTheme(theme);
+// Visual themes (2026-11-08): Pinechart's palettes (src/chartsettings.ts) for charts, books and ladders, picked from
+// Tools → Visual theme and kept per browser. Desk sets nothing, so every visual keeps its own colors. A theme sets
+// data-visual-theme and the --vt-* tokens the visual rules fall back from; up and down can be overridden on any theme.
+const VISUAL_THEMES=(()=>{const P=(label,group,background,grid,text,line,colors,up,down)=>({label,group,background,grid,text,line,colors,up,down});return Object.freeze({
+ desk:P('Desk','Current','#101012','#2a282c','#a6a2ac','#45434a',['#6bbf86','#d16a72','#b69ae5','#e4a683','#9aa9c7'],'#3fbf83','#e0566b'),
+ terminal:P('Terminal','Chart classics','#11100f','#1b1a19','#817d79','#292725',['#6089ca','#8065a7','#d0a369','#6ba88b','#b76d70'],'#6089ca','#8065a7'),
+ midnight:P('Midnight','Chart classics','#101622','#1b2535','#94a3b8','#2a3749',['#49b6a0','#e2788f','#d7b66e','#638bd1','#b08cce'],'#49b6a0','#e2788f'),
+ classic:P('Classic','Chart classics','#101514','#1c2925','#8b9a93','#2b3934',['#26a69a','#ef5350','#e8b44c','#5b9bd5','#b488ce'],'#26a69a','#ef5350'),
+ light:P('Light','Chart classics','#f7f8fa','#e5e8ec','#5f6b7a','#d6dce3',['#168779','#d34f59','#a56a1d','#3357ff','#8261a4'],'#168779','#d34f59'),
+ vibrant:P('Vibrant modern','Categorical','#11141c','#242936','#a4aabd','#343b4b',['#FF5733','#33FF57','#3357FF','#F3FF33','#FF33F3'],'#33FF57','#FF5733'),
+ pastel:P('Pastel','Categorical','#1e1c24','#302d37','#b7b1c1','#403b49',['#FFB7B2','#FFDAC1','#E2F0CB','#B5EAD7','#C7CEEA'],'#B5EAD7','#FFB7B2'),
+ corporate:P('Corporate','Categorical','#101a25','#213344','#a6c8e0','#30475b',['#1F4E79','#2E75B6','#5B9BD5','#A6C8E0','#ED7D31'],'#5B9BD5','#ED7D31'),
+ earthy:P('Earthy','Categorical','#1b1914','#302c22','#c6bea6','#464032',['#6B4226','#4A7C59','#D4A373','#CCD5AE','#FAEDCD'],'#CCD5AE','#D4A373'),
+ neon:P('Neon cyberpunk','Categorical','#100e1b','#29213b','#c2b3d3','#433052',['#00FFCC','#FF007F','#FF9900','#9900FF','#FFFF00'],'#00FFCC','#FF007F'),
+ ocean:P('Ocean blue','Sequential','#0d1921','#1e3542','#a6c8da','#304c5c',['#E0F2FE','#BAE6FD','#38BDF8','#0284C7','#0369A1'],'#38BDF8','#BAE6FD'),
+ sunset:P('Sunset','Sequential','#1d1410','#38251a','#dec1a8','#503426',['#FEF3C7','#FDE047','#F97316','#EA580C','#9A3412'],'#FDE047','#F97316'),
+ emerald:P('Emerald forest','Sequential','#0d1915','#1c3429','#a6cabc','#2c4b3c',['#ECFDF5','#A7F3D0','#34D399','#059669','#064F32'],'#34D399','#A7F3D0'),
+ purple:P('Midnight purple','Sequential','#191020','#30213b','#c8b4d5','#453051',['#F3E8FF','#D8B4FE','#A855F7','#7E22CE','#4C1D95'],'#D8B4FE','#A855F7'),
+ slate:P('Slate grayscale','Sequential','#101720','#252e3b','#aeb9c7','#394454',['#F8FAFC','#CBD5E1','#64748B','#334155','#0F172A'],'#F8FAFC','#64748B'),
+ traffic:P('Red / green','Diverging','#141716','#282d2b','#afbdb5','#3b4440',['#DC2626','#FCA5A5','#F3F4F6','#86EFAC','#16A34A'],'#86EFAC','#FCA5A5'),
+ coolwarm:P('Cool to warm','Diverging','#141722','#282d3a','#b5bdcc','#3b4352',['#2563EB','#93C5FD','#F3F4F6','#FCA5A5','#DC2626'],'#93C5FD','#FCA5A5'),
+ purpleorange:P('Purple / orange','Diverging','#1a151e','#302636','#c4b6ca','#48394d',['#6D28D9','#DDD6FE','#F3F4F6','#FED7AA','#EA580C'],'#DDD6FE','#EA580C'),
+ tealrose:P('Teal / rose','Diverging','#101b1c','#203234','#adcbca','#34494a',['#0D9488','#99F6E4','#F3F4F6','#FECDD3','#E11D48'],'#99F6E4','#E11D48'),
+ okabeito:P('Okabe–Ito inspired','High distinction','#111923','#25303b','#b1c0ce','#384753',['#0072B2','#E69F00','#009E73','#CC79A7','#56B4E9','#D55E00'],'#56B4E9','#E69F00'),
+ viridis:P('Viridis inspired','High distinction','#15131f','#292638','#bdb8c9','#3e3a4b',['#440154','#3B528B','#21918C','#5EC962','#FDE725'],'#5EC962','#FDE725')})})();
+const visualColor=(()=>{const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)),hex=a=>'#'+a.map(v=>Math.round(Math.max(0,Math.min(255,v))).toString(16).padStart(2,'0')).join(''),
+ lum=h=>{const c=rgb(h).map(v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4});return .2126*c[0]+.7152*c[1]+.0722*c[2]},
+ contrast=(a,b)=>{const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)},mix=(a,b,t)=>hex(rgb(a).map((v,i)=>v+(rgb(b)[i]-v)*t)),
+ chroma=h=>{const c=rgb(h).map(v=>v/255);return Math.max(...c)-Math.min(...c)},valid=v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v);return {contrast,mix,lum,chroma,valid}})();
+/** The --vt-* tokens of a theme. The accent is the palette's third color (Pinechart's CVD line), or the first vivid
+ * color that reads on the background when that one is gray or faint. */
+function visualTokens(id,{up,down}={}){
+ const t=VISUAL_THEMES[id]||VISUAL_THEMES.desk,c=visualColor,bg=t.background,light=c.lum(bg)>.5;
+ const usable=x=>c.chroma(x)>=.15&&c.contrast(x,bg)>=3,accent=usable(t.colors[2])?t.colors[2]:(t.colors.find(x=>c.chroma(x)>=.3&&c.contrast(x,bg)>=3)||t.colors[2]);
+ return {bg,fg:light?c.mix(t.text,'#000000',.7):c.mix(t.text,'#ffffff',.72),muted:t.text,grid:t.line,accent,'on-accent':c.contrast(accent,'#000000')>=c.contrast(accent,'#ffffff')?'#0b0b0c':'#ffffff',
+  up:c.valid(up)?up:t.up,down:c.valid(down)?down:t.down,series2:t.colors[3]||accent,series3:t.colors[4]||t.colors[0]};
+}
+const VISUAL_TOKEN_NAMES=['bg','fg','muted','grid','accent','on-accent','up','down','series2','series3'];
+let visualTheme={theme:'desk',up:null,down:null,opacity:100};
+try{const saved=JSON.parse(localStorage.getItem('research-visual-theme-v1')||'{}');visualTheme={theme:VISUAL_THEMES[saved.theme]?saved.theme:'desk',up:visualColor.valid(saved.up)?saved.up:null,down:visualColor.valid(saved.down)?saved.down:null,opacity:Number.isFinite(saved.opacity)?Math.max(30,Math.min(100,Math.round(saved.opacity))):100}}catch{}
+function applyVisualTheme(next){
+ visualTheme={...visualTheme,...next};const root=document.documentElement,desk=visualTheme.theme==='desk',tokens=visualTokens(visualTheme.theme,visualTheme);
+ for(const name of VISUAL_TOKEN_NAMES)root.style.removeProperty(`--vt-${name}`);
+ if(desk){delete root.dataset.visualTheme;for(const side of ['up','down'])if(visualTheme[side])root.style.setProperty(`--vt-${side}`,visualTheme[side])}
+ else{root.dataset.visualTheme=visualTheme.theme;for(const name of VISUAL_TOKEN_NAMES)root.style.setProperty(`--vt-${name}`,tokens[name])}
+ // Translucent fills (depth shading, faded bar ends) switch to tokens only while some token is set.
+ if(!desk||visualTheme.up||visualTheme.down)root.dataset.visualColors='';else delete root.dataset.visualColors;
+ if(visualTheme.opacity<100)root.style.setProperty('--vt-bar-opacity',String(visualTheme.opacity/100));else root.style.removeProperty('--vt-bar-opacity');
+ const state=document.getElementById('visual-theme-state');if(state)state.textContent=VISUAL_THEMES[visualTheme.theme].label;
+ try{localStorage.setItem('research-visual-theme-v1',JSON.stringify(visualTheme))}catch{}
+}
+function openVisualSettings(){
+ let dialog=document.getElementById('visual-settings');
+ if(!dialog){
+  dialog=el('dialog',null,'visual-settings');dialog.id='visual-settings';dialog.setAttribute('aria-labelledby','visual-settings-title');
+  const title=el('h2','Visual theme');title.id='visual-settings-title';
+  const themeLabel=el('label'),themeSelect=el('select');themeSelect.id='visual-theme-select';themeLabel.append(el('span','Color theme'),el('small','Card background, grid, bars, lines, and up and down'),themeSelect);
+  const groups=new Map();for(const [id,t] of Object.entries(VISUAL_THEMES)){if(!groups.has(t.group)){const g=document.createElement('optgroup');g.label=t.group;groups.set(t.group,g);themeSelect.append(g)}groups.get(t.group).append(new Option(t.label,id))}
+  const palette=el('div',null,'vs-field'),swatches=el('div',null,'vs-swatches');swatches.setAttribute('aria-label','Theme palette');palette.append(el('span','Palette'),swatches);
+  const sides=el('div',null,'vs-field'),pair=el('div',null,'vs-pair'),inputs={};
+  for(const [side,name] of [['up','Up'],['down','Down']]){const l=el('label'),i=el('input');i.type='color';i.id=`visual-${side}`;l.append(name,' ',i);inputs[side]=i;pair.append(l);i.addEventListener('input',()=>{applyVisualTheme({[side]:i.value});sync()})}
+  const reset=el('button','Reset');reset.type='button';reset.addEventListener('click',()=>{applyVisualTheme({up:null,down:null});sync()});pair.append(reset);
+  sides.append(el('span','Up / down'),el('small','Bids, gains and Yes · asks, losses and No'),pair);
+  const opacityLabel=el('label'),opacity=el('input'),opacityValue=el('small');opacity.type='range';opacity.min='30';opacity.max='100';opacity.id='visual-opacity';opacityLabel.append(el('span','Bar opacity'),opacityValue,opacity);
+  opacity.addEventListener('input',()=>{applyVisualTheme({opacity:Number(opacity.value)});sync()});
+  const note=el('p','Saved in this browser. The rest of the workspace keeps its own light or dark mode.','vs-note');
+  const actions=el('div',null,'vs-actions'),done=el('button','Done');done.type='button';done.addEventListener('click',()=>dialog.close());actions.append(done);
+  themeSelect.addEventListener('change',()=>{applyVisualTheme({theme:themeSelect.value,up:null,down:null});sync()});
+  function sync(){const t=VISUAL_THEMES[visualTheme.theme],tokens=visualTokens(visualTheme.theme,visualTheme);themeSelect.value=visualTheme.theme;swatches.replaceChildren(...t.colors.map(c=>{const i=el('i');i.style.background=c;i.title=c;return i}));inputs.up.value=visualTheme.up||tokens.up;inputs.down.value=visualTheme.down||tokens.down;opacity.value=String(visualTheme.opacity);opacityValue.textContent=`${visualTheme.opacity}%`}
+  dialog.sync=sync;dialog.append(title,themeLabel,palette,sides,opacityLabel,note,actions);document.body.append(dialog);
+ }
+ dialog.sync();dialog.showModal();document.getElementById('visual-theme-select').focus();
+}
+applyVisualTheme({});document.getElementById('visual-theme')?.addEventListener('click',()=>{const menu=document.querySelector('.workspace-menu');if(menu)menu.open=false;openVisualSettings()});
+
 function save(){try{localStorage.setItem('research-chat-v1',JSON.stringify(chats.slice(0,30)))}catch{const hint=$('.hint');if(hint)hint.textContent='Browser storage unavailable. Saved conversations are loaded from the local research journal.'}sidebar()}
 function sidebar(){const list=$('#threads');list.replaceChildren();for(const c of chats){const b=el('button',c.title,'thread'+(c===active?' selected':''));b.type='button';b.disabled=busy;b.addEventListener('click',()=>{open(c);if(matchMedia('(max-width:700px)').matches)closeMobileSidebar()});list.append(b)}}
 function scroll(){const box=$('#scroll');box.scrollTop=box.scrollHeight}
