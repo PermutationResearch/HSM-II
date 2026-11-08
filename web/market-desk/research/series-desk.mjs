@@ -154,5 +154,11 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     { name: 'quality_check', description: 'Check a stored series (series_id) or a live one (asset, kind) for gaps, unordered or duplicate rows, invalid values, inconsistent OHLC, outlier moves and staleness, with a verdict: ok, warnings or bad.', inputSchema: { type: 'object', properties: { series_id: { type: 'string', maxLength: 120 }, ...assetArgs }, additionalProperties: false }, handler: qualityCheck },
     { name: 'export_data', description: 'Export a stored series as CSV or JSON into the workspace home exports folder; returns the path, row count and SHA-256.', inputSchema: { type: 'object', properties: { series_id: { type: 'string', maxLength: 120 }, format: { type: 'string', enum: ['csv', 'json'] }, from: { type: 'integer' }, to: { type: 'integer' } }, required: ['series_id'], additionalProperties: false }, handler: exportData },
   ];
-  return { tools, getSeries, backfill, status, qualityCheck, exportData, close: () => db.close() };
+  /** Rows for studies: a stored series by id, or a live read; with the series id either way. */
+  async function load({ series_id, ...live } = {}) {
+    if (series_id) { const { meta, rows } = stored(series_id); return { series_id, kind: meta.kind, symbol: meta.symbol, interval: meta.interval, source: meta.provider, stored: true, rows }; }
+    const s = await fetchSeries({ days: 1825, ...live });
+    return { series_id: s.id, kind: s.kind, symbol: s.symbol, interval: s.interval, source: s.provider, stored: false, rows: s.rows };
+  }
+  return { tools, getSeries, backfill, status, qualityCheck, exportData, load, db, close: () => db.close() };
 }

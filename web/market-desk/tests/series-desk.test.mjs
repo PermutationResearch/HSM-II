@@ -104,14 +104,16 @@ test('backfill stores a series in the home through a job, the second run reads o
 
 test('jobs: a cancelled job reads cancelled, and a job left running when the process stopped reads interrupted', async t => {
   const home = mkdtempSync(join(tmpdir(), 'jobs-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
   const jobs = createJobRunner({ home });
+  let reopened;
+  // Close both runners before the home goes: hooks run in the order they were added.
+  t.after(() => { reopened?.close(); jobs.close(); rmSync(home, { recursive: true, force: true }); });
   const started = jobs.start('test', 'waits', ({ signal }) => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(new Error('stopped')))));
   jobs.cancel(started.id);
   assert.equal((await jobs.settled(started.id)).status, 'cancelled');
-  jobs.start('test', 'never ends', () => new Promise(() => {}));
+  const endless = jobs.start('test', 'never ends', () => new Promise(() => {}));
   // The process dies without close(): the next runner on this home must not report the job as still running.
-  const reopened = createJobRunner({ home });
-  t.after(() => { reopened.close(); jobs.close(); });
-  assert.equal(reopened.list({ kind: 'test' })[0].status, 'interrupted');
+  reopened = createJobRunner({ home });
+  assert.equal(reopened.get(endless.id).status, 'interrupted');
+  assert.equal(reopened.get(started.id).status, 'cancelled', 'a finished job keeps its status');
 });
