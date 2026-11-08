@@ -76,3 +76,15 @@ test('a packet job runs a study on data given by handle and returns a sub-run ke
   assert.throws(() => tool.handler({ task: 'series_label_stats', evidence_id: evidence.put({ tool: 'x', args: {}, payload: { rows: [1] } }) }), /no series of 120\+ rows/);
   assert.throws(() => tool.handler({ task: 'drop_tables', evidence_id: input }), /task must be one of/);
 });
+
+test('recentStances: the stances recent handoffs carried, each with the handles it cites; old packets age out', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'hs-'));
+  let clock = 1_794_000_000_000;
+  const evidence = createEvidenceStore({ home, now: () => clock }), handoffs = createHandoffs({ home, evidence, now: () => clock });
+  t.after(() => { handoffs.close(); evidence.close(); rmSync(home, { recursive: true, force: true }); });
+  const id = evidence.put({ tool: 'get_funding', args: { symbol: 'BTC' }, payload: { kind: 'perp_funding', rate: 0.0001 }, threadId: 'th' });
+  await handoffs.write({ threadId: 'th', transcript: [{ role: 'user', content: 'BTC funding?' }], modelCall: async () => ({ content: JSON.stringify({ open_questions: [], stances: [{ statement: 'Funding is rich on Hyperliquid', evidence_ids: [id] }] }) }) });
+  assert.deepEqual(handoffs.recentStances().map(s => [s.statement, s.evidence_ids]), [['Funding is rich on Hyperliquid', [id]]]);
+  clock += 15 * 86400_000;
+  assert.deepEqual(handoffs.recentStances(), [], 'past 14 days a handoff no longer feeds the desk state');
+});

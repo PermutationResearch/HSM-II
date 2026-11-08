@@ -23,7 +23,7 @@ export function memoryGuidance(provider) {
   return 'Memory guidance for this model (explicit): 1. Do not note prices, books or balances: fetch them again each time. 2. Note only what you derived and would lose otherwise: a tested rule (with how you know it is true), a plan, a trap. Use pin_evidence for a result to keep, idea_card for an idea with its evidence, freeze_hypothesis for a rule to test. 3. Call a rule confirmed only after it was graded (grade_hypothesis, trigger_reputation); until then say unconfirmed. 4. When the desk state below lists a confirmed rule or a trap, follow it unless fresh evidence contradicts it, and say so if it does.';
 }
 
-export function createLearning({ home, tools = () => [], research = null, reputation = null, evidence = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
+export function createLearning({ home, tools = () => [], research = null, reputation = null, evidence = null, handoffs = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
   const policy = createPolicyStore({ home, now }), traces = createTurnTraces({ home, now }), critic = createCritic({ home, now }), judgeLog = createJudgeLog({ home, now });
   // The inner loop first: per-asset episodes and the maintained desk state, read at the start of every turn.
   const episodes = createEpisodes({ home, now, prompt: () => policy.active().prompts.reflection?.text ?? REFLECTION_PROMPT }), deskState = createDeskState({ home, summaries, now });
@@ -69,7 +69,7 @@ export function createLearning({ home, tools = () => [], research = null, reputa
       handler: () => ({ kind: 'judge_decisions', ...judgeLog.counts(), recent: judgeLog.list({ limit: 10 }).map(d => ({ id: d.id, at: d.at, question: d.question.slice(0, 160), admitted: d.admitted, candidates: d.candidates.length, label: d.label, judge: d.judge })), note: 'Label in a terminal: node web/research/learning/judge-data.mjs list, then label <id> correct|wrong [--admit=0,2]; export <file.jsonl> writes chat-format training data.' }) },
   ];
   // Dreaming: offline consolidation against ground truth, at most once a day while the workspace runs (dream.mjs).
-  const dreaming = createDreaming({ home, episodes, traces: tracesWithFeedback, evidence, research, reputation, deskState, loop, critic, policy, modelCall: loopModelCall, now });
+  const dreaming = createDreaming({ home, episodes, traces: tracesWithFeedback, evidence, research, reputation, handoffs, deskState, loop, critic, policy, modelCall: loopModelCall, now });
   let dreamTimer = null;
   const startDreaming = ({ everyHours = 24, checkMs = 15 * 60_000 } = {}) => { if (dreamTimer) return; dreamTimer = setInterval(() => { const last = dreaming.lastAt(); if (!last || now() / 1000 - last >= everyHours * 3600) jobs.start('dream', 'Dreaming pass', async ({ signal }) => dreaming.dream({ signal })); }, checkMs); dreamTimer.unref?.(); };
   own.push(

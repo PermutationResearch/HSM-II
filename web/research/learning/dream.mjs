@@ -4,7 +4,7 @@
 //             is fixed; a handle the store no longer holds is dropped), keeping what changed and why;
 //   derive    turns graded results into header entries: a promoted trigger or a supported hypothesis is a confirmed
 //             rule, a deprecated trigger or an unsupported hypothesis a confirmed trap, a recent episode's next step an
-//             unconfirmed plan;
+//             unconfirmed plan, a stance a recent handoff carried an unconfirmed stance with the handles it cites;
 //   demote    moves entries out of the header when their ground fell away or they stayed unconfirmed too long,
 //             leaving a link;
 //   improve   runs the gated policy cycle when the owner-acknowledged critic allows it;
@@ -12,13 +12,14 @@
 //             and promotes it only if it beats the one in force on a replay of recent turns.
 // Every pass is appended to <home>/dreams.jsonl (0600).
 import { appendFileSync, existsSync, readFileSync, chmodSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { typedCall, jsonIn } from './typed-call.mjs';
 
 export const STALE_DAYS = 14, PLAN_DAYS = 7, REVISE_MIN = 20, REVISE_RATE = 0.25, REPLAY = 10;
 const pct = v => (Number.isFinite(v) ? `${Math.round(v * 100)}%` : 'n/a');
 
-export function createDreaming({ home, episodes, traces, evidence = null, research = null, reputation = null, deskState, loop = null, critic = null, policy = null, modelCall = null, now = () => Date.now() }) {
+export function createDreaming({ home, episodes, traces, evidence = null, research = null, reputation = null, handoffs = null, deskState, loop = null, critic = null, policy = null, modelCall = null, now = () => Date.now() }) {
   const sec = () => Math.floor(now() / 1000), logPath = join(home, 'dreams.jsonl');
   const log = () => (existsSync(logPath) ? readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
 
@@ -46,6 +47,11 @@ export function createDreaming({ home, episodes, traces, evidence = null, resear
     }
     const latest = new Map();
     for (const e of episodes.recent(60)) if (e.next && e.outcome === 'answered' && e.handles.length && sec() - e.at < PLAN_DAYS * 86400 && !latest.has(e.entity)) latest.set(e.entity, e);
+    for (const s of handoffs?.recentStances?.() ?? []) {
+      if (!s.evidence_ids?.length) continue;
+      const key = `stance:${createHash('sha256').update(s.statement).digest('hex').slice(0, 12)}`;
+      deskState.note({ key, kind: 'stance', status: 'unconfirmed', text: s.statement, evidence: s.evidence_ids, source: { type: 'handoff', id: s.packet } }); keep.add(key); out.derived.push(key);
+    }
     for (const [entity, e] of latest) { const key = `plan:${entity}`; deskState.note({ key, kind: 'plan', status: 'unconfirmed', text: `${entity}: ${e.next}`, evidence: e.handles.slice(0, 2), source: { type: 'episode', id: e.id } }); keep.add(key); out.derived.push(key); }
     return keep;
   }

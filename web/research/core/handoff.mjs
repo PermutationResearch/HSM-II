@@ -90,5 +90,8 @@ export function createHandoffs({ home, evidence, desk = {}, now = () => Date.now
     { name: 'handoff_packet', description: 'Read the handoff packet this conversation continues from (open questions, stances with evidence handles, receipts, watches, hypotheses, pins), if it has one.', inputSchema: schema({}), annotations: { readOnlyHint: true }, handler: () => forThread(threadId) ?? { kind: 'handoff_packet', none: true, note: 'This conversation did not start from a handoff.' } },
     { name: 'packet_job', description: 'Run a series study in the background on data already fetched, given by its evidence handle (a get_series result): series_label_stats, series_rule_search, series_backtest or series_regimes with their usual arguments. Returns a job; its result is a sub-run kept as a handle.', inputSchema: schema({ task: { type: 'string', enum: Object.keys(TASKS) }, evidence_id: { type: 'string', pattern: '^ev_[0-9a-f]{16}$' }, args: { type: 'object' } }, ['task', 'evidence_id']), handler: a => startJob({ ...a, threadId }) },
   ];
-  return { write, forThread, startJob, tools, render: renderPacket, close: () => db.close() };
+  /** Stances recent handoffs carried, each with the evidence handles it cites (for the desk state's dreaming pass). */
+  const recentStances = ({ days = 14, limit = 20 } = {}) => db.prepare("SELECT packet FROM handoffs WHERE kind='handoff' AND created_at >= ? ORDER BY created_at DESC LIMIT 50").all(now() - days * 86400_000)
+    .flatMap(r => { const p = JSON.parse(r.packet); return (p.stances ?? []).map(s => ({ statement: s.statement, evidence_ids: s.evidence_ids, packet: p.id, from_thread: p.from_thread })); }).slice(0, limit);
+  return { write, forThread, recentStances, startJob, tools, render: renderPacket, close: () => db.close() };
 }

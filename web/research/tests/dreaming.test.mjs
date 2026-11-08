@@ -17,13 +17,14 @@ import { memoryGuidance } from '../learning/index.mjs';
 const T0 = 1_794_000_000;
 const temp = t => { const d = mkdtempSync(join(tmpdir(), 'dream-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 
-function world(t, { clock, triggers = [], hypotheses = [], held = () => true, modelCall = null, critic = null, loop = null }) {
+function world(t, { clock, triggers = [], hypotheses = [], held = () => true, modelCall = null, critic = null, loop = null, stances = [] }) {
   const home = temp(t), now = () => clock.ms;
   const policy = createPolicyStore({ home, now }), traces = createTurnTraces({ home, now }), deskState = createDeskState({ home, now });
   const episodes = createEpisodes({ home, now, prompt: () => policy.active().prompts.reflection?.text ?? REFLECTION_PROMPT });
   const dreaming = createDreaming({ home, episodes, traces, deskState, policy, modelCall, critic, loop, now,
     evidence: { get: id => { if (!held(id)) throw new Error('gone'); return {}; } },
     reputation: { reputation: () => ({ triggers }) },
+    handoffs: { recentStances: () => stances },
     research: { list: () => ({ hypotheses }), grade: async ({ id }) => ({ status: hypotheses.find(h => h.id === id).status }) } });
   t.after(() => { policy.close(); traces.close(); episodes.close(); });
   return { home, policy, traces, deskState, episodes, dreaming };
@@ -122,4 +123,13 @@ test('a desk state saved with counts by an earlier version drops them on the nex
   const s = createDeskState({ home, now: () => T0 * 1000 });
   s.update({ question: 'q', outcome: 'answered' });
   assert.equal(JSON.parse(readFileSync(join(home, 'desk-state.json'), 'utf8')).counts, undefined);
+});
+
+test('a stance a recent handoff carried becomes an unconfirmed entry with the handles it cites; one without evidence does not', async t => {
+  const clock = { ms: T0 * 1000 };
+  const w = world(t, { clock, stances: [{ statement: 'Hyperliquid funding sits above Binance', evidence_ids: ['ev_0123456789abcdef'], packet: 'pk-1' }, { statement: 'A hunch with nothing behind it', evidence_ids: [], packet: 'pk-1' }] });
+  const out = await w.dreaming.dream({ improve: false });
+  const stances = w.deskState.entries().filter(e => e.kind === 'stance');
+  assert.deepEqual(stances.map(e => [e.text, e.status, e.evidence]), [['Hyperliquid funding sits above Binance', 'unconfirmed', ['ev_0123456789abcdef']]]);
+  assert.equal(out.derived.filter(k => k.startsWith('stance:')).length, 1);
 });
