@@ -92,7 +92,8 @@ try {
     tape: [...referenceRows, { ...referenceRows[1], id: 'rhtrenches:4', symbol: 'WSPUSH' }],
     tokens: providerTokens, token_signals: tokenSignals, token_signals_fetched_at: now - 120, token_signals_stale: false,
   } }));
-  await page.locator('#tape-body .symbol', { hasText: 'WSPUSH' }).waitFor({ timeout: 2500 });
+  // Pushed snapshots arrive over the relay; under a loaded test run that takes seconds, and the check is that they arrive.
+  await page.locator('#tape-body .symbol', { hasText: 'WSPUSH' }).waitFor({ timeout: 10000 });
   assert.match(await page.locator('#tape-source-note').innerText(), /streaming/);
   assert.equal(await page.locator('#tab-panel .token-signals').innerText(), 'drained honeypot? · stale', 'Aging token assessments are visibly stale even when streaming tape is fresh');
   await page.locator('#tab-panel .token-signals').focus();
@@ -108,7 +109,7 @@ try {
     revision: 1, instance_id: 'restarted-server', source: { id: 'rhtrenches-public' }, transport: 'websocket', provider_status: { wallets: 147 }, fetched_at: now,
     tape: [{ ...referenceRows[1], id: 'rhtrenches:5', symbol: 'RESTARTED' }],
   } }));
-  await page.locator('#tape-body .symbol', { hasText: 'RESTARTED' }).waitFor({ timeout: 2500 });
+  await page.locator('#tape-body .symbol', { hasText: 'RESTARTED' }).waitFor({ timeout: 10000 });
   stream.send(JSON.stringify({ type: 'reference-update', data: { revision: 99, instance_id: 'before-restart', source: { id: 'rhtrenches-public' }, tape: referenceRows } }));
   await page.waitForTimeout(150);
   assert.deepEqual(await symbols(), ['RESTARTED'], 'A late report from the retired server instance must stay ignored');

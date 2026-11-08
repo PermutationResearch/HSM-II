@@ -200,9 +200,9 @@ test('a proposal changes only the fields the cadence allows; too few failures is
   const r = await loop.propose({ artifact: 'playbook:recall', packet });
   assert.deepEqual(r.candidate.body.groups, ['desk']);
   assert.deepEqual(r.candidate.body.steps, baseline('playbook:recall').steps, 'advisory steps cannot change without forward grades');
-  assert.match(asked[1].messages.at(-1).content, /failed validation: only these fields may change: groups \(not steps\)/, 'the invalid extraction was sent back with its error, not trimmed silently');
+  assert.match(asked[1].messages.at(-1).content, /failed validation: only these fields may change: groups, guard \(not steps\)/, 'the invalid extraction was sent back with its error, not trimmed silently');
   assert.equal(r.candidate.cadence, 'eval');
-  assert.match(asked[0].messages[0].content, /only these fields: groups\./);
+  assert.match(asked[0].messages[0].content, /only these fields: groups, guard\./);
   assert.match(asked[0].messages[1].content, /FAILED: "a"/);
   assert.match((await loop.propose({ artifact: 'map:desk', packet: { ...packet, failures: packet.failures.slice(0, 2) } })).skipped, /at least 3 are needed/);
 });

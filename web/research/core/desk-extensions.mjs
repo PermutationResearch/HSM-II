@@ -133,7 +133,10 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
 
   const launcher = createLauncher({ tools: allTools, collections: () => {
     const items = [], c = cards()?.list?.({});
-    for (const p of PLAYBOOKS) items.push({ type: 'playbook', id: p.id, title: p.title, detail: p.steps[0]?.slice(0, 160), action: { tool: 'load_playbook', args: { id: p.id } } });
+    for (const p of PLAYBOOKS) {
+      items.push({ type: 'playbook', id: p.id, title: p.title, detail: p.description.slice(0, 200), action: { tool: 'load_playbook', args: { id: p.id } } });
+      for (const c of p.commands) items.push({ type: 'command', id: `${p.id}:${c.name}`, title: `${p.title}: ${c.name}`, detail: c.description, action: { tool: 'load_playbook', args: { id: p.id } } });
+    }
     if (c) { for (const d of c.dashboards) items.push({ type: 'dashboard', id: d.name, title: d.name, detail: `${d.cards} cards`, action: { tool: 'list_cards', args: { dashboard: d.name } } }); for (const k of c.cards) items.push({ type: 'card', id: k.id, title: k.title, detail: `${k.source} card${k.dashboard ? ` on ${k.dashboard}` : ''}`, action: { card_id: k.id } }); }
     for (const s of series.status().series) items.push({ type: 'series', id: s.series_id, title: `${s.symbol} ${s.interval}`, detail: `${s.rows} stored rows from ${s.source}`, action: { tool: 'get_series', args: { series_id: s.series_id } } });
     for (const w of watches.listWatches().watches) items.push({ type: 'watch', id: w.id, title: w.name, detail: `${w.kind} watch, last ${w.last_value ?? '—'}`, action: { tool: 'watch_status', args: { id: w.id } } });
@@ -144,7 +147,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
   } });
   const playbookTool = { name: 'load_playbook', description: 'Load one of the desk\'s playbooks by id (its steps, how to answer, and the tool groups it uses), or list them without an id. Use when a question matches a playbook that was not picked up automatically.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', enum: PLAYBOOKS.map(p => p.id) } }, additionalProperties: false },
-    handler: ({ id } = {}) => { if (!id) return { kind: 'playbooks', playbooks: PLAYBOOKS.map(p => ({ id: p.id, title: p.title, groups: p.groups })) }; const p = PLAYBOOKS.find(x => x.id === id); return { kind: 'playbook', id: p.id, title: p.title, groups: p.groups, group_titles: p.groups.map(g => GROUPS.find(x => x.id === g)?.title).filter(Boolean), guidance: playbookMessage(p), note: 'Call load_tools with these groups if their tools are not shown yet.' }; } };
+    handler: ({ id } = {}) => { if (!id) return { kind: 'playbooks', playbooks: PLAYBOOKS.map(p => ({ id: p.id, title: p.title, description: p.description, groups: p.groups, commands: p.commands.map(c => c.name) })) }; const p = PLAYBOOKS.find(x => x.id === id); return { kind: 'playbook', id: p.id, title: p.title, groups: p.groups, group_titles: p.groups.map(g => GROUPS.find(x => x.id === g)?.title).filter(Boolean), guidance: playbookMessage(p), note: 'Call load_tools with these groups if their tools are not shown yet.' }; } };
 
   const hosted = extensions.tools?.({ watches, reputation }) ?? [];
   const base = (turn = {}) => [...series.tools(), ...research.tools(), ...jobs.tools(), ...watches.tools(), ...reputation.tools(), ...hosted, ...ideas.tools(), ...memory.tools(turn), ...health.tools(), ...launcher.tools(), ...evidence.tools(), playbookTool];

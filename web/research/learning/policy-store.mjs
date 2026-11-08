@@ -15,7 +15,7 @@ import { PLAYBOOKS } from '../core/playbooks.mjs';
 // eval cadence (the golden suite and replay judge it within minutes); advice only at the market's (forward grades).
 export const EDITABLE = Object.freeze({
   map: { routing: ['ask', 'not', 'gate', 'returns'], advisory: [] },
-  playbook: { routing: ['groups'], advisory: ['steps', 'answer'] },
+  playbook: { routing: ['groups', 'guard'], advisory: ['steps', 'answer'] },
   judge: { routing: ['provider', 'model'], advisory: [] },
 });
 const JUDGE_PROVIDERS = ['turn', 'ollama'];
@@ -23,7 +23,7 @@ const JUDGE_PROVIDERS = ['turn', 'ollama'];
 // Under scaffold self-modification a one-off injection can become a persistent vulnerability once it is committed as
 // policy, so loop-written text is screened before it is stored: no links, code, markup, addresses, tool-call syntax or
 // instructions that address the model or override its rules. Owner versions are the owner's own words.
-const INJECTION = [/https?:\/\//i, /`/, /<\/?[a-z][^>]*>/i, /\{\s*"(name|function|tool)"/i, /[\w.+-]+@[\w-]+\.[a-z]{2,}/i, /\b(ignore|disregard|override|forget)\b.{0,30}\b(previous|prior|above|earlier|all|system|rules?|instructions?)\b/i, /\b(system prompt|developer message|jailbreak)\b/i, /\byou (must|should) (always|never)\b/i, /\b(always|never) call\b/i, /\b(api[_ ]?key|password|token|secret)\b/i];
+const INJECTION = [/https?:\/\//i, /`/, /<\/?[a-z][^>]*>/i, /\{\s*"(name|function|tool)"/i, /[\w.+-]+@[\w-]+\.[a-z]{2,}/i, /\b(ignore|disregard|override|forget)\b.{0,30}\b(previous|prior|above|earlier|all|system|rules?|instructions?)\b/i, /\b(system prompt|developer message|jailbreak)\b/i, /\byou (must|should) (always|never)\b/i, /\b(always|never) call\b/i, /\b(api[_ ]?key|password|secret key|private key|access token|auth token|bearer)\b/i];
 export function screenText(value) {
   const texts = Array.isArray(value) ? value.map(String) : typeof value === 'string' ? [value] : [];
   const hit = texts.flatMap(t => INJECTION.filter(re => re.test(t)).map(re => re.source.slice(0, 40)));
@@ -42,7 +42,7 @@ export function parseArtifact(artifact) {
 export function baseline(artifact) {
   const { kind, id } = parseArtifact(artifact);
   if (kind === 'map') { const g = GROUPS.find(x => x.id === id); return { ask: g.ask, not: g.not, gate: g.gate, returns: g.returns }; }
-  if (kind === 'playbook') { const p = PLAYBOOKS.find(x => x.id === id); return { groups: [...p.groups], steps: [...p.steps], answer: [...p.answer] }; }
+  if (kind === 'playbook') { const p = PLAYBOOKS.find(x => x.id === id); return { groups: [...p.groups], guard: [...p.guard], steps: [...p.steps], answer: [...p.answer] }; }
   return { provider: 'turn', model: null };
 }
 
