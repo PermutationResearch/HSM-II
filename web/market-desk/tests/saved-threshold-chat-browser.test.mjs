@@ -8,12 +8,12 @@ import {tmpdir} from 'node:os';
 import {createResearchJobs} from '../research-jobs.mjs';
 import {researchTools} from '../research-mcp.mjs';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
-import {runAgentTurn} from '../research/local-research-agent.mjs';
-import {codexStreamingModelCall} from '../research/streaming-models.mjs';
+import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
+import {codexStreamingModelCall} from '../../research/core/streaming-models.mjs';
 const {createChatMemory}=await import(process.env.CHAT_MEMORY_MODULE||'../research/chat-memory.mjs');
 
 test('saved threshold experiment reopens its fold evidence in chat',async()=>{
- const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8'),js=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+ const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8'),js=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
  const base=1577836800,iso=n=>new Date(n*1000).toISOString();
  const input={decisions:Array.from({length:8},(_,i)=>({symbol:'SYNTHETIC',decision_at:iso(base+i*100),factors:{x:{value:i,available_at:iso(base+i*100),source:'synthetic fixture'}},outcome:{return_pct:i,benchmark_return_pct:0,horizon_end:iso(base+i*100+20),observed_at:iso(base+i*100+20),benchmark_observed_at:iso(base+i*100+20)}}))};
  const dir=mkdtempSync(join(tmpdir(),'saved-threshold-chat-')),source=join(dir,'ledger.json');writeFileSync(source,JSON.stringify(input));

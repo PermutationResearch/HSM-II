@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createResearchJobs} from '../research-jobs.mjs';
 import {monitorPolymarketBooks} from '../research/polymarket-forward-monitor.mjs';
 import {reviewPolymarketWatch} from '../research/polymarket-forward-review.mjs';
-import {createMarketData} from '../research/market-data.mjs';
+import {createMarketData} from '../../research/sources/market-data/market-data.mjs';
 
 test('monitor requests a new book even when an earlier lookup is cached',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'poly-cache-watch-'));let jobs;const original=Date.now;let time=1000000,calls=0;

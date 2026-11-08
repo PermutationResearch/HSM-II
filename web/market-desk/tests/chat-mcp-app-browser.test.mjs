@@ -3,9 +3,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 import {researchResources} from '../research-mcp.mjs';
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const script=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const host=await readFile(new URL('../research/mcp-app-host.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const script=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const host=await readFile(new URL('../../research/ui/mcp-app-host.bundle.js',import.meta.url),'utf8');
 const resource=researchResources()[0];let calls=0;
 const result={products:[{product:'trenches',status:'observation_stale',checked_at:1,stale:false,report:{signals:[{name:'Test signal',status:'observed',latest:{entity:'NVDA',at:1700000100,firing:true},observation_freshness:{status:'stale'},firing_change:true,firing_change_window:{entity:'NVDA',previous_at:1700000000,observed_at:1700000100},forward:{samples:0}}]}}],signals:[],comparisons:[],as_of:1};
 const server=createServer(async(req,res)=>{

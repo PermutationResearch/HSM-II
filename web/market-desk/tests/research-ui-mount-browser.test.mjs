@@ -5,9 +5,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const server=createServer(async(req,res)=>{
   if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(chat)}
   if(req.url==='/research-registry.js'){res.setHeader('content-type','text/javascript');return res.end(registry)}

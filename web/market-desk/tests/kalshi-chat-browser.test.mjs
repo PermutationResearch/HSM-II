@@ -5,9 +5,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const rule='If the Federal Reserve does a Hike of 25bps on December 09, 2026, then the market resolves to Yes.';
 // A strike ladder: twelve "$X or above" strikes listed out of order, crossing 50 cents between $73,500 and $74,000.
 const ladder=Array.from({length:12},(_,i)=>({ticker:`KXBTCD-L${i}`,outcome:`$${(71000+i*500).toLocaleString('en-US')} or above`,midpoint:+(0.97-i*0.085).toFixed(3),yes_bid:+(0.96-i*0.085).toFixed(3),yes_ask:+(0.98-i*0.085).toFixed(3),volume_24h:i===6?4400:120,rules:'Resolves on the CF Benchmarks BRTI.'})).reverse();

@@ -2,9 +2,9 @@
 // Hyperliquid feed with a fake WebSocket, and the tools that route a venue to its reader.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHyperliquidPerps, checkCoin } from '../research/hyperliquid-perps.mjs';
-import { createBackpackPerps, backpackSymbol } from '../research/backpack-perps.mjs';
-import { createOkxLiquidations, okxUnderlying } from '../research/okx-liquidations.mjs';
+import { createHyperliquidPerps, checkCoin } from '../../research/sources/hyperliquid-perps/hyperliquid-perps.mjs';
+import { createBackpackPerps, backpackSymbol } from '../../research/sources/backpack-perps/backpack-perps.mjs';
+import { createOkxLiquidations, okxUnderlying } from '../../research/sources/okx-liquidations/okx-liquidations.mjs';
 import { researchTools } from '../research-mcp.mjs';
 
 const NOW = Date.UTC(2026, 10, 8, 12);

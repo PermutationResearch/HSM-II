@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import {runAgentTurn} from '../research/local-research-agent.mjs';
+import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
 import {normalizeDataset,checkData,scoreRule,sensitivity as runSensitivity,optimize} from '../research/common-engine.mjs';
-import {validateVisual} from '../research/json-runtime/visual-catalog.mjs';
+import {validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
 import {compareSensitivity} from '../research/sensitivity-compare.mjs';
 import {labelStats,outcomeStats} from '../research/label-stats.mjs';
 import {featureRelationship} from '../research/feature-relationship.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
 import {checkResearchData} from '../research/data-check.mjs';
 import {sweepPolymarketThresholds} from '../research/polymarket-threshold-sweep.mjs';
 import {polymarketResearchDataset} from '../research/polymarket-research.mjs';

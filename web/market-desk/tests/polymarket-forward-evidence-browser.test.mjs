@@ -3,9 +3,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const js=await readFile(process.env.RESEARCH_CHAT_SCRIPT||new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const js=await readFile(process.env.RESEARCH_CHAT_SCRIPT||new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const group={observations:1,eligible:1,mean_change:.2,positive:1,pending:0,excluded_gap_or_missing:0,no_exit:0};
 const result={schema:'polymarket-watch-forward/v1',watch:{id:'watch-1',name:'BTC outcome'},horizon_seconds:600,evaluated_at:2601,source_sha256:'a'.repeat(64),coverage:{samples:2,truncated:false},firing:group,not_firing:{...group,eligible:0,mean_change:null},note:'Recorded midpoints, not fills.'};
 const requests=[];

@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { createResearchJobs } from '../research-jobs.mjs';
 import { researchTools } from '../research-mcp.mjs';
 import { handleMcpMessage } from '../agent-mcp.mjs';
-import { comparisonSpecStream } from '../research/json-runtime/comparison-specstream.mjs';
-import { runAgentTurn } from '../research/local-research-agent.mjs';
+import { comparisonSpecStream } from '../../research/core/json-runtime/comparison-specstream.mjs';
+import { runAgentTurn } from '../../research/core/local-research-agent.mjs';
 
 test('shadow comparison replays its captured receipt-time dataset after source removal', async () => {
   const dir=mkdtempSync(join(tmpdir(),'shadow-comparison-')),path=join(dir,'shadow-1.jsonl');let jobs;

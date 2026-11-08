@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {compareCryptoAssets} from '../research/asset-comparison.mjs';
-import {comparisonPdf} from '../research/comparison-pdf.mjs';
+import {comparisonPdf} from '../../research/core/comparison-pdf.mjs';
 import {researchTools} from '../research-mcp.mjs';
 import {handleMcpMessage} from '../agent-mcp.mjs';
-import {createVisualTool,visualSpecStream} from '../research/json-runtime/visual-catalog.mjs';
+import {createVisualTool,visualSpecStream} from '../../research/core/json-runtime/visual-catalog.mjs';
 const market={coinMetrics:async({asset})=>({observed_at:1700000000,rows:(asset==='btc'?[[1,10],[2,20],[3,30]]:[[2,4],[3,8],[4,16]]).map(([day,v])=>({time:`2020-01-0${day}T00:00:00Z`,values:{PriceUSD:v}}))})};
 const result=await compareCryptoAssets(market,{asset:'btc',benchmark:'eth',limit:10});assert.equal(result.rows.length,2);assert.equal(result.rows[0].asset_index,100);assert.equal(result.rows[1].asset_index,150);assert.equal(result.rows[1].benchmark_index,200);assert.match(result.note,/not.*backtest/i);assert.match(result.snapshot_digest,/^[0-9a-f]{64}$/);assert.equal(result.snapshot_digest,(await compareCryptoAssets(market,{asset:'btc',benchmark:'eth',limit:10})).snapshot_digest);assert.equal(result.calculation_version,'matched-price-risk/v1');await assert.rejects(()=>compareCryptoAssets(market,{asset:'../x',benchmark:'eth'}));
 const longMarket={coinMetrics:async({asset,limit})=>({observed_at:1700000000,has_more:true,rows:Array.from({length:limit},(_,i)=>({time:new Date(Date.UTC(2020,0,1+i)).toISOString(),values:{PriceUSD:(asset==='btc'?10:20)+i}}))})};const longResult=await compareCryptoAssets(longMarket,{asset:'btc',benchmark:'eth',limit:1000});assert.equal(longResult.rows.length,1000);assert.equal(longResult.coverage.matched_rows,1000);assert.equal(longResult.coverage.asset_has_more,true);assert.equal(longResult.risk.daily_return_pairs,999);await assert.rejects(()=>compareCryptoAssets(longMarket,{asset:'btc',benchmark:'eth',limit:1001}),/1000/);

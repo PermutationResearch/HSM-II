@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
-import {runAgentTurn} from '../research/local-research-agent.mjs';
+import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
 
 test('Polymarket rule review is shown inline and fits mobile',async()=>{
- const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8'),js=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+ const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8'),js=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
  const report={product:'polymarket_watch_rules',checked_at:1700000000,signals:[{id:'signal-1',name:'Fixture rule',token_id:'1234567890'.repeat(7),rule:[{id:'midpoint',op:'>',value:.5}],features:[{id:'midpoint'}],status:'input_unavailable',latest:{at:1699999700,firing:true},input_sampling:{last_attempt_at:1700000000,missing_features:['spread']},events:[{at:1699999700,firing:true,evidence_status:'unverified'}],forward:{samples:0,mean:null}}]};
  const server=createServer(async(req,res)=>{
   if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(js)}

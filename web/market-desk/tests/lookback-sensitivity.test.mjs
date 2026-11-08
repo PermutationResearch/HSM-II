@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {lookbackSensitivity} from '../research/lookback-sensitivity.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
 const base=1577836800;
 const dataset={product:'fixture',features:[{id:'x',unit:'units'}],outcome:{unit:'units'},costs:{description:'None modeled'},provenance:{source_schema:'fixture'},rows:Array.from({length:12},(_,i)=>({entity:'a',at:base+i*100,facts:{x:{value:i,available_at:base+i*100,source:'fixture'}},outcome:{value:i,end_at:base+i*100+20,available_at:base+i*100+20}}))};
 const request={feature_id:'x',transform:'sma',windows:[2,4],thresholds:[2,5],op:'>',split:base+800,evaluated_at:base+1400,holdout_end:base+1100,train_start:base+200,embargo_seconds:50};

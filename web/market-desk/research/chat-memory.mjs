@@ -3,11 +3,11 @@ import {mkdirSync,readdirSync,chmodSync,existsSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {Memory} from '../../../services/companyos-durable/memory.mjs';
-import {comparisonSpecStream} from './json-runtime/comparison-specstream.mjs';
-import {visualSpecStream,validateVisual} from './json-runtime/visual-catalog.mjs';
-import {polymarketRuleVisual} from './polymarket-rule-visual.mjs';
-import {runEvents} from './venue-compare.mjs';
-import {presentationHints} from './presentation-hints.mjs';
+import {comparisonSpecStream} from '../../research/core/json-runtime/comparison-specstream.mjs';
+import {visualSpecStream,validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
+import {polymarketRuleVisual} from '../../research/core/polymarket-rule-visual.mjs';
+import {runEvents} from '../../research/core/venue-compare.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
 
 export function createChatMemory({home,modelCall,reopenRun}){
  const sessions=new Map(),controller=new AbortController();

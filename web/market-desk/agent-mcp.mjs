@@ -8,7 +8,7 @@
 // Pure where it matters: `handleMcpMessage` maps a parsed message to a reply
 // and is what the tests drive; `createMcpHttpHandler` is the thin HTTP edge.
 
-import { MCP_PROTOCOL_VERSIONS, MCP_MAX_BODY_BYTES, validateArguments, handleMcpMessage, PARSE_ERROR, INVALID_REQUEST, INTERNAL_ERROR, rpcError } from './research/mcp-rpc.mjs';
+import { MCP_PROTOCOL_VERSIONS, MCP_MAX_BODY_BYTES, validateArguments, handleMcpMessage, PARSE_ERROR, INVALID_REQUEST, INTERNAL_ERROR, rpcError } from '../research/core/mcp-rpc.mjs';
 
 // The JSON-RPC core lives in research/mcp-rpc.mjs; these names stay importable from here.
 export { MCP_PROTOCOL_VERSIONS, MCP_MAX_BODY_BYTES, validateArguments, handleMcpMessage };

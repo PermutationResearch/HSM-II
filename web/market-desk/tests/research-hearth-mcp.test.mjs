@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createVenueCompare } from '../research/venue-compare.mjs';
+import { createVenueCompare } from '../../research/core/venue-compare.mjs';
 import { handleMcpMessage } from '../agent-mcp.mjs';
 import { HEARTH_MCP_PATH, TOKEN_FILE, bearerMatches, createHearthMcpHttpServer, createHearthResearchServer, loadToken } from '../research/hearth-mcp-server.mjs';
 

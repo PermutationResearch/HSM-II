@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { createResearchJobs } from '../research-jobs.mjs';
 import { researchTools } from '../research-mcp.mjs';
 import { handleMcpMessage } from '../agent-mcp.mjs';
-import { presentationHints } from '../research/presentation-hints.mjs';
-import { validateVisual } from '../research/json-runtime/visual-catalog.mjs';
-import { runAgentTurn } from '../research/local-research-agent.mjs';
+import { presentationHints } from '../../research/core/presentation-hints.mjs';
+import { validateVisual } from '../../research/core/json-runtime/visual-catalog.mjs';
+import { runAgentTurn } from '../../research/core/local-research-agent.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
 const dir=mkdtempSync(join(tmpdir(),'relationship-replay-')),ledger=join(dir,'ledger.json'),base=1_577_836_800,iso=n=>new Date(n*1000).toISOString();

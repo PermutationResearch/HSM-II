@@ -4,18 +4,18 @@
 //   node scripts/research/routing-eval.mjs <codex|codex2|claude|anthropic|openai|ollama> [--limit N] [--only id,id]
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROUTING_CASES, runRoutingEval } from '../../research/routing-eval.mjs';
+import { ROUTING_CASES, runRoutingEval } from '../../../research/core/routing-eval.mjs';
 
 const provider = process.argv[2] || 'codex', limit = Number(process.argv[process.argv.indexOf('--limit') + 1]) || ROUTING_CASES.length;
 const only = process.argv.includes('--only') ? new Set(process.argv[process.argv.indexOf('--only') + 1].split(',')) : null;
 const { researchTools } = await import('../../research-mcp.mjs').catch(() => ({ researchTools: null }));
-const { createDeskExtensions } = await import('../../research/desk-extensions.mjs'), { createResearchCards } = await import('../../research/research-cards.mjs');
+const { createDeskExtensions } = await import('../../../research/core/desk-extensions.mjs'), { createResearchCards } = await import('../../../research/core/research-cards.mjs');
 const { mkdtempSync, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os');
 const scratch = mkdtempSync(join(tmpdir(), 'routing-eval-')), host = researchTools ? researchTools({}, {}) : [];
 const desk = createDeskExtensions({ home: scratch, hostTools: () => host }), cards = createResearchCards({ home: scratch, runTool: async () => ({}) });
-const { createVenueCompare } = await import('../../research/venue-compare.mjs'), venueCompare = createVenueCompare({ home: scratch });
+const { createVenueCompare } = await import('../../../research/core/venue-compare.mjs'), venueCompare = createVenueCompare({ home: scratch });
 const tools = [...host, venueCompare.tool({ threadId: 'routing-eval', question: '', signal: new AbortController().signal }), ...desk.tools(), ...cards.tools({})];
-const { codexStreamingModelCall, claudeStreamingModelCall } = await import('../../research/streaming-models.mjs'), { createProviders } = await import('../../research/providers.mjs'), { researchHome } = await import('../../research/research-home.mjs');
+const { codexStreamingModelCall, claudeStreamingModelCall } = await import('../../../research/core/streaming-models.mjs'), { createProviders } = await import('../../../research/core/providers.mjs'), { researchHome } = await import('../../../research/core/research-home.mjs');
 const calls = { codex: codexStreamingModelCall, codex2: (i, o) => codexStreamingModelCall(i, { ...o, codexHome: process.env.RESEARCH_CODEX_HOME_2 || join(researchHome(), 'codex-home-2') }), claude: claudeStreamingModelCall, ...createProviders().calls };
 const cases = ROUTING_CASES.filter(k => !only || only.has(k.id)).slice(0, limit);
 try {

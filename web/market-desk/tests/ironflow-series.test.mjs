@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ironflowSeries} from '../research/ironflow-series.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
-import {validateVisual} from '../research/json-runtime/visual-catalog.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
+import {validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
 
 test('contract series breaks at missing minutes and unavailable facts',()=>{
  const row=(at,value,available_at=at)=>({entity:'#10',at,facts:{taker_flow_imbalance:{value,available_at,source:'fixture'}}});
@@ -38,7 +38,7 @@ test('flow composition names original segments and discloses chart limits',()=>{
 });
 
 test('large flow evidence keeps the model visual handle while omitting detailed rows',async()=>{
- const {runAgentTurn}=await import('../research/local-research-agent.mjs');
+ const {runAgentTurn}=await import('../../research/core/local-research-agent.mjs');
  const rows=Array.from({length:500},(_,i)=>({at:1000+i*60,buy:i+1,sell:2})),payload={kind:'ironflow_flow_composition',coin:'#10',unit:'USDC per minute',note:'Recorded taker notional, not hypothetical strategy fills.',source:{sha256:'a'.repeat(64)},segments:[{rows}],returned:500,total:500,truncated:false};let calls=0;const events=[];
  await runAgentTurn({question:'Chart the recorded flow',tools:[{name:'research_ironflow_series',description:'fixture',inputSchema:{type:'object',properties:{}},handler:()=>payload}],emit:event=>events.push(event),modelCall:async({messages})=>{if(calls++===0)return {tool_calls:[{function:{name:'research_ironflow_series',arguments:{}}}]};if(calls===2){const evidence=JSON.parse(messages.at(-1).content);assert.ok(evidence.presentation_hints.evidence_id,'visual selection remains accessible');assert.ok(evidence.model_context_truncated);assert.ok(!JSON.stringify(evidence).includes('"buy":500'));return {tool_calls:[{function:{name:'present_evidence_visual',arguments:{evidence_id:evidence.presentation_hints.evidence_id,visual_index:0}}}]}}return {content:'Recorded flow.'}}});
  assert.ok(events.some(event=>event.type==='ui_spec'&&!event.partial&&JSON.stringify(event.spec).includes('stacked_area')));

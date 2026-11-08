@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
-import {visualSpecStream} from '../research/json-runtime/visual-catalog.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
+import {visualSpecStream} from '../../research/core/json-runtime/visual-catalog.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const js=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const js=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const evidence={kind:'ironflow_series',coin:'#10',feature:'taker_flow_imbalance',unit:'ratio',note:'Publication times are not verified.',source:{sha256:'a'.repeat(64)},segments:[{rows:[{at:60,value:.2},{at:120,value:.3}]},{rows:[{at:300,value:.6}]}]};
 const visual=presentationHints('research_ironflow_series',evidence).available.find(item=>item.kind==='scatter').visual;
 const candles=presentationHints('research_ironflow_series',{kind:'ironflow_trade_candles',coin:'#10',unit:'USDC per contract',note:'Observed trades, not strategy fills.',source:{sha256:'b'.repeat(64)},segments:[{rows:[{at:60,open:.2,high:.4,low:.2,close:.3},{at:120,open:.3,high:.5,low:.3,close:.4}]},{rows:[{at:300,open:.4,high:.6,low:.4,close:.5}]}]}).available[0].visual;

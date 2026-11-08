@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {createResearchJobs} from '../research-jobs.mjs';
-import {validateScenario} from '../research/scenario-builder.mjs';
+import {validateScenario} from '../../research/core/scenario-builder.mjs';
 const scenario={name:'Jobs report',event:'Unemployment',budget:50,branches:[{outcome:'Higher',instrument:'TLT',side:'short',allocation:40,leverage:1,take_pct:5,stop_pct:2},{outcome:'Lower',instrument:'SPY',side:'long',allocation:30,leverage:2,take_pct:4,stop_pct:3}]};
 const result=validateScenario(scenario);assert.equal(result.branches[0].hypothetical_gain,2);assert.equal(result.branches[1].hypothetical_loss,-1.8);assert.equal(result.budget,50);
 assert.throws(()=>validateScenario({...scenario,branches:[{...scenario.branches[0],allocation:51},scenario.branches[1]]}),/budget/i);

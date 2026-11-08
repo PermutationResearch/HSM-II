@@ -6,9 +6,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const T=1794135000,D=86400,ev=(name,data)=>({type:'evidence',name,data}),A='0x8366a39cc670b4001a1121b8f6a443a643e40951';
 const stat=(n,h,m,extra={})=>({n,hit_rate:h,mean_pct:m,...extra});
 const events=[

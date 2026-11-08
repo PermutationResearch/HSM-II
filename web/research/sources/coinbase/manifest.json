@@ -1,0 +1,16 @@
+{
+  "schema": "research-source/v1",
+  "id": "coinbase",
+  "title": "Coinbase Exchange",
+  "module": "./coinbase.mjs",
+  "provider": "https://api.exchange.coinbase.com",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+    "get_series",
+    "basis_check",
+    "create_watch"
+  ],
+  "limits": "300 candles a request",
+  "terms": ""
+}

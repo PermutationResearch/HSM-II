@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createMcpHttpHandler } from '../agent-mcp.mjs';
 import { deskHome } from '../desk-home.mjs';
-import { createVenueCompare, modelEnvelope } from './venue-compare.mjs';
+import { createVenueCompare, modelEnvelope } from '../../research/core/venue-compare.mjs';
 
 export const HEARTH_MCP_PATH = '/mcp';
 export const TOKEN_FILE = 'hearth-mcp.token';

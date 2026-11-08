@@ -5,9 +5,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
 // A USD/JPY-shaped series: up to 160.2, a dip to 153.4, back to 158.4.
 const yen=Array.from({length:60},(_,i)=>({label:new Date(Date.UTC(2026,7,8+i)).toISOString().slice(0,10),at:Date.UTC(2026,7,8+i)/1000,value:+(i<12?157+i*.27:i<24?160.2-(i-11)*.52:153.4+(i-23)*.14).toFixed(2)}));
 const counts=Array.from({length:30},(_,i)=>({label:`Day ${i+1}`,value:i*3}));

@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {runAgentTurn} from '../core/local-research-agent.mjs';
+import {createVisualTool} from '../core/json-runtime/visual-catalog.mjs';
+const visual={kind:'bar',title:'Example',source:'User example',unit:'points',rows:[{label:'A',value:1},{label:'B',value:2}]};
+const events=[];let call=0,sawPreviewWhileStreaming=false;
+await runAgentTurn({question:'Show example',tools:[createVisualTool()],emit:e=>events.push(e),modelCall:async(_input,{onDelta})=>{
+ if(call++===0){const data=JSON.stringify({content:'',tool_calls:[{name:'visualize_data',arguments_json:JSON.stringify(visual)}]});for(const c of data){onDelta(c);if(events.some(e=>e.type==='visual_preview'&&e.data.rows.length===1))sawPreviewWhileStreaming=true}return {content:'',tool_calls:[{function:{name:'visualize_data',arguments:visual}}]};}
+ const data=JSON.stringify({content:'Here is the result.',tool_calls:[]});for(const c of data)onDelta(c);return {content:'Here is the result.',tool_calls:[]};
+}});
+assert.ok(sawPreviewWhileStreaming,'first validated row appears before the provider completes');assert.ok(events.some(e=>e.type==='answer_preview'&&e.text==='Here'),'answer is delivered incrementally');assert.ok(events.findIndex(e=>e.type==='preview_clear')<events.findIndex(e=>e.type==='ui_spec'),'preview is reconciled with validated output');assert.equal(events.at(-1).text,'Here is the result.');
+const guarded=[];await runAgentTurn({question:'Price?',tools:[],emit:e=>guarded.push(e),modelCall:async(_,{onDelta})=>{for(const c of JSON.stringify({content:'The price is 123.',tool_calls:[]}))onDelta(c);return {content:'The price is 123.',tool_calls:[]}}});assert.ok(!guarded.some(e=>e.type==='answer_preview'&&/\d/.test(e.text)),'unverified numbers never appear in provisional prose');assert.match(guarded.at(-1).text,/could not verify/i);
+const direct=[];await runAgentTurn({question:'chart',tools:[],emit:e=>direct.push(e),modelCall:async(_,{onDelta,onReset})=>{onReset();for(const c of JSON.stringify({arguments_json:visual,name:'visualize_data'}))onDelta(c);onReset();for(const c of JSON.stringify({content:'Done.',tool_calls:[]}))onDelta(c);return {content:'Done.',tool_calls:[]}}});assert.ok(direct.some(e=>e.type==='visual_preview'&&e.data.rows.length===1),'Claude direct argument block streams an early row');assert.ok(direct.some(e=>e.type==='answer_preview'&&e.text==='Done'),'a new structured block resets the decoder');
+const wrapped=[];await runAgentTurn({question:'Hello',tools:[],emit:e=>wrapped.push(e),modelCall:async(_,{onDelta})=>{for(const c of JSON.stringify({arguments_json:{content:'Hello there.',tool_calls:[]}}))onDelta(c);return {content:'Hello there.',tool_calls:[]}}});assert.ok(wrapped.some(e=>e.type==='answer_preview'&&e.text==='Hello'),'Claude structured-output wrapper streams the answer');
+console.log('Agent streams text and validated visual rows before provider completion; numerical guard preserved');

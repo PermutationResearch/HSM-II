@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {sweepPolymarketThresholds} from '../research/polymarket-threshold-sweep.mjs';
 import {researchTools} from '../research-mcp.mjs';
 import {handleMcpMessage} from '../agent-mcp.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
 const history={kind:'polymarket_history',token_id:'123',source:'fixture',observed_at:30000,interval:'1w',fidelity_minutes:60,rows:[{time:3600,price:.2},{time:7200,price:.4},{time:10800,price:.5},{time:14400,price:.3},{time:18000,price:.2}]};
 const request={token_id:'123',split:10800,op:'>=',thresholds:[.2,.4,.8]};
 test('sweep scores all thresholds on the same history and fixed split',()=>{const r=sweepPolymarketThresholds(history,request);assert.equal(r.rows.length,3);assert.equal(r.rows[0].train.selected,1);assert.equal(r.rows[1].train.selected,0);assert.equal(r.rows[2].holdout.selected,0);assert.equal(r.rows[2].holdout.mean_change,null);assert.equal(r.rows[0].train.baseline_mean_change,r.rows[1].train.baseline_mean_change);assert.match(r.note,/exploratory/i);assert.throws(()=>sweepPolymarketThresholds(history,{...request,thresholds:[.2,.2]}),/unique/i)});

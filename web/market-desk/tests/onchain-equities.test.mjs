@@ -3,13 +3,13 @@
 // THELMA panels.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRobinhoodChain, decodeString } from '../research/robinhood-chain.mjs';
-import { createDeskMcp } from '../research/desk-mcp.mjs';
-import { createSolanaToken } from '../research/solana-token.mjs';
-import { createDexscreener } from '../research/dexscreener.mjs';
-import { createDefillamaProtocols } from '../research/defillama-protocols.mjs';
-import { createNasdaqCalendar } from '../research/nasdaq-calendar.mjs';
-import { createThelma } from '../research/thelma.mjs';
+import { createRobinhoodChain, decodeString } from '../../research/sources/robinhood-chain/robinhood-chain.mjs';
+import { createDeskMcp } from '../../research/sources/desk-mcp/desk-mcp.mjs';
+import { createSolanaToken } from '../../research/sources/solana-token/solana-token.mjs';
+import { createDexscreener } from '../../research/sources/dexscreener/dexscreener.mjs';
+import { createDefillamaProtocols } from '../../research/sources/defillama-protocols/defillama-protocols.mjs';
+import { createNasdaqCalendar } from '../../research/sources/nasdaq-calendar/nasdaq-calendar.mjs';
+import { createThelma } from '../../research/sources/thelma/thelma.mjs';
 
 const NOW = Date.UTC(2026, 10, 8, 12);
 const ok = body => ({ ok: true, status: 200, json: async () => body });

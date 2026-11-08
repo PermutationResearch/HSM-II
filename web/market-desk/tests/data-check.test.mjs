@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {checkResearchData} from '../research/data-check.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
-import {validateVisual} from '../research/json-runtime/visual-catalog.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
+import {validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
 
 test('joint coverage excludes missing, late and immature inputs without inventing a shared history',()=>{
  const fact=(value,available_at)=>({value,available_at,source:'fixture'});

@@ -7,9 +7,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {createResearchJobs} from '../research-jobs.mjs';
 import {researchTools} from '../research-mcp.mjs';
 import {handleMcpMessage} from '../agent-mcp.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
-import {validateVisual} from '../research/json-runtime/visual-catalog.mjs';
-import {runAgentTurn} from '../research/local-research-agent.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
+import {validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
+import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
 
 test('research chat exposes label-study saving only when requested',async()=>{
  let saves=0;const tool={name:'save_label_experiment',description:'Fixture',inputSchema:{type:'object',properties:{}},handler:()=>{saves++;return {saved:true}}};

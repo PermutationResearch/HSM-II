@@ -2,9 +2,9 @@
 // tools, the loader and the groups it loaded, while permission stays exactly as it was. The model is scripted.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CORE_TOOLS, GROUPS, MAX_GROUPS_PER_LOAD, groupOf, mapText } from '../research/tool-map.mjs';
+import { CORE_TOOLS, GROUPS, MAX_GROUPS_PER_LOAD, groupOf, mapText } from '../../research/core/tool-map.mjs';
 import { researchTools } from '../research-mcp.mjs';
-import { runAgentTurn } from '../research/local-research-agent.mjs';
+import { runAgentTurn } from '../../research/core/local-research-agent.mjs';
 
 // Tools the workspace server and the agent add beside researchTools().
 const SERVER_TOOLS = ['research_tool_latency', 'html_render', 'visualize_data', 'create_pdf_report', 'draft_scenario', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards',

@@ -6,9 +6,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const T=1794134000,D=86400,ev=(name,data)=>({type:'evidence',name,data});
 const events=[
   ev('get_series',{kind:'price_series',series_id:'fx:ecb:USD/JPY:1d',series_kind:'fx',venue:'ecb',symbol:'USD/JPY',interval:'1d',source:'ECB reference rates',rows:[0,1,2,3].map(i=>({time:T-(3-i)*D,close:158+i/10})),summary:{first:{time:T-3*D,close:158},last:{time:T,close:158.3},change_pct:0.19,points:4},stored:null,note:'ECB fixings.'}),

@@ -1,4 +1,4 @@
-import {createMarketData} from './market-data.mjs';
+import {createMarketData} from '../../research/sources/market-data/market-data.mjs';
 
 // Sample live books after a watch is frozen; these are quotes, not trades or returns.
 export async function monitorPolymarketBooks(jobs,{marketData=createMarketData(),now=null}={}) {

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
-import {polymarketRuleVisual} from '../research/polymarket-rule-visual.mjs';
+import {polymarketRuleVisual} from '../../research/core/polymarket-rule-visual.mjs';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const js=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const js=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const record={id:'forest-1',question:'Book forest',product:'polymarket_watch',request:{source:{watch_id:'watch-1'}},result:{schema:'research-forest/v1',product:'polymarket_watch',settings:{task:'classification',target:{op:'>',threshold:0}},selection:{rule_paths:[{conditions:[{id:'midpoint',op:'>',value:.4}],prediction:.7}]}},snapshot:{sha256:'a'.repeat(64)}};
 let saved=null, integrity='verified';
 const heuristics={schema:'research-forest-heuristics/v1',experiment_id:'forest-1',monitoring:{kind:'polymarket_watch',watch_id:'watch-1'},ranking:'training target-positive rate',total_paths:1,eligible_paths:1,min_training_samples:1,overlap_threshold:.8,outcome:{unit:'outcome_token_midpoint_change'},rules:[{path_index:0,rule:[{id:'midpoint',op:'>',value:.4}],train:{samples:8,positive_rate:.6},holdout:{samples:2,positive_rate:.5},duplicates:[]}]};

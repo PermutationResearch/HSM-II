@@ -6,12 +6,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createIdeaDesk } from '../research/idea-desk.mjs';
-import { createMemoryDesk } from '../research/memory-desk.mjs';
-import { createCodeRunner } from '../research/code-runner.mjs';
-import { createSourceHealth } from '../research/source-health.mjs';
-import { createLauncher, score } from '../research/launcher.mjs';
-import { createResearchCards } from '../research/research-cards.mjs';
+import { createIdeaDesk } from '../../research/core/idea-desk.mjs';
+import { createMemoryDesk } from '../../research/core/memory-desk.mjs';
+import { createCodeRunner } from '../../research/core/code-runner.mjs';
+import { createSourceHealth } from '../../research/core/source-health.mjs';
+import { createLauncher, score } from '../../research/core/launcher.mjs';
+import { createResearchCards } from '../../research/core/research-cards.mjs';
 
 const NOW = Date.UTC(2026, 10, 8, 12);
 const temp = t => { const home = mkdtempSync(join(tmpdir(), 'desk-')); t.after(() => rmSync(home, { recursive: true, force: true })); return home; };

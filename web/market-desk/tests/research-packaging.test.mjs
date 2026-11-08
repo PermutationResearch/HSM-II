@@ -1,23 +1,23 @@
-// Packaging brief §10: one home, a provider interface, source manifests that feed the tool map, a library entry that
-// imports nothing outside research/ and no package, a dependency-free package.json, a footprint budget, the doctor,
-// and reference material resolved outside the code folder.
+// Packaging brief §10, checked from the host: one home, a provider interface, source manifests that feed the host's
+// tool registry and the tool map, a library entry (web/research/core/index.mjs) that imports nothing outside the
+// package, a package.json that declares exactly what it imports, a footprint budget, and the doctor.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readManifests, renderIndex } from '../research/build-source-index.mjs';
-import { SOURCE_MANIFESTS } from '../research/sources/index.mjs';
-import { GROUPS, groupOf } from '../research/tool-map.mjs';
-import { researchHome, ensureHome } from '../research/research-home.mjs';
-import { createProviders, toOpenAIMessages, toAnthropicRequest, fromAnthropic } from '../research/providers.mjs';
-import { createProviderRouter } from '../research/provider-fallback.mjs';
-import { runDoctor } from '../research/doctor.mjs';
-import { createResearchDesk } from '../research/index.mjs';
+import { readManifests, renderIndex } from '../../research/core/build-source-index.mjs';
+import { SOURCE_MANIFESTS } from '../../research/sources/index.mjs';
+import { GROUPS, groupOf } from '../../research/core/tool-map.mjs';
+import { researchHome, ensureHome } from '../../research/core/research-home.mjs';
+import { createProviders, toOpenAIMessages, toAnthropicRequest, fromAnthropic } from '../../research/core/providers.mjs';
+import { createProviderRouter } from '../../research/core/provider-fallback.mjs';
+import { runDoctor } from '../../research/core/doctor.mjs';
+import { createResearchDesk } from '../../research/core/index.mjs';
 import { researchTools } from '../research-mcp.mjs';
 
-const RESEARCH = fileURLToPath(new URL('../research/', import.meta.url));
+const PKG = fileURLToPath(new URL('../../research/', import.meta.url)), CORE = join(PKG, 'core/');
 const temp = t => { const d = mkdtempSync(join(tmpdir(), 'pack-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 
 test('the home: RESEARCH_HOME first, then MARKET_DESK_HOME, then ~/.market-desk; created owner-only', t => {
@@ -32,9 +32,9 @@ test('the home: RESEARCH_HOME first, then MARKET_DESK_HOME, then ~/.market-desk;
 
 test('source manifests: every source module has one, the generated index is current, and their tools join one group each', () => {
   const manifests = readManifests();
-  assert.equal(readFileSync(join(RESEARCH, 'sources/index.mjs'), 'utf8'), renderIndex(manifests), 'run node research/build-source-index.mjs');
-  const boundary = readFileSync(new URL('./research-boundaries.test.mjs', import.meta.url), 'utf8');
-  const sources = [...boundary.matchAll(/'([a-z0-9-]+\.mjs)'/g)].map(m => m[1]).filter(f => !/(server|agent|journal|backup|monitor|reference|app|data\.mjs$|memory)/.test(f) || ['market-data.mjs'].includes(f));
+  assert.equal(readFileSync(join(PKG, 'sources/index.mjs'), 'utf8'), renderIndex(manifests), 'run node web/research/core/build-source-index.mjs');
+  const sources = readdirSync(join(PKG, 'sources'), { withFileTypes: true }).filter(d => d.isDirectory());
+  assert.equal(manifests.length, sources.length, 'every source folder has a manifest');
   const modules = SOURCE_MANIFESTS.map(m => m.module.replace('./', ''));
   for (const f of ['kalshi.mjs', 'morpho.mjs', 'coinbase.mjs', 'thelma.mjs', 'robinhood-chain.mjs', 'market-data.mjs']) assert.ok(modules.includes(f), `${f} has a manifest`);
   assert.ok(sources.length > 20);
@@ -66,21 +66,21 @@ function graph(entry) {
   return { files: [...seen], bare: [...bare] };
 }
 
-test('the library entry imports only research/ files, Node built-ins and its two declared packages (the Claude API SDK is optional, loaded on demand)', () => {
-  const { files, bare } = graph(join(RESEARCH, 'index.mjs'));
-  assert.deepEqual(files.filter(f => !f.startsWith(RESEARCH)), [], 'nothing outside research/');
+test('the library entry imports only package files, Node built-ins and its two declared packages (the Claude API SDK is optional, loaded on demand)', () => {
+  const { files, bare } = graph(join(CORE, 'index.mjs'));
+  assert.deepEqual(files.filter(f => !f.startsWith(PKG)), [], 'nothing outside web/research/');
   assert.deepEqual(bare.sort(), ['@anthropic-ai/sdk', '@json-render/core', 'zod']);
-  assert.match(readFileSync(join(RESEARCH, 'providers.mjs'), 'utf8'), /loadAnthropic = \(\) => import\('@anthropic-ai\/sdk'\)/, 'the SDK is a dynamic, optional import');
+  assert.match(readFileSync(join(CORE, 'providers.mjs'), 'utf8'), /loadAnthropic = \(\) => import\('@anthropic-ai\/sdk'\)/, 'the SDK is a dynamic, optional import');
 });
 
 test('footprint: exactly the declared dependencies, Node 24+, and the core stays within its byte budget', () => {
-  const pkg = JSON.parse(readFileSync(join(RESEARCH, 'package.json'), 'utf8'));
-  const { bare } = graph(join(RESEARCH, 'index.mjs'));
+  const pkg = JSON.parse(readFileSync(join(CORE, 'package.json'), 'utf8'));
+  const { bare } = graph(join(CORE, 'index.mjs'));
   assert.deepEqual(Object.keys(pkg.dependencies).sort(), bare.filter(b => b !== '@anthropic-ai/sdk').sort(), 'every runtime import is declared, and nothing more');
   assert.ok(pkg.peerDependenciesMeta['@anthropic-ai/sdk'].optional);
   assert.equal(pkg.engines.node, '>=24');
   assert.equal(pkg.exports['.'], './index.mjs');
-  const { files } = graph(join(RESEARCH, 'index.mjs'));
+  const { files } = graph(join(CORE, 'index.mjs'));
   const bytes = files.reduce((n, f) => n + statSync(f).size, 0);
   // Measured 2026-11-08 at about 820 KB over ~95 files. A budget, not a hope: growth past it is a decision.
   assert.ok(bytes < 1_000_000, `library graph is ${Math.round(bytes / 1024)} KB`);

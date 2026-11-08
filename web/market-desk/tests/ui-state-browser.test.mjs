@@ -5,9 +5,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const bodies=[];
 const first=[{type:'evidence',name:'get_funding',data:{kind:'perp_funding',venue:'hyperliquid',symbol:'BTC',history:[],current:{time:1794136000,rate:0.0000125},predicted:[],note:'n'}},{type:'evidence_ref',name:'get_funding',evidence_id:'ev_0123456789abcdef'},
   {type:'evidence',name:'create_card',data:{kind:'research_card',card:{id:'card-7',version:1,title:'BTC price',source:'crypto_price',source_label:'Coin Metrics',view:'line',refresh:{policy:'frozen'},dashboard:'Morning',status:'frozen',observed_at:1794136000},visual:null,book:null}},

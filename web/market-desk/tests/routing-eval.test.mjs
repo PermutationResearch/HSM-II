@@ -2,8 +2,8 @@
 // at the first data-tool call without reading data, and scoring counts confusion pairs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ROUTING_CASES, routeOnce, scoreRouting } from '../research/routing-eval.mjs';
-import { GROUPS, groupOf } from '../research/tool-map.mjs';
+import { ROUTING_CASES, routeOnce, scoreRouting } from '../../research/core/routing-eval.mjs';
+import { GROUPS, groupOf } from '../../research/core/tool-map.mjs';
 import { researchTools } from '../research-mcp.mjs';
 
 const SERVER_TOOLS = ['compare_venue_prices', 'create_card', 'update_card', 'list_cards', 'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'series_label_stats', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'freeze_hypothesis', 'create_watch', 'alert_history', 'list_watches', 'schedule_run', 'propose_ideas', 'market_pulse', 'recall_runs', 'source_health'];

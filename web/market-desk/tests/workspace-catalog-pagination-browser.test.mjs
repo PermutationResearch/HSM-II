@@ -3,7 +3,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8'),chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8'),chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const hash='a'.repeat(64),thread='49e85248-1950-46f7-8f2f-6603bdbe129f',rule=(id)=>({id,name:`Rule ${id}`,retired:false,frozen_at:1700000000,monitor_from:1700000000,rule:[{id:'midpoint',op:'>',value:.5}]}),first={product:'pinechart_shadow_history',offset:0,limit:1,total_signals:2,next_offset:1,source_sha256:hash,signals:[rule('one')]},second={...first,offset:1,next_offset:null,signals:[rule('two')]};
 let requests=0,posted;const server=createServer(async(req,res)=>{
  if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(chat)}if(req.url==='/research-registry.js'){res.setHeader('content-type','text/javascript');return res.end(registry)}

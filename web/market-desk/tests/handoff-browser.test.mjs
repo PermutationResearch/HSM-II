@@ -5,9 +5,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const packet={schema:'research-handoff/v1',id:'pk-1',kind:'handoff',reason:'context threshold',from_thread:'x',to_thread:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',open_questions:['Does the funding gap persist?'],stances:[{statement:'Hyperliquid funding sits above Binance',evidence_ids:['ev_0123456789abcdef']}],receipts:[{id:'ev_0123456789abcdef',tool:'get_funding',args:{}}],watches:[],hypotheses:[],pins:[],author_error:null};
 const bodies=[];
 const server=createServer(async(req,res)=>{

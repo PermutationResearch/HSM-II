@@ -5,9 +5,9 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const id='0d1c6f3a-5b2e-4c7d-9a10-2b3c4d5e6f70',now=Math.floor(Date.now()/1000);
 const grid=price=>({kind:'data_grid',title:'Macro list',source:'Hyperliquid',unit:'',compact:true,rows:[],grid:{columns:[{key:'name',label:'Instrument'},{key:'price',label:'Price'}],records:[{name:'Gold',price}]}});
 const cardPayload=(version,extra={},visual=grid(4000))=>({kind:'research_card',card:{id,version,title:'Macro list',source:'macro_board',source_label:'Hyperliquid macro board',view:'data_grid',refresh:{policy:'on_open'},dashboard:version>1?'Macro':null,status:'live',observed_at:now-7200,age_seconds:60,rendered_at:now-7200,...extra},visual,book:null});

@@ -8,10 +8,10 @@ import {join} from 'node:path';
 import {createResearchJobs} from '../research-jobs.mjs';
 import {researchTools} from '../research-mcp.mjs';
 import {handleMcpMessage} from '../agent-mcp.mjs';
-import {runAgentTurn} from '../research/local-research-agent.mjs';
+import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
 import {DatabaseSync} from 'node:sqlite';
-import {presentationHints} from '../research/presentation-hints.mjs';
-import {validateVisual} from '../research/json-runtime/visual-catalog.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
+import {validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
 
 test('retirement preserves research and restoration starts a new monitoring period',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'workspace-lifecycle-'));let jobs;const originalNow=Date.now;

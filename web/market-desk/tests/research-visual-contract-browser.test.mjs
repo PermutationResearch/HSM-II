@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
-import {visualSpecStream} from '../research/json-runtime/visual-catalog.mjs';
-import {researchMarketPulse} from '../research/market-pulse.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
+import {visualSpecStream} from '../../research/core/json-runtime/visual-catalog.mjs';
+import {researchMarketPulse} from '../../research/core/market-pulse.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const chat=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
-const registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const visual=(kind,title,extra)=>({kind,title,source:'Contract fixture',unit:'units',...extra});
 const specs=[
   visual('treemap','Fixture treemap',{rows:[{group:'Venue',label:'A',value:3},{group:'Venue',label:'B',value:2}]}),

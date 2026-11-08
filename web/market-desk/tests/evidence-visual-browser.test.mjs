@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
-import {runAgentTurn} from '../research/local-research-agent.mjs';
-import {codexStreamingModelCall} from '../research/streaming-models.mjs';
+import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
+import {codexStreamingModelCall} from '../../research/core/streaming-models.mjs';
 
 test('evidence-selected visual streams into the research conversation',async()=>{
- const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8'),js=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+ const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8'),js=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
  const result={schema:'research-sensitivity/v1',product:'fixture',axes:[{id:'spread',op:'<=',thresholds:[1,2]}],cells:[[{samples:3,mean:.2},{samples:0,mean:null}]],outcome:{unit:'pct'},provenance:{source:'fixture'}};
  const live=process.env.RESEARCH_LIVE_CODEX==='1',calls=[],events=[];
  const question=live?'For this integration test, call research_workspace, then call present_evidence_visual on its first suggested view even if the table is already displayed. The study is a synthetic fixture.':'Show the evidence';

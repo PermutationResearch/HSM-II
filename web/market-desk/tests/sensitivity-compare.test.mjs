@@ -1,7 +1,7 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {normalizeDataset,sensitivity,scoreRule} from '../research/common-engine.mjs';
 import {compareSensitivity} from '../research/sensitivity-compare.mjs';
-import {presentationHints} from '../research/presentation-hints.mjs';
+import {presentationHints} from '../../research/core/presentation-hints.mjs';
 const base=1577836800,iso=n=>new Date(n*1000).toISOString();
 const dataset=normalizeDataset('thelma',{decisions:Array.from({length:12},(_,i)=>{const at=base+i*100;return {symbol:'X',decision_at:iso(at),factors:{x:{value:i%2,available_at:iso(at),source:'fixture'}},outcome:{return_pct:i%2?2:-1,benchmark_return_pct:0,horizon_end:iso(at+20),observed_at:iso(at+20),benchmark_observed_at:iso(at+20)}}})});
 const request={features:[{id:'x'}],axes:[{id:'x',op:'>',thresholds:[0,2]}],split:base+800,evaluated_at:base+1400,holdout_end:base+1100};

@@ -1,0 +1,23 @@
+{
+  "schema": "research-source/v1",
+  "id": "morpho",
+  "title": "Morpho",
+  "module": "./morpho.mjs",
+  "provider": "https://blue-api.morpho.org/graphql",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "list_morpho_markets",
+      "group": "lending"
+    },
+    {
+      "name": "get_morpho_market_history",
+      "group": "lending"
+    }
+  ],
+  "feeds": [
+    "compare_lending"
+  ],
+  "limits": "",
+  "terms": ""
+}

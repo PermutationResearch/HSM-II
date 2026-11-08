@@ -162,7 +162,7 @@ async function defaultReadBack(home) {
     try { summary.chats = memory.list({ activeIds: new Set() }).threads?.length ?? 0; } finally { memory.close?.(); }
   }
   if (existsSync(join(home, 'research-runs.sqlite'))) {
-    const { openRunStore } = await import('./research-run-store.mjs');
+    const { openRunStore } = await import('../../research/core/research-run-store.mjs');
     const store = openRunStore({ home });
     try { summary.runs = new DatabaseSync(join(home, 'research-runs.sqlite'), { readOnly: true }).prepare('SELECT count(*) AS n FROM research_runs').get().n; } finally { store.close(); }
   }

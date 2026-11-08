@@ -3,8 +3,8 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const js=await readFile(process.env.RESEARCH_CHAT_SCRIPT||new URL('../research/chat-workspace.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const js=await readFile(process.env.RESEARCH_CHAT_SCRIPT||new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
 const id='c407a306-cb3d-4726-bc7c-6572bb8b37cf';let request;
 const server=createServer(async(req,res)=>{
  if(req.url==='/chat.js'){res.setHeader('Content-Type','text/javascript');return res.end(js)}

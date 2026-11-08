@@ -3,8 +3,8 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 
-const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8');
-const js=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8');
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const js=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
 const address='ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq';
 const data={kind:'meteora_pool',source:'Meteora DLMM Data API',observed_at:1700000000,pool:{address,name:'USDC-USDT',token_x:{symbol:'USDC'},token_y:{symbol:'USDT'},current_price:1.01,tvl:500,volume_24h:null,dynamic_fee_pct:0.02},note:'Provider-indexed snapshot, not an executable quote.'};
 const event={type:'evidence',name:'get_meteora_dlmm_pool',data};

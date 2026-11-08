@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {auditThresholdSearch} from '../research/threshold-search-audit.mjs';
 import {auditThresholdFolds} from '../research/threshold-search-fold-audit.mjs';
 import {normalizeDataset,optimize} from '../research/common-engine.mjs';
-import {runAgentTurn} from '../research/local-research-agent.mjs';
+import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
 
 test('audit reconstructs seeded draws, including duplicates, without inventing scores',()=>{
  const result={settings:{features:[{id:'price'}],seed:1,trials:20},eligible_candidates:12,candidates:[]},audit=auditThresholdSearch(result);

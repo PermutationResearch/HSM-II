@@ -1,0 +1,15 @@
+{
+  "name": "research-sources",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One folder per data source: a reader module that uses Node built-ins only, beside a manifest naming its provider, access, limits and the tools it backs with their tool-map group. index.mjs is generated from the manifests by ../core/build-source-index.mjs.",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./*": "./*"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {}
+}

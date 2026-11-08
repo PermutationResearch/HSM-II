@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {runAgentTurn} from '../research/local-research-agent.mjs';
+import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
 import {createChatMemory} from '../research/chat-memory.mjs';
 
 const payload={kind:'research_run',run_id:'fixture-run',committed:true,receipt_id:'fixture-receipt',comparable:true,reasons:[],citations:[{observed_at_ms:1234567890000}],figures:{mid:42},figures_decimal:{mid:'42'},polymarket:[{outcomes:[{label:'Yes',price:0.4}]}],render:{book:{kind:'backpack_book',symbol:'BTC_USDC_PERP',best_bid:41,best_ask:43,note:'Fixture'}}};

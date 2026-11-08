@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { validCustomResearchRule, validSensitivitySpec } from './research-rules.mjs';
 import { ensureCatalogForward, forwardView } from './research-catalog-forward.mjs';
-import { validateScenario } from './research/scenario-builder.mjs';
+import { validateScenario } from '../research/core/scenario-builder.mjs';
 
 const worker = fileURLToPath(new URL('./research-cli.mjs', import.meta.url));
 export function createResearchJobs({ dbPath, storePath }) {

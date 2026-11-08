@@ -6,7 +6,7 @@ import { createResearchJobs } from '../research-jobs.mjs';
 import { researchTools } from '../research-mcp.mjs';
 import { handleMcpMessage } from '../agent-mcp.mjs';
 import { monitorOnce } from '../research/workspace-monitor.mjs';
-import { runAgentTurn } from '../research/local-research-agent.mjs';
+import { runAgentTurn } from '../../research/core/local-research-agent.mjs';
 import { DatabaseSync } from 'node:sqlite';
 const base=1577836800, iso=n=>new Date(n*1000).toISOString(), dir=mkdtempSync(join(tmpdir(),'workspace-catalog-')), path=join(dir,'ledger.json'), oldNow=Date.now;
 const decision=(i,value=i%2)=>{const at=base+i*100;return {symbol:'X',decision_at:iso(at),factors:{x:{value,available_at:iso(at),source:'test'}},outcome:{return_pct:value?2:-1,benchmark_return_pct:0,horizon_end:iso(at+20),observed_at:iso(at+20),benchmark_observed_at:iso(at+20)}};};
