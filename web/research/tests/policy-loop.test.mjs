@@ -13,7 +13,7 @@ import { createTurnTraces } from '../learning/turn-traces.mjs';
 import { createCritic, CRITIC_FILES } from '../learning/critic.mjs';
 import { createJudgeLog, MIN_LABELS } from '../learning/judge-data.mjs';
 import { createRecallJudge } from '../core/recall-judge.mjs';
-import { mapText, GROUPS, CORE_TOOLS } from '../core/tool-map.mjs';
+import { mapText, mapBudget, GROUPS, CORE_TOOLS } from '../core/tool-map.mjs';
 import { selectPlaybook, PLAYBOOKS } from '../core/playbooks.mjs';
 import { runAgentTurn } from '../core/local-research-agent.mjs';
 
@@ -30,7 +30,11 @@ test('versions: only editable fields, cadence by field, promotion retires the in
   assert.throws(() => store.propose({ artifact: 'map:flow', changes: { tools: ['x'] } }), /cannot change tools/);
   assert.throws(() => store.propose({ artifact: 'playbook:recall', changes: { patterns: ['.*'] } }), /cannot change patterns/, 'regexes are not the loop\'s to write');
   assert.throws(() => store.propose({ artifact: 'map:flow', changes: { not: baseline('map:flow').not } }), /same as the incumbent/);
-  assert.throws(() => store.propose({ artifact: 'map:flow', changes: { ask: 'x'.repeat(320) } }), /over its \d+ budget/, 'the map budget holds for candidates too');
+  // One character over the live budget, spread over fields that each stay under their own 320-character cap.
+  let over = mapBudget() - mapText([...GROUPS.flatMap(g => g.tools), ...CORE_TOOLS]).length + 1;
+  const overflow = Object.fromEntries(['ask', 'not', 'gate', 'returns'].map(k => { const text = baseline('map:flow')[k], add = Math.min(over, 320 - text.length); over -= add; return [k, text + 'x'.repeat(add)]; }));
+  assert.equal(over, 0, 'the fields have room to carry the overflow');
+  assert.throws(() => store.propose({ artifact: 'map:flow', changes: overflow }), /over its \d+ budget/, 'the map budget holds for candidates too');
   assert.throws(() => store.propose({ artifact: 'map:nope', changes: { ask: 'abc' } }), /unknown artifact/);
   assert.throws(() => store.propose({ artifact: 'playbook:recall', changes: { groups: ['not_a_group'] } }), /tool-map groups/);
   const v1 = store.propose({ artifact: 'map:flow', changes: { not: 'fills, feeds or a tape (perps)' }, rationale: 'r' });

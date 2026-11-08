@@ -98,8 +98,8 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   deduplicated by title, trigger or hypothesis, and the book is capped at 40 open ideas.
 - **Revision is minimal.** The loop's operators, in order, are none, reinforce, add_condition (keeps all old content)
   and update. A claimed condition that removes text is recorded as an update, and an update needs a golden gain of 2.
-  The map has almost no headroom under its budget, so added conditions on map groups are refused until it is trimmed
-  (measured with the routing eval).
+  The map was trimmed on 2026-11-08 to 7,473 of its 7,900 characters, leaving about 400 for added conditions; a
+  candidate that does not fit is refused.
 - **The inner loop comes first.** Every finished turn leaves one episode per asset it touched (`learning/episodes.mjs`):
   question, tools, outcome, evidence handles, and a reflection (what happened, why, what to try next) that writes no
   figures. A turn starts from the maintained desk state (`learning/desk-state.mjs`) and the episodes of the assets
