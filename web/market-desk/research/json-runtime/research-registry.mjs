@@ -8,6 +8,10 @@ import {shadcnComponents} from '@json-render/shadcn';
 import {JsonRenderDevtools,useJsonRenderDevtools} from '@json-render/devtools-react';
 import {z} from 'zod';
 import {ResearchVisual} from './research-visual.mjs';
+import {TextMorph} from 'torph';
+import {Reveal} from 'skullet';
+import skulletStyles from 'skullet/styles.css';
+import {SOURCE_LOGOS,SOURCE_ALIASES} from './source-logos.mjs';
 const h=React.createElement;
 export const catalog=defineCatalog(schema,{components:{
  ResearchComparison:{props:z.object({question:z.string(),product:z.string(),id:z.string().optional(),created_at:z.number().optional(),request:z.record(z.string(),z.unknown()),check:z.record(z.string(),z.unknown()),note:z.string(),result_schema:z.string().optional(),portfolio:z.unknown().optional(),snapshot:z.unknown().optional(),alternatives:z.array(z.unknown())}),description:'Saved comparison with recorded rules, evidence and assumptions'},
@@ -60,3 +64,8 @@ window.renderResearchRegistry=(target,snapshot,options={})=>{
  const messages=options.parts?[{id:'research-stream',role:'assistant',parts:options.parts}]:undefined;
  reactRoot.render(h(JSONUIProvider,{initialState:{research:{view:'comparison'}}},h(Renderer,{spec,registry,loading:!!options.partial}),debug?h(React.Fragment,null,h(JsonRenderDevtools,{spec,catalog,messages,reserveSpace:false}),h(ProviderEvents,{events:options.providerEvents})):null));return true;
 };
+// Motion for the chat (2026-11-08): torph morphs status text in place, skullet draws a skeleton measured from
+// sample markup and reveals the real card over it. Both respect prefers-reduced-motion. The chat reads them lazily.
+if(typeof document!=='undefined'&&!document.getElementById('skullet-styles')){const style=document.createElement('style');style.id='skullet-styles';style.textContent=skulletStyles;document.head.append(style)}
+if(typeof window!=='undefined')window.researchMotion={TextMorph,Reveal};
+if(typeof window!=='undefined')window.researchLogos={logos:SOURCE_LOGOS,aliases:SOURCE_ALIASES};

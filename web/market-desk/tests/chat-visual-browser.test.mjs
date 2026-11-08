@@ -37,7 +37,7 @@ try{
  assert.equal(await page.getByRole('button',{name:'Show sidebar'}).isVisible(),true,'dragging past the collapse threshold closes the sidebar');
  await page.getByRole('button',{name:'Show sidebar'}).click();assert.equal(await separator.getAttribute('aria-valuenow'),'220','drag collapse preserves the previous width');
  await page.setViewportSize({width:390,height:800});await page.getByRole('button',{name:'Show sidebar'}).click();
- assert.equal(await page.getByRole('button',{name:'Hide sidebar'}).isVisible(),true,'mobile navigation opens');await page.keyboard.press('Escape');
+ await page.getByRole('button',{name:'Hide sidebar'}).waitFor({state:'visible',timeout:3000});assert.equal(await page.getByRole('button',{name:'Hide sidebar'}).isVisible(),true,'mobile navigation opens');await page.keyboard.press('Escape');
  await page.getByRole('button',{name:'Hide sidebar'}).waitFor({state:'hidden'});
  await page.setViewportSize({width:1100,height:850});
  await page.getByLabel('Research question').fill('Draw the evidence');await page.getByRole('button',{name:'Send'}).click();

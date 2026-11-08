@@ -31,6 +31,8 @@ const LIVE_SOURCES = Object.freeze([
     metrics: [['asset_metric', 'per metric; list them with list_free_crypto_metrics']] },
   { id: 'defillama', title: 'DefiLlama chain TVL', access: 'public', cadence: 'daily', history: 'up to 100 daily rows per call', provider_time: 'per row', usage_rights: NOT_ESTABLISHED, tools: ['get_free_chain_tvl'],
     metrics: [['chain_tvl', 'USD']] },
+  { id: 'daily_forecast', title: 'Daily crypto forecast (third-party, via Robinhood Trenches)', access: 'local desk server', cadence: 'refreshed every 30 minutes; one list per UTC day', history: 'today\'s list only', provider_time: 'list day stated by the source; retrieval time by the desk', usage_rights: NOT_ESTABLISHED, tools: ['get_daily_crypto_forecast'],
+    metrics: [['bullish_score', 'source score, 0 to 100'], ['bearish_score', 'source score, -100 to 0']] },
   { id: 'meteora', title: 'Meteora DLMM pool by address', access: 'public', cadence: 'read on request', history: 'none stored', provider_time: 'none reported', usage_rights: NOT_ESTABLISHED, tools: ['get_meteora_dlmm_pool'],
     metrics: [['pool_price', 'quote per base'], ['pool_tvl', 'USD'], ['volume_24h', 'USD']] },
 ]);
@@ -44,11 +46,33 @@ const PRODUCTS = Object.freeze([
 
 const METRIC_ID = /^([a-z0-9_]+):([A-Za-z0-9_.]+)$/;
 
+const PIPELINE_FAILURE = {
+  missing_python_dependency: 'a Python module is missing',
+  python_exception: 'a Python error',
+  stopped_without_finishing: 'it stopped before finishing',
+};
+
+// What a product's own pipeline says about its freshness (thelma-pipeline-health.mjs report), in
+// a form the model and the card both read. Null when no reader is configured or it cannot see logs.
+function pipelineHealth(report) {
+  if (!report || !['ok', 'failed', 'incomplete'].includes(report.status)) return null;
+  const last = report.last_success?.started_at ?? null;
+  const age = Number.isFinite(report.days_since_success) ? report.days_since_success : null;
+  const since = last ? `last good run ${last.slice(0, 10)}${age === null ? '' : ` (${age} day${age === 1 ? '' : 's'} ago)`}` : 'no successful run in the logs';
+  const warning = report.status === 'failed'
+    ? `Pipeline failing: ${PIPELINE_FAILURE[report.failure] ?? 'an error'}${report.missing_module ? ` (${report.missing_module})` : ''}; ${since}. Its data is only as fresh as that run.`
+    : report.status === 'incomplete' ? `A pipeline run is in progress; ${since}.` : null;
+  return { status: report.status, latest_run: report.kind ?? null, last_success_at: last, days_since_success: age, ...(warning ? { warning } : {}) };
+}
+
 /**
  * @param {{ workspace: (product: string, action: 'features'|'check', request: object) => Promise<object>,
- *           configured: Record<string, boolean>, now?: () => number }} options
+ *           configured: Record<string, boolean>, now?: () => number,
+ *           health?: Record<string, () => object> }} options
+ *   health: per product, a reader of its pipeline's run logs (readThelmaPipelineHealth).
  */
-export function createDataCatalog({ workspace, configured = {}, now = () => Date.now() / 1000 }) {
+export function createDataCatalog({ workspace, configured = {}, now = () => Date.now() / 1000, health = {} }) {
+  const healthOf = id => { try { return health[id] ? pipelineHealth(health[id]()) : null; } catch { return null; } };
   const sourceRequest = (product, { symbol, from, to }) => {
     if (product !== 'trenches') return {};
     const end = Math.floor(to ?? now() - 120);
@@ -62,7 +86,8 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
       metrics: source.metrics.map(([name, unit]) => ({ id: `${source.id}:${name}`, unit })),
     }));
     for (const product of PRODUCTS) {
-      const entry = { id: product.id, title: product.title, kind: 'local_recording', cadence: product.cadence, history: 'recorded locally; use check_data for usable rows', usage_rights: 'local recording of the sources each metric names', tools: ['research_workspace'] };
+      const pipeline = healthOf(product.id);
+      const entry = { id: product.id, title: product.title, kind: 'local_recording', cadence: product.cadence, history: 'recorded locally; use check_data for usable rows', usage_rights: 'local recording of the sources each metric names', tools: ['research_workspace'], ...(pipeline ? { pipeline } : {}) };
       if (!configured[product.id]) { sources.push({ ...entry, status: 'not_configured', metrics: [] }); continue; }
       try {
         const described = await workspace(product.id, 'features', sourceRequest(product.id, { symbol }));

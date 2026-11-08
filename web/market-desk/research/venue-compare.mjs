@@ -199,7 +199,7 @@ function buildRenderV1({ snapshots, calculation }) {
 
 // Any change to buildRender's output for the same run must bump RENDER_VERSION and keep
 // the previous renderer in `renderers`, so receipts it drew keep reproducing.
-export const RENDER_VERSION = '3';
+export const RENDER_VERSION = '4';
 
 // Render v2, kept for receipts it drew. Pure. The hash covers only what this module builds; the
 // catalog validates the visual when it is drawn (runEvents), so a catalog change cannot alter a saved hash.
@@ -230,9 +230,10 @@ function buildRenderV2({ snapshots, calculation }) {
   return { book: snapshots.backpack?.card ?? null, macro: snapshots.hyperliquid?.card ?? null, market: snapshots.polymarket?.card ?? null, visual };
 }
 
-// Render v3: v2's table plus the Backpack book age, every policy check that fired, the
-// USDC = USD assumption, and a note when the Hyperliquid card shows mark because there is no mid.
-export function buildRender({ snapshots, calculation }) {
+// Render v3, kept for receipts it drew: v2's table plus the Backpack book age, every policy check
+// that fired, the USDC = USD assumption, and a note when the Hyperliquid card shows mark because
+// there is no mid.
+function buildRenderV3({ snapshots, calculation }) {
   const base = buildRenderV2({ snapshots, calculation });
   const records = [...base.visual.grid.records];
   const bp = snapshots.backpack?.source_url, hl = snapshots.hyperliquid?.source_url;
@@ -249,7 +250,55 @@ export function buildRender({ snapshots, calculation }) {
   return { ...base, visual };
 }
 
-export const renderers = new Map([['1', buildRenderV1], ['2', buildRenderV2], [RENDER_VERSION, buildRender]]);
+// Exact decimal text without trailing zeros: 75855.50000000 -> 75855.5. Still exact.
+const trimDecimal = value => (typeof value === 'string' && /^-?\d+\.\d+$/.test(value) ? value.replace(/\.?0+$/, '') : value);
+const withUnit = (value, unit) => (value === null || value === undefined ? 'Unavailable' : `${trimDecimal(String(value))} ${unit}`);
+const clip = (text, max) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
+// Render v4 (2026-11-08, after the owner found v3's table unreadable): the figures as a two-column
+// table, measure then value with a short unit. One sentence of finding and checks above it; two
+// short caveats under it. Sources, their freshness and the time are the run receipt's one line
+// (citations), so the card does not repeat them. Every figure is still the calculation's exact decimal.
+export function buildRender({ snapshots, calculation }) {
+  const { backpack: bp, hyperliquid: hl, basis } = calculation;
+  const bps = basis.bps_of_hyperliquid;
+  const finding = bps === null || bps === undefined
+    ? `No comparison: ${calculation.reasons?.[0] ?? 'a required price is missing'}.`
+    : compare(bps, '0') === 0 ? 'Backpack and Hyperliquid midpoints are level.'
+      : `Backpack is ${trimDecimal(bps.replace(/^-/, ''))} bps ${compare(bps, '0') < 0 ? 'below' : 'above'} Hyperliquid's midpoint.`;
+  const checks = (calculation.flags ?? []).map(flag => `Check: ${flag}.`);
+  const age = bp?.book_age_ms;
+  const card = Array.isArray(snapshots.hyperliquid?.card?.quotes) ? snapshots.hyperliquid.card.quotes.find(item => item.symbol === 'BTC') : null;
+  const markNote = hl?.mid === null && card?.price_basis === 'mark' ? ['The Hyperliquid card shows the mark price; no mid was reported, so no comparison was made.'] : [];
+  const metric = (label, value, detail) => (value === null || value === undefined ? null : { label, value: trimDecimal(String(value)), detail });
+  const visual = {
+    kind: 'data_grid',
+    title: 'BTC perpetuals: Backpack vs Hyperliquid',
+    summary: clip([finding, ...checks].join(' '), 600),
+    source: `Calculation ${calculation.calc_id} v${calculation.calc_version}`,
+    assumptions: clip([...markNote, 'Snapshots, not fills. USDC counted as 1 USD.'].join(' '), 500),
+    unit: 'USD',
+    // Seven fixed rows: no filter, sort or paging controls.
+    compact: true,
+    metrics: [metric('Difference', bps, 'bps of Hyperliquid midpoint'), metric('Backpack spread', bp?.spread_bps, 'bps of midpoint'), age === null || age === undefined || age < 0 ? null : { label: 'Book age', value: `${age} ms`, detail: 'Backpack, at receipt' }].filter(Boolean),
+    grid: {
+      columns: [{ key: 'measure', label: 'Measure' }, { key: 'value', label: 'Value' }],
+      records: [
+        { measure: 'Backpack bid', value: withUnit(bp?.best_bid, 'USDC') },
+        { measure: 'Backpack ask', value: withUnit(bp?.best_ask, 'USDC') },
+        { measure: 'Backpack midpoint', value: withUnit(bp?.mid, 'USDC') },
+        { measure: 'Backpack spread', value: withUnit(bp?.spread_bps, 'bps') },
+        { measure: 'Hyperliquid midpoint', value: withUnit(hl?.mid, 'USD') },
+        { measure: 'Backpack − Hyperliquid', value: withUnit(basis.backpack_minus_hyperliquid, 'USD') },
+        { measure: 'Difference', value: withUnit(bps, 'bps') },
+      ],
+    },
+  };
+  if (!validateVisual(visual)) throw new Error('Calculation table failed visual validation');
+  return { book: snapshots.backpack?.card ?? null, macro: snapshots.hyperliquid?.card ?? null, market: snapshots.polymarket?.card ?? null, visual };
+}
+
+export const renderers = new Map([['1', buildRenderV1], ['2', buildRenderV2], ['3', buildRenderV3], [RENDER_VERSION, buildRender]]);
 
 // A JS number is offered to the model only when it equals the decimal exactly.
 function exactNumber(value) {

@@ -96,3 +96,15 @@ test('check_data: a thin verdict for several metrics of one source says the coun
   assert.match(report.metrics[0].reason, /^0 complete rows with outcomes with all 2 trenches metrics together/);
   assert.equal(report.joint[0].metrics.length, 2);
 });
+
+test('a product whose pipeline is failing says so, with the date of its last good run', async () => {
+  const failing = { status: 'failed', kind: 'postmarket', failure: 'missing_python_dependency', missing_module: 'yaml', last_success: { started_at: '2026-10-22T20:30:03Z' }, days_since_success: 16 };
+  const catalog = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW, health: { thelma: () => failing, pinechart: () => { throw new Error('logs unreadable'); } } }).list();
+  const byId = Object.fromEntries(catalog.sources.map(s => [s.id, s]));
+  assert.equal(byId.thelma.pipeline.status, 'failed');
+  assert.equal(byId.thelma.pipeline.warning, 'Pipeline failing: a Python module is missing (yaml); last good run 2026-10-22 (16 days ago). Its data is only as fresh as that run.');
+  assert.equal(byId.pinechart.pipeline, undefined, 'a reader that fails adds nothing rather than breaking the catalog');
+  assert.equal(byId.trenches.pipeline, undefined, 'no reader, no pipeline field');
+  const ok = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW, health: { thelma: () => ({ status: 'ok', kind: 'weekly', last_success: { started_at: '2026-11-08T14:00:01Z' }, days_since_success: 0 }) } }).list();
+  assert.deepEqual(ok.sources.find(s => s.id === 'thelma').pipeline, { status: 'ok', latest_run: 'weekly', last_success_at: '2026-11-08T14:00:01Z', days_since_success: 0 });
+});

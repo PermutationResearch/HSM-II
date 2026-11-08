@@ -105,8 +105,9 @@ test('the calculation and render for a fixed run are pinned: changing either nee
   const calculation = calculateVenueCompare(snapshots);
   assert.equal(CALC_VERSION, '2');
   assert.equal(sha256(canonicalJson(calculation)), PINNED.calculation_v2, 'calculation output changed: bump CALC_VERSION and keep the old function registered');
-  assert.equal(RENDER_VERSION, '3');
-  assert.equal(sha256(canonicalJson(buildRender({ snapshots, calculation }))), PINNED.render_v3, 'render changed: bump RENDER_VERSION and keep the old renderer registered');
+  assert.equal(sha256(canonicalJson(renderers.get('3')({ snapshots, calculation }))), PINNED.render_v3, 'render v3 changed; it must stay as it was');
+  assert.equal(RENDER_VERSION, '4');
+  assert.equal(sha256(canonicalJson(buildRender({ snapshots, calculation }))), PINNED.render_v4, 'render changed: bump RENDER_VERSION and keep the old renderer registered');
 });
 
 // --- stop -----------------------------------------------------------------------
@@ -173,8 +174,48 @@ test('each citation says whether its provider reported a time; unknown freshness
   assert.equal(byRole.hyperliquid.provider_time, null);
   assert.equal(byRole.polymarket.freshness, 'unknown');
   assert.deepEqual(payload.freshness_unknown, ['hyperliquid', 'polymarket']);
-  const rows = payload.render.visual.grid.records.map(r => `${r.measure}: ${r.value}`);
-  assert.ok(rows.some(r => /^Hyperliquid provider time: .*unknown/i.test(r)), rows.join(' | '));
+  // The fixture's book time is 660 ms ahead of the receipt clock, inside the 2000 ms allowance: the
+  // citation carries it (the receipt line shows it), and the card shows no negative age.
+  assert.equal(byRole.backpack.provider_age_ms, -660);
+  assert.ok(!payload.render.visual.metrics.some(m => m.label === 'Book age'), 'no negative age shown as a metric');
+});
+
+// --- render v4: the owner found v3's four-column table with full URLs unreadable (2026-11-08) ----
+
+test('render v4 is a two-column table of exact figures with short units; sources and notes leave the rows', async t => {
+  const { venues } = setup(t);
+  const { visual } = (await venues.tool({ question: QUESTION }).handler({})).render;
+  assert.deepEqual(visual.grid.columns.map(c => c.key), ['measure', 'value']);
+  const rows = Object.fromEntries(visual.grid.records.map(r => [r.measure, r.value]));
+  assert.deepEqual(Object.keys(rows), ['Backpack bid', 'Backpack ask', 'Backpack midpoint', 'Backpack spread', 'Hyperliquid midpoint', 'Backpack − Hyperliquid', 'Difference']);
+  assert.equal(rows['Hyperliquid midpoint'], '75773.5 USD', 'trailing zeros trimmed, value still exact');
+  assert.match(rows.Difference, /^-?\d+(\.\d+)? bps$/);
+  assert.ok(visual.grid.records.every(r => !/https?:/.test(r.value)), 'no URLs in the table');
+  assert.match(visual.summary, /^Backpack is [\d.]+ bps (below|above) Hyperliquid's midpoint\./);
+  assert.deepEqual(visual.metrics.map(m => m.label).slice(0, 2), ['Difference', 'Backpack spread']);
+});
+
+test('render v4 shows a positive book age as a metric and on the source line', () => {
+  const snapshots = { backpack: { observed_at_ms: 1, source_url: 'https://api.backpack.exchange/api/v1/depth?symbol=BTC_USDC_PERP&limit=5', provider_time: { timestamp: 1, unit: 'microseconds' } },
+    hyperliquid: { observed_at_ms: 1, source_url: 'https://api.hyperliquid.xyz/info', provider_time: null } };
+  const calculation = { calc_id: 'venue-compare', calc_version: '2', backpack: { best_bid: '1.10', best_ask: '1.30', mid: '1.20', spread_bps: '1666.6667', book_age_ms: 73 },
+    hyperliquid: { mid: '1.00000000' }, basis: { backpack_minus_hyperliquid: '0.20', bps_of_hyperliquid: '2000.0000' }, reasons: [], flags: [] };
+  const { visual } = buildRender({ snapshots, calculation });
+  assert.deepEqual(visual.metrics.find(m => m.label === 'Book age'), { label: 'Book age', value: '73 ms', detail: 'Backpack, at receipt' });
+  assert.equal(visual.summary, "Backpack is 2000 bps above Hyperliquid's midpoint.");
+  assert.equal(visual.grid.records.find(r => r.measure === 'Hyperliquid midpoint').value, '1 USD');
+});
+
+test('render v4 states a missing comparison and every check in its finding line', () => {
+  const snapshots = { backpack: { observed_at_ms: 1, source_url: 'https://api.backpack.exchange/api/v1/depth?symbol=BTC_USDC_PERP&limit=5', provider_time: null },
+    hyperliquid: { observed_at_ms: 1, source_url: 'https://api.hyperliquid.xyz/info', provider_time: null } };
+  const calculation = { calc_id: 'venue-compare', calc_version: '2', backpack: { best_bid: null, best_ask: null, mid: null, spread_bps: null, book_age_ms: null },
+    hyperliquid: { mid: null }, basis: { backpack_minus_hyperliquid: null, bps_of_hyperliquid: null }, reasons: ['Hyperliquid reported no BTC mid'], flags: ['Backpack gave no usable book time; the book\'s age is unknown'] };
+  const { visual } = buildRender({ snapshots, calculation });
+  assert.equal(visual.summary, 'No comparison: Hyperliquid reported no BTC mid. Check: Backpack gave no usable book time; the book\'s age is unknown.');
+  assert.ok(visual.grid.records.every(r => r.value === 'Unavailable'));
+  assert.equal(visual.assumptions, 'Snapshots, not fills. USDC counted as 1 USD.', 'freshness lives on the receipt line, not the card');
+  assert.deepEqual(visual.metrics, []);
 });
 
 const PINNED = {
@@ -182,6 +223,7 @@ const PINNED = {
   render_v2: 'b632eb5ce0941d879cc9b9e0015d495be6fd727d8bb277620c72fc16287e4da7',
   calculation_v2: '040fce10d721136e5536d91ccbecfb155e1ad342a2b36782039f2e5b8bcae09c',
   render_v3: '92fbad04081fb769d33427bcbabcc6db44293ddf1f2128495aef37139a1b37cb',
+  render_v4: '18f2abf6c6846d56a51aa256085aff96c67f41a184d2e5c9b0c2af7c1dcc7aa0',
 };
 
 // --- calculation v2: findings of the 2026-11-07 independent review -----------------------

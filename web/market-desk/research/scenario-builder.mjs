@@ -9,6 +9,7 @@ export function validateScenario(input) {
     if(!Number.isFinite(b.leverage)||b.leverage<1||b.leverage>20)throw new Error('Leverage must be between 1 and 20');
     for(const key of ['take_pct','stop_pct'])if(!Number.isFinite(b[key])||b[key]<0||b[key]>100)throw new Error('Target and stop percentages must be between 0 and 100');
     const exposure=b.side==='no_trade'?0:b.allocation*b.leverage;
-    return {outcome,instrument,side:b.side,allocation:b.allocation,leverage:b.leverage,take_pct:b.take_pct,stop_pct:b.stop_pct,hypothetical_gain:exposure*b.take_pct/100,hypothetical_loss:-exposure*b.stop_pct/100};});
+    const rationale=text(b.rationale,160);
+    return {outcome,instrument,side:b.side,allocation:b.allocation,leverage:b.leverage,take_pct:b.take_pct,stop_pct:b.stop_pct,...(rationale?{rationale}:{}),hypothetical_gain:exposure*b.take_pct/100,hypothetical_loss:-exposure*b.stop_pct/100};});
   return {name,event,budget,branches,note:'User-entered what-if arithmetic; excludes fees, funding, slippage, liquidation and gaps. Targets and stops do not guarantee fills. Branches are mutually exclusive assumptions.'};
 }

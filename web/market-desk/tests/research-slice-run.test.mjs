@@ -104,8 +104,9 @@ test('events use the existing card types with their existing shapes', async t =>
   assert.equal(final.partial, false);
   assert.equal(final.spec.elements.root.type, 'VisualCard');
   assert.equal(final.spec.elements.root.props.kind, 'data_grid');
+  assert.equal(final.spec.elements.root.props.compact, true, 'the venue table reaches the client without filter, sort or paging controls');
   const difference = final.spec.elements.root.props.grid.records.find(r => r.measure === 'Difference');
-  assert.equal(difference.value, '-9.8451', 'the table shows the exact decimal');
+  assert.equal(difference.value, '-9.8451 bps', 'the table shows the exact decimal with its unit (render v4)');
   assert.equal(events.at(-1).data.committed, true);
 });
 
