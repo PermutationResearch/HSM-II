@@ -6,7 +6,7 @@
 // Versions are append-only: every edit, move or undo is a new version, so an earlier card can be reopened as it was.
 // Health (last good read, last error) is the one mutable record, kept apart. A card whose source fails renders as
 // dead with the age of its last good read and no figures; a frozen card renders the snapshot taken when it was frozen.
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -379,6 +379,44 @@ export function createResearchCards({ home, runTool, now = () => Date.now() }) {
     return { id: head.card_id, versions: db.prepare('SELECT version, reason, restored_from, created_at_ms FROM card_versions WHERE card_id=? ORDER BY version').all(head.card_id) };
   }
 
+  // A dashboard as one self-contained HTML file in <home>/published: every card rendered now, its figures inline, no
+  // scripts or remote assets, so it opens offline and can be shared as a file. A dead card says so in place.
+  async function publish(dashboard, { signal } = {}) {
+    const name = checkDashboard(dashboard);
+    if (!name) throw new Error('dashboard is required');
+    const cards = list({ dashboard: name }).cards;
+    if (!cards.length) throw new Error(`No cards on the dashboard ${name}`);
+    const rendered = [];
+    for (const c of cards) rendered.push(await render(c.id, { signal }));
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+    const num = v => (Number.isFinite(v) ? v.toLocaleString('en-US', { maximumSignificantDigits: 6 }) : '—');
+    const chart = rows => {
+      const pts = rows.filter(r => Number.isFinite(r.value));
+      if (pts.length < 2) return '';
+      const lo = Math.min(...pts.map(p => p.value)), hi = Math.max(...pts.map(p => p.value)), span = hi - lo || 1;
+      const xy = pts.map((p, i) => `${(i / (pts.length - 1) * 600).toFixed(1)},${(150 - (p.value - lo) / span * 140 - 5).toFixed(1)}`).join(' ');
+      return `<svg viewBox="0 0 600 150" role="img" aria-label="Line from ${esc(num(pts[0].value))} to ${esc(num(pts.at(-1).value))}"><polyline fill="none" stroke="#7aa2f7" stroke-width="1.6" points="${xy}"/></svg><p class="range">${esc(pts[0].label)} ${esc(num(pts[0].value))} → ${esc(pts.at(-1).label)} ${esc(num(pts.at(-1).value))} · low ${esc(num(lo))} · high ${esc(num(hi))}</p>`;
+    };
+    const body = rendered.map(p => {
+      const c = p.card, head = `<h2>${esc(c.title)}</h2><p class="meta">${esc(c.source_label)} · ${esc(c.status)}${c.observed_at ? ` · data as of ${esc(new Date(c.observed_at * 1000).toISOString().replace('T', ' ').slice(0, 16))} UTC` : ''}</p>`;
+      if (c.status === 'dead' || c.status === 'removed') return `<section class="dead">${head}<p>${esc(c.error || 'This card has no data.')}</p></section>`;
+      if (p.book) return `<section>${head}<table><tr><th>Bid</th><th>Size</th><th>Ask</th><th>Size</th></tr>${Array.from({ length: Math.min(8, Math.max(p.book.bids.length, p.book.asks.length)) }, (_, i) => { const b = p.book.bids[i], a = p.book.asks[i], cell = (l, k) => esc(num(Array.isArray(l) ? l[k] : l?.[k === 0 ? 'price' : 'size'])); return `<tr><td>${b ? cell(b, 0) : ''}</td><td>${b ? cell(b, 1) : ''}</td><td>${a ? cell(a, 0) : ''}</td><td>${a ? cell(a, 1) : ''}</td></tr>`; }).join('')}</table></section>`;
+      const grid = p.visual?.grid;
+      if (grid?.columns?.length) return `<section>${head}<table><tr>${grid.columns.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr>${(grid.records || []).slice(0, 30).map(r => `<tr>${grid.columns.map(c => `<td>${esc(typeof r[c.key] === 'number' ? num(r[c.key]) : r[c.key] ?? '—')}</td>`).join('')}</tr>`).join('')}</table>${p.visual?.assumptions ? `<p class="note">${esc(p.visual.assumptions)}</p>` : ''}</section>`;
+      const rows = p.visual?.rows || [];
+      return `<section>${head}${chart(rows)}<table><tr><th>${esc(p.visual?.x_label || 'Point')}</th><th>${esc(p.visual?.unit || 'Value')}</th></tr>${rows.slice(-8).map(r => `<tr><td>${esc(r.label)}</td><td>${esc(num(r.value))}</td></tr>`).join('')}</table>${p.visual?.assumptions ? `<p class="note">${esc(p.visual.assumptions)}</p>` : ''}</section>`;
+    }).join('\n');
+    const stamp = new Date(now()).toISOString(), html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(name)} · research dashboard</title>
+<style>:root{color-scheme:dark}body{margin:0 auto;max-width:760px;padding:24px 16px;background:#111;color:#ececec;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}h1{font-size:20px}h2{font-size:15px;margin:0}section{border-top:1px solid #2c2a2e;padding:16px 0}.meta,.range,.note{color:#aaa;font-size:12px}table{border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:12.5px}td,th{padding:2px 12px 2px 0;text-align:left}svg{width:100%;height:auto;margin-top:8px}.dead p{color:#ef7d8f}</style></head>
+<body><h1>${esc(name)}</h1><p class="meta">Published ${esc(stamp.replace('T', ' ').slice(0, 16))} UTC · ${rendered.length} cards · a snapshot: figures do not refresh in this file</p>\n${body}</body></html>\n`;
+    const dir = join(home, 'published');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, `${name.replace(/[^\p{L}\p{N}._-]+/gu, '-').toLowerCase()}-${stamp.slice(0, 10)}.html`);
+    writeFileSync(file, html, { mode: 0o600 });
+    return { kind: 'published_dashboard', dashboard: name, path: file, cards: rendered.length, dead: rendered.filter(p => p.card.status === 'dead').length, bytes: Buffer.byteLength(html), published_at: Math.floor(now() / 1000),
+      note: 'A static snapshot written in the workspace home (owner-only); it does not refresh and is not uploaded anywhere.' };
+  }
+
   const viewList = Object.entries(CARD_SOURCES).map(([id, s]) => `${id} (${s.views.join('/')})`).join('; ');
   function tools({ threadId, signal } = {}) {
     return [
@@ -391,8 +429,20 @@ export function createResearchCards({ home, runTool, now = () => Date.now() }) {
       { name: 'list_cards', description: 'List saved research cards (ids, titles, sources, views, dashboards) and the dashboards that exist. Pass dashboard to list one dashboard in order.',
         inputSchema: { type: 'object', properties: { dashboard: { type: 'string', maxLength: 60 } }, additionalProperties: false },
         handler: input => { try { return list({ dashboard: input?.dashboard, threadId }); } catch (error) { return { error: error.message }; } } },
+      { name: 'remove_card', description: 'Remove a saved card by id from its conversation or dashboard (kept as a version; update_card with undo brings it back). Only when asked.',
+        inputSchema: { type: 'object', properties: { card_id: { type: 'string' } }, required: ['card_id'], additionalProperties: false },
+        handler: input => update({ card_id: input.card_id, remove: true }, { signal }).catch(error => ({ error: `${error.message}; card unchanged` })) },
+      { name: 'move_card', description: 'Move a saved card onto a dashboard (by name, created if new) and to a position on it, or back to its conversation with dashboard null.',
+        inputSchema: { type: 'object', properties: { card_id: { type: 'string' }, dashboard: { type: ['string', 'null'], maxLength: 60 }, position: { type: 'integer', minimum: 0, maximum: 999 } }, required: ['card_id'], additionalProperties: false },
+        handler: input => update({ card_id: input.card_id, ...(Object.hasOwn(input, 'dashboard') ? { dashboard: input.dashboard } : {}), ...(Number.isInteger(input.position) ? { position: input.position } : {}) }, { signal }).catch(error => ({ error: `${error.message}; card unchanged` })) },
+      { name: 'list_dashboards', description: 'List dashboards with their card counts and each card in order.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        handler: () => { const all = list({}); return { kind: 'dashboards', dashboards: all.dashboards.map(d => ({ ...d, items: list({ dashboard: d.name }).cards.map(c => ({ id: c.id, title: c.title, source: c.source, position: c.position })) })) }; } },
+      { name: 'publish_dashboard', description: 'Publish a dashboard as one self-contained HTML snapshot file in the workspace home (cards rendered now, figures inline, no scripts, opens offline). Nothing is uploaded. Only when asked.',
+        inputSchema: { type: 'object', properties: { dashboard: { type: 'string', maxLength: 60 } }, required: ['dashboard'], additionalProperties: false },
+        handler: input => publish(input.dashboard, { signal }).catch(error => ({ error: `${error.message}; nothing published` })) },
     ];
   }
 
-  return { tools, render, create, update, list, history, close: () => db.close() };
+  return { tools, render, create, update, list, history, publish, close: () => db.close() };
 }

@@ -23,3 +23,12 @@ enforces the first, second and fifth rules.
   wrap.
 - **Footprint.** A source module stays under 20 KB. Captures (`.har`), reference dumps, study notes and Python files do
   not belong in this folder; the ones already here are listed in the test and move out at extraction.
+- **run_code is isolated by the process, not the vm.** Model-written code runs in a child Node process started with
+  `--permission` and read access to its own entry file only (`code-runner.mjs`), an empty environment, and only
+  read-only research tools reachable over IPC. The vm context is escapable; on 2026-11-08 an escaped program still got
+  `ERR_ACCESS_DENIED` for file reads and writes, spawning and workers. Node's permission model does not restrict
+  network access; the child holds no credentials. Never drop `--permission`, widen `--allow-fs-read`, or pass the
+  parent environment. Check: `node --test tests/desk-tools.test.mjs`.
+- **Watches and schedules must reach the owner.** A watch alert goes out as a macOS notification (title and value as
+  `osascript` arguments, never through a shell) and shows in the desk header; checks run only while the workspace runs,
+  and a gap is recorded, never hidden. Check: `node --test tests/watch-desk.test.mjs`.

@@ -55,6 +55,19 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
       note: 'Open interest is one side of all open positions, in coins; the USD figure uses the mark price.' };
   }
 
+  /** Every main-dex perpetual's context in one call: mark, prior-day price, funding, OI in USD, 24 h volume. */
+  async function contexts() {
+    const [meta, ctxs] = await info({ type: 'metaAndAssetCtxs' });
+    return (meta?.universe || []).map((u, i) => { const x = ctxs?.[i] || {}, mark = num(x.markPx), oi = num(x.openInterest); return { coin: u.name, mark, prev_day_price: num(x.prevDayPx), funding_hourly: num(x.funding), open_interest_usd: oi !== null && mark !== null ? oi * mark : null, volume_24h_usd: num(x.dayNtlVlm), delisted: !!u.isDelisted }; })
+      .filter(r => !r.delisted && r.mark !== null);
+  }
+  /** Predicted next funding per coin and venue (Hyperliquid, Binance, Bybit), annualized. */
+  async function predictedAll() {
+    const rows = (await info({ type: 'predictedFundings' })) || [];
+    return rows.map(([coin, venues]) => ({ coin, venues: (venues || []).map(([venue, v]) => ({ venue: { HlPerp: 'Hyperliquid', BinPerp: 'Binance', BybitPerp: 'Bybit' }[venue] ?? venue, rate: num(v?.fundingRate), interval_hours: num(v?.fundingIntervalHours) }))
+      .filter(v => v.rate !== null && v.interval_hours).map(v => ({ ...v, annualized: v.rate * (8760 / v.interval_hours) })) }));
+  }
+
   /** The top 20 levels a side, as Hyperliquid aggregates them, best first. */
   async function book({ coin } = {}) {
     const c = checkCoin(coin), b = await info({ type: 'l2Book', coin: c });
@@ -104,5 +117,5 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
     return { ...last, running: false, stopped: true };
   }
 
-  return { trades, funding, openInterest, book, feed: { start: startFeed, read: readFeed, stop: stopFeed }, close: () => { for (const f of feeds.values()) { clearInterval(f.idle); try { f.socket.close(); } catch {} } feeds.clear(); } };
+  return { trades, funding, openInterest, book, contexts, predictedAll, feed: { start: startFeed, read: readFeed, stop: stopFeed }, close: () => { for (const f of feeds.values()) { clearInterval(f.idle); try { f.socket.close(); } catch {} } feeds.clear(); } };
 }
