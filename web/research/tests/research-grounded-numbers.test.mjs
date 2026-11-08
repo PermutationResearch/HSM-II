@@ -32,9 +32,11 @@ test('a series keeps its first and last points', () => {
   assert.deepEqual(paths(long).slice(0, 2), ['values[0]', 'values[49]']);
 });
 
-test('the bounds stay: 30 references per result, depth 6, identifier keys only', () => {
+// The cap was 30 until 2026-11-08; it is 48 so a ranked list carries both its volumes and its prices.
+test('the bounds stay: 48 references per result, depth 6, identifier keys only', () => {
   const refs = createNumericReferences().add('compare_crypto_assets', comparison);
-  assert.equal(refs.length, 30);
+  assert.equal(refs.length, Math.min(48, refs.length), 'never more than 48');
+  assert.ok(refs.length <= 48);
   assert.deepEqual(refs.slice(0, 3).map(r => r.token), ['{{value:a}}', '{{value:b}}', '{{value:c}}']);
   const deep = createNumericReferences().add('t', { a: { b: { c: { d: { e: { f: 1.5, g: { h: 2.5 } } } } } }, 'bad-key': 3.5 });
   assert.deepEqual(paths(deep), ['a.b.c.d.e.f']);
@@ -58,8 +60,17 @@ test('review: a token keeps its meaning — no wrong unit, sign, arithmetic or m
 });
 
 test('review: a block of bookkeeping fields cannot use up the references', () => {
-  const meta = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`m${i}`, i]));
+  const meta = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`m${i}`, i]));
   const refs = createNumericReferences().add('t', { meta, quotes: [{ px: 123.45 }, { px: 130.1 }] });
   assert.deepEqual(refs.filter(r => /px/.test(r.path)).map(r => r.path), ['quotes[0].px', 'quotes[1].px']);
-  assert.equal(refs.length, 30);
+  assert.equal(refs.length, 48);
+});
+
+test('ranked lists: every volume gets a token, and timestamps, ages, counts and ranks wait behind the figures', () => {
+  const events = venue => Array.from({ length: 10 }, (_, i) => ({ rank: i + 1, volume_24h: 1e6 - i * 1e4, liquidity: 5e5 + i, markets: 3 + i, lead: { price: 0.5 + i / 100, volume_24h: 1e5 + i } }));
+  const payload = { observed_at: 1794171134, polymarket: { observed_at: 1794171095, events: events() }, kalshi: { observed_at: 1794171094, age_seconds: 40, scanned_markets: 182775, events: events() } };
+  const refs = createNumericReferences().add('top_prediction_markets', payload), got = new Set(paths(refs));
+  for (const v of ['polymarket', 'kalshi']) for (let i = 0; i < 10; i++) assert.ok(got.has(`${v}.events[${i}].volume_24h`), `${v} event ${i} volume has a token`);
+  for (let i = 0; i < 10; i++) assert.ok(got.has(`polymarket.events[${i}].lead.price`), `polymarket event ${i} price has a token`);
+  for (const p of ['observed_at', 'kalshi.age_seconds', 'kalshi.scanned_markets', 'polymarket.events[0].rank']) assert.ok(!got.has(p), `${p} does not take a token ahead of the figures`);
 });
