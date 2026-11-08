@@ -94,7 +94,7 @@ async function turn({ question = 'How wide is the Backpack BTC book?', replies }
 test('turn: an answer with a spelled-out number is not shown as fact', async () => {
   const { answer } = await turn({ replies: [callTool('get_backpack_depth'), { content: 'The spread is forty percent wider than usual.' }] });
   assert.doesNotMatch(answer, /forty/);
-  assert.match(answer, /could not verify/);
+  assert.match(answer, /statement was removed: its figures could not be verified/, 'the claim is removed and said so (brief §14)');
 });
 
 test('turn: html_render with an invented figure is refused, and with measured figures it is shown', async () => {

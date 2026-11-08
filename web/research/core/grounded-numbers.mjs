@@ -59,5 +59,9 @@ export function createNumericReferences() {
     if(invalid||result.includes('{{'))return null;
     return result;
   }
-  return {add,resolve};
+  /** Every reference issued this turn, for a claim check or a compact repair context. */
+  const list=()=>[...values].map(([token,{value,tool,path}])=>({token,value,tool,path}));
+  /** Resolve the tokens it knows and drop unknown ones, with no misuse check: only for text already marked unverified. */
+  const resolveLoose=text=>text.replace(/\{\{value:[a-z]+\}\}/g,token=>{const item=values.get(token);return item?`${item.value} (${item.tool}: ${item.path})`:'';}).replace(/\{\{[^{}]*\}\}/g,'');
+  return {add,resolve,list,resolveLoose};
 }

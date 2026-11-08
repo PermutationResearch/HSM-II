@@ -41,6 +41,7 @@ export function classifyTurn(t) {
   if (errors.length) return { pass: false, failure: 'tool_error' };
   if (!data.length) return { pass: null, failure: null };
   if (t.outcome === 'unverified') return { pass: false, failure: 'unverified' };
+  if (t.outcome === 'partial') return { pass: false, failure: 'unverified' }; // some claims shipped marked unverified
   return { pass: true, failure: null };
 }
 

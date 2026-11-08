@@ -1,0 +1,87 @@
+// Claim-level grounding (2026-11-08, brief §14). A draft is never rejected whole: each sentence is a claim set, checked
+// mechanically against the turn's references. A typed figure that matches exactly one tool value at its shown precision
+// becomes that value's reference, with no model call. Each sentence still failing gets one local repair, in parallel,
+// against a compact context: the sentence and the references, nothing else. A sentence that still fails ships with its
+// figures removed and marked: an unverified number is never shown as evidence, and the reader sees the limitation
+// instead of waiting on a second rewrite of the whole answer.
+import { hasNumericClaim, numeralsIn } from './numeric-grounding.mjs';
+
+export const UNVERIFIED_MARK = '(unverified figure)';
+export const REMOVED_NOTE = '(A statement was removed: its figures could not be verified against the tool results.)';
+/** An answer that shipped with a claim removed or marked. */
+export const PARTIAL_ANSWER = /\(unverified figure\)|\(A statement was removed: its figures could not be verified/;
+export const REPAIR_PROMPT = 'Rewrite one sentence of a research answer so every number in it is a numeric_references token copied verbatim from the list (like {{value:c}}). Keep its meaning, units and caveats; never type digits or spelled numbers, and do no arithmetic. If no token fits a number, describe it without the number. Reply with the rewritten sentence only.';
+
+// Lines stay lines; inside a line, a sentence ends at . ! or ? followed by a space and a capital, backtick, bold or link.
+const SENTENCE_END = /(?<=[.!?])(\s+)(?=[A-Z`*[(])/;
+const segmentsOf = text => text.split(/(\n+)/).flatMap(part => /^\n+$/.test(part) ? [part] : part.split(SENTENCE_END));
+const isGap = s => !s || /^\s+$/.test(s);
+
+/** The reference a typed figure stands for: exactly one reference matches at its shown precision, else null. */
+function referenceFor(figure, references) {
+  if (figure.percent) return null;
+  const target = figure.value * figure.scale, tolerance = 0.5 * 10 ** -figure.decimals * figure.scale * (1 + 1e-9);
+  const matches = references.filter(r => Math.abs(r.value - target) <= tolerance || (!figure.signed && Math.abs(-r.value - target) <= tolerance));
+  return matches.length === 1 ? matches[0] : null; // two fields with the same value are two meanings: repair decides
+}
+
+const allowed = (figure, allow) => allow?.some(a => a.num.replace(/,/g, '') === String(figure.value) || a.num === figure.text.replace(/^\$/, ''));
+const typedFigures = (text, allow) => numeralsIn(text).filter(f => !allowed(f, allow) && !(f.scale === 1 && !f.percent && !f.unit && f.decimals === 0 && Math.abs(f.value) <= 10));
+const verified = (text, refs, allow) => !hasNumericClaim(text, { allow }) && refs.resolve(text) !== null;
+
+/** Swap each typed figure that matches exactly one reference for its token ("$" kept outside the token). */
+function mechanical(text, list, allow) {
+  let out = text, swapped = 0;
+  for (const figure of typedFigures(text, allow)) {
+    const ref = referenceFor(figure, list);
+    if (!ref || !out.includes(figure.text)) continue;
+    out = out.replace(figure.text, `${figure.text.startsWith('$') ? '$' : ''}${ref.token}`);
+    swapped++;
+  }
+  return { text: out, swapped };
+}
+
+/** Remove the figures that could not be checked and say so; a sentence still stating a number (spelled, or with a
+ * misused reference) is removed whole. Tokens that are fine resolve. */
+function degrade(text, refs, allow) {
+  let out = text;
+  for (const figure of typedFigures(text, allow)) out = out.replace(figure.text, UNVERIFIED_MARK);
+  const trailing = text.match(/\s+$/)?.[0] ?? '';
+  if (hasNumericClaim(out.replaceAll(UNVERIFIED_MARK, ' '), { allow }) || refs.resolve(out.replaceAll(UNVERIFIED_MARK, ' ')) === null) return REMOVED_NOTE + trailing;
+  return refs.resolve(out);
+}
+
+/**
+ * Check a draft claim by claim. `refs` is the turn's createNumericReferences(); `repair(prompt)` returns one rewritten
+ * sentence (or null); it is called at most once per failing sentence, all in parallel, within `deadlineMs`.
+ */
+export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 12_000, signal = null, now = () => Date.now() }) {
+  const started = now(), stats = { sentences: 0, failing: 0, mechanical: 0, repaired: 0, unverified: 0, repair_ms: 0 };
+  if (verified(draft, refs, allow)) return { text: refs.resolve(draft), stats: { ...stats, check_ms: now() - started } };
+  const list = refs.list(), segments = segmentsOf(draft), out = [...segments], pending = [];
+  segments.forEach((segment, i) => {
+    if (isGap(segment)) return;
+    stats.sentences++;
+    if (verified(segment, refs, allow)) { out[i] = refs.resolve(segment); return; }
+    stats.failing++;
+    const fixed = mechanical(segment, list, allow);
+    if (fixed.swapped && verified(fixed.text, refs, allow)) { stats.mechanical++; out[i] = refs.resolve(fixed.text); return; }
+    pending.push({ i, text: fixed.text });
+  });
+  if (pending.length && repair) {
+    const repairStarted = now(), table = list.slice(0, 160).map(r => `${r.token} = ${r.value} (${r.tool}: ${r.path})`).join('\n');
+    let timer;
+    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve('deadline'), deadlineMs); timer.unref?.(); });
+    const attempts = Promise.all(pending.map(p => Promise.resolve().then(() => repair(`${REPAIR_PROMPT}\n\nReferences:\n${table}\n\nSentence:\n${p.text}`)).catch(() => null)));
+    const result = await Promise.race([attempts, deadline]);
+    clearTimeout(timer);
+    stats.repair_ms = now() - repairStarted;
+    if (Array.isArray(result)) result.forEach((reply, k) => {
+      const text = typeof reply === 'string' ? reply.trim() : '';
+      if (text && verified(text, refs, allow)) { const p = pending[k]; out[p.i] = refs.resolve(text) + (/\s$/.test(segments[p.i]) ? segments[p.i].match(/\s+$/)[0] : ''); p.done = true; stats.repaired++; }
+    });
+  }
+  signal?.throwIfAborted?.();
+  for (const p of pending) if (!p.done) { out[p.i] = degrade(p.text, refs, allow); stats.unverified++; }
+  return { text: out.join(''), stats: { ...stats, check_ms: now() - started } };
+}

@@ -10,6 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { selectPlaybook } from '../core/playbooks.mjs';
 
 export const UNVERIFIED = /^I could not verify the model/;
+/** A claim the check could not ground ships marked; such a turn is partial, not answered (core/claim-check.mjs). */
+export const PARTIAL = /\(unverified figure\)|\(A statement was removed: its figures could not be verified/;
 const THREAD = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.sqlite$/i;
 
 /** Forward-gradable references a tool result carries: a frozen hypothesis id, flow trigger keys. */
@@ -26,17 +28,21 @@ export function createTurnTraces({ home, now = () => Date.now() }) {
   chmodSync(path, 0o600);
   db.exec(`CREATE TABLE IF NOT EXISTS turn_traces (id TEXT PRIMARY KEY, thread_id TEXT, question TEXT NOT NULL, provider TEXT, started_at INTEGER NOT NULL, finished_at INTEGER,
     playbook TEXT, groups TEXT NOT NULL, tools TEXT NOT NULL, refs TEXT NOT NULL, policy TEXT NOT NULL, outcome TEXT, answer_chars INTEGER, error TEXT)`);
+  // Phase timings in ms (gate, model, fetch, check, repair), added 2026-11-08 (brief §14); older stores gain the column.
+  if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'phases')) db.exec('ALTER TABLE turn_traces ADD COLUMN phases TEXT');
   const sec = () => Math.floor(now() / 1000);
 
   /** Start recording one turn; feed it the turn's events, then end it with the answer or the error. */
   function begin({ threadId = null, question, provider = null, policy = {} }) {
-    const t = { id: randomUUID(), playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy } };
+    const t = { id: randomUUID(), playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {} };
     db.prepare("INSERT INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy));
     return {
       id: t.id,
       observe(e) {
         if (!e || typeof e !== 'object') return;
-        if (e.type === 'playbook') t.playbook = e.id;
+        if (e.type === 'phase' && e.name && Number.isFinite(e.ms)) { t.phases[e.name] = (t.phases[e.name] ?? 0) + e.ms; if (Number.isFinite(e.repair_ms) && e.repair_ms > 0) t.phases.repair = (t.phases.repair ?? 0) + e.repair_ms; }
+        else if (e.type === 'tool_timing' && Number.isFinite(e.data?.duration)) t.phases.fetch = (t.phases.fetch ?? 0) + e.data.duration;
+        else if (e.type === 'playbook') t.playbook = e.id;
         else if (e.type === 'policy' && e.versions) t.policy = { ...e.versions };
         else if (e.type === 'route') for (const g of e.groups ?? []) t.groups.add(g);
         else if (e.type === 'tool_progress' && e.status === 'running' && e.tool) t.tools.push({ name: e.tool, error: false });
@@ -44,15 +50,15 @@ export function createTurnTraces({ home, now = () => Date.now() }) {
         else if (e.type === 'evidence' && e.data && e.name) { if (e.data.error) { const last = t.tools.findLast(x => x.name === e.name); if (last) { last.error = true; last.error_text = String(e.data.error).slice(0, 160); } } t.refs.push(...refsOf(e.name, e.data)); }
       },
       end({ answer = null, error = null, outcome: given = null } = {}) {
-        const outcome = given ?? (error ? 'error' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : 'answered');
-        db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=? WHERE id=?')
-          .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, t.id);
+        const outcome = given ?? (error ? 'error' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : PARTIAL.test(String(answer ?? '')) ? 'partial' : 'answered');
+        db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=?, phases=? WHERE id=?')
+          .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, JSON.stringify(Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, Math.round(v)]))), t.id);
         return outcome;
       },
     };
   }
 
-  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted' });
+  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', phases: r.phases ? JSON.parse(r.phases) : null });
 
   /** Turns saved before tracing, from the conversation stores: question, tools, outcome; playbook inferred. */
   function historical(chatsDir = join(home, 'research-chats')) {
