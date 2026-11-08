@@ -130,7 +130,7 @@ test('the gate: no run without the owner-acknowledged critic; promote only on a 
     if (question === 'liquidations?') return { tool: not.includes('FIX') ? 'get_liquidations' : 'get_trades' };
     return { tool: 'get_funding' };
   };
-  const golden = [{ id: 'liq', question: 'liquidations?', tools: ['get_liquidations'] }, { id: 'fund', question: 'funding?', tools: ['get_funding'] }];
+  const golden = [{ id: 'liq', question: 'liquidations?', tools: ['get_liquidations'] }, { id: 'fund-case', question: 'funding?', tools: ['get_funding'] }];
   const loop = createPolicyLoop({ store, critic, traces, routeCase, goldenCases: golden, now: () => T0 * 1000, modelCall: async () => null });
   const c1 = store.propose({ artifact: 'map:perps', changes: { not: 'candles (markets) FIX' } });
   assert.equal((await loop.gate({ id: c1.id })).decision, 'not_run', 'no acknowledgment, no gate');
@@ -173,7 +173,7 @@ test('advice moves at the market\'s cadence: no gate before 20 forward grades, n
   critic.acknowledge();
   let graded = 5;
   const tr = traces.begin({ question: 'Freeze a hypothesis on BTC' }); tr.observe({ type: 'playbook', id: 'recall' }); tr.observe({ type: 'tool_progress', tool: 'freeze_hypothesis', status: 'running' }); tr.observe({ type: 'evidence', name: 'flow_screen', data: { crossings: [{ trigger: 'flow-v1:x:5m' }] } }); tr.end({ answer: 'ok' });
-  const loop = createPolicyLoop({ store, critic, traces, routeCase: async () => ({ tool: 'recall_runs' }), goldenCases: [{ id: 'r', question: 'q', tools: ['recall_runs'] }], now: () => clock, modelCall: async () => null,
+  const loop = createPolicyLoop({ store, critic, traces, routeCase: async () => ({ tool: 'recall_runs' }), goldenCases: [{ id: 'r1', question: 'q', tools: ['recall_runs'] }], now: () => clock, modelCall: async () => null,
     forward: { triggerRecord: () => ({ graded, hit: Math.floor(graded / 2) }) } });
   const c = store.propose({ artifact: 'playbook:recall', changes: { answer: ['Lead with what was decided and when, then what changed since.'] } });
   assert.equal(c.cadence, 'market');
@@ -194,12 +194,13 @@ test('advice moves at the market\'s cadence: no gate before 20 forward grades, n
 test('a proposal changes only the fields the cadence allows; too few failures is nothing to learn from', async t => {
   const home = temp(t), store = createPolicyStore({ home, now: () => T0 * 1000 });
   t.after(() => store.close());
-  const asked = [];
-  const loop = createPolicyLoop({ store, critic: { check: () => ({ ok: true, sha256: 's' }) }, traces: { list: () => [] }, routeCase: async () => ({}), goldenCases: [], modelCall: async input => { asked.push(input); return { content: '{"changes":{"groups":["desk"],"steps":["Try a new first step here."]},"rationale":"failing recall turns loaded nothing"}' }; } });
+  const asked = [], replies = ['{"operator":"update","changes":{"groups":["desk"],"steps":["Try a new first step here."]},"rationale":"failing recall turns loaded nothing"}', '{"operator":"add_condition","changes":{"groups":["desk"]},"rationale":"failing recall turns loaded nothing"}'];
+  const loop = createPolicyLoop({ store, critic: { check: () => ({ ok: true, sha256: 's' }) }, traces: { list: () => [] }, routeCase: async () => ({}), goldenCases: [], modelCall: async input => { asked.push(input); return { content: replies[Math.min(asked.length - 1, 1)] }; } });
   const packet = { artifact: 'playbook:recall', passes: [{ id: 'p', question: 'q', tools: ['recall_runs'] }], failures: ['a', 'b', 'c'].map(id => ({ id, question: id, tools: [], failure: 'unverified' })), by_failure: { unverified: 3 } };
   const r = await loop.propose({ artifact: 'playbook:recall', packet });
   assert.deepEqual(r.candidate.body.groups, ['desk']);
-  assert.deepEqual(r.candidate.body.steps, baseline('playbook:recall').steps, 'advisory steps are dropped without forward grades');
+  assert.deepEqual(r.candidate.body.steps, baseline('playbook:recall').steps, 'advisory steps cannot change without forward grades');
+  assert.match(asked[1].messages.at(-1).content, /failed validation: only these fields may change: groups \(not steps\)/, 'the invalid extraction was sent back with its error, not trimmed silently');
   assert.equal(r.candidate.cadence, 'eval');
   assert.match(asked[0].messages[0].content, /only these fields: groups\./);
   assert.match(asked[0].messages[1].content, /FAILED: "a"/);

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createResearchContextFiles} from '../core/research-context-files.mjs';
+import {createResearchContextFiles} from '../research/research-context-files.mjs';
 
 test('read-only paths project only the current chat and current monitor summaries',()=>{
  const memory={log:[{i:0,kind:'user',date:'2026-01-01',text:'private question'},{i:1,kind:'tool',date:'2026-01-01',text:JSON.stringify({name:'search_polymarket',payload:{secret:'raw payload'}})},{i:2,kind:'tool',date:'2026-01-02',text:'invalid'}]};

@@ -8,6 +8,10 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { typedCall, jsonIn } from './typed-call.mjs';
+
+// No provenance, no entry: a turn that left no evidence handle leaves no episode.
+const FIGURE = /[$€£]\s?\d|\d+(\.\d+)?\s?(%|bps?|k\b|m\b|bn\b)|\d+\.\d{2,}/i;
 
 const ARG_KEYS = ['symbol', 'asset', 'coin', 'ticker', 'product', 'underlying', 'pair', 'base'];
 const QUOTES = /(USDT|USDC|FDUSD|BUSD|USD|PERP|_USDC_PERP|-USD|-USDC|\/USD)$/;
@@ -42,20 +46,25 @@ export function createEpisodes({ home, now = () => Date.now() }) {
   async function reflect({ question, tools, outcome, answer, modelCall }) {
     const plain = { happened: `Asked "${question.slice(0, 140)}"; ran ${tools.join(', ') || 'no tools'}; ${outcome}.`, why: null, next: null, by: 'record' };
     if (!modelCall) return plain;
-    try {
-      const reply = await modelCall({ tools: [], messages: [
+    const clean = s => (typeof s === 'string' && s.trim() ? s.replace(/\s+/g, ' ').trim().slice(0, 240) : null);
+    const r = await typedCall({ modelCall, retries: 1, parse: text => {
+      const j = jsonIn(text);
+      if (j.error) return { ok: false, error: j.error };
+      const v = j.value;
+      if (!clean(v?.happened) || clean(v.happened).length < 10) return { ok: false, error: 'happened must be a sentence' };
+      const bad = ['happened', 'why', 'next'].find(k => FIGURE.test(String(v[k] ?? '')));
+      if (bad) return { ok: false, error: `${bad} contains a figure; write none, the evidence handles carry them` };
+      return { ok: true, value: { happened: clean(v.happened), why: clean(v.why), next: clean(v.next), by: 'model' } };
+    }, messages: [
         { role: 'system', content: 'Write a structured reflection on one finished research turn about an asset, for the next conversation about the same asset. Reply with JSON only: {"happened":"what was asked and found, one sentence","why":"why it came out this way (data, sources, method), one sentence","next":"what to try or check next time, one sentence"}. Write no figures or prices: the evidence handles carry them.' },
-        { role: 'user', content: `Question: ${question.slice(0, 400)}\nTools: ${tools.join(', ') || 'none'}\nOutcome: ${outcome}\nAnswer (start): ${String(answer ?? '').slice(0, 600)}` }] }, { effort: 'low' });
-      const v = JSON.parse(/\{[\s\S]*\}/.exec(String(reply?.content ?? ''))?.[0] ?? 'null');
-      const clean = s => (typeof s === 'string' && s.trim() ? s.replace(/\s+/g, ' ').trim().slice(0, 240) : null);
-      return clean(v?.happened) ? { happened: clean(v.happened), why: clean(v.why), next: clean(v.next), by: 'model' } : plain;
-    } catch { return plain; }
+        { role: 'user', content: `Question: ${question.slice(0, 400)}\nTools: ${tools.join(', ') || 'none'}\nOutcome: ${outcome}\nAnswer (start): ${String(answer ?? '').slice(0, 600)}` }] });
+    return r.ok ? r.value : plain;
   }
 
   /** One episode per asset the turn touched. */
   async function record({ threadId = null, question, calls = [], outcome, answer, handles = [], modelCall = null }) {
     const entities = entitiesOfCalls(calls);
-    if (!entities.length) return [];
+    if (!entities.length || !handles.length) return [];
     const tools = [...new Set(calls.map(c => c.name))], r = await reflect({ question, tools, outcome, answer, modelCall }), at = sec();
     return entities.map(entity => {
       const id = randomUUID();

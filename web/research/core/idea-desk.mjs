@@ -99,6 +99,7 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
     if (!t || t.length > 160) throw new Error('title must be 1–160 characters');
     if (th.length < 10 || th.length > 1200) throw new Error('thesis must be 10–1200 characters');
     const ev = Array.isArray(evidence) ? evidence.slice(0, 8) : [], trig = trigger ?? ev.find(e => typeof e?.trigger === 'string')?.trigger ?? null;
+    if (!ev.length && !trig && !hypothesis_id) throw new Error('no provenance, no entry: attach the evidence the idea rests on (a result, a trigger or a frozen hypothesis)');
     const open = db.prepare("SELECT * FROM ideas WHERE status='open'").all().map(parse);
     const dup = open.find(i => normTitle(i.title) === normTitle(t) || (trig && i.trigger === trig) || (hypothesis_id && i.hypothesis_id === hypothesis_id));
     if (dup) return { kind: 'idea', duplicate_of: dup.id, idea: dup, note: 'Already on the book (same title, trigger or hypothesis); nothing saved. Add to it instead of a second card.' };

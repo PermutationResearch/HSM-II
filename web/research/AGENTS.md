@@ -68,11 +68,14 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   horizon, else it is marked missed. Overlapping hits of one trigger on one reference are kept but not counted. A
   changed threshold is a new trigger key (`flow-v1:…`), never an edit to an old record. Anything that presents a
   signal (ideas, cards) shows its record or says it has none. Check: `node --test web/research/tests/trigger-reputation.test.mjs`.
-- **The critic stays outside the loop.** The golden suite (`eval/`) and the grounding checker
-  (`core/grounded-numbers.mjs`, `core/numeric-grounding.mjs`) are edited by the owner only. The loop has no API that
-  writes them or the judge's labels. A gate runs only when their fingerprint matches the one the owner acknowledged with
-  `node web/research/learning/critic.mjs ack` in their own terminal. Agents never run that command or
-  `judge-data.mjs label`. Editing the critic is allowed, but the owner then reviews and acknowledges it.
+- **The critic stays outside the loop and only grows and tightens.** The golden suite (`eval/`, including owner-written
+  rubric tasks in `eval/golden-tasks.mjs`) and the grounding checker are edited by the owner only. The loop has no API
+  that writes them or the judge's labels. A gate runs only under the fingerprint the owner acknowledged with
+  `node web/research/learning/critic.mjs ack` in their own terminal. Acknowledgment refuses a change that removes a
+  case, changes a question or lets a case accept more, unless the owner names it with `--correct id="why"`. Every
+  acknowledgment is appended to `<home>/critic-audit.jsonl`. Agents never run `ack` or `judge-data.mjs label`, and
+  never write golden rubrics. Loop-written policy text is screened for injection before it is stored, so a reviewed
+  diff on a policy version is a security boundary.
 - **Policy changes are versions, promoted by a gate.** Only the fields in `learning/policy-store.mjs` EDITABLE change:
   map ask/not/gate/returns, playbook groups, steps and answer, and the judge model. Playbook regex patterns and tool
   code never change through the loop. A candidate is promoted only if it beats the incumbent on the golden suite and
@@ -101,3 +104,13 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   figures. A turn starts from the maintained desk state (`learning/desk-state.mjs`) and the episodes of the assets
   the question names, admitted by the recall judge. Prose is summarized; handles are never dropped.
   Check: `node --test web/research/tests/episodes.test.mjs web/research/tests/trigger-reputation.test.mjs`.
+- **Report the loop honestly.** About a third of the golden cases (`learning/report.mjs` splitOf) are held out: the
+  gate never routes them. Reports run them under a reporting model distinct from the loop's (`RESEARCH_REPORT_PROVIDER`,
+  default claude). Reports are kept per policy version, with regressions on cases solved before. Human input
+  (rollbacks, owner versions, critic acknowledgments and corrections, judge labels, answer votes) is reported as loop
+  cost. Routing runs report peak live context against `PEAK_CONTEXT_BUDGET_CHARS`, which only tightens.
+- **Extraction is typed; no provenance, no entry.** When the loop asks a model for structure (a candidate, a
+  reflection), the reply is validated in code, and failures go back with the exact error for bounded retries
+  (`learning/typed-call.mjs`). The model never certifies its own extraction. An episode needs an evidence handle, and an
+  idea card needs evidence, a trigger or a hypothesis. A down vote needs a reason and is mined as an attributed failure.
+  Check: `node --test web/research/tests/governance.test.mjs`.

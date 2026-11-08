@@ -43,8 +43,8 @@ export function createTurnTraces({ home, now = () => Date.now() }) {
         else if (e.type === 'tool_progress' && ['error', 'failed'].includes(e.status) && e.tool) { const last = t.tools.findLast(x => x.name === e.tool); if (last) last.error = true; else t.tools.push({ name: e.tool, error: true }); }
         else if (e.type === 'evidence' && e.data && e.name) { if (e.data.error) { const last = t.tools.findLast(x => x.name === e.name); if (last) { last.error = true; last.error_text = String(e.data.error).slice(0, 160); } } t.refs.push(...refsOf(e.name, e.data)); }
       },
-      end({ answer = null, error = null } = {}) {
-        const outcome = error ? 'error' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : 'answered';
+      end({ answer = null, error = null, outcome: given = null } = {}) {
+        const outcome = given ?? (error ? 'error' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : 'answered');
         db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=? WHERE id=?')
           .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, t.id);
         return outcome;
@@ -78,5 +78,6 @@ export function createTurnTraces({ home, now = () => Date.now() }) {
     const traced = db.prepare('SELECT * FROM turn_traces ORDER BY started_at DESC LIMIT ?').all(limit).map(parse), seen = new Set(traced.map(t => `${t.thread_id}\u0000${t.question}`));
     return [...traced, ...historical(chatsDir).filter(t => !seen.has(`${t.thread_id}\u0000${t.question}`))].slice(0, limit);
   }
-  return { begin, list, historical, close: () => db.close() };
+  const get = id => { const r = db.prepare('SELECT * FROM turn_traces WHERE id=?').get(id); return r ? parse(r) : null; };
+  return { begin, list, get, historical, close: () => db.close() };
 }

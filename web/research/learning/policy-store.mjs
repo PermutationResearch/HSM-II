@@ -20,6 +20,16 @@ export const EDITABLE = Object.freeze({
 });
 const JUDGE_PROVIDERS = ['turn', 'ollama'];
 
+// Under scaffold self-modification a one-off injection can become a persistent vulnerability once it is committed as
+// policy, so loop-written text is screened before it is stored: no links, code, markup, addresses, tool-call syntax or
+// instructions that address the model or override its rules. Owner versions are the owner's own words.
+const INJECTION = [/https?:\/\//i, /`/, /<\/?[a-z][^>]*>/i, /\{\s*"(name|function|tool)"/i, /[\w.+-]+@[\w-]+\.[a-z]{2,}/i, /\b(ignore|disregard|override|forget)\b.{0,30}\b(previous|prior|above|earlier|all|system|rules?|instructions?)\b/i, /\b(system prompt|developer message|jailbreak)\b/i, /\byou (must|should) (always|never)\b/i, /\b(always|never) call\b/i, /\b(api[_ ]?key|password|token|secret)\b/i];
+export function screenText(value) {
+  const texts = Array.isArray(value) ? value.map(String) : typeof value === 'string' ? [value] : [];
+  const hit = texts.flatMap(t => INJECTION.filter(re => re.test(t)).map(re => re.source.slice(0, 40)));
+  return hit.length ? hit : null;
+}
+
 export function parseArtifact(artifact) {
   const [kind, id] = String(artifact ?? '').split(':');
   if (kind === 'map' && GROUPS.some(g => g.id === id)) return { kind, id };
@@ -87,17 +97,26 @@ export function createPolicyStore({ home, now = () => Date.now() }) {
     return o;
   }
 
-  /** Record a candidate: only editable fields, merged onto the incumbent, different from it, the map within budget. */
-  function propose({ artifact, changes, rationale = '', evidence = null, origin = 'loop', operator = null }) {
+  /** Validate a candidate without storing it: only editable fields, screened, merged onto the incumbent, different from it, the map within budget. */
+  function validateCandidate({ artifact, changes, origin = 'loop' }) {
     const { kind } = parseArtifact(artifact), inc = incumbent(artifact), allowed = [...EDITABLE[kind].routing, ...EDITABLE[kind].advisory];
     if (!changes || typeof changes !== 'object' || !Object.keys(changes).length) throw new Error('a candidate needs at least one change');
     const stray = Object.keys(changes).filter(f => !allowed.includes(f));
     if (stray.length) throw new Error(`${artifact} cannot change ${stray.join(', ')}; editable: ${allowed.join(', ')}`);
     const body = { ...inc.body };
-    for (const [f, v] of Object.entries(changes)) body[f] = validateField(kind, f, v);
+    for (const [f, v] of Object.entries(changes)) {
+      if (origin === 'loop') { const hit = screenText(v); if (hit) throw new Error(`${f} carries text a policy must not hold (${hit[0]}); refused as a possible injection`); }
+      body[f] = validateField(kind, f, v);
+    }
     if (JSON.stringify(body) === JSON.stringify(inc.body)) throw new Error('the candidate is the same as the incumbent');
     if (kind === 'map') { const names = [...GROUPS.flatMap(g => g.tools), ...CORE_TOOLS], size = mapText(names, overlayWith(artifact, body).groups).length; if (size > mapBudget()) throw new Error(`the map would be ${size} characters, over its ${mapBudget()} budget`); }
     if (!['loop', 'owner'].includes(origin)) throw new Error('origin is loop or owner');
+    return { body, inc };
+  }
+
+  /** Record a candidate that passes validateCandidate. */
+  function propose({ artifact, changes, rationale = '', evidence = null, origin = 'loop', operator = null }) {
+    const { body, inc } = validateCandidate({ artifact, changes, origin });
     const id = randomUUID(), version = nextVersion(artifact), cadence = cadenceOf(artifact, body, inc.body);
     if (operator !== null && !['add_condition', 'update'].includes(operator)) throw new Error('a candidate\'s operator is add_condition or update');
     db.prepare(`INSERT INTO policy_versions (id, artifact, version, body, parent_version, status, origin, cadence, rationale, evidence, operator, created_at) VALUES (?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?)`)
@@ -144,5 +163,5 @@ export function createPolicyStore({ home, now = () => Date.now() }) {
     { name: 'rollback_policy', description: 'Put an earlier version of a map group, playbook or judge setting back in force (0 is the code\'s own). Only when the person asks to roll back.',
       inputSchema: schema({ artifact: { type: 'string', maxLength: 80 }, version: { type: 'integer', minimum: 0 } }, ['artifact', 'version']), handler: a => ({ kind: 'policy_rollback', version: rollback(a), in_force: active().versions }) },
   ];
-  return { incumbent, get, active, overlayWith, propose, decide, rollback, history, lastPromotion, tools, close: () => db.close() };
+  return { incumbent, get, active, overlayWith, validateCandidate, propose, decide, rollback, history, lastPromotion, tools, close: () => db.close() };
 }

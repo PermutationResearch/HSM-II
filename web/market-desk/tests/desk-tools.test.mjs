@@ -38,7 +38,7 @@ test('a saved idea is tracked from an entry price and its decay check reads the 
   let px = 100;
   const ideas = createIdeaDesk({ home, now: () => NOW, research: { list: () => ({ hypotheses: [] }) }, price: async () => px, scanners: {} });
   t.after(() => ideas.close());
-  const { idea } = ideas.ideaCard({ title: 'SOL down after unlock', thesis: 'Supply overhang into the unlock should weigh on price.', invalidation: 'Price holds above entry a week after.' });
+  const { idea } = ideas.ideaCard({ title: 'SOL down after unlock', thesis: 'Supply overhang into the unlock should weigh on price.', invalidation: 'Price holds above entry a week after.', evidence: [{ tool: 'get_series', evidence_id: 'ev_0000000000000001' }] });
   await ideas.trackIdea({ id: idea.id, asset: 'SOL', direction: 'down' });
   px = 90;
   const d = await ideas.decayCheck({ id: idea.id });

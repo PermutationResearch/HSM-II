@@ -15,6 +15,8 @@
 import { EDITABLE, parseArtifact } from './policy-store.mjs';
 import { groupById, groupOf } from '../core/tool-map.mjs';
 import { PLAYBOOKS } from '../core/playbooks.mjs';
+import { typedCall, jsonIn } from './typed-call.mjs';
+import { splitOf } from './report.mjs';
 
 export const OPERATORS = Object.freeze(['none', 'reinforce', 'add_condition', 'update']);
 
@@ -34,6 +36,7 @@ export const EXTERNAL_ERROR = /HTTP (5\d\d|429|451)|timed? ?out|ETIMEDOUT|ECONNR
 export function classifyTurn(t) {
   const data = t.tools.filter(x => !DESK_ONLY.has(x.name)), errors = t.tools.filter(x => x.error);
   if (t.outcome === 'error' || t.outcome === 'interrupted') return { pass: false, failure: t.outcome };
+  if (t.feedback?.vote === 'down') return { pass: false, failure: 'downvoted', reason: t.feedback.reason };
   if (errors.length && errors.every(x => EXTERNAL_ERROR.test(x.error_text ?? ''))) return { pass: null, failure: null, attribution: 'external' };
   if (errors.length) return { pass: false, failure: 'tool_error' };
   if (!data.length) return { pass: null, failure: null };
@@ -58,7 +61,7 @@ export function mine(turns) {
     for (const a of exercised(t)) {
       if (!by.has(a)) by.set(a, { artifact: a, passes: [], failures: [], by_failure: {}, external: 0 });
       const p = by.get(a), row = { id: t.id, question: t.question.slice(0, 300), tools: t.tools.map(x => x.name + (x.error ? ' (failed)' : '')), version: t.policy?.[a] ?? 0 };
-      if (c.pass) p.passes.push(row); else { p.failures.push({ ...row, failure: c.failure }); p.by_failure[c.failure] = (p.by_failure[c.failure] ?? 0) + 1; }
+      if (c.pass) p.passes.push(row); else { p.failures.push({ ...row, failure: c.failure, ...(c.reason ? { reason: c.reason } : {}) }); p.by_failure[c.failure] = (p.by_failure[c.failure] ?? 0) + 1; }
     }
   }
   return [...by.values()].filter(p => p.passes.length + p.failures.length).map(p => ({ ...p, turns: p.passes.length + p.failures.length, failure_rate: Math.round(p.failures.length / (p.passes.length + p.failures.length) * 1000) / 1000 }))
@@ -79,7 +82,7 @@ export async function forwardRecord(artifact, turns, { gradeHypothesis = async (
 }
 
 function packetText(packet, max = 12) {
-  const rows = (l, label) => l.slice(0, max).map(r => `- ${label}: "${r.question}" → ${r.tools.join(', ') || 'no tools'}${r.failure ? ` [${r.failure}]` : ''}`).join('\n');
+  const rows = (l, label) => l.slice(0, max).map(r => `- ${label}: "${r.question}" → ${r.tools.join(', ') || 'no tools'}${r.failure ? ` [${r.failure}${r.reason ? `: ${r.reason}` : ''}]` : ''}`).join('\n');
   return `${packet.passes.length} passing and ${packet.failures.length} failing turns (${Object.entries(packet.by_failure).map(([k, v]) => `${v} ${k}`).join(', ') || 'none'}).\n${rows(packet.failures, 'FAILED')}\n${rows(packet.passes, 'passed')}`;
 }
 
@@ -93,12 +96,22 @@ export function createPolicyLoop({ store, critic, traces, modelCall, routeCase, 
     const fields = advisory ? [...EDITABLE[kind].routing, ...EDITABLE[kind].advisory] : EDITABLE[kind].routing;
     if (!fields.length) return { artifact, skipped: 'nothing editable at this cadence' };
     const context = kind === 'map' ? `Tool-map group ${id} (${groupById(id).title}); its tools: ${groupById(id).tools.join(', ')}.` : kind === 'playbook' ? `Playbook ${id} (${PLAYBOOKS.find(p => p.id === id).title}).` : 'Recall judge setting.';
-    const reply = await modelCall({ tools: [], messages: [
+    const typed = await typedCall({ modelCall, effort: 'medium', retries: 2, parse: text => {
+      const j = jsonIn(text);
+      if (j.error) return { ok: false, error: j.error };
+      const v = j.value;
+      if (!OPERATORS.includes(v?.operator)) return { ok: false, error: `operator must be one of ${OPERATORS.join(', ')}` };
+      if (['none', 'reinforce'].includes(v.operator)) return { ok: true, value: v };
+      if (!v.changes || typeof v.changes !== 'object' || !Object.keys(v.changes).length) return { ok: false, error: 'changes must name at least one field' };
+      const stray = Object.keys(v.changes).filter(f => !fields.includes(f));
+      if (stray.length) return { ok: false, error: `only these fields may change: ${fields.join(', ')} (not ${stray.join(', ')})` };
+      try { store.validateCandidate({ artifact, changes: v.changes, origin: 'loop' }); } catch (e) { return { ok: false, error: e.message }; }
+      return { ok: true, value: v };
+    }, messages: [
       { role: 'system', content: `You improve one artifact of a research desk's routing policy from its recorded turns. ${context} You may change only these fields: ${fields.join(', ')}. Keep what the passing turns relied on. Choose the smallest revision that fits, in this order: none (the failures are not this artifact's fault), reinforce (the passing turns support it as it is), add_condition (append a clause or a line and remove nothing, e.g. narrow \"not\" or add \"except when …\"), update (rewrite a field, only if no added condition can express it). Do not invent tools or groups. Reply with JSON only: {"operator":"none|reinforce|add_condition|update","changes":{field: new value},"rationale":"one or two sentences naming the failing turns it addresses"}.` },
-      { role: 'user', content: `Current ${artifact}: ${JSON.stringify(Object.fromEntries(fields.map(f => [f, inc.body[f]])))}\n\nTurns:\n${packetText(packet)}` }] }, { effort: 'medium' });
-    const match = /\{[\s\S]*\}/.exec(String(reply?.content ?? ''));
-    let v;
-    try { v = JSON.parse(match?.[0] ?? 'null'); } catch { v = null; }
+      { role: 'user', content: `Current ${artifact}: ${JSON.stringify(Object.fromEntries(fields.map(f => [f, inc.body[f]])))}\n\nTurns:\n${packetText(packet)}` }] });
+    if (!typed.ok) return { artifact, skipped: `no valid candidate after ${typed.attempts} attempts: ${typed.error}` };
+    const v = typed.value;
     if (v && ['none', 'reinforce'].includes(v.operator)) return { artifact, operator: v.operator, skipped: `${v.operator}: ${String(v.rationale ?? '').slice(0, 200) || 'no change'}` };
     if (!v?.changes || typeof v.changes !== 'object') return { artifact, skipped: 'the model gave no usable candidate' };
     const changes = Object.fromEntries(Object.entries(v.changes).filter(([f]) => fields.includes(f)));
@@ -135,7 +148,8 @@ export function createPolicyLoop({ store, critic, traces, modelCall, routeCase, 
       if (fwd.graded < MIN_FORWARD_GRADED) return { ...report, decision: 'not_run', reason: `advice changes at the market's cadence: the incumbent has ${fwd.graded} forward-graded outcomes; ${MIN_FORWARD_GRADED} are needed before it can be judged` };
     }
     const incPolicy = store.active(), candPolicy = store.overlayWith(artifact, c.body);
-    report.golden = await paired(goldenCases.map(k => ({ id: k.id, question: k.question, ok: r => k.tools.includes(r.tool) })), incPolicy, candPolicy, signal);
+    // The gate sees only its split; the held-out third is for reports (report.mjs), never for promotion.
+    report.golden = await paired(goldenCases.filter(k => splitOf(k.id) === 'gate').map(k => ({ id: k.id, question: k.question, ok: r => k.tools.includes(r.tool) })), incPolicy, candPolicy, signal);
     const replayTurns = turns.filter(t => classifyTurn(t).pass && exercised(t).includes(artifact)).slice(0, replayLimit);
     // A route that failed (the provider down or out of quota) is external evidence: the comparison is void, not lost.
     if (report.golden.errors.length) return void_(id, report, `${report.golden.errors.length} golden routes failed (${report.golden.errors[0].error}); the comparison is void and the candidate stays a candidate`);

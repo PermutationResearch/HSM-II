@@ -29,7 +29,8 @@ test('an episode per asset with a structured reflection and its handles; a faile
   const [e] = ep.forEntity('BTC');
   assert.deepEqual([e.happened, e.why, e.next, e.reflected_by, e.handles], ['Funding on BTC read high across venues.', 'Longs crowded after the rally.', 'Check open interest next time.', 'model', ['ev_1111111111111111']]);
   clock += 1000;
-  await ep.record({ question: 'SOL flow?', calls: [{ name: 'flow_state', args: { symbol: 'SOL' } }], outcome: 'unverified', answer: 'x', modelCall: async () => { throw new Error('quota'); } });
+  await ep.record({ question: 'SOL flow?', calls: [{ name: 'flow_state', args: { symbol: 'SOL' } }], outcome: 'unverified', answer: 'x', handles: ['ev_3333333333333333'], modelCall: async () => { throw new Error('quota'); } });
+  assert.deepEqual(await ep.record({ question: 'ETH?', calls: [{ name: 'get_funding', args: { symbol: 'ETH' } }], outcome: 'answered', answer: 'x' }), [], 'no provenance, no entry: a turn without evidence handles leaves no episode');
   assert.equal(ep.forEntity('SOL')[0].reflected_by, 'record');
   assert.match(ep.forEntity('SOL')[0].happened, /ran flow_state; unverified/);
   assert.deepEqual(await ep.record({ question: 'hello', calls: [{ name: 'source_health', args: {} }], outcome: 'answered' }), [], 'no asset, no episode');

@@ -21,5 +21,11 @@ This folder is the desk's side of the research chat:
   makes each one a trigger hit. Checks: `node --test tests/pinechart-flow.test.mjs tests/flow-screener.test.mjs` and
   `node tests/flow-cards-browser.test.mjs`.
 
+- the turn gate (`turn-gate.mjs`): answer, clarify, decline or escalate before the research loop runs. Rules settle orders
+  and transfers (escalate: the desk is research-only), chatter and full questions; a short message gets one typed
+  low-effort call. Anything invalid or failed answers, because refusing or asking back too often is a measured failure
+  mode. Check: `node --test tests/turn-gate.test.mjs`. Answer feedback is posted to `/feedback`
+  (`tests/answer-feedback-browser.test.mjs`).
+
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.
