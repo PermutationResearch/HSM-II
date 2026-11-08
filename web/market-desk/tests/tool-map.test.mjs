@@ -1,0 +1,67 @@
+// The tool map: every tool sits in exactly one group, the map stays small, and a turn shows the model only the core
+// tools, the loader and the groups it loaded, while permission stays exactly as it was. The model is scripted.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CORE_TOOLS, GROUPS, MAX_GROUPS_PER_LOAD, groupOf, mapText } from '../research/tool-map.mjs';
+import { researchTools } from '../research-mcp.mjs';
+import { runAgentTurn } from '../research/local-research-agent.mjs';
+
+// Tools the workspace server and the agent add beside researchTools().
+const SERVER_TOOLS = ['research_tool_latency', 'html_render', 'visualize_data', 'create_pdf_report', 'draft_scenario', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards',
+  'research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'present_evidence_visual', 'inspect_turn_evidence'];
+
+test('every tool sits in exactly one group (or the core), the registry names no missing tool, and the map stays small', () => {
+  const names = [...researchTools({}, {}).map(t => t.name), ...SERVER_TOOLS];
+  const homes = n => GROUPS.filter(g => g.tools.includes(n)).length + (CORE_TOOLS.includes(n) ? 1 : 0);
+  assert.deepEqual(names.filter(n => homes(n) !== 1), [], 'tools without exactly one home');
+  assert.deepEqual(GROUPS.flatMap(g => g.tools).filter(n => !names.includes(n)), [], 'registry entries that are not tools');
+  for (const g of GROUPS) for (const k of g.key) assert.equal(groupOf(k), g.id, `${k} is a key tool of ${g.id} and must be in it`);
+  const text = mapText(names);
+  assert.ok(text.length <= 4500, `the map is ${text.length} characters; keep it under 4,500 (a budget, not a hope)`);
+  for (const g of GROUPS) assert.match(text, new RegExp(`^${g.id} \\(\\d+\\) — `, 'm'));
+});
+
+const ran = [];
+const tool = (name, result = { ok: name }) => ({ name, description: `${name} tool. Second sentence.`, inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: async () => { ran.push(name); return result; } });
+const TOOLS = ['get_macro_board', 'check_data', 'list_data_catalog', 'research_market_pulse', 'set_workspace_signal_retired', 'research_memory_threads', 'search_polymarket'].map(n => tool(n));
+
+async function turn(question, script) {
+  const seen = [], events = [];
+  let step = 0;
+  await runAgentTurn({ question, tools: TOOLS, emit: e => events.push(e), modelCall: async ({ tools }) => { seen.push(tools.map(t => t.function.name)); return script[step++] ?? { content: 'Done.' }; } });
+  return { seen, events, routes: events.filter(e => e.type === 'route') };
+}
+const call = (name, args = {}) => ({ content: '', tool_calls: [{ function: { name, arguments: args } }] });
+
+test('without a playbook the model sees the core tools and the loader, loads a group, and sees it from the next step', async () => {
+  const { seen, routes } = await turn('Explain the market mood today', [call('load_tools', { groups: ['markets'], why: 'the person asks about live prices' }), call('get_macro_board'), { content: 'Done.' }]);
+  assert.ok(!seen[0].includes('get_macro_board'), 'no data tool schema before a group is loaded');
+  assert.ok(seen[0].includes('load_tools') && seen[0].includes('research_memory_threads'));
+  assert.ok(seen[1].includes('get_macro_board'), 'the loaded group is shown on the next step');
+  assert.ok(!seen[1].includes('check_data'), 'other groups stay hidden');
+  assert.deepEqual(routes.map(r => [r.path, r.groups]), [['map', []], ['map', ['markets']]]);
+  assert.equal(routes[1].why, 'the person asks about live prices');
+});
+
+test('a playbook loads its groups up front, so a known question needs no loader step', async () => {
+  const { seen, routes } = await turn('Is there enough NVDA data to test this?', [call('check_data', { metrics: ['trenches:x'] }), { content: 'Done.' }]);
+  assert.ok(seen[0].includes('check_data') && seen[0].includes('list_data_catalog'), 'the data_check playbook loads the catalog group');
+  assert.deepEqual(routes[0], { type: 'route', path: 'playbook', groups: ['catalog'], why: 'playbook data_check' });
+});
+
+test('a call to a tool whose group is not loaded still runs and loads that group; a tool outside permission is still refused', async () => {
+  const { events, routes } = await turn('Explain the market mood today', [call('get_macro_board'), call('set_workspace_signal_retired', { id: 'x' }), { content: 'Done.' }]);
+  assert.deepEqual(routes.at(-1), { type: 'route', path: 'implicit', groups: ['markets'], why: 'called get_macro_board before loading its group' }, 'logged, so a rising implicit rate shows the map is missing something');
+  assert.ok(events.some(e => e.type === 'tool_progress' && e.tool === 'get_macro_board'), 'the call ran');
+  assert.ok(ran.includes('get_macro_board'));
+  assert.ok(!ran.includes('set_workspace_signal_retired'), 'retiring a signal was not asked for, so the map does not make it callable');
+  assert.ok(!routes.some(r => r.groups.includes('workspace')), 'naming a tool outside permission does not load its group');
+});
+
+test('the loader takes at most two new groups at a time and reports unknown ones', async () => {
+  const { seen, events } = await turn('Explain the market mood today', [call('load_tools', { groups: ['markets', 'catalog', 'workspace', 'nope'], why: 'broad' }), { content: 'Done.' }]);
+  const loaded = events.filter(e => e.type === 'route' && e.path === 'map').at(-1).groups;
+  assert.equal(loaded.length, MAX_GROUPS_PER_LOAD);
+  assert.deepEqual(loaded, ['markets', 'catalog']);
+  assert.ok(seen[1].includes('get_macro_board') && seen[1].includes('check_data') && !seen[1].includes('research_market_pulse'));
+});

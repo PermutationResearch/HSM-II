@@ -11,6 +11,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { validateVisual } from './json-runtime/visual-catalog.mjs';
+import { HL_INTERVAL_SECONDS, resolveCoin } from './hyperliquid-candles.mjs';
+import { checkTicker } from './kalshi.mjs';
+import { MORPHO_CHAINS, checkMarketId } from './morpho.mjs';
 
 export const CARD_SCHEMA = 'research-card/v1';
 const CARD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -84,11 +87,84 @@ export const CARD_SOURCES = Object.freeze({
     label: 'Polymarket outcome price history', tool: 'get_polymarket_price_history', ageFromNewestRow: true, views: ['time_series', 'area'], maxAgeSeconds: 2 * 3600,
     params(p) {
       if (typeof p.token_id !== 'string' || !/^[0-9]{1,78}$/.test(p.token_id)) throw new Error('token_id must be an outcome token id from search_polymarket');
-      return { token_id: p.token_id, interval: pick(p.interval, ['1d', '1w', '1m', '3m', '1y', 'max'], '1m') };
+      // The provider's hourly history rejects 3m and 1y; max returns what it keeps (about four weeks).
+      return { token_id: p.token_id, interval: pick(p.interval, ['1d', '1w', '1m', 'max'], '1m') };
     },
     args: p => ({ token_id: p.token_id, interval: p.interval }),
     rows: payload => (payload.rows || []).filter(r => finite(r.time) && finite(r.price)).map(r => ({ at: r.time, value: r.price })),
     visual(payload, view) { const thin = thinRows(this.rows(payload)); return { kind: view, unit: 'outcome token price', summary: thin.step > 1 ? `Every ${thin.step}th price is drawn so the whole range fits.` : undefined, rows: thin.rows.map(r => ({ at: r.at, label: utc(r.at), value: r.value })) }; },
+  },
+  hyperliquid_candles: {
+    label: 'Hyperliquid perpetual candles', tool: 'get_hyperliquid_candles', views: ['candlestick', 'time_series', 'area'], maxAgeSeconds: 2 * DAY, ageFromNewestRow: true,
+    params(p) {
+      return { coin: resolveCoin(p.coin), interval: pick(p.interval, Object.keys(HL_INTERVAL_SECONDS), '1d'), range: pick(p.range, ['1m', '3m', '1y', 'max'], '1y') };
+    },
+    args: p => ({ coin: p.coin, interval: p.interval, days: { '1m': 31, '3m': 92, '1y': 366, max: 1825 }[p.range] }),
+    rows: payload => (payload.rows || []).filter(r => finite(r.time) && finite(r.close)).map(r => ({ at: r.time, value: r.close, open: r.open, high: r.high, low: r.low, close: r.close })),
+    visual(payload, view) {
+      const rows = this.rows(payload).slice(-1000), label = r => (payload.interval === '1d' ? day(r.at) : utc(r.at));
+      if (view === 'candlestick') return { kind: 'candlestick', unit: '', rows: rows.map(r => ({ at: r.at, label: label(r), open: r.open, high: r.high, low: r.low, close: r.close })) };
+      return { kind: view, unit: '', rows: rows.map(r => ({ at: r.at, label: label(r), value: r.value })) };
+    },
+  },
+  morpho_rates: {
+    label: 'Morpho borrow and supply rates', tool: 'get_morpho_market_history', views: ['time_series'], maxAgeSeconds: 2 * DAY, ageFromNewestRow: true,
+    params: p => ({ market_id: checkMarketId(p.market_id), chain: pick(p.chain, Object.keys(MORPHO_CHAINS), 'robinhood'), range: pick(p.range, ['1m', '3m', '1y'], '3m') }),
+    args: p => ({ market_id: p.market_id, chain: p.chain, days: { '1m': 31, '3m': 92, '1y': 366 }[p.range], interval: 'DAY' }),
+    rows: payload => (payload.rows || []).filter(r => finite(r.time) && finite(r.borrow_apy) && finite(r.supply_apy)).map(r => ({ at: r.time, value: r.borrow_apy, after: r.supply_apy })),
+    visual(payload) {
+      const pct = v => Math.round(v * 10000) / 100;
+      const summary = payload.current?.rate_meaningful === false ? `This market is ${payload.current.flags.map(f => f.replace('_', ' ')).join(' and ')}: its rate is set by the interest curve, not by demand.` : undefined;
+      return { kind: 'time_series', unit: '% APY', summary, series_names: ['Borrow APY', 'Supply APY'], rows: this.rows(payload).map(r => ({ at: r.at, label: day(r.at), value: pct(r.value), after: pct(r.after) })) };
+    },
+  },
+  morpho_markets: {
+    label: 'Morpho lending markets', tool: 'list_morpho_markets', views: ['data_grid'], maxAgeSeconds: 2 * 3600,
+    params(p) {
+      const symbol = v => {
+        if (v === undefined || v === null || v === '') return null;
+        if (!/^[A-Za-z0-9._-]{1,20}$/.test(String(v))) throw new Error('collateral and loan must be token symbols such as NVDA or USDG');
+        return String(v);
+      };
+      return { chain: pick(p.chain, Object.keys(MORPHO_CHAINS), 'robinhood'), collateral: symbol(p.collateral), loan: symbol(p.loan) };
+    },
+    args: p => ({ chain: p.chain, ...(p.collateral ? { collateral: p.collateral } : {}), ...(p.loan ? { loan: p.loan } : {}), limit: 30 }),
+    rows: payload => payload.markets || [],
+    visual(payload) {
+      const pct = v => (finite(v) ? `${(v * 100).toFixed(2)}%` : null);
+      const usd = v => (finite(v) ? '$' + (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}K` : String(Math.round(v))) : null);
+      return { kind: 'data_grid', unit: '', compact: true, rows: [], grid: { columns: [{ key: 'pair', label: 'Collateral / loan' }, { key: 'supplied', label: 'Supplied' }, { key: 'borrow', label: 'Borrow APY' }, { key: 'supply', label: 'Supply APY' }, { key: 'util', label: 'Utilization' }, { key: 'flag', label: 'Rate' }],
+        records: payload.markets.map(m => ({ pair: `${m.collateral}/${m.loan}`, supplied: usd(m.supply_usd), borrow: pct(m.borrow_apy), supply: pct(m.supply_apy), util: pct(m.utilization), flag: m.rate_meaningful ? 'market rate' : m.flags.map(f => f.replace('_', ' ')).join(', ') })) } };
+    },
+  },
+  kalshi_history: {
+    label: 'Kalshi price history', tool: 'get_kalshi_history', views: ['time_series', 'area'], maxAgeSeconds: 2 * DAY, ageFromNewestRow: true,
+    params: p => ({ ticker: checkTicker(p.ticker), interval: pick(p.interval, ['1d', '1h'], '1d'), range: pick(p.range, ['1m', '3m', '1y'], '3m') }),
+    args: p => ({ ticker: p.ticker, interval: p.interval, days: { '1m': 31, '3m': 92, '1y': 366 }[p.range] }),
+    rows: payload => (payload.rows || []).filter(r => finite(r.time) && finite(r.price)).map(r => ({ at: r.time, value: r.price })),
+    visual(payload, view) { return { kind: view, unit: '$ per Yes', rows: this.rows(payload).slice(-1000).map(r => ({ at: r.at, label: payload.interval === '1h' ? utc(r.at) : day(r.at), value: r.value })) }; },
+  },
+  kalshi_book: {
+    label: 'Kalshi order book', tool: 'get_kalshi_book', views: ['ladder'], maxAgeSeconds: 60,
+    params: p => ({ ticker: checkTicker(p.ticker) }),
+    args: p => ({ ticker: p.ticker }),
+    rows: payload => [...(payload.bids || []), ...(payload.asks || [])],
+    book: payload => ({ bids: payload.bids || [], asks: payload.asks || [], best_bid: payload.best_bid ?? null, best_ask: payload.best_ask ?? null }),
+  },
+  venue_pair: {
+    label: 'Polymarket vs Kalshi', tool: 'compare_prediction_venues', views: ['time_series', 'data_grid'], maxAgeSeconds: 15 * 60,
+    params(p) {
+      if (typeof p.polymarket_token_id !== 'string' || !/^[0-9]{1,78}$/.test(p.polymarket_token_id)) throw new Error('polymarket_token_id must be an outcome token id from search_polymarket');
+      return { polymarket_token_id: p.polymarket_token_id, kalshi_ticker: checkTicker(p.kalshi_ticker, 'kalshi_ticker'), days: Number.isInteger(p.days) ? Math.min(Math.max(p.days, 2), 365) : 31 };
+    },
+    args: p => ({ polymarket_token_id: p.polymarket_token_id, kalshi_ticker: p.kalshi_ticker, days: p.days }),
+    rows: payload => (payload.venues || []).filter(v => finite(v.midpoint) || finite(v.bid)),
+    visual(payload, view) {
+      const cents = v => (finite(v) ? `${+(v * 100).toFixed(1)}¢` : null), gap = finite(payload.gap_pp) ? `Kalshi minus Polymarket midpoint: ${payload.gap_pp >= 0 ? '+' : ''}${payload.gap_pp.toFixed(1)} pp.` : undefined;
+      if (view === 'time_series' && (payload.history || []).length >= 2) return { kind: 'time_series', unit: '$ per Yes', summary: gap, series_names: ['Polymarket', 'Kalshi'], rows: payload.history.map(r => ({ at: r.at, label: r.label, value: r.polymarket, after: r.kalshi })) };
+      return { kind: 'data_grid', unit: '', compact: true, summary: gap, rows: [], grid: { columns: [{ key: 'venue', label: 'Venue' }, { key: 'outcome', label: 'Outcome' }, { key: 'bid', label: 'Bid' }, { key: 'ask', label: 'Ask' }, { key: 'mid', label: 'Midpoint' }, { key: 'rules', label: 'Rule' }],
+        records: payload.venues.map(v => ({ venue: v.venue, outcome: v.outcome, bid: cents(v.bid), ask: cents(v.ask), mid: cents(v.midpoint), rules: v.rules ? v.rules.slice(0, 300) : null })) } };
+    },
   },
   backpack_book: {
     label: 'Backpack order book', tool: 'get_backpack_depth', views: ['ladder'], maxAgeSeconds: 60,
@@ -306,7 +382,7 @@ export function createResearchCards({ home, runTool, now = () => Date.now() }) {
   const viewList = Object.entries(CARD_SOURCES).map(([id, s]) => `${id} (${s.views.join('/')})`).join('; ');
   function tools({ threadId, signal } = {}) {
     return [
-      { name: 'create_card', description: `Save a research card in this conversation: a stored spec that re-reads its source when opened, not a picture. Sources and views: ${viewList}. Params: crypto_price {asset, range 3m|1y|5y|max}; chain_tvl {chain, days}; polymarket_history {token_id, interval}; backpack_book {symbol}; polymarket_book {token_id}; macro_board {}. The source is read first; if it fails or has no rows nothing is saved, so say what is missing instead. Refresh: on_open (default), interval with minutes ≥ ${MIN_INTERVAL_MINUTES}, or frozen. Put it on a dashboard only when asked.`,
+      { name: 'create_card', description: `Save a research card in this conversation: a stored spec that re-reads its source when opened, not a picture. Sources and views: ${viewList}. Params: crypto_price {asset, range 3m|1y|5y|max}; chain_tvl {chain, days}; polymarket_history {token_id, interval 1d|1w|1m|max}; hyperliquid_candles {coin such as BTC or xyz:JPY for USD/JPY, interval 1h|4h|1d, range 1m|3m|1y|max} (perpetual prices, not cash FX); kalshi_history {ticker, interval 1d|1h, range 1m|3m|1y}; morpho_rates {market_id, chain, range 1m|3m|1y}; morpho_markets {chain, collateral?, loan?}; kalshi_book {ticker}; venue_pair {polymarket_token_id, kalshi_ticker, days} (only for a pair whose rules you have read); backpack_book {symbol}; polymarket_book {token_id}; macro_board {}. The source is read first; if it fails or has no rows nothing is saved, so say what is missing instead. Refresh: on_open (default), interval with minutes ≥ ${MIN_INTERVAL_MINUTES}, or frozen. Put it on a dashboard only when asked.`,
         inputSchema: { type: 'object', properties: { title: { type: 'string', maxLength: 120 }, source: { type: 'string', enum: Object.keys(CARD_SOURCES) }, params: { type: 'object' }, view: { type: 'string' }, refresh: { type: 'object', properties: { policy: { type: 'string', enum: ['on_open', 'interval', 'frozen'] }, minutes: { type: 'integer' } } }, dashboard: { type: 'string', maxLength: 60 } }, required: ['title', 'source'], additionalProperties: false },
         handler: input => create(input, { threadId, signal }).catch(error => ({ error: `${error.message}; nothing saved` })) },
       { name: 'update_card', description: 'Edit a saved card by id: title, params, view, refresh, dashboard (a name moves it there; null returns it to its conversation), position (order on a dashboard), remove:true to take it off its conversation or dashboard, or undo:true to restore the version before the current one (also brings back a removed card). Every change is a new version; the source cannot change.',

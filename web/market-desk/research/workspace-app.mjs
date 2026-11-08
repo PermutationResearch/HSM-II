@@ -5,14 +5,14 @@ const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!=null)e
 const fmtTime=seconds=>Number.isFinite(seconds)?new Date(seconds*1000).toLocaleString():'Not checked';
 const fmtNumber=n=>Number.isFinite(n)?n.toLocaleString(undefined,{maximumFractionDigits:2}):'—';
 const firingLabel=value=>value===true?'Firing':value===false?'Not firing':'Unavailable';
-const labels={trenches:'Robinhood Trenches',pinechart:'Pinechart',thelma:'THELMA Finance',thelma_collector:'THELMA daily prices',trenches_archive:'Trenches archive',pinechart_collector:'Pinechart study'};
+const labels={trenches:'Robinhood Trenches',pinechart:'Pinechart',thelma:'THELMA Finance',thelma_collector:'THELMA daily prices',trenches_archive:'Trenches archive',pinechart_collector:'Pinechart study',thelma_pipeline:'THELMA pipeline',trenches_collector:'Trenches collector',workspace:'Workspace monitor',ironflow_hip4:'Ironflow HIP-4',polymarket:'Polymarket'};
 const states={ok:'Current check',unverified_legacy:'Calculation version unverified',awaiting_forward_data:'Waiting for forward observations',observation_stale:'Last eligible observation stale',catching_up:'Catching up',no_saved_signals:'No saved signals',no_due_decisions:'No decisions due',no_receipt_marked_recordings:'No receipt-marked recordings',source_no_usable_observations:'No usable observations',source_unavailable:'Source unavailable',not_configured:'Not configured',paused_low_disk:'Paused · low disk',paused_size_limit:'Paused · size limit',incomplete:'Incomplete study',partial:'Needs review',partial_rejections:'Some records rejected',error:'Needs attention'};
 function renderMap(list){
   const target=$('#strategy-map');target.replaceChildren();
   if(!list.length){target.append(node('p','Save a research rule to see its path from condition to forward evidence.','empty'));return;}
-  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',`0 0 720 ${Math.max(100,Math.min(list.length,3)*92)}`);svg.setAttribute('role','img');svg.setAttribute('aria-label','Saved rules and their last observed forward evidence');
-  const el=(tag,attrs,text)=>{const n=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(text!=null)n.textContent=text;svg.append(n);};
-  list.slice(0,3).forEach((item,i)=>{const y=8+i*92;for(const [x,label,detail] of [[4,'RULE',item.name||'Saved signal'],[260,'LAST OBSERVED',item.latest?.at?firingLabel(item.latest.firing):'Waiting'],[516,'FORWARD RESULT',`${fmtNumber(item.forward?.samples)} closed`]]){el('rect',{x,y,width:198,height:66,rx:8,fill:'#2b282e',stroke:'#514a55'});el('text',{x:x+12,y:y+22,fill:'#aaa4ac','font-size':10},label);el('text',{x:x+12,y:y+44,fill:'#f0edef','font-size':13},String(detail).slice(0,26));}el('path',{d:`M202 ${y+33} C228 ${y+33} 232 ${y+33} 258 ${y+33}`,stroke:'#786d82',fill:'none'});el('path',{d:`M458 ${y+33} C484 ${y+33} 488 ${y+33} 514 ${y+33}`,stroke:'#786d82',fill:'none'});});target.append(svg);
+  // One text line per saved signal: rule → last state → forward result (a flat list that wraps in any width).
+  for(const item of list.slice(0,3)){const row=node('div',null,'path'),state=item.latest?.at?firingLabel(item.latest.firing):'Waiting';
+    row.append(node('span',item.name||'Saved signal'),node('span','→','arrow'),node('span',state,item.latest?.firing===true?'badge tone-ok':'badge'),node('span','→','arrow'),node('span',`${fmtNumber(item.forward?.samples)} closed`));target.append(row);}
 }
 function renderMarket(data){
   const area=$('#market-data');area.hidden=false;area.replaceChildren();
@@ -45,7 +45,7 @@ function render(data){
   const status=$('#sources');status.replaceChildren();
   if(!data.products.length)status.append(node('p','No monitoring results yet. The collector must run before source status appears.','empty'));
   for(const p of data.products){
-    const row=node('article',null,'source');const line=node('div',null,'source-head');line.append(node('h3',labels[p.product]||p.product),node('span',p.stale?'Monitor stale':states[p.status]||p.status,'badge'));row.append(line);
+    const row=node('article',null,'source');const line=node('div',null,'source-head');line.append(node('h3',labels[p.product]||p.product),node('span',p.stale?'Monitor stale':states[p.status]||p.status,`badge ${p.stale||p.status==='error'?'tone-bad':p.status==='ok'?'tone-ok':'tone-warn'}`));row.append(line);
     const d=p.report||{};let detail=`Last check ${fmtTime(p.checked_at)}`;
     if(Number.isFinite(d.pending_records))detail+=` · ${fmtNumber(d.pending_records)} observations waiting`;
     if(Number.isFinite(d.study_rows))detail+=` · ${fmtNumber(d.study_rows)} eligible study rows`;
@@ -62,13 +62,13 @@ function render(data){
   $('#signal-count').textContent=`${list.length} ${list.length===1?'signal':'signals'}`;
   if(!list.length)signals.append(node('p','Saved candidates will appear here when monitoring has observed them.','empty'));
   for(const s of list.slice(0,20)){
-    const card=node('article',null,'signal');const top=node('div',null,'source-head');top.append(node('h3',s.name||'Saved signal'),node('span',s.status||'Unknown','badge'));card.append(top);
+    const card=node('article',null,'signal');const top=node('div',null,'source-head');top.append(node('h3',s.name||'Saved signal'),node('span',s.status||'Unknown',`badge ${s.status==='observed'||s.status==='ok'?'tone-ok':''}`));card.append(top);
     card.append(node('p',s.product,'muted'));
     const grid=node('div',null,'metrics');
     for(const [label,value] of [['Last observed',s.latest?.at?fmtTime(s.latest.at):'Waiting'],['At last sample',s.latest?.at?firingLabel(s.latest.firing):'Unknown'],['Closed samples',fmtNumber(s.forward?.samples)],['Mean outcome',`${fmtNumber(s.forward?.mean)} ${s.outcome?.unit||''}`]]){const v=node('div');v.append(node('span',label,'metric-label'),node('strong',value));grid.append(v);}card.append(grid);
     if(s.latest?.at)card.append(node('p',`Entity: ${s.latest.entity||'unavailable'}`,'muted'));
     const change=s.firing_change_window;if(change&&typeof s.firing_change==='boolean'&&change.entity===s.latest?.entity&&Number.isFinite(change.previous_at)&&Number.isFinite(change.observed_at))card.append(node('p',`Endpoint states ${s.firing_change?'differ':'match'} · ${change.entity} · ${fmtTime(change.previous_at)} – ${fmtTime(change.observed_at)}. Intermediate changes may be missed.`,'muted'));
-    if(s.observation_freshness?.status==='stale')card.append(node('p','Observation stale','badge'));
+    if(s.observation_freshness?.status==='stale')card.append(node('p','Observation stale','warn'));
     const sampling=s.input_sampling;if(Number.isSafeInteger(sampling?.sampled)&&Number.isSafeInteger(sampling?.eligible)&&Number.isSafeInteger(sampling?.rejected))card.append(node('p',`${fmtNumber(sampling.sampled)} sampled inputs · ${fmtNumber(sampling.eligible)} eligible · ${fmtNumber(sampling.rejected)} rejected`,'muted'));
     const sample=s.input_sampling?.last_sample;
     if(sample){card.append(node('p',`Last sampled input ${sample.eligible?'eligible':'rejected'} · ${fmtTime(sample.at)} · sampled at ${fmtNumber(s.input_sampling.interval_seconds)} s intervals`,'muted'));if(!sample.eligible&&sample.reasons?.length)card.append(node('p',sample.reasons.join('; '),'muted'));}
@@ -81,4 +81,4 @@ app.ontoolresult=result=>render(result.structuredContent);
 $('#refresh').addEventListener('click',refresh);
 $('#ask-form').addEventListener('submit',async event=>{event.preventDefault();const field=$('#question'),value=field.value.trim();if(!value||!connected)return;const button=$('#send');button.disabled=true;$('#feedback').textContent='Sending to the conversation…';try{const result=await app.sendMessage({role:'user',content:[{type:'text',text:value}]});if(result.isError)throw new Error('rejected');field.value='';$('#feedback').textContent='Sent to the host conversation.';}catch{$('#feedback').textContent='This host could not send the message. Ask in the conversation instead.';}finally{button.disabled=false;}});
 for(const button of document.querySelectorAll('[data-prompt]'))button.addEventListener('click',()=>{$('#question').value=button.dataset.prompt;$('#question').focus();});
-try{await app.connect();connected=!!app.getHostCapabilities()?.message;$('#connection').textContent='Connected';$('#send').disabled=!connected;if(!connected)$('#feedback').textContent='Continue in the main conversation; this host does not accept messages from apps.';}catch{$('#connection').textContent='Host unavailable';$('#feedback').textContent='Open this card in an MCP Apps-compatible conversation.';}
+try{await app.connect();connected=!!app.getHostCapabilities()?.message;$('#connection').textContent='Connected';$('#send').disabled=!connected;$('#ask').hidden=!connected;if(!connected)$('#feedback').textContent='Continue in the main conversation; this host does not accept messages from apps.';}catch{$('#connection').textContent='Host unavailable';$('#feedback').textContent='Open this card in an MCP Apps-compatible conversation.';}

@@ -1,3 +1,5 @@
+// These turns check which tools the agent is authorized to use by reading the full tool list, so the tool map
+// (which shows only loaded groups) is off here; tests/tool-map.test.mjs checks permission with the map on.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -40,7 +42,7 @@ test('MCP and chat replay only an inspected named maker recording with explicit 
     const pathReply=await handleMcpMessage({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'inspect_pinechart_maker_recording',arguments:{id:'../1'}}},{tools});
     assert.ok(pathReply.error||pathReply.result?.isError,'paths are not accepted as IDs');
     const emitted=[];let turn=0,stored;
-    await runAgentTurn({question:'Replay the inspected maker recording',tools,emit:event=>emitted.push(event),onTool:(name,args,payload)=>{if(name==='replay_pinechart_maker')stored={name,args,payload}},modelCall:async({tools:definitions})=>{assert.ok(definitions.some(tool=>tool.function.name==='replay_pinechart_maker'));return ++turn===1?{content:'',tool_calls:[{function:{name:'replay_pinechart_maker',arguments:args}}]}:{content:'This is a modeled replay with source gaps.'}}});
+    await runAgentTurn({toolMap:false,question:'Replay the inspected maker recording',tools,emit:event=>emitted.push(event),onTool:(name,args,payload)=>{if(name==='replay_pinechart_maker')stored={name,args,payload}},modelCall:async({tools:definitions})=>{assert.ok(definitions.some(tool=>tool.function.name==='replay_pinechart_maker'));return ++turn===1?{content:'',tool_calls:[{function:{name:'replay_pinechart_maker',arguments:args}}]}:{content:'This is a modeled replay with source gaps.'}}});
     const live=emitted.filter(event=>event.type==='ui_spec').at(-1)?.spec;
     assert.equal(live?.elements.root.props.title,'Pinechart modeled maker scenarios','chat shows the streamed scenario visual');
     const id='a1504cdd-152e-4544-90ef-fad4f0fc516a',memory=createChatMemory({home:dir,modelCall:async()=>({content:'Summary'})});
@@ -48,9 +50,9 @@ test('MCP and chat replay only an inspected named maker recording with explicit 
     const reopened=createChatMemory({home:dir,modelCall:async()=>({content:'Summary'})});
     try {const restored=reopened.list().threads.find(thread=>thread.id===id).turns[0].events.find(event=>event.type==='ui_spec');assert.deepEqual(restored?.spec.elements.root.props.grid.records,live.elements.root.props.grid.records,'reopening restores the exact recorded scenario table');} finally {reopened.close();}
     const invalid=[],badTool={name:'replay_pinechart_maker',inputSchema:{type:'object',properties:{}},handler:()=>({schema:'pinechart-maker-replay/v1',recording:{file_sha256:'x'},results:[null]})};let badTurn=0;
-    await runAgentTurn({question:'Review malformed evidence',tools:[badTool],emit:event=>invalid.push(event),modelCall:async()=>++badTurn===1?{content:'',tool_calls:[{function:{name:'replay_pinechart_maker',arguments:{}}}]}:{content:'The replay evidence is unavailable.'}});
+    await runAgentTurn({toolMap:false,question:'Review malformed evidence',tools:[badTool],emit:event=>invalid.push(event),modelCall:async()=>++badTurn===1?{content:'',tool_calls:[{function:{name:'replay_pinechart_maker',arguments:{}}}]}:{content:'The replay evidence is unavailable.'}});
     assert.ok(invalid.some(event=>event.type==='evidence'&&event.name==='replay_pinechart_maker'),'malformed visual data remains accessible as evidence');
-    for(const [question,expected] of [['Review the maker replay',false],['Save the maker replay',true]])await runAgentTurn({question,tools,emit:()=>{},modelCall:async({tools:definitions})=>{assert.equal(definitions.some(tool=>tool.function.name==='save_pinechart_maker_experiment'),expected,'saving requires an explicit request');return {content:'Ready.'}}});
+    for(const [question,expected] of [['Review the maker replay',false],['Save the maker replay',true]])await runAgentTurn({toolMap:false,question,tools,emit:()=>{},modelCall:async({tools:definitions})=>{assert.equal(definitions.some(tool=>tool.function.name==='save_pinechart_maker_experiment'),expected,'saving requires an explicit request');return {content:'Ready.'}}});
     const saveArgs={...args,question:'Fixture experiment',expected_engine_sha256:result.engine.sha256};
     assert.equal((await call('save_pinechart_maker_experiment',{...saveArgs,expected_engine_sha256:'0'.repeat(64)})).isError,true,'changed engine cannot be silently saved');
     const saved=(await call('save_pinechart_maker_experiment',saveArgs)).structuredContent;
@@ -68,7 +70,7 @@ test('MCP and chat replay only an inspected named maker recording with explicit 
     assert.equal(compared.results.length,2);assert.equal(compared.snapshot_sha256,saved.snapshot.sha256);assert.equal(compared.verification,'recomputed');
     assert.ok(validateVisual(presentationHints('replay_pinechart_maker',compared).available[0].visual),'verified comparison has a usable table');
     let comparisonTurn=0;const comparisonEvents=[];
-    await runAgentTurn({question:'Compare the saved maker experiments',tools,emit:event=>comparisonEvents.push(event),modelCall:async({tools:definitions})=>{assert.ok(definitions.some(tool=>tool.function.name==='compare_pinechart_maker_experiments'));return ++comparisonTurn===1?{content:'',tool_calls:[{function:{name:'compare_pinechart_maker_experiments',arguments:{ids:[saved.id,second.id]}}}]}:{content:'The scenarios are modeled.'}}});
+    await runAgentTurn({toolMap:false,question:'Compare the saved maker experiments',tools,emit:event=>comparisonEvents.push(event),modelCall:async({tools:definitions})=>{assert.ok(definitions.some(tool=>tool.function.name==='compare_pinechart_maker_experiments'));return ++comparisonTurn===1?{content:'',tool_calls:[{function:{name:'compare_pinechart_maker_experiments',arguments:{ids:[saved.id,second.id]}}}]}:{content:'The scenarios are modeled.'}}});
     assert.equal(comparisonEvents.filter(event=>event.type==='ui_spec').at(-1)?.spec.elements.root.props.grid.records.length,2,'chat streams the verified comparison');
     const comparisonMemory=createChatMemory({home:dir,modelCall:async()=>({content:'Summary'})}),comparisonId='b1504cdd-152e-4544-90ef-fad4f0fc516a';
     comparisonMemory.open(comparisonId).append([{kind:'user',text:'Compare maker experiments'},{kind:'tool',text:JSON.stringify({name:'compare_pinechart_maker_experiments',payload:compared})},{kind:'talk',text:'Compared.'}]);comparisonMemory.close();

@@ -2,7 +2,7 @@ import {openPolymarketHistory,openPolymarketBook} from './polymarket-history-act
 // Private, local-only research workspace. Never attach to the public MCP server.
 import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {deskHome,resolveStorePath} from '../desk-home.mjs';
@@ -22,7 +22,7 @@ import {summarizeToolLatency} from './tool-latency.mjs';
 import {comparisonPdf,illustrativeComparison} from './comparison-pdf.mjs';
 import {createPdfReportTool,renderPdfReport} from './pdf-report.mjs';
 import {extractPdfText} from './pdf-extract.mjs';
-import {createChatMemory} from './chat-memory.mjs';import {createResearchCards} from './research-cards.mjs';
+import {createChatMemory} from './chat-memory.mjs';import {createResearchCards} from './research-cards.mjs';import {createProviderRouter,PROVIDER_NAMES} from './provider-fallback.mjs';import {createKalshiRanking} from './top-markets.mjs';
 import {createResearchContextFiles} from './research-context-files.mjs';
 import {resolveHip4DatasetPath,resolveHip4NamedDatasets} from './source-paths.mjs';
 import {createVenueCompare} from './venue-compare.mjs';
@@ -31,8 +31,14 @@ const token=randomBytes(24).toString('hex'), root=`/${token}`, home=deskHome();
 const storePath=process.env.MARKET_DESK_RESEARCH_STORE||resolveStorePath({root:fileURLToPath(new URL('..',import.meta.url))});
 const jobs=createResearchJobs({dbPath:join(home,'research.sqlite'),storePath});
 const paths={pineMakerRecordings:process.env.PINECHART_MAKER_RECORDINGS||join(home,'pinechart-maker-recordings'),pineProject:process.env.PINECHART_RESEARCH_PROJECT||join(process.env.HOME,'pinechart'),trenches:storePath,pinechart:process.env.PINECHART_RESEARCH_STUDY||join(home,'pinechart-research-study.json'),pineShadow:join(process.env.PINECHART_PAPER_DIR||join(process.env.HOME,'.pinechart'),'hip4-shadow'),thelma:process.env.THELMA_RESEARCH_LEDGER||join(process.env.HOME,'alloiq-replica/data/state/decision_ledger.json'),thelmaOutcomes:process.env.THELMA_RESEARCH_OUTCOMES||join(home,'thelma-outcomes.json'),ironflow_hip4:resolveHip4DatasetPath({home}),get ironflow_datasets(){return resolveHip4NamedDatasets({home})}};
-const macro=createMacroBoard(), tools=researchTools(jobs,paths,{macroBoard:macro}), html=readFileSync(new URL('./local-workspace.html',import.meta.url));
-const venueCompare=createVenueCompare({home});const researchCards=createResearchCards({home,runTool:async(name,args)=>{const tool=tools.find(t=>t.name===name);if(!tool)throw Error(`Card source ${name} is unavailable`);return tool.handler(args)}});
+const macro=createMacroBoard(), kalshiRanking=createKalshiRanking(), tools=researchTools(jobs,paths,{macroBoard:macro,kalshiRanking}), html=readFileSync(new URL('./local-workspace.html',import.meta.url));
+const venueCompare=createVenueCompare({home});if(!process.env.NODE_TEST_CONTEXT&&process.env.RESEARCH_WARM_KALSHI!=='0')kalshiRanking.warm();
+// A second ChatGPT account for Codex: its own Codex login folder (sign in once with `CODEX_HOME=<folder> codex login`).
+// The menu offers it whenever that folder holds a login, so signing in needs no restart.
+const codexHome2=process.env.RESEARCH_CODEX_HOME_2||join(home,'codex-home-2'),secondCodex=()=>existsSync(join(codexHome2,'auth.json'));
+// One router per server: a provider out of quota is skipped until its reset time, and a turn moves to the next one.
+const providers=createProviderRouter({calls:{codex:codexStreamingModelCall,codex2:(input,options)=>codexStreamingModelCall(input,{...options,codexHome:codexHome2}),claude:claudeStreamingModelCall},available:name=>name!=='codex2'||secondCodex()});
+const withProviders=page=>{if(!secondCodex())return page;const text=String(page);return text.replace('<option value="claude">Claude</option>','<option value="claude">Claude</option><option value="codex2">Codex · second account</option>').replace(/(<button type="button" role="option" data-provider="claude"[^>]*>Claude <span[^<]*<\/span><\/button>)/,'$1<button type="button" role="option" data-provider="codex2" aria-selected="false">Codex · second account <span aria-hidden="true">✓</span></button>')};const researchCards=createResearchCards({home,runTool:async(name,args)=>{const tool=tools.find(t=>t.name===name);if(!tool)throw Error(`Card source ${name} is unavailable`);return tool.handler(args)}});
 const toolTimings=[],chatMemory=createChatMemory({home,modelCall,reopenRun:id=>venueCompare.reopen(id)}),activeChats=new Set();
 tools.push({name:'research_tool_latency',description:'Show measured research-tool latency in this workspace process; optionally compare to a user-provided threshold in milliseconds.',inputSchema:{type:'object',properties:{threshold_ms:{type:'number',exclusiveMinimum:0}},additionalProperties:false},handler:input=>summarizeToolLatency(toolTimings,input.threshold_ms)});
 tools.push(createHtmlRenderTool(),createVisualTool(),createPdfReportTool());
@@ -48,7 +54,7 @@ const server=createServer(async(req,res)=>{
   const origin=`http://127.0.0.1:${server.address().port}`;
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
   if(req.headers.host!==`127.0.0.1:${server.address().port}`||!req.url?.startsWith(root+'/')){res.writeHead(404).end();return;}
-  if(req.method==='GET'&&req.url===root+'/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; frame-src 'self' blob:; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"}).end(html);return;}
+  if(req.method==='GET'&&req.url===root+'/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; frame-src 'self' blob:; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"}).end(withProviders(html));return;}
   if(req.method==='GET'&&req.url===root+'/views.js'){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}).end(viewScript);return;}
   if(req.method==='GET'&&req.url===root+'/mcp-app-host.js'){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}).end(appHostScript);return;}
   if(req.method==='GET'&&req.url===root+'/mcp-app-resource'){const reply=await handleMcpMessage({jsonrpc:'2.0',id:1,method:'resources/read',params:{uri:'ui://research/workspace'}},appServer);res.writeHead(reply.error?404:200,{'Content-Type':'application/json'}).end(JSON.stringify(reply.result?.contents?.[0]||{error:'Unavailable'}));return;}
@@ -159,7 +165,7 @@ const server=createServer(async(req,res)=>{
     if(req.url===root+'/features'){if(!['trenches','pinechart','thelma','ironflow_hip4'].includes(body.product))throw Error('Unknown product');const tool=tools.find(t=>t.name==='research_workspace');const result=await tool.handler({product:body.product,action:'features',request_json:JSON.stringify({source:body.source||{}})});res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
     if(req.url===root+'/card-render'){const result=await researchCards.render(body.card_id).catch(error=>({error:String(error.message||error).slice(0,300)}));res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
     if(req.url===root+'/quick'){const options={unemployment:['search_polymarket',{query:'unemployment',limit:3}],btc:['get_backpack_depth',{symbol:'BTC_USDC'}],signals:['workspace_monitor_status',{}]},entry=Object.hasOwn(options,body.action)?options[body.action]:null;if(!entry)throw Error('Unknown quick lookup');const tool=tools.find(t=>t.name===entry[0]),data=await tool.handler(entry[1]);res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({name:entry[0],data}));return;}
-    const {question,history=[],thread_id,provider='codex',attachment}=body;if(!['codex','claude'].includes(provider))throw Error('Unknown research provider');if(typeof question!=='string'||!question.trim()||question.length>2000||!Array.isArray(history))throw Error('Enter a question of up to 2,000 characters');
+    const {question,history=[],thread_id,provider='codex',attachment}=body;if(!['codex','claude','codex2'].includes(provider))throw Error('Unknown research provider');if(provider==='codex2'&&!secondCodex())throw Error(`The second Codex account is not signed in. Run: CODEX_HOME=${codexHome2} codex login`);if(typeof question!=='string'||!question.trim()||question.length>2000||!Array.isArray(history))throw Error('Enter a question of up to 2,000 characters');
     if(attachment&&(!attachment.name||typeof attachment.text!=='string'||attachment.text.length>15000))throw Error('Invalid PDF attachment');
     const memory=chatMemory.open(thread_id);if(activeChats.has(thread_id))throw Error('This conversation already has a request in progress');activeChats.add(thread_id);const controller=new AbortController();res.once('close',()=>{if(!res.writableEnded)controller.abort()});
     if(!memory.log.length&&history.length)memory.append(history.filter(m=>['user','assistant'].includes(m.role)&&typeof m.content==='string').slice(-100).map(m=>({kind:m.role==='user'?'user':'talk',text:m.content.slice(0,4000)})));
@@ -170,9 +176,10 @@ const server=createServer(async(req,res)=>{
     const threadsTool={name:'research_memory_threads',description:'List saved research conversation IDs and titles to locate a conversation for an explicitly requested handoff.',inputSchema:{type:'object',properties:{},additionalProperties:false},handler:()=>{const {threads,errors}=chatMemory.list({activeIds:activeChats});return {threads:threads.slice(0,100).map(({id,title})=>({id,title})),unreadable_count:errors.length};}};
     const contextFilesTool={name:'research_context_files',description:'List or read virtual read-only /logs and /state paths for this conversation and the local research monitor. These are projections, not PostgreSQL or financial authority.',inputSchema:{type:'object',properties:{action:{type:'string',enum:['list','read']},path:{type:'string',maxLength:100},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:50}},required:['action','path'],additionalProperties:false},handler:createResearchContextFiles({threadId:thread_id,memory,monitorStatus:()=>jobs.monitorStatus()})};
     res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8'});const emit=x=>{if(controller.signal.aborted)return;if(x.type==='tool_timing'){toolTimings.push(x.data);if(toolTimings.length>1000)toolTimings.shift();return;}res.write(JSON.stringify(x)+'\n');};
-    emit({type:'step',text:`Thinking with ${provider==='claude'?'Claude':'Codex'}`});
-    const streamingCall=provider==='claude'?claudeStreamingModelCall:codexStreamingModelCall;
-    const turnModelCall=(input,options={})=>streamingCall(input,{signal:controller.signal,onDelta:delta=>{emit({type:'provider_delta',provider,delta});options.onDelta?.(delta)},onReset:()=>options.onReset?.(),onUsage:usage=>emit({type:'context_usage',usage})});
+    const until=t=>t?new Date(t).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):null;
+    const route=providers.forTurn(provider,{onSwitch:({from,to,until:t})=>emit({type:'step',text:`${PROVIDER_NAMES[from]} is at its usage limit${until(t)?` until ${until(t)}`:''}; answering with ${PROVIDER_NAMES[to]}`})});
+    emit({type:'step',text:`Thinking with ${PROVIDER_NAMES[route.provider()]||'Codex'}`});
+    const turnModelCall=(input,options={})=>route.call(input,{signal:controller.signal,onDelta:delta=>{emit({type:'provider_delta',provider:route.provider(),delta});options.onDelta?.(delta)},onReset:()=>options.onReset?.(),onUsage:usage=>emit({type:'context_usage',usage})});
     try{await memory.settle(AbortSignal.any([controller.signal,AbortSignal.timeout(120000)]));controller.signal.throwIfAborted();const context=memory.render(memory.freezeTurn(turnEntry));const answer=await runAgentTurn({question:question.trim()+attachmentText,authorizationQuestion:question.trim(),history:[],memoryContext:context,memoryLog:memory.log,tools:[...tools,venueCompare.tool({threadId:thread_id,question:question.trim(),signal:controller.signal}),...researchCards.tools({threadId:thread_id,signal:controller.signal}),zoomTool,recoverTool,readMessageTool,threadsTool,contextFilesTool],modelCall:turnModelCall,emit,signal:controller.signal,onContextManifest:manifest=>memory.append([{kind:'context',text:JSON.stringify(manifest)}]),onTool:(name,args,payload)=>memory.append([{kind:'tool',text:JSON.stringify({name,args,payload})}])});controller.signal.throwIfAborted();memory.append([{kind:'talk',text:answer}]);emit({type:'done'});}catch(e){emit({type:'error',text:`Research could not complete: ${String(e.message).slice(0,300)}`});}finally{activeChats.delete(thread_id);}res.end();
   }catch(e){if(!res.headersSent)res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:String(e.message).slice(0,300)}));}
 });

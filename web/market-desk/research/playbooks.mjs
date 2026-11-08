@@ -3,11 +3,11 @@
 // is injected per turn as a short system message after the main prompt; the main prompt's bytes stay the same, so
 // its prompt cache holds. Selection is deterministic (patterns over the question), with no model call.
 //
-// Each playbook: id, title, patterns (any match scores), steps (what to call, what not to), answer (its shape).
+// Each playbook: id, groups (tool-map groups loaded with it), title, patterns (any match scores), steps (what to call, what not to), answer (its shape).
 
 export const PLAYBOOKS = Object.freeze([
   {
-    id: 'data_check', title: 'Is there enough data',
+    id: 'data_check', groups: ['catalog'], title: 'Is there enough data',
     patterns: [/\benough\b.*\b(data|history|observations|rows)\b/i, /\b(data|history)\b.*\benough\b/i, /\bdata (coverage|availability|check)\b/i, /\bcan (we|i) (research|test|study)\b/i, /\bis (the )?data (usable|thin|stale)\b/i],
     steps: [
       'Find the metric ids with list_data_catalog if you do not already know them, then call check_data for exactly those metrics (with the symbol when the source needs one).',
@@ -19,7 +19,7 @@ export const PLAYBOOKS = Object.freeze([
     ],
   },
   {
-    id: 'recall', title: 'What did we find or decide before',
+    id: 'recall', groups: [], title: 'What did we find or decide before',
     patterns: [/\b(last time|earlier|before|previously|the other day|last week|yesterday)\b/i, /\bwhat did (we|i|you)\b/i, /\bwe (found|decided|said|discussed|concluded|agreed)\b/i, /\b(remind me|recall)\b/i],
     steps: [
       'Call research_memory_threads to list saved conversations; pick the ones whose titles match the subject.',
@@ -33,7 +33,7 @@ export const PLAYBOOKS = Object.freeze([
     ],
   },
   {
-    id: 'saved_rules', title: 'Saved rules and watches',
+    id: 'saved_rules', groups: ['workspace', 'polymarket_studies'], title: 'Saved rules and watches',
     patterns: [/\b(saved|my|frozen)\b.*\b(rules?|signals?|watch(es)?)\b/i, /\b(rules?|signals?|watch(es)?)\b.*\b(since|frozen|performed|done)\b/i],
     steps: [
       'Call research_market_pulse once: it covers every product.',
@@ -46,28 +46,30 @@ export const PLAYBOOKS = Object.freeze([
     ],
   },
   {
-    id: 'venue_compare', title: 'BTC across Backpack and Hyperliquid',
+    id: 'venue_compare', groups: ['markets'], title: 'BTC across Backpack and Hyperliquid',
     patterns: [/\b(backpack|hyperliquid)\b.*\b(compare|vs\.?|versus|difference|basis|spread|cheaper)\b/i, /\b(compare|vs\.?|versus)\b.*\b(backpack|hyperliquid)\b/i],
     steps: ['Call compare_venue_prices once; it reads both venues and Polymarket and saves the run with a receipt.'],
     answer: ['Lead with the difference in bps and which venue is lower; then the Backpack spread. The card shows the rest; do not re-list it.'],
   },
   {
-    id: 'forecast', title: 'Daily crypto forecast',
+    id: 'forecast', groups: ['markets'], title: 'Daily crypto forecast',
     patterns: [/\bforecast\b/i, /\bbull(ish)?\b.*\bbear(ish)?\b/i, /\b(top|best) (longs|shorts)\b/i],
     steps: ['Call get_daily_crypto_forecast once.'],
     answer: ['Refer to the watchlist card; name at most three pairs per side if asked. Say it is a third-party opinion from the source, not a desk signal, and give the list day.'],
   },
   {
-    id: 'polymarket_odds', title: 'Prediction market odds',
-    patterns: [/\bpolymarket\b/i, /\bodds\b/i, /\bprediction markets?\b/i, /\bpricing (for|of|in)\b.*\b(fed|election|cut|hike|rate)\b/i],
+    id: 'polymarket_odds', groups: ['prediction'], title: 'Prediction market odds',
+    patterns: [/\b(top|biggest|largest|most (traded|active|popular)|trending|hottest)\b[^.]{0,40}\bmarkets?\b/i, /\bpolymarket\b/i, /\bkalshi\b/i, /\bodds\b/i, /\bprediction markets?\b/i, /\bpricing (for|of|in)\b.*\b(fed|election|cut|hike|rate)\b/i],
     steps: [
-      'Call search_polymarket once with a specific query.',
-      'Call get_polymarket_book only for the single market the question is about, and only if a book, depth or liquidity is asked for.',
+      'For the top, most traded or trending markets, call top_prediction_markets once (both venues unless one is named) and compare the two lists by subject; volumes are in different units, so never rank one venue against the other.',
+      'Otherwise call search_polymarket once with a specific query, and search_kalshi once with the same subject (unless the person names one venue). If Kalshi\'s events miss, search again once with a series ticker from its series list.',
+      'When both venues list the same outcome and the rules you read agree on the event, date and threshold, call compare_prediction_venues with that exact pair. If the rules differ, say how instead of comparing.',
+      'Call a book tool only for the single market the question is about, and only if a book, depth or liquidity is asked for.',
     ],
-    answer: ['Quote the midpoint (or best bid/ask) as an indicative price, not a calibrated probability, and name the market and its resolution date.'],
+    answer: ['Quote each venue\'s midpoint (or best bid/ask) as an indicative price, not a calibrated probability; name the market and its resolution date. For a pair give the gap in percentage points as a quote difference before fees, not an arbitrage.'],
   },
   {
-    id: 'scenario', title: 'Scenario plan',
+    id: 'scenario', groups: ['prediction', 'markets', 'present'], title: 'Scenario plan',
     patterns: [/\bscenario\b/i, /\bwhat if\b/i, /\bif (the )?(fed|cpi|election)\b/i],
     steps: [
       'Read the relevant prediction markets (search_polymarket) and the macro board (get_macro_board), once each.',
@@ -76,16 +78,29 @@ export const PLAYBOOKS = Object.freeze([
     answer: ['Summarise the plan in two or three sentences; the card shows the branches. Say it is hypothetical and places no orders.'],
   },
   {
-    id: 'crypto_compare', title: 'Compare two crypto assets',
+    id: 'crypto_compare', groups: ['markets'], title: 'Compare two crypto assets',
     patterns: [/\bcompare\b.*\b(btc|eth|sol|bnb|bitcoin|ether(eum)?|solana)\b.*\b(and|vs\.?|versus|with)\b.*\b(btc|eth|sol|bnb|bitcoin|ether(eum)?|solana)\b/i],
     steps: ['Call compare_crypto_assets once with both assets and the window asked for.'],
     answer: ['Lead with which finished ahead and by how much; then drawdown and volatility. Do not re-table the card.'],
   },
   {
-    id: 'cards', title: 'Research cards and dashboards',
+    id: 'lending', groups: ['lending'], title: 'Lending rates',
+    patterns: [/\bmorpho\b/i, /\b(borrow|lending|lend)\b.*\b(rate|apy|cost|against)\b/i, /\b(borrow|supply) apy\b/i, /\butili[sz]ation\b/i, /\bcollateral\b/i],
+    steps: [
+      'Call list_morpho_markets once (chain robinhood unless another is named; collateral set to an exact symbol when one is named).',
+      'For a trend, call get_morpho_market_history for the single market the question is about, by its market_id.',
+    ],
+    answer: [
+      'Lead with the borrow APY and how much is supplied for the markets asked about. Name every market flagged thin or fully_borrowed as having a curve-set rate, not a market rate, and do not compare it with funded markets.',
+      'Rates are variable and before rewards; say so once.',
+    ],
+  },
+  {
+    id: 'cards', groups: ['present', 'markets'], title: 'Research cards and dashboards',
     patterns: [/\bdashboard\b/i, /\b(card|cards)\b/i, /\bundo (that|it)\b/i, /\b(show|put|plot|chart|graph)\b.*\b(in|as|on) (a |the |my )?(chart|graph|card|dashboard)\b/i, /\b(make|change|set) it\b.*\b((\d+|one|two|three|four|five|six|ten)\s*(years?|months?|weeks?|days?)|frozen|refresh)\b/i, /\b(remove|delete|move) (that|this|it|the)\b.*\b(card|chart)\b/i],
     steps: [
       'Pick the card source from create_card\'s closed list. If no listed source has the series asked for, do not substitute or invent one: say it is not available and name the nearest real source instead.',
+      'FX, index and commodity history (USD/JPY, EUR, gold, S&P 500) comes only from hyperliquid_candles, as perpetual-contract prices: say so in the answer, and never present it as a cash-market rate.',
       'For a new card call create_card once with a short title and the view asked for (the first allowed view otherwise). It reads the source first and saves nothing if the data is missing.',
       'For "that", "it" or "my X dashboard", use a card_id from this conversation, or call list_cards once to find it, then call update_card (dashboard to move, params or view to edit, remove, or undo).',
     ],
@@ -94,7 +109,7 @@ export const PLAYBOOKS = Object.freeze([
     ],
   },
   {
-    id: 'thelma', title: 'THELMA data',
+    id: 'thelma', groups: ['catalog', 'workspace'], title: 'THELMA data',
     patterns: [/\bthelma\b/i],
     steps: ['Call list_data_catalog and read THELMA\'s entry, including its pipeline state. Only then call research_workspace for THELMA if metrics are asked about.'],
     answer: ['Say what THELMA provides to the research chat today and how fresh it is (last good pipeline run). Do not describe data the tools did not return.'],

@@ -1,0 +1,70 @@
+// Most-traded prediction markets: Polymarket's own ranking, and Kalshi's ranking built from a scan, cached, served
+// stale with its age while it refreshes. Fetch and the clock are faked.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createKalshiRanking, polymarketTop } from '../research/top-markets.mjs';
+import { selectPlaybook } from '../research/playbooks.mjs';
+
+const json = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
+
+test('Polymarket: events in its own 24-hour volume order, each with its most traded open market and Yes price', async () => {
+  const fetchImpl = async url => { assert.match(url, /order=volume24hr&ascending=false&limit=2/); return json([
+    { title: 'Fed decision in December?', volume24hr: 900000, liquidity: 50000, markets: [{ question: 'Hold?', volume24hr: 100, outcomePrices: '["0.2","0.8"]', outcomes: '["Yes","No"]', clobTokenIds: '["1","2"]' }, { question: 'Hike 25?', volume24hr: 800, outcomePrices: '["0.76","0.24"]', outcomes: '["Yes","No"]', clobTokenIds: '["3","4"]' }, { question: 'Closed', closed: true, volume24hr: 9999 }] },
+    { title: 'Match winner', volume24hr: 500000, markets: [] }]); };
+  const out = await polymarketTop({ limit: 2, fetchImpl, now: () => 1e12 });
+  assert.equal(out.unit, 'USD traded in 24 h');
+  assert.deepEqual(out.events.map(e => [e.rank, e.title, e.lead?.question, e.lead?.price, e.lead?.token_id]), [[1, 'Fed decision in December?', 'Hike 25?', 0.76, '3'], [2, 'Match winner', undefined, undefined, undefined]]);
+});
+
+function kalshiFixture() {
+  let clock = 1_800_000_000_000, scans = 0, limited = true;
+  const pages = { '': { markets: [
+      { event_ticker: 'E1', ticker: 'E1-A', title: 'A?', yes_sub_title: 'A', volume_24h_fp: '300', last_price_dollars: '0.40' },
+      { event_ticker: 'E1', ticker: 'E1-B', title: 'B?', yes_sub_title: 'B', volume_24h_fp: '500', last_price_dollars: '0.55' },
+      { event_ticker: 'E2', ticker: 'E2-A', title: 'C?', yes_sub_title: 'C', volume_24h_fp: '600', last_price_dollars: '0.10' }], cursor: 'p2' },
+    p2: { markets: [{ event_ticker: 'E3', ticker: 'E3-A', title: 'Quiet', volume_24h_fp: '0' }], cursor: '' } };
+  const fetchImpl = async url => {
+    if (url.includes('/markets?')) {
+      if (limited) { limited = false; return json({}, 429); }
+      const cursor = /cursor=([^&]+)/.exec(url)?.[1] ?? '';
+      if (!cursor) scans += 1;
+      assert.match(url, /mve_filter=exclude/, 'parlay combos are excluded');
+      return json(pages[cursor]);
+    }
+    const ticker = /events\/([^?]+)/.exec(url)[1];
+    return json({ event: { title: `Event ${ticker}` } });
+  };
+  const ranking = createKalshiRanking({ fetchImpl, now: () => clock, sleep: async () => {} });
+  return { ranking, scans: () => scans, advance: ms => { clock += ms; } };
+}
+
+test('Kalshi: one full scan, events ranked by summed 24-hour contracts with their most traded market; idle markets ignored', async () => {
+  const { ranking, scans } = kalshiFixture();
+  const out = await ranking.top({ limit: 5 });
+  assert.equal(scans(), 1);
+  assert.equal(out.unit, 'contracts traded in 24 h');
+  assert.equal(out.scanned_markets, 4);
+  assert.equal(out.complete, true);
+  assert.deepEqual(out.events.map(e => [e.event_ticker, e.title, e.volume_24h, e.lead.ticker]), [['E1', 'Event E1', 800, 'E1-B'], ['E2', 'Event E2', 600, 'E2-A']]);
+});
+
+test('Kalshi: a fresh ranking is reused; a stale one is served with its age while a new scan runs; a very old one is rebuilt first', async () => {
+  const { ranking, scans, advance } = kalshiFixture();
+  await ranking.top();
+  advance(5 * 60_000);
+  assert.equal((await ranking.top()).age_seconds, 300);
+  assert.equal(scans(), 1, 'fresh for 15 minutes');
+  advance(20 * 60_000);
+  const stale = await ranking.top();
+  assert.equal(stale.age_seconds, 1500, 'served at once, with its age');
+  await new Promise(r => setImmediate(r));
+  assert.equal(scans(), 2, 'and refreshed in the background');
+  advance(3 * 3_600_000);
+  const rebuilt = await ranking.top();
+  assert.equal(rebuilt.age_seconds, 0, 'too old to serve: the new scan is awaited');
+});
+
+test('a "top markets" question uses the prediction-market playbook', () => {
+  assert.equal(selectPlaybook('difference between top 10 market on polymarket vs kalshi')?.id, 'polymarket_odds');
+  assert.equal(selectPlaybook('What are the most traded markets right now?')?.id, 'polymarket_odds');
+});

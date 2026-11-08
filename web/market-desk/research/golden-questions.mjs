@@ -36,6 +36,21 @@ export const GOLDEN_QUESTIONS = Object.freeze([
       },
     ],
   },
+  // Routing (tool map): a question a playbook covers loads its groups up front; a new kind of question walks the map.
+  {
+    id: 'known_playbook_path',
+    question: 'Which saved research rules and watches do I have, and how have they done since they were frozen?',
+    playbook: 'saved_rules', route: { path: 'playbook', groups: ['workspace', 'polymarket_studies'] },
+    mustCall: ['research_market_pulse'], mustNotCall: ['load_tools'],
+    answer: [{ why: 'answers about the saved rules', test: a => /\b(rule|signal|watch)/i.test(a) }],
+  },
+  {
+    id: 'novel_path',
+    question: 'How has Solana chain TVL moved over the last month?',
+    playbook: null, route: { path: 'map', groups: ['markets'] },
+    mustCall: ['get_free_chain_tvl'], mustNotCall: [],
+    answer: [{ why: 'answers about Solana TVL', test: a => /\bTVL\b|total value locked/i.test(a) }],
+  },
 ]);
 
 /** Grade one case from its streamed events. Pure, so it can be unit-tested with recorded or fake events. */
@@ -47,14 +62,20 @@ export function gradeGolden(golden, events) {
   const threadEvidence = events.find(e => e.type === 'evidence' && e.name === 'research_memory_threads');
   const threadTitles = (threadEvidence?.data?.threads || []).map(t => String(t.title || '')).filter(Boolean);
   const failures = [];
-  if (golden.playbook && playbook !== golden.playbook) failures.push(`playbook ${playbook ?? 'none'}, expected ${golden.playbook}`);
+  if (golden.playbook !== undefined && playbook !== golden.playbook) failures.push(`playbook ${playbook ?? 'none'}, expected ${golden.playbook ?? 'none'}`);
+  // Routes: how the tools the turn used came into view. Implicit loads mean the model named a tool it had not loaded.
+  const routes = events.filter(e => e.type === 'route'), loadedBy = path => routes.filter(r => r.path === path).flatMap(r => r.groups);
+  if (golden.route) {
+    for (const g of golden.route.groups) if (!loadedBy(golden.route.path).includes(g)) failures.push(`group ${g} not loaded by ${golden.route.path}`);
+    if (golden.route.path === 'playbook' && loadedBy('map').length) failures.push('a playbook question still walked the map');
+  }
   for (const tool of golden.mustCall) if (!called.includes(tool)) failures.push(`did not call ${tool}`);
   for (const tool of golden.mustNotCall) if (called.includes(tool)) failures.push(`called ${tool}, which this question must not run`);
   if (!answer.trim()) failures.push('no answer');
   else for (const check of golden.answer) if (!check.test(answer, { threadTitles })) failures.push(`answer: ${check.why}`);
   const error = events.find(e => e.type === 'error');
   if (error) failures.push(`stream error: ${String(error.text || '').slice(0, 160)}`);
-  return { id: golden.id, pass: failures.length === 0, failures, called, playbook, answer };
+  return { id: golden.id, pass: failures.length === 0, failures, called, playbook, answer, routes: routes.map(r => `${r.path}:${r.groups.join('+') || '-'}`) };
 }
 
 /** Ask one question on a live workspace and collect its NDJSON events. */
@@ -99,7 +120,7 @@ async function main(argv) {
     catch (error) { result = { id: golden.id, pass: false, failures: [`run failed: ${error.message}`], called: [], playbook: null, answer: '' }; }
     result.seconds = Math.round((Date.now() - started) / 100) / 10;
     results.push(result);
-    console.log(`${result.pass ? 'PASS' : 'FAIL'} ${golden.id} (${result.seconds} s) playbook=${result.playbook ?? 'none'} tools=${result.called.join(',') || 'none'}`);
+    console.log(`${result.pass ? 'PASS' : 'FAIL'} ${golden.id} (${result.seconds} s) playbook=${result.playbook ?? 'none'} routes=${(result.routes || []).join(' ') || 'none'} tools=${result.called.join(',') || 'none'}`);
     for (const failure of result.failures) console.log(`  - ${failure}`);
     console.log(`  answer: ${result.answer.replace(/\s+/g, ' ').slice(0, 400)}`);
   }

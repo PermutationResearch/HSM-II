@@ -171,3 +171,42 @@ test('a series longer than a chart holds keeps its whole range: evenly sampled, 
     assert.equal(made.visual.summary, undefined);
   } finally { t.done(); }
 });
+
+test('a USD/JPY card reads Hyperliquid candles for xyz:JPY and draws them as candles or a line, labelled as perpetual prices', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'research-cards-hl-'));
+  const day = 86400;
+  const rows = Array.from({ length: 30 }, (_, i) => ({ time: NOW - (30 - i) * day, close_time: NOW - (29 - i) * day - 1, open: 150 + i * .1, high: 151 + i * .1, low: 149 + i * .1, close: 150.5 + i * .1, volume: 10 }));
+  const calls = [];
+  const cards = createResearchCards({ home, now: () => NOW * 1000, runTool: async (name, args) => { calls.push({ name, args }); return { kind: 'hyperliquid_candles', source: 'Hyperliquid public candles', coin: args.coin, interval: args.interval, observed_at: NOW, rows, note: 'Hyperliquid perpetual trade-price candles from a builder-deployed market, not cash-market quotes.' }; } });
+  try {
+    const made = await cards.create({ title: 'USD/JPY', source: 'hyperliquid_candles', params: { coin: 'USD/JPY', range: '3m' } }, { threadId: 't1' });
+    assert.deepEqual(calls[0], { name: 'get_hyperliquid_candles', args: { coin: 'xyz:JPY', interval: '1d', days: 92 } });
+    assert.equal(made.card.params.coin, 'xyz:JPY');
+    assert.equal(made.visual.kind, 'candlestick');
+    assert.equal(made.visual.rows.length, 30);
+    assert.equal(made.visual.rows[0].label, new Date((NOW - 30 * day) * 1000).toISOString().slice(0, 10));
+    assert.match(made.visual.assumptions, /not cash-market quotes/);
+    assert.equal(made.card.age_seconds, day, 'aged by the newest candle');
+    const line = await cards.update({ card_id: made.card.id, view: 'time_series' });
+    assert.equal(line.visual.rows.at(-1).value, 150.5 + 29 * .1);
+    await assert.rejects(cards.create({ title: 'Bad', source: 'hyperliquid_candles', params: { coin: 'not a coin!' } }), /Hyperliquid perpetual/);
+  } finally { cards.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a Polymarket–Kalshi card shows both venues as a table or both daily prices on one chart', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'research-cards-pair-'));
+  const payload = { kind: 'venue_pair', source: 'Polymarket CLOB and Kalshi public data', observed_at: NOW - 60, gap_pp: 0.5,
+    venues: [{ venue: 'Polymarket', outcome: 'Yes', bid: 0.75, ask: 0.77, midpoint: 0.76, rules: 'Upper bound rises 25 bps.' }, { venue: 'Kalshi', outcome: 'Hike 25bps', bid: 0.76, ask: 0.77, midpoint: 0.765, rules: 'Fed does a Hike of 25bps.' }],
+    history: [{ at: NOW - 2 * 86400, label: '2026-11-06', polymarket: 0.66, kalshi: 0.65 }, { at: NOW - 86400, label: '2026-11-07', polymarket: 0.765, kalshi: 0.77 }], note: 'An explicit pair.' };
+  const calls = [];
+  const cards = createResearchCards({ home, now: () => NOW * 1000, runTool: async (name, args) => { calls.push({ name, args }); return payload; } });
+  try {
+    const chart = await cards.create({ title: 'Fed hike, two venues', source: 'venue_pair', params: { polymarket_token_id: '123', kalshi_ticker: 'kxfeddecision-26dec-h25' } }, { threadId: 't1' });
+    assert.deepEqual(calls[0], { name: 'compare_prediction_venues', args: { polymarket_token_id: '123', kalshi_ticker: 'KXFEDDECISION-26DEC-H25', days: 31 } });
+    assert.deepEqual(chart.visual.series_names, ['Polymarket', 'Kalshi']);
+    assert.deepEqual(chart.visual.rows.map(r => [r.value, r.after]), [[0.66, 0.65], [0.765, 0.77]]);
+    assert.match(chart.visual.summary, /Kalshi minus Polymarket midpoint: \+0\.5 pp/);
+    const table = await cards.update({ card_id: chart.card.id, view: 'data_grid' });
+    assert.deepEqual(table.visual.grid.records.map(r => [r.venue, r.mid, r.rules]), [['Polymarket', '76¢', 'Upper bound rises 25 bps.'], ['Kalshi', '76.5¢', 'Fed does a Hike of 25bps.']]);
+  } finally { cards.close(); rmSync(home, { recursive: true, force: true }); }
+});

@@ -92,20 +92,46 @@ const LIST_MARKER = /^\s*\d+[.)]\s/gm;
 const URL = /\bhttps?:\/\/\S+/gi;
 
 const stripReferences = text => text.replace(/\{\{value:[a-z]+\}\}/g, ' ');
-const stripNonFigures = text => {
-  let rest = stripReferences(text).normalize('NFKC').replace(URL, ' ').replace(LIST_MARKER, ' ').replace(NAMES, ' ');
+// An identifier in code formatting (`KXFEDDECISION-26DEC-H25`, `xyz:JPY`) is a name: it starts with a letter and has
+// no spaces, signs or units. `76%` or `0.77` in code formatting is still a figure.
+const CODE_IDENTIFIER = /`[A-Za-z][A-Za-z0-9_.:\/-]*`/g;
+// Units after a number; a number the person typed may be restated only with the same unit word ("25 bp" again).
+const UNIT_AFTER = String.raw`\s?(%|percent|pct|bps?|pp|x|k|m|b|bn|usd|dollars?|cents?|¢|[a-z]+)?`;
+const unitOf = u => String(u || '').toLowerCase().replace(/s$/, '');
+/** Numbers the person typed in the question, each with the word after it, for restating in an answer. */
+export function numbersInQuestion(question) {
+  const out = [];
+  for (const m of String(question || '').normalize('NFKC').matchAll(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'))) out.push({ dollar: Boolean(m[1]), num: m[2], unit: unitOf(m[3]) });
+  return out;
+}
+// Remove restatements of the person's own numbers: same numeral, same unit word, same currency sign.
+const stripAllowed = (text, allow) => {
+  if (!allow?.length) return text;
+  return text.replace(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'), (whole, dollar, num, unit) =>
+    allow.some(a => a.num === num && a.unit === unitOf(unit) && a.dollar === Boolean(dollar)) ? ' ' : whole);
+};
+const stripNonFigures = (text, allow) => {
+  let rest = stripAllowed(stripReferences(text).normalize('NFKC').replace(URL, ' ').replace(CODE_IDENTIFIER, ' '), allow).replace(LIST_MARKER, ' ').replace(NAMES, ' ');
   for (const pattern of NOT_A_FIGURE) rest = rest.replace(pattern, ' ');
   return rest;
 };
 
 /** Does `text` state a number that did not come from a {{value:x}} reference? */
-export function hasNumericClaim(text) {
+export function hasNumericClaim(text, { allow } = {}) {
   if (typeof text !== 'string') return false;
   // Fractions, superscripts, circled and roman numerals before normalising.
   if (/[\p{No}\p{Nl}]/u.test(stripReferences(text))) return true;
-  const rest = stripNonFigures(text);
+  const rest = stripNonFigures(text, allow);
   if (/\p{Nd}/u.test(rest)) return true;
   return spelledQuantity(rest);
+}
+
+/** The figures that made `hasNumericClaim` true, quoted with a little context, for the rewrite request. */
+export function unsupportedFigures(text, { allow } = {}) {
+  if (typeof text !== 'string') return [];
+  const rest = stripNonFigures(text, allow), found = [];
+  for (const m of rest.matchAll(/[$€£]?\s?\p{Nd}[\p{Nd}.,:]*(?:\s?(?:%|¢|bps?\b|pp\b|bn\b|[kmbx]\b|usd\b|cents?\b))?/giu)) { const f = m[0].trim(); if (f && !found.includes(f)) found.push(f); if (found.length >= 8) break; }
+  return found;
 }
 
 // --- numerals in visual text -----------------------------------------------------

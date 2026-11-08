@@ -1,3 +1,5 @@
+// These turns check which tools the agent is authorized to use by reading the full tool list, so the tool map
+// (which shows only loaded groups) is off here; tests/tool-map.test.mjs checks permission with the map on.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -51,7 +53,7 @@ test('shadow comparison replays its captured receipt-time dataset after source r
     const listed=await call('inspect_comparison_observations',{id:historySaved.id,action:'list',limit:2});assert.equal(listed.snapshot_sha256,historySaved.snapshot.sha256);assert.equal(listed.total,6);assert.equal(listed.rows.length,2);
     const first=listed.rows[0],detail=await call('inspect_comparison_observations',{id:historySaved.id,action:'inspect',entity:first.entity,at:first.at});assert.equal(detail.facts.midpoint.status,'available');assert.equal(detail.outcome.status,'unavailable','final sample has no future outcome');
     const later=await handleMcpMessage({jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'inspect_comparison_observations',arguments:{id:historySaved.id,action:'list',evaluated_at:2201}}},server);assert.equal(later.result.isError,true,'inspection cannot move past the saved evaluation');
-    const chatEvents=[];let turns=0;await runAgentTurn({question:'Show saved comparison evidence',tools:server.tools,emit:event=>chatEvents.push(event),modelCall:async({tools})=>{assert.ok(tools.some(item=>item.function.name==='inspect_comparison_observations'),'the chat agent receives the snapshot inspection tool');return ++turns===1?{content:'',tool_calls:[{function:{name:'inspect_comparison_observations',arguments:{id:historySaved.id,action:'inspect',entity:first.entity,at:first.at}}}]}:{content:'Here is the retained evidence.'}}});assert.equal(chatEvents.find(event=>event.type==='evidence')?.data.snapshot_sha256,historySaved.snapshot.sha256,'chat receives the verified snapshot evidence');
+    const chatEvents=[];let turns=0;await runAgentTurn({toolMap:false,question:'Show saved comparison evidence',tools:server.tools,emit:event=>chatEvents.push(event),modelCall:async({tools})=>{assert.ok(tools.some(item=>item.function.name==='inspect_comparison_observations'),'the chat agent receives the snapshot inspection tool');return ++turns===1?{content:'',tool_calls:[{function:{name:'inspect_comparison_observations',arguments:{id:historySaved.id,action:'inspect',entity:first.entity,at:first.at}}}]}:{content:'Here is the retained evidence.'}}});assert.equal(chatEvents.find(event=>event.type==='evidence')?.data.snapshot_sha256,historySaved.snapshot.sha256,'chat receives the verified snapshot evidence');
     const replay=await call('replay_research_comparison',{id:saved.id});assert.equal(replay.results_match,true);assert.equal(replay.engine_match,true);
   } finally {if(jobs)await jobs.close();rmSync(dir,{recursive:true,force:true});}
 });

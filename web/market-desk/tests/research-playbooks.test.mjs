@@ -17,6 +17,7 @@ test('each common question type selects its playbook, and an unrelated question 
   assert.equal(pick('Draft a hypothetical scenario for the next Fed meeting'), 'scenario');
   assert.equal(pick('Compare BTC and ETH prices over the last 90 days'), 'crypto_compare');
   assert.equal(pick('What data can you get from Thelma?'), 'thelma');
+  assert.equal(pick('What does Kalshi price for the December Fed decision?'), 'polymarket_odds', 'Kalshi questions use the odds playbook');
   assert.equal(pick('Explain what a perpetual future is'), null);
   assert.equal(new Set(PLAYBOOKS.map(p => p.id)).size, PLAYBOOKS.length, 'ids are unique');
 });
@@ -56,4 +57,14 @@ test('golden grading: the recall case accepts a cited saved title or a plain "no
   assert.equal(gradeGolden(golden, run('In "Is there enough NVDA stock-token data", we found 12 rows, short of 30.')).pass, true);
   assert.equal(gradeGolden(golden, run('No saved conversation matches NVDA pool gap data.')).pass, true);
   assert.equal(gradeGolden(golden, run('NVDA pool gaps are usually small.')).pass, false, 'a general-knowledge answer fails');
+});
+
+test('golden grading: routing cases check how the tools came into view', () => {
+  const known = GOLDEN_QUESTIONS.find(g => g.id === 'known_playbook_path'), novel = GOLDEN_QUESTIONS.find(g => g.id === 'novel_path');
+  const run = (routes, tool, answer) => [{ type: 'playbook', id: 'saved_rules' }, ...routes.map(([path, groups]) => ({ type: 'route', path, groups, why: '' })), { type: 'tool_progress', id: '1', status: 'running', tool }, { type: 'answer', text: answer }];
+  assert.equal(gradeGolden(known, run([['playbook', ['workspace', 'polymarket_studies']]], 'research_market_pulse', 'You have one saved rule.')).pass, true);
+  assert.match(gradeGolden(known, run([['playbook', ['workspace', 'polymarket_studies']], ['map', ['catalog']]], 'research_market_pulse', 'One rule.')).failures.join(' '), /still walked the map/);
+  const novelRun = routes => [...routes.map(([path, groups]) => ({ type: 'route', path, groups, why: '' })), { type: 'tool_progress', id: '1', status: 'running', tool: 'get_free_chain_tvl' }, { type: 'answer', text: 'Solana TVL rose.' }];
+  assert.equal(gradeGolden(novel, novelRun([['map', []], ['map', ['markets']]])).pass, true);
+  assert.match(gradeGolden(novel, novelRun([['map', []], ['implicit', ['markets']]])).failures.join(' '), /group markets not loaded by map/, 'reaching the tool without loading its group is not the map path');
 });

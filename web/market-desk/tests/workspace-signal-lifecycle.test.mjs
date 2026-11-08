@@ -1,3 +1,5 @@
+// These turns check which tools the agent is authorized to use by reading the full tool list, so the tool map
+// (which shows only loaded groups) is off here; tests/tool-map.test.mjs checks permission with the map on.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -32,7 +34,7 @@ test('retirement preserves research and restoration starts a new monitoring peri
 test('the chat offers lifecycle writes only on an explicit request',async()=>{
  const tool={name:'set_workspace_signal_retired',inputSchema:{type:'object'},handler:()=>({})};
  for(const [question,expected] of [['Show my saved rules',false],['Retire this signal',true],['Restore this rule',true]]){
-  let offered;await runAgentTurn({question,tools:[tool],emit:()=>{},modelCall:async({tools})=>{offered=tools.some(item=>(item.function?.name??item.name)===tool.name);return {content:'Done.'}}});assert.equal(offered,expected,question);
+  let offered;await runAgentTurn({toolMap:false,question,tools:[tool],emit:()=>{},modelCall:async({tools})=>{offered=tools.some(item=>(item.function?.name??item.name)===tool.name);return {content:'Done.'}}});assert.equal(offered,expected,question);
  }
 });
 
@@ -53,7 +55,7 @@ test('the catalog offers a bounded visual with exact rules and lifecycle states'
 
 test('a chat turn can render the saved catalog evidence',async()=>{
  const tool={name:'list_workspace_signals',inputSchema:{type:'object'},handler:()=>({product:'thelma',signals:[{id:'rule-one',name:'Rule',retired:true,frozen_at:1000,monitor_from:1000,rule:[{id:'x',op:'>',value:0}]}]})},events=[];let turn=0;
- await runAgentTurn({question:'Show my saved rules',tools:[tool],emit:event=>events.push(event),modelCall:async({messages})=>{if(turn++===0)return {tool_calls:[{function:{name:tool.name,arguments:{}}}]};if(turn===2){const hints=JSON.parse(messages.at(-1).content).presentation_hints;return {tool_calls:[{function:{name:'present_evidence_visual',arguments:{evidence_id:hints.evidence_id,visual_index:0}}}]};}return {content:'The saved catalog is shown.'};}});
+ await runAgentTurn({toolMap:false,question:'Show my saved rules',tools:[tool],emit:event=>events.push(event),modelCall:async({messages})=>{if(turn++===0)return {tool_calls:[{function:{name:tool.name,arguments:{}}}]};if(turn===2){const hints=JSON.parse(messages.at(-1).content).presentation_hints;return {tool_calls:[{function:{name:'present_evidence_visual',arguments:{evidence_id:hints.evidence_id,visual_index:0}}}]};}return {content:'The saved catalog is shown.'};}});
  const visual=events.filter(event=>event.type==='ui_spec'&&!event.partial).at(-1)?.spec.elements.root.props;assert.equal(visual.title,'Saved research rules');assert.equal(visual.grid.records[0].status,'Retired');assert.equal(visual.grid.records[0].condition,'x > 0');
 });
 

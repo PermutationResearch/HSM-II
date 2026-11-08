@@ -193,3 +193,15 @@ test('review: answers that state a number in words are claims; ordinary names, d
     'See https://api.backpack.exchange/v1/depth for the source.', 'Q3 results are pending.', 'One of the venues is wider.', 'A third source disagrees.'])
     assert.equal(hasNumericClaim(text), false, text);
 });
+
+test('an answer may restate the person\'s own number with the same unit, and name a ticker in code formatting; other figures still fail', async () => {
+  const { hasNumericClaim, numbersInQuestion, unsupportedFigures } = await import('../research/numeric-grounding.mjs');
+  const allow = numbersInQuestion('What is Kalshi pricing for a 25 bp hike at the December 2026 Fed meeting?');
+  assert.equal(hasNumericClaim('Kalshi prices the 25 bp hike at {{value:d}}.', { allow }), false, 'the question\'s "25 bp" restated');
+  assert.equal(hasNumericClaim('The market is `KXFEDDECISION-26DEC-H25`.', { allow }), false, 'an identifier in code formatting');
+  assert.equal(hasNumericClaim('A 25% chance.', { allow }), true, 'the same numeral with another unit is a new figure');
+  assert.equal(hasNumericClaim('It costs $25.', { allow }), true, 'or with a currency sign the question did not have');
+  assert.equal(hasNumericClaim('Midpoint `0.77`.', { allow }), true, 'a number in code formatting is still a number');
+  assert.equal(hasNumericClaim('Kalshi prices the 25 bp hike.'), true, 'without the question, the same text is a typed figure');
+  assert.deepEqual(unsupportedFigures('The $1 contract at 0.77 and 76%.', { allow }), ['$1', '0.77', '76%'], 'the rewrite request can quote each typed figure');
+});

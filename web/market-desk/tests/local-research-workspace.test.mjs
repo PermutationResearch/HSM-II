@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtempSync,rmSync,writeFileSync,chmodSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,chmodSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -37,6 +37,10 @@ const child=spawn(process.execPath,['--import',preload,process.env.RESEARCH_SERV
 try{
  let data='';for await(const chunk of child.stdout){data+=chunk;const match=data.match(/http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\//);if(!match)continue;const url=match[0],origin=new URL(url).origin;
  assert.equal((await fetch(url)).status,200,'local page is accessible');
+ // The second Codex account appears in the provider menu once its login folder holds a login, without a restart.
+ assert.ok(!(await (await fetch(url)).text()).includes('data-provider="codex2"'),'no second account offered before it is signed in');
+ mkdirSync(join(dir,'codex-home-2'),{recursive:true});writeFileSync(join(dir,'codex-home-2','auth.json'),'{}');
+ { const page=await (await fetch(url)).text();assert.ok(page.includes('<option value="codex2">Codex · second account</option>')&&page.includes('data-provider="codex2"'),'the second account is offered once signed in'); }
  assert.equal((await fetch(origin+'/wrong/')).status,404,'private workspace requires its capability URL');
  let frozenResponse=await fetch(url+'preview-workspace-refreeze',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({product:'thelma',id:originalSignal.id})});assert.equal(frozenResponse.status,200,await frozenResponse.clone().text());const preview=await frozenResponse.json();frozenResponse=await fetch(url+'refreeze-workspace-signal',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({product:'thelma',id:originalSignal.id,name:'Re-evaluated',expected_source_sha256:preview.source_sha256,expected_engine_sha256:preview.calculation_engine.sha256})});assert.equal(frozenResponse.status,200,await frozenResponse.clone().text());const refrozen=await frozenResponse.json();assert.equal(refrozen.parent_signal_id,originalSignal.id);assert.equal(refrozen.original_source_match,true);
  let r=await fetch(url+'ask',{method:'POST',headers:{origin:'https://untrusted.example','content-type':'application/json'},body:JSON.stringify({question:'paper signals',thread_id:'c407a306-cb3d-4726-bc7c-6572bb8b37cf'})});assert.equal(r.status,403,'untrusted origin cannot read private data');
