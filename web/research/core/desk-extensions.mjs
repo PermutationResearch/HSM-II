@@ -2,7 +2,9 @@
 // hypotheses, watches and schedules, ideas, pins, source health) plus run_code, the launcher and load_playbook,
 // assembled once per server. The server adds `tools()` to each turn beside researchTools() and passes its own tool
 // list in (`hostTools`) so schedules, run_code and idea scans can call read-only research tools; everything here
-// writes under `home` only.
+// writes under `home` only. A host adds its own capabilities through `extensions`: watch probes for its own kinds
+// (with the price each is graded on), idea scanners, desk summaries, and tools that need the watch desk or the trigger
+// record; nothing here imports the host.
 import { createJobRunner } from './job-runner.mjs';
 import { createSeriesDesk } from './series-desk.mjs';
 import { createSeriesResearch } from './series-research.mjs';
@@ -15,11 +17,12 @@ import { createSourceHealth } from './source-health.mjs';
 import { createLauncher } from './launcher.mjs';
 import { createEvidenceStore } from './evidence-store.mjs';
 import { createHandoffs } from './handoff.mjs';
+import { createTriggerReputation } from './trigger-reputation.mjs';
 import { labelStats, ruleSearch, backtest, regimes } from './series-compute.mjs';
 import { PLAYBOOKS, playbookMessage } from './playbooks.mjs';
 import { GROUPS } from './tool-map.mjs';
 import { createCoinbase } from '../sources/coinbase/coinbase.mjs';
-import { createBinance } from '../sources/binance/binance.mjs';
+import { createBinance, binanceSymbol } from '../sources/binance/binance.mjs';
 import { createFrankfurter } from '../sources/frankfurter/frankfurter.mjs';
 import { createFred, FRED_NAMES } from '../sources/fred/fred.mjs';
 import { createYahooChart } from '../sources/yahoo-chart/yahoo-chart.mjs';
@@ -43,9 +46,13 @@ import { createThelma } from '../sources/thelma/thelma.mjs';
 // Desk tools that only read. Everything else here writes to the home or starts work, so schedules and run_code
 // cannot call it.
 const DESK_READS = new Set(['get_series', 'series_status', 'quality_check', 'series_label_stats', 'series_score_rule', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'list_hypotheses',
-  'job_status', 'list_watches', 'watch_status', 'list_ideas', 'market_pulse', 'recall_runs', 'list_pins', 'read_pin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'zoom_evidence', 'handoff_packet']);
+  'job_status', 'list_watches', 'watch_status', 'list_ideas', 'market_pulse', 'recall_runs', 'list_pins', 'read_pin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'zoom_evidence', 'handoff_packet', 'trigger_reputation']);
 
-export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now() }) {
+// Kline interval (minutes) used to measure a horizon's base rate: the largest that divides the horizon.
+const BASE_INTERVALS = [[1440, '1d'], [240, '4h'], [60, '1h'], [15, '15m'], [5, '5m'], [1, '1m']];
+const binanceOf = asset => { try { return binanceSymbol(String(asset ?? '').replace(/-USDC?$/i, '')); } catch { return null; } };
+
+export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now(), extensions = {} }) {
   const r = { fetchImpl, now };
   const coinbase = createCoinbase(r), binance = createBinance(r), ecb = createFrankfurter(r), fred = createFred(r), yahoo = createYahooChart(r), hyperliquid = createHyperliquidCandles(r);
   const hlPerps = createHyperliquidPerps(r), backpack = createBackpackPerps(r), okx = createOkxLiquidations(r), kalshi = createKalshi(r), marketData = createMarketData(), aave = createAave(r), morpho = createMorpho(r), gamma = createPolymarketGamma(r);
@@ -84,13 +91,35 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
     divergence: async ({ ticker, token_id }) => { const [k, p] = await Promise.all([kalshi.book({ ticker }), marketData.polymarketBook({ token_id })]); return midpoint(k) !== null && midpoint(p) !== null ? (midpoint(k) - midpoint(p)) * 100 : null; },
     rule: async ({ asset, series_kind, rule }) => { const s = await series.load({ asset, kind: series_kind, days: 400 }); return scoreRule(s.rows, { rule }).firing_now ? 1 : 0; },
   };
-  const watches = createWatchDesk({ home, jobs, probes: { ...probes, price: ({ asset, series_kind }) => price({ asset, series_kind }) }, runTool, readOnlyTools, now });
+  // What a watch alert is graded on: a Binance price where the watched thing has one (crypto, perps, funding, a crypto
+  // rule, any spec naming a symbol), else a live re-reading of the watch's own measurement within tolerance.
+  const refOf = w => {
+    const own = extensions.refOf?.(w);
+    if (own !== undefined) return own;
+    const sym = w.spec.symbol ? binanceOf(w.spec.symbol) : ['price', 'rule'].includes(w.kind) && ['crypto', 'perp', undefined].includes(w.spec.series_kind) ? binanceOf(w.spec.asset) : w.kind === 'funding' ? binanceOf(w.spec.coin) : null;
+    return sym ? { binance: sym } : { probe: { kind: w.kind, spec: w.spec } };
+  };
+  const allProbes = { ...probes, price: ({ asset, series_kind }) => price({ asset, series_kind }), ...(extensions.probes ?? {}) };
+  const histories = new Map();
+  const reputation = createTriggerReputation({ home, now,
+    priceAt: (ref, at) => binance.priceAt({ symbol: ref.binance, at }),
+    live: async ref => (ref.probe && allProbes[ref.probe.kind] ? allProbes[ref.probe.kind](ref.probe.spec) : null),
+    history: async (ref, minutes) => {
+      if (!ref.binance) return null;
+      const [step, interval] = BASE_INTERVALS.find(([m]) => minutes % m === 0) ?? [1, '1m'], key = `${ref.binance}:${minutes}`, hit = histories.get(key);
+      if (hit && now() - hit.at < 6 * 3600_000) return hit.closes;
+      const every = minutes / step, s = await binance.klines({ symbol: ref.binance, interval, days: Math.min(Math.ceil(every * step * 300 / 1440), 365) });
+      const closes = s.rows.map(r => r.close).filter((_, i, a) => (a.length - 1 - i) % every === 0);
+      histories.set(key, { at: now(), closes });
+      return closes;
+    } });
+  const watches = createWatchDesk({ home, jobs, probes: allProbes, runTool, readOnlyTools, now, reputation, refOf });
   const ideas = createIdeaDesk({ home, now, research, price,
-    scanners: { predictedFundings: () => hlPerps.predictedAll(), contexts: () => hlPerps.contexts(), lending: () => runTool('compare_lending', { asset: 'USDC', chains: ['ethereum', 'base', 'arbitrum'] }), divergence: () => runTool('divergence_scan', { limit: 25 }), topPrediction: () => runTool('top_prediction_markets', { venue: 'polymarket', limit: 3 }) },
-    summaries: () => ({ ...watches.summary() }) });
+    scanners: { ...(extensions.ideaScanners ?? {}), predictedFundings: () => hlPerps.predictedAll(), contexts: () => hlPerps.contexts(), lending: () => runTool('compare_lending', { asset: 'USDC', chains: ['ethereum', 'base', 'arbitrum'] }), divergence: () => runTool('divergence_scan', { limit: 25 }), topPrediction: () => runTool('top_prediction_markets', { venue: 'polymarket', limit: 3 }) },
+    summaries: () => ({ ...watches.summary() }), reputation: name => reputation.lookup(name) });
   const summaries = () => {
     const c = cards()?.list?.({}) ?? null, running = jobs.list({ limit: 50 }).filter(j => j.status === 'running' || j.status === 'queued');
-    return { series: series.status().series.length, jobs_running: running.length, jobs: running.slice(0, 5).map(j => j.label), ...watches.summary(), ...ideas.summary(), hypotheses: research.list().hypotheses.length, cards: c ? c.cards.length : null, dashboards: c ? c.dashboards.length : null };
+    return { series: series.status().series.length, jobs_running: running.length, jobs: running.slice(0, 5).map(j => j.label), ...watches.summary(), ...ideas.summary(), ...(extensions.summaries?.() ?? {}), hypotheses: research.list().hypotheses.length, cards: c ? c.cards.length : null, dashboards: c ? c.dashboards.length : null };
   };
   const memory = createMemoryDesk({ home, now, summaries });
   const code = createCodeRunner({ runTool, readOnlyTools, now, evidence });
@@ -117,13 +146,14 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
     inputSchema: { type: 'object', properties: { id: { type: 'string', enum: PLAYBOOKS.map(p => p.id) } }, additionalProperties: false },
     handler: ({ id } = {}) => { if (!id) return { kind: 'playbooks', playbooks: PLAYBOOKS.map(p => ({ id: p.id, title: p.title, groups: p.groups })) }; const p = PLAYBOOKS.find(x => x.id === id); return { kind: 'playbook', id: p.id, title: p.title, groups: p.groups, group_titles: p.groups.map(g => GROUPS.find(x => x.id === g)?.title).filter(Boolean), guidance: playbookMessage(p), note: 'Call load_tools with these groups if their tools are not shown yet.' }; } };
 
-  const base = (turn = {}) => [...series.tools(), ...research.tools(), ...jobs.tools(), ...watches.tools(), ...ideas.tools(), ...memory.tools(turn), ...health.tools(), ...launcher.tools(), ...evidence.tools(), playbookTool];
+  const hosted = extensions.tools?.({ watches, reputation }) ?? [];
+  const base = (turn = {}) => [...series.tools(), ...research.tools(), ...jobs.tools(), ...watches.tools(), ...reputation.tools(), ...hosted, ...ideas.tools(), ...memory.tools(turn), ...health.tools(), ...launcher.tools(), ...evidence.tools(), playbookTool];
   const handoffs = createHandoffs({ home, evidence, now, desk: { watches, research, memory, jobs, compute: { labelStats, ruleSearch, backtest, regimes } } });
   own = [...base(), ...handoffs.tools(), ...code.tools()];
   // Per turn: run_code reports each inner call into the turn's progress rows as it happens (emit), so a computed
   // result never arrives from nowhere.
   // Per turn: the question and a judge gate recall.
   const tools = ({ emit, question, judge, threadId } = {}) => (emit || question || threadId ? [...base({ question, judge }), ...handoffs.tools({ threadId }), ...code.tools({ emit })] : own);
-  return { jobs, series, research, watches, ideas, memory, code, health, launcher, evidence, handoffs, runTool, readOnlyTools, summaries, tools, start: () => watches.start(),
-    close: () => { watches.close(); ideas.close(); memory.close(); health.close(); evidence.close(); handoffs.close(); series.close(); jobs.close(); } };
+  return { jobs, series, research, watches, reputation, ideas, memory, code, health, launcher, evidence, handoffs, runTool, readOnlyTools, summaries, tools, start: () => watches.start(),
+    close: () => { watches.close(); reputation.close(); ideas.close(); memory.close(); health.close(); evidence.close(); handoffs.close(); series.close(); jobs.close(); } };
 }

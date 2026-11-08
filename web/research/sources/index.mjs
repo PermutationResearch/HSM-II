@@ -46,7 +46,11 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [],
   "feeds": [
    "get_series",
-   "basis_check"
+   "basis_check",
+   "flow_state",
+   "flow_screen",
+   "flow_watch",
+   "trigger_reputation"
   ],
   "limits": "refuses some regions (HTTP 451)",
   "terms": ""

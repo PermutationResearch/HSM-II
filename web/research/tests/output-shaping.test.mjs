@@ -101,3 +101,24 @@ test('run_code is tapped: each inner call shows while it runs and is kept by han
   }
   assert.equal(tapDigest({ kind: 'k', n: 1.23456789, at_time: 5 }), 'k · n 1.23457');
 });
+
+test('flow_state: over budget the model still reads the metrics, the profile and which presets fire, and zooms the bars back', t => {
+  const home = temp(t), store = createEvidenceStore({ home });
+  t.after(() => store.close());
+  const payload = { kind: 'flow_state', symbol: 'BTCUSDT', interval: '5m', source: 'binance_klines', engine: 'e'.repeat(64), observed_at: 1794158700,
+    metrics: { time: 1794158400, close: 75747.3, delta: 213596.97, delta_z: 3.4, delta_share: 0.31, volume_z: 0.056, cvd_share_24: -0.18, price_change_24: -0.004 },
+    triggers: ['delta_surge_buy', 'delta_surge_sell', 'volume_spike_buy', 'volume_spike_sell', 'cvd_divergence_bull', 'cvd_divergence_bear', 'value_area_break_up', 'value_area_break_down'].map((name, i) => ({ name, label: `${name} label`, fires: i === 0, crossing: i === 0, value: i, direction: i % 2 ? -1 : 1, key: `flow-v1:${name}:5m` })),
+    profile: { step: 10, poc_price: 76035, value_area_low_price: 75900, value_area_high_price: 76090, buy_share: 0.45, exact: false }, footprint: { available: false, reason: 'no Pinechart core' },
+    rows: rows(48).map(r => ({ time: r.time, close: r.close, delta: r.close * 3.3, cvd: r.close * 17.1, volume: r.close * 1000.7, trades: 2986 })), note: 'n'.repeat(400) };
+  const id = store.put({ tool: 'flow_state', args: { symbol: 'BTC' }, payload });
+  assert.ok(JSON.stringify(payload).length > SHAPE_BUDGET, 'a realistic flow_state is over budget');
+  const text = JSON.stringify(shapeForModel(payload, { tool: 'flow_state', evidenceId: id }));
+  assert.ok(text.length <= SHAPE_BUDGET + 4000, `${text.length} chars`);
+  const seen = JSON.parse(text);
+  assert.equal(seen.evidence_id, id);
+  assert.match(text, /"delta_z":3\.4/, 'the metrics survive');
+  assert.match(text, /"value_area_high_price":76090/, 'the value area survives');
+  assert.match(text, /delta_surge_buy/, 'the presets are named');
+  const page = store.tools()[0].handler({ evidence_id: id, path: 'rows', offset: 40, limit: 20 });
+  assert.equal(page.items.length, 8);
+});

@@ -30,13 +30,19 @@ import {createDeskExtensions} from '../../research/core/desk-extensions.mjs';
 import {createProviders} from '../../research/core/providers.mjs';
 import {createRecallJudge} from '../../research/core/recall-judge.mjs';
 import {crossesThreshold} from '../../research/core/handoff.mjs';
+import {createPinechartFlow} from './pinechart-flow.mjs';
+import {createFlowScreener} from './flow-screener.mjs';
+import {createBinance} from '../../research/sources/binance/binance.mjs';
 
 const token=randomBytes(24).toString('hex'), root=`/${token}`, home=deskHome();
 const storePath=process.env.MARKET_DESK_RESEARCH_STORE||resolveStorePath({root:fileURLToPath(new URL('..',import.meta.url))});
 const jobs=createResearchJobs({dbPath:join(home,'research.sqlite'),storePath});
 const paths={pineMakerRecordings:process.env.PINECHART_MAKER_RECORDINGS||join(home,'pinechart-maker-recordings'),pineProject:process.env.PINECHART_RESEARCH_PROJECT||join(process.env.HOME,'pinechart'),trenches:storePath,pinechart:process.env.PINECHART_RESEARCH_STUDY||join(home,'pinechart-research-study.json'),pineShadow:join(process.env.PINECHART_PAPER_DIR||join(process.env.HOME,'.pinechart'),'hip4-shadow'),thelma:process.env.THELMA_RESEARCH_LEDGER||join(process.env.HOME,'alloiq-replica/data/state/decision_ledger.json'),thelmaOutcomes:process.env.THELMA_RESEARCH_OUTCOMES||join(home,'thelma-outcomes.json'),ironflow_hip4:resolveHip4DatasetPath({home}),get ironflow_datasets(){return resolveHip4NamedDatasets({home})}};
-const macro=createMacroBoard(), kalshiRanking=createKalshiRanking(), tools=researchTools(jobs,paths,{macroBoard:macro,kalshiRanking}), html=readFileSync(new URL('../../research/ui/local-workspace.html',import.meta.url));
-const venueCompare=createVenueCompare({home}),desk=createDeskExtensions({home,hostTools:()=>tools,cards:()=>researchCards});if(!process.env.NODE_TEST_CONTEXT)desk.start();if(!process.env.NODE_TEST_CONTEXT&&process.env.RESEARCH_WARM_KALSHI!=='0')kalshiRanking.warm();
+// Order flow through the Pinechart facade, and the always-on screener over the most traded Binance pairs
+// (RESEARCH_FLOW_SCREENER=0 turns it off; RESEARCH_FLOW_INTERVAL and RESEARCH_FLOW_UNIVERSE size it).
+const flowBinance=createBinance(),flowScreener=createFlowScreener({home,flow:createPinechartFlow({project:paths.pineProject,binance:flowBinance}),binance:flowBinance,interval:process.env.RESEARCH_FLOW_INTERVAL||'5m',size:Number(process.env.RESEARCH_FLOW_UNIVERSE)||250});
+const macro=createMacroBoard(), kalshiRanking=createKalshiRanking(), tools=researchTools(jobs,paths,{macroBoard:macro,kalshiRanking,flowTools:flowScreener.tools}), html=readFileSync(new URL('../../research/ui/local-workspace.html',import.meta.url));
+const venueCompare=createVenueCompare({home}),desk=createDeskExtensions({home,hostTools:()=>tools,cards:()=>researchCards,extensions:flowScreener.deskExtensions()});flowScreener.useReputation(desk.reputation);if(!process.env.NODE_TEST_CONTEXT)desk.start();if(!process.env.NODE_TEST_CONTEXT&&process.env.RESEARCH_FLOW_SCREENER!=='0')flowScreener.start();if(!process.env.NODE_TEST_CONTEXT&&process.env.RESEARCH_WARM_KALSHI!=='0')kalshiRanking.warm();
 // A second ChatGPT account for Codex: its own Codex login folder (sign in once with `CODEX_HOME=<folder> codex login`).
 // The menu offers it whenever that folder holds a login, so signing in needs no restart.
 const codexHome2=process.env.RESEARCH_CODEX_HOME_2||join(home,'codex-home-2'),secondCodex=()=>existsSync(join(codexHome2,'auth.json'));

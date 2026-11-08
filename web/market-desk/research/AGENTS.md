@@ -13,7 +13,13 @@ This folder is the desk's side of the research chat:
   `monitor-alerts.mjs`, `source-heartbeat.mjs`, `thelma-pipeline-health.mjs`, `thelma_outcomes.py`). Installed launchd
   agents run these by absolute path, so moving one breaks the installed job until it is reinstalled;
 - the desk-specific studies: Ironflow, Pine, Polymarket monitors, forest and threshold audits, and the common-research
-  engine.
+  engine;
+- order flow: `pinechart-flow.mjs` runs Pinechart's own `src/orderflow/` code from the operator's Pinechart project
+  through its tsx, with every engine file fingerprinted. It takes bars from the Pinechart core when that is running
+  and from Binance klines otherwise; it never starts the core and never re-implements the delta, profile or footprint
+  arithmetic. `flow-screener.mjs` screens the most traded pairs after each closed bar, records only crossings, and
+  makes each one a trigger hit. Checks: `node --test tests/pinechart-flow.test.mjs tests/flow-screener.test.mjs` and
+  `node tests/flow-cards-browser.test.mjs`.
 
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.

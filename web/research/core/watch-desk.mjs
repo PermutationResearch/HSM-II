@@ -3,7 +3,8 @@
 // true. A schedule runs one read-only research tool on a cadence as a background job. State lives in
 // <home>/watches.sqlite. Checks run inside the workspace process: when it is not running, nothing is checked, and the
 // first check after it starts says how long the gap was. An alert reaches the owner as a macOS notification (title
-// and value passed as arguments, never through a shell) and in the desk header.
+// and value passed as arguments, never through a shell) and in the desk header. With a reputation store, each alert is
+// also a hit of its trigger, graded later on what the price did next (trigger-reputation.mjs).
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -29,7 +30,23 @@ export function holds(condition, value, previous) {
   return false;
 }
 
-export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = () => [], now = () => Date.now(), notify = osNotify, tickMs = 60_000 }) {
+/**
+ * The trigger an alert counts toward and how it is graded: a flow watch carries its frozen trigger in its spec; any
+ * other watch is graded as continuation in the direction its condition points (above a level: up; below: down; a
+ * cross or a percent move: the way the value went). `refOf` names the price the hit is graded on, or null.
+ */
+export function alertTrigger(w, value, previous, refOf) {
+  const ref = refOf(w);
+  if (!ref) return null;
+  if (w.spec.trigger) return { trigger: w.spec.trigger, ref, direction: w.spec.direction, horizon_minutes: w.spec.horizon_minutes ?? 60, cost_bps: w.spec.cost_bps ?? 10, definition: w.spec.definition ?? { metric: w.spec.metric, condition: w.condition } };
+  const { op } = w.condition;
+  const direction = op === '>' ? 1 : op === '<' ? -1 : op === 'crosses' ? Math.sign(value - previous) : Math.sign(value - w.condition.base);
+  if (!direction) return null;
+  const horizon = w.every_minutes >= 240 ? 1440 : 60;
+  return { trigger: `watch:${w.kind}:${op}`, ref, direction, horizon_minutes: horizon, cost_bps: 10, definition: { kind: w.kind, condition: { op, value: w.condition.value }, graded_as: 'continuation in the direction the condition points', horizon_minutes: horizon, cost_bps: 10 } };
+}
+
+export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = () => [], now = () => Date.now(), notify = osNotify, tickMs = 60_000, reputation = null, refOf = () => null }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'watches.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -61,6 +78,8 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
       const message = `${w.name}: ${round(value, 6)} (${w.condition.op} ${w.condition.value})`;
       const id = randomUUID(), sent = notify(`Research watch: ${w.name}`, message);
       db.prepare('INSERT INTO alerts (id, watch_id, at, value, message, notified) VALUES (?, ?, ?, ?, ?, ?)').run(id, w.id, at, value, message, sent ? 1 : 0);
+      const t = reputation && alertTrigger(w, value, w.last_value, refOf);
+      if (t) await reputation.recordHit({ ...t, source: 'watch', source_id: w.id, at, value }).catch(() => null);
     }
     return { value, state, error };
   }
@@ -86,7 +105,8 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
       for (const w of due) await check(w);
       const schedules = db.prepare("SELECT * FROM schedules WHERE status='active' AND (last_run_at IS NULL OR last_run_at + every_minutes*60 <= ?)").all(at);
       for (const s of schedules) await runSchedule(s);
-      return { watches: due.length, schedules: schedules.length };
+      const graded = reputation ? await reputation.gradeDue().catch(e => ({ error: String(e.message || e) })) : null;
+      return { watches: due.length, schedules: schedules.length, ...(graded ? { graded } : {}) };
     } finally { ticking = false; }
   }
   let timer = null;

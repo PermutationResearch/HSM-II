@@ -1,7 +1,8 @@
 // Ideas (2026-11-08). propose_ideas scans a few live sources for things worth a look (funding spreads between venues,
 // funding extremes with size behind them, a lending rate gap, cross-venue prediction gaps, frozen hypotheses firing
 // now) and returns candidates with their evidence and the test that would check each; it saves nothing. A saved idea
-// is a card in <home>/ideas.sqlite that can be tracked from an entry value and checked for decay. market_pulse is
+// is a card in <home>/ideas.sqlite. With a flow screener attached, its recent threshold crossings are candidates too,
+// each carrying its trigger's forward record so far (trigger-reputation.mjs). A saved idea that can be tracked from an entry value and checked for decay. market_pulse is
 // the live cross-venue snapshot: majors, funding, top prediction markets, and the desk's own alerts and ideas.
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 const pct = v => (Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : 'n/a');
 
-export function createIdeaDesk({ home, scanners, price, research, summaries = () => ({}), now = () => Date.now() }) {
+export function createIdeaDesk({ home, scanners, price, research, summaries = () => ({}), reputation = () => null, now = () => Date.now() }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'ideas.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -37,6 +38,17 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
         thesis: `Crowded ${c.funding_hourly > 0 ? 'longs' : 'shorts'} on ${c.coin}: funding this far from zero with size behind it has preceded squeezes; worth checking how past extremes resolved.`,
         evidence: [{ tool: 'get_open_interest', figure: 'funding hourly', value: c.funding_hourly, open_interest_usd: Math.round(c.open_interest_usd) }],
         test: { tool: 'get_funding', args: { venue: 'hyperliquid', symbol: c.coin, days: 90 } }, invalidation: 'Funding has sat this high for weeks before without a move.' });
+    });
+    if (want('flow') && scanners.flowCrossings) await attempt('flow', async () => {
+      const ranked = (await scanners.flowCrossings({ hours: 2 })).map(c => ({ c, rep: reputation(c.trigger) }))
+        .sort((a, b) => ((b.rep?.graded >= 10 ? b.rep.lift ?? 0 : 0) - (a.rep?.graded >= 10 ? a.rep.lift ?? 0 : 0)) || Math.abs(b.c.value) - Math.abs(a.c.value));
+      for (const { c, rep } of ranked.slice(0, 2)) {
+        const record = rep?.graded ? `So far this trigger hit ${rep.hit} of ${rep.graded} graded times (${pct(rep.hit_rate)}, 95% ${rep.interval_95.map(pct).join('–')}) against a ${pct(rep.base_rate)} base rate.` : 'This trigger has no graded record yet, so nothing says it predicts anything.';
+        ideas.push({ title: `${c.symbol} ${c.label} on ${c.interval} bars`, kind: 'flow_crossing', venue: 'flow',
+          thesis: `The always-on flow screener saw ${c.symbol} cross its ${c.label} threshold (${c.metric} ${round(c.value, 2)}) on the bar closing ${new Date((c.bar_time + c.interval_seconds) * 1000).toISOString().slice(11, 16)} UTC, pointing ${c.direction > 0 ? 'up' : 'down'}. ${record}`,
+          evidence: [{ tool: 'flow_screen', figure: c.metric, value: round(c.value, 4), trigger: c.trigger, price: c.price }, ...(rep ? [{ tool: 'trigger_reputation', figure: 'hit rate', value: rep.hit_rate, base_rate: rep.base_rate, graded: rep.graded }] : [])],
+          test: { tool: 'flow_state', args: { symbol: c.symbol, interval: c.interval } }, invalidation: `Flow surges are noisy; the trigger's own record is the evidence. The move fails to clear ${c.cost_bps} bps within ${c.horizon_minutes} minutes.` });
+      }
     });
     if (want('lending')) await attempt('lending', async () => {
       const r = await scanners.lending();
@@ -123,7 +135,7 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
 
   const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const tools = () => [
-    { name: 'propose_ideas', description: 'Scan live sources for research ideas worth a look: funding spreads between venues and funding extremes with open interest behind them (perps), a supply-rate gap (lending), cross-venue prediction gaps (prediction, slow), and frozen hypotheses holding out of sample (series). Each comes with evidence, a test and what would invalidate it; nothing is saved.', inputSchema: schema({ focus: { type: 'string', enum: ['all', 'perps', 'lending', 'prediction', 'series'] }, limit: { type: 'integer', minimum: 1, maximum: 10 } }), handler: proposeIdeas },
+    { name: 'propose_ideas', description: 'Scan live sources for research ideas worth a look: funding spreads between venues and funding extremes with open interest behind them (perps), a supply-rate gap (lending), cross-venue prediction gaps (prediction, slow), frozen hypotheses holding out of sample (series), and the flow screener\'s recent threshold crossings with each trigger\'s forward record (flow). Each comes with evidence, a test and what would invalidate it; nothing is saved.', inputSchema: schema({ focus: { type: 'string', enum: ['all', 'perps', 'flow', 'lending', 'prediction', 'series'] }, limit: { type: 'integer', minimum: 1, maximum: 10 } }), handler: proposeIdeas },
     { name: 'idea_card', description: 'Save an idea: title, thesis, what would invalidate it, its evidence and the test that checks it (optionally a frozen hypothesis id). Only when the person asks to keep or save an idea.', inputSchema: schema({ title: { type: 'string', maxLength: 160 }, thesis: { type: 'string', maxLength: 1200 }, invalidation: { type: 'string', maxLength: 600 }, evidence: { type: 'array', maxItems: 8 }, test: { type: 'object' }, tags: { type: 'array', items: { type: 'string', maxLength: 30 }, maxItems: 8 }, hypothesis_id: { type: 'string', maxLength: 64 } }, ['title', 'thesis']), handler: ideaCard },
     { name: 'track_idea', description: 'Track a saved idea against a price: records the entry value now (asset and series_kind: crypto, perp, equity, fx, rate) and the direction the idea expects.', inputSchema: schema({ id: { type: 'string', maxLength: 64 }, asset: { type: 'string', maxLength: 32 }, series_kind: { type: 'string', enum: ['crypto', 'perp', 'equity', 'fx', 'rate'] }, direction: { type: 'string', enum: ['up', 'down'] } }, ['id', 'asset']), handler: trackIdea },
     { name: 'decay_check', description: 'Check whether a saved idea still holds: the tracked move since entry and a linked hypothesis\'s out-of-sample lift against its in-sample lift, with a verdict (holding, moving against, decaying, not supported).', inputSchema: schema({ id: { type: 'string', maxLength: 64 } }, ['id']), handler: decayCheck },

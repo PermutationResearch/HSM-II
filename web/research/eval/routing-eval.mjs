@@ -5,8 +5,8 @@
 // pairs (expected tool → chosen tool); the fix for a pair goes into that group's "not for" line or the tool's
 // description, then the eval runs again.
 //   node web/market-desk/scripts/research/routing-eval.mjs <codex|codex2|claude|anthropic|openai|ollama> [--limit N] [--only id,id]
-import { runAgentTurn } from './local-research-agent.mjs';
-import { CORE_TOOLS, groupOf } from './tool-map.mjs';
+import { runAgentTurn } from '../core/local-research-agent.mjs';
+import { CORE_TOOLS, groupOf } from '../core/tool-map.mjs';
 
 const c = (id, question, groups, tools) => ({ id, question, groups, tools });
 export const ROUTING_CASES = Object.freeze([
@@ -14,6 +14,11 @@ export const ROUTING_CASES = Object.freeze([
   c('oi-eth', 'How much open interest is there on ETH perps?', ['perps'], ['get_open_interest']),
   c('liquidations', 'Were there big long liquidations on BTC in the last hour?', ['perps'], ['get_liquidations']),
   c('aggressor-flow', 'Are buyers or sellers hitting the SOL perp book right now?', ['perps'], ['get_trades']),
+  // Order flow over bars (2026-11-08): the flow group must take these without pulling the perps tape question above.
+  c('flow-pressure', 'Is there real buying pressure on SOL on 5-minute bars? Show me delta, CVD and the value area.', ['flow'], ['flow_state']),
+  c('flow-screen', 'Which coins are seeing unusual taker selling right now?', ['flow'], ['flow_screen']),
+  c('flow-watch', 'Alert me when ETH gets a taker-buy surge on 15-minute bars', ['flow'], ['flow_watch']),
+  c('trigger-record', 'Have my alerts and screener signals actually been worth anything after they fired?', ['flow'], ['trigger_reputation']),
   c('basis', 'Is the BTC perp trading at a premium to spot?', ['perps'], ['basis_check']),
   c('true-cost', 'What would it cost me to hold a $50k ETH long for three days on Hyperliquid?', ['perps'], ['true_cost']),
   c('live-feed', 'Watch the BTC trade feed for the next minute and tell me the flow', ['perps'], ['watch_feed']),

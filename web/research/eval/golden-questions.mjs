@@ -2,7 +2,7 @@
 // against a live research workspace to catch regressions that unit tests with a fake model cannot (the model choosing
 // tools, following a playbook, answering with the numbers). Each case is graded only from the streamed /ask events.
 //
-//   node web/research/core/golden-questions.mjs <workspace-url> [--provider codex|claude] [--only <id>]
+//   node web/research/eval/golden-questions.mjs <workspace-url> [--provider codex|claude] [--only <id>]
 //
 // The workspace URL is the tokenised one the server prints at start ("Research workspace: http://127.0.0.1:…/<token>/").
 // Each run starts a new conversation, so it adds threads to that workspace's chat history; point it at a check home.
@@ -107,7 +107,7 @@ export async function askWorkspace(workspaceUrl, question, { provider = 'codex',
 
 async function main(argv) {
   const url = argv.find(a => /^https?:\/\//.test(a));
-  if (!url) throw new Error('usage: node web/research/core/golden-questions.mjs <workspace-url> [--provider codex|claude] [--only <id>]');
+  if (!url) throw new Error('usage: node web/research/eval/golden-questions.mjs <workspace-url> [--provider codex|claude] [--only <id>]');
   const flag = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const provider = flag('--provider') || 'codex', only = flag('--only');
   const cases = GOLDEN_QUESTIONS.filter(g => !only || g.id === only);

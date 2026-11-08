@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PLAYBOOKS, playbookMessage, selectPlaybook } from '../core/playbooks.mjs';
 import { runAgentTurn } from '../core/local-research-agent.mjs';
-import { GOLDEN_QUESTIONS, gradeGolden } from '../core/golden-questions.mjs';
+import { GOLDEN_QUESTIONS, gradeGolden } from '../eval/golden-questions.mjs';
 
 const pick = q => selectPlaybook(q)?.id ?? null;
 
