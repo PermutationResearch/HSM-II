@@ -55,6 +55,14 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
       note: 'Open interest is one side of all open positions, in coins; the USD figure uses the mark price.' };
   }
 
+  /** The top 20 levels a side, as Hyperliquid aggregates them, best first. */
+  async function book({ coin } = {}) {
+    const c = checkCoin(coin), b = await info({ type: 'l2Book', coin: c });
+    const side = list => (list || []).map(l => ({ price: num(l.px), size: num(l.sz), orders: num(l.n) })).filter(l => l.price !== null && l.size !== null);
+    const [bids, asks] = [side(b?.levels?.[0]), side(b?.levels?.[1])];
+    return { venue: 'hyperliquid', symbol: c, time: Math.floor(Number(b?.time) / 1000) || Math.floor(now() / 1000), bids, asks, mid: bids[0] && asks[0] ? (bids[0].price + asks[0].price) / 2 : null };
+  }
+
   // Held feeds: one WebSocket per coin and channel for this process, kept until stopped or idle for 15 minutes.
   const feeds = new Map();
   function feedKey(c, channel) { return `${c}|${channel}`; }
@@ -96,5 +104,5 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
     return { ...last, running: false, stopped: true };
   }
 
-  return { trades, funding, openInterest, feed: { start: startFeed, read: readFeed, stop: stopFeed }, close: () => { for (const f of feeds.values()) { clearInterval(f.idle); try { f.socket.close(); } catch {} } feeds.clear(); } };
+  return { trades, funding, openInterest, book, feed: { start: startFeed, read: readFeed, stop: stopFeed }, close: () => { for (const f of feeds.values()) { clearInterval(f.idle); try { f.socket.close(); } catch {} } feeds.clear(); } };
 }

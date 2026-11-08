@@ -21,7 +21,7 @@ export function marketSummary(m) {
   return { ticker: m.ticker, event_ticker: m.event_ticker, title: m.title, outcome: m.yes_sub_title || m.subtitle || null, status: m.status,
     yes_bid: bid, yes_ask: ask, midpoint: bid !== null && ask !== null && ask >= bid ? Math.round((bid + ask) / 2 * 10000) / 10000 : null,
     last_price: dollars(m.last_price_dollars), previous_price: dollars(m.previous_price_dollars), volume: num(m.volume_fp), volume_24h: num(m.volume_24h_fp),
-    open_interest: num(m.open_interest_fp), close_time: m.close_time || null, rules: typeof m.rules_primary === 'string' ? m.rules_primary.slice(0, 600) : null };
+    open_interest: num(m.open_interest_fp), close_time: m.close_time || null, result: m.result || null, rules: typeof m.rules_primary === 'string' ? m.rules_primary.slice(0, 600) : null };
 }
 
 const tokens = text => String(text).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -114,13 +114,14 @@ export function createKalshi({ fetchImpl = fetch, now = () => Date.now(), sleep 
       note: 'Yes asks are derived from resting No bids (1 − price). Sizes are contracts. Displayed liquidity is not a guaranteed fill.' };
   }
 
-  async function history({ ticker, interval = '1d', days = 90 } = {}) {
+  // until (unix seconds) ends the window earlier, for a settled market's last days before its close.
+  async function history({ ticker, interval = '1d', days = 90, until } = {}) {
     const t = checkTicker(ticker);
     const minutes = KALSHI_INTERVAL_MINUTES[interval];
     if (!minutes) throw new Error(`interval must be one of ${Object.keys(KALSHI_INTERVAL_MINUTES).join(', ')}`);
     const span = Math.min(Math.max(Number.isInteger(days) ? days : 90, 1), interval === '1h' ? 41 : 1000) * 86400;
     const { series, market } = await seriesFor(t);
-    const end = Math.floor(now() / 1000), start = end - span;
+    const end = Math.min(Math.floor(now() / 1000), Number.isFinite(until) ? Math.floor(until) : Infinity), start = end - span;
     const body = await get(`/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(t)}/candlesticks?start_ts=${start}&end_ts=${end}&period_interval=${minutes}`);
     // Each period's price: the last trade when there was one, otherwise the bid/ask midpoint, so quiet periods are not gaps.
     const rows = (body.candlesticks || []).map(c => {
@@ -134,5 +135,24 @@ export function createKalshi({ fetchImpl = fetch, now = () => Date.now(), sleep 
       note: `Close price per ${interval === '1d' ? 'day' : 'hour'}: last trade${midpoints ? `, or the bid/ask midpoint for the ${midpoints} period${midpoints === 1 ? '' : 's'} without a trade` : ''}. Indicative, not a calibrated probability.` };
   }
 
-  return { search, book, history };
+  /** Open single markets closing within `hours`, most traded first (up to five pages of 1000 scanned). */
+  async function closing({ hours = 168, limit = 20 } = {}) {
+    const from = Math.floor(now() / 1000), to = from + Math.min(Math.max(hours, 1), 24 * 90) * 3600, markets = [];
+    let cursor = '', pages = 0;
+    do {
+      const body = await get(`/markets?status=open&mve_filter=exclude&min_close_ts=${from}&max_close_ts=${to}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      markets.push(...(body.markets || []).map(marketSummary));
+      cursor = body.cursor || ''; pages += 1;
+    } while (cursor && pages < 5);
+    markets.sort((a, b) => (b.volume_24h ?? 0) - (a.volume_24h ?? 0));
+    return { venue: 'kalshi', scanned: markets.length, complete: !cursor, markets: markets.slice(0, Math.min(Math.max(limit, 1), 100)) };
+  }
+  /** Settled markets of one series, newest close first, each with its result. */
+  async function settled({ series, limit = 40 } = {}) {
+    const s = checkTicker(series, 'series');
+    const body = await get(`/markets?series_ticker=${encodeURIComponent(s)}&status=settled&limit=${Math.min(Math.max(limit, 1), 200)}`);
+    return (body.markets || []).map(marketSummary).filter(m => m.result === 'yes' || m.result === 'no').sort((a, b) => String(b.close_time).localeCompare(String(a.close_time)));
+  }
+
+  return { search, book, history, closing, settled };
 }

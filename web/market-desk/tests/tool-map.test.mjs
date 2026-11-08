@@ -8,7 +8,8 @@ import { runAgentTurn } from '../research/local-research-agent.mjs';
 
 // Tools the workspace server and the agent add beside researchTools().
 const SERVER_TOOLS = ['research_tool_latency', 'html_render', 'visualize_data', 'create_pdf_report', 'draft_scenario', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards',
-  'research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'present_evidence_visual', 'inspect_turn_evidence'];
+  'research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'present_evidence_visual', 'inspect_turn_evidence',
+  'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'job_status', 'cancel_job'];
 
 test('every tool sits in exactly one group (or the core), the registry names no missing tool, and the map stays small', () => {
   const names = [...researchTools({}, {}).map(t => t.name), ...SERVER_TOOLS];
@@ -17,7 +18,11 @@ test('every tool sits in exactly one group (or the core), the registry names no 
   assert.deepEqual(GROUPS.flatMap(g => g.tools).filter(n => !names.includes(n)), [], 'registry entries that are not tools');
   for (const g of GROUPS) for (const k of g.key) assert.equal(groupOf(k), g.id, `${k} is a key tool of ${g.id} and must be in it`);
   const text = mapText(names);
-  assert.ok(text.length <= 4500, `the map is ${text.length} characters; keep it under 4,500 (a budget, not a hope)`);
+  // A budget, not a hope: 300 characters of header plus 400 per group line. It was a flat 4,500 for ten groups; the
+  // 2026-11-08 capability build adds groups, so the cap scales with them and still binds each line's length.
+  const budget = 300 + 400 * GROUPS.length;
+  assert.ok(text.length <= budget, `the map is ${text.length} characters; keep it under ${budget}`);
+  for (const line of text.split('\n').slice(1)) assert.ok(line.length <= 500, `one group line is ${line.length} characters: ${line.slice(0, 40)}`);
   for (const g of GROUPS) assert.match(text, new RegExp(`^${g.id} \\(\\d+\\) — `, 'm'));
 });
 

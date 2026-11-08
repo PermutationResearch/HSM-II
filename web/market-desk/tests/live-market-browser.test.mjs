@@ -17,7 +17,7 @@ const events=[
   {type:'evidence',name:'get_open_interest',data:{kind:'perp_open_interest',venue:'hyperliquid',symbol:'BTC',observed_at:T,open_interest:42035.1,open_interest_usd:3189497488,mark_price:75877,oracle_price:75892,premium:-0.00017,funding:0.0000125,volume_24h_usd:495907073,note:'One side of all positions.'}},
   {type:'evidence',name:'get_liquidations',data:{kind:'liquidations',venue:'okx',underlying:'BTC-USDT',observed_at:T,window_start:T-3600,long_notional:313390.75,short_notional:3976,liquidations:[{time:T,instrument:'BTC-USDT-SWAP',position:'long',price:75844.7,size_base:1,notional:75844.7},{time:T-60,instrument:'BTC-USDT-SWAP',position:'short',price:76000,size_base:0.05,notional:3800}],note:'OKX only.'}},
   {type:'evidence',name:'watch_feed',data:{kind:'live_feed',venue:'hyperliquid',symbol:'BTC',channel:'trades',running:true,error:null,started_at:T-60,observed_at:T,messages:9,trades_seen:41,buy_notional:1000,sell_notional:3000,last_price:75873,recent:[{time:T,side:'buy',price:75873,size:0.01}],book:null,note:'Held by this workspace.'}},
-  {type:'answer',text:'Funding is positive on both venues.'},{type:'done'}];
+  {type:'answer',text:'Funding is positive on both venues: 0.0000125 (get_funding: current.rate) an hour, 0.059382 (get_funding: predicted[0].annualized) a year on Binance, and -0.00002 (get_funding: history[0].rate) at the low.'},{type:'done'}];
 const server=createServer(async(req,res)=>{
   if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(chat)}
   if(req.url==='/research-registry.js'){res.setHeader('content-type','text/javascript');return res.end(registry)}
@@ -32,7 +32,8 @@ try{
   for(const width of [1100,390]){
     const page=await browser.newPage({viewport:{width,height:1600}});page.setDefaultTimeout(8000);await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.getByLabel('Research question').fill('BTC perp flow');await page.getByRole('button',{name:'Send'}).click();
-    await page.getByText('Funding is positive on both venues.').waitFor();
+    await page.getByText(/Funding is positive on both venues/).waitFor();
+    assert.match(await page.locator('.answer, .message, article').filter({hasText:'Funding is positive'}).last().innerText(),/0\.0013% an hour, 5\.9% a year on Binance, and -0\.002% at the low/,'hourly funding keeps two significant digits; negative rates format too');
     await page.evaluate(()=>document.querySelectorAll('details.work-row').forEach(d=>{d.open=true}));
     const tradesCard=page.locator('.card').filter({has:page.getByRole('heading',{name:/BTC trades$/})});
     assert.match(await tradesCard.locator('.flow-split').innerText(),/Buys \$75K[\s\S]*Sells \$37\.5K/);
