@@ -70,7 +70,7 @@ function checkValue(rule, value) {
  *   serverInfo: {name:string, version:string}, instructions?: string }} server
  * @returns {Promise<object|null>} the reply, or null for a notification
  */
-export async function handleMcpMessage(message, { tools, serverInfo, instructions }) {
+export async function handleMcpMessage(message, { tools, serverInfo, instructions, resources = [] }) {
   if (Array.isArray(message)) return rpcError(null, INVALID_REQUEST, 'batched requests are not supported');
   if (!message || typeof message !== 'object' || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return rpcError(message?.id, INVALID_REQUEST, 'expected a JSON-RPC 2.0 request');
@@ -81,17 +81,26 @@ export async function handleMcpMessage(message, { tools, serverInfo, instruction
     case 'initialize': {
       const requested = params?.protocolVersion;
       const protocolVersion = MCP_PROTOCOL_VERSIONS.includes(requested) ? requested : MCP_PROTOCOL_VERSIONS[0];
-      return rpcResult(id, { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo, ...(instructions ? { instructions } : {}) });
+      return rpcResult(id, { protocolVersion, capabilities: { tools: { listChanged: false }, ...(resources.length ? { resources: { listChanged: false, subscribe: false } } : {}) }, serverInfo, ...(instructions ? { instructions } : {}) });
     }
     case 'ping':
       return rpcResult(id, {});
     case 'tools/list':
       return rpcResult(id, {
-        tools: tools.map(({ name, title, description, inputSchema }) => ({
+        tools: tools.map(({ name, title, description, inputSchema, annotations, _meta }) => ({
           name, ...(title ? { title } : {}), description, inputSchema,
-          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+          annotations: annotations ?? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+          ...(_meta ? { _meta } : {}),
         })),
       });
+    case 'resources/list':
+      return resources.length ? rpcResult(id, { resources: resources.map(({uri,name,description,mimeType})=>({uri,name,description,mimeType})) }) : rpcError(id, METHOD_NOT_FOUND, `method not found: ${message.method}`);
+    case 'resources/read': {
+      if (!resources.length) return rpcError(id, METHOD_NOT_FOUND, `method not found: ${message.method}`);
+      const resource=resources.find(item=>item.uri===params?.uri);
+      if (!resource) return rpcError(id, INVALID_PARAMS, 'unknown resource');
+      return rpcResult(id,{contents:[{uri:resource.uri,mimeType:resource.mimeType,text:await resource.read(),...(resource._meta?{_meta:resource._meta}:{})}]});
+    }
     case 'tools/call': {
       const tool = tools.find((candidate) => candidate.name === params?.name);
       if (!tool) return rpcError(id, INVALID_PARAMS, `unknown tool "${params?.name}"`);

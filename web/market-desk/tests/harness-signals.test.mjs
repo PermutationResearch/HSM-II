@@ -136,5 +136,30 @@ const heldNvda = new Map([['NVDA', { signal: 'momentum_6_1', opened_at: ny('2026
   s.record([poolObs({ mid: 205, at: sun }), quoteObs({ mid: 200, at: ny('2026-09-18T19:59') })]);
   assert.deepEqual(entryGates({ store: s, at: sun, config, symbol: 'NVDA', weekend: true }).vetoes, []);
   assert.equal(entryGates({ store: s, at: sun, config, symbol: 'NVDA' }).vetoes.length, 1, 'outside the weekend rule the old quote vetoes');
+
+  // A quote too wide to be a reference. Observed 2026-11-07: from Friday 20:00 Robinhood's NVDA
+  // quote froze at bid 188.85 / ask 193.38 (237 bps) while the pool kept trading near 186.86-188.3;
+  // the gate compared the pool with that lopsided mid and reported "pool -223 bps from Robinhood quote".
+  const wideQuote = ({ bid, ask, at: when }) => { const q = quoteObs({ mid: (bid + ask) / 2, at: when }); q.value.bid = bid; q.value.ask = ask; return q; };
+  const sat = ny('2026-09-19T21:10'); // a Saturday, without the weekend rule (as research sampling runs)
+  s = openHarnessStore(':memory:');
+  s.record([poolObs({ mid: 186.86, at: sat }), wideQuote({ bid: 188.8463, ask: 193.3798, at: sat })]);
+  g = entryGates({ store: s, at: sat, config, symbol: 'NVDA' });
+  assert.deepEqual(g.vetoes, ['Robinhood quote too wide to compare: spread 237 bps (limit 100)'], 'not a divergence the pool caused');
+  s = openHarnessStore(':memory:');
+  s.record([poolObs({ mid: 190.1, at: sat }), wideQuote({ bid: 188.8463, ask: 193.3798, at: sat })]);
+  assert.deepEqual(entryGates({ store: s, at: sat, config, symbol: 'NVDA' }).vetoes, ['Robinhood quote too wide to compare: spread 237 bps (limit 100)'], 'a pool near that mid is not a pass either');
+  // The widest regular-session quote seen since 2026-09-23 was 65.6 bps; it is still a reference.
+  s = openHarnessStore(':memory:');
+  s.record([poolObs({ mid: 200.2, at }), wideQuote({ bid: 199.35, ask: 200.65, at })]);
+  assert.deepEqual(entryGates({ store: s, at, config, symbol: 'NVDA' }).vetoes, []);
+  // A tight quote with a real divergence still vetoes on the gap.
+  s = openHarnessStore(':memory:');
+  s.record([poolObs({ mid: 204, at }), quoteObs({ mid: 200, at })]);
+  assert.deepEqual(entryGates({ store: s, at, config, symbol: 'NVDA' }).vetoes, ['pool 200 bps from Robinhood quote (limit 150)']);
+  // The weekend rule still skips the quote entirely.
+  s = openHarnessStore(':memory:');
+  s.record([poolObs({ mid: 186.86, at: sat }), wideQuote({ bid: 188.8463, ask: 193.3798, at: sat })]);
+  assert.deepEqual(entryGates({ store: s, at: sat, config, symbol: 'NVDA', weekend: true }).vetoes, []);
 }
 console.log('harness-signals ok');

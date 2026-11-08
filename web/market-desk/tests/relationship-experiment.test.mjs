@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createResearchJobs } from '../research-jobs.mjs';
+import { researchTools } from '../research-mcp.mjs';
+import { handleMcpMessage } from '../agent-mcp.mjs';
+import { presentationHints } from '../research/presentation-hints.mjs';
+import { validateVisual } from '../research/json-runtime/visual-catalog.mjs';
+import { runAgentTurn } from '../research/local-research-agent.mjs';
+import { DatabaseSync } from 'node:sqlite';
+
+const dir=mkdtempSync(join(tmpdir(),'relationship-replay-')),ledger=join(dir,'ledger.json'),base=1_577_836_800,iso=n=>new Date(n*1000).toISOString();
+const decisions=Array.from({length:10},(_,i)=>{const at=base+i*100;return {symbol:'X',decision_at:iso(at),factors:{x:{value:i,available_at:iso(at),source:'fixture'}},outcome:{return_pct:i,benchmark_return_pct:0,horizon_end:iso(at+1),observed_at:iso(at+1),benchmark_observed_at:iso(at+1)}}});writeFileSync(ledger,JSON.stringify({decisions}));
+let jobs=createResearchJobs({dbPath:join(dir,'db.sqlite'),storePath:join(dir,'unused')});
+const call=async(name,args)=>{const reply=await handleMcpMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}},{tools:researchTools(jobs,{thelma:ledger})});if(reply.result?.isError)throw Error(reply.result.content?.[0]?.text);return reply.result.structuredContent};
+try {
+ const request={feature:{id:'x'},split:base+700,evaluated_at:base+1100};
+ const checked=await call('research_workspace',{product:'thelma',action:'relationship',request_json:JSON.stringify(request)});
+ const lookbacks=await call('research_workspace',{product:'thelma',action:'lookback_sensitivity',request_json:JSON.stringify({feature_id:'x',transform:'sma',windows:[2,3],thresholds:[2,4],op:'>',split:request.split,evaluated_at:request.evaluated_at})});assert.equal(lookbacks.schema,'research-lookback-sensitivity/v1');assert.ok(lookbacks.train.eligible>0);
+ const lookbackRequest={feature_id:'x',transform:'sma',windows:[2,3],thresholds:[2,4],op:'>',split:request.split,evaluated_at:request.evaluated_at,expected_source_sha256:lookbacks.provenance.sha256};
+ const lookbackSaved=await call('save_lookback_experiment',{product:'thelma',question:'Compare lookbacks',request_json:JSON.stringify(lookbackRequest)});assert.equal(lookbackSaved.result.train.eligible,lookbacks.train.eligible);
+ const frozen=await call('save_lookback_experiment_rule',{id:lookbackSaved.id,name:'Chosen rule',window:3,threshold:2});assert.equal(frozen.selection.rule[0].value,2);assert.match(frozen.note,/common-lookback baseline/);
+ await assert.rejects(()=>call('save_lookback_experiment',{product:'thelma',question:'Changed lookback source',request_json:JSON.stringify({...lookbackRequest,expected_source_sha256:'0'.repeat(64)})}),/source changed/i);
+ const events=[];let step=0;await runAgentTurn({question:'Compare the moving-average lookbacks',tools:researchTools(jobs,{thelma:ledger}),emit:event=>events.push(event),modelCall:async({messages})=>{if(step++===0)return {tool_calls:[{function:{name:'research_workspace',arguments:{product:'thelma',action:'lookback_sensitivity',request_json:JSON.stringify({feature_id:'x',transform:'sma',windows:[2,3],thresholds:[2,4],op:'>',split:request.split,evaluated_at:request.evaluated_at})}}}]};if(step===2){const hints=JSON.parse(messages.at(-1).content).presentation_hints;return {tool_calls:[{function:{name:'present_evidence_visual',arguments:{evidence_id:hints.evidence_id,visual_index:0}}}]};}return {content:'The observed comparisons are shown.'};}});
+ const spec=events.filter(event=>event.type==='ui_spec').at(-1)?.spec;assert.ok(spec,'the selected evidence reaches the chat visual stream');assert.equal(spec.elements.root.props.grid.records[0].mean,lookbacks.train.cells[0][0].mean);
+ await assert.rejects(()=>call('save_relationship_experiment',{product:'thelma',question:'Changed source',request_json:JSON.stringify({...request,expected_source_sha256:'0'.repeat(64)})}),/source changed/i);
+ const saved=await call('save_relationship_experiment',{product:'thelma',question:'Fixture relationship',request_json:JSON.stringify({...request,expected_source_sha256:checked.provenance.sha256})});
+ const evidence=await call('list_relationship_observations',{id:saved.id,window:'train',limit:3});
+ assert.equal(evidence.total,7);assert.equal(evidence.rows.length,3);assert.deepEqual(evidence.rows[0],checked.points.train.rows[0]);
+ assert.deepEqual(presentationHints('list_relationship_observations',evidence).available[0].visual.grid.records,evidence.rows);
+ const pageChart=presentationHints('list_relationship_observations',evidence).available.find(item=>item.kind==='scatter')?.visual;assert.ok(pageChart,'retained pairs can be plotted');assert.deepEqual(pageChart.rows.map(({x,y})=>({x,y})),evidence.rows.map(({x,y})=>({x,y})));assert.match(pageChart.summary,/1–3 of 7/);assert.equal(pageChart.trend,false);assert.ok(pageChart.source.includes(evidence.snapshot_sha256));assert.ok(validateVisual(pageChart));
+ const pageEvents=[];let pageStep=0;await runAgentTurn({question:'Plot the saved training observations',tools:researchTools(jobs,{thelma:ledger}),emit:event=>pageEvents.push(event),modelCall:async({messages})=>{if(pageStep++===0)return {tool_calls:[{function:{name:'list_relationship_observations',arguments:{id:saved.id,window:'train',limit:3}}}]};if(pageStep===2){const hints=JSON.parse(messages.at(-1).content).presentation_hints;return {tool_calls:[{function:{name:'present_evidence_visual',arguments:{evidence_id:hints.evidence_id,visual_index:hints.available.findIndex(item=>item.kind==='scatter')}}}]}}return {content:'The retained training observations are shown.'}}});
+ const pageSpec=pageEvents.filter(event=>event.type==='ui_spec'&&!event.partial).at(-1)?.spec;assert.ok(pageSpec,'the agent streams the selected retained page');const root=pageSpec.elements[pageSpec.root];assert.match(root.props.summary,/1–3 of 7/);assert.ok(root.props.source.includes(evidence.snapshot_sha256));assert.deepEqual(root.children.map(id=>({x:pageSpec.elements[id].props.x,y:pageSpec.elements[id].props.y})),evidence.rows.map(({x,y})=>({x,y})));
+ const detail=await call('inspect_relationship_observation',{id:saved.id,entity:evidence.rows[0].entity,at:evidence.rows[0].at});assert.equal(detail.facts.x.value,evidence.rows[0].x);assert.equal(detail.outcome.value,evidence.rows[0].y);
+ assert.equal(saved.result.train.samples,7);await jobs.close();jobs=createResearchJobs({dbPath:join(dir,'db.sqlite'),storePath:join(dir,'unused')});
+ writeFileSync(ledger,JSON.stringify({decisions:[]}));
+ const replay=await call('replay_relationship_experiment',{id:saved.id});assert.equal(replay.results_match,true);assert.equal(replay.engine_match,true);assert.equal(replay.result.train.samples,7,'replay uses retained data instead of the changed source');
+ const lookbackReplay=await call('replay_lookback_experiment',{id:lookbackSaved.id});assert.equal(lookbackReplay.results_match,true);assert.equal(lookbackReplay.engine_match,true);assert.equal(lookbackReplay.result.train.eligible,lookbacks.train.eligible);
+ assert.deepEqual((await call('list_relationship_observations',{id:saved.id,window:'train',limit:3})).rows,evidence.rows,'inspection remains bound to the saved snapshot');
+ const db=new DatabaseSync(join(dir,'db.sqlite'));db.prepare('UPDATE research_lookback_experiments SET dataset=? WHERE id=?').run('{}',lookbackSaved.id);db.close();await assert.rejects(()=>call('replay_lookback_experiment',{id:lookbackSaved.id}),/fingerprint mismatch/i);
+} finally {await jobs.close();rmSync(dir,{recursive:true,force:true});}

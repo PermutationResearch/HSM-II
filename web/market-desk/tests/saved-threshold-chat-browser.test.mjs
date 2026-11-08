@@ -1,0 +1,58 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createResearchJobs} from '../research-jobs.mjs';
+import {researchTools} from '../research-mcp.mjs';
+import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
+import {runAgentTurn} from '../research/local-research-agent.mjs';
+import {codexStreamingModelCall} from '../research/streaming-models.mjs';
+const {createChatMemory}=await import(process.env.CHAT_MEMORY_MODULE||'../research/chat-memory.mjs');
+
+test('saved threshold experiment reopens its fold evidence in chat',async()=>{
+ const html=await readFile(new URL('../research/local-workspace.html',import.meta.url),'utf8'),js=await readFile(new URL('../research/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../research/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+ const base=1577836800,iso=n=>new Date(n*1000).toISOString();
+ const input={decisions:Array.from({length:8},(_,i)=>({symbol:'SYNTHETIC',decision_at:iso(base+i*100),factors:{x:{value:i,available_at:iso(base+i*100),source:'synthetic fixture'}},outcome:{return_pct:i,benchmark_return_pct:0,horizon_end:iso(base+i*100+20),observed_at:iso(base+i*100+20),benchmark_observed_at:iso(base+i*100+20)}}))};
+ const dir=mkdtempSync(join(tmpdir(),'saved-threshold-chat-')),source=join(dir,'ledger.json');writeFileSync(source,JSON.stringify(input));
+ const jobs=createResearchJobs({dbPath:join(dir,'research.sqlite'),storePath:join(dir,'unused')});
+ const memory=createChatMemory({home:dir,modelCall:async()=>({content:'fixture summary'})});
+ const tools=researchTools(jobs,{thelma:source}),save=tools.find(tool=>tool.name==='save_threshold_experiment');
+ const saved=await save.handler({product:'thelma',question:'Synthetic test',request_json:JSON.stringify({features:[{id:'x'}],folds:[{start:base+300,end:base+500}],holdout_start:base+600,evaluated_at:base+1000,seed:2,trials:10,min_samples:1})});rmSync(source);
+ const result=saved.result;assert.ok(result.selection,'the synthetic dataset produces an actual optimization result');
+ const get=tools.find(tool=>tool.name==='get_threshold_experiment');
+ const live=process.env.RESEARCH_LIVE_CODEX==='1',calls=[],events=[];let portfolioRequest;
+ const crypto={...saved,id:'crypto-fixture',product:'free_crypto',question:'BTC fixture'};
+ const question=`For this synthetic fixture, call get_threshold_experiment with id ${saved.id} and then present_evidence_visual for all three suggested views, indices 0, 1 and 2, even if already displayed. Show ranked rules, the selected rule holdout, and validation fold rules separately.`;
+ let finishTurn;const completed=new Promise(resolve=>{finishTurn=resolve});
+ const server=createServer(async(req,res)=>{
+  if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(js)}
+  if(req.url==='/research-registry.js'){res.setHeader('content-type','text/javascript');return res.end(registry)}
+  if(req.url==='/mcp-app-host.js'){res.setHeader('content-type','text/javascript');return res.end('')}
+  if(req.url==='/threads'){res.setHeader('content-type','application/json');return res.end(JSON.stringify(memory.list()))}
+  if(req.url===`/threshold-experiment/${saved.id}`){res.setHeader('content-type','application/json');return res.end(JSON.stringify(saved))}
+  if(req.url==='/compare-threshold-experiment'){let body='';for await(const chunk of req)body+=chunk;try{const result=await tools.find(tool=>tool.name==='compare_threshold_experiment').handler(JSON.parse(body));res.setHeader('content-type','application/json');return res.end(JSON.stringify(result))}catch(error){res.writeHead(400,{'content-type':'application/json'});return res.end(JSON.stringify({error:error.message}))}}
+  if(req.url==='/replay-crypto-portfolio'){let body='';for await(const chunk of req)body+=chunk;portfolioRequest=JSON.parse(body);res.setHeader('content-type','application/json');return res.end(JSON.stringify({visuals:[{kind:'time_series',title:'Modeled equity comparison',source:'Fixture snapshot',unit:'USD',series_names:['Rule','Buy and hold'],assumptions:'Modeled, not actual fills.',rows:[{label:'Day 1',at:base,value:100,after:100},{label:'Day 2',at:base+86400,value:105,after:103}]}]}))}
+  if(req.url==='/ask'){let body='';for await(const chunk of req)body+=chunk;res.writeHead(200,{'content-type':'application/x-ndjson'});let turn=0,evidenceId;const tool=get;
+   try{const request=JSON.parse(body);assert.equal(request.question,question);const journal=memory.open(request.thread_id);journal.append([{kind:'user',text:request.question}]);res.write(JSON.stringify({type:'evidence',name:'list_threshold_experiments',data:{experiments:[saved]}})+'\n');res.write(JSON.stringify({type:'evidence',name:'get_threshold_experiment',data:crypto})+'\n');const answer=await runAgentTurn({question:request.question,tools:[tool],emit:event=>{if(['error','answer','step'].includes(event.type))events.push(event);res.write(JSON.stringify(event)+'\n')},onTool:(name,args,payload)=>{calls.push({name,args});journal.append([{kind:'tool',text:JSON.stringify({name,args,payload})}])},modelCall:live?codexStreamingModelCall:async({messages})=>{if(turn++===0)return {tool_calls:[{function:{name:'get_threshold_experiment',arguments:{id:saved.id}}}]};if(turn===2){evidenceId=JSON.parse(messages.at(-1).content).presentation_hints.evidence_id;return {tool_calls:[0,1,2].map(visual_index=>({function:{name:'present_evidence_visual',arguments:{evidence_id:evidenceId,visual_index}}}))}}return {content:'Here is the synthetic evidence.'}}});journal.append([{kind:'talk',text:answer}]);res.end(JSON.stringify({type:'done'})+'\n')}catch(error){events.push({type:'error',text:error.message});res.end(JSON.stringify({type:'error',text:error.message})+'\n')}finally{finishTurn()}return;
+  }
+  res.setHeader('content-type','text/html');res.end(html);
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
+ try{browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});const page=await browser.newPage();await page.goto(`http://127.0.0.1:${server.address().port}/`);await page.getByLabel('Research question').fill(question);await page.getByRole('button',{name:'Send'}).click();
+  const ranked=page.getByRole('article').filter({has:page.getByRole('heading',{name:'Ranked threshold rules'})}),holdout=page.getByRole('article').filter({has:page.getByRole('heading',{name:'Selected rule · holdout'})}),folds=page.getByRole('article').filter({has:page.getByRole('heading',{name:'Validation fold rules'})});
+  try{await Promise.race([Promise.all([ranked.waitFor({timeout:live?90000:5000}),holdout.waitFor({timeout:live?90000:5000}),folds.waitFor({timeout:live?90000:5000})]),completed.then(()=>Promise.all([ranked.waitFor({timeout:3000}),holdout.waitFor({timeout:3000}),folds.waitFor({timeout:3000})]))])}catch(error){throw Error(`${error.message}\nRecorded calls and events: ${JSON.stringify({calls,events})}`)}
+  assert.ok(await ranked.getByText('Mean validation outcome',{exact:true}).count());assert.ok(await holdout.getByText('Mean outcome',{exact:true}).count());
+  assert.ok(await holdout.getByText(String(result.selection.holdout.samples),{exact:true}).count(),'holdout sample count comes from the optimizer');
+  assert.ok(await folds.getByText('Fold rule',{exact:true}).count());
+  await page.getByText('Model portfolio comparison',{exact:true}).click();assert.equal(await page.getByLabel('Starting cash (USD)').inputValue(),'');assert.equal(await page.getByLabel('Fee per trade (bps)').inputValue(),'');await page.getByLabel('Starting cash (USD)').fill('10000');await page.getByLabel('Fee per trade (bps)').fill('10');await page.getByRole('button',{name:'Run modeled replay'}).click();await page.getByRole('heading',{name:'Modeled equity comparison'}).waitFor();assert.ok(await page.getByText(/not saved to this conversation/i).count(),'an unjournaled result is not called saved');assert.equal(portfolioRequest.id,'crypto-fixture');assert.equal(portfolioRequest.initial_cash_usd,10000);assert.equal(portfolioRequest.fee_bps,10);assert.match(portfolioRequest.thread_id,/^[0-9a-f-]{36}$/);
+  await page.getByRole('button',{name:'Compare with baseline'}).last().click();const baseline=page.getByRole('heading',{name:'Rule outcome comparison'});await baseline.waitFor();assert.ok(await page.getByText('Rule inputs available',{exact:true}).count(),'baseline comparison is visible');
+  await page.getByRole('button',{name:'Open Synthetic test'}).click();await page.waitForFunction(()=>[...document.querySelectorAll('button')].filter(button=>button.textContent==='Compare with baseline').length===3);assert.equal(await page.getByRole('button',{name:'Compare with baseline'}).count(),3,'saved list opens the retained study');
+  assert.deepEqual(calls.filter(call=>call.name==='present_evidence_visual').map(call=>call.args.visual_index).sort(),[0,1,2]);
+  const fresh=await browser.newContext();const restored=await fresh.newPage();await restored.goto(`http://127.0.0.1:${server.address().port}/`);await restored.getByRole('button',{name:question.slice(0,48),exact:true}).click();const restoredHoldout=restored.getByRole('article').filter({has:restored.getByRole('heading',{name:'Selected rule · holdout'})});await restoredHoldout.waitFor();assert.ok(await restoredHoldout.getByText(String(result.selection.holdout.samples),{exact:true}).count(),'restored chart keeps the saved sample count');await fresh.close();
+  const savedThread=memory.list().threads[0],interrupted=await browser.newContext();await interrupted.addInitScript(({id,title,question})=>localStorage.setItem('research-chat-v1',JSON.stringify([{id,title,turns:[{question,events:[{type:'error',text:'Response interrupted'}]}]}])),{id:savedThread.id,title:savedThread.title,question});const recovered=await interrupted.newPage();await recovered.goto(`http://127.0.0.1:${server.address().port}/`);await recovered.getByRole('button',{name:savedThread.title,exact:true}).click();const recoveredHoldout=recovered.getByRole('article').filter({has:recovered.getByRole('heading',{name:'Selected rule · holdout'})});await recoveredHoldout.waitFor({timeout:4000});assert.ok(await recoveredHoldout.getByText(String(result.selection.holdout.samples),{exact:true}).count(),'journal completion replaces the interrupted local copy');await interrupted.close();
+  const completedLocal=await browser.newContext();await completedLocal.addInitScript(({id,title,question})=>localStorage.setItem('research-chat-v1',JSON.stringify([{id,title,turns:[{question,events:[{type:'answer',text:'Locally completed answer'}]}]}])),{id:savedThread.id,title:savedThread.title,question});const retained=await completedLocal.newPage();const loaded=retained.waitForResponse(response=>response.url().endsWith('/threads'));await retained.goto(`http://127.0.0.1:${server.address().port}/`);await loaded;await retained.getByRole('button',{name:savedThread.title,exact:true}).click();await retained.getByText('Locally completed answer').waitFor();assert.equal(await retained.getByRole('heading',{name:'Selected rule · holdout'}).count(),0,'a completed local answer is not overwritten');await completedLocal.close();
+ }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));memory.close();await jobs.close();rmSync(dir,{recursive:true,force:true})}
+});
