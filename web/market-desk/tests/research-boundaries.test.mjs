@@ -12,7 +12,7 @@ const importsOf = f => [...readFileSync(join(DIR, f), 'utf8').matchAll(/(?:from\
 
 // Modules that reached outside research/ on 2026-11-08. Remove a name when it stops; never add one.
 const HOST_IMPORT_BASELINE = ['archive-journal.mjs', 'build-connector-reference.mjs', 'build-mcp-app-host.mjs', 'build-workspace-app.mjs', 'chat-memory.mjs', 'common-data.mjs', 'hearth-mcp-server.mjs', 'local-research-agent.mjs', 'local-workspace-server.mjs', 'research-backup.mjs', 'workspace-monitor.mjs'];
-const SOURCES = ['kalshi.mjs', 'morpho.mjs', 'hyperliquid-candles.mjs', 'top-markets.mjs', 'market-data.mjs', 'macro-board.mjs', 'daily-forecast.mjs'];
+const SOURCES = ['kalshi.mjs', 'morpho.mjs', 'hyperliquid-candles.mjs', 'top-markets.mjs', 'market-data.mjs', 'macro-board.mjs', 'daily-forecast.mjs', 'hyperliquid-perps.mjs', 'backpack-perps.mjs', 'okx-liquidations.mjs'];
 // Non-code files already here on 2026-11-08; they move out at extraction.
 const NON_CODE_BASELINE = ['alphalab-mcp-sanitized-2026-11-06.har', 'alphalab-reference-2026-11-06.json', 'alphalab-mcp-tools-2026-11-06.json', 'alphalab-rea-wire-2026-11-06.json', 'alphalab-workflow-observations-2026-11-06.json', 'financial-connectors-reference.json', 'thelma_outcomes.py', '__pycache__'];
 
