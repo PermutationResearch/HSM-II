@@ -1,0 +1,14 @@
+{
+  "schema": "research-source/v1",
+  "id": "fred",
+  "title": "FRED",
+  "module": "../../fred.mjs",
+  "provider": "https://fred.stlouisfed.org",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+    "get_series"
+  ],
+  "limits": "values as published today, not point-in-time",
+  "terms": ""
+}

@@ -1,0 +1,20 @@
+{
+  "schema": "research-source/v1",
+  "id": "desk-mcp",
+  "title": "Robinhood Trenches desk collector",
+  "module": "../../desk-mcp.mjs",
+  "provider": "http://127.0.0.1:8123/mcp",
+  "auth": "local",
+  "tools": [
+    {
+      "name": "chain_swaps",
+      "group": "onchain"
+    }
+  ],
+  "feeds": [
+    "token_holders",
+    "chain_transfers"
+  ],
+  "limits": "needs the local collector running",
+  "terms": ""
+}

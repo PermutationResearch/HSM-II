@@ -1,0 +1,17 @@
+{
+  "schema": "research-source/v1",
+  "id": "okx-liquidations",
+  "title": "OKX swap liquidations",
+  "module": "../../okx-liquidations.mjs",
+  "provider": "https://www.okx.com/api/v5/public",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "get_liquidations",
+      "group": "perps"
+    }
+  ],
+  "feeds": [],
+  "limits": "100 orders a request; OKX only",
+  "terms": ""
+}

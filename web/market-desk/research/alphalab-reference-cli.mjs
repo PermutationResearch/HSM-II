@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Offline exploration of the captured public reference. No credentials or network access.
+import { referenceFile } from './reference-files.mjs';
 import { readFileSync } from 'node:fs';
 
 const usage = `Usage: node web/market-desk/research/alphalab-reference-cli.mjs <command> [options]
@@ -44,8 +45,8 @@ function run(argv) {
   const asset = options['--asset']?.toUpperCase(), query = options['--query']?.toLowerCase();
   const limit = options['--limit'] === undefined ? 50 : Number(options['--limit']);
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new TypeError('Limit must be between 1 and 500');
-  const snapshot = JSON.parse(readFileSync(new URL('./alphalab-reference-2026-11-06.json', import.meta.url), 'utf8'));
-  const schema = JSON.parse(readFileSync(new URL('./alphalab-mcp-tools-2026-11-06.json', import.meta.url), 'utf8'));
+  const snapshot = JSON.parse(readFileSync(referenceFile('alphalab-reference-2026-11-06.json'), 'utf8'));
+  const schema = JSON.parse(readFileSync(referenceFile('alphalab-mcp-tools-2026-11-06.json'), 'utf8'));
   const calls = snapshot.calls;
   let value;
   if (command === 'summary') value = { capabilities: calls.capabilities.value, all_metrics: calls.metrics_all.value.length, btc_metrics: calls.metrics_btc.value.length, shared_catalog_rows: calls.shared_catalog.value.length, mcp_tools: schema.tools.length };

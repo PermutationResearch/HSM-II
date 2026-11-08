@@ -1,0 +1,25 @@
+{
+  "schema": "research-source/v1",
+  "id": "backpack-perps",
+  "title": "Backpack perpetuals",
+  "module": "../../backpack-perps.mjs",
+  "provider": "https://api.backpack.exchange",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "get_trades",
+      "group": "perps"
+    },
+    {
+      "name": "get_funding",
+      "group": "perps"
+    },
+    {
+      "name": "get_open_interest",
+      "group": "perps"
+    }
+  ],
+  "feeds": [],
+  "limits": "",
+  "terms": ""
+}

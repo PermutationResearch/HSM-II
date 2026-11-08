@@ -96,7 +96,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
     binance: () => binance.bookTicker({ symbol: 'BTCUSDT' }), ecb: () => ecb.rates({ pair: 'USD/JPY', days: 10 }), fred: () => fred.series({ id: 'DGS10', days: 14 }), yahoo: () => yahoo.chart({ symbol: 'SPY', days: 7 }),
     kalshi: () => kalshi.closing({ hours: 2, limit: 1 }), polymarket: () => gamma.top({ limit: 1 }), aave: () => aave.reserves({ chains: ['ethereum'], asset: 'USDC' }), morpho: () => morpho.markets({ chain: 'robinhood', limit: 1 }),
     robinhood_rpc: () => rhChain.meta(NVDA), desk_collector: () => desk.callTool('get_chain_status', {}), solana: () => solana.token({ mint: USDC_SOL }), dexscreener: () => dex.pairs({ token: USDC_SOL, chain: 'solana', limit: 1 }),
-    defillama: () => llama.protocol({ name: 'aave' }), nasdaq: () => nasdaq.earnings({ days: 1, limit: 1 }), thelma: () => thelma.panel({ limit: 1 }), coinmetrics: () => marketData.coinMetrics({ asset: 'btc', metrics: ['AdrActCnt'], limit: 2 }) } });
+    defillama: () => llama.protocol({ name: 'aave' }), nasdaq: () => nasdaq.earnings({ days: 4, limit: 1 }), thelma: () => thelma.panel({ limit: 1 }), coinmetrics: () => marketData.coinMetrics({ asset: 'btc', metrics: ['AdrActCnt'], limit: 2 }) } });
 
   const launcher = createLauncher({ tools: allTools, collections: () => {
     const items = [], c = cards()?.list?.({});

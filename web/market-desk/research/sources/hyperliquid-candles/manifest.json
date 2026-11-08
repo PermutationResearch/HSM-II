@@ -1,0 +1,20 @@
+{
+  "schema": "research-source/v1",
+  "id": "hyperliquid-candles",
+  "title": "Hyperliquid candles",
+  "module": "../../hyperliquid-candles.mjs",
+  "provider": "https://api.hyperliquid.xyz/info",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "get_hyperliquid_candles",
+      "group": "markets"
+    }
+  ],
+  "feeds": [
+    "get_series",
+    "create_card"
+  ],
+  "limits": "1000 candles a request",
+  "terms": ""
+}

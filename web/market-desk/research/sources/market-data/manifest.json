@@ -1,0 +1,52 @@
+{
+  "schema": "research-source/v1",
+  "id": "market-data",
+  "title": "Polymarket, Backpack, Meteora and Coin Metrics",
+  "module": "../../market-data.mjs",
+  "provider": "several public APIs",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "search_polymarket",
+      "group": "prediction"
+    },
+    {
+      "name": "get_polymarket_book",
+      "group": "prediction"
+    },
+    {
+      "name": "get_polymarket_price_history",
+      "group": "prediction"
+    },
+    {
+      "name": "get_backpack_depth",
+      "group": "markets"
+    },
+    {
+      "name": "get_meteora_dlmm_pool",
+      "group": "markets"
+    },
+    {
+      "name": "describe_free_crypto_metrics",
+      "group": "markets"
+    },
+    {
+      "name": "list_free_crypto_metrics",
+      "group": "markets"
+    },
+    {
+      "name": "get_free_crypto_metrics",
+      "group": "markets"
+    },
+    {
+      "name": "get_free_chain_tvl",
+      "group": "markets"
+    }
+  ],
+  "feeds": [
+    "onchain_metrics",
+    "liquidity_check"
+  ],
+  "limits": "",
+  "terms": "Coin Metrics Community data is non-commercial"
+}

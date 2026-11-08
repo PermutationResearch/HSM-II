@@ -11,12 +11,14 @@ const modules = readdirSync(DIR).filter(f => f.endsWith('.mjs'));
 const importsOf = f => [...readFileSync(join(DIR, f), 'utf8').matchAll(/(?:from\s*|import\s*\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]);
 
 // Modules that reached outside research/ on 2026-11-08. Remove a name when it stops; never add one.
-const HOST_IMPORT_BASELINE = ['archive-journal.mjs', 'build-connector-reference.mjs', 'build-mcp-app-host.mjs', 'build-workspace-app.mjs', 'chat-memory.mjs', 'common-data.mjs', 'hearth-mcp-server.mjs', 'local-research-agent.mjs', 'local-workspace-server.mjs', 'research-backup.mjs', 'workspace-monitor.mjs'];
+const HOST_IMPORT_BASELINE = ['archive-journal.mjs', 'build-connector-reference.mjs', 'build-mcp-app-host.mjs', 'build-workspace-app.mjs', 'chat-memory.mjs', 'common-data.mjs', 'hearth-mcp-server.mjs', 'local-workspace-server.mjs', 'research-backup.mjs', 'workspace-monitor.mjs'];
 const SOURCES = ['kalshi.mjs', 'morpho.mjs', 'hyperliquid-candles.mjs', 'top-markets.mjs', 'market-data.mjs', 'macro-board.mjs', 'daily-forecast.mjs', 'hyperliquid-perps.mjs', 'backpack-perps.mjs', 'okx-liquidations.mjs',
   'coinbase.mjs', 'binance.mjs', 'frankfurter.mjs', 'fred.mjs', 'yahoo-chart.mjs', 'aave.mjs', 'polymarket-gamma.mjs',
   'robinhood-chain.mjs', 'desk-mcp.mjs', 'solana-token.mjs', 'dexscreener.mjs', 'defillama-protocols.mjs', 'nasdaq-calendar.mjs', 'thelma.mjs'];
 // Non-code files already here on 2026-11-08; they move out at extraction.
-const NON_CODE_BASELINE = ['alphalab-mcp-sanitized-2026-11-06.har', 'alphalab-reference-2026-11-06.json', 'alphalab-mcp-tools-2026-11-06.json', 'alphalab-rea-wire-2026-11-06.json', 'alphalab-workflow-observations-2026-11-06.json', 'financial-connectors-reference.json', 'thelma_outcomes.py', '__pycache__'];
+// The captures and catalog snapshots moved to research-reference/ on 2026-11-08; thelma_outcomes.py stays until extraction
+// because the installed monitor runs it.
+const NON_CODE_BASELINE = ['thelma_outcomes.py', '__pycache__'];
 
 test('no module outside the baseline imports from the host app', () => {
   const outside = modules.filter(f => importsOf(f).some(p => p.startsWith('../')));

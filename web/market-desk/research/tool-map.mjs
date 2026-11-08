@@ -7,7 +7,9 @@
 //
 // The map decides which schemas the model is shown, not what it may call: permission stays with the agent's own rules.
 
-export const GROUPS = Object.freeze([
+// Authored semantics per group. Tools a single data source backs are not listed here: they come from that source's
+// manifest (sources/<id>/manifest.json, built into sources/index.mjs) and join their group below.
+const AUTHORED = Object.freeze([
   { id: 'catalog', title: 'Data catalog and coverage',
     ask: 'what data exists, whether there is enough history to research something, label base rates',
     not: 'live prices (markets) or running a test (studies)', key: ['list_data_catalog', 'check_data'], gate: 'check coverage before any study', returns: 'sources, metrics, coverage verdicts',
@@ -15,11 +17,11 @@ export const GROUPS = Object.freeze([
   { id: 'markets', title: 'Live market data',
     ask: 'current or historical prices, candles, books, macro board, crypto comparisons, chain TVL, the daily forecast, BTC across venues',
     not: 'prediction-market odds (prediction) or lending rates (lending)', key: ['get_macro_board', 'get_hyperliquid_candles', 'compare_crypto_assets', 'compare_venue_prices'], gate: 'none', returns: 'cards and cited figures',
-    tools: ['get_macro_board', 'get_backpack_depth', 'get_meteora_dlmm_pool', 'get_hyperliquid_candles', 'compare_crypto_assets', 'describe_free_crypto_metrics', 'list_free_crypto_metrics', 'get_free_crypto_metrics', 'research_free_crypto', 'get_free_chain_tvl', 'get_daily_crypto_forecast', 'compare_venue_prices'] },
+    tools: ['compare_crypto_assets', 'research_free_crypto', 'compare_venue_prices'] },
   { id: 'perps', title: 'Perpetuals flow',
     ask: 'perp trades and aggressor flow, funding now and its history across venues, open interest, liquidations, a live trade feed, perp-vs-spot basis, the modeled cost of a position',
     not: 'candles or price history (markets, series)', key: ['get_funding', 'get_open_interest', 'basis_check', 'true_cost'], gate: 'one venue per call; liquidations are OKX only', returns: 'trades, funding, OI, liquidations, feed state, basis, cost breakdown',
-    tools: ['get_trades', 'get_funding', 'get_open_interest', 'get_liquidations', 'watch_feed', 'basis_check', 'true_cost'] },
+    tools: ['basis_check', 'true_cost'] },
   { id: 'series', title: 'Series and history store',
     ask: 'a price or rate series for crypto, FX (ECB), Treasury yields and macro (FRED), equities; storing (backfilling) one, its stored status, data quality, exporting CSV or JSON',
     not: 'live books or venue snapshots (markets)', key: ['get_series', 'backfill_series', 'quality_check'], gate: 'backfill and export write to the workspace home', returns: 'series rows and summary, store status, quality verdicts, export files',
@@ -31,15 +33,15 @@ export const GROUPS = Object.freeze([
   { id: 'onchain', title: 'On-chain and DeFi',
     ask: 'Robinhood Chain token transfers, swaps and largest holders, a DeFi protocol\'s TVL and fees, coin on-chain activity, a Solana token\'s authorities, holders and pairs',
     not: 'prices and candles (markets, series) or lending rates (lending)', key: ['protocol_state', 'chain_swaps', 'chain_transfers', 'solana_token'], gate: 'holders are a window view, not a full list', returns: 'transfers, swaps, holders, protocol state, activity',
-    tools: ['protocol_state', 'chain_transfers', 'chain_swaps', 'token_holders', 'onchain_metrics', 'solana_token'] },
+    tools: ['onchain_metrics'] },
   { id: 'equities', title: 'Equities',
     ask: 'upcoming earnings and who reports when, and THELMA model targets for a stock (expected return, scores, verdict)',
     not: 'stock price history (series, kind equity)', key: ['earnings_calendar', 'get_thelma_panel'], gate: 'THELMA panels state their age', returns: 'earnings rows, model-target rows',
-    tools: ['earnings_calendar', 'get_thelma_panel'] },
+    tools: [] },
   { id: 'prediction', title: 'Prediction-market prices',
     ask: 'odds, books and price history on Polymarket or Kalshi, the most traded markets, what resolves soon, candidate cross-venue gaps, how much size a book absorbs, and one paired market across both',
     not: 'saved watches or threshold studies (polymarket_studies)', key: ['search_polymarket', 'search_kalshi', 'top_prediction_markets', 'compare_prediction_venues'], gate: 'pair venues only after reading both rules', returns: 'market cards, books, history',
-    tools: ['top_prediction_markets', 'search_polymarket', 'get_polymarket_book', 'get_polymarket_price_history', 'research_polymarket_history', 'search_kalshi', 'get_kalshi_book', 'get_kalshi_history', 'compare_prediction_venues', 'resolution_calendar', 'divergence_scan', 'liquidity_check'] },
+    tools: ['research_polymarket_history', 'compare_prediction_venues', 'resolution_calendar', 'divergence_scan', 'liquidity_check'] },
   { id: 'polymarket_studies', title: 'Prediction watches and studies',
     ask: 'saved Polymarket watches and rules, their samples and outcomes, threshold studies and sweeps, and Kalshi calibration studies of a series',
     not: 'current odds (prediction)', key: ['list_polymarket_watches', 'review_polymarket_rules', 'study_polymarket_threshold'], gate: 'saving needs an explicit request', returns: 'watch states, studies, receipts',
@@ -47,7 +49,7 @@ export const GROUPS = Object.freeze([
   { id: 'lending', title: 'Lending rates',
     ask: 'borrow and supply APY, utilization and size of Morpho markets (Robinhood Chain stock tokens or other chains), and one asset compared across Aave and Morpho',
     not: 'token prices (markets)', key: ['list_morpho_markets', 'compare_lending'], gate: 'thin or fully borrowed markets have curve-set rates', returns: 'market rows, rate history, best rates',
-    tools: ['list_morpho_markets', 'get_morpho_market_history', 'compare_lending'] },
+    tools: ['compare_lending'] },
   { id: 'monitoring', title: 'Watches, alerts and jobs',
     ask: 'watching a price, funding, a prediction price, a cross-venue gap or a rule with alerts; alert history; recurring runs; job status',
     not: 'saved Polymarket rule watches (polymarket_studies)', key: ['create_watch', 'list_watches', 'alert_history', 'schedule_run'], gate: 'creating or stopping only when asked', returns: 'watches, samples, alerts, schedules, jobs',
@@ -81,6 +83,11 @@ export const GROUPS = Object.freeze([
     not: 'reading data (load the data group too)', key: ['create_card', 'update_card', 'visualize_data', 'draft_scenario'], gate: 'visuals show only figures a tool returned', returns: 'cards, visuals, reports',
     tools: ['create_card', 'update_card', 'list_cards', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'visualize_data', 'html_render', 'create_pdf_report', 'draft_scenario', 'present_evidence_visual'] },
 ]);
+
+const fromSources = id => SOURCE_MANIFESTS.flatMap(m => m.tools.filter(t => t.group === id).map(t => t.name));
+import { SOURCE_MANIFESTS } from './sources/index.mjs';
+
+export const GROUPS = Object.freeze(AUTHORED.map(g => Object.freeze({ ...g, tools: [...new Set([...g.tools, ...fromSources(g.id)])] })));
 
 /** Always loaded: conversation memory, evidence paging and the loader itself. */
 export const CORE_TOOLS = Object.freeze(['research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'inspect_turn_evidence', 'research_tool_latency', 'load_tools']);

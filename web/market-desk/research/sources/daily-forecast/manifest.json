@@ -1,0 +1,17 @@
+{
+  "schema": "research-source/v1",
+  "id": "daily-forecast",
+  "title": "Daily crypto forecast",
+  "module": "../../daily-forecast.mjs",
+  "provider": "the Robinhood Trenches desk server",
+  "auth": "local",
+  "tools": [
+    {
+      "name": "get_daily_crypto_forecast",
+      "group": "markets"
+    }
+  ],
+  "feeds": [],
+  "limits": "",
+  "terms": "third-party opinion scraped from a public page"
+}

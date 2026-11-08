@@ -2,8 +2,9 @@
 // signed-in provider instead of failing, and says so. A usage limit is remembered until the reset time the provider
 // gave (or an hour), so later turns go straight to a provider that can answer. Only quota and rate-limit failures move
 // a turn; any other error is the provider's answer and is reported as it is.
-export const PROVIDER_NAMES = Object.freeze({ codex: 'Codex', codex2: 'Codex (second account)', claude: 'Claude' });
-const FALLBACKS = Object.freeze({ codex: ['codex2', 'claude'], codex2: ['codex', 'claude'], claude: ['codex2', 'codex'] });
+export const PROVIDER_NAMES = Object.freeze({ codex: 'Codex', codex2: 'Codex (second account)', claude: 'Claude', anthropic: 'Claude API', openai: 'OpenAI-compatible', ollama: 'Ollama (local)' });
+// A local model has no quota to run out of, so it never hands a turn to a cloud provider by itself.
+const FALLBACKS = Object.freeze({ codex: ['codex2', 'claude', 'anthropic'], codex2: ['codex', 'claude', 'anthropic'], claude: ['codex2', 'codex', 'anthropic'], anthropic: ['claude', 'codex', 'codex2'], openai: ['codex', 'codex2', 'claude'], ollama: [] });
 const LIMIT = /usage limit|rate limit|quota|too many requests|credit balance|out of credits/i;
 
 export const isQuotaError = error => LIMIT.test(String(error?.message ?? error ?? ''));

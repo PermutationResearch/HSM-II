@@ -1,5 +1,5 @@
 // Local model orchestration. The model can only call the explicitly listed research tools.
-import {handleMcpMessage} from '../agent-mcp.mjs';
+import {handleMcpMessage} from './mcp-rpc.mjs';
 import {selectPlaybook,playbookMessage} from './playbooks.mjs';
 import {CORE_TOOLS,MAX_GROUPS_PER_LOAD,groupById,groupLines,groupOf,loadToolsDefinition,mapText} from './tool-map.mjs';
 import {createHash,randomUUID} from 'node:crypto';

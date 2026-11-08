@@ -1,0 +1,17 @@
+{
+  "schema": "research-source/v1",
+  "id": "nasdaq-calendar",
+  "title": "Nasdaq earnings calendar",
+  "module": "../../nasdaq-calendar.mjs",
+  "provider": "https://api.nasdaq.com",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "earnings_calendar",
+      "group": "equities"
+    }
+  ],
+  "feeds": [],
+  "limits": "",
+  "terms": "unofficial endpoint"
+}
