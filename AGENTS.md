@@ -35,6 +35,7 @@ The map, the commands, and where this repo's rules are enforced. A rule here is 
 
 - Skills or tools: `docs/AGENT_SKILLS.md`, `skills/llm-tool-skill-reasoning/SKILL.md`
 - Work from several sessions, or migrations: `docs/company-os/SESSION_INTEGRATION.md`
+- Several agent sessions editing the main checkout at once (ovnfs checkouts, `diff`, `apply`): `docs/OVNFS_AGENT_CHECKOUTS.md`
 - Repo memory: `skills/para-memory-files/SKILL.md`. Codex Loop or PRD stories: `skills/codex-loop/SKILL.md`
 - The Remotion company ad: `.claude/skills/remotion-company-ad/SKILL.md`
 - Runtime, task ledger, memory, policy, DRI: `docs/company-os/world-model-and-intelligence.md`, `docs/company-os/intelligence-layer-dri-alignment.md`
