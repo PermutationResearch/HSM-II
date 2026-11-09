@@ -1,7 +1,8 @@
 // The work log (2026-11-09, owner: tool rows should read the way T3 Code or omp stream them). A turn shaped like a real one
 // (a ranking, a code run making 20 calls, four repeated reads, three plumbing steps, the answer) through the real chat
 // client: the code run's calls nest in its row as one live line per tool, nothing is left loading, repeats become one
-// row with a count, plumbing (three or more quiet steps in a row) folds into one "N steps" line, and a bold cited figure shows as a figure, not its reference.
+// row with a count, plumbing (three or more quiet steps in a row) folds into one "N steps" line, a streaming draft shows no
+// raw ** markers, and a bold cited figure shows as a figure, not its reference.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -13,7 +14,7 @@ const html = await readFile(new URL('../../research/ui/local-workspace.html', im
 const chat = await readFile(new URL('../../research/ui/chat-workspace.js', import.meta.url), 'utf8');
 const progress = (id, label, status, tool) => ({ type: 'tool_progress', id, label, status, ...(tool ? { tool } : {}) });
 const turn = () => {
-  const out = [progress('rank', 'Ranking the most traded prediction markets', 'running', 'top_prediction_markets'), progress('rank', 'Ranking the most traded prediction markets', 'completed'), progress('code', 'Running the analysis code', 'running', 'run_code')];
+  const out = [{ type: 'answer_preview', text: 'Funding is **\uE000% per hour** and **rising' }, progress('rank', 'Ranking the most traded prediction markets', 'running', 'top_prediction_markets'), progress('rank', 'Ranking the most traded prediction markets', 'completed'), progress('code', 'Running the analysis code', 'running', 'run_code')];
   for (let i = 0; i < 20; i++) out.push(progress(`in${i}`, 'run_code → liquidity_check', 'running', 'liquidity_check'));
   const mid = [];
   for (let i = 0; i < 20; i++) out.push(progress(`in${i}`, 'run_code → liquidity_check', i === 7 ? 'failed' : 'done', 'liquidity_check'));
@@ -21,7 +22,7 @@ const turn = () => {
   for (let i = 0; i < 4; i++) out.push(progress(`z${i}`, 'Reading part of an earlier result', 'running', 'zoom_evidence'), progress(`z${i}`, 'Reading part of an earlier result', 'completed'));
   for (const [id, label, tool] of [['p1', 'Checking data coverage', 'check_data'], ['p2', 'Reading the data catalog', 'list_data_catalog'], ['p3', 'Searching Kalshi markets', 'search_kalshi']]) out.push(progress(id, label, 'running', tool), progress(id, label, 'completed'));
   out.push({ type: 'answer', text: 'Hyperliquid BTC funding is **0.00125 (get_funding: current.rate_pct)% per hour**.' }, { type: 'done' });
-  return [out.slice(0, 23), out.slice(23), mid];
+  return [out.slice(0, 24), out.slice(24), mid];
 };
 let live = null;
 const server = createServer(async (req, res) => {
@@ -50,7 +51,9 @@ test('a code run\'s calls nest in its row, nothing stays loading, repeats count 
     await page.waitForFunction(() => window.researchUI);
     await page.fill('#question', 'scatter'); await page.press('#question', 'Enter');
     await page.waitForFunction(() => document.querySelector('.code-calls'));
-    const during = await page.evaluate(() => ({ calls: document.querySelector('.code-calls').textContent, innerRows: [...document.querySelectorAll('.work-row .work-label')].filter(l => l.textContent.startsWith('run_code')).length }));
+    const during = await page.evaluate(() => ({ draft: document.querySelector('[aria-label="Draft answer"] p')?.textContent ?? null, masked: document.querySelectorAll('[aria-label="Draft answer"] .draft-num').length, calls: document.querySelector('.code-calls').textContent, innerRows: [...document.querySelectorAll('.work-row .work-label')].filter(l => l.textContent.startsWith('run_code')).length }));
+    assert.equal(during.draft, 'Funding is % per hour and rising', `the draft shows no raw emphasis markers, even a cut-off one (${during.draft})`);
+    assert.equal(during.masked, 1, 'and keeps the masked figure');
     assert.equal(during.innerRows, 0, 'no inner call gets a row of its own');
     assert.equal(during.calls, 'liquidity_check ×20 · 20 running', 'while running, the code run shows one live line per tool');
     live();
