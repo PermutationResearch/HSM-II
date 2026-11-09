@@ -538,7 +538,7 @@
 .cmp .cmp-tabs button{margin-top:0;margin-bottom:-1px;padding:6px 10px;border:0;border-bottom:1.5px solid transparent;background:none;color:var(--vt-muted,#8f8893);font:inherit;font-size:12px;cursor:pointer}
 .cmp .cmp-tabs button:hover{color:inherit}
 .cmp .cmp-tabs button[aria-pressed=true]{color:inherit;border-bottom-color:currentColor}
-.cmp-view{font-size:12px}
+.cmp-view{font-size:12px;container-type:inline-size;container-name:cmpview}
 .cmp-view .research-caption{margin:6px 0 0;font-size:11px;color:var(--vt-muted,#8f8893)}
 .cmp-detail{min-height:1.4em;margin:8px 0 0;font-size:11.5px;color:var(--vt-muted,#8f8893)}
 .cmp-detail-line{display:block;margin-top:2px;font-variant-numeric:tabular-nums}
@@ -579,31 +579,40 @@
 .cmp-window i{height:6px;border-radius:1px;background:rgba(255,255,255,.2)}
 .cmp-window.holdout i{background:var(--vt-accent,#8ab4f8)}
 .cmp-window span{color:var(--vt-muted,#8f8893);font-variant-numeric:tabular-nums}
-.cmp-review-row{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px 64px 80px 64px;gap:8px;align-items:center;padding:6px;border-top:1px solid rgba(255,255,255,.06);font-variant-numeric:tabular-nums}
-.cmp-review-row>:not(:first-child){text-align:right}
+.cmp-review-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(96px,1.1fr) 62px 62px 80px 64px;gap:8px;align-items:center;padding:6px;border-top:1px solid rgba(255,255,255,.06);font-variant-numeric:tabular-nums}
+.cmp-review-row>:nth-child(n+3){text-align:right}
+.cmp-review-row>:first-child,.cmp-outcome-name{min-width:0;overflow-wrap:anywhere}
 .cmp-review-row.cmp-cols{border-top:0;padding:2px 6px;font-size:11px;color:var(--vt-muted,#8f8893)}
 .cmp-review-row.cmp-base{color:var(--vt-muted,#8f8893)}
 .cmp-review-row.selected{background:rgba(255,255,255,.05)}
 .cmp .cmp-review-rule{margin:0;border-radius:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .cmp .cmp-review-rule:hover{text-decoration:underline dotted;text-underline-offset:3px}
-.cmp-slope{display:block;width:64px;height:18px;margin-left:auto;overflow:visible}
-.cmp-slope .zero{stroke:rgba(255,255,255,.2);stroke-dasharray:2 2}
-.cmp-slope .path{stroke:var(--vt-muted,#8f8893);stroke-width:1.5}
-.cmp-slope circle{fill:var(--vt-muted,#8f8893)}
-.cmp-slope circle.up{fill:var(--vt-up,#6fbf8e)}
-.cmp-slope circle.down{fill:var(--vt-down,#e0675f)}
-.cmp-outcome-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,1.3fr) 46px 62px 62px 66px;gap:10px;align-items:center;padding:7px 6px;border-top:1px solid rgba(255,255,255,.06);font-variant-numeric:tabular-nums}
+.cmp-dumbbell{position:relative;display:block;height:18px;margin:0 7px;min-width:0}
+.cmp-dumbbell>i{position:absolute;top:50%;transform:translate(-50%,-50%)}
+.cmp-dumbbell>.cmp-link{transform:translateY(-50%);height:2px;background:var(--vt-muted,#8f8893)}
+.cmp-zero{display:inline-block;width:1px;height:18px;background:rgba(255,255,255,.3)}
+.cmp-mark{display:inline-block;box-sizing:border-box;border-radius:50%}
+.cmp-mark.train{width:12px;height:12px;border:1.5px solid var(--vt-muted,#8f8893)}
+.cmp-mark.hold{width:8px;height:8px;background:var(--vt-muted,#8f8893)}
+.cmp-mark.hold.up{background:var(--vt-up,#6fbf8e)}
+.cmp-mark.hold.down{background:var(--vt-down,#e0675f)}
+.cmp-legend{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin:8px 6px 0;font-size:11px;color:var(--vt-muted,#8f8893)}
+.cmp-legend span{display:inline-flex;align-items:center;gap:5px}
+.cmp-legend .cmp-zero{height:12px}
+.cmp-outcome-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(100px,1.3fr) 46px 62px 62px 66px;gap:10px;align-items:center;padding:7px 6px;border-top:1px solid rgba(255,255,255,.06);font-variant-numeric:tabular-nums}
 .cmp-outcome-row>:nth-child(n+3){text-align:right}
 .cmp-outcome-row.cmp-cols{border-top:0;padding:2px 6px;font-size:11px;color:var(--vt-muted,#8f8893)}
 .cmp-outcome-row.cmp-base{color:var(--vt-muted,#8f8893)}
 .cmp-outcome-track{display:block;min-width:0}
 .cmp-outcome-bar{display:flex;gap:2px;height:18px}
-.cmp .cmp-outcome-bar button{margin:0;min-width:0;padding:0 5px;border:0;border-radius:2px;font:inherit;font-size:10.5px;font-weight:600;text-align:left;white-space:nowrap;overflow:hidden;cursor:pointer}
+.cmp .cmp-outcome-bar button{margin:0;min-width:18px;padding:0 5px;border:0;border-radius:2px;font:inherit;font-size:10.5px;font-weight:600;text-align:left;white-space:nowrap;overflow:hidden;cursor:pointer}
 .cmp .cmp-outcome-bar .up{background:color-mix(in srgb,var(--vt-up,#6fbf8e) 30%,transparent);color:inherit;box-shadow:inset 2px 0 var(--vt-up,#6fbf8e)}
 .cmp .cmp-outcome-bar .down{background:rgba(255,255,255,.14);color:inherit}
 .cmp .cmp-outcome-bar button:hover,.cmp .cmp-outcome-bar button:focus-visible{outline:1px solid currentColor;outline-offset:1px}
-@media(max-width:600px){.cmp-row{grid-template-columns:16px minmax(0,1fr) 40px 92px}.cmp-vs{white-space:normal;text-align:right}.cmp-row .cmp-track{display:none}.cmp-row .cmp-unit{grid-column:4}.cmp-graph-svg,.cmp-stages{display:none}.cmp-graph-list{display:grid;gap:6px}.cmp-lineage{grid-template-columns:1fr}.cmp-lineage dd{border-top:0;padding-top:0}.cmp-review-row,.cmp-outcome-row{grid-template-columns:repeat(3,minmax(0,1fr))}.cmp-review-row>:first-child,.cmp-outcome-row>:nth-child(-n+2){grid-column:1/-1}.cmp-review-row.cmp-cols,.cmp-outcome-row.cmp-cols{display:none}.cmp-review-row>:not(:first-child),.cmp-outcome-row>:nth-child(n+3){text-align:left}.cmp-review-row>[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;color:var(--vt-muted,#8f8893)}.cmp-slope{margin-left:0}}
-:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp-meta,.cmp-head span,.cmp-row.cmp-cols,.cmp-rank,.cmp-sub,.cmp-hit,.cmp-row.cmp-base,.cmp .cmp-tabs button,.cmp-view .research-caption,.cmp-detail,.cmp-stages,.cmp-funnel,.cmp .cmp-graph-node small,.cmp .cmp-graph-node span,.cmp-lineage dt,.cmp-matrix tr:first-child th,.cmp-matrix th small,.cmp-missing,.cmp-window span,.cmp-review-row.cmp-cols,.cmp-review-row.cmp-base,.cmp-outcome-row.cmp-cols,.cmp-outcome-row.cmp-base){color:#625c68}
+@media(max-width:600px){.cmp-row{grid-template-columns:16px minmax(0,1fr) 40px 92px}.cmp-vs{white-space:normal;text-align:right}.cmp-row .cmp-track{display:none}.cmp-row .cmp-unit{grid-column:4}.cmp-graph-svg,.cmp-stages{display:none}.cmp-graph-list{display:grid;gap:6px}.cmp-lineage{grid-template-columns:1fr}.cmp-lineage dd{border-top:0;padding-top:0}}
+/* The card is narrower than the viewport (chat column, side panels), so the two tables stack by the card's own width. */
+@container cmpview (max-width:600px){.cmp-review-row,.cmp-outcome-row{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 10px}.cmp-review-row>:first-child,.cmp-outcome-row>:first-child{grid-column:1/3}.cmp-review-row>:nth-child(2),.cmp-outcome-row>:nth-child(2){grid-column:3/5}.cmp-review-row.cmp-cols,.cmp-outcome-row.cmp-cols{display:none}.cmp-review-row>:nth-child(n+3),.cmp-outcome-row>:nth-child(n+3){text-align:left}.cmp-review-row>[data-label]::before,.cmp-outcome-row>[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;color:var(--vt-muted,#8f8893)}}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp-meta,.cmp-head span,.cmp-row.cmp-cols,.cmp-rank,.cmp-sub,.cmp-hit,.cmp-row.cmp-base,.cmp .cmp-tabs button,.cmp-view .research-caption,.cmp-detail,.cmp-stages,.cmp-funnel,.cmp .cmp-graph-node small,.cmp .cmp-graph-node span,.cmp-lineage dt,.cmp-matrix tr:first-child th,.cmp-matrix th small,.cmp-missing,.cmp-window span,.cmp-review-row.cmp-cols,.cmp-review-row.cmp-base,.cmp-outcome-row.cmp-cols,.cmp-outcome-row.cmp-base,.cmp-legend,.cmp-review-row>[data-label]::before,.cmp-outcome-row>[data-label]::before){color:#625c68}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp .cmp-tabs button:hover,.cmp .cmp-tabs button[aria-pressed=true]){color:#1f1d21}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp-row,.cmp-lineage dt,.cmp-lineage dd,.cmp-matrix th,.cmp-matrix td,.cmp-review-row,.cmp-outcome-row){border-top-color:rgba(0,0,0,.08)}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-tabs{border-bottom-color:rgba(0,0,0,.1)}
@@ -625,11 +634,12 @@
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp .cmp-cell.selected{color:#1f5fbf}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-window i{background:rgba(0,0,0,.18)}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-window.holdout i{background:#1f5fbf}
-:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp-slope .zero){stroke:rgba(0,0,0,.25)}
-:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-slope .path{stroke:#8a848f}
-:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-slope circle{fill:#8a848f}
-:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-slope circle.up{fill:#2f8a5a}
-:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-slope circle.down{fill:#c8463c}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-zero{background:rgba(0,0,0,.3)}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-dumbbell>.cmp-link{background:#8a848f}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-mark.train{border-color:#8a848f}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-mark.hold{background:#8a848f}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-mark.hold.up{background:#2f8a5a}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-mark.hold.down{background:#c8463c}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp .cmp-outcome-bar .up{background:#d3ecdc;color:#1d5e3c}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp .cmp-outcome-bar .down{background:#ebe9ed;color:#3d3941}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.timeline .cmp .scenario-save,.cmp .scenario-save){border-color:rgba(0,0,0,.16);color:#2a272d}
