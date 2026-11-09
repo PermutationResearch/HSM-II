@@ -1076,6 +1076,78 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "hyperliquid_candles",
+   "family": "card",
+   "purpose": "Hyperliquid perpetual candles as a candlestick chart, with the period high, low and change.",
+   "renderer": "hyperliquidCandlesCard",
+   "fields": {
+    "required": [
+     "kind",
+     "interval",
+     "period_high_at",
+     "period_low_at",
+     "rows[].time",
+     "rows[].open",
+     "rows[].close"
+    ],
+    "optional": [
+     "change_pct",
+     "coin",
+     "note",
+     "period_high",
+     "period_low",
+     "rows",
+     "rows[].high",
+     "rows[].low",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "hyperliquid_candles",
+    "coin": "BTC",
+    "interval": "1d",
+    "source": "Hyperliquid public candles",
+    "period_high": 84850,
+    "period_high_at": "2026-10-21",
+    "period_low": 73457,
+    "period_low_at": "2026-11-08",
+    "change_pct": -9.4,
+    "rows": [
+     {
+      "time": 1793836800,
+      "open": 75100,
+      "high": 76200,
+      "low": 74300,
+      "close": 75900
+     },
+     {
+      "time": 1793923200,
+      "open": 75900,
+      "high": 77100,
+      "low": 75500,
+      "close": 76800
+     },
+     {
+      "time": 1794009600,
+      "open": 76800,
+      "high": 77000,
+      "low": 73457,
+      "close": 74617
+     }
+    ],
+    "note": "Illustrative candles."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "hypotheses",
    "family": "card",
    "purpose": "The frozen hypotheses list with each one's rule and latest grade.",

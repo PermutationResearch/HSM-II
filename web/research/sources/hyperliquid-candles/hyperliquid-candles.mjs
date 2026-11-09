@@ -44,6 +44,7 @@ export function createHyperliquidCandles({ fetchImpl = fetch, now = () => Date.n
     const summary = rows.length ? { period_high: hi.high, period_high_at: new Date(hi.time * 1000).toISOString().slice(0, 10), period_low: lo.low, period_low_at: new Date(lo.time * 1000).toISOString().slice(0, 10), first_open: rows[0].open, last_close: rows.at(-1).close,
       change_pct: rows[0].open ? Math.round((rows.at(-1).close / rows[0].open - 1) * 1e6) / 1e4 : null } : {};
     return { kind: 'hyperliquid_candles', source: 'Hyperliquid public candles', coin: exact, interval, observed_at: Math.floor(endTime / 1000), ...summary, rows,
+      presentation_hints: { already_displayed: 'candlestick chart of these candles with the period high and low', note: 'The chart is on screen; cite period_high, period_low, last_close and change_pct instead of drawing it again.' },
       requested_days: wanted, covered_days: Math.round(span / 86400 * 10) / 10,
       note: `Hyperliquid perpetual trade-price candles${exact.startsWith('xyz:') ? ' from a builder-deployed market' : ''}, not cash-market quotes.${rows.at(-1)?.open_candle ? ' The newest candle is still open.' : ''}${shortened ? ` Limited to the latest ${MAX_CANDLES} candles at this interval.` : ''}${rows.length && rows[0].time > startTime / 1000 + step ? ' History starts at the market\'s first candle.' : ''}` };
   };
