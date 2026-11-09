@@ -3920,6 +3920,46 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "sextant_health",
+   "family": "card",
+   "purpose": "Whether the local Sextant solver is running and ready, and which chain it serves.",
+   "renderer": "sextantHealthCard",
+   "fields": {
+    "required": [
+     "kind",
+     "ready"
+    ],
+    "optional": [
+     "chain",
+     "chain_id",
+     "note",
+     "pairs",
+     "protocols"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "sextant_health",
+    "ready": true,
+    "chain": "robinhood",
+    "chain_id": 4663,
+    "pairs": 42,
+    "protocols": [
+     "uniswap_v3",
+     "uniswap_v2"
+    ],
+    "note": "One Sextant process serves one chain."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "solana_token",
    "family": "card",
    "purpose": "A Solana token mint: supply, authorities, top-holder concentration and Dexscreener pairs.",
@@ -4038,6 +4078,117 @@ export const RENDERER_CATALOG = {
      }
     ],
     "note": "Probed just now with one cheap request per source."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "swap_quote",
+   "family": "card",
+   "purpose": "What a swap of a given size receives across pools at one block, the split between pools and the solver certificate (Sextant, quote only).",
+   "renderer": "swapQuoteCard",
+   "fields": {
+    "required": [
+     "kind",
+     "token_in",
+     "legs[].hops"
+    ],
+    "optional": [
+     "amount_in_units",
+     "amount_out_gross",
+     "amount_out_units",
+     "block",
+     "block_timestamp",
+     "certificate",
+     "certificate.gap_bps",
+     "certificate.gap_units",
+     "certificate.mode",
+     "certificate.scope",
+     "certificate.status",
+     "chain",
+     "chain_id",
+     "decimals_out",
+     "effective_price",
+     "fee_bps",
+     "issues",
+     "legs",
+     "legs[].amount_out",
+     "legs[].hops[].fee_bps",
+     "legs[].hops[].protocol",
+     "legs[].hops[].venue",
+     "legs[].share_bps",
+     "liquidity_source",
+     "mid_amount_out_units",
+     "min_amount_out_units",
+     "note",
+     "price_impact_bps",
+     "slippage_bps",
+     "symbol_in",
+     "symbol_out",
+     "token_out"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "swap_quote",
+    "chain_id": 4663,
+    "chain": "Robinhood Chain",
+    "symbol_in": "NVDA",
+    "symbol_out": "ETH",
+    "token_in": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "token_out": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "amount_in_units": "250",
+    "amount_out_units": "12.3456789",
+    "amount_out_gross": "12400000000000000000",
+    "decimals_out": 18,
+    "min_amount_out_units": "12.28395",
+    "mid_amount_out_units": "12.396",
+    "effective_price": "0.049382",
+    "price_impact_bps": 41,
+    "slippage_bps": 50,
+    "fee_bps": 0,
+    "liquidity_source": "amm",
+    "legs": [
+     {
+      "share_bps": 7000,
+      "amount_out": "8640000000000000000",
+      "hops": [
+       {
+        "venue": "uniswap",
+        "protocol": "uniswap_v3",
+        "fee_bps": 30
+       }
+      ]
+     },
+     {
+      "share_bps": 3000,
+      "amount_out": "3705678900000000000",
+      "hops": [
+       {
+        "venue": "sushiswap",
+        "protocol": "uniswap_v2",
+        "fee_bps": 30
+       }
+      ]
+     }
+    ],
+    "certificate": {
+     "status": "certified",
+     "gap_bps": 0.97,
+     "scope": "graph",
+     "mode": "dual",
+     "gap_units": "0.0012"
+    },
+    "block": 102900000,
+    "block_timestamp": 1794200000,
+    "issues": [],
+    "note": "Illustrative quote."
    },
    "example_from": "renderer-docs"
   },

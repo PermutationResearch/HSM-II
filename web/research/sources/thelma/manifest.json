@@ -8,7 +8,8 @@
   "tools": [
     {
       "name": "get_thelma_panel",
-      "group": "equities"
+      "group": "equities",
+      "label": "Reading THELMA model targets"
     }
   ],
   "feeds": [],

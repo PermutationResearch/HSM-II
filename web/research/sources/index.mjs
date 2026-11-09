@@ -22,15 +22,18 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "get_trades",
-    "group": "perps"
+    "group": "perps",
+    "label": "Reading recent perp trades"
    },
    {
     "name": "get_funding",
-    "group": "perps"
+    "group": "perps",
+    "label": "Reading funding rates"
    },
    {
     "name": "get_open_interest",
-    "group": "perps"
+    "group": "perps",
+    "label": "Reading open interest"
    }
   ],
   "feeds": [],
@@ -95,7 +98,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "protocol_state",
-    "group": "onchain"
+    "group": "onchain",
+    "label": "Reading protocol state"
    }
   ],
   "feeds": [],
@@ -111,7 +115,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "chain_swaps",
-    "group": "onchain"
+    "group": "onchain",
+    "label": "Reading Robinhood Chain swaps"
    }
   ],
   "feeds": [
@@ -130,7 +135,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "solana_token",
-    "group": "onchain"
+    "group": "onchain",
+    "label": "Checking the Solana token"
    }
   ],
   "feeds": [],
@@ -191,19 +197,23 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "get_trades",
-    "group": "perps"
+    "group": "perps",
+    "label": "Reading recent perp trades"
    },
    {
     "name": "get_funding",
-    "group": "perps"
+    "group": "perps",
+    "label": "Reading funding rates"
    },
    {
     "name": "get_open_interest",
-    "group": "perps"
+    "group": "perps",
+    "label": "Reading open interest"
    },
    {
     "name": "watch_feed",
-    "group": "perps"
+    "group": "perps",
+    "label": "Holding the live trade feed"
    }
   ],
   "feeds": [
@@ -256,7 +266,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "get_macro_board",
-    "group": "markets"
+    "group": "markets",
+    "label": "Reading the macro board"
    }
   ],
   "feeds": [],
@@ -272,39 +283,48 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "search_polymarket",
-    "group": "prediction"
+    "group": "prediction",
+    "label": "Checking Polymarket"
    },
    {
     "name": "get_polymarket_book",
-    "group": "prediction"
+    "group": "prediction",
+    "label": "Reading Polymarket order book"
    },
    {
     "name": "get_polymarket_price_history",
-    "group": "prediction"
+    "group": "prediction",
+    "label": "Reading Polymarket price history"
    },
    {
     "name": "get_backpack_depth",
-    "group": "markets"
+    "group": "markets",
+    "label": "Reading the Backpack order book"
    },
    {
     "name": "get_meteora_dlmm_pool",
-    "group": "markets"
+    "group": "markets",
+    "label": "Reading the Meteora pool"
    },
    {
     "name": "describe_free_crypto_metrics",
-    "group": "markets"
+    "group": "markets",
+    "label": "Reading crypto metric definitions"
    },
    {
     "name": "list_free_crypto_metrics",
-    "group": "markets"
+    "group": "markets",
+    "label": "Finding available crypto metrics"
    },
    {
     "name": "get_free_crypto_metrics",
-    "group": "markets"
+    "group": "markets",
+    "label": "Reading Coin Metrics"
    },
    {
     "name": "get_free_chain_tvl",
-    "group": "markets"
+    "group": "markets",
+    "label": "Reading chain TVL"
    }
   ],
   "feeds": [
@@ -345,7 +365,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "earnings_calendar",
-    "group": "equities"
+    "group": "equities",
+    "label": "Reading the earnings calendar"
    }
   ],
   "feeds": [],
@@ -361,7 +382,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "get_liquidations",
-    "group": "perps"
+    "group": "perps",
+    "label": "Reading OKX liquidations"
    }
   ],
   "feeds": [],
@@ -391,16 +413,40 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "chain_transfers",
-    "group": "onchain"
+    "group": "onchain",
+    "label": "Reading token transfers"
    },
    {
     "name": "token_holders",
-    "group": "onchain"
+    "group": "onchain",
+    "label": "Finding the largest holders"
    }
   ],
   "feeds": [],
   "limits": "30,000 blocks and 10,000 logs a query, about 10 requests a second",
   "terms": ""
+ },
+ {
+  "id": "sextant",
+  "title": "Sextant certified swap quotes",
+  "module": "./sextant.mjs",
+  "provider": "http://127.0.0.1:8899",
+  "auth": "local",
+  "tools": [
+   {
+    "name": "get_swap_quote",
+    "group": "onchain",
+    "label": "Pricing the swap at size with Sextant"
+   },
+   {
+    "name": "get_sextant_health",
+    "group": "onchain",
+    "label": "Checking the local Sextant solver"
+   }
+  ],
+  "feeds": [],
+  "limits": "one local Sextant process per chain (robinhood default); quote-only: a recipient is never sent, so no transaction is ever built",
+  "terms": "early software (released 2026-11-07, not yet the production solver); a quote is an executable-price estimate at one block, not a price guarantee"
  },
  {
   "id": "solana-token",
@@ -411,7 +457,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "solana_token",
-    "group": "onchain"
+    "group": "onchain",
+    "label": "Checking the Solana token"
    }
   ],
   "feeds": [],
@@ -427,7 +474,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "tools": [
    {
     "name": "get_thelma_panel",
-    "group": "equities"
+    "group": "equities",
+    "label": "Reading THELMA model targets"
    }
   ],
   "feeds": [],

@@ -41,6 +41,8 @@ export const ROUTING_CASES = Object.freeze([
   c('holders', 'Who holds the most NVDA stock token on Robinhood Chain?', ['onchain'], ['token_holders']),
   c('transfers', 'How many TSLA token transfers happened on Robinhood Chain in the last hour?', ['onchain'], ['chain_transfers']),
   c('swaps', 'Show me recent NVDA token swaps on Robinhood Chain', ['onchain'], ['chain_swaps']),
+  c('swap-quote', 'What would selling 250 NVDA tokens for ETH get me across pools on Robinhood Chain right now?', ['onchain'], ['get_swap_quote']),
+  c('quote-size', 'How much price impact would buying 200 NVDA tokens with ETH have on Robinhood Chain?', ['onchain'], ['get_swap_quote']),
   c('protocol', 'What is Aave TVL and how much in fees does it make?', ['onchain'], ['protocol_state']),
   c('solana-token', 'Is the JUP token mint authority renounced and how concentrated are holders?', ['onchain'], ['solana_token']),
   c('activity', 'Are active addresses on Bitcoin rising?', ['onchain'], ['onchain_metrics']),

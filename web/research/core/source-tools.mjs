@@ -7,10 +7,11 @@ import { createMarketCompare } from './market-compare.mjs';
 import { createPredictionScan } from './prediction-scan.mjs';
 import { MORPHO_CHAINS } from '../sources/morpho/morpho.mjs';
 import { AAVE_CHAINS } from '../sources/aave/aave.mjs';
+import { createSextant, sextantTools } from '../sources/sextant/sextant.mjs';
 
 const object = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
-export function sourceTools({ marketData, hyperliquidCandles, kalshi, morpho, kalshiRanking, hyperliquidPerps, backpackPerps, okxLiquidations, aave, coinbase, binance, polymarketGamma, robinhoodChain, deskMcp, solana, dexscreener, defillama, nasdaq, thelma }) {
+export function sourceTools({ marketData, hyperliquidCandles, kalshi, morpho, kalshiRanking, hyperliquidPerps, backpackPerps, okxLiquidations, aave, coinbase, binance, polymarketGamma, robinhoodChain, deskMcp, solana, dexscreener, defillama, nasdaq, thelma, sextant = createSextant() }) {
   const topMarkets=createTopMarkets({kalshiRanking});
   const compare=createMarketCompare({aave,morpho,hyperliquidPerps,coinbase,binance});
   const scan=createPredictionScan({kalshi,polymarketGamma,kalshiRanking,polymarketBook:args=>marketData.polymarketBook(args)});
@@ -54,5 +55,6 @@ export function sourceTools({ marketData, hyperliquidCandles, kalshi, morpho, ka
     {name:'solana_token',description:'Check a Solana SPL token by mint: supply, decimals, whether a mint or freeze authority remains, the largest accounts and their share (when the public RPC allows), and its DEX pairs from Dexscreener with price, liquidity and 24 h volume.',inputSchema:object({mint:{type:'string',pattern:'^[1-9A-HJ-NP-Za-km-z]{32,44}$'}},['mint']),annotations:{readOnlyHint:true,openWorldHint:true},handler:async({mint})=>{const [t,d]=await Promise.allSettled([solana.token({mint}),dexscreener.pairs({token:mint,chain:'solana'})]);if(t.status==='rejected')throw t.reason;return {kind:'solana_token',source:'Solana public RPC and Dexscreener',...t.value,market:d.status==='fulfilled'?d.value:null,market_error:d.status==='rejected'?String(d.reason?.message||d.reason).slice(0,160):null,note:'Authorities and supply are on-chain facts; largest accounts can be pools, exchanges or vesting contracts. Dexscreener prices and liquidity are provider figures.'}}},
     {name:'earnings_calendar',description:'List companies reporting earnings over the next days (up to 21) from Nasdaq\'s calendar, largest first, or only the named symbols: date, before open or after close, consensus EPS forecast and last year\'s EPS.',inputSchema:object({days:{type:'integer',minimum:1,maximum:21},symbols:{type:'array',items:{type:'string',pattern:'^[A-Za-z.]{1,8}$'},maxItems:30},min_market_cap:{type:'number',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),annotations:{readOnlyHint:true,openWorldHint:true},handler:args=>nasdaq.earnings(args)},
     {name:'get_thelma_panel',description:'Read THELMA\'s public model targets (the owner\'s thelmafinance.com): for one stock, or the top names by expected return, the expected return, verdict and sizing verdict, company, sector and evidence scores, target weight and constraints, with the panel\'s as-of date and age.',inputSchema:object({symbol:{type:'string',maxLength:10},limit:{type:'integer',minimum:1,maximum:64}}),annotations:{readOnlyHint:true,openWorldHint:true},handler:args=>thelma.panel(args)},
+    ...sextantTools(sextant,{resolve:tokenOf,meta:t=>robinhoodChain.meta(t)}),
   ];
 }

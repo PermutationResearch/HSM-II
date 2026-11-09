@@ -8,15 +8,18 @@
   "tools": [
     {
       "name": "get_trades",
-      "group": "perps"
+      "group": "perps",
+      "label": "Reading recent perp trades"
     },
     {
       "name": "get_funding",
-      "group": "perps"
+      "group": "perps",
+      "label": "Reading funding rates"
     },
     {
       "name": "get_open_interest",
-      "group": "perps"
+      "group": "perps",
+      "label": "Reading open interest"
     }
   ],
   "feeds": [],

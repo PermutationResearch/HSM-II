@@ -14,7 +14,7 @@ export function readManifests(dir = DIR) {
     const m = JSON.parse(readFileSync(join(dir, id, 'manifest.json'), 'utf8'));
     if (m.schema !== 'research-source/v1' || m.id !== id) throw new Error(`sources/${id}/manifest.json: schema research-source/v1 and id ${id} are required`);
     if (!existsSync(join(dir, id, m.module))) throw new Error(`sources/${id}: module ${m.module} does not exist`);
-    for (const t of m.tools) if (!/^[a-z][a-z0-9_]+$/.test(t.name) || !/^[a-z_]+$/.test(t.group)) throw new Error(`sources/${id}: bad tool entry ${JSON.stringify(t)}`);
+    for (const t of m.tools) if (!/^[a-z][a-z0-9_]+$/.test(t.name) || !/^[a-z_]+$/.test(t.group) || (t.label !== undefined && (typeof t.label !== 'string' || !t.label || t.label.length > 80))) throw new Error(`sources/${id}: bad tool entry ${JSON.stringify(t)}`);
     return m;
   });
 }
