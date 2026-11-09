@@ -20,4 +20,14 @@ async function openPolymarketEvidence({chatMemory,activeChats,tool,thread_id,tok
 }
 
 export const openPolymarketHistory=args=>openPolymarketEvidence(args,'history');
+// The answer hover card's price line (2026-11-08): a week of hourly prices for one outcome, read only. Unlike the two
+// actions here it records nothing in the conversation, and it gives up after timeoutMs so a slow provider never holds a card.
+export async function hoverLine({tool,token_id,timeoutMs=5000}){
+  if(typeof token_id!=='string'||!/^[0-9]{1,78}$/.test(token_id))throw Error('Invalid outcome token');
+  if(!tool)throw Error('Price history is unavailable');
+  let timer;const result=await Promise.race([tool.handler({token_id,interval:'1w'}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Price history timed out')),timeoutMs)})]).finally(()=>clearTimeout(timer));
+  if(result?.token_id!==token_id)throw Error('Provider result does not match the selected outcome');
+  const rows=(Array.isArray(result.rows)?result.rows:[]).filter(r=>Number.isSafeInteger(r?.time)&&Number.isFinite(r?.price)&&r.price>=0&&r.price<=1).slice(-168).map(r=>({time:r.time,price:r.price}));
+  return {token_id,source:result.source,interval:'1w',observed_at:result.observed_at,rows};
+}
 export const openPolymarketBook=args=>openPolymarketEvidence(args,'book');

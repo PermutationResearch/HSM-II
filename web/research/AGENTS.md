@@ -44,6 +44,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   Obel Mono (`ui/fonts/`, with its OFL.txt) sets only what reads like a terminal: tool-call rows, steps, code and
   receipts, with ss01 masking keys on screen. Visuals and prose keep the system font. The host serves fonts from its own
   origin, since its CSP loads nothing else. Check: `node web/market-desk/tests/obel-mono-workspace-browser.test.mjs`.
+  Hover cards (owner's pick on 2026-11-08, option 02 of `claudedocs/2026-11-08-hover-previews.html`): a market, ticker or
+  cited figure in an answer opens a card built only from that turn's tool results, showing only fields found on the
+  entity's own object, with its tool and age. "verified" means the turn's result holds the cited value at the cited
+  field, checked in the client. The only request is a Polymarket price line through the host's read-only `hover-line`,
+  which records nothing in the conversation. The card holds no controls and lets the pointer pass through. Checks:
+  `node web/market-desk/tests/hover-cards-browser.test.mjs`, `node --test web/market-desk/tests/hover-line.test.mjs`.
 - **Footprint.** A source module stays under 20 KB. Captures (`.har`), reference dumps, study notes and Python files go
   in `web/market-desk/research-reference/` or the host, never here. Core outside `json-runtime/` measured 549 KB at
   extraction, against the brief's target of about 300 KB. The test's ceiling stops growth; lower it as core shrinks,

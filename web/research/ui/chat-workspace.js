@@ -682,7 +682,146 @@ function answerWatchlist(lines){const cells=line=>line.trim().replace(/^\||\|$/g
 function answerTable(lines){const cells=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());const head=cells(lines[0]),align=cells(lines[1]).map(c=>/^:-+:$/.test(c)?'center':/-+:$/.test(c)?'right':'left'),wrap=el('div',null,'answer-table-wrap'),table=el('table',null,'answer-table'),thead=el('thead'),tr=el('tr');head.forEach((h,i)=>{const th=el('th');th.style.textAlign=align[i]||'left';inlineText(th,h);tr.append(th)});thead.append(tr);const tbody=el('tbody');for(const line of lines.slice(2)){const row=el('tr');cells(line).forEach((c,i)=>{const td=el('td');td.style.textAlign=align[i]||'left';inlineText(td,c);if(/%\s*$/.test(c)){const sign=signOf(c);if(sign)td.classList.add(sign>0?'up':'down')}row.append(td)});tbody.append(row)}table.append(thead,tbody);wrap.append(table);return wrap}
 // A checked figure arrives as `value (tool: path)` (grounded-numbers.mjs); the text keeps that form for chat memory,
 // and the reader sees only the value, with its source on hover and focus.
-function inlineText(target,text){const re=/\*\*([^*]+)\*\*|`([^`]+)`|(-?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?) \(([a-z][a-z0-9_]{0,63}): ([A-Za-z0-9_.\[\]]{1,200})\)|\[([^\]]{1,200})\]\((https?:\/\/[^\s)]{1,500})\)/g;let last=0,match;while((match=re.exec(text))){target.append(document.createTextNode(text.slice(last,match.index)));if(match[6]!==undefined){let url=null;try{url=new URL(match[7]);if(!['http:','https:'].includes(url.protocol))url=null}catch{}if(url){const link=el('a',match[6]);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';target.append(link)}else target.append(document.createTextNode(match[6]))}else if(match[3]!==undefined){const shown=citedDisplay(match[3],match[5],text.slice(re.lastIndex,re.lastIndex+12)),cited=el('span',shown,'cited');cited.tabIndex=0;cited.title=`${shown===match[3]?'':`Exact: ${match[3]} · `}Source: ${match[4]} · ${match[5]}`;cited.setAttribute('aria-label',`${match[3]}, from ${match[4]} ${match[5]}`);target.append(cited)}else target.append(el(match[1]?'strong':'code',match[1]||match[2]));last=re.lastIndex}target.append(document.createTextNode(text.slice(last)))}
+function inlineText(target,text){const re=/\*\*([^*]+)\*\*|`([^`]+)`|(-?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?) \(([a-z][a-z0-9_]{0,63}): ([A-Za-z0-9_.\[\]]{1,200})\)|\[([^\]]{1,200})\]\((https?:\/\/[^\s)]{1,500})\)/g;let last=0,match;while((match=re.exec(text))){target.append(document.createTextNode(text.slice(last,match.index)));if(match[6]!==undefined){let url=null;try{url=new URL(match[7]);if(!['http:','https:'].includes(url.protocol))url=null}catch{}if(url){const link=el('a',match[6]);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';target.append(link)}else target.append(document.createTextNode(match[6]))}else if(match[3]!==undefined){const shown=citedDisplay(match[3],match[5],text.slice(re.lastIndex,re.lastIndex+12)),cited=el('span',shown,'cited');cited.tabIndex=0;cited.title=`${shown===match[3]?'':`Exact: ${match[3]} · `}Source: ${match[4]} · ${match[5]}`;cited.setAttribute('aria-label',`${match[3]}, from ${match[4]} ${match[5]}`);cited.dataset.tool=match[4];cited.dataset.path=match[5];cited.dataset.exact=match[3].replaceAll(',','');target.append(cited)}else target.append(el(match[1]?'strong':'code',match[1]||match[2]));last=re.lastIndex}target.append(document.createTextNode(text.slice(last)))}
+// Hover cards (2026-11-08, option 02 of claudedocs/2026-11-08-hover-previews.html). A market, a ticker or a cited figure in
+// an answer opens a small card drawn from this turn's own tool results, so it shows the moment it is hovered, focused or
+// tapped. The one request is a Polymarket market's price line (hover-line, about 0.3 s), fetched once per outcome and
+// cached. A card shows only fields found on the entity's own object, and names the tool it came from and its age. It holds
+// no controls, so the pointer passes through it: an open card never blocks the next item in the answer.
+const HOVER_SYMBOL=/^[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,5})?(?:\/[A-Z]{2,5})?$/,HOVER_SKIP=new Set(['rows','history','candles','series','book','bids','asks','trades','samples']),hoverLines=new Map();
+const hoverNum=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
+const hoverSeconds=v=>{const n=hoverNum(v);return n===null||n<1e9?null:n>1e12?n/1000:n};
+const hoverKey=text=>String(text).toLowerCase().replace(/\s+/g,' ').replace(/[\s?.!:;,]+$/,'').trim();
+function hoverSeries(o){for(const key of ['rows','history','candles','series']){const rows=o?.[key];if(!Array.isArray(rows)||rows.length<2)continue;const pts=rows.map(r=>typeof r==='number'?hoverNum(r):hoverNum(r?.close)??hoverNum(r?.price)??hoverNum(r?.midpoint)??hoverNum(r?.mid)??hoverNum(r?.value)).filter(v=>v!==null);if(pts.length>=2)return pts.slice(-160)}return null}
+function hoverProbability(o){const bid=hoverNum(o?.yes_bid),ask=hoverNum(o?.yes_ask),p=hoverNum(o?.price)??hoverNum(o?.midpoint)??hoverNum(o?.last_price)??(bid!==null&&ask!==null?(bid+ask)/2:null);return p!==null&&p>=0&&p<=1?p:null}
+// Every market (an object with a question or title and a Yes price between 0 and 1) and every ticker (a symbol or coin with a
+// price) in the turn's results, by lower-cased name and by symbol. A later result fills fields an earlier one lacked.
+function hoverIndex(entries){
+  const markets=new Map(),tickers=new Map();let nodes=0;
+  const keep=(map,key,item)=>{const old=map.get(key);if(!old){map.set(key,item);return}for(const [k,v] of Object.entries(item))if(old[k]==null&&v!=null)old[k]=v};
+  const walk=(o,ctx,depth)=>{
+    if(!o||typeof o!=='object'||depth>7||++nodes>4000)return;
+    if(Array.isArray(o)){for(const item of o.slice(0,80))walk(item,ctx,depth+1);return}
+    const at=hoverSeconds(o.observed_at)??hoverSeconds(o.as_of)??hoverSeconds(o.fetched_at)??ctx.at,venue=typeof o.venue==='string'?o.venue.toLowerCase():ctx.venue,here={...ctx,at,venue};
+    const lead=o.lead&&typeof o.lead==='object'?o.lead:null,first=Array.isArray(o.outcomes)&&o.outcomes[0]&&typeof o.outcomes[0]==='object'?o.outcomes[0]:null;
+    const question=typeof (lead?(lead.question||lead.title):o.question)==='string'?(lead?(lead.question||lead.title):o.question):null,title=typeof o.title==='string'?o.title:null;
+    const price=lead?hoverProbability(lead):first?hoverProbability(first):hoverProbability(o);
+    const isMarket=price!==null&&Boolean(question||title);
+    if(isMarket){
+      const item={kind:'market',title:question||title,event:title&&question&&hoverKey(title)!==hoverKey(question)?title:null,venue,price,outcome:lead?.outcome||first?.label||(typeof o.outcome==='string'?o.outcome:null),volume:hoverNum(o.volume_24h)??hoverNum(lead?.volume_24h),liquidity:hoverNum(o.liquidity)??hoverNum(lead?.liquidity),ends:[o.end_date,lead?.close_time,o.close_time].find(v=>typeof v==='string')||null,token:[lead?.token_id,first?.token_id].find(v=>typeof v==='string'&&/^[0-9]{1,78}$/.test(v))||null,series:hoverSeries(o),tool:ctx.tool,event_ref:ctx.event,at};
+      for(const name of [question,title])if(name&&name.trim().length>=8)keep(markets,hoverKey(name),item);
+    }
+    const symbol=[o.symbol,o.coin].find(s=>typeof s==='string'&&HOVER_SYMBOL.test(s.trim()))?.trim();
+    if(symbol&&!isMarket){
+      const series=hoverSeries(o),last=hoverNum(o.mark)??hoverNum(o.last)??hoverNum(o.price)??hoverNum(o.close)??hoverNum(o.mid)??hoverNum(o.px)??hoverNum(o.summary?.last?.close)??(series?series.at(-1):null);
+      if(last!==null){
+        const day=hoverNum(o.change_24h_pct),change=day??hoverNum(o.change_pct)??hoverNum(o.summary?.change_pct);
+        const item={kind:'ticker',symbol,name:typeof o.name==='string'?o.name:null,venue,last,change,change_label:day!==null?'24 h':'change',series,tool:ctx.tool,event_ref:ctx.event,at};
+        keep(tickers,symbol,item);const base=symbol.split(/[/-]/)[0];if(base!==symbol&&base.length>=2)keep(tickers,base,{...item});
+      }
+    }
+    for(const [key,value] of Object.entries(o))if(value&&typeof value==='object'&&!HOVER_SKIP.has(key))walk(value,{...here,venue:/^(polymarket|kalshi)$/i.test(key)?key.toLowerCase():here.venue},depth+1);
+  };
+  for(const entry of entries)walk(entry.data,{tool:entry.name||null,event:entry.event,at:entry.at,venue:['polymarket','kalshi'].includes(entry.data?.kind)?entry.data.kind:null},0);
+  return {markets,tickers};
+}
+let hoverEl=null,hoverFor=null,hoverTimer=0;
+function hoverHost(){
+  if(hoverEl?.isConnected)return hoverEl;
+  hoverEl=el('div',null,'hover-card');hoverEl.id='research-hover-card';hoverEl.setAttribute('role','tooltip');hoverEl.hidden=true;
+  document.body.append(hoverEl);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')hideHover()});
+  document.addEventListener('scroll',e=>{if(!hoverEl.contains(e.target))hideHover()},true);
+  document.addEventListener('pointerdown',e=>{if(hoverFor&&!hoverEl.contains(e.target)&&!hoverFor.contains(e.target))hideHover()});
+  return hoverEl;
+}
+function showHover(target,build){
+  clearTimeout(hoverTimer);const host=hoverHost();
+  if(hoverFor!==target){hoverFor?.removeAttribute('aria-describedby');host.replaceChildren(...build());hoverFor=target}
+  host.hidden=false;target.setAttribute('aria-describedby',host.id);placeHover(target,host);
+}
+function hideHoverSoon(){clearTimeout(hoverTimer);hoverTimer=setTimeout(hideHover,140)}
+function hideHover(){clearTimeout(hoverTimer);if(!hoverEl)return;hoverEl.hidden=true;hoverFor?.removeAttribute('aria-describedby');hoverFor=null}
+function placeHover(target,host){const r=target.getBoundingClientRect(),vw=document.documentElement.clientWidth,vh=window.innerHeight,w=host.offsetWidth,h=host.offsetHeight;let top=r.bottom+8;if(top+h>vh-8&&r.top-h-8>=8)top=r.top-h-8;host.style.left=`${Math.max(8,Math.min(r.left,vw-w-8))}px`;host.style.top=`${Math.max(8,top)}px`}
+function bindHover(node,build){
+  if(node._hover)return;node._hover=true;if(node.tabIndex<0)node.tabIndex=0;node.removeAttribute('title');
+  node.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch')showHover(node,build)});
+  node.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch')hideHoverSoon()});
+  node.addEventListener('focus',()=>showHover(node,build));node.addEventListener('blur',hideHoverSoon);
+  node.addEventListener('pointerdown',e=>{node._touch=e.pointerType==='touch'});
+  node.addEventListener('click',()=>{if(node._touch&&hoverFor===node&&!hoverEl.hidden)hideHover();else showHover(node,build)});
+}
+function hoverRow(label,value,cls){const row=el('div',null,'hover-row');row.append(el('span',label));const v=el('span',null,cls||'');if(value instanceof Node)v.append(value);else v.textContent=value;row.append(v);return row}
+function hoverSpark(values,color){
+  const ns='http://www.w3.org/2000/svg',w=276,h=52,lo=Math.min(...values),hi=Math.max(...values),x=i=>2+i*(w-4)/(values.length-1),y=v=>h-4-(v-lo)/(hi-lo||1)*(h-8),pts=values.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox',`0 0 ${w} ${h}`);svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','hover-spark');svg.setAttribute('role','img');svg.setAttribute('aria-label',`Line of ${values.length} points, from ${precision(values[0])} to ${precision(values.at(-1))}`);
+  const area=document.createElementNS(ns,'polygon');area.setAttribute('points',`2,${h} ${pts} ${w-2},${h}`);area.setAttribute('fill',color);area.setAttribute('fill-opacity','.14');
+  const line=document.createElementNS(ns,'polyline');line.setAttribute('points',pts);line.setAttribute('fill','none');line.setAttribute('stroke',color);line.setAttribute('stroke-width','1.8');line.setAttribute('vector-effect','non-scaling-stroke');
+  svg.append(area,line);return svg;
+}
+function hoverAge(at){if(!Number.isFinite(at))return null;return `${new Date(at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})} · ${ageText(Date.now()/1000-at)}`}
+function hoverFoot(item){const foot=el('p',null,'hover-foot');if(item.tool){foot.append('From ',el('span',item.tool,'hover-mono'))}const age=Number.isFinite(item.at)?ageText(Date.now()/1000-item.at):null;if(age)foot.append(item.tool?` · ${age}`:age);return foot.childNodes.length?foot:null}
+const hoverVenue=v=>v==='polymarket'?'Polymarket':v==='kalshi'?'Kalshi':v?(VENUE_NAMES[v]||humanName(v)):null;
+const hoverDate=text=>{const d=new Date(text);return Number.isNaN(d.getTime())?null:d.toLocaleDateString([],{month:'short',day:'numeric'})};
+function hoverPriceLine(item,slot){
+  if(item.series){slot.replaceWith(hoverSpark(item.series,'var(--vt-accent,#b69ae5)'));return}
+  if(!item.token||item.venue!=='polymarket'){slot.remove();return}
+  let pending=hoverLines.get(item.token);
+  if(!pending){pending=fetch(new URL('hover-line',location.href),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token_id:item.token}),signal:AbortSignal.timeout(6000)}).then(r=>r.ok?r.json():Promise.reject(Error('unavailable'))).then(d=>{const rows=(d.rows||[]).map(r=>hoverNum(r?.price)).filter(v=>v!==null);if(rows.length<2)throw Error('empty');return rows});pending.catch(()=>hoverLines.delete(item.token));hoverLines.set(item.token,pending)}
+  pending.then(rows=>{if(slot.isConnected)slot.replaceWith(hoverSpark(rows.slice(-168),'var(--vt-accent,#b69ae5)'))},()=>{if(slot.isConnected)slot.textContent='Price line unavailable'});
+}
+function marketHoverCard(m){
+  const parts=[el('p',m.title,'hover-title')],sub=[hoverVenue(m.venue),m.ends&&hoverDate(m.ends)?`ends ${hoverDate(m.ends)}`:null].filter(Boolean).join(' · ');
+  if(sub)parts.push(el('p',sub,'hover-sub'));
+  const value=el('b',cents(m.price));parts.push(hoverRow(m.outcome||'Yes',value));
+  const odds=el('div',null,'hover-odds');const fill=el('i');fill.style.width=`${(m.price*100).toFixed(1)}%`;odds.append(fill);odds.setAttribute('aria-hidden','true');parts.push(odds);
+  const slot=el('p','Loading price line…','hover-pending');parts.push(slot);hoverPriceLine(m,slot);
+  if(m.volume!==null)parts.push(hoverRow('24 h volume',m.venue==='polymarket'?`$${compactSize(m.volume)}`:`${compactSize(m.volume)} contracts`));
+  if(m.liquidity!==null)parts.push(hoverRow('Liquidity',`$${compactSize(m.liquidity)}`));
+  const foot=hoverFoot(m);if(foot)parts.push(foot);return parts;
+}
+function tickerHoverCard(t){
+  const parts=[el('p',t.symbol,'hover-title hover-mono')],sub=[t.name,hoverVenue(t.venue)].filter(Boolean).join(' · ');if(sub)parts.push(el('p',sub,'hover-sub'));
+  const sign=t.change===null?0:Math.sign(t.change),value=el('b',precision(t.last));
+  if(t.change!==null)value.append(' ',el('span',`${t.change>0?'+':''}${t.change.toFixed(2)}%`,sign>0?'hover-up':sign<0?'hover-down':''));
+  parts.push(hoverRow(t.change!==null?`Last · ${t.change_label}`:'Last',value));
+  if(t.series){const rising=sign?sign>0:t.series.at(-1)>=t.series[0];parts.push(hoverSpark(t.series,rising?'var(--vt-up,#5fd39a)':'var(--vt-down,#f07a8a)'))}
+  const foot=hoverFoot(t);if(foot)parts.push(foot);return parts;
+}
+function hoverPath(data,path){let value=data;for(const part of String(path).match(/[A-Za-z_][A-Za-z0-9_]*|\[\d+\]/g)||[]){if(value==null||typeof value!=='object')return undefined;value=part[0]==='['?value[Number(part.slice(1,-1))]:value[part]}return value}
+function hoverObservedAt(data,path){let value=data,at=hoverSeconds(data?.observed_at)??hoverSeconds(data?.as_of);for(const part of String(path).match(/[A-Za-z_][A-Za-z0-9_]*|\[\d+\]/g)||[]){if(value==null||typeof value!=='object')break;value=part[0]==='['?value[Number(part.slice(1,-1))]:value[part];at=hoverSeconds(value?.observed_at)??hoverSeconds(value?.as_of)??at}return at}
+// A cited figure's card says where it came from. "verified" appears only when this turn's result for that tool holds exactly
+// this value at that field; otherwise the card names the source without the badge.
+function citedHoverCard(node,entries){
+  const tool=node.dataset.tool,path=node.dataset.path,exact=Number(node.dataset.exact);let found=null;
+  for(const entry of [...entries].reverse()){if(entry.name!==tool)continue;const value=hoverPath(entry.data,path);if(typeof value==='number'){found={entry,value,at:hoverObservedAt(entry.data,path)??entry.at};break}}
+  const verified=found!==null&&found.value===exact,title=el('p',node.textContent,'hover-title');if(verified)title.append(el('span','verified','hover-badge'));
+  const parts=[title,el('p',verified?'The exact value a tool returned in this turn.':'Cited from a tool result in this turn.','hover-sub')];
+  if(node.dataset.exact&&node.dataset.exact!==node.textContent.replaceAll(',',''))parts.push(hoverRow('Exact',node.dataset.exact,'hover-mono'));
+  parts.push(hoverRow('Tool',tool,'hover-mono'),hoverRow('Field',path,'hover-mono'));
+  const handle=found?.entry.event?.evidence_id;if(handle)parts.push(hoverRow('Evidence',String(handle),'hover-mono'));
+  const age=hoverAge(found?.at);if(age)parts.push(hoverRow('Observed',age));return parts;
+}
+function attachHoverCards(box,entries=[]){
+  for(const cited of box.querySelectorAll('.cited[data-tool]'))bindHover(cited,()=>citedHoverCard(cited,entries));
+  const {markets,tickers}=hoverIndex(entries);if(!markets.size&&!tickers.size)return;
+  const lookup=text=>{const t=text.trim();return tickers.get(t.replace(/^\$/,'').toUpperCase())||markets.get(hoverKey(t))||null};
+  for(const node of box.querySelectorAll('code,strong')){if(node.closest('a,.cited'))continue;const item=lookup(node.textContent);if(item){node.classList.add('hover-entity');bindHover(node,()=>item.kind==='market'?marketHoverCard(item):tickerHoverCard(item))}}
+  // In running text: a market's full name (16+ characters, any case) and a ticker of 3+ capitals as a whole word, once each.
+  const names=[...markets.keys()].filter(k=>k.length>=16),symbols=[...tickers.keys()].filter(k=>k.length>=3&&/^[A-Z0-9]+$/.test(k));
+  if(!names.length&&!symbols.length)return;
+  const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),re=new RegExp([...names.sort((a,b)=>b.length-a.length).map(esc),...symbols.map(s=>`\\b${esc(s)}\\b`)].join('|'),'gi'),done=new Set(),texts=[];
+  const walker=document.createTreeWalker(box,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement.closest('a,code,strong,.cited,.hover-entity')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+  while(walker.nextNode())texts.push(walker.currentNode);
+  for(const text of texts){
+    const value=text.nodeValue,frag=document.createDocumentFragment();let last=0,changed=false;re.lastIndex=0;
+    for(const match of value.matchAll(re)){
+      const word=match[0],item=tickers.has(word)?tickers.get(word):markets.get(hoverKey(word));if(!item||done.has(item))continue;done.add(item);
+      frag.append(value.slice(last,match.index));const span=el('span',word,'hover-entity');bindHover(span,()=>item.kind==='market'?marketHoverCard(item):tickerHoverCard(item));frag.append(span);last=match.index+word.length;changed=true;
+    }
+    if(changed){frag.append(value.slice(last));text.replaceWith(frag)}
+  }
+}
 function answer(text){const box=el('div',null,'answer');let para=[],list=null;function flush(){if(para.length){const p=el('p');inlineText(p,para.join(' '));box.append(p);para=[]}}const lines=text.split('\n'),isRow=l=>/^\s*\|.*\|\s*$/.test(l),isRule=l=>/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(l);for(let i=0;i<lines.length;i++){const line=lines[i];if(isRow(line)&&isRule(lines[i+1]||'')){flush();list=null;let j=i+2;while(j<lines.length&&isRow(lines[j]))j++;box.append(answerBook(lines.slice(i,j))||answerWatchlist(lines.slice(i,j))||answerTable(lines.slice(i,j)));i=j-1;continue}const m=/^\s*[-*]\s+(.+)$/.exec(line);if(m){flush();if(!list){list=el('ul');box.append(list)}const li=el('li');inlineText(li,m[1]);list.append(li)}else{list=null;if(!line.trim())flush();else para.push(line.trim())}}flush();return box}
 function streamSpec(feed,e){const root=e.spec?.elements?.[e.spec?.root];let streams=feed._researchStreams;if(!streams){streams=new Map();feed._researchStreams=streams}let target=streams.get(e.stream_id);if(!target){target=el('div',null,'evidence-card');target._patchParts=[];streams.set(e.stream_id,target);placeCard(feed,target)}target._snapshot=e.spec;target._partial=e.partial;if(e.patch){target._patchParts.push({type:'data-spec',data:{type:'patch',patch:e.patch}});if(target._patchParts.length>200)target._patchParts.shift()}if(!['ResearchComparison','VisualCard'].includes(root?.type)||!Array.isArray(root.children))return;if(typeof window.renderResearchRegistry==='function'&&window.renderResearchRegistry(target,e.spec,{partial:e.partial,parts:target._patchParts.slice(),providerEvents:feed._providerEvents||[]}))return;if(root.type==='VisualCard'){const rows=root.children.map(id=>e.spec.elements[id]).filter(node=>node?.type==='VisualRow').map(node=>node.props);target.replaceChildren(visualCard({...root.props,rows,partial:e.partial}));return}const alternatives=root.children.map(id=>e.spec.elements[id]).filter(node=>node?.type==='ResearchRule').map(node=>node.props);if(!alternatives.length){target.replaceChildren(el('div','Preparing comparison…','step'));return}const p=root.props||{};target.replaceChildren(comparison({id:p.id,created_at:p.created_at,question:p.question,product:p.product,request:p.request,snapshot:p.snapshot,result:{schema:p.result_schema,check:p.check,note:p.note,alternatives}}));}
 // Motion (torph, skullet; window.researchMotion from the registry bundle). Without the bundle, plain text and no skeletons.
@@ -1019,7 +1158,7 @@ function runReceipt(data){
 // improvement loop (learning/feedback.mjs).
 function answerFeedback(traceId){const row=el('div',null,'answer-feedback'),send=async(vote,reason)=>{try{const r=await fetch(new URL('feedback',location.href),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({trace_id:traceId,vote,reason})});const body=await r.json().catch(()=>({}));if(!r.ok)throw Error(body.error||'not saved');row.replaceChildren(el('small',vote==='up'?'Thanks, noted.':'Thanks. That goes into how the desk improves.','research-caption'))}catch(err){row.querySelector('.feedback-error')?.remove();row.append(el('small',String(err.message||err),'research-caption feedback-error'))}};
 const up=el('button','Helpful'),down=el('button','Not helpful');up.type=down.type='button';up.onclick=()=>send('up');down.onclick=()=>{if(row.querySelector('form'))return;const form=el('form'),input=el('input');input.placeholder='What went wrong?';input.maxLength=300;input.required=true;input.minLength=3;input.setAttribute('aria-label','What went wrong?');const go=el('button','Send');go.type='submit';form.append(input,go);form.onsubmit=ev=>{ev.preventDefault();send('down',input.value)};row.append(form);input.focus()};row.append(up,down);return row}
-function addEvent(feed,e,turn){if(e.type==='run_receipt'){placeCard(feed,runReceipt(e.data||{}));return}if(e.type==='tool_timing'){if(Number.isFinite(e.data?.duration_ms))feed._pendingTiming=e.data.duration_ms;return}if(e.type==='tool_progress'){toolProgress(feed,e);return}if(e.type==='answer_preview'){closeOpenRow(feed);if(!feed._draftAnswer){feed._draftAnswer=el('div',null,'answer');feed._draftAnswer.setAttribute('aria-label','Draft answer');feed._draftAnswer.append(el('small','Drafting…','catalog-caption'));feed._draftText=el('p');feed._draftAnswer.append(feed._draftText);feed.append(feed._draftAnswer)}feed._draftText.textContent=e.text;return}if(e.type==='visual_preview'){if(!feed._draftVisual){feed._draftVisual=el('div');feed.append(feed._draftVisual)}const data={...e.data,partial:true},elements={root:{type:'VisualCard',props:data,children:[]}};for(const [i,row] of (data.rows||[]).entries()){const id=`row-${i}`;elements[id]={type:'VisualRow',props:row};elements.root.children.push(id)}window.renderResearchRegistry?.(feed._draftVisual,{root:'root',elements},{partial:true});return}if(e.type==='preview_clear'){feed._draftAnswer?.remove();feed._draftVisual?.remove();feed._draftAnswer=null;feed._draftVisual=null;return}if(e.type==='ui_spec'){streamSpec(feed,e);return}if(e.type==='step'){closeOpenRow(feed);if(/^Thinking with (Codex|Claude)$/.test(e.text))return;const labels={'Using list research comparisons':'Finding saved comparisons','Using get research comparison':'Opening comparison evidence'};feed.append(el('div',labels[e.text]||e.text,'step'));return}if(e.type==='error'){closeOpenRow(feed);feed.append(el('div',e.text,'error'));return}if(e.type==='trace'){feed._traceId=e.id;return}if(e.type==='gate')return;if(e.type==='answer'){closeOpenRow(feed);const message=answer(e.text);feed.append(message);if(feed._traceId)feed.append(answerFeedback(feed._traceId));return}const empty=emptyEvidence(e);if(empty!==null){const row=feed._openRow;if(row){row._skeleton?.slot.remove();row._skeleton=null;row._state.textContent=' · nothing saved';row.classList.add('empty')}else noteEmpty(feed,empty);return}let c;try{c=evidence(e,turn)}catch(error){console.error('Card renderer failed; showing the generic card',error);try{c=genericCard(e)}catch{c=null}}if(!c)return;c.classList.add('evidence-card');placeCard(feed,c)}
+function addEvent(feed,e,turn){if(['evidence','market'].includes(e.type)&&e.data&&typeof e.data==='object')(feed._hoverEvidence??=[]).push({name:e.name,data:e.data,event:e,at:feed._replay?null:Date.now()/1000});if(e.type==='run_receipt'){placeCard(feed,runReceipt(e.data||{}));return}if(e.type==='tool_timing'){if(Number.isFinite(e.data?.duration_ms))feed._pendingTiming=e.data.duration_ms;return}if(e.type==='tool_progress'){toolProgress(feed,e);return}if(e.type==='answer_preview'){closeOpenRow(feed);if(!feed._draftAnswer){feed._draftAnswer=el('div',null,'answer');feed._draftAnswer.setAttribute('aria-label','Draft answer');feed._draftAnswer.append(el('small','Drafting…','catalog-caption'));feed._draftText=el('p');feed._draftAnswer.append(feed._draftText);feed.append(feed._draftAnswer)}feed._draftText.textContent=e.text;return}if(e.type==='visual_preview'){if(!feed._draftVisual){feed._draftVisual=el('div');feed.append(feed._draftVisual)}const data={...e.data,partial:true},elements={root:{type:'VisualCard',props:data,children:[]}};for(const [i,row] of (data.rows||[]).entries()){const id=`row-${i}`;elements[id]={type:'VisualRow',props:row};elements.root.children.push(id)}window.renderResearchRegistry?.(feed._draftVisual,{root:'root',elements},{partial:true});return}if(e.type==='preview_clear'){feed._draftAnswer?.remove();feed._draftVisual?.remove();feed._draftAnswer=null;feed._draftVisual=null;return}if(e.type==='ui_spec'){streamSpec(feed,e);return}if(e.type==='step'){closeOpenRow(feed);if(/^Thinking with (Codex|Claude)$/.test(e.text))return;const labels={'Using list research comparisons':'Finding saved comparisons','Using get research comparison':'Opening comparison evidence'};feed.append(el('div',labels[e.text]||e.text,'step'));return}if(e.type==='error'){closeOpenRow(feed);feed.append(el('div',e.text,'error'));return}if(e.type==='trace'){feed._traceId=e.id;return}if(e.type==='gate')return;if(e.type==='answer'){closeOpenRow(feed);const message=answer(e.text);feed.append(message);try{attachHoverCards(message,feed._hoverEvidence)}catch(error){console.error('Hover cards failed',error)}if(feed._traceId)feed.append(answerFeedback(feed._traceId));return}const empty=emptyEvidence(e);if(empty!==null){const row=feed._openRow;if(row){row._skeleton?.slot.remove();row._skeleton=null;row._state.textContent=' · nothing saved';row.classList.add('empty')}else noteEmpty(feed,empty);return}let c;try{c=evidence(e,turn)}catch(error){console.error('Card renderer failed; showing the generic card',error);try{c=genericCard(e)}catch{c=null}}if(!c)return;c.classList.add('evidence-card');placeCard(feed,c)}
 function drawTurn(turn){const root=$('#messages');root.append(el('div',turn.question,'user'));const label=el('div','Research','work-label'),feed=el('div',null,'timeline');feed._replay=true;root.append(label,feed);for(const e of turn.events)if(!suppressDuplicate(turn,e))addEvent(feed,e,turn);finishTurn(feed)}
 // Typed like a terminal: a prompt, the characters one by one, a blinking block cursor. Reduced motion shows it at once.
 function typeLine(target,text){const sr=el('span',text,'sr-only'),prompt=el('span','›','terminal-prompt'),typed=el('span','','terminal-typed'),cursor=el('span',null,'terminal-cursor');[prompt,typed,cursor].forEach(n=>n.setAttribute('aria-hidden','true'));target.append(sr,prompt,typed,cursor);

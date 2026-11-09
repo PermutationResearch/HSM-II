@@ -1,0 +1,82 @@
+// Hover cards in answers (2026-11-08, option 02). A market, a ticker and a cited figure each open a card drawn from the
+// turn's own tool results the moment they are hovered or focused. A Polymarket market's price line is the one request
+// (hover-line), made once per outcome; a failed line says so. "verified" appears only when the turn's result holds the
+// cited value at the cited field. Desktop and phone width. Fixture server; real client.
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {chromium,launchOptions} from './playwright-env.mjs';
+
+const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');
+const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
+const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
+const now=Math.floor(Date.now()/1000);
+const top={kind:'prediction_top',observed_at:now-180,note:'Fixture.',polymarket:{venue:'polymarket',unit:'USD traded in 24 h',events:[
+  {rank:1,title:'Bitcoin price on Nov 13',end_date:'2026-11-13T22:00:00Z',volume_24h:1830000,lead:{question:'BTC above $76,000 on Nov 13?',outcome:'Yes',price:0.495,token_id:'111'}},
+  {rank:2,title:'Fed decision in December',volume_24h:410000,lead:{question:'Fed cuts rates in December 2026?',outcome:'Yes',price:0.31,token_id:'999'}}]}};
+const series={kind:'price_series',symbol:'NVDA',name:'NVIDIA',venue:'yahoo',source:'Yahoo chart',observed_at:now-60,summary:{change_pct:2.31,points:4},rows:[{time:now-3*86400,close:178},{time:now-2*86400,close:181},{time:now-86400,close:183},{time:now,close:186.42}]};
+const text=['The market BTC above $76,000 on Nov 13? trades near even odds, while `NVDA` held its gain.',
+  'The leading market priced Yes at 0.495 (top_prediction_markets: polymarket.events[0].lead.price), against **Fed cuts rates in December 2026?**.',
+  'An older reading was 0.52 (top_prediction_markets: polymarket.events[1].lead.price).'].join('\n\n');
+const lines=[];
+const server=createServer(async(req,res)=>{
+  if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(chat)}
+  if(req.url==='/research-registry.js'){res.setHeader('content-type','text/javascript');return res.end(registry)}
+  if(req.url==='/mcp-app-host.js'){res.setHeader('content-type','text/javascript');return res.end('')}
+  if(req.url==='/threads'){res.setHeader('content-type','application/json');return res.end('{"threads":[],"errors":[]}')}
+  if(req.url==='/hover-line'){let b='';for await(const c of req)b+=c;const {token_id}=JSON.parse(b);lines.push(token_id);
+    if(token_id!=='111'){res.writeHead(502,{'content-type':'application/json'});return res.end('{"error":"provider down"}')}
+    res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[.36,.4,.385,.28,.23,.31,.42,.495].map((price,i)=>({time:now-(8-i)*3600,price}))}))}
+  if(req.url==='/ask'){for await(const c of req);res.writeHead(200,{'content-type':'application/x-ndjson'});
+    for(const e of [{type:'trace',id:'trace-1'},{type:'gate',decision:'answer'},{type:'evidence',name:'top_prediction_markets',data:top},{type:'evidence_ref',name:'top_prediction_markets',evidence_id:'ev_7f3a91'},{type:'evidence',name:'get_price_series',data:series},{type:'answer',text},{type:'done'}])res.write(JSON.stringify(e)+'\n');return res.end()}
+  res.writeHead(200,{'content-type':'text/html'});res.end(html);
+});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
+try{
+  browser=await chromium.launch(launchOptions({headless:true}));
+  for(const width of [1000,390]){
+    lines.length=0;
+    const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(8000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.getByLabel('Research question').fill('Hottest markets?');await page.getByRole('button',{name:'Send'}).click();
+    const answer=page.locator('.answer').last();await answer.getByText('trades near even odds',{exact:false}).waitFor();
+    const card=page.locator('#research-hover-card'),cardText=async()=>(await card.innerText()).replace(/\s+/g,' ');
+    const inView=async()=>{const r=await card.boundingBox();return r.x>=0&&r.y>=0&&r.x+r.width<=width+0.5&&r.y+r.height<=900+0.5};
+
+    // A market named in running text: odds, volume and source at once, then its price line from one request.
+    const market=answer.locator('.hover-entity',{hasText:'BTC above $76,000 on Nov 13'});
+    await market.hover();await card.waitFor({state:'visible'});
+    const marketText=await cardText();
+    for(const part of ['BTC above $76,000 on Nov 13?','Polymarket · ends Nov 13','Yes 49.5¢','24 h volume $1.83M','From top_prediction_markets'])assert.ok(marketText.includes(part),`market card shows "${part}": ${marketText}`);
+    await card.locator('svg.hover-spark').waitFor();
+    assert.ok(await inView(),`market card stays inside the ${width}px viewport`);
+    await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
+    await market.hover();await card.locator('svg.hover-spark').waitFor();
+    assert.deepEqual(lines,['111'],'the price line is fetched once per outcome');
+
+    // A ticker in code, by keyboard: last price, signed change in the up color, and the turn's own series.
+    await page.keyboard.press('Escape');await answer.locator('code.hover-entity',{hasText:'NVDA'}).focus();
+    await card.waitFor({state:'visible'});const tickerText=await cardText();
+    for(const part of ['NVDA','NVIDIA','186.42','+2.31%','From get_price_series'])assert.ok(tickerText.includes(part),`ticker card shows "${part}": ${tickerText}`);
+    assert.equal(await card.locator('.hover-up').innerText(),'+2.31%');
+    await card.locator('svg.hover-spark').waitFor();assert.deepEqual(lines,['111'],'a ticker with a series in the turn makes no request');
+    await page.keyboard.press('Escape');await card.waitFor({state:'hidden'});
+
+    // A cited figure that matches the tool result: verified, with tool, field, evidence handle and age.
+    const cited=answer.locator('.cited').first();assert.equal(await cited.getAttribute('title'),null,'the native tooltip gives way to the card');
+    await cited.hover();await card.waitFor({state:'visible'});const citedText=await cardText();
+    for(const part of ['verified','Tool top_prediction_markets','Field polymarket.events[0].lead.price','Evidence ev_7f3a91','3 min old'])assert.ok(citedText.includes(part),`cited card shows "${part}": ${citedText}`);
+    // One that does not match the turn's result names its source without the badge.
+    await answer.locator('.cited').nth(1).hover();await card.getByText('polymarket.events[1].lead.price').waitFor();
+    assert.equal(await card.locator('.hover-badge').count(),0,'no verified badge when the value differs from the result');
+    assert.ok((await cardText()).includes('Cited from a tool result in this turn.'));
+
+    // A bold market whose price line fails says so instead of spinning.
+    await answer.locator('strong.hover-entity').hover();await card.getByText('Price line unavailable').waitFor();
+    assert.ok((await cardText()).includes('Yes 31¢'));
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1),false,`no sideways scroll at ${width}`);
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
+  console.log('hover cards browser: ok');
+}finally{await browser?.close();server.close()}
