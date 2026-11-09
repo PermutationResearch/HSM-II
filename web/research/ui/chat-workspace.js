@@ -86,7 +86,9 @@ function openVisualSettings(){
 applyVisualTheme({});document.getElementById('visual-theme')?.addEventListener('click',()=>{const menu=document.querySelector('.workspace-menu');if(menu)menu.open=false;openVisualSettings()});
 
 function save(){try{localStorage.setItem('research-chat-v1',JSON.stringify(chats.slice(0,30)))}catch{const hint=$('.hint');if(hint)hint.textContent='Browser storage unavailable. Saved conversations are loaded from the local research journal.'}sidebar()}
-function sidebar(){const list=$('#threads');list.replaceChildren();for(const c of chats){const b=el('button',c.title,'thread'+(c===active?' selected':''));b.type='button';b.disabled=busy;b.addEventListener('click',()=>{open(c);if(matchMedia('(max-width:700px)').matches)closeMobileSidebar()});list.append(b)}}
+// A thread row: a small chat mark and the title, truncated (2026-11-09).
+const threadIcon=()=>{const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');const path=document.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d','M20 11.5a7.5 7.5 0 0 1-10.9 6.7L4 19.5l1.3-4.6A7.5 7.5 0 1 1 20 11.5Z');svg.append(path);return svg};
+function sidebar(){const list=$('#threads');list.replaceChildren();for(const c of chats){const b=el('button',null,'thread'+(c===active?' selected':''));b.append(threadIcon(),el('span',c.title));b.title=c.title;b.type='button';b.disabled=busy;b.addEventListener('click',()=>{open(c);if(matchMedia('(max-width:700px)').matches)closeMobileSidebar()});list.append(b)}}
 function scroll(){const box=$('#scroll');box.scrollTop=box.scrollHeight}
 function card(title){let c=el('article',null,'card');c.append(el('h3',title));return c}
 function market(data){
