@@ -80,6 +80,9 @@ async function auditInPage({ examples, min, chromeMin }) {
       if (r < floor) out.push({ kind: label ?? el.closest('[data-kind]')?.dataset.kind ?? 'gallery', where: where(el), text: text.slice(0, 28), color: cs.color, background: `rgb(${bg.map(Math.round).join(', ')})`, ratio: Math.round(r * 100) / 100 });
     }
   };
+  // Collapsed sections count: open every details element in the drawn examples before measuring (a generic card's
+  // Details held near-white values on light surfaces, unseen while closed).
+  for (const d of host.querySelectorAll('details')) d.open = true;
   // The whole page: the drawn examples, the gallery, and the chrome around them (header, sidebar, composer).
   document.querySelector('#research-sidebar')?.classList.add('open');
   const menu = document.querySelector('.workspace-menu'); if (menu) menu.open = true;

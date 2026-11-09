@@ -21,7 +21,7 @@ const turn = () => {
   out.push(progress('code', 'Running the analysis code', 'completed'));
   for (let i = 0; i < 4; i++) out.push(progress(`z${i}`, 'Reading part of an earlier result', 'running', 'zoom_evidence'), progress(`z${i}`, 'Reading part of an earlier result', 'completed'));
   for (const [id, label, tool] of [['p1', 'Checking data coverage', 'check_data'], ['p2', 'Reading the data catalog', 'list_data_catalog'], ['p3', 'Searching Kalshi markets', 'search_kalshi']]) out.push(progress(id, label, 'running', tool), progress(id, label, 'completed'));
-  out.push({ type: 'answer', text: 'Hyperliquid BTC funding is **0.00125 (get_funding: current.rate_pct)% per hour**.' }, { type: 'done' });
+  out.push({ type: 'answer', text: 'Hyperliquid BTC funding is **0.00125 (get_funding: current.rate_pct)% per hour**. Aave TVL is $15316095810.42 (protocol_state: tvl_usd), fees were $1689703 (protocol_state: fees_24h_usd) and BTC is $73760.5 (get_macro_board: quotes[9].price).' }, { type: 'done' });
   return [out.slice(0, 24), out.slice(24), mid];
 };
 let live = null;
@@ -51,11 +51,12 @@ test('a code run\'s calls nest in its row, nothing stays loading, repeats count 
     await page.waitForFunction(() => window.researchUI);
     await page.fill('#question', 'scatter'); await page.press('#question', 'Enter');
     await page.waitForFunction(() => document.querySelector('.code-calls'));
-    const during = await page.evaluate(() => ({ draft: document.querySelector('[aria-label="Draft answer"] p')?.textContent ?? null, masked: document.querySelectorAll('[aria-label="Draft answer"] .draft-num').length, calls: document.querySelector('.code-calls').textContent, innerRows: [...document.querySelectorAll('.work-row .work-label')].filter(l => l.textContent.startsWith('run_code')).length }));
+    const during = await page.evaluate(() => ({ draft: document.querySelector('[aria-label="Draft answer"] p')?.textContent ?? null, masked: document.querySelectorAll('[aria-label="Draft answer"] .draft-num').length, calls: document.querySelector('.code-calls').textContent, spinners: document.querySelectorAll('.code-calls .code-call.running .call-icon.running').length, innerRows: [...document.querySelectorAll('.work-row .work-label')].filter(l => l.textContent.startsWith('run_code')).length }));
     assert.equal(during.draft, 'Funding is % per hour and rising', `the draft shows no raw emphasis markers, even a cut-off one (${during.draft})`);
     assert.equal(during.masked, 1, 'and keeps the masked figure');
     assert.equal(during.innerRows, 0, 'no inner call gets a row of its own');
-    assert.equal(during.calls, 'liquidity_check ×20 · 20 running', 'while running, the code run shows one live line per tool');
+    assert.equal(during.spinners, 8, 'while running, each live call has its own spinner (the latest eight)');
+    assert.match(during.calls, /^12 earlier calls(liquidity_check){8}$/, `older running calls fold into one line (${during.calls})`);
     live();
     await page.waitForSelector('.answer');
     await page.waitForTimeout(200);
@@ -68,6 +69,7 @@ test('a code run\'s calls nest in its row, nothing stays loading, repeats count 
     assert.ok(after.fold.some(t => /^Reading part of an earlier result · ×4/.test(t)), `four repeated reads are one row with a count (${after.fold})`);
     assert.ok(after.top.some(t => /^4 steps/.test(t)) && after.fold.length === 4, `the plumbing (the reads and three other steps) folds into one line (${after.top})`);
     assert.deepEqual(after.top.slice(0, 2).map(t => t.split(' · ')[0]), ['Ranking the most traded prediction markets', 'Running the analysis code'], 'rows that did visible work stay in place');
+    assert.ok(/\$15\.32B/.test(after.answer) && /\$1\.69M/.test(after.answer) && /\$73760\.50/.test(after.answer), `large figures read as K/M/B while prices keep their digits (${after.answer})`);
     assert.ok(!/get_funding/.test(after.answer) && after.cited === '0.0013' && /0\.0013% per hour/.test(after.answer), `a bold cited figure shows as the figure (${after.answer})`);
   } finally { await browser.close(); server.close(); }
 });

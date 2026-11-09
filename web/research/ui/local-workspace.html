@@ -382,6 +382,114 @@
 :root[data-theme=light] .user-copy{color:#6b6570}
 :root[data-theme=light] .user-copy:hover{background:rgba(0,0,0,.055);color:#1a1a1a}
 :root[data-theme=light] .user-copy.copied{color:#23704a}
+/* Ironflow datasets (2026-11-09): one hairline line per dataset with small inline views, like Cursor's list rows. */
+.dataset-actions{margin:8px 0 2px}
+.dataset-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:6px 6px;border-top:1px solid rgba(255,255,255,.06);font-size:12.5px}
+.dataset-row:first-child{border-top:0}
+.dataset-name{font-weight:500;font-family:'Obel Mono',ui-monospace,monospace;font-size:12px}
+.dataset-meta{color:var(--vt-muted,#8f8893);font-size:11.5px;margin-right:auto;font-variant-numeric:tabular-nums}
+.timeline .dataset-view,.dataset-view{height:24px;margin:0;padding:0 9px;border:1px solid rgba(255,255,255,.14);border-radius:5px;background:transparent;color:#d9d5dd;font:inherit;font-size:12px;cursor:pointer;transition:background .12s,border-color .12s}
+.timeline .dataset-view:hover,.dataset-view:hover{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.24);color:#fff}
+.dataset-view:disabled{opacity:.55;cursor:default}
+.dataset-status:empty,.dataset-output:empty{display:none}
+.dataset-status{margin:2px 6px 6px;font-size:11.5px}
+:root[data-theme=light] .dataset-row{border-top-color:rgba(0,0,0,.08)}
+:root[data-theme=light] .dataset-meta{color:#625c68}
+:root[data-theme=light] :is(.timeline .dataset-view,.dataset-view){border-color:rgba(0,0,0,.16);color:#2a272d}
+:root[data-theme=light] :is(.timeline .dataset-view:hover,.dataset-view:hover){background:rgba(0,0,0,.045);border-color:rgba(0,0,0,.28);color:#111}
+/* Code runs (2026-11-09): a collapsed tool line like Cursor's; inside, a code block with line numbers and a light tint,
+   the inner tool calls, and the output as readable rows. Mono where it reads like a terminal. */
+.code-run{margin:4px 0 10px;border:1px solid rgba(255,255,255,.08);border-radius:7px;background:rgba(255,255,255,.02)}
+.code-run-head{display:flex;align-items:baseline;gap:10px;padding:7px 10px;cursor:pointer;list-style:none;font:12px/1.4 "Obel Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-feature-settings:"ss01"}
+.code-run-head::-webkit-details-marker{display:none}
+.code-run-head::before{content:'';flex:none;align-self:center;width:5px;height:5px;margin:0 3px 0 1px;border-right:1.5px solid var(--vt-muted,#8f8893);border-bottom:1.5px solid var(--vt-muted,#8f8893);transform:rotate(-45deg);transition:transform .15s}
+.code-run[open]>.code-run-head::before{transform:rotate(45deg)}
+.code-run-text{max-height:180px;overflow:auto;font-size:11.5px}
+.code-run-value{margin:0;font-size:12.5px}
+.code-run-title{font-weight:600}
+.code-run-meta{color:var(--vt-muted,#8f8893)}
+.code-run-head:hover{background:rgba(255,255,255,.03)}
+.code-run-body{padding:2px 12px 10px;border-top:1px solid rgba(255,255,255,.06)}
+.code-run-label{display:flex;align-items:center;justify-content:space-between;margin:10px 0 4px;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--vt-muted,#8f8893)}
+.timeline .code-run-copy,.code-run-copy{height:22px;margin:0;padding:0 8px;border:1px solid rgba(255,255,255,.12);border-radius:5px;background:transparent;color:inherit;font:inherit;font-size:11px;letter-spacing:0;text-transform:none;cursor:pointer}
+.timeline .code-run-copy:hover,.code-run-copy:hover{background:rgba(255,255,255,.07)}
+.code-block{counter-reset:line;margin:0;padding:8px 0;max-height:320px;overflow:auto;border-radius:6px;background:rgba(0,0,0,.28);font:12px/1.55 "Obel Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+.code-block code{display:block;padding:0 12px 0 44px;text-indent:-32px;white-space:pre-wrap;word-break:break-word;color:#dcd8de}
+.code-block code::before{counter-increment:line;content:counter(line);display:inline-block;width:24px;margin-right:8px;text-align:right;color:#6d6870;text-indent:0}
+.tok-keyword{color:#c792ea}.tok-string{color:#a5d6a7}.tok-number{color:#f2b880}.tok-comment{color:#7c7781;font-style:italic}.tok-call{color:#82aaff}
+.code-run-calls{margin:0;padding:0;list-style:none;font:11.5px/1.5 "Obel Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+.code-run-calls li{display:grid;grid-template-columns:max-content minmax(0,1fr) minmax(0,max-content);gap:10px;padding:3px 0;border-top:1px solid rgba(255,255,255,.05);min-width:0}
+.code-run-calls li:first-child{border-top:0}
+.code-run-tool{color:#82aaff}.code-run-args{color:var(--vt-muted,#8f8893);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.code-run-result{color:#cfcad1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.code-run-body{min-width:0;overflow:hidden}.code-run-output dd{min-width:0}
+.code-run-calls li.failed .code-run-result,.code-run-error{color:#f08f88}
+.code-run-output{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0 14px;margin:0;font-size:12px}
+.code-run-output dt,.code-run-output dd{margin:0;padding:4px 0;border-top:1px solid rgba(255,255,255,.05)}
+.code-run-output dt{color:var(--vt-muted,#8f8893)}
+.code-run-output dd{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.code-run-raw{margin-top:8px}.code-run-raw>summary{cursor:pointer;font-size:11.5px;color:var(--vt-muted,#8f8893)}
+.code-run-raw .code-result{max-height:240px;overflow:auto}
+@media(max-width:600px){.code-run-calls li{grid-template-columns:minmax(0,1fr)}.code-run-output{grid-template-columns:minmax(0,1fr)}.code-run-output dd{padding-top:0;border-top:0}}
+:root[data-theme=light] .code-run{border-color:rgba(0,0,0,.1);background:rgba(0,0,0,.015)}
+:root[data-theme=light] .code-run-head:hover{background:rgba(0,0,0,.03)}
+:root[data-theme=light] .code-run-body{border-top-color:rgba(0,0,0,.08)}
+:root[data-theme=light] :is(.code-run-meta,.code-run-label,.code-run-args,.code-run-output dt,.code-run-raw>summary){color:#625c68}
+:root[data-theme=light] .code-run-head::before{border-color:#625c68}
+:root[data-theme=light] .code-block{background:#f4f3f5}
+:root[data-theme=light] .code-block code{color:#2a272d}
+:root[data-theme=light] .code-block code::before{color:#8a848f}
+:root[data-theme=light] .tok-keyword{color:#7a3cb5}:root[data-theme=light] .tok-string{color:#2a7a3a}:root[data-theme=light] .tok-number{color:#a3520a}:root[data-theme=light] .tok-comment{color:#6b6570}:root[data-theme=light] .tok-call{color:#1f5fbf}
+:root[data-theme=light] .code-run-tool{color:#1f5fbf}:root[data-theme=light] .code-run-result{color:#2a272d}
+:root[data-theme=light] :is(.code-run-calls li.failed .code-run-result,.code-run-error){color:#b3261e}
+:root[data-theme=light] :is(.code-run-calls li,.code-run-output dt,.code-run-output dd){border-top-color:rgba(0,0,0,.07)}
+:root[data-theme=light] :is(.timeline .code-run-copy,.code-run-copy){border-color:rgba(0,0,0,.16);color:#2a272d}
+/* Result details (2026-11-09): the generic card's key/value rows. Light mode had no pair for the dark design's
+   near-white values and heavy dividers; hairlines in both themes, readable labels and values in light. */
+.generic-details .data-pair,.generic-details .data-row{border-bottom-color:rgba(255,255,255,.07)}
+.generic-details .data-pair{padding:5px 0;font-size:12px}
+.generic-details .data-value{color:#e4e0e6;font-variant-numeric:tabular-nums}
+.generic-details .data-label{font-size:11.5px;color:var(--vt-muted,#8f8893)}
+:root[data-theme=light] :is(.data-pair,.data-row){border-bottom-color:rgba(0,0,0,.08)}
+:root[data-theme=light] .data-value{color:#2a272d}
+:root[data-theme=light] .data-label{color:#625c68}
+:root[data-theme=light] .generic-details>summary,:root[data-theme=light] .meta{color:#625c68}
+/* Code run calls (2026-11-09): a small green spinner per running call, a check when done, a red × when it failed. */
+.code-call{display:flex;align-items:center;gap:7px}
+.code-call-more{color:var(--vt-muted,#8f8893)}
+.call-icon{flex:none;width:9px;height:9px;border-radius:50%;box-sizing:border-box}
+.call-icon.running{border:1.5px solid rgba(80,200,120,.25);border-top-color:#4fc97a;animation:call-spin .8s linear infinite}
+.call-icon.done{position:relative;border:0}
+.call-icon.done::after{content:'';position:absolute;left:2px;top:0;width:3px;height:6px;border-right:1.5px solid #4fc97a;border-bottom:1.5px solid #4fc97a;transform:rotate(45deg)}
+.call-icon.failed{position:relative}
+.call-icon.failed::before,.call-icon.failed::after{content:'';position:absolute;left:4px;top:0;width:1.5px;height:9px;background:#f08f88;transform:rotate(45deg)}
+.call-icon.failed::after{transform:rotate(-45deg)}
+@keyframes call-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.call-icon.running{animation:none;border:0;background:#4fc97a}}
+:root[data-theme=light] .call-icon.running{border-color:rgba(35,112,74,.2);border-top-color:#23904f}
+:root[data-theme=light] .call-icon.done::after{border-color:#23904f}
+:root[data-theme=light] :is(.call-icon.failed::before,.call-icon.failed::after){background:#b3261e}
+/* Held-back claims (2026-11-09): one quiet line at the end of an answer instead of a note wherever a statement was cut. */
+.answer .answer-removed{display:flex;align-items:center;gap:7px;margin:12px 0 0;font-size:12px;color:var(--vt-muted,#8f8893)}
+.answer .answer-removed::before{content:'i';flex:none;display:grid;place-items:center;width:14px;height:14px;border:1px solid currentColor;border-radius:50%;font:600 9px/1 ui-serif,Georgia,serif;font-style:italic}
+:root[data-theme=light] .answer .answer-removed{color:#625c68}
+/* Card brand line (2026-11-09, owner): the source mark sits inline with the kicker at the kicker's scale, and the
+   title gets its own line with clear space, instead of a 25 px tile crowding both. */
+.timeline .market-brand{gap:8px;line-height:18px}
+.timeline .source-logo.market-icon,.timeline .market-brand>.market-icon{width:18px;height:18px;margin:0;border-radius:4px;font-size:11px}
+.timeline .market-brand .source-logo.market-icon img,.timeline .market-brand .source-logo.market-icon svg{width:12px;height:12px}
+.timeline .market-kicker{font-size:10px;letter-spacing:.1em}
+.timeline .market-card>h3,.timeline .macro-head h3{margin:8px 0 2px}
+/* Kalshi events (2026-11-09): outcome rows like the Polymarket card's, with a probability bar, on hairlines. */
+.timeline .kalshi-brand{margin-bottom:2px}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .kalshi-brand .market-kicker{color:#625c68}
+.timeline .kalshi-event-title{margin:12px 0 4px;font-size:13px;font-weight:600}
+.timeline .kalshi-market{grid-template-columns:minmax(0,1fr) minmax(64px,1.1fr) 50px 84px 74px;align-items:center;padding:6px 6px;border-top:1px solid rgba(255,255,255,.06);transition:background .12s}
+.timeline .kalshi-market:hover{background:rgba(255,255,255,.035)}
+.timeline .kalshi-volume{display:block}
+.timeline .kalshi-meter{height:5px}
+@media(max-width:600px){.timeline .kalshi-market{grid-template-columns:minmax(0,1fr) 46px 78px}.timeline :is(.kalshi-meter,.kalshi-volume){display:none}}
+:root[data-theme=light] .timeline .kalshi-market{border-top-color:rgba(0,0,0,.07)}
+:root[data-theme=light] .timeline .kalshi-market:hover{background:rgba(0,0,0,.03)}
 /* Strategy comparison (2026-11-09 redesign): the ranking card's layout. Hairline rows, tabular figures, muted meta, a
    signed bar per rule around one zero; underlined text tabs over four views drawn from the recorded comparison. Muted text
    uses --vt-muted so a dark visual theme inside the light app keeps it readable; light surfaces get their pairs below. */

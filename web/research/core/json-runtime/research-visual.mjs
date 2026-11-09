@@ -8,6 +8,10 @@ const svg=(name,props,...children)=>h(name,props,...children);
 // A zero baseline is worth drawing only when zero is near the data: a price that moves between 153 and 160 drawn
 // from zero is a flat line. Then an area starts at the chart floor (and says so) and the line/area switch is not offered.
 const zeroMatters=rows=>{const v=(rows||[]).map(r=>r.value).filter(Number.isFinite);if(!v.length)return true;const mn=Math.min(...v),mx=Math.max(...v);return mn<=0||mn<=mx*.5};
+// A label that is an epoch time (seconds or milliseconds, as a number or digits) reads as a date (2026-11-09: a model
+// passed candle times as labels and the axis showed 1793606400).
+const epochMs=l=>{const t=String(l??'').trim();return /^\d{10}(\.\d+)?$/.test(t)?Number(t)*1000:/^\d{13}$/.test(t)?Number(t):NaN};
+const axisLabel=(l,span)=>{const ms=epochMs(l);if(!Number.isFinite(ms))return l;const d=new Date(ms);return span<3*864e5?d.toLocaleString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'UTC'}):d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'})};
 function Plot({data,select}){
  const [hover,setHover]=useState(null);let crossHandlers=null;
  const floorArea=data.kind==='area'&&!zeroMatters(data.rows);
@@ -30,7 +34,7 @@ function Plot({data,select}){
  let hero=null;
  if(single){const vals=rows.map(r=>r.value),n=rows.length,first=vals[0],last=vals[n-1],max=Math.max(...vals),min=Math.min(...vals),iHi=vals.indexOf(max),iLo=vals.indexOf(min),base=kind==='area'&&!floorArea?y(0):220,line=rows.map((r,i)=>`${x(i)},${y(r.value)}`).join(' ');
   const short=v=>Math.abs(v)>=1e6?`${+(v/1e6).toFixed(2)}M`:Math.abs(v)>=1e4?`${+(v/1e3).toFixed(1)}K`:fmt(+v.toPrecision(4)),pct=v=>`${v>=0?'+':''}${v.toFixed(Math.abs(v)<10?1:0)}%`;
-  const when=i=>{const ms=Date.parse(rows[i].label);if(!Number.isFinite(ms))return String(rows[i].label||'').slice(0,12);const d=new Date(ms),lastYear=new Date(Date.parse(rows[n-1].label)).getUTCFullYear();return d.toLocaleDateString('en-US',{month:'short',day:'numeric',...(d.getUTCFullYear()!==lastYear?{year:'numeric'}:{}),timeZone:'UTC'})};
+  const when=i=>{const ms=Number.isFinite(epochMs(rows[i].label))?epochMs(rows[i].label):Date.parse(rows[i].label);if(!Number.isFinite(ms))return String(rows[i].label||'').slice(0,12);const d=new Date(ms),lastYear=new Date(Number.isFinite(epochMs(rows[n-1].label))?epochMs(rows[n-1].label):Date.parse(rows[n-1].label)).getUTCFullYear();return d.toLocaleDateString('en-US',{month:'short',day:'numeric',...(d.getUTCFullYear()!==lastYear?{year:'numeric'}:{}),timeZone:'UTC'})};
   const callout=(key,i,text,below,tone)=>{const cx=x(i),cy=y(vals[i]),w=text.length*6.1+14,hh=19;let bx=Math.min(Math.max(cx-w/2,57),573-w),by=below?cy+9:cy-9-hh,side=false;if(by<2||by+hh>236){side=true;by=Math.min(Math.max(cy-hh/2,2),236-hh);bx=cx+12+w<=600?cx+12:cx-12-w}const lx=side?(bx>cx?bx:bx+w):cx,ly=side?cy:(by>cy?by:by+hh);return svg('g',{key,className:`chart-rich chart-callout${tone?` ${tone}`:''}`},svg('line',{x1:cx,y1:cy,x2:lx,y2:ly}),svg('circle',{cx,cy,r:3.5}),svg('rect',{x:bx,y:by,width:w,height:hh,rx:4}),svg('text',{x:bx+w/2,y:by+13,textAnchor:'middle'},text))};
   const rich=[svg('defs',{key:'rich-defs'},svg('linearGradient',{id:richId,x1:0,y1:0,x2:0,y2:1},svg('stop',{offset:'0%',style:{stopColor:'var(--visual-accent, #b9a6e4)',stopOpacity:.45}}),svg('stop',{offset:'75%',style:{stopColor:'var(--visual-accent, #b9a6e4)',stopOpacity:.07}}),svg('stop',{offset:'100%',style:{stopColor:'var(--visual-accent, #b9a6e4)',stopOpacity:0}}))),
    kind==='area'?null:svg('polygon',{key:'rich-fill',className:'chart-rich chart-fill',points:`${x(0)},${base} ${line} ${x(n-1)},${base}`,fill:`url(#${richId})`})].filter(Boolean);
@@ -57,7 +61,7 @@ function Plot({data,select}){
   // Handlers sit on the chart itself, so pointer moves bubble up from every mark and clicks still reach the marks.
   crossHandlers={className:'cross-hit',onPointerMove:move,onPointerDown:move,onPointerLeave:()=>setHover(null)};
  }
- if(['time_series','area','candlestick'].includes(kind))marks.push(svg('text',{key:'first',x:55,y:246,className:'plot-label'},rows[0].label),svg('text',{key:'last',x:575,y:246,textAnchor:'end',className:'plot-label'},rows.at(-1).label));
+ if(['time_series','area','candlestick'].includes(kind)){const span=epochMs(rows.at(-1).label)-epochMs(rows[0].label);marks.push(svg('text',{key:'first',x:55,y:246,className:'plot-label'},axisLabel(rows[0].label,span)),svg('text',{key:'last',x:575,y:246,textAnchor:'end',className:'plot-label'},axisLabel(rows.at(-1).label,span)))}
  return h('div',{className:'research-plot'},data.series_names?h('p',{className:'catalog-caption'},h('span',{style:{color:'var(--visual-accent, #b9a6e4)'}},`● ${data.series_names[0]}`),'  ',h('span',{style:{color:'var(--visual-secondary, #70c1af)'}},`● ${data.series_names[1]}`)):null,kind==='candlestick'&&data.moving_average?h('p',{className:'catalog-caption'},`${data.moving_average}-observation moving average of close`):null,floorArea?h('p',{className:'catalog-caption'},'The fill starts at the chart floor; the axis does not start at zero.'):null,hero,svg('svg',{viewBox:'0 0 640 270',role:'img','aria-label':`${data.title}: ${kind.replaceAll('_',' ')}`,...crossHandlers},...marks));
 }
 function Heatmap({data,select}){

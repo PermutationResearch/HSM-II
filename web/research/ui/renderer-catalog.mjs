@@ -244,31 +244,27 @@ export const RENDERER_CATALOG = {
    "fields": {
     "required": [
      "kind",
-     "elapsed_ms",
-     "receipts",
-     "receipts[].args",
      "result"
     ],
     "optional": [
+     "elapsed_ms",
      "logs",
      "note",
      "ok",
+     "receipts",
+     "receipts[].args",
      "receipts[].digest",
      "receipts[].error",
      "receipts[].evidence_id",
-     "receipts[].n",
+     "receipts[].ms",
      "receipts[].ok",
      "receipts[].tool",
      "result.mean_funding",
-     "result.samples"
+     "result.samples",
+     "truncated"
     ]
    },
    "tokens": [
-    "--vt-accent",
-    "--vt-bg",
-    "--vt-down",
-    "--vt-fg",
-    "--vt-grid",
     "--vt-muted"
    ],
    "example": {
@@ -277,7 +273,6 @@ export const RENDERER_CATALOG = {
     "elapsed_ms": 2300,
     "receipts": [
      {
-      "n": 1,
       "ok": true,
       "tool": "perp_funding",
       "args": "ETH",
@@ -285,7 +280,6 @@ export const RENDERER_CATALOG = {
       "evidence_id": "ev_a1b2"
      },
      {
-      "n": 2,
       "ok": false,
       "tool": "kalshi_book",
       "args": "FED-DEC",
@@ -1376,6 +1370,7 @@ export const RENDERER_CATALOG = {
    },
    "tokens": [
     "--vt-accent",
+    "--vt-bar-opacity",
     "--vt-bg",
     "--vt-down",
     "--vt-fg",
