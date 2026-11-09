@@ -1,7 +1,8 @@
-// The sidebar edge (2026-11-09, owner: "drag the sidebar edge until it automatically collapses when dragged to the left").
-// With the real client and stylesheet and a real mouse: the edge resizes; below the minimum the sidebar follows the
-// pointer, past 80 px it snaps shut while the button is still down, and it reopens when dragged back; a collapsed sidebar opens from its edge strip; the width
-// and state survive a reload; in the narrow layout dragging the open drawer's edge left closes it.
+// The sidebar edge (2026-11-09, owner: "drag the sidebar edge until it automatically collapses when dragged to the left",
+// then "redo it, no bugs"). With the real client and stylesheet and a real mouse: the edge follows the pointer down to
+// 220 px and holds there with its contents visible; past 110 px it collapses at once, with no animation behind the
+// pointer; it reopens only past 130 px, so jitter at the threshold cannot flicker; a collapsed sidebar opens from its
+// edge strip; the width and state survive a reload; in the narrow layout dragging the open drawer's edge left closes it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -20,7 +21,7 @@ const server = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html'); res.end(html);
 });
 
-test('the sidebar edge resizes, follows the pointer, snaps shut past 80 px while dragging, and opens again from its edge', { timeout: 60_000 }, async () => {
+test('the sidebar edge resizes, holds at the minimum, collapses past half of it without flicker, and opens from its edge', { timeout: 60_000 }, async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const browser = await chromium.launch(launchOptions());
   try {
@@ -37,18 +38,23 @@ test('the sidebar edge resizes, follows the pointer, snaps shut past 80 px while
     s = await state();
     assert.equal(s.width, 352, 'dragging right widens it');
 
+    // Hold, then collapse at once, then no flicker around the threshold.
     await drag(s.handle, [300, 200, 150], { release: false });
-    const following = (await state()).width;
-    assert.ok(following >= 140 && following <= 160, `below the minimum it follows the pointer (${following})`);
-    await page.mouse.move(60, 400); await settle();
     s = await state();
-    assert.ok(s.collapsed && s.width === 0, 'past 80 px it snaps shut while the button is still down');
-    await page.mouse.move(300, 400); await settle();
+    assert.equal(s.width, 220, 'below the minimum it holds at 220 px');
+    assert.ok(await page.evaluate(() => getComputedStyle(document.querySelector('.brand')).visibility === 'visible' && getComputedStyle(document.querySelector('#threads')).visibility === 'visible'), 'its contents stay visible while held');
+    await page.mouse.move(100, 400);
+    s = await page.evaluate(() => ({ width: Math.round(document.querySelector('#research-sidebar').getBoundingClientRect().width), collapsed: document.querySelector('.app').classList.contains('sidebar-collapsed') }));
+    assert.ok(s.collapsed && s.width === 0, `past 110 px it collapses at once, with nothing trailing the pointer (${s.width})`);
+    const flips = await page.evaluate(() => { let n = 0; const app = document.querySelector('.app'), seen = { v: app.classList.contains('sidebar-collapsed') }; new MutationObserver(() => { const v = app.classList.contains('sidebar-collapsed'); if (v !== seen.v) { n++; seen.v = v; } }).observe(app, { attributes: true }); window.__flips = () => n; return 0; });
+    for (const x of [112, 105, 118, 108, 125, 111, 128]) await page.mouse.move(x, 400);
+    assert.equal(await page.evaluate(() => window.__flips()), flips, 'jitter between 105 and 128 px never reopens it');
+    await page.mouse.move(140, 400);
     s = await state();
-    assert.ok(!s.collapsed && s.width >= 220, 'dragging back out reopens it under the pointer');
+    assert.ok(!s.collapsed && s.width === 220, `past 130 px it reopens at 220 px at once (${s.width})`);
     await page.mouse.move(40, 400); await page.mouse.up(); await settle();
     s = await state();
-    assert.ok(s.collapsed && s.width === 0, 'released past the snap point, it stays shut');
+    assert.ok(s.collapsed && s.width === 0, 'released collapsed, it stays shut');
     assert.ok(s.handleVisible && s.handle >= 0 && s.handle <= 12, `a collapsed sidebar keeps a grab strip at the edge (${s.handle})`);
 
     await drag(s.handle, [100, 200, 300]);
@@ -61,7 +67,12 @@ test('the sidebar edge resizes, follows the pointer, snaps shut past 80 px while
 
     await drag(s.handle, [200, 150]);
     s = await state();
-    assert.ok(!s.collapsed && s.width === 220, `released below the minimum it springs back to 220 px (${s.width})`);
+    assert.ok(!s.collapsed && s.width === 220, `released below the minimum it rests at 220 px (${s.width})`);
+
+    // Nothing in the page can take the pointer during a drag.
+    await page.mouse.move(s.handle, 400); await page.mouse.down(); await page.mouse.move(s.handle + 20, 400);
+    assert.ok(await page.evaluate(() => { const f = document.createElement('iframe'); document.querySelector('.main').append(f); const none = getComputedStyle(f).pointerEvents === 'none'; f.remove(); return none && getComputedStyle(document.querySelector('.main')).userSelect === 'none'; }), 'frames are inert and no text is selected while dragging');
+    await page.mouse.up(); await settle();
 
     await page.setViewportSize({ width: 600, height: 900 }); await settle();
     await page.click('#show-sidebar'); await settle();
