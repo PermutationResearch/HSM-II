@@ -130,6 +130,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   outcomes, and tentative until then. `propose_ideas` fills one exploit slot and one explore slot; a deprecated
   trigger is not proposed. Idea cards carry preconditions, steps, rationale and success and failure patterns. They are
   deduplicated by title, trigger or hypothesis, and the book is capped at 40 open ideas.
+- **A proposal is graded as a decision tuple** (owner, 2026-11-09). The desk stops at a proposal a person approves,
+  never an order, but a proposal is shaped like a decision: what is traded, a size or conviction class, and a horizon
+  with a review date. Forward grading scores the whole tuple, not the direction alone: the right direction over the
+  wrong horizon is graded wrong. Idea cards, frozen hypotheses and the THELMA decision ledger carry all three fields,
+  and each decision keeps the desk state header it was made under, so it can be reproduced. Not built yet: `idea_card`
+  has no size class, horizon or review date, and grading does not score them.
 - **Revision is minimal.** The loop's operators, in order, are none, reinforce, add_condition (keeps all old content)
   and update. A claimed condition that removes text is recorded as an update, and an update needs a golden gain of 2.
   The map was trimmed on 2026-11-08 to 7,473 of its 7,900 characters, leaving about 400 for added conditions; a
@@ -156,6 +162,25 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   the load, naming itself. Patterns are owner-edited; the loop never writes them. A guard line is the loop's smallest
   revision (add_condition, eval cadence). A new or changed playbook is measured with the routing eval.
   Check: `node --test web/research/tests/playbook-skills.test.mjs`.
+- **A playbook step earns its place by being gradeable** (owner, 2026-11-09). A step belongs in a playbook only when
+  its output carries a check: a receipt, a coverage gate, a base rate or a scored intermediate. An ungraded step is
+  where error compounds unseen. Evals run per step as well as end to end and for routing, so a worse answer can be
+  traced to the step that went wrong. Not built yet: `eval/` grades whole turns and routing only.
+- **Every projection declares what it dropped** (owner, 2026-11-09). A screen, summary or feature builder records,
+  beside its tool receipt, what it discarded: names below the cutoff, the intraday path, tail events, series that
+  failed coverage. A screen that dropped 40% of its universe for missing data makes a different claim from one that
+  ranked all of it, and the run record says which happened. Compaction's rule (never lossy about receipt IDs, run
+  handles or cited figures) is the special case. Partly built: `top_prediction_markets` names a venue it left out
+  (`partial`); other screens and summaries record nothing yet.
+- **Each step names its runner, and the runner earns it by eval** (owner, 2026-11-09). Deterministic code, statistics,
+  a model, a model vote or a person are all legitimate runners, chosen by measured performance, not by how much AI a
+  step uses. Every playbook step names its runner class and the eval that justifies it. A multi-model vote that does
+  not beat a single pass on the step's eval is removed. Not built yet: SKILL.md steps name no runner class.
+- **A playbook's shape expires with the model** (owner, 2026-11-09). Which steps run as code, a model or a vote, and
+  how many reviewers a step gets (one model, a diverse-model vote, a weighted vote), is a per-step, per-model-version
+  setting, never architecture. A model upgrade reruns the golden suite per step. A shape change the loop proposes
+  passes the same gate as any policy change: it beats the incumbent on the golden suite and keeps replay. Not built
+  yet: no per-step golden run and no upgrade trigger.
 - **Remember only what would vanish.** The desk state header (`learning/desk-state.mjs`) holds derived entries:
   stances, tested rules, traps and plans. Each carries the evidence it rests on and whether it is confirmed (graded) or
   not yet. Prices, books and balances are re-fetched, never stored; counts are read live. Recent runs and assets are
