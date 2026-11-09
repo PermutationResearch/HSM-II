@@ -129,6 +129,33 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "terms": ""
  },
  {
+  "id": "deribit",
+  "title": "Deribit options",
+  "module": "./deribit.mjs",
+  "provider": "https://www.deribit.com/api/v2/public",
+  "auth": "none",
+  "tools": [
+   {
+    "name": "options_open_interest",
+    "group": "options",
+    "label": "Reading options open interest and max pain on Deribit"
+   },
+   {
+    "name": "options_block_trades",
+    "group": "options",
+    "label": "Reading Deribit options block trades"
+   },
+   {
+    "name": "dvol_history",
+    "group": "options",
+    "label": "Reading the Deribit DVOL index"
+   }
+  ],
+  "feeds": [],
+  "limits": "public endpoints are credit-limited per IP (about 20 requests a second); the trade tape pages 1000 trades a request, up to 72 hours",
+  "terms": "public market data; marks are exchange marks and DVOL is Deribit's index, not a trade"
+ },
+ {
   "id": "desk-mcp",
   "title": "Robinhood Trenches desk collector",
   "module": "./desk-mcp.mjs",
@@ -499,17 +526,17 @@ export const SOURCE_MANIFESTS = Object.freeze([
    {
     "name": "options_payoff",
     "group": "options",
-    "label": "Pricing the options position on Thalex"
+    "label": "Pricing the options position"
    },
    {
     "name": "option_chain",
     "group": "options",
-    "label": "Reading the Thalex options chain"
+    "label": "Reading the options chain"
    },
    {
     "name": "vol_skew",
     "group": "options",
-    "label": "Measuring volatility skew on Thalex"
+    "label": "Measuring volatility skew"
    },
    {
     "name": "vol_term_structure",

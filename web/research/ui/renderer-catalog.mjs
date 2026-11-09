@@ -721,6 +721,78 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "dvol_history",
+   "family": "card",
+   "purpose": "Deribit DVOL implied volatility index over a window, with IV rank and IV percentile.",
+   "renderer": "dvolCard",
+   "fields": {
+    "required": [
+     "kind",
+     "underlying",
+     "rows[].time",
+     "high",
+     "low",
+     "iv_rank_pct",
+     "iv_percentile_pct"
+    ],
+    "optional": [
+     "days",
+     "exchange",
+     "latest",
+     "note",
+     "rows",
+     "rows[].close",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-on-accent",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "dvol_history",
+    "source": "Deribit public market data",
+    "exchange": "deribit",
+    "underlying": "BTC",
+    "days": 5,
+    "rows": [
+     {
+      "time": 1799654400,
+      "close": 40
+     },
+     {
+      "time": 1799740800,
+      "close": 50
+     },
+     {
+      "time": 1799827200,
+      "close": 60
+     },
+     {
+      "time": 1799913600,
+      "close": 30
+     },
+     {
+      "time": 1800000000,
+      "close": 45
+     }
+    ],
+    "latest": 45,
+    "high": 60,
+    "low": 30,
+    "iv_rank_pct": 50,
+    "iv_percentile_pct": 40,
+    "note": "Illustrative DVOL."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "earnings_calendar",
    "family": "card",
    "purpose": "Upcoming earnings reports in a date range with timing, EPS estimate and last year's EPS (Nasdaq).",
@@ -1087,6 +1159,7 @@ export const RENDERER_CATALOG = {
      "rows[].days"
     ],
     "optional": [
+     "exchange",
      "index",
      "note",
      "perpetual",
@@ -2599,6 +2672,7 @@ export const RENDERER_CATALOG = {
     ],
     "optional": [
      "atm_iv",
+     "exchange",
      "expiries",
      "forward",
      "index",
@@ -2760,6 +2834,199 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "options_block_trades",
+   "family": "card",
+   "purpose": "Options block trades grouped into their strategies with each leg, and large single trades, over a window.",
+   "renderer": "blockTradesCard",
+   "fields": {
+    "required": [
+     "kind",
+     "blocks[].strategy",
+     "blocks[].legs",
+     "blocks[].time",
+     "large_trades[].time"
+    ],
+    "optional": [
+     "block_count",
+     "block_notional_usd",
+     "blocks",
+     "blocks[].legs[].amount",
+     "blocks[].legs[].direction",
+     "blocks[].legs[].expiry_code",
+     "blocks[].legs[].iv_pct",
+     "blocks[].legs[].price_usd",
+     "blocks[].legs[].strike",
+     "blocks[].legs[].type",
+     "blocks[].notional_usd",
+     "blocks[].premium_usd",
+     "exchange",
+     "hours",
+     "large_trade_usd",
+     "large_trades",
+     "large_trades[].amount",
+     "large_trades[].direction",
+     "large_trades[].expiry_code",
+     "large_trades[].iv_pct",
+     "large_trades[].notional_usd",
+     "large_trades[].price_usd",
+     "large_trades[].strike",
+     "large_trades[].type",
+     "note",
+     "strategies",
+     "strategies[].count",
+     "strategies[].name",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "options_block_trades",
+    "exchange": "deribit",
+    "underlying": "BTC",
+    "hours": 24,
+    "block_count": 1,
+    "block_notional_usd": 2000000,
+    "strategies": [
+     {
+      "name": "put spread",
+      "count": 1
+     }
+    ],
+    "blocks": [
+     {
+      "strategy": "put spread",
+      "legs": [
+       {
+        "expiry_code": "19JAN27",
+        "strike": 95000,
+        "type": "put",
+        "direction": "buy",
+        "amount": 10,
+        "price_usd": 2000,
+        "iv_pct": 51
+       },
+       {
+        "expiry_code": "19JAN27",
+        "strike": 90000,
+        "type": "put",
+        "direction": "sell",
+        "amount": 10,
+        "price_usd": 800,
+        "iv_pct": 58
+       }
+      ],
+      "time": 1799996403,
+      "notional_usd": 2000000,
+      "premium_usd": 12000
+     }
+    ],
+    "large_trades": [
+     {
+      "expiry_code": "2FEB27",
+      "strike": 100000,
+      "type": "call",
+      "direction": "buy",
+      "amount": 5,
+      "price_usd": 3000,
+      "iv_pct": 52.5,
+      "notional_usd": 500000,
+      "time": 1799996405
+     }
+    ],
+    "large_trade_usd": 250000,
+    "note": "Illustrative block flow."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "options_open_interest",
+   "family": "card",
+   "purpose": "Options open interest by strike for one expiry (calls up, puts down) with max pain and put/call ratios, or by expiry across the board.",
+   "renderer": "optionsOpenInterestCard",
+   "fields": {
+    "required": [
+     "kind",
+     "rows[].call_oi",
+     "rows[].put_oi"
+    ],
+    "optional": [
+     "call_oi",
+     "exchange",
+     "expiry",
+     "forward",
+     "max_pain",
+     "mode",
+     "note",
+     "notional_usd",
+     "put_call_oi",
+     "put_call_volume",
+     "put_oi",
+     "rows",
+     "rows[].strike",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "options_open_interest",
+    "exchange": "deribit",
+    "underlying": "BTC",
+    "mode": "expiry",
+    "expiry": "2027-01-19",
+    "forward": 100100,
+    "rows": [
+     {
+      "strike": 90000,
+      "call_oi": 0,
+      "put_oi": 80
+     },
+     {
+      "strike": 95000,
+      "call_oi": 10,
+      "put_oi": 60
+     },
+     {
+      "strike": 100000,
+      "call_oi": 50,
+      "put_oi": 30
+     },
+     {
+      "strike": 105000,
+      "call_oi": 100,
+      "put_oi": 0
+     },
+     {
+      "strike": 110000,
+      "call_oi": 40,
+      "put_oi": 0
+     }
+    ],
+    "call_oi": 200,
+    "put_oi": 170,
+    "put_call_oi": 0.85,
+    "put_call_volume": 0.5,
+    "notional_usd": 37000000,
+    "max_pain": 100000,
+    "note": "Illustrative open interest."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "options_payoff",
    "family": "card",
    "purpose": "An option position's P&L against the underlying price at expiry, halfway and now, with break-evens, limits and greeks.",
@@ -2776,6 +3043,7 @@ export const RENDERER_CATALOG = {
      "curves.at_expiry",
      "curves.halfway",
      "curves.now",
+     "exchange",
      "greeks",
      "greeks.delta",
      "greeks.theta",
@@ -4981,6 +5249,7 @@ export const RENDERER_CATALOG = {
     ],
     "optional": [
      "cumulative_pct",
+     "exchange",
      "latest_annualized_pct",
      "mean_annualized_pct",
      "note",
@@ -5372,6 +5641,7 @@ export const RENDERER_CATALOG = {
      "delta"
     ],
     "optional": [
+     "exchange",
      "note",
      "tenors",
      "tenors[].atm_iv",
@@ -5428,6 +5698,7 @@ export const RENDERER_CATALOG = {
      "rows[].days"
     ],
     "optional": [
+     "exchange",
      "note",
      "realized_vol_30d",
      "realized_vol_7d",

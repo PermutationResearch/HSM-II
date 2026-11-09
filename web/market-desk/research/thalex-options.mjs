@@ -10,7 +10,8 @@ const object = (properties, required = []) => ({ type: 'object', properties, req
 const UNDERLYING = { type: 'string', enum: ['BTC', 'ETH'], description: 'BTC or ETH (default BTC)' };
 const EXPIRY = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'A listed expiry date (YYYY-MM-DD)' };
 const DAYS = { type: 'number', minimum: 0, maximum: 400, description: 'Target days to expiry; the nearest listed expiry is used' };
-const SOURCE = 'Thalex public market data';
+const SOURCES = { thalex: 'Thalex public market data', deribit: 'Deribit public market data' }, VENUE = { thalex: 'Thalex', deribit: 'Deribit' };
+const EXCHANGE = { type: 'string', enum: ['deribit', 'thalex'], description: 'deribit (default, the deepest market) or thalex' };
 const coin = u => u.replace(/USD$/, '');
 const round = (v, d = 6) => (Number.isFinite(v) ? +v.toFixed(d) : null);
 const pct = v => (Number.isFinite(v) ? +(v * 100).toFixed(2) : null);
@@ -119,7 +120,23 @@ export function payoffAnalysis(legs, spot) {
     probability_of_profit: round(Math.min(1, Math.max(0, pop)), 4), range: [round(lo, 2), round(hi, 2)], greeks: Object.fromEntries(Object.entries(greeks).map(([k, v]) => [k, round(v, 6)])) };
 }
 
-export function thalexTools(thalex, { now = () => Date.now() } = {}) {
+/** Max pain: the settlement price, among listed strikes, at which the expiry's options pay their holders the least. */
+export function maxPain(options) {
+  const strikes = [...new Set(options.map(o => o.strike))].sort((a, b) => a - b);
+  let best = null;
+  for (const S of strikes) {
+    let pay = 0;
+    for (const o of options) { const oi = o.open_interest || 0; if (oi) pay += oi * (o.type === 'call' ? Math.max(S - o.strike, 0) : Math.max(o.strike - S, 0)); }
+    if (!best || pay < best.payout) best = { strike: S, payout: pay };
+  }
+  return best;
+}
+// Deribit combo codes on block legs, named as traders read them.
+const COMBOS = { PS: 'put spread', CS: 'call spread', PSR12: 'put ratio 1x2', CSR12: 'call ratio 1x2', PSR13: 'put ratio 1x3', CSR13: 'call ratio 1x3', PBUT: 'put butterfly', CBUT: 'call butterfly', STRD: 'straddle', STRG: 'strangle', RR: 'risk reversal', CCAL: 'call calendar', PCAL: 'put calendar', CDIAG: 'call diagonal', PDIAG: 'put diagonal', IC: 'iron condor', IB: 'iron butterfly', CCOND: 'call condor', PCOND: 'put condor', CLAD: 'call ladder', PLAD: 'put ladder' };
+export const comboName = id => { const code = String(id || '').split('-')[1]; return code ? (COMBOS[code] || code) : null; };
+const parseInstrument = name => { const m = /^[A-Z]+-(\d{1,2}[A-Z]{3}\d{2})-(\d+(?:d\d+)?)-([CP])$/.exec(name || ''); return m ? { expiry_code: m[1], strike: Number(m[2].replace('d', '.')), type: m[3] === 'C' ? 'call' : 'put' } : {}; };
+
+export function thalexTools(thalex, { now = () => Date.now(), deribit = null } = {}) {
   const nowSec = () => now() / 1000;
   async function chainOf(underlying, wanted = []) {
     const [list, snap] = await Promise.all([thalex.instruments(), thalex.optionsSnapshot(underlying)]);
@@ -129,32 +146,48 @@ export function thalexTools(thalex, { now = () => Date.now() } = {}) {
     if (!chain.length) throw new Error(`Thalex returned no live ${coin(underlying)} option marks`);
     return chain;
   }
-  const head = (kind, underlying, extra) => ({ kind, source: SOURCE, underlying: coin(underlying), observed_at: Math.floor(nowSec()), ...extra });
+  async function deribitChain(underlying) {
+    if (!deribit) throw new Error('Deribit is not configured for the desk');
+    const t = nowSec(), byExpiry = new Map();
+    for (const o of await deribit.options(coin(underlying))) {
+      if (!(o.expiration > t) || !(o.iv > 0) || !Number.isFinite(o.mark)) continue;
+      const e = byExpiry.get(o.expiry_date) || { expiry: o.expiry_date, expiration: o.expiration, T: (o.expiration - t) / YEAR_SECONDS, options: [] };
+      e.options.push(o); byExpiry.set(o.expiry_date, e);
+    }
+    const out = [...byExpiry.values()].sort((a, b) => a.expiration - b.expiration);
+    for (const e of out) { e.forward = median(e.options.map(o => o.forward)); e.index = median(e.options.map(o => o.index)); e.options.sort((a, b) => a.strike - b.strike || (a.type < b.type ? -1 : 1)); }
+    if (!out.length) throw new Error(`Deribit returned no live ${coin(underlying)} option marks`);
+    return out;
+  }
+  // Deribit is the default venue when the desk has its reader; without one, the options views read Thalex.
+  const venueOf = exchange => (exchange === 'thalex' || (!exchange && !deribit) ? 'thalex' : 'deribit');
+  const chainFor = (exchange, ul, wanted) => (venueOf(exchange) === 'thalex' ? chainOf(ul, wanted) : deribitChain(ul));
+  const head = (kind, underlying, extra, exchange = 'thalex') => ({ kind, source: SOURCES[venueOf(exchange)], exchange: venueOf(exchange), underlying: coin(underlying), observed_at: Math.floor(nowSec()), ...extra });
 
-  const payoff = async ({ underlying = 'BTC', legs = [] } = {}) => {
-    const ul = underlyingOf(underlying);
+  const payoff = async ({ underlying = 'BTC', legs = [], exchange } = {}) => {
+    const ul = underlyingOf(underlying), venue = venueOf(exchange);
     if (!Array.isArray(legs) || !legs.length || legs.length > 6) throw new Error('legs: one to six option legs');
-    const list = await thalex.instruments();
+    const list = venue === 'thalex' ? await thalex.instruments() : [];
     const wanted = legs.filter(l => Number.isFinite(l.strike) && l.expiry).map(l => list.find(i => i.underlying === ul && i.type === 'option' && i.expiry_date === l.expiry && i.strike_price === l.strike && i.option_type === l.type)?.instrument_name).filter(Boolean);
-    const chain = await chainOf(ul, wanted), resolved = legs.map(l => resolveLeg(chain, l)), spot = chain[0].index;
+    const chain = await chainFor(venue, ul, wanted), resolved = legs.map(l => resolveLeg(chain, l)), spot = chain[0].index;
     const a = payoffAnalysis(resolved, spot), net = resolved.reduce((s, l) => s + l.sign * l.qty * l.mark, 0);
     return head('options_payoff', ul, { index: round(spot, 2), first_expiry: resolved.reduce((a2, l) => (l.T < a2.T ? l : a2)).expiry,
       legs: resolved.map(l => ({ instrument: l.name, type: l.type, strike: l.strike, ...(l.requested_strike ? { requested_strike: l.requested_strike } : {}), expiry: l.expiry, side: l.side, quantity: l.qty, mark: round(l.mark, 2), iv: round(l.iv, 4), iv_pct: pct(l.iv), delta: round(black(l.type, l.forward, l.strike, l.T, l.iv).delta, 4) })),
       net_premium: round(net, 2), net_label: net >= 0 ? 'debit' : 'credit', ...a, probability_of_profit_pct: pct(a.probability_of_profit), presentation_hints: shown('options payoff card: P&L curves, break-evens, limits, greeks and legs'),
-      note: 'P&L in USD per the quantities shown, from Thalex marks; curves price each leg with Black-76 at its own IV held fixed, so they show time decay, not a volatility change. The range covers three standard deviations to the first expiry; profit and loss beyond it are flagged unbounded when the curve keeps rising or falling. Probability of profit is lognormal at the average leg IV, not a forecast.' });
+      note: `P&L in USD per the quantities shown, from ${VENUE[venue]} marks; curves price each leg with Black-76 at its own IV held fixed, so they show time decay, not a volatility change. The range covers three standard deviations to the first expiry; profit and loss beyond it are flagged unbounded when the curve keeps rising or falling. Probability of profit is lognormal at the average leg IV, not a forecast.` }, venue);
   };
 
-  const chainTool = async ({ underlying = 'BTC', expiry, days } = {}) => {
-    const ul = underlyingOf(underlying), chain = await chainOf(ul), e = pickExpiry(chain, { expiry, days });
+  const chainTool = async ({ underlying = 'BTC', expiry, days, exchange } = {}) => {
+    const ul = underlyingOf(underlying), venue = venueOf(exchange), chain = await chainFor(venue, ul), e = pickExpiry(chain, { expiry, days });
     const strikes = [...new Set(e.options.map(o => o.strike))].sort((a, b) => a - b);
     const side = (o) => { if (!o) return null; const g = black(o.type, e.forward, o.strike, e.T, o.iv); return { mark: round(o.mark, 2), iv: round(o.iv, 4), iv_pct: pct(o.iv), delta: round(g.delta, 4), gamma: round(g.gamma, 8), theta: round(g.theta, 2), vega: round(g.vega, 2), bid: o.bid, ask: o.ask }; };
     const rows = strikes.map(k => ({ strike: k, call: side(e.options.find(o => o.strike === k && o.type === 'call')), put: side(e.options.find(o => o.strike === k && o.type === 'put')) }));
     return head('option_chain', ul, { expiry: e.expiry, days: round(e.T * 365.25, 2), forward: round(e.forward, 2), index: round(e.index, 2), atm_iv: round(atmIv(e), 4), atm_iv_pct: pct(atmIv(e)), expiries: chain.map(x => x.expiry), rows, presentation_hints: shown('options chain card with the volatility smile'),
-      note: 'Marks and IVs from Thalex; greeks are Black-76 on the expiry forward at each option\'s own IV: delta per one unit, gamma per USD, theta in USD per day, vega in USD per volatility point.' });
+      note: `Marks and IVs from ${VENUE[venue]}; greeks are Black-76 on the expiry forward at each option's own IV: delta per one unit, gamma per USD, theta in USD per day, vega in USD per volatility point.` }, venue);
   };
 
-  const skew = async ({ underlying = 'BTC', delta = 25 } = {}) => {
-    const ul = underlyingOf(underlying), chain = await chainOf(ul), d = Math.min(45, Math.max(5, Number(delta) || 25)) / 100;
+  const skew = async ({ underlying = 'BTC', delta = 25, exchange } = {}) => {
+    const ul = underlyingOf(underlying), venue = venueOf(exchange), chain = await chainFor(venue, ul), d = Math.min(45, Math.max(5, Number(delta) || 25)) / 100;
     const per = chain.map(e => ({ expiry: e.expiry, T: e.T, days: round(e.T * 365.25, 2), atm: atmIv(e), call: ivAtDelta(e, 'call', d), put: ivAtDelta(e, 'put', d) }));
     const tenors = [7, 14, 30, 60, 90, 180].map(days => {
       const call = atTenor(per.map(p => ({ T: p.T, iv: p.call })), days), put = atTenor(per.map(p => ({ T: p.T, iv: p.put })), days), atm = atTenor(per.map(p => ({ T: p.T, iv: p.atm })), days);
@@ -162,17 +195,17 @@ export function thalexTools(thalex, { now = () => Date.now() } = {}) {
       return { tenor_days: days, call_iv: round(call, 4), put_iv: round(put, 4), atm_iv: round(atm, 4), risk_reversal: round(rr, 4), butterfly: round(fly, 4), call_iv_pct: pct(call), put_iv_pct: pct(put), atm_iv_pct: pct(atm), risk_reversal_pts: pct(rr), butterfly_pts: pct(fly) };
     });
     return head('vol_skew', ul, { delta: Math.round(d * 100), index: round(chain[0].index, 2), tenors, presentation_hints: shown('volatility skew card: risk reversal and butterfly by tenor'), expiries: per.map(p => ({ expiry: p.expiry, days: p.days, atm_iv: round(p.atm, 4), call_iv: round(p.call, 4), put_iv: round(p.put, 4), risk_reversal: p.call !== null && p.put !== null ? round(p.call - p.put, 4) : null })),
-      note: `Risk reversal is the ${Math.round(d * 100)}-delta call IV minus the put IV, in volatility points: negative means puts are dearer. Each expiry's wing IV is interpolated in delta; fixed tenors interpolate total variance between the listed expiries and are left empty outside them.` });
+      note: `Risk reversal is the ${Math.round(d * 100)}-delta call IV minus the put IV, in volatility points: negative means puts are dearer. Each expiry's wing IV is interpolated in delta; fixed tenors interpolate total variance between the listed expiries and are left empty outside them.` }, venue);
   };
 
-  const term = async ({ underlying = 'BTC' } = {}) => {
-    const ul = underlyingOf(underlying), chain = await chainOf(ul), t = Math.floor(nowSec());
+  const term = async ({ underlying = 'BTC', exchange } = {}) => {
+    const ul = underlyingOf(underlying), venue = venueOf(exchange), chain = await chainFor(venue, ul), t = Math.floor(nowSec());
     const points = chain.map(e => ({ expiry: e.expiry, T: e.T, days: round(e.T * 365.25, 2), atm_iv: atmIv(e), forward: e.forward }));
     const rows = points.map((p, i) => { const prev = points[i - 1]; const fw = prev && p.atm_iv && prev.atm_iv ? (p.atm_iv ** 2 * p.T - prev.atm_iv ** 2 * prev.T) / (p.T - prev.T) : null; const fv = fw !== null && fw > 0 ? Math.sqrt(fw) : null; return { expiry: p.expiry, days: p.days, atm_iv: round(p.atm_iv, 4), forward_vol: round(fv, 4), atm_iv_pct: pct(p.atm_iv), forward_vol_pct: pct(fv), forward: round(p.forward, 2) }; });
     let rv7 = null, rv30 = null;
     try { const hist = await thalex.indexHistory(ul, '1h', t - 31 * 86400, t); const r = hist?.index || []; rv7 = realizedVol(r, 7); rv30 = realizedVol(r, 30); } catch {}
     return head('vol_term_structure', ul, { index: round(chain[0].index, 2), rows, realized_vol_7d: round(rv7, 4), realized_vol_30d: round(rv30, 4), realized_vol_7d_pct: pct(rv7), realized_vol_30d_pct: pct(rv30), presentation_hints: shown('volatility term structure card with forward vol and realized vol'),
-      note: 'ATM IV per listed expiry, interpolated at the forward. Forward vol is the volatility implied between consecutive expiries from total variance; an empty value means total variance fell, which a calendar arbitrage would exploit. Realized vol is close-to-close on hourly index closes.' });
+      note: 'ATM IV per listed expiry, interpolated at the forward. Forward vol is the volatility implied between consecutive expiries from total variance; an empty value means total variance fell, which a calendar arbitrage would exploit. Realized vol is close-to-close on hourly index closes (Thalex index).' }, venue);
   };
 
   const basis = async ({ underlying = 'BTC' } = {}) => {
@@ -197,15 +230,65 @@ export function thalexTools(thalex, { now = () => Date.now() } = {}) {
       note: 'Funding per interval as a share of the index, positive when longs pay shorts; cumulative is what a long paid over the window as a percent of notional (a short received it). Annualized multiplies by intervals per year without compounding.' });
   };
 
+  // Open interest by strike for one expiry, or by expiry, with put/call ratios and max pain (Deribit).
+  const openInterest = async ({ underlying = 'BTC', expiry, days } = {}) => {
+    const ul = underlyingOf(underlying), chain = await deribitChain(ul), oi = o => o.open_interest || 0, vol = o => o.volume || 0;
+    const sum = (list, f, type) => list.filter(o => !type || o.type === type).reduce((s, o) => s + f(o), 0);
+    const ratio = (a, b) => (b > 0 ? round(a / b, 4) : null), index = chain[0].index;
+    if (expiry || Number.isFinite(days)) {
+      const e = pickExpiry(chain, { expiry, days }), strikes = [...new Set(e.options.map(o => o.strike))].sort((a, b) => a - b), mp = maxPain(e.options);
+      const rows = strikes.map(k => { const c = e.options.find(o => o.strike === k && o.type === 'call'), p = e.options.find(o => o.strike === k && o.type === 'put'); return { strike: k, call_oi: c ? oi(c) : 0, put_oi: p ? oi(p) : 0, call_volume: c ? vol(c) : 0, put_volume: p ? vol(p) : 0 }; }).filter(r => r.call_oi || r.put_oi);
+      const callOi = sum(e.options, oi, 'call'), putOi = sum(e.options, oi, 'put');
+      return head('options_open_interest', ul, { mode: 'expiry', expiry: e.expiry, days: round(e.T * 365.25, 2), forward: round(e.forward, 2), index: round(e.index, 2), rows, call_oi: round(callOi, 2), put_oi: round(putOi, 2), put_call_oi: ratio(putOi, callOi), put_call_volume: ratio(sum(e.options, vol, 'put'), sum(e.options, vol, 'call')),
+        notional_usd: round((callOi + putOi) * e.index, 0), max_pain: mp?.strike ?? null, max_pain_payout_usd: mp ? round(mp.payout, 0) : null, expiries: chain.map(x => x.expiry), presentation_hints: shown('open interest by strike chart with max pain'),
+        note: 'Open interest and 24-hour volume in contracts of one coin. Max pain is the listed strike at which this expiry\'s calls and puts would pay their holders the least at settlement; it describes where open interest sits, not where the price will go.' }, 'deribit');
+    }
+    const rows = chain.map(e => { const c = sum(e.options, oi, 'call'), p = sum(e.options, oi, 'put'), mp = maxPain(e.options); return { expiry: e.expiry, days: round(e.T * 365.25, 2), call_oi: round(c, 2), put_oi: round(p, 2), put_call_oi: ratio(p, c), notional_usd: round((c + p) * e.index, 0), max_pain: mp?.strike ?? null }; });
+    const all = chain.flatMap(e => e.options), callOi = sum(all, oi, 'call'), putOi = sum(all, oi, 'put');
+    return head('options_open_interest', ul, { mode: 'all', index: round(index, 2), rows, call_oi: round(callOi, 2), put_oi: round(putOi, 2), put_call_oi: ratio(putOi, callOi), put_call_volume: ratio(sum(all, vol, 'put'), sum(all, vol, 'call')), notional_usd: round((callOi + putOi) * index, 0), presentation_hints: shown('open interest by expiry table with max pain per expiry'),
+      note: 'Open interest and 24-hour volume in contracts of one coin across all listed expiries. Max pain per expiry is the strike that pays holders the least at settlement; it describes positioning, not a forecast.' }, 'deribit');
+  };
+
+  // Block trades grouped into their strategies, and large single trades, from Deribit's tape.
+  const blockTrades = async ({ underlying = 'BTC', hours = 24, min_notional_usd = 0, large_trade_usd = 250000, limit = 25 } = {}) => {
+    if (!deribit) throw new Error('Deribit is not configured for the desk');
+    const ul = underlyingOf(underlying), tape = await deribit.trades(coin(ul), { hours }), blocks = new Map(), large = [];
+    for (const t of tape.trades) {
+      const leg = { instrument: t.instrument_name, ...parseInstrument(t.instrument_name), direction: t.direction, amount: t.amount, price_usd: round(t.price * t.index_price, 2), iv: Number.isFinite(t.iv) ? round(t.iv / 100, 4) : null, iv_pct: Number.isFinite(t.iv) ? round(t.iv, 2) : null, premium_usd: round(t.amount * t.price * t.index_price, 2), notional_usd: round(t.amount * t.index_price, 0), time: Math.floor(t.timestamp / 1000) };
+      if (t.block_trade_id) { const b = blocks.get(t.block_trade_id) || { id: t.block_trade_id, combo: t.combo_id || null, strategy: comboName(t.combo_id) || (t.block_trade_leg_count > 1 ? 'multi-leg' : 'single option'), legs: [], time: leg.time }; b.legs.push(leg); b.time = Math.max(b.time, leg.time); blocks.set(t.block_trade_id, b); }
+      else if (leg.notional_usd >= large_trade_usd) large.push(leg);
+    }
+    const rows = [...blocks.values()].map(b => ({ ...b, notional_usd: round(b.legs.reduce((s, l) => s + l.notional_usd, 0), 0), premium_usd: round(b.legs.reduce((s, l) => s + (l.direction === 'buy' ? 1 : -1) * l.premium_usd, 0), 2) }))
+      .filter(b => b.notional_usd >= min_notional_usd).sort((a, b) => b.time - a.time);
+    const cap = Math.min(Math.max(1, limit), 60);
+    return head('options_block_trades', ul, { hours: round(Math.min(Math.max(hours, 0.1), 72), 2), complete: tape.complete, block_count: rows.length, block_notional_usd: round(rows.reduce((s, b) => s + b.notional_usd, 0), 0),
+      strategies: Object.entries(rows.reduce((a, b) => ((a[b.strategy] = (a[b.strategy] || 0) + 1), a), {})).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
+      blocks: rows.slice(0, cap), large_trades: large.sort((a, b) => b.notional_usd - a.notional_usd).slice(0, cap), large_trade_usd, presentation_hints: shown('block trade list and large trades'),
+      note: `Deribit trades over the last ${round(Math.min(Math.max(hours, 0.1), 72), 2)} hours${tape.complete ? '' : ' (the tape was cut at its page limit, so the oldest trades in the window are missing)'}. Legs carry the taker's direction as Deribit reports it; a block's premium is the taker's net, paid when positive and received when negative. Notional is contracts times the index. Strategy names come from Deribit's combo codes.` }, 'deribit');
+  };
+
+  // Deribit's DVOL index with IV rank and percentile over the window.
+  const dvolTool = async ({ underlying = 'BTC', days = 365 } = {}) => {
+    if (!deribit) throw new Error('Deribit is not configured for the desk');
+    const ul = underlyingOf(underlying), rows = await deribit.dvol(coin(ul), { days });
+    if (!rows.length) throw new Error('Deribit returned no DVOL history');
+    const closes = rows.map(r => r.close), cur = closes.at(-1), hi = Math.max(...closes), lo = Math.min(...closes);
+    return head('dvol_history', ul, { days: rows.length, rows, latest: cur, latest_time: rows.at(-1).time, high: hi, low: lo, iv_rank_pct: hi > lo ? round((cur - lo) / (hi - lo) * 100, 1) : null, iv_percentile_pct: round(closes.filter(c => c < cur).length / closes.length * 100, 1), presentation_hints: shown('DVOL history chart with IV rank'),
+      note: 'DVOL is Deribit\'s 30-day implied volatility index, in volatility points, daily closes. IV rank places today between the window\'s low (0) and high (100); IV percentile is the share of days that closed lower.' }, 'deribit');
+  };
+
   const legSchema = { type: 'object', additionalProperties: false, required: ['type'], properties: { type: { type: 'string', enum: ['call', 'put'] }, side: { type: 'string', enum: ['long', 'short'] },
     strike: { description: 'Strike in USD or "atm"; the nearest listed strike is used', anyOf: [{ type: 'number', minimum: 0 }, { type: 'string', enum: ['atm'] }] }, expiry: EXPIRY, days: DAYS, quantity: { type: 'number', minimum: 0.01, maximum: 1000 } } };
   const read = { readOnlyHint: true, openWorldHint: true };
   return [
-    { name: 'options_payoff', description: 'Payoff and P&L of a BTC or ETH options position on Thalex (one to six call or put legs: straddle, strangle, spread, risk reversal, butterfly): P&L at the first expiry and now, break-evens, max profit and loss, probability of profit and the combined greeks, from live marks and IVs.', inputSchema: object({ underlying: UNDERLYING, legs: { type: 'array', minItems: 1, maxItems: 6, items: legSchema } }, ['legs']), annotations: read, handler: payoff },
-    { name: 'option_chain', description: 'One expiry of the BTC or ETH options chain on Thalex: marks, IVs and greeks per strike for calls and puts, the volatility smile, the forward and the ATM IV.', inputSchema: object({ underlying: UNDERLYING, expiry: EXPIRY, days: DAYS }), annotations: read, handler: chainTool },
-    { name: 'vol_skew', description: 'BTC or ETH options volatility skew on Thalex: the 25-delta (or another delta) call and put IVs, risk reversal and butterfly at fixed tenors (7 to 180 days) and per listed expiry.', inputSchema: object({ underlying: UNDERLYING, delta: { type: 'number', minimum: 5, maximum: 45 } }), annotations: read, handler: skew },
-    { name: 'vol_term_structure', description: 'BTC or ETH implied volatility term structure on Thalex: ATM IV for each listed expiry, the forward volatility between expiries, and 7-day and 30-day realized volatility for comparison.', inputSchema: object({ underlying: UNDERLYING }), annotations: read, handler: term },
+    { name: 'options_payoff', description: 'Payoff and P&L of a BTC or ETH options position on Deribit or Thalex (one to six call or put legs: straddle, strangle, spread, risk reversal, butterfly): P&L at the first expiry and now, break-evens, max profit and loss, probability of profit and the combined greeks, from live marks and IVs.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, legs: { type: 'array', minItems: 1, maxItems: 6, items: legSchema } }, ['legs']), annotations: read, handler: payoff },
+    { name: 'option_chain', description: 'One expiry of the BTC or ETH options chain on Deribit or Thalex: marks, IVs and greeks per strike for calls and puts, the volatility smile, the forward and the ATM IV.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, expiry: EXPIRY, days: DAYS }), annotations: read, handler: chainTool },
+    { name: 'vol_skew', description: 'BTC or ETH options volatility skew on Deribit or Thalex: the 25-delta (or another delta) call and put IVs, risk reversal and butterfly at fixed tenors (7 to 180 days) and per listed expiry.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, delta: { type: 'number', minimum: 5, maximum: 45 } }), annotations: read, handler: skew },
+    { name: 'vol_term_structure', description: 'BTC or ETH implied volatility term structure on Deribit or Thalex: ATM IV for each listed expiry, the forward volatility between expiries, and 7-day and 30-day realized volatility for comparison.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE }), annotations: read, handler: term },
     { name: 'futures_basis', description: 'BTC or ETH futures basis curve on Thalex: each dated future\'s premium to the index, in USD, percent and annualized, beside the perpetual\'s premium and its last-24-hour funding annualized.', inputSchema: object({ underlying: UNDERLYING }), annotations: read, handler: basis },
+    { name: 'options_open_interest', description: 'BTC or ETH options open interest on Deribit: by strike for one expiry (calls and puts, with max pain and put/call ratios) or by expiry across the board; where positioning sits.', inputSchema: object({ underlying: UNDERLYING, expiry: EXPIRY, days: DAYS }), annotations: read, handler: openInterest },
+    { name: 'options_block_trades', description: 'BTC or ETH options block trades on Deribit over the last hours, grouped into strategies (spreads, ratios, butterflies, straddles) with legs, size, IV and premium, plus large single trades; options flow.', inputSchema: object({ underlying: UNDERLYING, hours: { type: 'number', minimum: 0.1, maximum: 72 }, min_notional_usd: { type: 'number', minimum: 0 }, large_trade_usd: { type: 'number', minimum: 10000 }, limit: { type: 'integer', minimum: 1, maximum: 60 } }), annotations: read, handler: blockTrades },
+    { name: 'dvol_history', description: 'Deribit DVOL, the BTC or ETH 30-day implied volatility index: daily history with IV rank and IV percentile over the window.', inputSchema: object({ underlying: UNDERLYING, days: { type: 'integer', minimum: 7, maximum: 1500 } }), annotations: read, handler: dvolTool },
     { name: 'thalex_funding', description: 'BTC or ETH perpetual funding history on Thalex over 1 to 90 days: the annualized rate per interval and the cumulative carry a long paid or received.', inputSchema: object({ underlying: UNDERLYING, days: { type: 'number', minimum: 1, maximum: 90 } }), annotations: read, handler: funding },
   ];
 }

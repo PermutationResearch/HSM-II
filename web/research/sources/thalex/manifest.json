@@ -9,17 +9,17 @@
     {
       "name": "options_payoff",
       "group": "options",
-      "label": "Pricing the options position on Thalex"
+      "label": "Pricing the options position"
     },
     {
       "name": "option_chain",
       "group": "options",
-      "label": "Reading the Thalex options chain"
+      "label": "Reading the options chain"
     },
     {
       "name": "vol_skew",
       "group": "options",
-      "label": "Measuring volatility skew on Thalex"
+      "label": "Measuring volatility skew"
     },
     {
       "name": "vol_term_structure",

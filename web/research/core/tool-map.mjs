@@ -19,7 +19,7 @@ const AUTHORED = Object.freeze([
     not: 'prediction-market odds (prediction) or lending rates (lending)', key: ['get_macro_board', 'get_hyperliquid_candles', 'compare_crypto_assets'], gate: 'none', returns: 'cards and cited figures',
     tools: ['compare_crypto_assets', 'research_free_crypto', 'compare_venue_prices'] },
   { id: 'options', title: 'Options, volatility and futures basis',
-    ask: 'BTC or ETH options on Thalex: payoff of a position, the chain and greeks, volatility skew and term structure, the futures basis curve, perpetual funding carry',
+    ask: 'BTC or ETH options (Deribit, or Thalex on request): payoff, chain and greeks, skew, term structure, open interest by strike and max pain, block trades, DVOL; Thalex futures basis and funding',
     not: 'perp flow or funding across venues (perps)', key: ['options_payoff', 'option_chain', 'vol_skew'], gate: 'BTC and ETH only', returns: 'option cards',
     tools: [] },
   { id: 'perps', title: 'Perpetuals flow',
