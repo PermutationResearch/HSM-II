@@ -1,0 +1,61 @@
+// The agent loop's latency rules (brief §14, 2026-11-08), through a real turn: source reads in one step run together and
+// each lands as soon as it is ready, the model still reads them in call order, a source past its deadline is reported
+// and the turn goes on, and a step that only picks tools (groups loaded, no tool run yet) uses the mechanical effort.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runAgentTurn } from '../core/local-research-agent.mjs';
+import { createSourceCalls } from '../latency/source-calls.mjs';
+
+const wait = (ms, value) => new Promise(resolve => setTimeout(() => resolve(value), ms));
+const tool = (name, ms, data) => ({ name, description: name, inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: () => wait(ms, data) });
+const slowSearch = ms => tool('search_polymarket', ms, { kind: 'polymarket', source: 'Polymarket Gamma', query: 'btc', events: [] });
+const fastFunding = tool('get_funding', 5, { kind: 'perp_funding', venue: 'hyperliquid', symbol: 'BTC', rate: 0.0001 });
+const twoReads = { tool_calls: [{ id: 'a', function: { name: 'search_polymarket', arguments: { query: 'btc' } } }, { id: 'b', function: { name: 'get_funding', arguments: { coin: 'BTC' } } }] };
+function sources(t, options = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'agent-latency-')); t.after(() => rmSync(home, { recursive: true, force: true }));
+  const calls = createSourceCalls({ home, tools: ['search_polymarket', 'get_funding'], ...options }); t.after(() => calls.close());
+  return calls;
+}
+async function turn({ tools, replies, sourceCalls, question = 'Is BTC funding rich, and what does Polymarket price?' }) {
+  const calls = [], events = [];
+  const answer = await runAgentTurn({ question, tools, sourceCalls, emit: e => events.push(e),
+    modelCall: async (input, options) => { calls.push({ input, effort: options.effort_tag }); return replies[Math.min(calls.length - 1, replies.length - 1)]; } });
+  return { answer, calls, events };
+}
+
+test('source reads in one step run together, land as each is ready, and reach the model in call order', async t => {
+  const started = Date.now();
+  const { calls, events } = await turn({ tools: [slowSearch(120), fastFunding], sourceCalls: sources(t), replies: [twoReads, { content: 'Funding is calm.', tool_calls: [] }] });
+  const landed = events.filter(e => e.type === 'tool_timing').map(e => e.data.name);
+  assert.deepEqual(landed, ['get_funding', 'search_polymarket'], 'the fast read shows first');
+  assert.ok(Date.now() - started < 240, 'the two reads overlap instead of adding up');
+  const read = calls[1].input.messages.filter(m => m.role === 'tool').map(m => m.tool_name);
+  assert.deepEqual(read, ['search_polymarket', 'get_funding'], 'the model reads results in the order it asked');
+});
+
+test('a source past its deadline is reported to the model and the turn goes on', async t => {
+  const { calls, answer } = await turn({ tools: [slowSearch(300), fastFunding], sourceCalls: sources(t, { deadlineMs: 40 }), replies: [twoReads, { content: 'Funding is calm; Polymarket did not answer.', tool_calls: [] }] });
+  const search = calls[1].input.messages.find(m => m.role === 'tool' && m.tool_name === 'search_polymarket');
+  assert.match(search.content, /search_polymarket timed out after 0\.04 s \(the per-source deadline\)/);
+  assert.match(answer, /Funding is calm/);
+});
+
+const load = { tool_calls: [{ id: 'l', function: { name: 'load_tools', arguments: { groups: ['perps', 'prediction'], why: 'w' } } }] };
+
+test('once groups are loaded and before a tool runs, a step uses the mechanical effort; synthesis keeps the standard one', async t => {
+  const open = await turn({ question: 'Look into this for me', tools: [slowSearch(5), fastFunding], sourceCalls: sources(t), replies: [load, twoReads, { content: 'Funding is calm.', tool_calls: [] }] });
+  assert.deepEqual(open.calls.map(c => c.effort), ['standard', 'mechanical', 'standard'], 'an open first step, which may answer outright, keeps its effort');
+  const routed = await turn({ tools: [slowSearch(5), fastFunding], sourceCalls: sources(t), replies: [twoReads, { content: 'Funding is calm.', tool_calls: [] }] });
+  assert.deepEqual(routed.calls.map(c => c.effort), ['mechanical', 'standard'], 'a playbook preloads groups, so its first step only picks tools');
+});
+
+test('a light step that answers without tools is asked again at the standard effort; a no-tool answer is one call', async t => {
+  const { calls, answer } = await turn({ question: 'Look into this for me', tools: [fastFunding], sourceCalls: sources(t), replies: [load, { content: 'Probably fine.', tool_calls: [] }, { content: 'A considered answer.', tool_calls: [] }] });
+  assert.deepEqual(calls.map(c => c.effort), ['standard', 'mechanical', 'standard']);
+  assert.equal(answer, 'A considered answer.');
+  const direct = await turn({ question: 'Explain what a perpetual future is', tools: [fastFunding], sourceCalls: sources(t), replies: [{ content: 'A perpetual future never expires.', tool_calls: [] }] });
+  assert.deepEqual(direct.calls.map(c => c.effort), ['standard'], 'a question answered without tools costs one call');
+});

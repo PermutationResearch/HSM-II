@@ -2,7 +2,7 @@
 // stale with its age while it refreshes. Fetch and the clock are faked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createKalshiRanking, polymarketTop } from '../sources/top-markets/top-markets.mjs';
+import { createKalshiRanking, createTopMarkets, polymarketTop } from '../sources/top-markets/top-markets.mjs';
 import { selectPlaybook } from '../core/playbooks.mjs';
 
 const json = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
@@ -67,4 +67,41 @@ test('Kalshi: a fresh ranking is reused; a stale one is served with its age whil
 test('a "top markets" question uses the prediction-market playbook', () => {
   assert.equal(selectPlaybook('difference between top 10 market on polymarket vs kalshi')?.id, 'polymarket_odds');
   assert.equal(selectPlaybook('What are the most traded markets right now?')?.id, 'polymarket_odds');
+});
+
+// Neither venue holds up the other (brief §14): a venue past its deadline is named in `partial` and its read keeps
+// going; Polymarket's list is reused for two minutes and served stale, with its age, while a fresh one loads.
+function topFixture({ kalshiTop, polymarketDelay = 0, venueDeadlineMs = 40 } = {}) {
+  let clock = 1_800_000_000_000, polymarketCalls = 0, fail = false;
+  const fetchImpl = async () => { polymarketCalls++; if (fail) return json({}, 503); await new Promise(r => setTimeout(r, polymarketDelay)); return json([{ title: `Event ${polymarketCalls}`, volume24hr: 10, markets: [] }]); };
+  const kalshiRanking = { top: kalshiTop || (async () => ({ venue: 'kalshi', events: [] })) };
+  const top = createTopMarkets({ fetchImpl, now: () => clock, kalshiRanking, venueDeadlineMs });
+  return { top, calls: () => polymarketCalls, advance: ms => { clock += ms; }, failPolymarket: () => { fail = true; } };
+}
+
+test('a venue past its deadline is left out and named, and the other venue is answered at once', async () => {
+  let kalshiDone = false;
+  const { top } = topFixture({ kalshiTop: () => new Promise(r => setTimeout(() => { kalshiDone = true; r({ venue: 'kalshi', events: [] }); }, 200)) });
+  const started = Date.now(), out = await top({ venue: 'both', limit: 1 });
+  assert.ok(Date.now() - started < 150, 'the slow venue does not hold the answer');
+  assert.equal(out.polymarket.events[0].title, 'Event 1');assert.equal(out.kalshi, null);
+  assert.deepEqual(out.partial.map(p => p.venue), ['kalshi']);assert.match(out.partial[0].reason, /Kalshi did not answer within 0.04 s; its list is still loading/);
+  await new Promise(r => setTimeout(r, 220));assert.equal(kalshiDone, true, 'the slow read is not cancelled, so its cache warms');
+});
+
+test('Polymarket\'s list is reused for two minutes, then served stale with its age while a fresh one loads', async () => {
+  const f = topFixture();
+  await f.top({ venue: 'polymarket', limit: 1 });f.advance(60_000);
+  const reused = await f.top({ venue: 'polymarket', limit: 1 });
+  assert.equal(f.calls(), 1, 'no second request inside two minutes');assert.equal(reused.polymarket.age_seconds, 60);
+  f.advance(120_000);const stale = await f.top({ venue: 'polymarket', limit: 1 });
+  assert.equal(stale.polymarket.events[0].title, 'Event 1', 'the stale list answers at once');assert.equal(stale.polymarket.age_seconds, 180);
+  await new Promise(r => setTimeout(r, 5));assert.equal(f.calls(), 2, 'a refresh started behind it');
+  assert.equal((await f.top({ venue: 'polymarket', limit: 1 })).polymarket.events[0].title, 'Event 2');
+});
+
+test('the request fails only when every venue asked for fails', async () => {
+  const f = topFixture({ kalshiTop: async () => { throw new Error('Kalshi returned HTTP 503'); } });f.failPolymarket();
+  await assert.rejects(f.top({ venue: 'both', limit: 1 }), /Polymarket events returned HTTP 503; Kalshi returned HTTP 503/);
+  await assert.rejects(f.top({ venue: 'kalshi', limit: 1 }), /Kalshi returned HTTP 503/);
 });

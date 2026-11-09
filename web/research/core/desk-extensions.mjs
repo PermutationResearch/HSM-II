@@ -52,7 +52,7 @@ const DESK_READS = new Set(['get_series', 'series_status', 'quality_check', 'ser
 const BASE_INTERVALS = [[1440, '1d'], [240, '4h'], [60, '1h'], [15, '15m'], [5, '5m'], [1, '1m']];
 const binanceOf = asset => { try { return binanceSymbol(String(asset ?? '').replace(/-USDC?$/i, '')); } catch { return null; } };
 
-export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now(), extensions = {} }) {
+export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now(), extensions = {}, hedgeRead = null }) {
   const r = { fetchImpl, now };
   const coinbase = createCoinbase(r), binance = createBinance(r), ecb = createFrankfurter(r), fred = createFred(r), yahoo = createYahooChart(r), hyperliquid = createHyperliquidCandles(r);
   const hlPerps = createHyperliquidPerps(r), backpack = createBackpackPerps(r), okx = createOkxLiquidations(r), kalshi = createKalshi(r), marketData = createMarketData(), aave = createAave(r), morpho = createMorpho(r), gamma = createPolymarketGamma(r);
@@ -60,7 +60,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
 
   const jobs = createJobRunner({ home, now });
   const evidence = createEvidenceStore({ home, now });
-  const series = createSeriesDesk({ home, jobs, now, fredIds: Object.keys(FRED_NAMES),
+  const series = createSeriesDesk({ home, jobs, now, hedgeRead, fredIds: Object.keys(FRED_NAMES),
     readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a) } });
   const research = createSeriesResearch({ load: a => series.load(a), db: series.db, now });
 

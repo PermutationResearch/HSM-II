@@ -67,6 +67,15 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   digest and uses `zoom_evidence`; never answer "narrow the request". A new bulky payload kind gets an envelope and a
   case in `tests/output-shaping.test.mjs` (budget, handle, zoom back). run_code inner calls stay tapped (progress and
   handle).
+- **The slowest source never holds the turn** (brief §14, 2026-11-08). Source reads in one step run together and each
+  card shows as it lands; the model still reads results in call order. With the host's `latency/source-calls.mjs`, a
+  source read gets 8 s or 1.5 times its measured p95 (never over 20 s); past it the turn continues, says what is
+  missing, and the read keeps warming its cache. A transport failure skips that source for 30 s, doubling to 5 minutes;
+  an input error never does. Where two sources answer the same read (Coinbase and Binance spot), the second races the
+  first after the first's p95, never after it fails, and the winner is labeled. A multi-venue tool gives each venue a
+  deadline and names the one left out (`top_prediction_markets` `partial`). Steps before any tool has run use the
+  mechanical effort; synthesis keeps the loader's. No serial fallback cascades. Checks:
+  `node --test web/research/tests/source-calls.test.mjs web/research/tests/top-markets.test.mjs web/research/tests/agent-latency.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
   `node web/market-desk/scripts/research/routing-eval.mjs <provider>` before and after. Fix a confusion pair where it
   arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its

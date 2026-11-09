@@ -12,6 +12,7 @@ import { createFred } from '../sources/fred/fred.mjs';
 import { createFrankfurter, fxPair } from '../sources/frankfurter/frankfurter.mjs';
 import { createYahooChart } from '../sources/yahoo-chart/yahoo-chart.mjs';
 import { createBinance } from '../sources/binance/binance.mjs';
+import { createSourceCalls } from '../latency/source-calls.mjs';
 
 const NOW = Date.UTC(2026, 10, 8, 12), DAY = 86400;
 const ok = body => ({ ok: true, status: 200, json: async () => body, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
@@ -116,4 +117,21 @@ test('jobs: a cancelled job reads cancelled, and a job left running when the pro
   reopened = createJobRunner({ home });
   assert.equal(reopened.get(endless.id).status, 'interrupted');
   assert.equal(reopened.get(started.id).status, 'cancelled', 'a finished job keeps its status');
+});
+
+test('crypto spot is hedged: a slow Coinbase is raced by Binance after its p95, and the Binance series says so', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'series-hedge-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const sourceCalls = createSourceCalls({ home, tools: [], hedgeFloorMs: 20 });
+  const rows = [{ time: 1_800_000_000, close: 75000 }, { time: 1_800_086_400, close: 76000 }];
+  const coinbase = () => new Promise(resolve => setTimeout(() => resolve({ symbol: 'BTC-USD', source: 'Coinbase', rows }), 300));
+  const binance = async ({ symbol }) => { assert.equal(symbol, 'BTC'); return { symbol: 'BTCUSDT', source: 'Binance spot public klines', note: 'Binance note.', rows }; };
+  const jobs = createJobRunner({ home, now: () => NOW }), desk = createSeriesDesk({ home, jobs, now: () => NOW, readers: { coinbase, binance }, hedgeRead: sourceCalls.hedgeRead });
+  t.after(() => { desk.close(); jobs.close(); sourceCalls.close(); });
+  const started = Date.now(), out = await desk.getSeries({ asset: 'BTC', kind: 'crypto' });
+  assert.ok(Date.now() - started < 200, 'the answer does not wait for Coinbase');
+  assert.equal(out.venue, 'binance');assert.equal(out.series_id, 'crypto:binance:BTCUSDT:1d');
+  assert.match(out.note, /Coinbase had not answered in time, so this is Binance's BTCUSDT series, quoted in USDT, not USD\. Binance note\./);
+  const pair = await desk.getSeries({ asset: 'ETH-BTC', kind: 'crypto' }).catch(e => e);
+  assert.ok(!(pair instanceof Error) && pair.venue === 'coinbase', 'a pair that Binance would quote differently is not hedged');
 });

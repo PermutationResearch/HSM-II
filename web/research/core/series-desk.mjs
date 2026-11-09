@@ -50,7 +50,7 @@ export function qualityReport(rows, { kind = 'crypto', now = Date.now() } = {}) 
   return out;
 }
 
-export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () => Date.now() }) {
+export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () => Date.now(), hedgeRead = null }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'series.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -58,6 +58,13 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
       rows INTEGER NOT NULL DEFAULT 0, first_time INTEGER, last_time INTEGER, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS series_rows (series_id TEXT NOT NULL, time INTEGER NOT NULL, open REAL, high REAL, low REAL, close REAL NOT NULL, volume REAL, PRIMARY KEY (series_id, time)) WITHOUT ROWID;`);
 
+  // Crypto spot comes from Coinbase. With the host's hedge (brief §14), Binance races it once Coinbase runs past its p95
+  // and the first good answer wins; a Binance series says so, since it is quoted in USDT, not USD.
+  const cryptoSeries = async (a, interval, days) => {
+    const coinbase = () => readers.coinbase({ product: a, interval, days }).then(r => ({ r, src: 'coinbase' })), base = /^([A-Z0-9]{2,10})(?:-USD)?$/i.exec(a)?.[1];
+    if (!hedgeRead || !base || !readers.binance) return coinbase();
+    return (await hedgeRead('series:coinbase', coinbase, () => readers.binance({ symbol: base, interval, days }).then(r => ({ r: { ...r, note: `Coinbase had not answered in time, so this is Binance's ${base.toUpperCase()}USDT series, quoted in USDT, not USD.${r.note ? ` ${r.note}` : ''}` }, src: 'binance' })))).value;
+  };
   // One live read, normalized: {kind, source, symbol, interval, rows:[{time, open, high, low, close, volume}]}.
   async function fetchSeries({ asset, kind, interval = '1d', days = 365, source }) {
     const k = kind || guessKind(asset, fredIds), a = String(asset ?? '').trim();
@@ -65,7 +72,7 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     if (!a) throw new Error('asset is required');
     let r, src;
     if (k === 'crypto' && source === 'binance') { r = await readers.binance({ symbol: a, interval, days }); src = 'binance'; }
-    else if (k === 'crypto') { r = await readers.coinbase({ product: a, interval, days }); src = 'coinbase'; }
+    else if (k === 'crypto') ({ r, src } = await cryptoSeries(a, interval, days));
     else if (k === 'perp') { r = await readers.hyperliquid({ coin: a, interval, days }); src = 'hyperliquid'; }
     else if (k === 'fx') { r = await readers.ecb({ pair: a, days }); src = 'ecb'; }
     else if (k === 'rate') { r = await readers.fred({ id: a, days }); src = 'fred'; }

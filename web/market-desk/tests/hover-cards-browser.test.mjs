@@ -11,7 +11,7 @@ const html=await readFile(new URL('../../research/ui/local-workspace.html',impor
 const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8');
 const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const now=Math.floor(Date.now()/1000);
-const top={kind:'prediction_top',observed_at:now-180,note:'Fixture.',polymarket:{venue:'polymarket',unit:'USD traded in 24 h',events:[
+const top={kind:'prediction_top',observed_at:now-180,note:'Fixture.',partial:[{venue:'kalshi',reason:'Kalshi did not answer within 8 s; its list is still loading, so ask again shortly'}],polymarket:{venue:'polymarket',unit:'USD traded in 24 h',events:[
   {rank:1,title:'Bitcoin price on Nov 13',end_date:'2026-11-13T22:00:00Z',volume_24h:1830000,lead:{question:'BTC above $76,000 on Nov 13?',outcome:'Yes',price:0.495,token_id:'111'}},
   {rank:2,title:'Fed decision in December',volume_24h:410000,lead:{question:'Fed cuts rates in December 2026?',outcome:'Yes',price:0.31,token_id:'999'}}]}};
 const series={kind:'price_series',symbol:'NVDA',name:'NVIDIA',venue:'yahoo',source:'Yahoo chart',observed_at:now-60,summary:{change_pct:2.31,points:4},rows:[{time:now-3*86400,close:178},{time:now-2*86400,close:181},{time:now-86400,close:183},{time:now,close:186.42}]};
@@ -40,6 +40,7 @@ try{
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.getByLabel('Research question').fill('Hottest markets?');await page.getByRole('button',{name:'Send'}).click();
     const answer=page.locator('.answer').last();await answer.getByText('trades near even odds',{exact:false}).waitFor();
+    assert.equal(await page.locator('.partial-venue').innerText(),'Kalshi left out: Kalshi did not answer within 8 s; its list is still loading, so ask again shortly','the card names the venue left out');
     const card=page.locator('#research-hover-card'),cardText=async()=>(await card.innerText()).replace(/\s+/g,' ');
     const inView=async()=>{const r=await card.boundingBox();return r.x>=0&&r.y>=0&&r.x+r.width<=width+0.5&&r.y+r.height<=900+0.5};
 

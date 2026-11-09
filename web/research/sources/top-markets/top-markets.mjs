@@ -72,11 +72,28 @@ export function createKalshiRanking({ fetchImpl = fetch, now = () => Date.now(),
   return { top, warm: () => refresh().catch(() => {}) };
 }
 
-export function createTopMarkets({ fetchImpl = fetch, now = () => Date.now(), kalshiRanking = createKalshiRanking({ fetchImpl, now }) } = {}) {
+// Neither venue holds up the other (brief §14, 2026-11-08). Each list gets venueDeadlineMs; a venue that has not answered
+// by then is left out and named in `partial` with the reason, while its read carries on and warms its cache for the next
+// request. Polymarket's list is reused for two minutes and served up to 15 minutes old, with its age, while a fresh one
+// loads; Kalshi's ranking has its own background scan above.
+export function createTopMarkets({ fetchImpl = fetch, now = () => Date.now(), kalshiRanking = createKalshiRanking({ fetchImpl, now }), venueDeadlineMs = 8_000, polymarketFreshMs = 120_000, polymarketStaleMs = 15 * 60_000 } = {}) {
+  const lists = new Map();
+  function polymarket(limit) {
+    const c = lists.get(limit), age = c ? now() - c.at : Infinity, aged = () => ({ ...c.value, age_seconds: Math.round(age / 1000) });
+    if (age <= polymarketFreshMs) return Promise.resolve(aged());
+    const load = c?.loading ?? polymarketTop({ limit, fetchImpl, now }).then(value => { lists.set(limit, { at: now(), value }); return value; }).finally(() => { if (lists.get(limit)?.loading === load) delete lists.get(limit).loading; });
+    if (c) { c.loading = load; if (age <= polymarketStaleMs) { load.catch(() => {}); return Promise.resolve(aged()); } }
+    return load;
+  }
+  const within = (promise, name) => { let timer; return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${name} did not answer within ${venueDeadlineMs / 1000} s; its list is still loading, so ask again shortly`)), venueDeadlineMs); timer.unref?.(); })]).finally(() => clearTimeout(timer)); };
   return async function topMarkets({ venue = 'both', limit = 10 } = {}) {
     if (!['both', 'polymarket', 'kalshi'].includes(venue)) throw new Error('venue must be both, polymarket or kalshi');
-    const [polymarket, kalshi] = await Promise.all([venue === 'kalshi' ? null : polymarketTop({ limit, fetchImpl, now }), venue === 'polymarket' ? null : kalshiRanking.top({ limit })]);
-    return { kind: 'prediction_top', observed_at: Math.floor(now() / 1000), polymarket, kalshi,
+    const asked = venue === 'both' ? ['polymarket', 'kalshi'] : [venue];
+    const settled = await Promise.allSettled(asked.map(v => (v === 'polymarket' ? within(polymarket(limit), 'Polymarket') : within(kalshiRanking.top({ limit }), 'Kalshi'))));
+    const byVenue = Object.fromEntries(asked.map((v, i) => [v, settled[i].status === 'fulfilled' ? settled[i].value : null]));
+    const partial = asked.flatMap((v, i) => (settled[i].status === 'rejected' ? [{ venue: v, reason: String(settled[i].reason?.message ?? settled[i].reason).slice(0, 200) }] : []));
+    if (partial.length === asked.length) throw new Error(partial.map(p => p.reason).join('; '));
+    return { kind: 'prediction_top', observed_at: Math.floor(now() / 1000), polymarket: byVenue.polymarket ?? null, kalshi: byVenue.kalshi ?? null, ...(partial.length ? { partial } : {}),
       note: 'Each list ranks events by 24-hour volume within its own venue: Polymarket in USD, Kalshi in contracts (each pays $1 if Yes). Kalshi\'s ranking comes from a scan of its open markets, refreshed at most every 15 minutes; its age is shown. Prices are indicative, not calibrated probabilities.' };
   };
 }

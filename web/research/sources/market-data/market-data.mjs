@@ -1,9 +1,11 @@
 // Read-only public market data, never signed orders or private accounts.
-const MAX_BYTES=2_000_000, TTL=15_000;
+// Reuse before refetch (brief §14): Polymarket's market metadata (Gamma) for two minutes and its hourly price history for
+// five; books and everything else for 15 s. A reused answer keeps the observed_at of the read that fetched it.
+const MAX_BYTES=2_000_000, TTL=15_000, ttlFor=key=>key.startsWith('https://gamma-api.polymarket.com/')?120_000:key.startsWith('https://clob.polymarket.com/prices-history')?300_000:TTL;
 export function createMarketData({fetchImpl=fetch,now=()=>Date.now()}={}) {
   const cache=new Map(),inflight=new Map();
   async function get(url,{fresh=false}={}) {
-    const key=String(url),old=cache.get(key);if(!fresh&&old&&now()-old.at<TTL)return old.value;
+    const key=String(url),old=cache.get(key);if(!fresh&&old&&now()-old.at<ttlFor(key))return old.value;
     if(!fresh&&inflight.has(key))return inflight.get(key);
     const pending=(async()=>{
       const response=await fetchImpl(key,{headers:{accept:'application/json'},signal:AbortSignal.timeout(8000)});

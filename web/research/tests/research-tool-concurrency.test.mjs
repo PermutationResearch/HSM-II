@@ -6,7 +6,7 @@ import {mkdtempSync,writeFileSync,chmodSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 
-test('independent reads overlap and exclusive calls wait while evidence stays ordered',async()=>{
+test('independent reads overlap, each card shows as it lands, and exclusive calls wait',async()=>{
  const started=[],finished=[],events=[];let release;
  const gate=new Promise(resolve=>{release=resolve});
  const read=name=>({name,description:'Fixture',inputSchema:{type:'object',properties:{},additionalProperties:false},handler:async()=>{started.push(name);if(started.length===2)release();await Promise.race([gate,new Promise((_,reject)=>setTimeout(()=>reject(Error('reads did not overlap')),500))]);if(name==='search_polymarket')await new Promise(resolve=>setTimeout(resolve,10));finished.push(name);return name==='search_polymarket'?{kind:'polymarket',events:[],source:name}:{source:name}}});
@@ -14,7 +14,9 @@ test('independent reads overlap and exclusive calls wait while evidence stays or
  let turn=0;await runAgentTurn({question:'Inspect markets',tools:[read('search_polymarket'),read('get_macro_board'),exclusive],emit:e=>events.push(e),modelCall:async()=>turn++?{content:'Here is the evidence.'}:{tool_calls:['search_polymarket','get_macro_board','research_tool_latency'].map(name=>({function:{name,arguments:{}}}))}});
  assert.deepEqual(started,['search_polymarket','get_macro_board','exclusive']);
  assert.deepEqual(finished,['get_macro_board','search_polymarket'],'second request finishes first');
- assert.deepEqual(events.filter(e=>['market','macro','latency'].includes(e.type)).map(e=>e.type),['market','macro','latency']);
+ // Brief §14 (2026-11-08) reversed the old call-order rule: a card shows when its data lands, so the faster read
+ // shows first. The model still reads results in call order (tests/agent-latency.test.mjs).
+ assert.deepEqual(events.filter(e=>['market','macro','latency'].includes(e.type)).map(e=>e.type),['macro','market','latency']);
 });
 
 test('unclassified or duplicate tools remain sequential',async()=>{

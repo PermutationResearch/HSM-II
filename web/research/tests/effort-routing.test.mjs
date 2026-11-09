@@ -30,7 +30,9 @@ test('an unknown tag leaves the level where it was', async () => {
   const script = [load(['perps'], 'turbo'), call('get_funding'), { content: 'Done.' }];
   let step = 0;
   await runAgentTurn({ question: 'Explain the market mood today', tools: [tool('get_funding')], emit: () => {}, modelCall: async (input, options) => { efforts.push(options.effort); return script[step++]; } });
-  assert.deepEqual(efforts, ['medium', 'medium', 'medium']);
+  // The middle step runs after groups are loaded and before any tool: it only picks a tool, so it runs light (brief §14,
+  // 2026-11-08). The unknown tag still changes nothing: synthesis stays standard.
+  assert.deepEqual(efforts, ['medium', 'low', 'medium']);
 });
 
 test('Codex gets model_reasoning_effort and Claude gets --effort; no flag without a level', async t => {

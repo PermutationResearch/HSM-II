@@ -1,3 +1,4 @@
+// Moved from core/ on 2026-11-08 to sit with the source deadlines; the host imports it from here.
 // Measurements are process-local and contain only tool names and durations.
 export function summarizeToolLatency(samples,threshold){
  const values=samples.map(x=>x.duration_ms).filter(x=>Number.isFinite(x)&&x>=0).sort((a,b)=>a-b);
