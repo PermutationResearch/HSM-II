@@ -41,6 +41,13 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   A visual's colors go through the theme tokens: write `var(--vt-<role>,<today's color>)` (roles bg, fg, muted, grid,
   accent, on-accent, up, down, series2, series3). Tools → Visual theme sets them from Pinechart's palettes; unset (Desk),
   every rule keeps its own color. Check: `node web/market-desk/tests/visual-theme-browser.test.mjs`.
+  Every renderer is in the catalog (`ui/renderer-catalog.mjs`, 2026-11-08): kind, purpose, the payload fields it reads
+  (required and optional), one example and its `--vt-*` tokens. Look one up before composing a card, visual or dashboard:
+  `node web/research/ui/catalog.mjs list|show <kind>`, or the read-only `ui_catalog` tool. The file is generated; never
+  edit it. Fields and tokens are measured by rendering each example in a browser; only the purpose and example are
+  written, in `ui/renderer-docs.mjs` (a visual kind may take its gallery demo). A new renderer or visual kind needs an
+  entry there, then `node web/market-desk/scripts/research/build-renderer-catalog.mjs`. Checks:
+  `node --test web/research/tests/renderer-catalog.test.mjs`, `node --test web/market-desk/tests/renderer-catalog-browser.test.mjs`.
   Obel Mono (`ui/fonts/`, with its OFL.txt) sets only what reads like a terminal: tool-call rows, steps, code and
   receipts, with ss01 masking keys on screen. Visuals and prose keep the system font. The host serves fonts from its own
   origin, since its CSP loads nothing else. Check: `node web/market-desk/tests/obel-mono-workspace-browser.test.mjs`.

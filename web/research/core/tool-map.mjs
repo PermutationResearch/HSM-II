@@ -85,7 +85,7 @@ const AUTHORED = Object.freeze([
   { id: 'present', title: 'Cards, visuals and scenarios',
     ask: 'saving or editing a research card or dashboard, a chart of tool results, a PDF report, a hypothetical scenario',
     not: 'reading data (load the data group too)', key: ['create_card', 'update_card', 'visualize_data'], gate: 'visuals show only figures a tool returned', returns: 'cards, visuals, reports',
-    tools: ['create_card', 'update_card', 'list_cards', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'visualize_data', 'html_render', 'create_pdf_report', 'draft_scenario', 'present_evidence_visual'] },
+    tools: ['create_card', 'update_card', 'list_cards', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'visualize_data', 'html_render', 'create_pdf_report', 'draft_scenario', 'present_evidence_visual', 'ui_catalog'] },
 ]);
 
 const fromSources = id => SOURCE_MANIFESTS.flatMap(m => m.tools.filter(t => t.group === id).map(t => t.name));
