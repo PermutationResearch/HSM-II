@@ -14,6 +14,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
+import { SOURCE_MANIFESTS } from '../sources/index.mjs';
 
 export const DEADLINE_MS = 8_000, MAX_DEADLINE_MS = 20_000, BREAKER_MS = 30_000, MAX_BREAKER_MS = 300_000;
 const TRANSPORT = /HTTP (5\d\d|429)|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|network/i;
@@ -34,7 +35,10 @@ export function hedge(primary, fallback, { delayMs = 2_000 } = {}) {
   });
 }
 
-export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 200, deadlineMs = DEADLINE_MS, maxDeadlineMs = MAX_DEADLINE_MS, breakerMs = BREAKER_MS, hedgeFloorMs = 2_000 }) {
+// A manifest can give a tool a longer floor (deadline_s): a chain scan's first read cannot finish in 8 s, and with no
+// history yet the adaptive deadline never grew (TSLA holders timed out twice, 2026-11-09).
+const MANIFEST_FLOORS = Object.fromEntries(SOURCE_MANIFESTS.flatMap(m => m.tools.filter(t => Number.isFinite(t.deadline_s)).map(t => [t.name, t.deadline_s * 1000])));
+export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 200, deadlineMs = DEADLINE_MS, maxDeadlineMs = MAX_DEADLINE_MS, breakerMs = BREAKER_MS, hedgeFloorMs = 2_000, floors = MANIFEST_FLOORS }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'source-latency.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -47,7 +51,7 @@ export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 
   /** A source is a tool, and its venue when the tool reads several (get_trades on Hyperliquid and on Backpack). */
   const keyOf = (name, args) => (typeof args?.venue === 'string' && /^[a-z0-9_-]{1,32}$/i.test(args.venue) ? `${name}:${args.venue.toLowerCase()}` : name);
   const p95 = key => { const values = recent.all(key, keep).map(r => r.ms); return values.length >= 5 ? percentile(values, 0.95) : null; };
-  const deadline = key => { const p = p95(key); return Math.min(maxDeadlineMs, Math.max(deadlineMs, p === null ? 0 : Math.round(p * 1.5))); };
+  const deadline = key => { const p = p95(key), floor = floors[String(key).split(':')[0]] ?? deadlineMs; return Math.min(maxDeadlineMs, Math.max(floor, p === null ? 0 : Math.round(p * 1.5))); };
   const hedgeDelay = key => Math.max(hedgeFloorMs, p95(key) ?? 0);
   function record(key, ms, ok) { insert.run(key, now(), Math.round(ms), ok ? 1 : 0); trim.run(key, key, keep - 1); }
   function blocked(key) { const b = breakers.get(key); return b && b.until > now() ? b : null; }

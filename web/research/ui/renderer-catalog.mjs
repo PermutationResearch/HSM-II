@@ -237,6 +237,56 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "chain_tvl",
+   "family": "card",
+   "purpose": "A chain's daily total value locked from DefiLlama.",
+   "renderer": "chainTvlCard",
+   "fields": {
+    "required": [
+     "kind",
+     "chain",
+     "rows[].time"
+    ],
+    "optional": [
+     "note",
+     "rows",
+     "rows[].tvl_usd",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-on-accent",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "chain_tvl",
+    "chain": "Ethereum",
+    "source": "DefiLlama",
+    "rows": [
+     {
+      "time": 1794009600,
+      "tvl_usd": 61200000000
+     },
+     {
+      "time": 1794096000,
+      "tvl_usd": 60800000000
+     },
+     {
+      "time": 1794182400,
+      "tvl_usd": 61900000000
+     }
+    ],
+    "note": "Illustrative TVL."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "code_run",
    "family": "card",
    "purpose": "The outcome of an analysis code run: tool calls it made, its returned result and any log lines.",
@@ -294,6 +344,67 @@ export const RENDERER_CATALOG = {
      "fetched 24 funding rows"
     ],
     "note": "Code ran in a sandbox with read-only tool access."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "coinmetrics",
+   "family": "card",
+   "purpose": "Coin Metrics community series for one asset, one chart per metric (up to three).",
+   "renderer": "coinmetricsCard",
+   "fields": {
+    "required": [
+     "kind",
+     "rows[].time"
+    ],
+    "optional": [
+     "asset",
+     "metrics",
+     "note",
+     "rows",
+     "rows[].values",
+     "rows[].values.AdrActCnt",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-on-accent",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "coinmetrics",
+    "asset": "btc",
+    "source": "Coin Metrics Community API",
+    "metrics": [
+     "AdrActCnt"
+    ],
+    "rows": [
+     {
+      "time": "2026-11-06T00:00:00.000000000Z",
+      "values": {
+       "AdrActCnt": 612000
+      }
+     },
+     {
+      "time": "2026-11-07T00:00:00.000000000Z",
+      "values": {
+       "AdrActCnt": 598000
+      }
+     },
+     {
+      "time": "2026-11-08T00:00:00.000000000Z",
+      "values": {
+       "AdrActCnt": 619400
+      }
+     }
+    ],
+    "note": "Illustrative series."
    },
    "example_from": "renderer-docs"
   },

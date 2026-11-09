@@ -414,12 +414,14 @@ export const SOURCE_MANIFESTS = Object.freeze([
    {
     "name": "chain_transfers",
     "group": "onchain",
-    "label": "Reading token transfers"
+    "label": "Reading token transfers",
+    "deadline_s": 20
    },
    {
     "name": "token_holders",
     "group": "onchain",
-    "label": "Finding the largest holders"
+    "label": "Finding the largest holders",
+    "deadline_s": 20
    }
   ],
   "feeds": [],

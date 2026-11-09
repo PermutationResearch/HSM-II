@@ -13,6 +13,9 @@ const DAYS = { type: 'number', minimum: 0, maximum: 400, description: 'Target da
 const SOURCE = 'Thalex public market data';
 const coin = u => u.replace(/USD$/, '');
 const round = (v, d = 6) => (Number.isFinite(v) ? +v.toFixed(d) : null);
+const pct = v => (Number.isFinite(v) ? +(v * 100).toFixed(2) : null);
+// Every tool result names its card so the model cites it instead of redrawing it (chat test, 2026-11-09).
+const shown = what => ({ already_displayed: what, note: 'The card is on screen; cite its figures (the *_pct fields are percent) instead of drawing it again.' });
 const median = a => { const s = a.filter(Number.isFinite).sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
 
 /** The listed options of one underlying, grouped by expiry, with each expiry's forward from the snapshot. */
@@ -136,17 +139,17 @@ export function thalexTools(thalex, { now = () => Date.now() } = {}) {
     const chain = await chainOf(ul, wanted), resolved = legs.map(l => resolveLeg(chain, l)), spot = chain[0].index;
     const a = payoffAnalysis(resolved, spot), net = resolved.reduce((s, l) => s + l.sign * l.qty * l.mark, 0);
     return head('options_payoff', ul, { index: round(spot, 2), first_expiry: resolved.reduce((a2, l) => (l.T < a2.T ? l : a2)).expiry,
-      legs: resolved.map(l => ({ instrument: l.name, type: l.type, strike: l.strike, ...(l.requested_strike ? { requested_strike: l.requested_strike } : {}), expiry: l.expiry, side: l.side, quantity: l.qty, mark: round(l.mark, 2), iv: round(l.iv, 4), delta: round(black(l.type, l.forward, l.strike, l.T, l.iv).delta, 4) })),
-      net_premium: round(net, 2), net_label: net >= 0 ? 'debit' : 'credit', ...a,
+      legs: resolved.map(l => ({ instrument: l.name, type: l.type, strike: l.strike, ...(l.requested_strike ? { requested_strike: l.requested_strike } : {}), expiry: l.expiry, side: l.side, quantity: l.qty, mark: round(l.mark, 2), iv: round(l.iv, 4), iv_pct: pct(l.iv), delta: round(black(l.type, l.forward, l.strike, l.T, l.iv).delta, 4) })),
+      net_premium: round(net, 2), net_label: net >= 0 ? 'debit' : 'credit', ...a, probability_of_profit_pct: pct(a.probability_of_profit), presentation_hints: shown('options payoff card: P&L curves, break-evens, limits, greeks and legs'),
       note: 'P&L in USD per the quantities shown, from Thalex marks; curves price each leg with Black-76 at its own IV held fixed, so they show time decay, not a volatility change. The range covers three standard deviations to the first expiry; profit and loss beyond it are flagged unbounded when the curve keeps rising or falling. Probability of profit is lognormal at the average leg IV, not a forecast.' });
   };
 
   const chainTool = async ({ underlying = 'BTC', expiry, days } = {}) => {
     const ul = underlyingOf(underlying), chain = await chainOf(ul), e = pickExpiry(chain, { expiry, days });
     const strikes = [...new Set(e.options.map(o => o.strike))].sort((a, b) => a - b);
-    const side = (o) => { if (!o) return null; const g = black(o.type, e.forward, o.strike, e.T, o.iv); return { mark: round(o.mark, 2), iv: round(o.iv, 4), delta: round(g.delta, 4), gamma: round(g.gamma, 8), theta: round(g.theta, 2), vega: round(g.vega, 2), bid: o.bid, ask: o.ask }; };
+    const side = (o) => { if (!o) return null; const g = black(o.type, e.forward, o.strike, e.T, o.iv); return { mark: round(o.mark, 2), iv: round(o.iv, 4), iv_pct: pct(o.iv), delta: round(g.delta, 4), gamma: round(g.gamma, 8), theta: round(g.theta, 2), vega: round(g.vega, 2), bid: o.bid, ask: o.ask }; };
     const rows = strikes.map(k => ({ strike: k, call: side(e.options.find(o => o.strike === k && o.type === 'call')), put: side(e.options.find(o => o.strike === k && o.type === 'put')) }));
-    return head('option_chain', ul, { expiry: e.expiry, days: round(e.T * 365.25, 2), forward: round(e.forward, 2), index: round(e.index, 2), atm_iv: round(atmIv(e), 4), expiries: chain.map(x => x.expiry), rows,
+    return head('option_chain', ul, { expiry: e.expiry, days: round(e.T * 365.25, 2), forward: round(e.forward, 2), index: round(e.index, 2), atm_iv: round(atmIv(e), 4), atm_iv_pct: pct(atmIv(e)), expiries: chain.map(x => x.expiry), rows, presentation_hints: shown('options chain card with the volatility smile'),
       note: 'Marks and IVs from Thalex; greeks are Black-76 on the expiry forward at each option\'s own IV: delta per one unit, gamma per USD, theta in USD per day, vega in USD per volatility point.' });
   };
 
@@ -155,19 +158,20 @@ export function thalexTools(thalex, { now = () => Date.now() } = {}) {
     const per = chain.map(e => ({ expiry: e.expiry, T: e.T, days: round(e.T * 365.25, 2), atm: atmIv(e), call: ivAtDelta(e, 'call', d), put: ivAtDelta(e, 'put', d) }));
     const tenors = [7, 14, 30, 60, 90, 180].map(days => {
       const call = atTenor(per.map(p => ({ T: p.T, iv: p.call })), days), put = atTenor(per.map(p => ({ T: p.T, iv: p.put })), days), atm = atTenor(per.map(p => ({ T: p.T, iv: p.atm })), days);
-      return { tenor_days: days, call_iv: round(call, 4), put_iv: round(put, 4), atm_iv: round(atm, 4), risk_reversal: call !== null && put !== null ? round(call - put, 4) : null, butterfly: call !== null && put !== null && atm !== null ? round((call + put) / 2 - atm, 4) : null };
+      const rr = call !== null && put !== null ? call - put : null, fly = rr !== null && atm !== null ? (call + put) / 2 - atm : null;
+      return { tenor_days: days, call_iv: round(call, 4), put_iv: round(put, 4), atm_iv: round(atm, 4), risk_reversal: round(rr, 4), butterfly: round(fly, 4), call_iv_pct: pct(call), put_iv_pct: pct(put), atm_iv_pct: pct(atm), risk_reversal_pts: pct(rr), butterfly_pts: pct(fly) };
     });
-    return head('vol_skew', ul, { delta: Math.round(d * 100), index: round(chain[0].index, 2), tenors, expiries: per.map(p => ({ expiry: p.expiry, days: p.days, atm_iv: round(p.atm, 4), call_iv: round(p.call, 4), put_iv: round(p.put, 4), risk_reversal: p.call !== null && p.put !== null ? round(p.call - p.put, 4) : null })),
+    return head('vol_skew', ul, { delta: Math.round(d * 100), index: round(chain[0].index, 2), tenors, presentation_hints: shown('volatility skew card: risk reversal and butterfly by tenor'), expiries: per.map(p => ({ expiry: p.expiry, days: p.days, atm_iv: round(p.atm, 4), call_iv: round(p.call, 4), put_iv: round(p.put, 4), risk_reversal: p.call !== null && p.put !== null ? round(p.call - p.put, 4) : null })),
       note: `Risk reversal is the ${Math.round(d * 100)}-delta call IV minus the put IV, in volatility points: negative means puts are dearer. Each expiry's wing IV is interpolated in delta; fixed tenors interpolate total variance between the listed expiries and are left empty outside them.` });
   };
 
   const term = async ({ underlying = 'BTC' } = {}) => {
     const ul = underlyingOf(underlying), chain = await chainOf(ul), t = Math.floor(nowSec());
     const points = chain.map(e => ({ expiry: e.expiry, T: e.T, days: round(e.T * 365.25, 2), atm_iv: atmIv(e), forward: e.forward }));
-    const rows = points.map((p, i) => { const prev = points[i - 1]; const fw = prev && p.atm_iv && prev.atm_iv ? (p.atm_iv ** 2 * p.T - prev.atm_iv ** 2 * prev.T) / (p.T - prev.T) : null; return { expiry: p.expiry, days: p.days, atm_iv: round(p.atm_iv, 4), forward_vol: fw !== null && fw > 0 ? round(Math.sqrt(fw), 4) : null, forward: round(p.forward, 2) }; });
+    const rows = points.map((p, i) => { const prev = points[i - 1]; const fw = prev && p.atm_iv && prev.atm_iv ? (p.atm_iv ** 2 * p.T - prev.atm_iv ** 2 * prev.T) / (p.T - prev.T) : null; const fv = fw !== null && fw > 0 ? Math.sqrt(fw) : null; return { expiry: p.expiry, days: p.days, atm_iv: round(p.atm_iv, 4), forward_vol: round(fv, 4), atm_iv_pct: pct(p.atm_iv), forward_vol_pct: pct(fv), forward: round(p.forward, 2) }; });
     let rv7 = null, rv30 = null;
     try { const hist = await thalex.indexHistory(ul, '1h', t - 31 * 86400, t); const r = hist?.index || []; rv7 = realizedVol(r, 7); rv30 = realizedVol(r, 30); } catch {}
-    return head('vol_term_structure', ul, { index: round(chain[0].index, 2), rows, realized_vol_7d: round(rv7, 4), realized_vol_30d: round(rv30, 4),
+    return head('vol_term_structure', ul, { index: round(chain[0].index, 2), rows, realized_vol_7d: round(rv7, 4), realized_vol_30d: round(rv30, 4), realized_vol_7d_pct: pct(rv7), realized_vol_30d_pct: pct(rv30), presentation_hints: shown('volatility term structure card with forward vol and realized vol'),
       note: 'ATM IV per listed expiry, interpolated at the forward. Forward vol is the volatility implied between consecutive expiries from total variance; an empty value means total variance fell, which a calendar arbitrage would exploit. Realized vol is close-to-close on hourly index closes.' });
   };
 
@@ -178,7 +182,7 @@ export function thalexTools(thalex, { now = () => Date.now() } = {}) {
     for (const f of futures) { const q = await thalex.ticker(f.instrument_name); const T = (f.expiration_timestamp - t) / YEAR_SECONDS, b = q.mark_price - q.index; rows.push({ instrument: f.instrument_name, expiry: f.expiry_date, days: round(T * 365.25, 2), mark: round(q.mark_price, 2), index: round(q.index, 2), basis: round(b, 2), basis_pct: round(b / q.index * 100, 4), annualized_pct: round(b / q.index / T * 100, 3), open_interest: q.open_interest ?? null }); }
     const perpName = `${coin(ul)}-PERPETUAL`, p = await thalex.ticker(perpName);
     const perp = { instrument: perpName, mark: round(p.mark_price, 2), index: round(p.index, 2), premium_pct: round((p.mark_price - p.index) / p.index * 100, 4), funding_24h_annualized_pct: Number.isFinite(p.realised_funding_24h) ? round(-p.realised_funding_24h / p.index * 365.25 * 100, 3) : null, open_interest: p.open_interest ?? null };
-    return head('futures_basis', ul, { index: round(p.index, 2), rows, perpetual: perp,
+    return head('futures_basis', ul, { index: round(p.index, 2), rows, perpetual: perp, presentation_hints: shown('futures basis curve card'),
       note: 'Basis is the futures mark minus the index; annualized divides the percentage by the years to expiry (no compounding). The perpetual line annualizes the funding realized over the last 24 hours, positive when longs pay. Marks, not trades.' });
   };
 
@@ -189,7 +193,7 @@ export function thalexTools(thalex, { now = () => Date.now() } = {}) {
     const rows = (mark?.mark || []).filter(r => Number.isFinite(r[5]) && byTs.get(r[0]) > 0).map(r => { const rate = -r[5] / byTs.get(r[0]); return { time: r[0], rate: round(rate, 10), annualized_pct: round(rate * YEAR_SECONDS / step * 100, 3) }; });
     if (!rows.length) throw new Error(`Thalex returned no ${coin(ul)} perpetual funding for the last ${d} days`);
     const carry = rows.reduce((s, r) => s + r.rate, 0), mean = rows.reduce((s, r) => s + r.annualized_pct, 0) / rows.length;
-    return head('thalex_funding', ul, { instrument: `${coin(ul)}-PERPETUAL`, days: d, resolution: res, rows, cumulative_pct: round(carry * 100, 4), mean_annualized_pct: round(mean, 3), latest_annualized_pct: rows.at(-1).annualized_pct,
+    return head('thalex_funding', ul, { instrument: `${coin(ul)}-PERPETUAL`, days: d, resolution: res, rows, cumulative_pct: round(carry * 100, 4), mean_annualized_pct: round(mean, 3), latest_annualized_pct: rows.at(-1).annualized_pct, presentation_hints: shown('perpetual funding history chart and carry card'),
       note: 'Funding per interval as a share of the index, positive when longs pay shorts; cumulative is what a long paid over the window as a percent of notional (a short received it). Annualized multiplies by intervals per year without compounding.' });
   };
 
