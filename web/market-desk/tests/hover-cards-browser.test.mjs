@@ -50,6 +50,8 @@ try{
     const marketText=await cardText();
     for(const part of ['BTC above $76,000 on Nov 13?','Polymarket · ends Nov 13','Yes 49.5¢','24 h volume $1.83M','From top_prediction_markets'])assert.ok(marketText.includes(part),`market card shows "${part}": ${marketText}`);
     await card.locator('svg.hover-spark').waitFor();
+    assert.deepEqual(await card.locator('.hover-axis').allInnerTexts(),['49.5¢','23¢'],'the chart labels its high and low');
+    assert.equal(await card.getByText('Past week').count(),1,'the line says what span it covers');
     assert.ok(await inView(),`market card stays inside the ${width}px viewport`);
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
     await market.hover();await card.locator('svg.hover-spark').waitFor();

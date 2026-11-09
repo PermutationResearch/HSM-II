@@ -751,40 +751,52 @@ function bindHover(node,build){
   node.addEventListener('pointerdown',e=>{node._touch=e.pointerType==='touch'});
   node.addEventListener('click',()=>{if(node._touch&&hoverFor===node&&!hoverEl.hidden)hideHover();else showHover(node,build)});
 }
-function hoverRow(label,value,cls){const row=el('div',null,'hover-row');row.append(el('span',label));const v=el('span',null,cls||'');if(value instanceof Node)v.append(value);else v.textContent=value;row.append(v);return row}
-function hoverSpark(values,color){
-  const ns='http://www.w3.org/2000/svg',w=276,h=52,lo=Math.min(...values),hi=Math.max(...values),x=i=>2+i*(w-4)/(values.length-1),y=v=>h-4-(v-lo)/(hi-lo||1)*(h-8),pts=values.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox',`0 0 ${w} ${h}`);svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','hover-spark');svg.setAttribute('role','img');svg.setAttribute('aria-label',`Line of ${values.length} points, from ${precision(values[0])} to ${precision(values.at(-1))}`);
-  const area=document.createElementNS(ns,'polygon');area.setAttribute('points',`2,${h} ${pts} ${w-2},${h}`);area.setAttribute('fill',color);area.setAttribute('fill-opacity','.14');
-  const line=document.createElementNS(ns,'polyline');line.setAttribute('points',pts);line.setAttribute('fill','none');line.setAttribute('stroke',color);line.setAttribute('stroke-width','1.8');line.setAttribute('vector-effect','non-scaling-stroke');
-  svg.append(area,line);return svg;
+function hoverRow(label,value,cls){const row=el('div',null,'hover-row');row.append(el('span',label,'hover-label'));const v=el('span',null,`hover-value${cls?' '+cls:''}`);if(value instanceof Node)v.append(value);else v.textContent=value;row.append(v);return row}
+// A crisp line: hairline grid, a fill fading to nothing, the high and low as labels, the last point as a dot. Circles and
+// labels are HTML over the SVG, so the stretched viewBox never distorts them.
+let hoverSparkId=0;
+function hoverSpark(values,color,{format=precision,caption=null}={}){
+  const ns='http://www.w3.org/2000/svg',w=272,h=60,pad=5,lo=Math.min(...values),hi=Math.max(...values),x=i=>i*w/(values.length-1),y=v=>pad+(hi-v)/(hi-lo||1)*(h-2*pad),pts=values.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' '),node=(tag,attrs)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);return n};
+  const wrap=el('div',null,'hover-chart'),id=`hover-spark-${++hoverSparkId}`,svg=node('svg',{viewBox:`0 0 ${w} ${h}`,preserveAspectRatio:'none',class:'hover-spark',role:'img','aria-label':`Line of ${values.length} points, from ${format(values[0])} to ${format(values.at(-1))}, high ${format(hi)}, low ${format(lo)}`});
+  const gradient=node('linearGradient',{id,x1:'0',y1:'0',x2:'0',y2:'1'});gradient.append(node('stop',{offset:'0','stop-color':color,'stop-opacity':'.26'}),node('stop',{offset:'1','stop-color':color,'stop-opacity':'0'}));const defs=node('defs',{});defs.append(gradient);svg.append(defs);
+  for(const gy of [pad,h/2,h-pad])svg.append(node('line',{x1:'0',x2:String(w),y1:String(gy),y2:String(gy),class:'hover-grid','vector-effect':'non-scaling-stroke'}));
+  svg.append(node('polygon',{points:`0,${h} ${pts} ${w},${h}`,fill:`url(#${id})`}),node('polyline',{points:pts,fill:'none',stroke:color,'stroke-width':'1.5','stroke-linejoin':'round','stroke-linecap':'round','vector-effect':'non-scaling-stroke'}));
+  const dot=el('span',null,'hover-dot');dot.style.top=`${(y(values.at(-1))/h*100).toFixed(2)}%`;dot.style.background=color;
+  wrap.append(svg,dot,el('span',format(hi),'hover-axis hover-axis-hi'),el('span',format(lo),'hover-axis hover-axis-lo'));
+  if(caption)wrap.append(el('span',caption,'hover-caption'));
+  return wrap;
 }
 function hoverAge(at){if(!Number.isFinite(at))return null;return `${new Date(at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})} · ${ageText(Date.now()/1000-at)}`}
-function hoverFoot(item){const foot=el('p',null,'hover-foot');if(item.tool){foot.append('From ',el('span',item.tool,'hover-mono'))}const age=Number.isFinite(item.at)?ageText(Date.now()/1000-item.at):null;if(age)foot.append(item.tool?` · ${age}`:age);return foot.childNodes.length?foot:null}
+function hoverFoot(item){const foot=el('div',null,'hover-foot');if(item.tool)foot.append('From ',el('span',item.tool,'hover-mono'));const age=Number.isFinite(item.at)?ageText(Date.now()/1000-item.at):null;if(age)foot.append(el('span',age,'hover-age'));return foot.childNodes.length?foot:null}
 const hoverVenue=v=>v==='polymarket'?'Polymarket':v==='kalshi'?'Kalshi':v?(VENUE_NAMES[v]||humanName(v)):null;
 const hoverDate=text=>{const d=new Date(text);return Number.isNaN(d.getTime())?null:d.toLocaleDateString([],{month:'short',day:'numeric'})};
 function hoverPriceLine(item,slot){
-  if(item.series){slot.replaceWith(hoverSpark(item.series,'var(--vt-accent,#b69ae5)'));return}
+  if(item.series){slot.replaceWith(hoverSpark(item.series,'var(--vt-accent,#b69ae5)',{format:cents}));return}
   if(!item.token||item.venue!=='polymarket'){slot.remove();return}
   let pending=hoverLines.get(item.token);
   if(!pending){pending=fetch(new URL('hover-line',location.href),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token_id:item.token}),signal:AbortSignal.timeout(6000)}).then(r=>r.ok?r.json():Promise.reject(Error('unavailable'))).then(d=>{const rows=(d.rows||[]).map(r=>hoverNum(r?.price)).filter(v=>v!==null);if(rows.length<2)throw Error('empty');return rows});pending.catch(()=>hoverLines.delete(item.token));hoverLines.set(item.token,pending)}
-  pending.then(rows=>{if(slot.isConnected)slot.replaceWith(hoverSpark(rows.slice(-168),'var(--vt-accent,#b69ae5)'))},()=>{if(slot.isConnected)slot.textContent='Price line unavailable'});
+  pending.then(rows=>{if(slot.isConnected)slot.replaceWith(hoverSpark(rows.slice(-168),'var(--vt-accent,#b69ae5)',{format:cents,caption:'Past week'}))},()=>{if(slot.isConnected)slot.textContent='Price line unavailable'});
 }
+function hoverHead(venue,sub){const head=el('div',null,'hover-head'),logo=venue?sourceLogo(venue,{extra:'hover-logo'}):null;if(logo)head.append(logo);head.append(el('span',sub,'hover-sub'));return head}
 function marketHoverCard(m){
-  const parts=[el('p',m.title,'hover-title')],sub=[hoverVenue(m.venue),m.ends&&hoverDate(m.ends)?`ends ${hoverDate(m.ends)}`:null].filter(Boolean).join(' · ');
-  if(sub)parts.push(el('p',sub,'hover-sub'));
-  const value=el('b',cents(m.price));parts.push(hoverRow(m.outcome||'Yes',value));
-  const odds=el('div',null,'hover-odds');const fill=el('i');fill.style.width=`${(m.price*100).toFixed(1)}%`;odds.append(fill);odds.setAttribute('aria-hidden','true');parts.push(odds);
+  const sub=[hoverVenue(m.venue),m.ends&&hoverDate(m.ends)?`ends ${hoverDate(m.ends)}`:null].filter(Boolean).join(' · '),parts=[];
+  if(sub)parts.push(hoverHead(m.venue,sub));parts.push(el('p',m.title,'hover-title'));
+  const price=el('div',null,'hover-price');price.append(el('span',m.outcome||'Yes','hover-unit'),el('span',cents(m.price),'hover-big'));parts.push(price);
+  const odds=el('div',null,'hover-odds');const fill=el('i');fill.style.width=`${Number.isFinite(m.price)?(m.price*100).toFixed(1):0}%`;odds.append(fill);odds.setAttribute('aria-hidden','true');parts.push(odds);
   const slot=el('p','Loading price line…','hover-pending');parts.push(slot);hoverPriceLine(m,slot);
-  if(m.volume!==null)parts.push(hoverRow('24 h volume',m.venue==='polymarket'?`$${compactSize(m.volume)}`:`${compactSize(m.volume)} contracts`));
-  if(m.liquidity!==null)parts.push(hoverRow('Liquidity',`$${compactSize(m.liquidity)}`));
+  const stats=el('div',null,'hover-stats');
+  if(m.volume!==null)stats.append(hoverRow('24 h volume',m.venue==='polymarket'?`$${compactSize(m.volume)}`:`${compactSize(m.volume)} contracts`));
+  if(m.liquidity!==null)stats.append(hoverRow('Liquidity',`$${compactSize(m.liquidity)}`));
+  if(stats.childNodes.length)parts.push(stats);
   const foot=hoverFoot(m);if(foot)parts.push(foot);return parts;
 }
 function tickerHoverCard(t){
-  const parts=[el('p',t.symbol,'hover-title hover-mono')],sub=[t.name,hoverVenue(t.venue)].filter(Boolean).join(' · ');if(sub)parts.push(el('p',sub,'hover-sub'));
-  const sign=t.change===null?0:Math.sign(t.change),value=el('b',precision(t.last));
-  if(t.change!==null)value.append(' ',el('span',`${t.change>0?'+':''}${t.change.toFixed(2)}%`,sign>0?'hover-up':sign<0?'hover-down':''));
-  parts.push(hoverRow(t.change!==null?`Last · ${t.change_label}`:'Last',value));
+  const parts=[],sub=[t.name,hoverVenue(t.venue)].filter(Boolean).join(' · ');
+  parts.push(el('p',t.symbol,'hover-title hover-symbol'));if(sub)parts.push(el('p',sub,'hover-sub hover-sub-under'));
+  const sign=t.change===null?0:Math.sign(t.change),price=el('div',null,'hover-price');
+  price.append(el('span','Last','hover-unit'),el('span',precision(t.last),'hover-big'));
+  if(t.change!==null){price.append(el('span',`${t.change>0?'+':''}${t.change.toFixed(2)}%`,`hover-change ${sign>0?'hover-up':sign<0?'hover-down':''}`));if(t.change_label==='24 h')price.append(el('span','24 h','hover-unit'))}
+  parts.push(price);
   if(t.series){const rising=sign?sign>0:t.series.at(-1)>=t.series[0];parts.push(hoverSpark(t.series,rising?'var(--vt-up,#5fd39a)':'var(--vt-down,#f07a8a)'))}
   const foot=hoverFoot(t);if(foot)parts.push(foot);return parts;
 }
@@ -795,12 +807,12 @@ function hoverObservedAt(data,path){let value=data,at=hoverSeconds(data?.observe
 function citedHoverCard(node,entries){
   const tool=node.dataset.tool,path=node.dataset.path,exact=Number(node.dataset.exact);let found=null;
   for(const entry of [...entries].reverse()){if(entry.name!==tool)continue;const value=hoverPath(entry.data,path);if(typeof value==='number'){found={entry,value,at:hoverObservedAt(entry.data,path)??entry.at};break}}
-  const verified=found!==null&&found.value===exact,title=el('p',node.textContent,'hover-title');if(verified)title.append(el('span','verified','hover-badge'));
-  const parts=[title,el('p',verified?'The exact value a tool returned in this turn.':'Cited from a tool result in this turn.','hover-sub')];
-  if(node.dataset.exact&&node.dataset.exact!==node.textContent.replaceAll(',',''))parts.push(hoverRow('Exact',node.dataset.exact,'hover-mono'));
-  parts.push(hoverRow('Tool',tool,'hover-mono'),hoverRow('Field',path,'hover-mono'));
-  const handle=found?.entry.event?.evidence_id;if(handle)parts.push(hoverRow('Evidence',String(handle),'hover-mono'));
-  const age=hoverAge(found?.at);if(age)parts.push(hoverRow('Observed',age));return parts;
+  const verified=found!==null&&found.value===exact,price=el('div',null,'hover-price');price.append(el('span',node.textContent,'hover-big'));if(verified)price.append(el('span','verified','hover-badge'));
+  const parts=[price,el('p',verified?'The exact value a tool returned in this turn.':'Cited from a tool result in this turn.','hover-sub hover-sub-under')],stats=el('div',null,'hover-stats hover-kv');
+  if(node.dataset.exact&&node.dataset.exact!==node.textContent.replaceAll(',',''))stats.append(hoverRow('Exact',node.dataset.exact,'hover-mono'));
+  stats.append(hoverRow('Tool',tool,'hover-mono'),hoverRow('Field',path,'hover-mono'));
+  const handle=found?.entry.event?.evidence_id;if(handle)stats.append(hoverRow('Evidence',String(handle),'hover-mono'));
+  const age=hoverAge(found?.at);if(age)stats.append(hoverRow('Observed',age));parts.push(stats);return parts;
 }
 function attachHoverCards(box,entries=[]){
   for(const cited of box.querySelectorAll('.cited[data-tool]'))bindHover(cited,()=>citedHoverCard(cited,entries));
