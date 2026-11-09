@@ -86,8 +86,8 @@ async function auditInPage({ examples, min, chromeMin }) {
   measure(document.body);
   if (menu) menu.open = false;
   // Views behind tabs (a comparison's Evidence graph, Lineage, Window review, Outcome map): open each and measure it.
-  for (const views of document.querySelectorAll('.research-views')) {
-    for (const tab of [...views.querySelectorAll('.research-tabs button')]) { tab.click(); await wait(250); measure(views, `tab: ${tab.textContent.trim()}`); }
+  for (const views of document.querySelectorAll('.cmp-views')) {
+    for (const tab of [...views.querySelectorAll('.cmp-tabs button')]) { tab.click(); await wait(250); measure(views, `tab: ${tab.textContent.trim()}`); }
   }
   host.remove();
   return out;
