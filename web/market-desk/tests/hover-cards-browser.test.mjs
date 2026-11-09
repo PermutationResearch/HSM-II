@@ -1,7 +1,9 @@
 // Hover cards in answers (2026-11-08, option 02). A market, a ticker and a cited figure each open a card drawn from the
 // turn's own tool results the moment they are hovered or focused. A Polymarket market's price line is the one request
-// (hover-line), made once per outcome, and a Kalshi market's by ticker; a failed line says so. A hovered market title gets
-// a fine dotted underline. A cited figure's card says what the figure is, shows the
+// (hover-line), made once per outcome, and a Kalshi market's by ticker; a failed line, an empty one and a workspace
+// server that is gone each say so in their own words, and the line names the span it covers. The card is titled by an
+// event's leading market, so its end date, volume and liquidity are that market's own, never the event's. A hovered
+// market title gets a fine dotted underline. A cited figure's card says what the figure is, shows the
 // figures around it in the same result and its line, and a click shows the source card. The answer streams with its
 // numbers held as placeholders, and the checked answer takes the draft's place. Desktop and phone width. Real client.
 import assert from 'node:assert/strict';
@@ -14,8 +16,11 @@ const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.m
 const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const now=Math.floor(Date.now()/1000);
 const top={kind:'prediction_top',observed_at:now-180,note:'Fixture.',partial:[{venue:'kalshi',reason:'Kalshi did not answer within 8 s; its list is still loading, so ask again shortly'}],polymarket:{venue:'polymarket',unit:'USD traded in 24 h',events:[
-  {rank:1,title:'Bitcoin price on Nov 13',liquidity:412000,end_date:'2026-11-13T22:00:00Z',volume_24h:1830000,lead:{question:'BTC above $76,000 on Nov 13?',outcome:'Yes',price:0.495,token_id:'111'}},
-  {rank:2,title:'Fed decision in December',volume_24h:410000,lead:{question:'Fed cuts rates in December 2026?',outcome:'Yes',price:0.31,token_id:'999'}}]}};
+  {rank:1,title:'Bitcoin price on Nov 13',liquidity:9000000,end_date:'2026-12-31T20:29:00Z',volume_24h:4200000,markets:7,lead:{question:'BTC above $76,000 on Nov 13?',outcome:'Yes',price:0.495,token_id:'111',end_date:'2026-11-13T22:00:00Z',volume_24h:1830000,liquidity:412000}},
+  {rank:2,title:'Fed decision in December',volume_24h:410000,lead:{question:'Fed cuts rates in December 2026?',outcome:'Yes',price:0.31,token_id:'999'}},
+  // A result recorded before the leading market carried its own fields: the event's date and totals are not borrowed.
+  {rank:3,title:'Ceasefire continues through...?',liquidity:647016,end_date:'2026-12-31T20:29:00Z',volume_24h:879157,markets:7,lead:{question:'Ceasefire continues through November 15?',outcome:'Yes',price:0.935,token_id:'222'}},
+  {rank:4,title:'Shutdown ends by...?',volume_24h:300000,markets:3,lead:{question:'Shutdown ends by November 20?',outcome:'Yes',price:0.2,token_id:'333'}}]}};
 const kalshiTop={kind:'prediction_top',observed_at:now-120,note:'Fixture.',polymarket:null,kalshi:{venue:'kalshi',unit:'contracts traded in 24 h',observed_at:now-120,events:[
   {rank:1,event_ticker:'KXSB-27',title:'Pro Football Champion 2027',volume_24h:52000,markets:32,lead:{ticker:'KXSB-27-GB',title:'Will Green Bay win the 2027 Pro Football Championship?',outcome:'Green Bay',volume_24h:52000,yes_bid:0.11,yes_ask:0.12,last_price:0.115,close_time:'2027-02-08T20:00:00Z'}}]}};
 const series={kind:'price_series',symbol:'NVDA',name:'NVIDIA',venue:'yahoo',source:'Yahoo chart',observed_at:now-60,summary:{change_pct:2.31,points:4},rows:[{time:now-3*86400,close:178},{time:now-2*86400,close:181},{time:now-86400,close:183},{time:now,close:186.42}]};
@@ -32,8 +37,9 @@ const server=createServer(async(req,res)=>{
   if(req.url==='/threads'){res.setHeader('content-type','application/json');return res.end('{"threads":[],"errors":[]}')}
   if(req.url==='/hover-line'){let b='';for await(const c of req)b+=c;const {token_id,ticker}=JSON.parse(b);lines.push(token_id??ticker);
     if(ticker==='KXSB-27-GB'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({ticker,rows:[.09,.1,.12,.11,.13,.12,.115].map((price,i)=>({time:now-(7-i)*3600,price}))}))}
+    if(token_id==='222'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[{time:now-3600,price:.93}]}))}
     if(token_id!=='111'){res.writeHead(502,{'content-type':'application/json'});return res.end('{"error":"provider down"}')}
-    res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[.36,.4,.385,.28,.23,.31,.42,.495].map((price,i)=>({time:now-(8-i)*3600,price}))}))}
+    res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[.36,.4,.385,.28,.23,.31,.42,.495].map((price,i)=>({time:now-(7-i)*86400,price}))}))}
   if(req.url==='/ask'){for await(const c of req);res.writeHead(200,{'content-type':'application/x-ndjson'});
     for(const e of [{type:'trace',id:'trace-1'},{type:'gate',decision:'answer'},{type:'evidence',name:'top_prediction_markets',data:top},{type:'evidence_ref',name:'top_prediction_markets',evidence_id:'ev_7f3a91'},{type:'evidence',name:'top_prediction_markets',data:kalshiTop},{type:'evidence',name:'get_price_series',data:series},{type:'evidence',name:'series_backtest',data:backtest},{type:'answer_preview',text:'The market BTC above $\uE000 trades near even odds'},{type:'answer',text},{type:'done'}])res.write(JSON.stringify(e)+'\n');return res.end()}
   res.writeHead(200,{'content-type':'text/html'});res.end(html);
@@ -44,6 +50,8 @@ try{
   for(const width of [1000,390]){
     lines.length=0;
     const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(8000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    // One outcome's request never reaches a server, as on a page left open after its workspace server stopped.
+    await page.route('**/hover-line',route=>(route.request().postData()||'').includes('"333"')?route.abort():route.continue());
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.getByLabel('Research question').fill('Hottest markets?');await page.getByRole('button',{name:'Send'}).click();
     const answer=page.locator('.answer').last();await answer.getByText('trades near even odds',{exact:false}).waitFor();
@@ -89,7 +97,14 @@ try{
 
     // A bold market whose price line fails says so instead of spinning.
     await hoverOn(answer.locator('strong.hover-entity'));await card.getByText('Price line unavailable').waitFor();
-    assert.ok((await cardText()).includes('Yes 31¢'));
+    const bold=await cardText();assert.ok(bold.includes('Yes 31¢'));assert.ok(!bold.includes('$410K'),`a market named in the answer does not take its event's volume: ${bold}`);
+    // A market with one price so far has no line yet, and its card does not borrow the event's date or totals.
+    await page.mouse.move(1,1);await card.waitFor({state:'hidden'});await hoverOn(page.locator('.top-title',{hasText:'Ceasefire continues through...?'}));await card.getByText('No price history yet').waitFor();
+    const young=await cardText();assert.ok(young.includes('Ceasefire continues through November 15?')&&young.includes('Yes 93.5¢'),young);
+    for(const borrowed of ['ends Dec 31','$879.2K','$647K','Price line unavailable'])assert.ok(!young.includes(borrowed),`the card shows nothing of the event's ("${borrowed}"): ${young}`);
+    // A request that reaches no server names the workspace server instead of blaming the price line.
+    await page.mouse.move(1,1);await card.waitFor({state:'hidden'});await hoverOn(page.locator('.top-title',{hasText:'Shutdown ends by...?'}));await card.getByText('Server not reachable').waitFor();
+    assert.ok(!(await cardText()).includes('Price line unavailable'));
     // A market title in the card opens the same hover card; the title stays plain text, and the price line is cached.
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});const fetchedBefore=lines.length,title=page.locator('.top-title',{hasText:'Bitcoin price on Nov 13'});
     assert.equal(await title.evaluate(n=>getComputedStyle(n).borderBottomStyle+' '+getComputedStyle(n).textDecorationLine),'none none','the title is not restyled at rest');
@@ -99,7 +114,7 @@ try{
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
     // A Kalshi title loads its own line by ticker instead of waiting forever.
     const kalshiTitle=page.locator('.top-title',{hasText:'Pro Football Champion 2027'});await hoverOn(kalshiTitle);await card.locator('svg.hover-spark').waitFor();const kalshiCard=await cardText();
-    for(const part of ['Kalshi · ends Feb 8','Will Green Bay win the 2027 Pro Football Championship?','Green Bay 11.5¢','52K contracts','Past week'])assert.ok(kalshiCard.includes(part),`Kalshi card shows "${part}": ${kalshiCard}`);
+    for(const part of ['Kalshi · ends Feb 8','Will Green Bay win the 2027 Pro Football Championship?','Green Bay 11.5¢','52K contracts','Past 6 hours'])assert.ok(kalshiCard.includes(part),`Kalshi card shows "${part}": ${kalshiCard}`);
     assert.equal(lines.at(-1),'KXSB-27-GB','the Kalshi line is asked for by ticker');assert.equal(await card.getByText('Loading price line').count(),0);
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1),false,`no sideways scroll at ${width}`);

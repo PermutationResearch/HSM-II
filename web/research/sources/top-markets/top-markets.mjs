@@ -23,7 +23,8 @@ export async function polymarketTop({ limit = 10, fetchImpl = fetch, now = () =>
       const lead = markets.reduce((best, m) => ((num(m.volume24hr) ?? 0) > (num(best?.volume24hr) ?? -1) ? m : best), null);
       const prices = parseList(lead?.outcomePrices).map(Number), outcomes = parseList(lead?.outcomes), tokens = parseList(lead?.clobTokenIds);
       return { rank: i + 1, title: e.title, volume_24h: num(e.volume24hr), liquidity: num(e.liquidity), end_date: e.endDate || null, markets: markets.length,
-        lead: lead ? { question: lead.question, outcome: outcomes[0] ?? 'Yes', price: finite(prices[0]) ? prices[0] : null, token_id: tokens[0] ?? null } : null };
+        lead: lead ? { question: lead.question, outcome: outcomes[0] ?? 'Yes', price: finite(prices[0]) ? prices[0] : null, token_id: tokens[0] ?? null,
+        end_date: lead.endDate || null, volume_24h: num(lead.volume24hr), liquidity: num(lead.liquidity) } : null };
     }) };
 }
 

@@ -69,6 +69,16 @@ test('history uses the last trade, or the midpoint when a period had none, and d
   assert.match(out.note, /bid\/ask midpoint for the 1 period without a trade/);
 });
 
+// One-minute periods (2026-11-09): a market opened today has a single hourly period, so its hover line reads minutes.
+test('a one-minute history asks for one-minute periods over a day at most, and says so', async () => {
+  const { kalshi, calls } = kalshiFixture();
+  const out = await kalshi.history({ ticker: 'KXFEDDECISION-26DEC-H25', interval: '1m', days: 30 });
+  const end = Math.floor(NOW / 1000);
+  assert.ok(calls.includes(`/series/KXFEDDECISION/markets/KXFEDDECISION-26DEC-H25/candlesticks?start_ts=${end - 86400}&end_ts=${end}&period_interval=1`), `one day of one-minute periods was asked for:\n${calls.join('\n')}`);
+  assert.equal(out.interval, '1m');
+  assert.match(out.note, /^Close price per minute/);
+});
+
 test('a venue pair compares both books at the same moments and carries both rules', async () => {
   const { kalshi } = kalshiFixture();
   const gamma = async url => { assert.match(url, /clob_token_ids=123/); return json([{ question: 'Will the Fed increase rates by 25 bps after the December 2026 meeting?', clobTokenIds: '["123","456"]', outcomes: '["Yes","No"]', description: 'Resolves Yes if the upper bound rises 25 bps.' }]); };

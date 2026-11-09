@@ -44,3 +44,19 @@ test('a Kalshi line refuses a malformed ticker and another market\'s answer, and
   await assert.rejects(kalshiHoverLine({tool:tool({ticker:'KXOTHER',rows}),ticker:'KXSB-27-GB'}),/does not match/);
   await assert.rejects(kalshiHoverLine({tool:tool(()=>new Promise(()=>{})),ticker:'KXSB-27-GB',timeoutMs:30}),/timed out/);
 });
+
+// A market opened today has one hourly close at most (2026-11-09): its line is the last day by the minute instead.
+const TODAY='KXBTCD-26NOV1017-T72999.99',minutes=Array.from({length:600},(_,i)=>({time:1_700_000_000+i*60,price:0.3+i/3000}));
+test('a Kalshi market with fewer than two hourly closes gets its last day by the minute, thinned to 168 points', async () => {
+  const calls=[],result=await kalshiHoverLine({tool:tool(args=>({ticker:args.ticker,source:'Kalshi public candlesticks',observed_at:1,rows:args.interval==='1h'?[rows[0]]:minutes}),calls),ticker:TODAY});
+  assert.deepEqual(calls,[{ticker:TODAY,interval:'1h',days:7},{ticker:TODAY,interval:'1m',days:1}],'hourly first, then one day of minutes');
+  assert.equal(result.rows.length,168,'no more points than the week line carries');
+  assert.deepEqual([result.rows[0],result.rows.at(-1)],[minutes[0],minutes.at(-1)],'the first and the latest minute are kept');
+  assert.equal(result.interval,'1d','the answer says it covers a day');
+});
+
+test('both Kalshi reads share one deadline', async () => {
+  const started=Date.now();
+  await assert.rejects(kalshiHoverLine({tool:tool(args=>args.interval==='1h'?{ticker:args.ticker,rows:[]}:new Promise(()=>{})),ticker:TODAY,timeoutMs:30}),/timed out/);
+  assert.ok(Date.now()-started<1000,'the card is not held past the deadline');
+});
