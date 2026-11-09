@@ -117,6 +117,68 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "chain_metric_search",
+   "family": "card",
+   "purpose": "Alpha Lab on-chain metric names matching a query, each marked available from Bitview or with the reason it is not.",
+   "renderer": "chainMetricSearchCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "coverage",
+     "coverage.available",
+     "coverage.on_chain",
+     "note",
+     "query",
+     "rows",
+     "rows[].available",
+     "rows[].group",
+     "rows[].how",
+     "rows[].id",
+     "rows[].label",
+     "rows[].reason",
+     "total_matches"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "chain_metric_search",
+    "query": "sopr",
+    "total_matches": 2,
+    "coverage": {
+     "on_chain": 500,
+     "available": 355
+    },
+    "rows": [
+     {
+      "id": "sth_sopr",
+      "label": "STH-SOPR",
+      "group": "Profit / Loss",
+      "available": true,
+      "how": "sth_sopr_24h"
+     },
+     {
+      "id": "soprws_1_10",
+      "label": "SOPR wallet 1–10",
+      "group": "Breakdowns",
+      "available": false,
+      "reason": "Bitview does not publish the series this needs for that cohort"
+     }
+    ],
+    "note": "Alpha Lab names only."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "chain_swaps",
    "family": "card",
    "purpose": "Recent Robinhood Chain swaps with buy/sell split, wallet count, size and price per swap.",
@@ -2394,6 +2456,76 @@ export const RENDERER_CATALOG = {
       "rate_meaningful": false
      }
     ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "onchain_metric",
+   "family": "card",
+   "purpose": "A Bitcoin on-chain metric under its Alpha Lab name, rebuilt from Bitview chain data, with the formula it used.",
+   "renderer": "chainMetricCard",
+   "fields": {
+    "required": [
+     "kind",
+     "source",
+     "how",
+     "latest_date",
+     "period_high_date",
+     "rows[].date",
+     "note"
+    ],
+    "optional": [
+     "label",
+     "latest",
+     "parts",
+     "period_high",
+     "period_low",
+     "period_low_date",
+     "rows",
+     "rows[].value",
+     "unit"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-on-accent",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "onchain_metric",
+    "label": "STH-SOPR",
+    "source": "Bitview (Bitcoin Research Kit)",
+    "how": "sth_sopr_24h",
+    "unit": "ratio",
+    "parts": [
+     "sth_sopr_24h"
+    ],
+    "latest": 0.9982,
+    "latest_date": "2026-11-08",
+    "period_high": 1.0383,
+    "period_high_date": "2026-10-22",
+    "period_low": 0.9932,
+    "period_low_date": "2026-10-30",
+    "rows": [
+     {
+      "date": "2026-11-06",
+      "value": 0.9966
+     },
+     {
+      "date": "2026-11-07",
+      "value": 0.9977
+     },
+     {
+      "date": "2026-11-08",
+      "value": 0.9982
+     }
+    ],
+    "note": "Illustrative series."
    },
    "example_from": "renderer-docs"
   },

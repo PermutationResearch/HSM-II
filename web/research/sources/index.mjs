@@ -59,6 +59,28 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "terms": ""
  },
  {
+  "id": "bitview",
+  "title": "Bitview Bitcoin chain series",
+  "module": "./bitview.mjs",
+  "provider": "https://bitview.space/api/series",
+  "auth": "none",
+  "tools": [
+   {
+    "name": "bitcoin_chain_metric",
+    "group": "onchain",
+    "label": "Rebuilding the Bitcoin chain metric from Bitview"
+   },
+   {
+    "name": "search_bitcoin_chain_metrics",
+    "group": "onchain",
+    "label": "Finding Bitcoin chain metrics"
+   }
+  ],
+  "feeds": [],
+  "limits": "requests are metered by weight; bulk reads of up to 20 series; daily history from 2009-01-01",
+  "terms": "Bitview publishes no terms of service; the Bitcoin Research Kit is MIT. Not Glassnode data"
+ },
+ {
   "id": "coinbase",
   "title": "Coinbase Exchange",
   "module": "./coinbase.mjs",
