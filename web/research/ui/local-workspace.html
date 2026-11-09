@@ -143,9 +143,9 @@
 /* The sandboxed HTML card (2026-11-08): under a visual theme it has a background, so it takes the same inner padding as the
    other themed cards; its caption lines up with its content instead of keeping an indent of its own. */
 :root[data-visual-theme] .visual-card{padding:12px 14px!important}
-/* In the app's light mode with Desk visuals the frame used to be the white box, with its content on the edges; the card
-   is the box now, padded like the themed cards, and the frame inside it is clear. */
-:root[data-theme=light]:not([data-visual-theme]) .visual-card{background:#fff!important;padding:12px 14px!important;border-radius:8px!important}
+/* In the app's light mode with Desk visuals the frame used to be a white box with its content on the edges. Like every
+   other Desk card there, the HTML card is now flat on the page, with no box, and its frame is clear. */
+:root[data-theme=light]:not([data-visual-theme]) .visual-card{background:transparent!important;padding:0!important}
 :root[data-theme=light]:not([data-visual-theme]) .visual-card iframe{background:transparent}
 .visual-card .visual-note{padding-left:0;padding-right:0}
 /* A sized scatter point keeps the radius its size gives it; translucent so overlapping bubbles stay readable. */

@@ -4879,18 +4879,18 @@ export const RENDERER_CATALOG = {
    "example": {
     "kind": "donut",
     "title": "Donut composition",
-    "unit": "%",
+    "unit": "% of portfolio",
     "rows": [
      {
-      "label": "A",
+      "label": "BTC",
       "value": 45
      },
      {
-      "label": "B",
+      "label": "ETH",
       "value": 30
      },
      {
-      "label": "C",
+      "label": "Stablecoins",
       "value": 25
      }
     ],
@@ -5104,21 +5104,21 @@ export const RENDERER_CATALOG = {
    "example": {
     "kind": "sankey",
     "title": "Illustrative flow",
-    "unit": "units",
+    "unit": "BTC",
     "rows": [
      {
-      "group": "Source A",
-      "label": "Target X",
+      "group": "Coinbase",
+      "label": "Cold storage",
       "value": 30
      },
      {
-      "group": "Source A",
-      "label": "Target Y",
+      "group": "Coinbase",
+      "label": "Hot wallets",
       "value": 20
      },
      {
-      "group": "Source B",
-      "label": "Target Y",
+      "group": "Binance",
+      "label": "Hot wallets",
       "value": 50
      }
     ],
