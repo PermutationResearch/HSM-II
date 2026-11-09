@@ -2,6 +2,7 @@
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { deskHome, resolveStorePath } from './desk-home.mjs';
@@ -81,7 +82,9 @@ function assertPolymarketHistoryContent(history,expected) {
 }
 const WORKSPACE_URI = 'ui://research/workspace';
 export function researchResources() { return [{uri:WORKSPACE_URI,name:'Research workspace',description:'Private research status and signal evidence.',mimeType:'text/html;profile=mcp-app',_meta:{ui:{csp:{connectDomains:[],resourceDomains:[]}}},read:()=>readFileSync(new URL('./research/workspace-app.html',import.meta.url),'utf8')}]; }
-export function researchTools(jobs, datasetPaths = {}, {thalex=createThalex(),marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma(),flowTools=()=>[]} = {}) {
+// THELMA's pipeline builds fresh data on this Mac without publishing it, so the desk reads that build when newer.
+const THELMA_LOCAL=process.env.THELMA_LOCAL_DATA||join(homedir(),'alloiq-replica','public','data');
+export function researchTools(jobs, datasetPaths = {}, {thalex=createThalex(),marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma({localDir:THELMA_LOCAL}),flowTools=()=>[]} = {}) {
   const replayCryptoPortfolio=async({id,initial_cash_usd,fee_bps})=>{
     const experiment=jobs.getThresholdExperiment(id);if(!experiment||experiment.product!=='free_crypto')throw Error('A saved free-crypto threshold experiment is required');
     const snapshot=jobs.getThresholdExperimentSnapshot(id);if(!snapshot)throw Error('Threshold snapshot unavailable');

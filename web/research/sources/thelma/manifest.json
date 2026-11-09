@@ -13,6 +13,6 @@
     }
   ],
   "feeds": [],
-  "limits": "pipeline stopped publishing 2026-09-28",
+  "limits": "the site last published 2026-09-28; with localDir the reader also reads the pipeline's newer local build",
   "terms": ""
 }

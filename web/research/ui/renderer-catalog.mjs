@@ -4749,6 +4749,7 @@ export const RENDERER_CATALOG = {
      "age_days",
      "as_of",
      "note",
+     "published",
      "symbol",
      "targets[].bucket",
      "targets[].company_score",
