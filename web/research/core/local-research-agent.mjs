@@ -79,7 +79,7 @@ function cardEnvelope(name,payload){
 // again and adds no second card (the Fed question had drawn 2 market cards and 3 order books).
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 const lookupKey=call=>`${call?.function?.name}:${JSON.stringify(canonical(call?.function?.arguments??{}))}`;
-// Source reads in a step run together under the host's deadlines, each yielded as it lands (brief §14).
+// Source reads in a step run together, each yielded as it lands (brief §14).
 async function* executeCalls(calls,allowed,emit,signal,sourceCalls){
  const together=name=>concurrentReads.has(name)||Boolean(sourceCalls?.isSource(name));
  for(let index=0;index<calls.length;){
@@ -161,7 +161,7 @@ export async function runAgentTurn({sourceCalls=null,policy={},question,authoriz
     signal?.throwIfAborted();
     let raw='',lastAnswer='',lastVisual='',hadPreview=false;
     const preview=delta=>{raw+=delta;if(raw.length>100000)return;const parsed=parsePrefix(raw);const prefix=parsed?.arguments_json&&typeof parsed.arguments_json==='object'?parsed.arguments_json:parsed;if(!prefix||typeof prefix!=='object')return;
-      const draft=typeof prefix.content==='string'&&!prefix.content.includes('{{')?prefix.content.replace(/(?<![A-Za-z]-?)\d(?:[\d,.]*\d)?/g,'\uE000'):'';
+      const d=typeof prefix.content==='string'?prefix.content.replace(/\{\{[^}]*(\}\}?|$)|\{$|(?<![A-Za-z]-?)\d([\d,.]*\d)?/g,'\uE000'):'',s=d.split(/(?<=[.!?]\s+)/),k=s.findIndex(x=>hasNumericClaim(x)),draft=k<0?d:s.slice(0,k).join('');
       if(draft!==lastAnswer){lastAnswer=draft;hadPreview=true;emit({type:'answer_preview',text:draft});}
       const candidates=Array.isArray(prefix.tool_calls)?prefix.tool_calls:[];if(parsed?.arguments_json?.kind)candidates.push({name:'visualize_data',arguments_json:parsed.arguments_json});for(const call of candidates){if(call?.name!=='visualize_data'||!call.arguments_json)continue;const args=typeof call.arguments_json==='string'?parsePrefix(call.arguments_json):call.arguments_json;if(!args||typeof args!=='object')continue;
         if(Array.isArray(args.rows))args.rows=args.rows.filter(row=>row&&row[COMPLETE]);const visual=validateVisual(args);if(!visual||visualProblem('visualize_data',visual,measured))continue;
@@ -170,7 +170,7 @@ export async function runAgentTurn({sourceCalls=null,policy={},question,authoriz
     };
     const finalTurn=turn===5;
     const modelStarted=Date.now();
-    // Once groups are loaded and before a tool runs, a step only picks tools: run light; one that answers is redone (§14).
+    // A step that only picks tools runs light; one that answers is redone (§14).
     const ask=tag=>modelCall({messages:finalTurn?[...messages,{role:'system',content:'The tool-call limit has been reached. Summarize the existing evidence or explain what remains unavailable; do not call tools.'}]:messages,tools:finalTurn?[]:toolMap?shownDefinitions():definitions},{onDelta:preview,onReset:()=>{raw=''},effort:EFFORT_LEVEL[tag],effort_tag:tag}),routing=!ranTools&&!finalTurn&&effortTag!=='deep'&&loaded.size>0;
     let reply=await ask(routing?'mechanical':effortTag),effortUsed=routing?'mechanical':effortTag;
     if(routing&&reply&&typeof reply==='object'&&!(Array.isArray(reply.tool_calls)&&reply.tool_calls.length)){raw='';lastAnswer='';reply=await ask(effortTag);effortUsed=effortTag;}

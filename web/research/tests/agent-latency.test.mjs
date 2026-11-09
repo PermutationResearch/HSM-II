@@ -79,3 +79,16 @@ test('a draft that turns into tool calls is cleared before the tools run', async
   const clear = events.findIndex(e => e.type === 'preview_clear'), tool = events.findIndex(e => e.type === 'tool_timing');
   assert.ok(clear >= 0 && clear < tool, 'the stale draft goes before the tool cards appear');
 });
+
+test('a draft with {{value}} references keeps streaming; a spelled-out quantity waits for the check', async t => {
+  const run = async draft => { const events = [];
+    await runAgentTurn({ question: 'Explain', tools: [], sourceCalls: sources(t), emit: e => events.push(e),
+      modelCall: async (_, { onDelta }) => { for (const c of JSON.stringify({ content: draft, tool_calls: [] })) onDelta(c); return { content: draft, tool_calls: [] }; } });
+    return events.filter(e => e.type === 'answer_preview').map(e => e.text); };
+  const refs = await run('Funding sits at {{funding.rate}} on Hyperliquid. Open interest is steady.');
+  assert.equal(refs.at(-1), 'Funding sits at  on Hyperliquid. Open interest is steady.', 'a reference becomes a placeholder, not a blank draft');
+  assert.ok(refs.every(text => !text.includes('{{')), 'a half-written reference never shows');
+  const spelled = await run('Funding is calm. It rose twelve percent this week. Basis is flat.');
+  assert.equal(spelled.at(-1), 'Funding is calm. ', 'the sentence with a spelled-out quantity, and what follows, waits');
+  assert.ok(spelled.every(text => !/twelve/.test(text)), 'a spelled-out quantity never streams unchecked');
+});
