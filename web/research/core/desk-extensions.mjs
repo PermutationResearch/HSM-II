@@ -114,7 +114,9 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
       return closes;
     } });
   const watches = createWatchDesk({ home, jobs, probes: allProbes, runTool, readOnlyTools, now, reputation, refOf });
-  const ideas = createIdeaDesk({ home, now, research, price,
+  // A decision is graded on the Binance minute close at its review date where the asset has one, else live in tolerance.
+  const priceAt = async ({ asset, series_kind }, at) => { const sym = ['crypto', 'perp'].includes(series_kind) ? binanceOf(asset) : null; return sym ? binance.priceAt({ symbol: sym, at }) : null; };
+  const ideas = createIdeaDesk({ home, now, research, price, priceAt,
     scanners: { ...(extensions.ideaScanners ?? {}), predictedFundings: () => hlPerps.predictedAll(), contexts: () => hlPerps.contexts(), lending: () => runTool('compare_lending', { asset: 'USDC', chains: ['ethereum', 'base', 'arbitrum'] }), divergence: () => runTool('divergence_scan', { limit: 25 }), topPrediction: () => runTool('top_prediction_markets', { venue: 'polymarket', limit: 3 }) },
     summaries: () => ({ ...watches.summary() }), reputation: name => reputation.lookup(name) });
   const summaries = () => {

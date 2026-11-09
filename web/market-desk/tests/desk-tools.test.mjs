@@ -38,7 +38,7 @@ test('a saved idea is tracked from an entry price and its decay check reads the 
   let px = 100;
   const ideas = createIdeaDesk({ home, now: () => NOW, research: { list: () => ({ hypotheses: [] }) }, price: async () => px, scanners: {} });
   t.after(() => ideas.close());
-  const { idea } = ideas.ideaCard({ title: 'SOL down after unlock', thesis: 'Supply overhang into the unlock should weigh on price.', invalidation: 'Price holds above entry a week after.', evidence: [{ tool: 'get_series', evidence_id: 'ev_0000000000000001' }] });
+  const { idea } = await ideas.ideaCard({ selection: 'short SOL into the unlock', size_class: 'small', horizon_hours: 168, title: 'SOL down after unlock', thesis: 'Supply overhang into the unlock should weigh on price.', invalidation: 'Price holds above entry a week after.', evidence: [{ tool: 'get_series', evidence_id: 'ev_0000000000000001' }] });
   await ideas.trackIdea({ id: idea.id, asset: 'SOL', direction: 'down' });
   px = 90;
   const d = await ideas.decayCheck({ id: idea.id });
@@ -46,7 +46,7 @@ test('a saved idea is tracked from an entry price and its decay check reads the 
   assert.equal(d.verdict, 'holding');
   px = 110;
   assert.equal((await ideas.decayCheck({ id: idea.id })).verdict, 'moving against');
-  assert.throws(() => ideas.ideaCard({ title: 'x', thesis: 'short' }), /thesis must be/);
+  await assert.rejects(ideas.ideaCard({ title: 'x', thesis: 'short' }), /thesis must be/);
 });
 
 test('recall_runs finds tool runs across saved conversations; a pin is frozen and checked intact; desk_state counts', async t => {

@@ -1523,16 +1523,23 @@ export const RENDERER_CATALOG = {
   {
    "kind": "idea",
    "family": "card",
-   "purpose": "One saved idea: its thesis, what would prove it wrong and the move it is tracking.",
+   "purpose": "One saved idea as a decision: thesis, invalidation, what is traded at which size and horizon, and its grade at review.",
    "renderer": "ideaCard",
    "fields": {
     "required": [
      "kind",
      "idea",
+     "idea.decision.selection",
+     "idea.decision.size_class",
+     "idea.decision.horizon_hours",
+     "idea.decision.review_at",
      "idea.tracking.asset",
      "idea.tracking.direction"
     ],
     "optional": [
+     "idea.decision",
+     "idea.grade",
+     "idea.grade.status",
      "idea.invalidation",
      "idea.thesis",
      "idea.title",
@@ -1555,13 +1562,22 @@ export const RENDERER_CATALOG = {
      "title": "ETH funding stretched",
      "thesis": "ETH perp funding is well above the large-perp mean and tends to mean-revert.",
      "invalidation": "Funding stays above 10% for a week",
+     "decision": {
+      "selection": "short ETH perp",
+      "size_class": "small",
+      "horizon_hours": 72,
+      "review_at": 1794398400
+     },
      "tracking": {
       "asset": "ETH",
       "entry": 3150,
       "direction": "down"
+     },
+     "grade": {
+      "status": "pending"
      }
     },
-    "note": "Saved to your desk."
+    "note": "Saved as a decision, graded on the ETH price at its review date."
    },
    "example_from": "renderer-docs"
   },
@@ -1685,19 +1701,24 @@ export const RENDERER_CATALOG = {
   {
    "kind": "ideas",
    "family": "card",
-   "purpose": "The saved ideas with their status and the asset each one tracks from its entry level.",
+   "purpose": "Saved ideas as decisions: what each trades at which size and horizon, its grade at the review date and its status.",
    "renderer": "ideasCard",
    "fields": {
     "required": [
      "kind",
-     "ideas"
+     "ideas",
+     "ideas[].decision.size_class",
+     "ideas[].decision.horizon_hours",
+     "ideas[].decision.review_at",
+     "ideas[].grade.move"
     ],
     "optional": [
+     "ideas[].decision",
+     "ideas[].decision.selection",
+     "ideas[].grade",
+     "ideas[].grade.status",
      "ideas[].status",
-     "ideas[].title",
-     "ideas[].tracking",
-     "ideas[].tracking.asset",
-     "ideas[].tracking.entry"
+     "ideas[].title"
     ]
    },
    "tokens": [
@@ -1714,14 +1735,29 @@ export const RENDERER_CATALOG = {
      {
       "title": "ETH funding stretched",
       "status": "open",
-      "tracking": {
-       "asset": "ETH",
-       "entry": 3150
+      "decision": {
+       "selection": "short ETH perp",
+       "size_class": "small",
+       "horizon_hours": 72,
+       "review_at": 1794398400
+      },
+      "grade": {
+       "status": "pending"
       }
      },
      {
-      "title": "Rate cut gap",
-      "status": "open"
+      "title": "BTC into the weekly open",
+      "status": "closed",
+      "decision": {
+       "selection": "long BTC spot",
+       "size_class": "standard",
+       "horizon_hours": 24,
+       "review_at": 1794052800
+      },
+      "grade": {
+       "status": "miss",
+       "move": -0.002
+      }
      }
     ]
    },

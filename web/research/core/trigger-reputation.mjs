@@ -15,9 +15,8 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { lifecycleStatus, explorationScore } from './lifecycle.mjs';
+import { lifecycleStatus, explorationScore, round } from './lifecycle.mjs';
 
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
 /** 95% Wilson interval for k hits in n trials. */
 export function wilson(k, n, z = 1.96) {

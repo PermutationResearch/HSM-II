@@ -3,7 +3,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 import {visualSpecStream} from '../../research/core/json-runtime/visual-catalog.mjs';
-import {researchMarketPulse} from '../../research/core/market-pulse.mjs';
+import {researchMarketPulse} from '../research/market-pulse.mjs';
 import {presentationHints} from '../../research/core/presentation-hints.mjs';
 
 const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8');

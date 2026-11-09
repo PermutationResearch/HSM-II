@@ -51,7 +51,7 @@ import { createMacroBoard } from '../research/sources/macro-board/macro-board.mj
 import { compareCryptoAssets } from './research/asset-comparison.mjs';
 import { resolveHip4DatasetPath,resolveHip4NamedDatasets } from './research/source-paths.mjs';
 import { ironflowSeries } from './research/ironflow-series.mjs';
-import { researchMarketPulse } from '../research/core/market-pulse.mjs';
+import { researchMarketPulse } from './research/market-pulse.mjs';
 import { observationFreshness } from './research/workspace-freshness.mjs';
 import { readShadowObservations } from './research/pinechart-shadow-observations.mjs';
 import { shadowBookDataset } from './research/pinechart-shadow-research.mjs';

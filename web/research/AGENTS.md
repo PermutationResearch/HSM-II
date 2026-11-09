@@ -19,7 +19,8 @@ Apply the root `AGENTS.md` first. This folder is the research chat as its own pa
 
 The host stays in `web/market-desk/`. That covers the workspace server (`research/local-workspace-server.mjs`), the MCP
 shells (`research-mcp.mjs`, `research/hearth-mcp-server.mjs`), the monitor and installers, the desk-specific studies
-(Ironflow, Pine, Polymarket monitors, the THELMA pipeline), the Pinechart flow facade and screener, and the bundle build scripts. Host code imports this package;
+(Ironflow, Pine, Polymarket monitors, the THELMA pipeline, the stored-monitor market pulse
+`research/market-pulse.mjs`), the Pinechart flow facade and screener, and the bundle build scripts. Host code imports this package;
 this package never imports the host. `tests/research-boundaries.test.mjs` enforces the first, second and fifth rules.
 
 - **The package imports nothing from the host app.** A module here imports Node built-ins and modules of this package.
@@ -66,7 +67,8 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
 - **Footprint.** A source module stays under 20 KB. Captures (`.har`), reference dumps, study notes and Python files go
   in `web/market-desk/research-reference/` or the host, never here. Core outside `json-runtime/` measured 549 KB at
   extraction, against the brief's target of about 300 KB. The test's ceiling stops growth; lower it as core shrinks,
-  and never raise it.
+  and never raise it. A feature that adds to core pays for itself: on 2026-11-09 decision grading was offset by moving
+  the desk's market pulse to the host and sharing duplicated helpers (`round`, `median`).
 - **run_code is isolated by the process, not the vm.** Model-written code runs in a child Node process. The child is
   started with `--permission` and read access to its own entry file only (`core/code-runner.mjs`), an empty
   environment, and only read-only research tools reachable over IPC. The vm context is escapable: on 2026-11-08 an
@@ -133,9 +135,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
 - **A proposal is graded as a decision tuple** (owner, 2026-11-09). The desk stops at a proposal a person approves,
   never an order, but a proposal is shaped like a decision: what is traded, a size or conviction class, and a horizon
   with a review date. Forward grading scores the whole tuple, not the direction alone: the right direction over the
-  wrong horizon is graded wrong. Idea cards, frozen hypotheses and the THELMA decision ledger carry all three fields,
-  and each decision keeps the desk state header it was made under, so it can be reproduced. Not built yet: `idea_card`
-  has no size class, horizon or review date, and grading does not score them.
+  wrong horizon is graded wrong. `idea_card` requires `selection`, `size_class` (probe, small, standard, large) and
+  `horizon_hours`; the horizon fixes `review_at`. With an asset and direction the entry is priced at save and never
+  moved, and the grade is made once, on the Binance minute close at `review_at`, or a live price read within a quarter
+  of the horizon after it; later is `missed`, never a later price. `list_ideas` reports hits per size class. Each card
+  keeps the desk state (`<home>/desk-state.json`) it was saved under. Not built yet: frozen hypotheses, `propose_ideas`
+  candidates and the THELMA decision ledger carry no tuple. Check: `node --test web/research/tests/idea-decisions.test.mjs`.
 - **Revision is minimal.** The loop's operators, in order, are none, reinforce, add_condition (keeps all old content)
   and update. A claimed condition that removes text is recorded as an update, and an update needs a golden gain of 2.
   The map was trimmed on 2026-11-08 to 7,473 of its 7,900 characters, leaving about 400 for added conditions; a

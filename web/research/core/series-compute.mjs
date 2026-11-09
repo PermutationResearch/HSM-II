@@ -3,7 +3,7 @@
 // says how many rules it tried, so a lucky rule reads as one of many.
 const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-const median = xs => { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null; };
+export const median = xs => { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null; };
 const stdev = xs => { const m = mean(xs); return xs.length > 1 ? Math.sqrt(xs.reduce((a, x) => a + (x - m) ** 2, 0) / (xs.length - 1)) : null; };
 export const FEATURES = Object.freeze({ ret_1: 'return over 1 bar, %', ret_5: 'return over 5 bars, %', ret_20: 'return over 20 bars, %', vol_20: 'stdev of 1-bar returns over 20 bars, %', dist_ma_20: 'close vs its 20-bar mean, %', dist_ma_50: 'close vs its 50-bar mean, %', rsi_14: 'RSI over 14 bars', drawdown_60: 'close vs its 60-bar high, %' });
 export const MIN_ROWS = 120;
