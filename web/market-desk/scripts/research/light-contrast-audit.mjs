@@ -10,6 +10,8 @@ import { pathToFileURL } from 'node:url';
 
 const WEB = new URL('../../../', import.meta.url);
 export const MIN_CONTRAST = 3;
+/** Chrome controls whose hover state is measured. */
+export const HOVERED = ['#new-chat', '#hide-sidebar', '#show-sidebar', '.workspace-menu summary', '#theme-toggle'];
 export const MODES = [
   { name: 'light app · Desk visuals', theme: 'light', visual: 'desk' },
   { name: 'dark app · Light visuals', theme: 'dark', visual: 'light' },
@@ -48,15 +50,29 @@ async function auditInPage({ examples, min }) {
     for (const c of layers.reverse()) { const a = c.length < 4 ? 1 : c[3]; base = base.map((v, i) => v * (1 - a) + c[i] * a); }
     return base;
   };
+  // SVG text is drawn on whatever shape lies under its middle (a bar, a value tag), not on its box's background.
+  const visibleFill = e => { const st = getComputedStyle(e), f = nums(st.fill); return f.length >= 3 && (f.length < 4 || f[3] > 0) && Number(st.fillOpacity) > 0 && st.visibility !== 'hidden' ? f : null; };
+  const shapeUnder = el => {
+    const box = el.getBoundingClientRect(), cx = box.left + box.width / 2, cy = box.top + box.height / 2, inside = e => { const r = e.getBoundingClientRect(); return r.width && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom; };
+    // A shape drawn before the text in the same group and covering its middle (a value tag's rect, a bar), else a hit test.
+    let hit = [...(el.parentElement?.children || [])].slice(0, [...el.parentElement.children].indexOf(el)).reverse().find(e => /^(rect|path|circle|polygon)$/i.test(e.tagName) && visibleFill(e) && inside(e));
+    if (!hit) { el.scrollIntoView({ block: 'center', inline: 'center' }); const r = el.getBoundingClientRect(); hit = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find(e => e !== el && e.closest('svg') && /^(rect|path|circle|polygon)$/i.test(e.tagName) && visibleFill(e)); }
+    if (!hit) return null;
+    const f = visibleFill(hit), a = (f.length > 3 ? f[3] : 1) * Number(getComputedStyle(hit).fillOpacity), under = backdrop(hit);
+    return under.map((v, i) => v * (1 - a) + f[i] * a);
+  };
   const where = el => { const own = [...el.classList].join('.'); let up = el.parentElement; while (up && !up.className) up = up.parentElement; return `${up ? `.${[...up.classList].slice(0, 2).join('.')} ` : ''}${el.tagName.toLowerCase()}${own ? `.${own}` : ''}`; };
   const out = [];
-  for (const scope of [host, document.querySelector('.visual-showcase')].filter(Boolean)) {
+  // The whole page: the drawn examples, the gallery, and the chrome around them (header, sidebar, composer).
+  document.querySelector('#research-sidebar')?.classList.add('open');
+  for (const scope of [document.body]) {
     for (const el of scope.querySelectorAll('*')) {
       const text = el.tagName === 'INPUT' ? el.value : [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
-      if (!text || el.closest('svg') || el.closest('iframe')) continue;
+      const svgText = el.tagName.toLowerCase() === 'text' || el.tagName.toLowerCase() === 'tspan';
+      if (!text || (el.closest('svg') && !svgText) || el.closest('iframe')) continue;
       const cs = getComputedStyle(el), rect = el.getBoundingClientRect();
       if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0 || !rect.width) continue;
-      const fg = nums(cs.color), alpha = fg.length > 3 ? fg[3] : 1, bg = backdrop(el), shown = fg.slice(0, 3).map((v, i) => v * alpha + bg[i] * (1 - alpha)), r = ratio(shown, bg);
+      const fg = nums(svgText ? cs.fill : cs.color), alpha = fg.length > 3 ? fg[3] : 1, bg = svgText ? shapeUnder(el) ?? backdrop(el) : backdrop(el), shown = fg.slice(0, 3).map((v, i) => v * alpha + bg[i] * (1 - alpha)), r = ratio(shown, bg);
       if (r < min) out.push({ kind: el.closest('[data-kind]')?.dataset.kind ?? 'gallery', where: where(el), text: text.slice(0, 28), color: cs.color, background: `rgb(${bg.map(Math.round).join(', ')})`, ratio: Math.round(r * 100) / 100 });
     }
   }
@@ -65,7 +81,7 @@ async function auditInPage({ examples, min }) {
 }
 
 /** Audit every light combination. Returns [{ mode, failures }]. */
-export async function auditLightContrast({ chromium, launchOptions, min = MIN_CONTRAST }) {
+export async function auditLightContrast({ chromium, launchOptions, min = MIN_CONTRAST, modes = MODES }) {
   const { registry, html, chat } = await pageFiles();
   const { RENDERER_CATALOG } = await import(new URL('research/ui/renderer-catalog.mjs', WEB));
   const examples = RENDERER_CATALOG.renderers.map(({ kind, family, example }) => ({ kind, family, example }));
@@ -81,7 +97,7 @@ export async function auditLightContrast({ chromium, launchOptions, min = MIN_CO
   const browser = await chromium.launch(launchOptions());
   try {
     const results = [];
-    for (const mode of MODES) {
+    for (const mode of modes) {
       const context = await browser.newContext({ viewport: { width: 1000, height: 1200 }, reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' });
       await context.addInitScript(({ theme, visual }) => { try { localStorage.setItem('research-visual-theme-v1', JSON.stringify({ theme: visual })); localStorage.setItem('research-theme', theme); } catch {} document.addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.theme = theme; }); }, mode);
       const page = await context.newPage(); page.setDefaultTimeout(15000);
@@ -89,7 +105,23 @@ export async function auditLightContrast({ chromium, launchOptions, min = MIN_CO
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await page.waitForFunction(() => window.researchUI && window.renderResearchRegistry);
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, mode.theme);
-      results.push({ mode: mode.name, failures: await page.evaluate(auditInPage, { examples, min }) });
+      const failures = await page.evaluate(auditInPage, { examples, min });
+      // Hover states, which a page script cannot trigger: hover each chrome control with the mouse and measure its text
+      // or icon (both drawn in its color) against its own fill.
+      for (const selector of HOVERED) {
+        const target = page.locator(selector).first();
+        if (!(await target.isVisible().catch(() => false))) continue;
+        await target.hover();
+        const r = await target.evaluate((el, min) => {
+          const nums = s => (s.match(/[\d.]+/g) || []).map(Number), lum = ([r, g, b]) => { const c = [r, g, b].map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; };
+          let bg = null; for (let e = el; e && !bg; e = e.parentElement) { const c = nums(getComputedStyle(e).backgroundColor); if (c.length >= 3 && (c.length < 4 || c[3] > .5)) bg = c.slice(0, 3); }
+          const fg = nums(getComputedStyle(el).color).slice(0, 3), x = lum(fg), y = lum(bg || [255, 255, 255]), ratio = (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+          return ratio < min ? { kind: 'chrome (hover)', where: el.id ? `#${el.id}` : el.className || el.tagName, text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 28), color: getComputedStyle(el).color, background: `rgb(${(bg || []).join(', ')})`, ratio: Math.round(ratio * 100) / 100 } : null;
+        }, min);
+        if (r) failures.push(r);
+      }
+      await page.mouse.move(0, 0);
+      results.push({ mode: mode.name, failures });
       await context.close();
     }
     return results;
@@ -98,7 +130,10 @@ export async function auditLightContrast({ chromium, launchOptions, min = MIN_CO
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const { chromium, launchOptions } = await import(new URL('market-desk/tests/playwright-env.mjs', WEB));
-  const results = await auditLightContrast({ chromium, launchOptions });
+  // --all-themes: the app's light mode under every visual theme too.
+  const themes = process.argv.includes('--all-themes') ? [...(await readFile(new URL('research/ui/chat-workspace.js', WEB), 'utf8')).matchAll(/^ ([a-z]+):P\('/gm)].map(m => m[1]) : [];
+  const modes = [...MODES, ...themes.filter(t => !['desk', 'light'].includes(t)).map(visual => ({ name: `light app · ${visual} visuals`, theme: 'light', visual }))];
+  const results = await auditLightContrast({ chromium, launchOptions, modes });
   if (process.argv.includes('--json')) console.log(JSON.stringify(results, null, 1));
   else for (const { mode, failures } of results) {
     const groups = new Map();
