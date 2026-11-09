@@ -15,6 +15,8 @@ import { createKalshi } from '../research/sources/kalshi/kalshi.mjs';
 import { createMorpho } from '../research/sources/morpho/morpho.mjs';
 import { createKalshiRanking } from '../research/sources/top-markets/top-markets.mjs';
 import { sourceTools } from '../research/core/source-tools.mjs';
+import { createThalex } from '../research/sources/thalex/thalex.mjs';
+import { thalexTools } from './research/thalex-options.mjs';
 import { referenceFile } from './research/reference-files.mjs';
 import { createHyperliquidPerps } from '../research/sources/hyperliquid-perps/hyperliquid-perps.mjs';
 import { createBackpackPerps } from '../research/sources/backpack-perps/backpack-perps.mjs';
@@ -79,7 +81,7 @@ function assertPolymarketHistoryContent(history,expected) {
 }
 const WORKSPACE_URI = 'ui://research/workspace';
 export function researchResources() { return [{uri:WORKSPACE_URI,name:'Research workspace',description:'Private research status and signal evidence.',mimeType:'text/html;profile=mcp-app',_meta:{ui:{csp:{connectDomains:[],resourceDomains:[]}}},read:()=>readFileSync(new URL('./research/workspace-app.html',import.meta.url),'utf8')}]; }
-export function researchTools(jobs, datasetPaths = {}, {marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma(),flowTools=()=>[]} = {}) {
+export function researchTools(jobs, datasetPaths = {}, {thalex=createThalex(),marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma(),flowTools=()=>[]} = {}) {
   const replayCryptoPortfolio=async({id,initial_cash_usd,fee_bps})=>{
     const experiment=jobs.getThresholdExperiment(id);if(!experiment||experiment.product!=='free_crypto')throw Error('A saved free-crypto threshold experiment is required');
     const snapshot=jobs.getThresholdExperimentSnapshot(id);if(!snapshot)throw Error('Threshold snapshot unavailable');
@@ -546,6 +548,7 @@ export function researchTools(jobs, datasetPaths = {}, {marketData=createMarketD
     {name:'get_polymarket_price_history',description:'Read up to 1000 historical Polymarket prices for an exact outcome token ID returned by search_polymarket. Hourly fidelity; observed provider history, not fills or guaranteed historical availability.',inputSchema:object({token_id:{type:'string',pattern:'^[0-9]{1,78}$'},interval:{type:'string',enum:['1d','1w','1m','3m','1y','max']}},['token_id']),handler:async args=>{const history=await marketData.polymarketHistory(args);return {...history,source_content_sha256:polymarketHistoryContentHash(history)};}},
     {name:'get_macro_board',description:'Read current Hyperliquid perpetual mids or marks and previous-day changes for selected macro instruments. These are not cash-market quotes.',inputSchema:object(),handler:()=>macroBoard()},
     ...flowTools(),
+    ...thalexTools(thalex),
     ...sourceTools({marketData,hyperliquidCandles,kalshi,morpho,kalshiRanking,hyperliquidPerps,backpackPerps,okxLiquidations,aave,coinbase,binance,polymarketGamma,robinhoodChain,deskMcp,solana,dexscreener,defillama,nasdaq,thelma}),
     {name:'get_backpack_depth',title:'Backpack order book',description:'Read a public five-level Backpack book snapshot for an exact uppercase market symbol. No account or order access.',inputSchema:object({symbol:{type:'string',maxLength:40,pattern:'^[A-Z0-9_.-]{2,40}$'}},['symbol']),_meta:{ui:{resourceUri:WORKSPACE_URI}},handler:args=>marketData.backpackBook(args)},
     {name:'get_meteora_dlmm_pool',title:'Meteora DLMM pool',description:'Read an indexed Meteora DLMM pool snapshot by exact Solana address. Provider values are indicative, not executable quotes; metric units and historical publication times are not established.',inputSchema:object({address:{type:'string',pattern:'^[1-9A-HJ-NP-Za-km-z]{32,44}$'}},['address']),handler:args=>marketData.meteoraPool(args)},

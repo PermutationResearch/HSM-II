@@ -733,4 +733,56 @@
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.swap-bar i.s1,.swap-leg i.s1){background:#2f8a7a}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.swap-bar i.s2,.swap-leg i.s2){background:#b26d2c}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.swap-bar i.s3,.swap-leg i.s3){background:#b44a66}
+
+/* Thalex option cards (2026-11-09): one XY chart helper, facts in the swap-quote grid, tables in hairline rows. */
+.card h3.options-title{margin:0 0 10px;font-size:16px;font-weight:600}
+.xy-chart{margin:0 0 12px}
+.xy-svg{display:block;width:100%;height:auto;overflow:visible;touch-action:none}
+.xy-grid{stroke:rgba(255,255,255,.07);stroke-width:1}
+.xy-zero{stroke:rgba(255,255,255,.28);stroke-width:1}
+.xy-axis{fill:var(--vt-muted,#8f8893);font-size:10.5px;font-variant-numeric:tabular-nums}
+.xy-line{fill:none;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round;opacity:.85}
+.xy-line.strong{stroke-width:2.2;opacity:1}
+.xy-line.dash{stroke-dasharray:5 4}
+.xy-line.s0,.xy-dot.s0,.xy-legend i.s0{stroke:#ad93df;background:#ad93df;fill:#ad93df}
+.xy-line.s1,.xy-dot.s1,.xy-legend i.s1{stroke:#64bdad;background:#64bdad;fill:#64bdad}
+.xy-line.s2,.xy-dot.s2,.xy-legend i.s2{stroke:#e5ad7b;background:#e5ad7b;fill:#e5ad7b}
+.xy-line.s3,.xy-dot.s3,.xy-legend i.s3{stroke:#e2889e;background:#e2889e;fill:#e2889e}
+.xy-line.s0,.xy-line.s1,.xy-line.s2,.xy-line.s3{fill:none}
+.xy-marker{stroke:rgba(255,255,255,.3);stroke-width:1;stroke-dasharray:3 3}
+.xy-marker.muted{stroke:rgba(255,255,255,.18)}
+.xy-marker-label{fill:#c9bed3;font-size:10px}
+.xy-marker-label.muted{fill:var(--vt-muted,#8f8893)}
+.xy-cursor{stroke:rgba(255,255,255,.35);stroke-width:1}
+.xy-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:4px 0 2px;font-size:11.5px;color:var(--vt-muted,#8f8893)}
+.xy-legend span{display:inline-flex;align-items:center;gap:6px}
+.xy-legend i{width:12px;height:2px;border-radius:1px}
+.xy-legend i.dash{background:transparent!important;border-top:2px dashed currentColor;height:0}
+.xy-legend i.dash.s0{color:#ad93df}.xy-legend i.dash.s1{color:#64bdad}.xy-legend i.dash.s2{color:#e5ad7b}.xy-legend i.dash.s3{color:#e2889e}
+.xy-readout{margin:2px 0 0;min-height:16px;font-size:11.5px;color:var(--vt-muted,#8f8893);font-variant-numeric:tabular-nums}
+.options-legs,.options-table,.options-chain{margin:0 0 10px;font-size:12.5px;font-variant-numeric:tabular-nums}
+.options-leg{display:grid;grid-template-columns:minmax(0,2.4fr) 1fr 1fr .8fr .8fr;gap:8px;padding:5px 0;border-top:1px solid rgba(255,255,255,.06)}
+.options-leg>:nth-child(n+2){text-align:right}
+.opt-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(60px,1fr));gap:8px;padding:5px 0;border-top:1px solid rgba(255,255,255,.06)}
+.opt-row>:nth-child(n+2){text-align:right}
+.opt-row.short{color:var(--vt-muted,#8f8893)}
+.chain-row{display:grid;grid-template-columns:1.1fr .8fr .8fr 1fr .8fr .8fr 1.1fr;gap:6px;padding:4px 0;border-top:1px solid rgba(255,255,255,.06);text-align:right}
+.chain-row>strong{text-align:center}
+.chain-row.atm{background:rgba(255,255,255,.04)}
+.options-leg-head,.opt-head,.chain-head{border-top:0;font-size:11px;color:var(--vt-muted,#8f8893)}
+.chain-head>:nth-child(4){text-align:center}
+@media (max-width:620px){.options-leg{grid-template-columns:minmax(0,1fr) auto auto}.options-leg>:nth-child(2),.options-leg>:nth-child(5){display:none}.chain-row{grid-template-columns:repeat(7,minmax(0,1fr));font-size:11px;gap:3px}}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-axis,.xy-legend,.xy-readout,.xy-marker-label.muted,.options-leg-head,.opt-head,.chain-head,.opt-row.short){color:#625c68;fill:#625c68}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .xy-marker-label{fill:#4f4855}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .xy-grid{stroke:rgba(0,0,0,.08)}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-zero,.xy-cursor){stroke:rgba(0,0,0,.35)}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-marker,.xy-marker.muted){stroke:rgba(0,0,0,.25)}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.options-leg,.opt-row,.chain-row){border-top-color:rgba(0,0,0,.08)}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .chain-row.atm{background:rgba(0,0,0,.04)}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s0,.xy-dot.s0,.xy-legend i.s0){stroke:#7a5cc0;background:#7a5cc0;fill:#7a5cc0}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s1,.xy-dot.s1,.xy-legend i.s1){stroke:#2f8a7a;background:#2f8a7a;fill:#2f8a7a}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s2,.xy-dot.s2,.xy-legend i.s2){stroke:#b26d2c;background:#b26d2c;fill:#b26d2c}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s3,.xy-dot.s3,.xy-legend i.s3){stroke:#b44a66;background:#b44a66;fill:#b44a66}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s0,.xy-line.s1,.xy-line.s2,.xy-line.s3){fill:none}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .options-card .market-kicker{color:#625c68}
 </style></head><body><div class="app"><aside class="sidebar" id="research-sidebar" aria-label="Conversation navigation"><div class="sidebar-header"><div class="brand"><span>✳</span> &nbsp;Research</div><button class="panel-button" id="hide-sidebar" type="button" aria-label="Hide sidebar" title="Hide sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg></button></div><button class="new-chat" id="new-chat" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8"/><path d="M16.4 3.6a2 2 0 0 1 2.9 2.9L7.5 18.3 4 19.2l.9-3.5Z"/></svg><span>New chat</span></button><div class="thread-label">Recent</div><div id="threads"></div><div id="sidebar-resize" class="sidebar-resize" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="400" aria-valuenow="272" tabindex="0" title="Drag to resize sidebar"></div></aside><button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close sidebar" hidden></button><main class="main"><header class="top"><button class="panel-button" id="show-sidebar" type="button" aria-label="Show sidebar" title="Show sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m4-11 3 3-3 3"/></svg></button><strong>Research</strong><details class="workspace-menu"><summary aria-label="Research tools" title="Research tools">Tools <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="workspace-popover"><button id="visual-examples" type="button"><span>Visual examples</span><small>Open the illustrative visual gallery in this chat</small></button><button id="compact-context" type="button"><span>Compact context</span><small>Reduce saved conversation context</small></button><p id="compact-status" role="status" style="margin:4px 8px;color:var(--visual-muted,#aaa);font-size:11px;line-height:1.4" hidden></p><button id="chart-style" type="button" aria-pressed="true"><span>Chart style <em id="chart-style-state">Rich</em></span><small>Rich: fills, glow, labelled high, low and latest. Plain: a single flat line.</small></button><button id="visual-theme" type="button" aria-haspopup="dialog"><span>Visual theme <em id="visual-theme-state">Desk</em></span><small>Colors for charts, books and ladders, from Pinechart's palettes</small></button><button id="registry-inspector" type="button" aria-pressed="false"><span>Stream inspector <em id="inspector-state">Off</em></span><small>Show generated specs, state and stream events</small></button></div></details><span id="inspector-indicator" class="inspector-indicator" hidden>Inspector on</span><div class="provider-control"><select id="research-provider" aria-label="Research provider" hidden><option value="codex">Codex</option><option value="claude">Claude</option></select><button id="provider-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="provider-options" aria-label="Research provider: Codex"><span id="provider-label">Codex</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="provider-options" class="provider-options" role="listbox" aria-label="Research provider" hidden><button type="button" role="option" data-provider="codex" aria-selected="true">Codex <span aria-hidden="true">✓</span></button><button type="button" role="option" data-provider="claude" aria-selected="false">Claude <span aria-hidden="true">✓</span></button></div></div><button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme">☼</button></header><div class="scroll" id="scroll"><div class="chat" id="messages" aria-live="polite"><div class="welcome" id="welcome"><h1>What are we looking into?</h1><p>Ask about a market, an event, or a strategy. Research and evidence will appear here as they come in.</p></div></div></div><div class="composer-wrap"><div class="composer"><div class="suggestions" id="suggestions"><button data-q="Check unemployment markets on Polymarket and show me the macro board.">Unemployment &amp; markets</button><button data-q="Show me the BTC order book.">BTC order book</button><button data-q="Review my saved paper signals.">Paper signals</button></div><div class="attachment-status" id="attachment-status" hidden></div><form class="form" id="ask"><input id="pdf-file" type="file" accept="application/pdf,.pdf" hidden><button id="attach-pdf" type="button" aria-label="Attach PDF" title="Attach PDF"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12.5 14.5 6a3 3 0 0 1 4.2 4.2l-8.5 8.5a5 5 0 0 1-7.1-7.1L12 2.7"/></svg></button><textarea id="question" aria-label="Research question" placeholder="Ask a research question…" rows="1" maxlength="2000"></textarea><button id="stop-research" type="button" aria-label="Stop research" title="Stop research" hidden>Stop</button><button id="send" type="submit" aria-label="Send" title="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></form><p class="hint">Research tools · hypothetical scenarios · no brokerage connection · <span id="context-usage" class="context-usage" aria-live="polite">Input usage unavailable</span></p></div></div></main></div><script src="mcp-app-host.js" defer></script><script src="research-registry.js" defer></script><script src="chat.js" defer></script></body></html>

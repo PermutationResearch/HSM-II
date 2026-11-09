@@ -466,6 +466,48 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "terms": ""
  },
  {
+  "id": "thalex",
+  "title": "Thalex options and futures",
+  "module": "./thalex.mjs",
+  "provider": "https://thalex.com/api/v2/public",
+  "auth": "none",
+  "tools": [
+   {
+    "name": "options_payoff",
+    "group": "options",
+    "label": "Pricing the options position on Thalex"
+   },
+   {
+    "name": "option_chain",
+    "group": "options",
+    "label": "Reading the Thalex options chain"
+   },
+   {
+    "name": "vol_skew",
+    "group": "options",
+    "label": "Measuring volatility skew on Thalex"
+   },
+   {
+    "name": "vol_term_structure",
+    "group": "options",
+    "label": "Reading the volatility term structure"
+   },
+   {
+    "name": "futures_basis",
+    "group": "options",
+    "label": "Reading the Thalex futures basis"
+   },
+   {
+    "name": "thalex_funding",
+    "group": "options",
+    "label": "Reading Thalex perpetual funding"
+   }
+  ],
+  "feeds": [],
+  "limits": "about 4 REST requests a second (Cloudflare answers 429 near 5); options marks come from one live-feed snapshot",
+  "terms": "public market data; marks are exchange marks, not trades"
+ },
+ {
   "id": "thelma",
   "title": "THELMA public panels",
   "module": "./thelma.mjs",

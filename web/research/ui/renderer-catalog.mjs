@@ -904,6 +904,67 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "futures_basis",
+   "family": "card",
+   "purpose": "A futures basis curve: each dated future's premium to the index, annualized, beside the perpetual.",
+   "renderer": "futuresBasisCard",
+   "fields": {
+    "required": [
+     "kind",
+     "rows[].days"
+    ],
+    "optional": [
+     "index",
+     "note",
+     "perpetual",
+     "perpetual.funding_24h_annualized_pct",
+     "perpetual.premium_pct",
+     "rows",
+     "rows[].annualized_pct",
+     "rows[].basis",
+     "rows[].expiry",
+     "rows[].mark",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "futures_basis",
+    "underlying": "BTC",
+    "index": 100000,
+    "rows": [
+     {
+      "expiry": "2027-01-14",
+      "days": 30,
+      "mark": 100500,
+      "basis": 500,
+      "annualized_pct": 6.088
+     },
+     {
+      "expiry": "2027-03-15",
+      "days": 90,
+      "mark": 101500,
+      "basis": 1500,
+      "annualized_pct": 6.087
+     }
+    ],
+    "perpetual": {
+     "premium_pct": 0.05,
+     "funding_24h_annualized_pct": 7.305
+    },
+    "note": "Illustrative basis."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "hypotheses",
    "family": "card",
    "purpose": "The frozen hypotheses list with each one's rule and latest grade.",
@@ -2207,6 +2268,404 @@ export const RENDERER_CATALOG = {
      }
     },
     "note": "Daily values from Coin Metrics."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "option_chain",
+   "family": "card",
+   "purpose": "One expiry of an options chain: the smile, and marks, IVs and deltas for calls and puts around the forward.",
+   "renderer": "optionChainCard",
+   "fields": {
+    "required": [
+     "kind",
+     "expiry",
+     "days"
+    ],
+    "optional": [
+     "atm_iv",
+     "expiries",
+     "forward",
+     "index",
+     "note",
+     "rows",
+     "rows[].call",
+     "rows[].call.delta",
+     "rows[].call.iv",
+     "rows[].call.mark",
+     "rows[].put",
+     "rows[].put.delta",
+     "rows[].put.iv",
+     "rows[].put.mark",
+     "rows[].strike",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "option_chain",
+    "underlying": "BTC",
+    "expiry": "2027-01-14",
+    "days": 30,
+    "forward": 100500,
+    "index": 100000,
+    "atm_iv": 0.5003,
+    "expiries": [
+     "2027-01-14",
+     "2027-03-15"
+    ],
+    "rows": [
+     {
+      "strike": 80000,
+      "call": {
+       "mark": 21371.33,
+       "iv": 0.6465,
+       "delta": 0.9072
+      },
+      "put": {
+       "mark": 871.33,
+       "iv": 0.6465,
+       "delta": -0.0928
+      }
+     },
+     {
+      "strike": 85000,
+      "call": {
+       "mark": 16837.57,
+       "iv": 0.5923,
+       "delta": 0.8581
+      },
+      "put": {
+       "mark": 1337.57,
+       "iv": 0.5923,
+       "delta": -0.1419
+      }
+     },
+     {
+      "strike": 90000,
+      "call": {
+       "mark": 12649.56,
+       "iv": 0.5514,
+       "delta": 0.7815
+      },
+      "put": {
+       "mark": 2149.56,
+       "iv": 0.5514,
+       "delta": -0.2185
+      }
+     },
+     {
+      "strike": 95000,
+      "call": {
+       "mark": 8981.5,
+       "iv": 0.5216,
+       "delta": 0.6741
+      },
+      "put": {
+       "mark": 3481.5,
+       "iv": 0.5216,
+       "delta": -0.3259
+      }
+     },
+     {
+      "strike": 100000,
+      "call": {
+       "mark": 5997.09,
+       "iv": 0.5015,
+       "delta": 0.5424
+      },
+      "put": {
+       "mark": 5497.09,
+       "iv": 0.5015,
+       "delta": -0.4576
+      }
+     },
+     {
+      "strike": 105000,
+      "call": {
+       "mark": 3775.81,
+       "iv": 0.4897,
+       "delta": 0.4044
+      },
+      "put": {
+       "mark": 8275.81,
+       "iv": 0.4897,
+       "delta": -0.5956
+      }
+     },
+     {
+      "strike": 110000,
+      "call": {
+       "mark": 2269.75,
+       "iv": 0.4851,
+       "delta": 0.2809
+      },
+      "put": {
+       "mark": 11769.75,
+       "iv": 0.4851,
+       "delta": -0.7191
+      }
+     },
+     {
+      "strike": 115000,
+      "call": {
+       "mark": 1330.62,
+       "iv": 0.4868,
+       "delta": 0.1851
+      },
+      "put": {
+       "mark": 15830.62,
+       "iv": 0.4868,
+       "delta": -0.8149
+      }
+     },
+     {
+      "strike": 120000,
+      "call": {
+       "mark": 780.8,
+       "iv": 0.494,
+       "delta": 0.1186
+      },
+      "put": {
+       "mark": 20280.8,
+       "iv": 0.494,
+       "delta": -0.8814
+      }
+     }
+    ],
+    "note": "Illustrative chain."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "options_payoff",
+   "family": "card",
+   "purpose": "An option position's P&L against the underlying price at expiry, halfway and now, with break-evens, limits and greeks.",
+   "renderer": "optionsPayoffCard",
+   "fields": {
+    "required": [
+     "kind",
+     "first_expiry",
+     "legs[].type"
+    ],
+    "optional": [
+     "breakevens",
+     "curves",
+     "curves.at_expiry",
+     "curves.halfway",
+     "curves.now",
+     "greeks",
+     "greeks.delta",
+     "greeks.theta",
+     "greeks.vega",
+     "index",
+     "legs",
+     "legs[].delta",
+     "legs[].expiry",
+     "legs[].iv",
+     "legs[].mark",
+     "legs[].quantity",
+     "legs[].requested_strike",
+     "legs[].side",
+     "legs[].strike",
+     "loss_unbounded",
+     "max_loss",
+     "max_profit",
+     "net_label",
+     "net_premium",
+     "note",
+     "probability_of_profit",
+     "profit_unbounded",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "options_payoff",
+    "underlying": "BTC",
+    "index": 100000,
+    "first_expiry": "2027-01-14",
+    "legs": [
+     {
+      "type": "call",
+      "strike": 100000,
+      "expiry": "2027-01-14",
+      "side": "long",
+      "quantity": 1,
+      "mark": 5997.09,
+      "iv": 0.5015,
+      "delta": 0.5424
+     },
+     {
+      "type": "call",
+      "strike": 110000,
+      "expiry": "2027-01-14",
+      "side": "short",
+      "quantity": 1,
+      "mark": 2269.75,
+      "iv": 0.4851,
+      "delta": 0.2809
+     }
+    ],
+    "net_premium": 3727.35,
+    "net_label": "debit",
+    "curves": {
+     "at_expiry": [
+      [
+       65431.87,
+       -3727.35
+      ],
+      [
+       76356.73,
+       -3727.35
+      ],
+      [
+       87281.58,
+       -3727.35
+      ],
+      [
+       98206.44,
+       -3727.35
+      ],
+      [
+       108038.81,
+       4311.47
+      ],
+      [
+       117871.18,
+       6272.65
+      ],
+      [
+       128796.04,
+       6272.65
+      ],
+      [
+       139720.9,
+       6272.65
+      ],
+      [
+       150645.75,
+       6272.65
+      ],
+      [
+       152830.73,
+       6272.65
+      ]
+     ],
+     "now": [
+      [
+       65431.87,
+       -3721.7
+      ],
+      [
+       76356.73,
+       -3585.35
+      ],
+      [
+       87281.58,
+       -2702.71
+      ],
+      [
+       98206.44,
+       -464.78
+      ],
+      [
+       108038.81,
+       2115.51
+      ],
+      [
+       117871.18,
+       4210.67
+      ],
+      [
+       128796.04,
+       5521.42
+      ],
+      [
+       139720.9,
+       6049.67
+      ],
+      [
+       150645.75,
+       6216.65
+      ],
+      [
+       152830.73,
+       6230.89
+      ]
+     ],
+     "halfway": [
+      [
+       65431.87,
+       -3727.32
+      ],
+      [
+       76356.73,
+       -3715.76
+      ],
+      [
+       87281.58,
+       -3340
+      ],
+      [
+       98206.44,
+       -1095.98
+      ],
+      [
+       108038.81,
+       2398.24
+      ],
+      [
+       117871.18,
+       4979.69
+      ],
+      [
+       128796.04,
+       6041.3
+      ],
+      [
+       139720.9,
+       6246.29
+      ],
+      [
+       150645.75,
+       6270.58
+      ],
+      [
+       152830.73,
+       6271.45
+      ]
+     ]
+    },
+    "breakevens": [
+     103727.35
+    ],
+    "max_profit": 6272.65,
+    "max_loss": -3727.35,
+    "profit_unbounded": false,
+    "loss_unbounded": false,
+    "probability_of_profit": 0.3858,
+    "greeks": {
+     "delta": 0.261513,
+     "theta": -16.98421,
+     "vega": 17.144582
+    },
+    "note": "Illustrative call spread."
    },
    "example_from": "renderer-docs"
   },
@@ -4193,6 +4652,90 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "thalex_funding",
+   "family": "card",
+   "purpose": "Perpetual funding history annualized, with the carry a long paid over the window.",
+   "renderer": "thalexFundingCard",
+   "fields": {
+    "required": [
+     "kind",
+     "instrument",
+     "days",
+     "resolution",
+     "rows[].time"
+    ],
+    "optional": [
+     "cumulative_pct",
+     "latest_annualized_pct",
+     "mean_annualized_pct",
+     "note",
+     "rows",
+     "rows[].annualized_pct",
+     "source",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-on-accent"
+   ],
+   "example": {
+    "kind": "thalex_funding",
+    "source": "Thalex public market data",
+    "instrument": "BTC-PERPETUAL",
+    "days": 2,
+    "resolution": "1h",
+    "rows": [
+     {
+      "time": 1799827200,
+      "annualized_pct": 17.532
+     },
+     {
+      "time": 1799848800,
+      "annualized_pct": 17.537
+     },
+     {
+      "time": 1799870400,
+      "annualized_pct": 17.541
+     },
+     {
+      "time": 1799892000,
+      "annualized_pct": 17.545
+     },
+     {
+      "time": 1799913600,
+      "annualized_pct": 8.774
+     },
+     {
+      "time": 1799935200,
+      "annualized_pct": 8.775
+     },
+     {
+      "time": 1799956800,
+      "annualized_pct": 8.775
+     },
+     {
+      "time": 1799978400,
+      "annualized_pct": 8.774
+     },
+     {
+      "time": 1799996400,
+      "annualized_pct": 8.765
+     }
+    ],
+    "cumulative_pct": 0.072,
+    "mean_annualized_pct": 13.149,
+    "latest_annualized_pct": 8.765,
+    "note": "Funding per interval as a share of the index, positive when longs pay shorts; cumulative is what a long paid over the window as a percent of notional (a short received it). Annualized multiplies by intervals per year without compounding."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "thelma_panel",
    "family": "card",
    "purpose": "THELMA model targets per stock: expected return, verdicts and company, sector and evidence scores.",
@@ -4499,6 +5042,117 @@ export const RENDERER_CATALOG = {
       "kalshi": 0.77
      }
     ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "vol_skew",
+   "family": "card",
+   "purpose": "Volatility skew at fixed tenors: delta call and put IVs, risk reversal and butterfly.",
+   "renderer": "volSkewCard",
+   "fields": {
+    "required": [
+     "kind",
+     "delta"
+    ],
+    "optional": [
+     "note",
+     "tenors",
+     "tenors[].atm_iv",
+     "tenors[].butterfly",
+     "tenors[].call_iv",
+     "tenors[].put_iv",
+     "tenors[].risk_reversal",
+     "tenors[].tenor_days",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "vol_skew",
+    "underlying": "BTC",
+    "delta": 25,
+    "tenors": [
+     {
+      "tenor_days": 30,
+      "call_iv": 0.4857,
+      "put_iv": 0.5426,
+      "atm_iv": 0.5003,
+      "risk_reversal": -0.057,
+      "butterfly": 0.0138
+     },
+     {
+      "tenor_days": 7,
+      "call_iv": null,
+      "put_iv": null,
+      "atm_iv": null,
+      "risk_reversal": null,
+      "butterfly": null
+     }
+    ],
+    "note": "Illustrative skew."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "vol_term_structure",
+   "family": "card",
+   "purpose": "ATM implied volatility by expiry with forward volatility and realized volatility for comparison.",
+   "renderer": "volTermCard",
+   "fields": {
+    "required": [
+     "kind",
+     "rows[].days"
+    ],
+    "optional": [
+     "note",
+     "realized_vol_30d",
+     "realized_vol_7d",
+     "rows",
+     "rows[].atm_iv",
+     "rows[].expiry",
+     "rows[].forward",
+     "rows[].forward_vol",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "vol_term_structure",
+    "underlying": "BTC",
+    "rows": [
+     {
+      "expiry": "2027-01-14",
+      "days": 30,
+      "atm_iv": 0.5003,
+      "forward_vol": null,
+      "forward": 100500
+     },
+     {
+      "expiry": "2027-03-15",
+      "days": 90,
+      "atm_iv": 0.5308,
+      "forward_vol": 0.5453,
+      "forward": 101505
+     }
+    ],
+    "realized_vol_7d": 0.0634,
+    "realized_vol_30d": 0.0634,
+    "note": "Illustrative term structure."
    },
    "example_from": "renderer-docs"
   },
