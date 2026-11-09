@@ -63,18 +63,26 @@ async function auditInPage({ examples, min }) {
   };
   const where = el => { const own = [...el.classList].join('.'); let up = el.parentElement; while (up && !up.className) up = up.parentElement; return `${up ? `.${[...up.classList].slice(0, 2).join('.')} ` : ''}${el.tagName.toLowerCase()}${own ? `.${own}` : ''}`; };
   const out = [];
-  // The whole page: the drawn examples, the gallery, and the chrome around them (header, sidebar, composer).
-  document.querySelector('#research-sidebar')?.classList.add('open');
-  for (const scope of [document.body]) {
+  const iconButtons = 'button.panel-button, #theme-toggle, .visual-controls button';
+  const measure = (scope, label) => {
     for (const el of scope.querySelectorAll('*')) {
-      const text = el.tagName === 'INPUT' ? el.value : [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
+      // An icon button draws its icon in its own color; it is measured like text.
+      const icon = el.matches(iconButtons) && el.querySelector('svg') && !el.textContent.trim();
+      const text = icon ? el.getAttribute('aria-label') || 'icon' : el.tagName === 'INPUT' ? el.value : [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
       const svgText = el.tagName.toLowerCase() === 'text' || el.tagName.toLowerCase() === 'tspan';
       if (!text || (el.closest('svg') && !svgText) || el.closest('iframe')) continue;
       const cs = getComputedStyle(el), rect = el.getBoundingClientRect();
       if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0 || !rect.width) continue;
       const fg = nums(svgText ? cs.fill : cs.color), alpha = fg.length > 3 ? fg[3] : 1, bg = svgText ? shapeUnder(el) ?? backdrop(el) : backdrop(el), shown = fg.slice(0, 3).map((v, i) => v * alpha + bg[i] * (1 - alpha)), r = ratio(shown, bg);
-      if (r < min) out.push({ kind: el.closest('[data-kind]')?.dataset.kind ?? 'gallery', where: where(el), text: text.slice(0, 28), color: cs.color, background: `rgb(${bg.map(Math.round).join(', ')})`, ratio: Math.round(r * 100) / 100 });
+      if (r < min) out.push({ kind: label ?? el.closest('[data-kind]')?.dataset.kind ?? 'gallery', where: where(el), text: text.slice(0, 28), color: cs.color, background: `rgb(${bg.map(Math.round).join(', ')})`, ratio: Math.round(r * 100) / 100 });
     }
+  };
+  // The whole page: the drawn examples, the gallery, and the chrome around them (header, sidebar, composer).
+  document.querySelector('#research-sidebar')?.classList.add('open');
+  measure(document.body);
+  // Views behind tabs (a comparison's Evidence graph, Lineage, Window review, Outcome map): open each and measure it.
+  for (const views of document.querySelectorAll('.research-views')) {
+    for (const tab of [...views.querySelectorAll('.research-tabs button')]) { tab.click(); await wait(250); measure(views, `tab: ${tab.textContent.trim()}`); }
   }
   host.remove();
   return out;
@@ -106,6 +114,25 @@ export async function auditLightContrast({ chromium, launchOptions, min = MIN_CO
       await page.waitForFunction(() => window.researchUI && window.renderResearchRegistry);
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, mode.theme);
       const failures = await page.evaluate(auditInPage, { examples, min });
+      // Sandboxed HTML frames: their text against their own background, or what shows through it from the card.
+      for (const frame of page.frames().filter(f => f !== page.mainFrame())) {
+        const element = await frame.frameElement().catch(() => null);
+        if (!element) continue;
+        const behind = await element.evaluate(el => { const nums = s => (s.match(/[\d.]+/g) || []).map(Number); for (let e = el; e; e = e.parentElement) { const c = nums(getComputedStyle(e).backgroundColor); if (c.length >= 3 && (c.length < 4 || c[3] > .5)) return c.slice(0, 3); } return [255, 255, 255]; });
+        const inside = await frame.evaluate(({ behind, min }) => {
+          const nums = s => (s.match(/[\d.]+/g) || []).map(Number), lum = ([r, g, b]) => { const c = [r, g, b].map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; };
+          const bgOf = el => { for (let e = el; e; e = e.parentElement) { const c = nums(getComputedStyle(e).backgroundColor); if (c.length >= 3 && (c.length < 4 || c[3] > .5)) return c.slice(0, 3); } return behind; };
+          const out = [];
+          for (const el of document.body.querySelectorAll('*')) {
+            const text = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
+            if (!text || el.closest('svg')) continue;
+            const fg = nums(getComputedStyle(el).color).slice(0, 3), bg = bgOf(el), x = lum(fg), y = lum(bg), r = (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+            if (r < min) out.push({ kind: 'sandboxed html', where: `iframe ${el.tagName.toLowerCase()}${el.className ? `.${el.className}` : ''}`, text: text.slice(0, 28), color: getComputedStyle(el).color, background: `rgb(${bg.join(', ')})`, ratio: Math.round(r * 100) / 100 });
+          }
+          return out;
+        }, { behind, min }).catch(() => []);
+        failures.push(...inside);
+      }
       // Hover states, which a page script cannot trigger: hover each chrome control with the mouse and measure its text
       // or icon (both drawn in its color) against its own fill.
       for (const selector of HOVERED) {
