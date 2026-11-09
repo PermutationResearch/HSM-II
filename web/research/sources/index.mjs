@@ -219,6 +219,23 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "terms": ""
  },
  {
+  "id": "greeks-live-rfq",
+  "title": "Greeks.live block RFQ",
+  "module": "./greeks-live-rfq.mjs",
+  "provider": "https://rfq.greeks.live/deribit/api/v2/",
+  "auth": "key",
+  "tools": [
+   {
+    "name": "greeks_live_rfq",
+    "group": "options",
+    "label": "Reading the Greeks.live RFQ board"
+   }
+  ],
+  "feeds": [],
+  "limits": "needs GREEKS_LIVE_API_KEY and GREEKS_LIVE_API_SECRET; without both the tool answers how to set them; BTC and ETH",
+  "terms": "the account's own RFQ view; read-only here: no inquiry, quote or trade is ever created"
+ },
+ {
   "id": "hyperliquid-candles",
   "title": "Hyperliquid candles",
   "module": "./hyperliquid-candles.mjs",

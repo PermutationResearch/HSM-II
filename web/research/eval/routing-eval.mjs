@@ -50,6 +50,7 @@ export const ROUTING_CASES = Object.freeze([
   c('options-max-pain', 'Where is max pain for the BTC options expiring this Friday, and what is the put/call open interest?', ['options'], ['options_open_interest']),
   c('options-blocks', 'What option block trades went through on BTC in the last day?', ['options'], ['options_block_trades']),
   c('dvol-rank', 'Is BTC implied volatility cheap right now? Show DVOL and its IV rank over the past year', ['options'], ['dvol_history']),
+  c('greeks-rfq', 'What block RFQs are open on Greeks.live right now?', ['options'], ['greeks_live_rfq']),
   c('chain-sopr', 'What is short-term holder SOPR doing on Bitcoin this month?', ['onchain'], ['bitcoin_chain_metric']),
   c('chain-mvrvz', "Where is Bitcoin's MVRV Z-score now compared with its history?", ['onchain'], ['bitcoin_chain_metric']),
   c('chain-hodl', 'How has the 1y to 2y HODL wave changed over the past year?', ['onchain'], ['bitcoin_chain_metric']),
