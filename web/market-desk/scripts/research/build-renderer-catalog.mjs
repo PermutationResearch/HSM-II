@@ -259,6 +259,7 @@ export async function buildCatalog({ chromium, launchOptions, only = null, docsU
       schema: CATALOG_SCHEMA,
       generated_by: 'node web/market-desk/scripts/research/build-renderer-catalog.mjs',
       note: 'Generated; do not edit. Purpose and example come from web/research/ui/renderer-docs.mjs (visual kinds may take the gallery example); fields and tokens are measured by rendering the example in a browser.',
+      fields_note: 'A nested field (a.b, rows[].x) listed as required is required whenever its parent is present; the parent itself may be optional.',
       token_roles: 'Write a visual color as var(--vt-<role>,<fallback>); roles: bg, fg, muted, grid, accent, on-accent, up, down, series2, series3 (web/research/AGENTS.md).',
       renderers: renderers.sort((a, b) => a.family.localeCompare(b.family) || a.kind.localeCompare(b.kind)),
     };

@@ -81,8 +81,8 @@ test('the CLI lists every kind and shows one entry; an unknown kind or bad usage
 test('the CLI runs as a program', () => {
   const cli = fileURLToPath(new URL('../ui/catalog.mjs', import.meta.url));
   const shown = JSON.parse(execFileSync(process.execPath, [cli, 'show', 'data_grid', '--json'], { encoding: 'utf8' }));
-  assert.equal(shown.kind, 'data_grid');
-  assert.ok(shown.fields.required.includes('grid.columns'));
+  assert.equal(shown.entry.kind, 'data_grid');
+  assert.ok(shown.entry.fields.required.includes('grid.columns'));
 });
 
 test('the ui_catalog tool returns the same data as the CLI and sits in the present group', () => {
@@ -97,4 +97,15 @@ test('the ui_catalog tool returns the same data as the CLI and sits in the prese
   assert.ok(funding.length > 0 && funding.every(r => `${r.kind} ${r.purpose}`.toLowerCase().includes('funding')));
   assert.throws(() => tool.handler({ kind: 'nope' }), /No renderer for kind/);
   assert.throws(() => tool.handler({ family: 'charts' }), /family must be card or visual/);
+});
+
+// The chat draws a tool result with the renderer its top-level kind names, so every catalog answer is renderer_catalog
+// and never the kind it describes: on 2026-11-08 ui_catalog({kind:'perp_funding'}) drew as "undefined · undefined funding now".
+test('every ui_catalog answer is drawn by the catalog card, never as the payload card it describes', () => {
+  const tool = createUiCatalogTool();
+  for (const args of [{}, { family: 'card' }, { query: 'funding' }, ...[...byKind.keys()].map(kind => ({ kind }))]) {
+    const result = tool.handler(args);
+    assert.equal(result.kind, 'renderer_catalog', `ui_catalog(${JSON.stringify(args)}) is drawn as ${result.kind}`);
+  }
+  assert.equal(tool.handler({ kind: 'perp_funding' }).entry.kind, 'perp_funding');
 });

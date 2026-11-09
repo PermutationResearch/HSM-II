@@ -4,6 +4,7 @@ export const RENDERER_CATALOG = {
  "schema": "research-renderer-catalog/v1",
  "generated_by": "node web/market-desk/scripts/research/build-renderer-catalog.mjs",
  "note": "Generated; do not edit. Purpose and example come from web/research/ui/renderer-docs.mjs (visual kinds may take the gallery example); fields and tokens are measured by rendering the example in a browser.",
+ "fields_note": "A nested field (a.b, rows[].x) listed as required is required whenever its parent is present; the parent itself may be optional.",
  "token_roles": "Write a visual color as var(--vt-<role>,<fallback>); roles: bg, fg, muted, grid, accent, on-accent, up, down, series2, series3 (web/research/AGENTS.md).",
  "renderers": [
   {
@@ -3015,6 +3016,78 @@ export const RENDERER_CATALOG = {
      }
     ],
     "note": "Matched by search over saved runs."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "renderer_catalog",
+   "family": "card",
+   "purpose": "A ui_catalog answer: one renderer's purpose, fields, tokens and example, or kinds with their purposes.",
+   "renderer": "rendererCatalogCard",
+   "fields": {
+    "required": [
+     "kind",
+     "entry.renderer",
+     "entry.fields",
+     "entry.fields.required",
+     "entry.fields.optional",
+     "entry.tokens"
+    ],
+    "optional": [
+     "entry",
+     "entry.example",
+     "entry.example.alerts",
+     "entry.example.alerts[].at",
+     "entry.example.alerts[].message",
+     "entry.example.alerts[].watch",
+     "entry.example.kind",
+     "entry.family",
+     "entry.kind",
+     "entry.purpose",
+     "fields_note"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "renderer_catalog",
+    "entry": {
+     "kind": "alerts",
+     "family": "card",
+     "purpose": "Alerts raised by watches: when each fired, which watch and what it said.",
+     "renderer": "alertsCard",
+     "fields": {
+      "required": [
+       "kind",
+       "alerts[].at"
+      ],
+      "optional": [
+       "alerts[].message",
+       "alerts[].watch"
+      ]
+     },
+     "tokens": [
+      "--vt-fg",
+      "--vt-muted"
+     ],
+     "example": {
+      "kind": "alerts",
+      "alerts": [
+       {
+        "watch": "ETH funding",
+        "at": 1794138600,
+        "message": "ETH funding > 0.1: now 0.124"
+       }
+      ]
+     }
+    },
+    "fields_note": "A nested field listed as required is required whenever its parent is present."
    },
    "example_from": "renderer-docs"
   },
