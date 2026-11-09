@@ -117,6 +117,89 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "builder_perp_markets",
+   "family": "card",
+   "purpose": "A HIP-3 dex's perpetuals on Hyperliquid (trade.xyz by default): mark, 24h change, premium, funding and size per market.",
+   "renderer": "builderMarketsCard",
+   "fields": {
+    "required": [
+     "kind",
+     "rows",
+     "dexes[].name",
+     "dexes[].full_name"
+    ],
+    "optional": [
+     "dex",
+     "dex_name",
+     "dexes",
+     "market_count",
+     "matched",
+     "note",
+     "open_interest_usd",
+     "query",
+     "rows[].change_24h_pct",
+     "rows[].funding_annualized_pct",
+     "rows[].mark",
+     "rows[].open_interest_usd",
+     "rows[].premium_pct",
+     "rows[].symbol",
+     "rows[].volume_24h_usd",
+     "sort",
+     "volume_24h_usd"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "builder_perp_markets",
+    "dex": "xyz",
+    "dex_name": "trade.xyz",
+    "rows": [
+     {
+      "symbol": "NVDA",
+      "mark": 180,
+      "change_24h_pct": -2.703,
+      "premium_pct": 0.1112,
+      "funding_annualized_pct": 35.04,
+      "open_interest_usd": 246000000,
+      "volume_24h_usd": 745000000
+     },
+     {
+      "symbol": "GOLD",
+      "mark": 4100,
+      "change_24h_pct": 2.5,
+      "premium_pct": -0.0244,
+      "funding_annualized_pct": 8.76,
+      "open_interest_usd": 90000000,
+      "volume_24h_usd": 120000000
+     }
+    ],
+    "market_count": 2,
+    "matched": 2,
+    "open_interest_usd": 336000000,
+    "volume_24h_usd": 865000000,
+    "dexes": [
+     {
+      "name": "xyz",
+      "full_name": "trade.xyz"
+     },
+     {
+      "name": "flx",
+      "full_name": "Felix Exchange"
+     }
+    ],
+    "note": "Illustrative trade.xyz board."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "chain_metric_search",
    "family": "card",
    "purpose": "Alpha Lab on-chain metric names matching a query, each marked available from Bitview or with the reason it is not.",
@@ -2403,6 +2486,176 @@ export const RENDERER_CATALOG = {
      "Polymarket volume is delayed"
     ],
     "note": "Live reads from public venues at the time shown."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "metric_pools",
+   "family": "card",
+   "purpose": "Metric exchange pools ranked by TVL, volume or returns, with LP APR, markout APR, tier and feed state.",
+   "renderer": "metricPoolsCard",
+   "fields": {
+    "required": [
+     "kind",
+     "chain"
+    ],
+    "optional": [
+     "chains",
+     "chains[].chain",
+     "chains[].pools",
+     "chains[].tvl_usd",
+     "chains[].volume_24h_usd",
+     "note",
+     "query",
+     "rows",
+     "rows[].lp_apr_7d_pct",
+     "rows[].markout_apr_7d_5m_pct",
+     "rows[].pair",
+     "rows[].status",
+     "rows[].tier",
+     "rows[].tvl_usd",
+     "rows[].volume_24h_usd",
+     "sort"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "metric_pools",
+    "chain": "Robinhood Chain",
+    "sort": "tvl",
+    "chains": [
+     {
+      "chain": "Robinhood Chain",
+      "pools": 2,
+      "tvl_usd": 900050,
+      "volume_24h_usd": 9000500
+     }
+    ],
+    "rows": [
+     {
+      "pair": "WETH/USDG",
+      "tvl_usd": 900000,
+      "volume_24h_usd": 9000000,
+      "lp_apr_7d_pct": 42.5,
+      "markout_apr_7d_5m_pct": -3.25,
+      "tier": "green",
+      "status": "healthy"
+     },
+     {
+      "pair": "TSLA/USDG",
+      "tvl_usd": 50,
+      "volume_24h_usd": 500,
+      "lp_apr_7d_pct": 42.5,
+      "markout_apr_7d_5m_pct": -3.25,
+      "tier": "green",
+      "status": "feed_down"
+     }
+    ],
+    "note": "Illustrative Metric pools."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "metric_quote",
+   "family": "card",
+   "purpose": "One Metric pool's live bid and ask, spread, depth within 50 bps, a fill estimate per side and its cumulative depth.",
+   "renderer": "metricQuoteCard",
+   "fields": {
+    "required": [
+     "kind",
+     "quotable",
+     "fill.buy.cost_bps",
+     "fill.sell.cost_bps",
+     "bids[].quote",
+     "asks[].quote"
+    ],
+    "optional": [
+     "ask",
+     "asks",
+     "asks[].price",
+     "bid",
+     "bids",
+     "bids[].price",
+     "chain",
+     "depth_50bps",
+     "depth_50bps.ask_usd",
+     "depth_50bps.bid_usd",
+     "fill",
+     "fill.buy",
+     "fill.buy.filled",
+     "fill.sell",
+     "fill.sell.filled",
+     "mid_vs_reference_bps",
+     "note",
+     "pair",
+     "size_usd",
+     "spread_bps",
+     "tier",
+     "tvl_usd"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "metric_quote",
+    "chain": "Robinhood Chain",
+    "pair": "WETH/USDG",
+    "quotable": true,
+    "bid": 1990,
+    "ask": 2000,
+    "spread_bps": 50.13,
+    "mid_vs_reference_bps": -25,
+    "tvl_usd": 900000,
+    "tier": "green",
+    "size_usd": 3005,
+    "fill": {
+     "buy": {
+      "cost_bps": 16.7,
+      "filled": true
+     },
+     "sell": {
+      "cost_bps": 16.8,
+      "filled": true
+     }
+    },
+    "depth_50bps": {
+     "bid_usd": 1990,
+     "ask_usd": 4010
+    },
+    "bids": [
+     {
+      "price": 1990,
+      "quote": 1990
+     },
+     {
+      "price": 1980,
+      "quote": 3970
+     }
+    ],
+    "asks": [
+     {
+      "price": 2000,
+      "quote": 2000
+     },
+     {
+      "price": 2010,
+      "quote": 4010
+     }
+    ],
+    "note": "Illustrative Metric quote."
    },
    "example_from": "renderer-docs"
   },

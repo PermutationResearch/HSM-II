@@ -280,6 +280,11 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "name": "watch_feed",
     "group": "perps",
     "label": "Holding the live trade feed"
+   },
+   {
+    "name": "builder_perp_markets",
+    "group": "perps",
+    "label": "Reading the trade.xyz market board on Hyperliquid"
    }
   ],
   "feeds": [
@@ -399,6 +404,28 @@ export const SOURCE_MANIFESTS = Object.freeze([
   ],
   "limits": "",
   "terms": "Coin Metrics Community data is non-commercial"
+ },
+ {
+  "id": "metric",
+  "title": "Metric exchange pools",
+  "module": "./metric.mjs",
+  "provider": "https://api.metric.xyz/public/v1",
+  "auth": "none",
+  "tools": [
+   {
+    "name": "metric_pools",
+    "group": "markets",
+    "label": "Reading Metric pools"
+   },
+   {
+    "name": "metric_quote",
+    "group": "markets",
+    "label": "Quoting the Metric pool"
+   }
+  ],
+  "feeds": [],
+  "limits": "public endpoints are rate limited per IP (429 with Retry-After; a key raises it); metadata pages 500 pools; never send an Authorization header without a valid key",
+  "terms": "public market data; quotes include the pool spread and fees and are not a promise the swap fills"
  },
  {
   "id": "morpho",

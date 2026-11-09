@@ -22,6 +22,9 @@ import { createBitview } from '../research/sources/bitview/bitview.mjs';
 import { createDeribit } from '../research/sources/deribit/deribit.mjs';
 import { createGreeksLiveRfq } from '../research/sources/greeks-live-rfq/greeks-live-rfq.mjs';
 import { greeksLiveTools } from './research/greeks-live-rfq.mjs';
+import { createMetric } from '../research/sources/metric/metric.mjs';
+import { metricTools } from './research/metric-pools.mjs';
+import { hip3Tools } from './research/hip3-markets.mjs';
 import { bitcoinChainTools } from './research/bitcoin-chain-metrics.mjs';
 import { referenceFile } from './research/reference-files.mjs';
 import { createHyperliquidPerps } from '../research/sources/hyperliquid-perps/hyperliquid-perps.mjs';
@@ -94,7 +97,7 @@ export function researchResources() { return [{uri:WORKSPACE_URI,name:'Research 
 const LABELLED_READS=new Set(SOURCE_MANIFESTS.flatMap(m=>m.tools.filter(t=>t.label).map(t=>t.name)));
 export const markReads=list=>list.map(t=>LABELLED_READS.has(t.name)&&!t.annotations?.readOnlyHint?{...t,annotations:{...t.annotations,readOnlyHint:true}}:t);
 const THELMA_LOCAL=process.env.THELMA_LOCAL_DATA||join(homedir(),'alloiq-replica','public','data');
-export function researchTools(jobs, datasetPaths = {}, {thalex=createThalex(),deribit=createDeribit(),greeksLive=createGreeksLiveRfq(),bitview=createBitview(),marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma({localDir:THELMA_LOCAL}),flowTools=()=>[]} = {}) {
+export function researchTools(jobs, datasetPaths = {}, {thalex=createThalex(),deribit=createDeribit(),greeksLive=createGreeksLiveRfq(),metric=createMetric(),bitview=createBitview(),marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma({localDir:THELMA_LOCAL}),flowTools=()=>[]} = {}) {
   const replayCryptoPortfolio=async({id,initial_cash_usd,fee_bps})=>{
     const experiment=jobs.getThresholdExperiment(id);if(!experiment||experiment.product!=='free_crypto')throw Error('A saved free-crypto threshold experiment is required');
     const snapshot=jobs.getThresholdExperimentSnapshot(id);if(!snapshot)throw Error('Threshold snapshot unavailable');
@@ -563,6 +566,8 @@ export function researchTools(jobs, datasetPaths = {}, {thalex=createThalex(),de
     ...flowTools(),
     ...thalexTools(thalex,{deribit}),
     ...greeksLiveTools(greeksLive),
+    ...hip3Tools(hyperliquidPerps),
+    ...metricTools(metric),
     ...bitcoinChainTools(bitview),
     ...sourceTools({marketData,hyperliquidCandles,kalshi,morpho,kalshiRanking,hyperliquidPerps,backpackPerps,okxLiquidations,aave,coinbase,binance,polymarketGamma,robinhoodChain,deskMcp,solana,dexscreener,defillama,nasdaq,thelma}),
     {name:'get_backpack_depth',title:'Backpack order book',description:'Read a public five-level Backpack book snapshot for an exact uppercase market symbol. No account or order access.',inputSchema:object({symbol:{type:'string',maxLength:40,pattern:'^[A-Z0-9_.-]{2,40}$'}},['symbol']),_meta:{ui:{resourceUri:WORKSPACE_URI}},handler:args=>marketData.backpackBook(args)},

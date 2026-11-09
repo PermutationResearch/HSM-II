@@ -57,11 +57,18 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
       note: 'Open interest is one side of all open positions, in coins; the USD figure uses the mark price.' };
   }
 
-  /** Every main-dex perpetual's context in one call: mark, prior-day price, funding, OI in USD, 24 h volume. */
-  async function contexts() {
-    const [meta, ctxs] = await info({ type: 'metaAndAssetCtxs' });
-    return (meta?.universe || []).map((u, i) => { const x = ctxs?.[i] || {}, mark = num(x.markPx), oi = num(x.openInterest); return { coin: u.name, mark, prev_day_price: num(x.prevDayPx), funding_hourly: num(x.funding), open_interest_usd: oi !== null && mark !== null ? oi * mark : null, volume_24h_usd: num(x.dayNtlVlm), delisted: !!u.isDelisted }; })
+  /** Every perpetual's context in one call, on the main dex or a HIP-3 builder dex (xyz is trade.xyz): mark, oracle,
+   *  prior-day price, funding, OI in USD, 24 h volume and the maximum leverage. */
+  async function contexts({ dex = '' } = {}) {
+    const d = String(dex || '').toLowerCase();
+    if (d && !/^[a-z]{2,10}$/.test(d)) throw new Error('dex must be a HIP-3 dex name such as xyz');
+    const [meta, ctxs] = await info({ type: 'metaAndAssetCtxs', ...(d ? { dex: d } : {}) });
+    return (meta?.universe || []).map((u, i) => { const x = ctxs?.[i] || {}, mark = num(x.markPx), oi = num(x.openInterest); return { coin: u.name, mark, oracle: num(x.oraclePx), prev_day_price: num(x.prevDayPx), funding_hourly: num(x.funding), premium: num(x.premium), open_interest: oi, open_interest_usd: oi !== null && mark !== null ? oi * mark : null, volume_24h_usd: num(x.dayNtlVlm), max_leverage: num(u.maxLeverage), delisted: !!u.isDelisted }; })
       .filter(r => !r.delisted && r.mark !== null);
+  }
+  /** The HIP-3 builder dexes deployed on Hyperliquid (name and full name; xyz is trade.xyz). */
+  async function dexes() {
+    return ((await info({ type: 'perpDexs' })) || []).filter(Boolean).map(x => ({ name: x.name, full_name: x.fullName || x.name }));
   }
   /** Predicted next funding per coin and venue (Hyperliquid, Binance, Bybit), annualized. */
   async function predictedAll() {
@@ -119,5 +126,5 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
     return { ...last, running: false, stopped: true };
   }
 
-  return { trades, funding, openInterest, book, contexts, predictedAll, feed: { start: startFeed, read: readFeed, stop: stopFeed }, close: () => { for (const f of feeds.values()) { clearInterval(f.idle); try { f.socket.close(); } catch {} } feeds.clear(); } };
+  return { trades, funding, openInterest, book, contexts, dexes, predictedAll, feed: { start: startFeed, read: readFeed, stop: stopFeed }, close: () => { for (const f of feeds.values()) { clearInterval(f.idle); try { f.socket.close(); } catch {} } feeds.clear(); } };
 }
