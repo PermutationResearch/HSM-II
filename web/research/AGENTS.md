@@ -41,6 +41,9 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   A visual's colors go through the theme tokens: write `var(--vt-<role>,<today's color>)` (roles bg, fg, muted, grid,
   accent, on-accent, up, down, series2, series3). Tools → Visual theme sets them from Pinechart's palettes; unset (Desk),
   every rule keeps its own color. Check: `node web/market-desk/tests/visual-theme-browser.test.mjs`.
+  Light surfaces (the app's light mode, the Light visual theme) keep every renderer's text at 3:1 or better; a color
+  chosen for the dark design gets a light-surface rule at the end of the stylesheet. Check:
+  `node --test web/market-desk/tests/light-contrast-browser.test.mjs` (where: `scripts/research/light-contrast-audit.mjs`).
   Every renderer is in the catalog (`ui/renderer-catalog.mjs`, 2026-11-08): kind, purpose, the payload fields it reads
   (required and optional), one example and its `--vt-*` tokens. Look one up before composing a card, visual or dashboard:
   `node web/research/ui/catalog.mjs list|show <kind>`, or the read-only `ui_catalog` tool. The file is generated; never
