@@ -5171,22 +5171,26 @@ export const RENDERER_CATALOG = {
      {
       "label": "B",
       "x": 25,
-      "y": 0.2
+      "y": 0.2,
+      "size": 6
      },
      {
       "label": "C",
       "x": 40,
-      "y": -0.1
+      "y": -0.1,
+      "size": 3
      },
      {
       "label": "D",
       "x": 65,
-      "y": 0.8
+      "y": 0.8,
+      "size": 9
      },
      {
       "label": "E",
       "x": 85,
-      "y": 0.5
+      "y": 0.5,
+      "size": 5
      }
     ],
     "source": "Illustrative example; not a live observation."
