@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: research
+    folder: Research
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: ${RESEARCH_TELEMETRY_CONFIG}/grafana/dashboards
