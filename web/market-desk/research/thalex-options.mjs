@@ -5,6 +5,7 @@
 // perpetual from /ticker, history from the mark and index history endpoints. Prices are Black-76 on each expiry's
 // forward with zero rates (sources/thalex/thalex.mjs).
 import { underlyingOf, black, probAbove, YEAR_SECONDS } from '../../research/sources/thalex/thalex.mjs';
+import { SHAPE_BUDGET } from '../../research/core/output-shape.mjs';
 
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const UNDERLYING = { type: 'string', enum: ['BTC', 'ETH'], description: 'BTC or ETH (default BTC)' };
@@ -250,7 +251,7 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
   };
 
   // Block trades grouped into their strategies, and large single trades, from Deribit's tape.
-  const blockTrades = async ({ underlying = 'BTC', hours = 24, min_notional_usd = 0, large_trade_usd = 250000, limit = 25 } = {}) => {
+  const blockTrades = async ({ underlying = 'BTC', hours = 24, min_notional_usd = 0, large_trade_usd = 250000, limit } = {}) => {
     if (!deribit) throw new Error('Deribit is not configured for the desk');
     const ul = underlyingOf(underlying), tape = await deribit.trades(coin(ul), { hours }), blocks = new Map(), large = [];
     for (const t of tape.trades) {
@@ -260,11 +261,24 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
     }
     const rows = [...blocks.values()].map(b => ({ ...b, notional_usd: round(b.legs.reduce((s, l) => s + l.notional_usd, 0), 0), premium_usd: round(b.legs.reduce((s, l) => s + (l.direction === 'buy' ? 1 : -1) * l.premium_usd, 0), 2) }))
       .filter(b => b.notional_usd >= min_notional_usd).sort((a, b) => b.time - a.time);
-    const cap = Math.min(Math.max(1, limit), 60);
-    return head('options_block_trades', ul, { hours: round(Math.min(Math.max(hours, 0.1), 72), 2), complete: tape.complete, block_count: rows.length, block_notional_usd: round(rows.reduce((s, b) => s + b.notional_usd, 0), 0),
+    // Totals use every block; the rows sent keep only what the card shows and the model cites. Without an explicit
+    // limit the newest blocks and the largest single trades are kept while the result fits SHAPE_BUDGET, so the model
+    // reads it whole (2026-11-09: a 24-hour BTC read was 23,065 characters at 25 rows, four times the budget). An
+    // explicit limit is honoured; over the budget the shaping digest and zoom_evidence take over as for any tool.
+    const cap = Math.min(Math.max(1, Number.isFinite(limit) ? limit : 10), 60);
+    const slim = ({ instrument, direction, amount, expiry_code, strike, type, price_usd, iv_pct }) => ({ instrument, direction, amount, expiry_code, strike, type, price_usd, iv_pct });
+    const shownBlock = ({ id, combo, strategy, time, notional_usd, premium_usd, legs }) => ({ id, combo, strategy, time, notional_usd, premium_usd, legs: legs.map(slim) });
+    const shownLarge = l => ({ ...slim(l), time: l.time, notional_usd: l.notional_usd, premium_usd: l.premium_usd });
+    const result = head('options_block_trades', ul, { hours: round(Math.min(Math.max(hours, 0.1), 72), 2), complete: tape.complete, block_count: rows.length, block_notional_usd: round(rows.reduce((s, b) => s + b.notional_usd, 0), 0),
       strategies: Object.entries(rows.reduce((a, b) => ((a[b.strategy] = (a[b.strategy] || 0) + 1), a), {})).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
-      blocks: rows.slice(0, cap), large_trades: large.sort((a, b) => b.notional_usd - a.notional_usd).slice(0, cap), large_trade_usd, presentation_hints: shown('block trade list and large trades'),
-      note: `Deribit trades over the last ${round(Math.min(Math.max(hours, 0.1), 72), 2)} hours${tape.complete ? '' : ' (the tape was cut at its page limit, so the oldest trades in the window are missing)'}. Legs carry the taker's direction as Deribit reports it; a block's premium is the taker's net, paid when positive and received when negative. Notional is contracts times the index. Strategy names come from Deribit's combo codes.` }, 'deribit');
+      blocks: rows.slice(0, cap).map(shownBlock), blocks_shown: 0, large_trade_count: large.length, large_trades: large.sort((a, b) => b.notional_usd - a.notional_usd).slice(0, Math.min(cap, 10)).map(shownLarge), large_trade_usd, presentation_hints: shown('block trade list and large trades'),
+      note: `Deribit trades over the last ${round(Math.min(Math.max(hours, 0.1), 72), 2)} hours${tape.complete ? '' : ' (the tape was cut at its page limit, so the oldest trades in the window are missing)'}. Legs carry the taker's direction as Deribit reports it; a block's premium is the taker's net, paid when positive and received when negative. Notional is contracts times the index. Strategy names come from Deribit's combo codes. blocks lists the newest blocks_shown of block_count; large_trades the largest of large_trade_count.` }, 'deribit');
+    // 300 characters of headroom for what the agent may add before it measures (an evidence handle, hints).
+    if (!Number.isFinite(limit)) while (JSON.stringify(result).length > SHAPE_BUDGET - 300 && (result.blocks.length > 1 || result.large_trades.length > 1)) {
+      if (result.large_trades.length > Math.max(1, Math.ceil(result.blocks.length / 2))) result.large_trades.pop(); else result.blocks.pop();
+    }
+    result.blocks_shown = result.blocks.length;
+    return result;
   };
 
   // Deribit's DVOL index with IV rank and percentile over the window.
