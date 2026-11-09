@@ -59,3 +59,23 @@ test('a light step that answers without tools is asked again at the standard eff
   const direct = await turn({ question: 'Explain what a perpetual future is', tools: [fastFunding], sourceCalls: sources(t), replies: [{ content: 'A perpetual future never expires.', tool_calls: [] }] });
   assert.deepEqual(direct.calls.map(c => c.effort), ['standard'], 'a question answered without tools costs one call');
 });
+
+test('an answer streams with its figures masked, keeps identifiers, and is not cleared before the checked answer', async t => {
+  const events = [], draft = 'HIP-4 traded 1,250 contracts, up 3.5% in Q4.';
+  await runAgentTurn({ question: 'Explain HIP-4', tools: [], sourceCalls: sources(t), emit: e => events.push(e),
+    modelCall: async (_, { onDelta }) => { for (const c of JSON.stringify({ content: draft, tool_calls: [] })) onDelta(c); return { content: draft, tool_calls: [] }; } });
+  const previews = events.filter(e => e.type === 'answer_preview').map(e => e.text);
+  assert.ok(previews.length > 5, 'the draft streams in many steps');
+  assert.equal(previews.at(-1), 'HIP-4 traded  contracts, up % in Q4.', 'figures are placeholders; identifiers stay readable');
+  assert.ok(previews.every(text => !/\d(?<!HIP-4|Q4)/.test(text.replace(/HIP-4|Q4/g, ''))), 'no unchecked figure is ever shown');
+  assert.equal(events.some(e => e.type === 'preview_clear'), false, 'the draft stays until the answer replaces it');
+  assert.ok(events.findIndex(e => e.type === 'answer') > events.findLastIndex(e => e.type === 'answer_preview'));
+});
+
+test('a draft that turns into tool calls is cleared before the tools run', async t => {
+  const events = [];let step = 0;
+  await runAgentTurn({ question: 'Is BTC funding rich?', tools: [fastFunding], sourceCalls: sources(t), emit: e => events.push(e),
+    modelCall: async (_, { onDelta }) => { if (step++ === 0) { onDelta('{"content":"Let me check funding"'); return { content: 'Let me check funding', tool_calls: [{ id: 'f', function: { name: 'get_funding', arguments: {} } }] }; } return { content: 'Funding is calm.', tool_calls: [] }; } });
+  const clear = events.findIndex(e => e.type === 'preview_clear'), tool = events.findIndex(e => e.type === 'tool_timing');
+  assert.ok(clear >= 0 && clear < tool, 'the stale draft goes before the tool cards appear');
+});

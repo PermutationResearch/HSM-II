@@ -1,7 +1,8 @@
 // Hover cards in answers (2026-11-08, option 02). A market, a ticker and a cited figure each open a card drawn from the
 // turn's own tool results the moment they are hovered or focused. A Polymarket market's price line is the one request
-// (hover-line), made once per outcome; a failed line says so. "verified" appears only when the turn's result holds the
-// cited value at the cited field. Desktop and phone width. Fixture server; real client.
+// (hover-line), made once per outcome; a failed line says so. A cited figure's card says what the figure is, shows the
+// figures around it in the same result and its line, and a click shows the source card. The answer streams with its
+// numbers held as placeholders, and the checked answer takes the draft's place. Desktop and phone width. Real client.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
@@ -15,9 +16,11 @@ const top={kind:'prediction_top',observed_at:now-180,note:'Fixture.',partial:[{v
   {rank:1,title:'Bitcoin price on Nov 13',liquidity:412000,end_date:'2026-11-13T22:00:00Z',volume_24h:1830000,lead:{question:'BTC above $76,000 on Nov 13?',outcome:'Yes',price:0.495,token_id:'111'}},
   {rank:2,title:'Fed decision in December',volume_24h:410000,lead:{question:'Fed cuts rates in December 2026?',outcome:'Yes',price:0.31,token_id:'999'}}]}};
 const series={kind:'price_series',symbol:'NVDA',name:'NVIDIA',venue:'yahoo',source:'Yahoo chart',observed_at:now-60,summary:{change_pct:2.31,points:4},rows:[{time:now-3*86400,close:178},{time:now-2*86400,close:181},{time:now-86400,close:183},{time:now,close:186.42}]};
+const backtest={kind:'backtest',strategy:'BTC momentum',start:'2024-01-01',end:'2026-11-01',total_return_pct:-22.14,max_drawdown_pct:-31.5,sharpe:-0.41,win_rate_pct:43.2,trades:58,buy_and_hold_return_pct:61.3,run_id:'bt_9',equity_curve:[100,104,97,92,88,95,83,77.86]};
 const text=['The market BTC above $76,000 on Nov 13? trades near even odds, while `NVDA` held its gain.',
   'The leading market priced Yes at 0.495 (top_prediction_markets: polymarket.events[0].lead.price), against **Fed cuts rates in December 2026?**.',
-  'An older reading was 0.52 (top_prediction_markets: polymarket.events[1].lead.price).'].join('\n\n');
+  'An older reading was 0.52 (top_prediction_markets: polymarket.events[1].lead.price).',
+  'The momentum backtest returned -22.14 (series_backtest: total_return_pct).'].join('\n\n');
 const lines=[];
 const server=createServer(async(req,res)=>{
   if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(chat)}
@@ -28,7 +31,7 @@ const server=createServer(async(req,res)=>{
     if(token_id!=='111'){res.writeHead(502,{'content-type':'application/json'});return res.end('{"error":"provider down"}')}
     res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[.36,.4,.385,.28,.23,.31,.42,.495].map((price,i)=>({time:now-(8-i)*3600,price}))}))}
   if(req.url==='/ask'){for await(const c of req);res.writeHead(200,{'content-type':'application/x-ndjson'});
-    for(const e of [{type:'trace',id:'trace-1'},{type:'gate',decision:'answer'},{type:'evidence',name:'top_prediction_markets',data:top},{type:'evidence_ref',name:'top_prediction_markets',evidence_id:'ev_7f3a91'},{type:'evidence',name:'get_price_series',data:series},{type:'answer',text},{type:'done'}])res.write(JSON.stringify(e)+'\n');return res.end()}
+    for(const e of [{type:'trace',id:'trace-1'},{type:'gate',decision:'answer'},{type:'evidence',name:'top_prediction_markets',data:top},{type:'evidence_ref',name:'top_prediction_markets',evidence_id:'ev_7f3a91'},{type:'evidence',name:'get_price_series',data:series},{type:'evidence',name:'series_backtest',data:backtest},{type:'answer_preview',text:'The market BTC above $\uE000 trades near even odds'},{type:'answer',text},{type:'done'}])res.write(JSON.stringify(e)+'\n');return res.end()}
   res.writeHead(200,{'content-type':'text/html'});res.end(html);
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
@@ -65,14 +68,18 @@ try{
     await card.locator('svg.hover-spark').waitFor();assert.deepEqual(lines,['111'],'a ticker with a series in the turn makes no request');
     await page.keyboard.press('Escape');await card.waitFor({state:'hidden'});
 
-    // A cited figure that matches the tool result: verified, with tool, field, evidence handle and age.
-    const cited=answer.locator('.cited').first();assert.equal(await cited.getAttribute('title'),null,'the native tooltip gives way to the card');
-    await cited.hover();await card.waitFor({state:'visible'});const citedText=await cardText();
-    for(const part of ['verified','Tool top_prediction_markets','Field polymarket.events[0].lead.price','Evidence ev_7f3a91','3 min old'])assert.ok(citedText.includes(part),`cited card shows "${part}": ${citedText}`);
-    // One that does not match the turn's result names its source without the badge.
-    await answer.locator('.cited').nth(1).hover();await card.getByText('polymarket.events[1].lead.price').waitFor();
-    assert.equal(await card.locator('.hover-badge').count(),0,'no verified badge when the value differs from the result');
-    assert.ok((await cardText()).includes('Cited from a tool result in this turn.'));
+    // The checked answer took the draft's place: one answer, no placeholder left behind.
+    assert.equal(await page.locator('.answer').count(),1,'the draft became the answer');assert.equal(await page.locator('.draft-num').count(),0);
+    // A cited backtest figure: what it is, the figures around it, its equity line, and no bookkeeping.
+    const backtestFigure=answer.locator('.cited[data-tool="series_backtest"]');assert.equal(await backtestFigure.getAttribute('title'),null,'the native tooltip gives way to the card');
+    await backtestFigure.hover();await card.locator('svg.hover-spark').waitFor();const backtestText=await cardText();
+    for(const part of ['Series backtest · Jan 2024 – Nov 2026','Total return · BTC momentum','-22.14%','Buy and hold return +61.30%','Max drawdown -31.50%','Sharpe -0.41','Win rate 43.20%','Trades 58','From series_backtest'])assert.ok(backtestText.includes(part),`backtest card shows "${part}": ${backtestText}`);
+    for(const gone of ['verified','Field','Evidence','Run id'])assert.ok(!backtestText.includes(gone),`no "${gone}" in the card: ${backtestText}`);
+    assert.equal(await card.locator('.hover-big.hover-down').count(),1,'a loss reads in the down color');assert.ok(await inView(),'the backtest card stays in the viewport');
+    // A cited market price names its market and points to its source card; a click shows that card.
+    const cited=answer.locator('.cited').first();await cited.hover();await card.getByText('Click for source').waitFor();
+    assert.ok((await cardText()).includes('Price · BTC above $76,000 on Nov 13?'));
+    if(width>700){await cited.click();await page.waitForFunction(()=>document.querySelector('.cited-source')?.textContent.includes('Most traded prediction markets'));}
 
     // A bold market whose price line fails says so instead of spinning.
     await answer.locator('strong.hover-entity').hover();await card.getByText('Price line unavailable').waitFor();

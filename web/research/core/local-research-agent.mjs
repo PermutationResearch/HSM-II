@@ -161,7 +161,7 @@ export async function runAgentTurn({sourceCalls=null,policy={},question,authoriz
     signal?.throwIfAborted();
     let raw='',lastAnswer='',lastVisual='',hadPreview=false;
     const preview=delta=>{raw+=delta;if(raw.length>100000)return;const parsed=parsePrefix(raw);const prefix=parsed?.arguments_json&&typeof parsed.arguments_json==='object'?parsed.arguments_json:parsed;if(!prefix||typeof prefix!=='object')return;
-      const draft=typeof prefix.content==='string'&&!prefix.content.includes('{{')&&!hasNumericClaim(prefix.content)?prefix.content:'';
+      const draft=typeof prefix.content==='string'&&!prefix.content.includes('{{')?prefix.content.replace(/(?<![A-Za-z]-?)\d(?:[\d,.]*\d)?/g,'\uE000'):'';
       if(draft!==lastAnswer){lastAnswer=draft;hadPreview=true;emit({type:'answer_preview',text:draft});}
       const candidates=Array.isArray(prefix.tool_calls)?prefix.tool_calls:[];if(parsed?.arguments_json?.kind)candidates.push({name:'visualize_data',arguments_json:parsed.arguments_json});for(const call of candidates){if(call?.name!=='visualize_data'||!call.arguments_json)continue;const args=typeof call.arguments_json==='string'?parsePrefix(call.arguments_json):call.arguments_json;if(!args||typeof args!=='object')continue;
         if(Array.isArray(args.rows))args.rows=args.rows.filter(row=>row&&row[COMPLETE]);const visual=validateVisual(args);if(!visual||visualProblem('visualize_data',visual,measured))continue;
@@ -173,12 +173,12 @@ export async function runAgentTurn({sourceCalls=null,policy={},question,authoriz
     // Once groups are loaded and before a tool runs, a step only picks tools: run light; one that answers is redone (§14).
     const ask=tag=>modelCall({messages:finalTurn?[...messages,{role:'system',content:'The tool-call limit has been reached. Summarize the existing evidence or explain what remains unavailable; do not call tools.'}]:messages,tools:finalTurn?[]:toolMap?shownDefinitions():definitions},{onDelta:preview,onReset:()=>{raw=''},effort:EFFORT_LEVEL[tag],effort_tag:tag}),routing=!ranTools&&!finalTurn&&effortTag!=='deep'&&loaded.size>0;
     let reply=await ask(routing?'mechanical':effortTag),effortUsed=routing?'mechanical':effortTag;
-    if(routing&&reply&&typeof reply==='object'&&!(Array.isArray(reply.tool_calls)&&reply.tool_calls.length)){if(hadPreview)emit({type:'preview_clear'});raw='';lastAnswer='';hadPreview=false;reply=await ask(effortTag);effortUsed=effortTag;}
+    if(routing&&reply&&typeof reply==='object'&&!(Array.isArray(reply.tool_calls)&&reply.tool_calls.length)){raw='';lastAnswer='';reply=await ask(effortTag);effortUsed=effortTag;}
     emit({type:'phase',name:'model',ms:Date.now()-modelStarted,step:turn,effort:effortUsed});
     signal?.throwIfAborted();
-    if(hadPreview)emit({type:'preview_clear'});
     if(!reply||typeof reply!=='object')throw new Error('Codex returned an invalid response');
     const calls=Array.isArray(reply.tool_calls)?reply.tool_calls:[];
+    if(hadPreview&&calls.length)emit({type:'preview_clear'});
     if(!calls.length){
       if(typeof reply.content!=='string'||!reply.content.trim())throw new Error('Codex returned an empty response');
       let answer=reply.content;
