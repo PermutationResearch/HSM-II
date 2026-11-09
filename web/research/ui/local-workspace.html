@@ -216,8 +216,23 @@
 :root[data-visual-theme] .visual-card iframe{background:transparent}
 /* Sidebar edge (2026-11-09): a collapsed sidebar keeps a grab strip at the window's edge to drag it open again; a snap
    shut or open during a drag animates; in the narrow layout the open drawer has the handle on its edge. */
-.app.sidebar-collapsed .sidebar{overflow:visible}
-.app.sidebar-collapsed .sidebar-resize{visibility:visible;right:-10px}
+/* Collapsed means fully closed: no strip, line or resize cursor at the window's edge; it reopens from the header button
+   or Cmd/Ctrl+B. During a drag the handle stays, so the same drag can bring it back. */
+.app.sidebar-collapsed:not(.is-resizing) .sidebar-resize{display:none}
+.app.sidebar-collapsed.is-resizing .sidebar{overflow:visible}
+.app.sidebar-collapsed.is-resizing .sidebar-resize{visibility:visible;right:-10px}
+/* Collapse and reopen animate (width eases, contents fade, visibility turns off only once the width has closed); plain
+   resizing follows the pointer with no transition. Desktop only: the narrow drawer keeps its own slide. */
+@media(min-width:701px){
+.app{--sidebar-ease:cubic-bezier(.2,.8,.2,1)}
+.sidebar{transition:width .2s var(--sidebar-ease),padding .2s var(--sidebar-ease),border-color .2s ease,visibility 0s linear 0s}
+.app.sidebar-collapsed .sidebar{transition-delay:0s,0s,0s,.2s}
+.app.is-resizing .sidebar{transition:none}
+.app.is-resizing.sidebar-animating .sidebar{transition:width .2s var(--sidebar-ease),padding .2s var(--sidebar-ease),visibility 0s linear 0s}
+.app.is-resizing.sidebar-animating.sidebar-collapsed .sidebar{transition-delay:0s,0s,.2s}
+.sidebar>:not(.sidebar-resize){transition:opacity .14s ease}
+.app.sidebar-collapsed .sidebar>:not(.sidebar-resize){opacity:0}
+}
 /* During a drag nothing in the page (a sandboxed frame) can take the pointer, and no text is selected. */
 .app.is-resizing iframe{pointer-events:none}
 /* The saved width and state apply at load without sliding from the default. */

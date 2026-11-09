@@ -1,8 +1,9 @@
 // The sidebar edge (2026-11-09, owner: "drag the sidebar edge until it automatically collapses when dragged to the left",
 // then "redo it, no bugs"). With the real client and stylesheet and a real mouse: the edge follows the pointer down to
 // 220 px and holds there with its contents visible; past 110 px it collapses at once, with no animation behind the
-// pointer; it reopens only past 130 px, so jitter at the threshold cannot flicker; a collapsed sidebar opens from its
-// edge strip; the width and state survive a reload; in the narrow layout dragging the open drawer's edge left closes it.
+// pointer; it reopens only past 130 px, so jitter at the threshold cannot flicker; collapse and reopen animate; a
+// collapsed sidebar is fully closed (no handle or resize cursor at the edge) and reopens from the header button; a lost
+// window focus ends a drag; the width and state survive a reload; in the narrow layout dragging the drawer's edge closes it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -21,7 +22,7 @@ const server = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html'); res.end(html);
 });
 
-test('the sidebar edge resizes, holds at the minimum, collapses past half of it without flicker, and opens from its edge', { timeout: 60_000 }, async () => {
+test('the sidebar edge resizes, holds at the minimum, collapses smoothly and fully past half of it without flicker', { timeout: 60_000 }, async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const browser = await chromium.launch(launchOptions());
   try {
@@ -44,30 +45,42 @@ test('the sidebar edge resizes, holds at the minimum, collapses past half of it 
     assert.equal(s.width, 220, 'below the minimum it holds at 220 px');
     assert.ok(await page.evaluate(() => getComputedStyle(document.querySelector('.brand')).visibility === 'visible' && getComputedStyle(document.querySelector('#threads')).visibility === 'visible'), 'its contents stay visible while held');
     await page.mouse.move(100, 400);
-    s = await page.evaluate(() => ({ width: Math.round(document.querySelector('#research-sidebar').getBoundingClientRect().width), collapsed: document.querySelector('.app').classList.contains('sidebar-collapsed') }));
-    assert.ok(s.collapsed && s.width === 0, `past 110 px it collapses at once, with nothing trailing the pointer (${s.width})`);
+    const crossing = await page.evaluate(() => ({ collapsed: document.querySelector('.app').classList.contains('sidebar-collapsed'), animating: document.querySelector('.app').classList.contains('sidebar-animating'), duration: getComputedStyle(document.querySelector('#research-sidebar')).transitionDuration }));
+    assert.ok(crossing.collapsed && crossing.animating && /0\.2s/.test(crossing.duration), `past 110 px it collapses with an animation (${JSON.stringify(crossing)})`);
+    await settle();
+    assert.equal((await state()).width, 0, 'and ends fully closed');
     const flips = await page.evaluate(() => { let n = 0; const app = document.querySelector('.app'), seen = { v: app.classList.contains('sidebar-collapsed') }; new MutationObserver(() => { const v = app.classList.contains('sidebar-collapsed'); if (v !== seen.v) { n++; seen.v = v; } }).observe(app, { attributes: true }); window.__flips = () => n; return 0; });
     for (const x of [112, 105, 118, 108, 125, 111, 128]) await page.mouse.move(x, 400);
     assert.equal(await page.evaluate(() => window.__flips()), flips, 'jitter between 105 and 128 px never reopens it');
-    await page.mouse.move(140, 400);
+    await page.mouse.move(140, 400); await settle();
     s = await state();
-    assert.ok(!s.collapsed && s.width === 220, `past 130 px it reopens at 220 px at once (${s.width})`);
+    assert.ok(!s.collapsed && s.width === 220, `past 130 px it reopens at 220 px (${s.width})`);
     await page.mouse.move(40, 400); await page.mouse.up(); await settle();
-    s = await state();
-    assert.ok(s.collapsed && s.width === 0, 'released collapsed, it stays shut');
-    assert.ok(s.handleVisible && s.handle >= 0 && s.handle <= 12, `a collapsed sidebar keeps a grab strip at the edge (${s.handle})`);
+    const shut = await page.evaluate(() => { const at = document.elementFromPoint(4, 400); return { width: Math.round(document.querySelector('#research-sidebar').getBoundingClientRect().width), collapsed: document.querySelector('.app').classList.contains('sidebar-collapsed'), resizing: document.querySelector('.app').classList.contains('is-resizing'), handle: getComputedStyle(document.querySelector('#sidebar-resize')).display, cursor: getComputedStyle(at).cursor, at: at.id || at.className }; });
+    assert.ok(shut.collapsed && shut.width === 0 && shut.handle === 'none', `released collapsed, it is fully shut with no handle at the edge (${JSON.stringify(shut)})`);
+    assert.ok(!shut.resizing && shut.cursor !== 'col-resize', `and the resize cursor does not stick at the edge (${shut.cursor} on ${shut.at})`);
 
-    await drag(s.handle, [100, 200, 300]);
+    await page.click('#show-sidebar'); await settle();
     s = await state();
-    assert.ok(!s.collapsed && s.width >= 290 && s.width <= 310, `dragging the edge strip opens it at the pointer (${s.width})`);
+    assert.ok(!s.collapsed && s.width === 352, `the header button reopens it at the width it had before the collapse (${s.width})`);
+    await drag(s.handle, [s.handle - 26, s.handle - 52]);
+    s = await state();
+    assert.equal(s.width, 300, 'and the edge resizes it again');
 
     await page.reload(); await page.waitForFunction(() => window.researchUI);
     s = await state();
-    assert.ok(!s.collapsed && s.width >= 290 && s.width <= 310, 'the width survives a reload, with no slide from the default');
+    assert.ok(!s.collapsed && s.width === 300, 'the width survives a reload, with no slide from the default');
 
     await drag(s.handle, [200, 150]);
     s = await state();
     assert.ok(!s.collapsed && s.width === 220, `released below the minimum it rests at 220 px (${s.width})`);
+
+    // A lost window focus ends a drag, so the resize cursor cannot stick.
+    await page.mouse.move(s.handle, 400); await page.mouse.down(); await page.mouse.move(s.handle + 30, 400);
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    assert.equal(await page.evaluate(() => document.querySelector('.app').classList.contains('is-resizing')), false, 'a lost window focus ends the drag');
+    await page.mouse.up(); await settle();
+    s = await state();
 
     // Nothing in the page can take the pointer during a drag.
     await page.mouse.move(s.handle, 400); await page.mouse.down(); await page.mouse.move(s.handle + 20, 400);

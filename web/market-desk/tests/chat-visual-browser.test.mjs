@@ -33,7 +33,7 @@ try{
  let boundary=await separator.boundingBox();await page.mouse.move(boundary.x+5,boundary.y+80);await page.mouse.down();await page.mouse.move(boundary.x-110,boundary.y+80,{steps:5});await page.mouse.up();
  assert.equal(await page.getByRole('button',{name:'Hide sidebar'}).isVisible(),true,'ordinary resizing does not collapse navigation');
  boundary=await separator.boundingBox();await page.mouse.move(boundary.x+5,boundary.y+80);await page.mouse.down();await page.mouse.move(70,boundary.y+80,{steps:5});
- assert.ok(await page.locator('#research-sidebar').evaluate(e=>e.getBoundingClientRect().width)<120,'sidebar follows the pointer below the expanded minimum');await page.mouse.up();
+ /* 2026-11-09: past half the minimum the sidebar now collapses with a 0.2 s animation (owner asked for a smooth collapse), so the width is read after it. */await page.waitForTimeout(300);assert.ok(await page.locator('#research-sidebar').evaluate(e=>e.getBoundingClientRect().width)<120,'past the collapse threshold the sidebar closes while the pointer is still down');await page.mouse.up();
  assert.equal(await page.getByRole('button',{name:'Show sidebar'}).isVisible(),true,'dragging past the collapse threshold closes the sidebar');
  await page.getByRole('button',{name:'Show sidebar'}).click();assert.equal(await separator.getAttribute('aria-valuenow'),'220','drag collapse preserves the previous width');
  await page.setViewportSize({width:390,height:800});await page.getByRole('button',{name:'Show sidebar'}).click();
