@@ -316,6 +316,72 @@
 .provider-options{min-width:168px;padding:4px;border-radius:8px}
 .provider-options button{padding:6px 8px;border-radius:6px;font-size:12.5px}
 :root[data-theme=light] #provider-trigger:hover,:root[data-theme=light] #provider-trigger[aria-expanded=true]{background:rgba(0,0,0,.05)}
+/* Chat menu (2026-11-09): a hover ⋯ on each row and a Cursor-style menu (rename, pin, copy as Markdown, delete) from
+   right-click or the context-menu key; a pinned chat sits at the top with a pin mark. */
+.thread-row{position:relative}
+.thread-row .thread{padding-right:30px}
+.thread-more{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:5px;background:none;color:#a29da5;cursor:pointer;opacity:0;transition:opacity .12s,background .12s}
+.thread-row:hover .thread-more,.thread-row:focus-within .thread-more,.thread-more[aria-expanded=true]{opacity:1}
+.thread-more:hover,.thread-more[aria-expanded=true]{background:rgba(255,255,255,.08);color:#f1eef2}
+.thread-more:focus-visible{outline:1px solid #8ab4f8;outline-offset:0}
+.thread-more svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round}
+.thread.pinned svg{color:#a8a3ab}
+.thread-rename{flex:1;min-width:0;height:22px;margin:0 -4px;padding:0 4px;border:1px solid #8ab4f8;border-radius:4px;background:rgba(0,0,0,.25);color:inherit;font:inherit;font-size:13px;outline:none}
+.thread-menu{position:fixed;z-index:1000;min-width:184px;padding:4px;border:1px solid rgba(255,255,255,.1);border-radius:8px;background:#232124;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:13px}
+.thread-menu-item{display:flex;align-items:center;gap:9px;width:100%;height:28px;padding:0 9px;border:0;border-radius:5px;background:none;color:#e4e0e6;font:inherit;text-align:left;cursor:pointer}
+.thread-menu-item svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;color:#a29da5}
+.thread-menu-item:hover,.thread-menu-item:focus-visible{background:rgba(255,255,255,.075);outline:none;color:#fff}
+.thread-menu-item:hover svg,.thread-menu-item:focus-visible svg{color:inherit}
+.thread-menu-item.danger{color:#f2958e}
+.thread-menu-item.danger svg{color:currentColor}
+.thread-menu-item.danger:hover,.thread-menu-item.danger:focus-visible{background:rgba(240,110,100,.14);color:#ffb2ab}
+.thread-menu-item:disabled{opacity:.45;cursor:default;background:none}
+.thread-menu-sep{height:1px;margin:4px 6px;background:rgba(255,255,255,.08)}
+.thread-confirm{width:min(380px,calc(100vw - 32px));padding:18px 18px 14px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:#232124;color:#ece8ee;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.thread-confirm::backdrop{background:rgba(0,0,0,.45)}
+.thread-confirm h2{margin:0 0 6px;font-size:14px;font-weight:600}
+.thread-confirm p{margin:0;font-size:12.5px;line-height:1.5;color:#b2adb5}
+.thread-confirm .thread-confirm-status:empty{display:none}
+.thread-confirm .thread-confirm-status{margin-top:8px;color:#f2958e}
+.thread-confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.thread-confirm-actions button{height:28px;padding:0 12px;border-radius:6px;font:inherit;font-size:12.5px;font-weight:500;cursor:pointer}
+.thread-confirm-cancel{border:1px solid rgba(255,255,255,.16);background:transparent;color:#e4e0e6}
+.thread-confirm-cancel:hover{background:rgba(255,255,255,.07)}
+.thread-confirm-delete{border:1px solid #c8463c;background:#c8463c;color:#fff}
+.thread-confirm-delete:hover{background:#b33a31;border-color:#b33a31}
+.thread-confirm-actions button:disabled{opacity:.55;cursor:default}
+.thread-toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:1001;padding:7px 12px;border:1px solid rgba(255,255,255,.1);border-radius:7px;background:#232124;color:#ece8ee;font-size:12.5px;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+:root[data-theme=light] .thread-more{color:#77727a}
+:root[data-theme=light] :is(.thread-more:hover,.thread-more[aria-expanded=true]){background:rgba(0,0,0,.07);color:#1a1a1a}
+:root[data-theme=light] .thread.pinned svg{color:#666}
+:root[data-theme=light] .thread-rename{background:#fff;border-color:#1f5fbf}
+:root[data-theme=light] :is(.thread-menu,.thread-confirm,.thread-toast){background:#fff;border-color:rgba(0,0,0,.12);color:#1f1d21;box-shadow:0 10px 30px rgba(0,0,0,.14)}
+:root[data-theme=light] .thread-menu-item{color:#2a272d}
+:root[data-theme=light] .thread-menu-item svg{color:#6b6570}
+:root[data-theme=light] :is(.thread-menu-item:hover,.thread-menu-item:focus-visible){background:rgba(0,0,0,.055);color:#111}
+:root[data-theme=light] .thread-menu-item.danger{color:#b3261e}
+:root[data-theme=light] :is(.thread-menu-item.danger:hover,.thread-menu-item.danger:focus-visible){background:rgba(179,38,30,.08);color:#9a1f18}
+:root[data-theme=light] .thread-menu-sep{background:rgba(0,0,0,.08)}
+:root[data-theme=light] .thread-confirm p{color:#55505a}
+:root[data-theme=light] .thread-confirm .thread-confirm-status{color:#b3261e}
+:root[data-theme=light] .thread-confirm-cancel{border-color:rgba(0,0,0,.16);color:#2a272d}
+:root[data-theme=light] .thread-confirm-cancel:hover{background:rgba(0,0,0,.045)}
+:root[data-theme=light] .thread-confirm::backdrop{background:rgba(0,0,0,.25)}
+/* Prompt copy (2026-11-09): a quiet icon button under each prompt's left edge, the icon mirrored to face it (owner's
+   pick), shown while the prompt is hovered or focused. */
+.user-turn{display:grid;grid-template-columns:fit-content(92%);justify-content:end;margin:24px 0 22px}
+.user-turn .user{margin:0;max-width:100%}
+.user-actions{display:flex;justify-self:start;gap:2px;margin:4px 0 0 2px;opacity:0;transition:opacity .12s}
+.user-turn:hover .user-actions,.user-turn:focus-within .user-actions{opacity:1}
+@media(hover:none){.user-actions{opacity:1}}
+.user-copy{display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:none;color:#8f8a92;cursor:pointer;transition:background .12s,color .12s}
+.user-copy:hover{background:rgba(255,255,255,.07);color:#ece8ee}
+.user-copy:focus-visible{outline:1px solid #8ab4f8;outline-offset:0}
+.user-copy svg{transform:scaleX(-1);width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.user-copy.copied{color:#8fd1a8}
+:root[data-theme=light] .user-copy{color:#6b6570}
+:root[data-theme=light] .user-copy:hover{background:rgba(0,0,0,.055);color:#1a1a1a}
+:root[data-theme=light] .user-copy.copied{color:#23704a}
 /* Strategy comparison (2026-11-09 redesign): the ranking card's layout. Hairline rows, tabular figures, muted meta, a
    signed bar per rule around one zero; underlined text tabs over four views drawn from the recorded comparison. Muted text
    uses --vt-muted so a dark visual theme inside the light app keeps it readable; light surfaces get their pairs below. */
@@ -325,7 +391,7 @@
 .cmp-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:14px 0 2px}
 .cmp-head strong{font-size:13px;letter-spacing:-.01em}
 .cmp-head span{font-size:11.5px;color:var(--vt-muted,#8f8893);font-variant-numeric:tabular-nums}
-.cmp-row{display:grid;grid-template-columns:20px minmax(0,1fr) 56px minmax(64px,130px) 72px;gap:10px;align-items:baseline;padding:7px 6px;border-top:1px solid rgba(255,255,255,.06);font-size:12.5px;font-variant-numeric:tabular-nums;transition:background .12s}
+.cmp-row{display:grid;grid-template-columns:20px minmax(0,1fr) 56px minmax(64px,130px) 116px;gap:10px;align-items:baseline;padding:7px 6px;border-top:1px solid rgba(255,255,255,.06);font-size:12.5px;font-variant-numeric:tabular-nums;transition:background .12s}
 .cmp-row.cmp-cols{border-top:0;padding:4px 6px 2px;font-size:11px;color:var(--vt-muted,#8f8893)}
 .cmp-row.cmp-cols span:nth-child(3){text-align:right}
 .cmp-row .cmp-unit{grid-column:4/6;text-align:right}
@@ -334,13 +400,28 @@
 .cmp-name{min-width:0}
 .cmp-name strong{font-weight:500}
 .cmp-sub{display:block;margin-top:2px;font-size:11px;color:var(--vt-muted,#8f8893)}
-.cmp-row>.comparison-save{grid-column:2/-1;margin:2px 0 0}
+.cmp-row>.comparison-save{grid-column:2/-1;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:2px 0 0}
+.cmp-row>.comparison-save .comparison-detail{font-size:11.5px;color:var(--vt-muted,#8f8893)}
 .cmp-hit{text-align:right;color:var(--vt-muted,#8f8893)}
 .cmp-track{position:relative;align-self:start;height:6px;margin-top:6px}
 .cmp-track::before{content:'';position:absolute;left:var(--zero,50%);top:-4px;bottom:-4px;width:1px;background:rgba(255,255,255,.2)}
 .cmp-fill{position:absolute;top:0;bottom:0;border-radius:1px;background:var(--vt-up,#6fbf8e)}
 .cmp-fill.negative{background:var(--vt-down,#e0675f)}
+.cmp-result{display:grid;justify-items:end;gap:1px}
 .cmp-value{text-align:right;font-weight:600;letter-spacing:-.01em}
+.cmp-vs{font-size:10.5px;font-weight:400;color:var(--vt-muted,#8f8893);white-space:nowrap}
+.cmp-warning-detail{color:var(--vt-muted,#8f8893)}
+.cmp-outcome-none{grid-column:2/-1;font-size:11.5px;color:var(--vt-muted,#8f8893)}
+.cmp-actions{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:flex-start;margin:10px 0 2px}
+.cmp-actions>div{display:contents}
+.cmp-actions .research-caption:empty,.cmp-actions>div>div:empty{display:none}
+.cmp-actions>div>div{flex-basis:100%}
+.cmp-actions .research-caption{flex-basis:100%;margin:2px 0 0;font-size:11.5px}
+/* Secondary actions (save for monitoring, replay, inspect): small hairline buttons like Cursor's, readable on hover in both themes. */
+.timeline .cmp .scenario-save,.cmp .scenario-save{display:inline-flex;align-items:center;gap:6px;min-height:26px;height:auto;margin:0;padding:3px 10px;border:1px solid rgba(255,255,255,.14);border-radius:5px;background:transparent;color:#d9d5dd;font:inherit;font-size:12px;font-weight:500;line-height:1.3;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
+.timeline .cmp .scenario-save:hover,.cmp .scenario-save:hover{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.24);color:#fff}
+.timeline .cmp .scenario-save:focus-visible,.cmp .scenario-save:focus-visible{outline:1px solid var(--vt-accent,#8ab4f8);outline-offset:1px}
+.timeline .cmp .scenario-save:disabled,.cmp .scenario-save:disabled{opacity:.55;cursor:default;background:transparent}
 .cmp-up{color:var(--vt-up,#8fd1a8)}
 .cmp-down{color:var(--vt-down,#f08f88)}
 .cmp-row.cmp-base{color:var(--vt-muted,#8f8893)}
@@ -415,7 +496,7 @@
 .cmp .cmp-outcome-bar .up{background:color-mix(in srgb,var(--vt-up,#6fbf8e) 30%,transparent);color:inherit;box-shadow:inset 2px 0 var(--vt-up,#6fbf8e)}
 .cmp .cmp-outcome-bar .down{background:rgba(255,255,255,.14);color:inherit}
 .cmp .cmp-outcome-bar button:hover,.cmp .cmp-outcome-bar button:focus-visible{outline:1px solid currentColor;outline-offset:1px}
-@media(max-width:600px){.cmp-row{grid-template-columns:16px minmax(0,1fr) 44px 64px}.cmp-row .cmp-track{display:none}.cmp-row .cmp-unit{grid-column:4}.cmp-graph-svg,.cmp-stages{display:none}.cmp-graph-list{display:grid;gap:6px}.cmp-lineage{grid-template-columns:1fr}.cmp-lineage dd{border-top:0;padding-top:0}.cmp-review-row,.cmp-outcome-row{grid-template-columns:repeat(3,minmax(0,1fr))}.cmp-review-row>:first-child,.cmp-outcome-row>:nth-child(-n+2){grid-column:1/-1}.cmp-review-row.cmp-cols,.cmp-outcome-row.cmp-cols{display:none}.cmp-review-row>:not(:first-child),.cmp-outcome-row>:nth-child(n+3){text-align:left}.cmp-review-row>[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;color:var(--vt-muted,#8f8893)}.cmp-slope{margin-left:0}}
+@media(max-width:600px){.cmp-row{grid-template-columns:16px minmax(0,1fr) 40px 92px}.cmp-vs{white-space:normal;text-align:right}.cmp-row .cmp-track{display:none}.cmp-row .cmp-unit{grid-column:4}.cmp-graph-svg,.cmp-stages{display:none}.cmp-graph-list{display:grid;gap:6px}.cmp-lineage{grid-template-columns:1fr}.cmp-lineage dd{border-top:0;padding-top:0}.cmp-review-row,.cmp-outcome-row{grid-template-columns:repeat(3,minmax(0,1fr))}.cmp-review-row>:first-child,.cmp-outcome-row>:nth-child(-n+2){grid-column:1/-1}.cmp-review-row.cmp-cols,.cmp-outcome-row.cmp-cols{display:none}.cmp-review-row>:not(:first-child),.cmp-outcome-row>:nth-child(n+3){text-align:left}.cmp-review-row>[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;color:var(--vt-muted,#8f8893)}.cmp-slope{margin-left:0}}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp-meta,.cmp-head span,.cmp-row.cmp-cols,.cmp-rank,.cmp-sub,.cmp-hit,.cmp-row.cmp-base,.cmp .cmp-tabs button,.cmp-view .research-caption,.cmp-detail,.cmp-stages,.cmp-funnel,.cmp .cmp-graph-node small,.cmp .cmp-graph-node span,.cmp-lineage dt,.cmp-matrix tr:first-child th,.cmp-matrix th small,.cmp-missing,.cmp-window span,.cmp-review-row.cmp-cols,.cmp-review-row.cmp-base,.cmp-outcome-row.cmp-cols,.cmp-outcome-row.cmp-base){color:#625c68}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp .cmp-tabs button:hover,.cmp .cmp-tabs button[aria-pressed=true]){color:#1f1d21}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp-row,.cmp-lineage dt,.cmp-lineage dd,.cmp-matrix th,.cmp-matrix td,.cmp-review-row,.cmp-outcome-row){border-top-color:rgba(0,0,0,.08)}
@@ -445,4 +526,7 @@
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp-slope circle.down{fill:#c8463c}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp .cmp-outcome-bar .up{background:#d3ecdc;color:#1d5e3c}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .cmp .cmp-outcome-bar .down{background:#ebe9ed;color:#3d3941}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.timeline .cmp .scenario-save,.cmp .scenario-save){border-color:rgba(0,0,0,.16);color:#2a272d}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.timeline .cmp .scenario-save:hover,.cmp .scenario-save:hover){background:rgba(0,0,0,.045);border-color:rgba(0,0,0,.28);color:#111}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.cmp-vs,.cmp-warning-detail,.cmp-outcome-none,.cmp-row>.comparison-save .comparison-detail,.cmp-actions .research-caption){color:#625c68}
 </style></head><body><div class="app"><aside class="sidebar" id="research-sidebar" aria-label="Conversation navigation"><div class="sidebar-header"><div class="brand"><span>✳</span> &nbsp;Research</div><button class="panel-button" id="hide-sidebar" type="button" aria-label="Hide sidebar" title="Hide sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg></button></div><button class="new-chat" id="new-chat" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8"/><path d="M16.4 3.6a2 2 0 0 1 2.9 2.9L7.5 18.3 4 19.2l.9-3.5Z"/></svg><span>New chat</span></button><div class="thread-label">Recent</div><div id="threads"></div><div id="sidebar-resize" class="sidebar-resize" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="400" aria-valuenow="272" tabindex="0" title="Drag to resize sidebar"></div></aside><button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close sidebar" hidden></button><main class="main"><header class="top"><button class="panel-button" id="show-sidebar" type="button" aria-label="Show sidebar" title="Show sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m4-11 3 3-3 3"/></svg></button><strong>Research</strong><details class="workspace-menu"><summary aria-label="Research tools" title="Research tools">Tools <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="workspace-popover"><button id="visual-examples" type="button"><span>Visual examples</span><small>Open the illustrative visual gallery in this chat</small></button><button id="compact-context" type="button"><span>Compact context</span><small>Reduce saved conversation context</small></button><p id="compact-status" role="status" style="margin:4px 8px;color:var(--visual-muted,#aaa);font-size:11px;line-height:1.4" hidden></p><button id="chart-style" type="button" aria-pressed="true"><span>Chart style <em id="chart-style-state">Rich</em></span><small>Rich: fills, glow, labelled high, low and latest. Plain: a single flat line.</small></button><button id="visual-theme" type="button" aria-haspopup="dialog"><span>Visual theme <em id="visual-theme-state">Desk</em></span><small>Colors for charts, books and ladders, from Pinechart's palettes</small></button><button id="registry-inspector" type="button" aria-pressed="false"><span>Stream inspector <em id="inspector-state">Off</em></span><small>Show generated specs, state and stream events</small></button></div></details><span id="inspector-indicator" class="inspector-indicator" hidden>Inspector on</span><div class="provider-control"><select id="research-provider" aria-label="Research provider" hidden><option value="codex">Codex</option><option value="claude">Claude</option></select><button id="provider-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="provider-options" aria-label="Research provider: Codex"><span id="provider-label">Codex</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="provider-options" class="provider-options" role="listbox" aria-label="Research provider" hidden><button type="button" role="option" data-provider="codex" aria-selected="true">Codex <span aria-hidden="true">✓</span></button><button type="button" role="option" data-provider="claude" aria-selected="false">Claude <span aria-hidden="true">✓</span></button></div></div><button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme">☼</button></header><div class="scroll" id="scroll"><div class="chat" id="messages" aria-live="polite"><div class="welcome" id="welcome"><h1>What are we looking into?</h1><p>Ask about a market, an event, or a strategy. Research and evidence will appear here as they come in.</p></div></div></div><div class="composer-wrap"><div class="composer"><div class="suggestions" id="suggestions"><button data-q="Check unemployment markets on Polymarket and show me the macro board.">Unemployment &amp; markets</button><button data-q="Show me the BTC order book.">BTC order book</button><button data-q="Review my saved paper signals.">Paper signals</button></div><div class="attachment-status" id="attachment-status" hidden></div><form class="form" id="ask"><input id="pdf-file" type="file" accept="application/pdf,.pdf" hidden><button id="attach-pdf" type="button" aria-label="Attach PDF" title="Attach PDF"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12.5 14.5 6a3 3 0 0 1 4.2 4.2l-8.5 8.5a5 5 0 0 1-7.1-7.1L12 2.7"/></svg></button><textarea id="question" aria-label="Research question" placeholder="Ask a research question…" rows="1" maxlength="2000"></textarea><button id="stop-research" type="button" aria-label="Stop research" title="Stop research" hidden>Stop</button><button id="send" type="submit" aria-label="Send" title="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></form><p class="hint">Research tools · hypothetical scenarios · no brokerage connection · <span id="context-usage" class="context-usage" aria-live="polite">Input usage unavailable</span></p></div></div></main></div><script src="mcp-app-host.js" defer></script><script src="research-registry.js" defer></script><script src="chat.js" defer></script></body></html>
