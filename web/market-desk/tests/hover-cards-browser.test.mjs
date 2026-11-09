@@ -12,7 +12,7 @@ const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.m
 const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const now=Math.floor(Date.now()/1000);
 const top={kind:'prediction_top',observed_at:now-180,note:'Fixture.',partial:[{venue:'kalshi',reason:'Kalshi did not answer within 8 s; its list is still loading, so ask again shortly'}],polymarket:{venue:'polymarket',unit:'USD traded in 24 h',events:[
-  {rank:1,title:'Bitcoin price on Nov 13',end_date:'2026-11-13T22:00:00Z',volume_24h:1830000,lead:{question:'BTC above $76,000 on Nov 13?',outcome:'Yes',price:0.495,token_id:'111'}},
+  {rank:1,title:'Bitcoin price on Nov 13',liquidity:412000,end_date:'2026-11-13T22:00:00Z',volume_24h:1830000,lead:{question:'BTC above $76,000 on Nov 13?',outcome:'Yes',price:0.495,token_id:'111'}},
   {rank:2,title:'Fed decision in December',volume_24h:410000,lead:{question:'Fed cuts rates in December 2026?',outcome:'Yes',price:0.31,token_id:'999'}}]}};
 const series={kind:'price_series',symbol:'NVDA',name:'NVIDIA',venue:'yahoo',source:'Yahoo chart',observed_at:now-60,summary:{change_pct:2.31,points:4},rows:[{time:now-3*86400,close:178},{time:now-2*86400,close:181},{time:now-86400,close:183},{time:now,close:186.42}]};
 const text=['The market BTC above $76,000 on Nov 13? trades near even odds, while `NVDA` held its gain.',
@@ -75,6 +75,13 @@ try{
     // A bold market whose price line fails says so instead of spinning.
     await answer.locator('strong.hover-entity').hover();await card.getByText('Price line unavailable').waitFor();
     assert.ok((await cardText()).includes('Yes 31¢'));
+    // A market title in the card opens the same hover card; the title stays plain text, and the price line is cached.
+    await page.mouse.move(1,1);await card.waitFor({state:'hidden'});const fetchedBefore=lines.length,title=page.locator('.top-title',{hasText:'Bitcoin price on Nov 13'});
+    assert.equal(await title.evaluate(n=>getComputedStyle(n).borderBottomStyle+' '+getComputedStyle(n).textDecorationLine),'none none','the title is not restyled');
+    await title.hover();await card.locator('svg.hover-spark').waitFor();const titleCard=await cardText();
+    for(const part of ['BTC above $76,000 on Nov 13?','Polymarket · ends Nov 13','Yes 49.5¢','24 h volume $1.83M','Liquidity $412K','From top_prediction_markets'])assert.ok(titleCard.includes(part),`title card shows "${part}": ${titleCard}`);
+    assert.equal(lines.length,fetchedBefore,'the card reuses the cached price line');assert.ok(await inView(),'the title card stays in the viewport');
+    await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1),false,`no sideways scroll at ${width}`);
     assert.deepEqual(errors,[]);
     await page.close();
