@@ -56,6 +56,35 @@ test('a repair past the deadline degrades instead of holding the turn', async ()
   assert.match(text, PARTIAL_ANSWER); assert.ok(!/77/.test(text)); assert.equal(stats.unverified, 1);
 });
 
+test('at the deadline a finished repair is kept and only the late sentence degrades', async () => {
+  const { refs, tok } = turn(), started = Date.now();
+  const draft = 'Both venues show 920114 contracts traded. Liquidity was roughly 77 thousand dollars per side.';
+  const { text, stats } = await checkClaims(draft, { refs, deadlineMs: 50, repair: prompt => /Sentence:\nBoth venues/.test(prompt) ? Promise.resolve(`Both venues show ${tok('kalshi.events[0].volume_24h')} traded.`) : new Promise(() => {}) });
+  assert.ok(Date.now() - started < 1000, 'the deadline still bounds the check');
+  assert.match(text, /^Both venues show 920114 \(top_prediction_markets: kalshi\.events\[0\]\.volume_24h\) traded\. /, 'the repair that finished in time is used');
+  assert.match(text, PARTIAL_ANSWER); assert.ok(!/77/.test(text), 'the late sentence ships without its figure');
+  assert.equal(stats.repaired, 1); assert.equal(stats.unverified, 1);
+});
+
+test('a repair still running at the deadline is told to stop', async () => {
+  const { refs } = turn(); let signal, liveAtCall;
+  await checkClaims('Liquidity was roughly 77 thousand dollars per side.', { refs, deadlineMs: 50, repair: (prompt, options) => { signal = options?.signal; liveAtCall = signal?.aborted === false; return new Promise(() => {}); } });
+  assert.ok(liveAtCall, 'the repair starts with a live abort signal');
+  assert.ok(signal.aborted, 'the signal is aborted once the deadline has passed');
+});
+
+test('repair calls are capped: a sentence past the cap degrades with no call', async () => {
+  const draft = n => Array.from({ length: n }, (_, k) => `Desk ${'ABCDEFGHIJ'[k]} quoted roughly ${71 + k} thousand dollars.`).join(' ');
+  const run = async options => { let calls = 0; const { text, stats } = await checkClaims(draft(10), { refs: turn().refs, ...options, repair: async () => { calls++; return 'The desk quoted in size.'; } }); return { calls, text, stats }; };
+  const byDefault = await run({});
+  assert.equal(byDefault.calls, 8, 'eight repair calls by default');
+  assert.equal(byDefault.stats.repaired, 8); assert.equal(byDefault.stats.unverified, 2);
+  const tight = await run({ maxRepairs: 2 });
+  assert.equal(tight.calls, 2); assert.equal(tight.stats.repaired, 2); assert.equal(tight.stats.unverified, 8);
+  assert.ok(tight.text.startsWith('The desk quoted in size. The desk quoted in size. '), 'the first sentences are the ones repaired');
+  assert.ok(!/7[3-9]|80/.test(tight.text), 'a sentence past the cap ships without its figure');
+});
+
 test('with nothing to repair from, the figure is removed and marked rather than the answer replaced', async () => {
   const refs = createNumericReferences();
   const { text } = await checkClaims('BTC is near 76,000 today. Funding is calm.', { refs });

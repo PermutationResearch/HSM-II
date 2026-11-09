@@ -189,7 +189,7 @@ export async function runAgentTurn({sourceCalls=null,policy={},question,authoriz
       // Claim-level grounding (brief §14): never reject the draft whole. Typed figures that match exactly one reference
       // are swapped mechanically; each sentence still failing gets one low-effort repair against the sentence and the
       // references only; a figure still failing is removed and marked "(unverified figure)" (core/claim-check.mjs).
-      const allow=numbersInQuestion(question),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,repair:usedTools?prompt=>modelCall({messages:[{role:'user',content:prompt}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical'}).then(r=>typeof r?.content==='string'?r.content:null):null});
+      const allow=numbersInQuestion(question),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,repair:usedTools?(prompt,o)=>modelCall({messages:[{role:'user',content:prompt}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical',signal:o?.signal}).then(r=>typeof r?.content==='string'?r.content:null):null});
       answer=checked.text;emit({type:'phase',name:'check',ms:checked.stats.check_ms,repair_ms:checked.stats.repair_ms,claims:checked.stats});
       signal?.throwIfAborted();emit({type:'answer',text:answer});return answer;
     }

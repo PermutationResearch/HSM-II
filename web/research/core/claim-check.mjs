@@ -52,10 +52,11 @@ function degrade(text, refs, allow) {
 }
 
 /**
- * Check a draft claim by claim. `refs` is the turn's createNumericReferences(); `repair(prompt)` returns one rewritten
- * sentence (or null); it is called at most once per failing sentence, all in parallel, within `deadlineMs`.
+ * Check a draft claim by claim. `refs` is the turn's createNumericReferences(); `repair(prompt, { signal })` returns one
+ * rewritten sentence (or null): once per failing sentence, the first `maxRepairs` only, in parallel. At `deadlineMs`
+ * finished repairs are kept and the signal aborts the rest.
  */
-export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 12_000, signal = null, now = () => Date.now() }) {
+export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 12_000, maxRepairs = 8, signal = null, now = () => Date.now() }) {
   const started = now(), stats = { sentences: 0, failing: 0, mechanical: 0, repaired: 0, unverified: 0, repair_ms: 0 };
   if (verified(draft, refs, allow)) return { text: refs.resolve(draft), stats: { ...stats, check_ms: now() - started } };
   const list = refs.list(), segments = segmentsOf(draft), out = [...segments], pending = [];
@@ -69,14 +70,15 @@ export async function checkClaims(draft, { refs, allow = [], repair = null, dead
     pending.push({ i, text: fixed.text });
   });
   if (pending.length && repair) {
-    const repairStarted = now(), table = list.slice(0, 160).map(r => `${r.token} = ${r.value} (${r.tool}: ${r.path})`).join('\n');
+    const repairStarted = now(), table = list.slice(0, 160).map(r => `${r.token} = ${r.value} (${r.tool}: ${r.path})`).join('\n'), stop = new AbortController(), replies = [];
     let timer;
-    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve('deadline'), deadlineMs); timer.unref?.(); });
-    const attempts = Promise.all(pending.map(p => Promise.resolve().then(() => repair(`${REPAIR_PROMPT}\n\nReferences:\n${table}\n\nSentence:\n${p.text}`)).catch(() => null)));
-    const result = await Promise.race([attempts, deadline]);
+    const deadline = new Promise(resolve => { timer = setTimeout(resolve, deadlineMs); timer.unref?.(); });
+    const attempts = Promise.all(pending.slice(0, maxRepairs).map((p, k) => Promise.resolve().then(() => repair(`${REPAIR_PROMPT}\n\nReferences:\n${table}\n\nSentence:\n${p.text}`, { signal: stop.signal })).then(reply => { replies[k] = reply; }, () => {})));
+    await Promise.race([attempts, deadline]);
     clearTimeout(timer);
+    stop.abort();
     stats.repair_ms = now() - repairStarted;
-    if (Array.isArray(result)) result.forEach((reply, k) => {
+    replies.forEach((reply, k) => {
       const text = typeof reply === 'string' ? reply.trim() : '';
       if (text && verified(text, refs, allow)) { const p = pending[k]; out[p.i] = refs.resolve(text) + (/\s$/.test(segments[p.i]) ? segments[p.i].match(/\s+$/)[0] : ''); p.done = true; stats.repaired++; }
     });
