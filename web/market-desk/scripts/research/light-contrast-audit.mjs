@@ -10,6 +10,8 @@ import { pathToFileURL } from 'node:url';
 
 const WEB = new URL('../../../', import.meta.url);
 export const MIN_CONTRAST = 3;
+/** The app's own controls are small text, so they are held to WCAG's 4.5:1. */
+export const CHROME_CONTRAST = 4.5;
 /** Chrome controls whose hover state is measured. */
 export const HOVERED = ['#new-chat', '#hide-sidebar', '#show-sidebar', '.workspace-menu summary', '#theme-toggle'];
 export const MODES = [
@@ -24,7 +26,7 @@ async function pageFiles() {
 }
 
 // Runs in the page: draws every example and the gallery, then measures each piece of text against its backdrop.
-async function auditInPage({ examples, min }) {
+async function auditInPage({ examples, min, chromeMin }) {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const host = document.createElement('div'); host.className = 'timeline'; host.id = 'contrast-audit'; document.querySelector('#messages').append(host);
   for (const { kind, family, example } of examples) {
@@ -74,12 +76,15 @@ async function auditInPage({ examples, min }) {
       const cs = getComputedStyle(el), rect = el.getBoundingClientRect();
       if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0 || !rect.width) continue;
       const fg = nums(svgText ? cs.fill : cs.color), alpha = fg.length > 3 ? fg[3] : 1, bg = svgText ? shapeUnder(el) ?? backdrop(el) : backdrop(el), shown = fg.slice(0, 3).map((v, i) => v * alpha + bg[i] * (1 - alpha)), r = ratio(shown, bg);
-      if (r < min) out.push({ kind: label ?? el.closest('[data-kind]')?.dataset.kind ?? 'gallery', where: where(el), text: text.slice(0, 28), color: cs.color, background: `rgb(${bg.map(Math.round).join(', ')})`, ratio: Math.round(r * 100) / 100 });
+      const floor = el.closest('.top, .sidebar, #ask, .hint') ? chromeMin : min;
+      if (r < floor) out.push({ kind: label ?? el.closest('[data-kind]')?.dataset.kind ?? 'gallery', where: where(el), text: text.slice(0, 28), color: cs.color, background: `rgb(${bg.map(Math.round).join(', ')})`, ratio: Math.round(r * 100) / 100 });
     }
   };
   // The whole page: the drawn examples, the gallery, and the chrome around them (header, sidebar, composer).
   document.querySelector('#research-sidebar')?.classList.add('open');
+  const menu = document.querySelector('.workspace-menu'); if (menu) menu.open = true;
   measure(document.body);
+  if (menu) menu.open = false;
   // Views behind tabs (a comparison's Evidence graph, Lineage, Window review, Outcome map): open each and measure it.
   for (const views of document.querySelectorAll('.research-views')) {
     for (const tab of [...views.querySelectorAll('.research-tabs button')]) { tab.click(); await wait(250); measure(views, `tab: ${tab.textContent.trim()}`); }
@@ -113,7 +118,7 @@ export async function auditLightContrast({ chromium, launchOptions, min = MIN_CO
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await page.waitForFunction(() => window.researchUI && window.renderResearchRegistry);
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, mode.theme);
-      const failures = await page.evaluate(auditInPage, { examples, min });
+      const failures = await page.evaluate(auditInPage, { examples, min, chromeMin: CHROME_CONTRAST });
       // Sandboxed HTML frames: their text against their own background, or what shows through it from the card.
       for (const frame of page.frames().filter(f => f !== page.mainFrame())) {
         const element = await frame.frameElement().catch(() => null);
@@ -165,7 +170,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   else for (const { mode, failures } of results) {
     const groups = new Map();
     for (const f of failures) { const key = `${f.where} · ${f.color} on ${f.background}`; const g = groups.get(key) ?? { ...f, count: 0, kinds: new Set() }; g.count++; g.kinds.add(f.kind); groups.set(key, g); }
-    console.log(`\n== ${mode}: ${failures.length} under ${MIN_CONTRAST}:1 in ${groups.size} places`);
+    console.log(`\n== ${mode}: ${failures.length} under ${MIN_CONTRAST}:1 (app controls ${CHROME_CONTRAST}:1) in ${groups.size} places`);
     for (const g of [...groups.values()].sort((a, b) => a.ratio - b.ratio)) console.log(`${String(g.ratio).padEnd(5)} ${g.where}  "${g.text}"  ${g.color} on ${g.background}  ×${g.count}  [${[...g.kinds].slice(0, 4).join(', ')}]`);
   }
 }
