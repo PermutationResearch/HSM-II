@@ -19,7 +19,7 @@ const server = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html'); res.end(html);
 });
 
-test('under a visual theme the HTML card keeps its content and caption inside its box', { timeout: 60_000 }, async () => {
+test('the HTML card keeps its content and caption inside its box, under a visual theme and in light mode', { timeout: 60_000 }, async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const browser = await chromium.launch(launchOptions());
   try {
@@ -39,5 +39,16 @@ test('under a visual theme the HTML card keeps its content and caption inside it
     assert.equal(box.frame, 14, 'the content sits inside the box');
     assert.ok(box.frameRight >= 14, `the content keeps clear of the right edge (${box.frameRight} px)`);
     assert.equal(box.note, box.frame, 'the caption lines up with the content');
+
+    // The app's light mode with Desk visuals: the card is the white box, not the frame.
+    const light = await page.evaluate(() => {
+      delete document.documentElement.dataset.visualTheme; document.documentElement.style.removeProperty('--vt-bg'); document.documentElement.dataset.theme = 'light';
+      const card = document.querySelector('.visual-card'), frame = card.querySelector('iframe'), c = card.getBoundingClientRect(), f = frame.getBoundingClientRect();
+      return { card: getComputedStyle(card).backgroundColor, frame: getComputedStyle(frame).backgroundColor, left: Math.round(f.left - c.left), right: Math.round(c.right - f.right) };
+    });
+    assert.equal(light.card, 'rgb(255, 255, 255)', 'in light mode the card is the box');
+    assert.equal(light.frame, 'rgba(0, 0, 0, 0)', 'and the frame inside it is clear');
+    assert.equal(light.left, 14, 'the content sits inside the box');
+    assert.ok(light.right >= 14, `the content keeps clear of the right edge (${light.right} px)`);
   } finally { await browser.close(); server.close(); }
 });
