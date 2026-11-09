@@ -2,6 +2,8 @@
 const BASE = 'https://api.backpack.exchange/api/v1';
 const SYMBOL = /^[A-Z0-9]{2,12}_[A-Z0-9]{2,8}(?:_PERP)?$/;
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };
+// Rates are decimals per payment; the *_pct fields are the same figures in percent, so an answer can cite a percentage.
+const pct = v => (v === null || v === undefined ? null : Math.round(v * 100 * 1e8) / 1e8);
 
 /** A Backpack perp symbol, given BTC, BTC_USDC or BTC_USDC_PERP. */
 export function backpackSymbol(input) {
@@ -31,9 +33,9 @@ export function createBackpackPerps({ fetchImpl = fetch, now = () => Date.now() 
     const s = backpackSymbol(symbol), rows = (await get(`/fundingRates?symbol=${s}&limit=${Math.min(Math.max(limit, 1), 500)}`)) || [];
     const history = rows.map(r => ({ time: Math.floor(Date.parse(`${r.intervalEndTimestamp}Z`) / 1000), rate: num(r.fundingRate) })).filter(r => r.rate !== null && Number.isFinite(r.time)).sort((a, b) => a.time - b.time);
     const step = history.length > 1 ? (history.at(-1).time - history.at(-2).time) / 3600 : 1, mean = history.length ? history.reduce((x, r) => x + r.rate, 0) / history.length : null;
-    return { kind: 'perp_funding', venue: 'backpack', source: 'Backpack funding rates', symbol: s, observed_at: Math.floor(now() / 1000), current: history.at(-1) ?? null, interval_hours: step,
-      mean_annualized: mean === null || !step ? null : Math.round(mean * (8760 / step) * 1e6) / 1e6, history,
-      note: 'Backpack funding per interval (inferred from consecutive records); the newest record can be the interval still running, stamped with its end. Annualized = mean rate x payments per year, no compounding.' };
+    return { kind: 'perp_funding', venue: 'backpack', source: 'Backpack funding rates', symbol: s, observed_at: Math.floor(now() / 1000), current: history.length ? { ...history.at(-1), rate_pct: pct(history.at(-1).rate) } : null, interval_hours: step,
+      mean_annualized: mean === null || !step ? null : Math.round(mean * (8760 / step) * 1e6) / 1e6, mean_annualized_pct: mean === null || !step ? null : pct(Math.round(mean * (8760 / step) * 1e6) / 1e6), history,
+      note: 'Backpack funding per interval (inferred from consecutive records); the newest record can be the interval still running, stamped with its end. Annualized = mean rate x payments per year, no compounding. Rates are decimals; *_pct fields are the same figures in percent.' };
   }
   async function openInterest({ symbol } = {}) {
     const s = backpackSymbol(symbol), row = ((await get(`/openInterest?symbol=${s}`)) || [])[0];

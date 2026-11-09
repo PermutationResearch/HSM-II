@@ -5,6 +5,8 @@ const INFO = 'https://api.hyperliquid.xyz/info';
 const WS = 'wss://api.hyperliquid.xyz/ws';
 const COIN = /^(?:[a-z]{2,10}:)?[A-Z0-9]{1,20}$/;
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };
+// Rates are decimals per payment; the *_pct fields are the same figures in percent, so an answer can cite a percentage.
+const pct = v => (v === null || v === undefined ? null : Math.round(v * 100 * 1e8) / 1e8);
 
 export function checkCoin(coin) {
   const raw = String(coin ?? '').trim(), c = raw.includes(':') ? `${raw.split(':')[0].toLowerCase()}:${raw.split(':')[1].toUpperCase()}` : raw.toUpperCase();
@@ -36,11 +38,11 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
     const [history, predicted] = await Promise.all([info({ type: 'fundingHistory', coin: c, startTime: now() - span * 86400_000 }), info({ type: 'predictedFundings' }).catch(() => [])]);
     const rows = (history || []).map(h => ({ time: Math.floor(Number(h.time) / 1000), rate: num(h.fundingRate), premium: num(h.premium) })).filter(r => r.rate !== null).sort((a, b) => a.time - b.time);
     const venues = ((predicted || []).find(p => p[0] === c)?.[1] || []).map(([venue, v]) => ({ venue: { HlPerp: 'Hyperliquid', BinPerp: 'Binance', BybitPerp: 'Bybit' }[venue] ?? venue, rate: num(v?.fundingRate), interval_hours: num(v?.fundingIntervalHours), next_funding: num(v?.nextFundingTime) && Math.floor(v.nextFundingTime / 1000) }))
-      .filter(v => v.rate !== null && v.interval_hours).map(v => ({ ...v, annualized: Math.round(v.rate * (8760 / v.interval_hours) * 1e6) / 1e6 }));
+      .filter(v => v.rate !== null && v.interval_hours).map(v => { const annualized = Math.round(v.rate * (8760 / v.interval_hours) * 1e6) / 1e6; return { ...v, rate_pct: pct(v.rate), annualized, annualized_pct: pct(annualized) }; });
     const mean = rows.length ? rows.reduce((n, r) => n + r.rate, 0) / rows.length : null;
-    return { kind: 'perp_funding', venue: 'hyperliquid', source: 'Hyperliquid funding history and predicted fundings', symbol: c, observed_at: Math.floor(now() / 1000), current: rows.at(-1) ?? null,
-      mean_hourly: mean, mean_annualized: mean === null ? null : Math.round(mean * 8760 * 1e6) / 1e6, history: rows, predicted: venues,
-      note: 'Hyperliquid pays funding hourly; Binance and Bybit rates are the predicted next payments Hyperliquid publishes, on their own intervals. Annualized = rate x payments per year, no compounding. Positive: longs pay shorts.' };
+    return { kind: 'perp_funding', venue: 'hyperliquid', source: 'Hyperliquid funding history and predicted fundings', symbol: c, observed_at: Math.floor(now() / 1000), current: rows.length ? { ...rows.at(-1), rate_pct: pct(rows.at(-1).rate) } : null,
+      mean_hourly: mean, mean_annualized: mean === null ? null : Math.round(mean * 8760 * 1e6) / 1e6, mean_annualized_pct: mean === null ? null : pct(Math.round(mean * 8760 * 1e6) / 1e6), history: rows, predicted: venues,
+      note: 'Hyperliquid pays funding hourly; Binance and Bybit rates are the predicted next payments Hyperliquid publishes, on their own intervals. Annualized = rate x payments per year, no compounding. Rates are decimals; *_pct fields are the same figures in percent. Positive: longs pay shorts.' };
   }
 
   /** Open interest in coins and USD at mark, with mark, oracle, premium and 24 h notional volume. */

@@ -48,7 +48,7 @@ export function createKalshiRanking({ fetchImpl = fetch, now = () => Date.now(),
         if (v <= 0) continue;
         const e = byEvent.get(m.event_ticker) || { event_ticker: m.event_ticker, volume_24h: 0, markets: 0, lead: null };
         e.volume_24h += v; e.markets += 1;
-        if (!e.lead || v > e.lead.volume_24h) e.lead = { ticker: m.ticker, title: m.title, outcome: m.yes_sub_title || null, volume_24h: v, yes_bid: num(m.yes_bid_dollars), yes_ask: num(m.yes_ask_dollars), last_price: num(m.last_price_dollars), close_time: m.close_time || null };
+        if (!e.lead || v > e.lead.volume_24h) e.lead = { ticker: m.ticker, title: m.title, outcome: m.yes_sub_title || null, volume_24h: v, yes_bid: num(m.yes_bid_dollars), yes_ask: num(m.yes_ask_dollars), last_price: num(m.last_price_dollars), open_interest: num(m.open_interest_fp), liquidity_usd: num(m.liquidity_dollars), close_time: m.close_time || null };
         byEvent.set(m.event_ticker, e);
       }
       cursor = body.cursor || ''; pages += 1;
@@ -94,6 +94,6 @@ export function createTopMarkets({ fetchImpl = fetch, now = () => Date.now(), ka
     const partial = asked.flatMap((v, i) => (settled[i].status === 'rejected' ? [{ venue: v, reason: String(settled[i].reason?.message ?? settled[i].reason).slice(0, 200) }] : []));
     if (partial.length === asked.length) throw new Error(partial.map(p => p.reason).join('; '));
     return { kind: 'prediction_top', observed_at: Math.floor(now() / 1000), polymarket: byVenue.polymarket ?? null, kalshi: byVenue.kalshi ?? null, ...(partial.length ? { partial } : {}),
-      note: 'Each list ranks events by 24-hour volume within its own venue: Polymarket in USD, Kalshi in contracts (each pays $1 if Yes). Kalshi\'s ranking comes from a scan of its open markets, refreshed at most every 15 minutes; its age is shown. Prices are indicative, not calibrated probabilities.' };
+      note: 'Each list ranks events by 24-hour volume within its own venue: Polymarket in USD, Kalshi in contracts (each pays $1 if Yes). Kalshi\'s ranking comes from a scan of its open markets, refreshed at most every 15 minutes; its age is shown. Prices are indicative, not calibrated probabilities. Liquidity: Polymarket\'s is the event\'s USD liquidity; Kalshi gives the leading market\'s open interest in contracts and its USD liquidity when published.' };
   };
 }
