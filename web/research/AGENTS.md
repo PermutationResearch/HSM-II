@@ -60,8 +60,8 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   Hover cards (owner's pick on 2026-11-08, option 02 of `claudedocs/2026-11-08-hover-previews.html`): a market, ticker or
   cited figure in an answer opens a card built only from that turn's tool results, showing only fields found on the
   entity's own object, with its tool and age. "verified" means the turn's result holds the cited value at the cited
-  field, checked in the client. The only request is a Polymarket price line through the host's read-only `hover-line`,
-  which records nothing in the conversation. The card holds no controls and lets the pointer pass through. Checks:
+  field, checked in the client. The only request is a market's price line through the host's read-only `hover-line` (a Polymarket outcome by token,
+  a Kalshi market by ticker), which records nothing in the conversation. The card holds no controls and lets the pointer pass through. Checks:
   `node web/market-desk/tests/hover-cards-browser.test.mjs`, `node --test web/market-desk/tests/hover-line.test.mjs`.
 - **Footprint.** A source module stays under 20 KB. Captures (`.har`), reference dumps, study notes and Python files go
   in `web/market-desk/research-reference/` or the host, never here. Core outside `json-runtime/` measured 549 KB at

@@ -695,10 +695,10 @@ function answerTable(lines){const cells=line=>line.trim().replace(/^\||\|$/g,'')
 function inlineText(target,text){const re=/\*\*([^*]+)\*\*|`([^`]+)`|(-?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?) \(([a-z][a-z0-9_]{0,63}): ([A-Za-z0-9_.\[\]]{1,200})\)|\[([^\]]{1,200})\]\((https?:\/\/[^\s)]{1,500})\)/g;let last=0,match;while((match=re.exec(text))){target.append(document.createTextNode(text.slice(last,match.index)));if(match[6]!==undefined){let url=null;try{url=new URL(match[7]);if(!['http:','https:'].includes(url.protocol))url=null}catch{}if(url){const link=el('a',match[6]);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';target.append(link)}else target.append(document.createTextNode(match[6]))}else if(match[3]!==undefined){const shown=citedDisplay(match[3],match[5],text.slice(re.lastIndex,re.lastIndex+12)),cited=el('span',shown,'cited');cited.tabIndex=0;cited.title=`${shown===match[3]?'':`Exact: ${match[3]} · `}Source: ${match[4]} · ${match[5]}`;cited.setAttribute('aria-label',`${match[3]}, from ${match[4]} ${match[5]}`);cited.dataset.tool=match[4];cited.dataset.path=match[5];cited.dataset.exact=match[3].replaceAll(',','');target.append(cited)}else if(match[1]!==undefined){const strong=el('strong');inlineText(strong,match[1]);target.append(strong)}else target.append(el('code',match[2]));last=re.lastIndex}target.append(document.createTextNode(text.slice(last)))}
 // Hover cards (2026-11-08, option 02 of claudedocs/2026-11-08-hover-previews.html). A market, a ticker or a cited figure in
 // an answer opens a small card drawn from this turn's own tool results, so it shows the moment it is hovered, focused or
-// tapped. The one request is a Polymarket market's price line (hover-line, about 0.3 s), fetched once per outcome and
-// cached. A card shows only fields found on the entity's own object, and names the tool it came from and its age. It holds
+// tapped. The one request is a market's price line (hover-line: a Polymarket outcome, or a Kalshi market since 2026-11-09),
+// fetched once per market and cached. A card shows only fields found on the entity's own object, and names the tool it came from and its age. It holds
 // no controls, so the pointer passes through it: an open card never blocks the next item in the answer.
-const HOVER_SYMBOL=/^[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,5})?(?:\/[A-Z]{2,5})?$/,HOVER_SKIP=new Set(['rows','history','candles','series','book','bids','asks','trades','samples']),hoverLines=new Map();
+const HOVER_SYMBOL=/^[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,5})?(?:\/[A-Z]{2,5})?$/,KALSHI_TICKER=/^[A-Z0-9][A-Z0-9._-]{1,80}$/,HOVER_SKIP=new Set(['rows','history','candles','series','book','bids','asks','trades','samples']),hoverLines=new Map();
 const hoverNum=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
 const hoverSeconds=v=>{const n=hoverNum(v);return n===null||n<1e9?null:n>1e12?n/1000:n};
 const hoverKey=text=>String(text).toLowerCase().replace(/\s+/g,' ').replace(/[\s?.!:;,]+$/,'').trim();
@@ -718,7 +718,7 @@ function hoverIndex(entries){
     const price=lead?hoverProbability(lead):first?hoverProbability(first):hoverProbability(o);
     const isMarket=price!==null&&Boolean(question||title);
     if(isMarket){
-      const item={kind:'market',title:question||title,event:title&&question&&hoverKey(title)!==hoverKey(question)?title:null,venue,price,outcome:lead?.outcome||first?.label||(typeof o.outcome==='string'?o.outcome:null),volume:hoverNum(o.volume_24h)??hoverNum(lead?.volume_24h),liquidity:hoverNum(o.liquidity)??hoverNum(lead?.liquidity),ends:[o.end_date,lead?.close_time,o.close_time].find(v=>typeof v==='string')||null,token:[lead?.token_id,first?.token_id].find(v=>typeof v==='string'&&/^[0-9]{1,78}$/.test(v))||null,series:hoverSeries(o),tool:ctx.tool,event_ref:ctx.event,at};
+      const item={kind:'market',title:question||title,event:title&&question&&hoverKey(title)!==hoverKey(question)?title:null,venue,price,outcome:lead?.outcome||first?.label||(typeof o.outcome==='string'?o.outcome:null),volume:hoverNum(o.volume_24h)??hoverNum(lead?.volume_24h),liquidity:hoverNum(o.liquidity)??hoverNum(lead?.liquidity),ends:[o.end_date,lead?.close_time,o.close_time].find(v=>typeof v==='string')||null,token:[lead?.token_id,first?.token_id].find(v=>typeof v==='string'&&/^[0-9]{1,78}$/.test(v))||null,ticker:[lead?.ticker,o.ticker].find(v=>typeof v==='string'&&KALSHI_TICKER.test(v))||null,series:hoverSeries(o),tool:ctx.tool,event_ref:ctx.event,at};
       for(const name of [question,title])if(name&&name.trim().length>=8)keep(markets,hoverKey(name),item);
     }
     const symbol=[o.symbol,o.coin].find(s=>typeof s==='string'&&HOVER_SYMBOL.test(s.trim()))?.trim();
@@ -782,9 +782,10 @@ const hoverVenue=v=>v==='polymarket'?'Polymarket':v==='kalshi'?'Kalshi':v?(VENUE
 const hoverDate=text=>{const d=new Date(text);return Number.isNaN(d.getTime())?null:d.toLocaleDateString([],{month:'short',day:'numeric'})};
 function hoverPriceLine(item,slot){
   if(item.series){slot.replaceWith(hoverSpark(item.series,'var(--vt-accent,#b69ae5)',{format:cents}));return}
-  if(!item.token||item.venue!=='polymarket'){slot.remove();return}
-  let pending=hoverLines.get(item.token);
-  if(!pending){pending=fetch(new URL('hover-line',location.href),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token_id:item.token}),signal:AbortSignal.timeout(6000)}).then(r=>r.ok?r.json():Promise.reject(Error('unavailable'))).then(d=>{const rows=(d.rows||[]).map(r=>hoverNum(r?.price)).filter(v=>v!==null);if(rows.length<2)throw Error('empty');return rows});pending.catch(()=>hoverLines.delete(item.token));hoverLines.set(item.token,pending)}
+  const ask=item.venue==='polymarket'&&item.token?{token_id:item.token}:item.venue==='kalshi'&&item.ticker?{ticker:item.ticker}:null;
+  if(!ask){slot.remove();return}
+  const key=ask.token_id||`kalshi:${ask.ticker}`;let pending=hoverLines.get(key);
+  if(!pending){pending=fetch(new URL('hover-line',location.href),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(ask),signal:AbortSignal.timeout(6000)}).then(r=>r.ok?r.json():Promise.reject(Error('unavailable'))).then(d=>{const rows=(d.rows||[]).map(r=>hoverNum(r?.price)).filter(v=>v!==null);if(rows.length<2)throw Error('empty');return rows});pending.catch(()=>hoverLines.delete(key));hoverLines.set(key,pending)}
   pending.then(rows=>{if(slot.isConnected)slot.replaceWith(hoverSpark(rows.slice(-168),'var(--vt-accent,#b69ae5)',{format:cents,caption:'Past week'}))},()=>{if(slot.isConnected)slot.textContent='Price line unavailable'});
 }
 function hoverHead(venue,sub){const head=el('div',null,'hover-head'),logo=venue?sourceLogo(venue,{extra:'hover-logo'}):null;if(logo)head.append(logo);head.append(el('span',sub,'hover-sub'));return head}
@@ -978,10 +979,10 @@ function strikeLadder(e){const rows=(e.markets||[]).map(m=>({m,s:strikeOf(m.outc
  const c=rows[centre];wrap.append(el('p',range?`Most likely range: ${c.m.outcome} at ${cents(c.p)}.`:`The price crosses 50¢ near ${c.m.outcome.replace(/\s*or (above|below)$/i,'')}: the market's centre.`,'strike-centre'));
  const hidden=rows.length-shown.length;if(hidden>0)wrap.append(el('p',`${hidden} more strikes outside this window`,'research-caption'));return wrap}
 // Hovering a market title opens the hover card for the event's lead market (2026-11-08), built from this result, with
-// the week's price line for a Polymarket outcome (hover-line, cached). The title itself stays plain text.
+// the week's price line (hover-line, cached). The title stays plain text, with a fine dotted underline while hovered.
 function topTitle(v,e,price){
  const title=el('span',e.title,'top-title'),lead=e.lead||{},p=e.lead?price(lead):null;
- const item={kind:'market',title:lead.question||lead.title||e.title,venue:v.venue,price:Number.isFinite(p)?p:null,outcome:lead.outcome||null,volume:Number.isFinite(e.volume_24h)?e.volume_24h:null,liquidity:Number.isFinite(e.liquidity)?e.liquidity:null,ends:e.end_date||lead.close_time||null,token:typeof lead.token_id==='string'&&/^[0-9]{1,78}$/.test(lead.token_id)?lead.token_id:null,series:null,tool:'top_prediction_markets',at:Number.isFinite(v.observed_at)?v.observed_at:null};
+ const item={kind:'market',title:lead.question||lead.title||e.title,venue:v.venue,price:Number.isFinite(p)?p:null,outcome:lead.outcome||null,volume:Number.isFinite(e.volume_24h)?e.volume_24h:null,liquidity:Number.isFinite(e.liquidity)?e.liquidity:null,ends:e.end_date||lead.close_time||null,token:typeof lead.token_id==='string'&&/^[0-9]{1,78}$/.test(lead.token_id)?lead.token_id:null,ticker:typeof lead.ticker==='string'&&KALSHI_TICKER.test(lead.ticker)?lead.ticker:null,series:null,tool:'top_prediction_markets',at:Number.isFinite(v.observed_at)?v.observed_at:null};
  bindHover(title,()=>marketHoverCard(item));return title}
 function topMarketsCard(d){const c=card('Most traded prediction markets');const section=(name,v,price)=>{if(!v)return;const head=el('div',null,'top-venue');const logo=sourceLogo(name.toLowerCase());if(logo)head.append(logo);head.append(el('strong',name),el('span',`${v.unit}${v.venue==='kalshi'&&Number.isFinite(v.age_seconds)?` · ranked from ${compactSize(v.scanned_markets)} open markets, ${ageText(v.age_seconds)}`:''}${v.venue==='polymarket'&&v.age_seconds>=60?` · ${ageText(v.age_seconds)}`:''}`,'top-unit'));c.append(head);
   for(const e of v.events||[]){const row=el('div',null,'top-market');row.append(el('span',String(e.rank),'top-rank'),topTitle(v,e,price),el('span',e.lead?`${e.lead.outcome||'Yes'} ${cents(price(e.lead))}`:'—','top-lead'),el('strong',name==='Polymarket'?`$${compactSize(e.volume_24h)}`:compactSize(e.volume_24h),'top-volume'));c.append(row)}};

@@ -1,6 +1,7 @@
 // Hover cards in answers (2026-11-08, option 02). A market, a ticker and a cited figure each open a card drawn from the
 // turn's own tool results the moment they are hovered or focused. A Polymarket market's price line is the one request
-// (hover-line), made once per outcome; a failed line says so. A cited figure's card says what the figure is, shows the
+// (hover-line), made once per outcome, and a Kalshi market's by ticker; a failed line says so. A hovered market title gets
+// a fine dotted underline. A cited figure's card says what the figure is, shows the
 // figures around it in the same result and its line, and a click shows the source card. The answer streams with its
 // numbers held as placeholders, and the checked answer takes the draft's place. Desktop and phone width. Real client.
 import assert from 'node:assert/strict';
@@ -15,6 +16,8 @@ const now=Math.floor(Date.now()/1000);
 const top={kind:'prediction_top',observed_at:now-180,note:'Fixture.',partial:[{venue:'kalshi',reason:'Kalshi did not answer within 8 s; its list is still loading, so ask again shortly'}],polymarket:{venue:'polymarket',unit:'USD traded in 24 h',events:[
   {rank:1,title:'Bitcoin price on Nov 13',liquidity:412000,end_date:'2026-11-13T22:00:00Z',volume_24h:1830000,lead:{question:'BTC above $76,000 on Nov 13?',outcome:'Yes',price:0.495,token_id:'111'}},
   {rank:2,title:'Fed decision in December',volume_24h:410000,lead:{question:'Fed cuts rates in December 2026?',outcome:'Yes',price:0.31,token_id:'999'}}]}};
+const kalshiTop={kind:'prediction_top',observed_at:now-120,note:'Fixture.',polymarket:null,kalshi:{venue:'kalshi',unit:'contracts traded in 24 h',observed_at:now-120,events:[
+  {rank:1,event_ticker:'KXSB-27',title:'Pro Football Champion 2027',volume_24h:52000,markets:32,lead:{ticker:'KXSB-27-GB',title:'Will Green Bay win the 2027 Pro Football Championship?',outcome:'Green Bay',volume_24h:52000,yes_bid:0.11,yes_ask:0.12,last_price:0.115,close_time:'2027-02-08T20:00:00Z'}}]}};
 const series={kind:'price_series',symbol:'NVDA',name:'NVIDIA',venue:'yahoo',source:'Yahoo chart',observed_at:now-60,summary:{change_pct:2.31,points:4},rows:[{time:now-3*86400,close:178},{time:now-2*86400,close:181},{time:now-86400,close:183},{time:now,close:186.42}]};
 const backtest={kind:'backtest',strategy:'BTC momentum',start:'2024-01-01',end:'2026-11-01',total_return_pct:-22.14,max_drawdown_pct:-31.5,sharpe:-0.41,win_rate_pct:43.2,trades:58,buy_and_hold_return_pct:61.3,run_id:'bt_9',equity_curve:[100,104,97,92,88,95,83,77.86]};
 const text=['The market BTC above $76,000 on Nov 13? trades near even odds, while `NVDA` held its gain.',
@@ -27,11 +30,12 @@ const server=createServer(async(req,res)=>{
   if(req.url==='/research-registry.js'){res.setHeader('content-type','text/javascript');return res.end(registry)}
   if(req.url==='/mcp-app-host.js'){res.setHeader('content-type','text/javascript');return res.end('')}
   if(req.url==='/threads'){res.setHeader('content-type','application/json');return res.end('{"threads":[],"errors":[]}')}
-  if(req.url==='/hover-line'){let b='';for await(const c of req)b+=c;const {token_id}=JSON.parse(b);lines.push(token_id);
+  if(req.url==='/hover-line'){let b='';for await(const c of req)b+=c;const {token_id,ticker}=JSON.parse(b);lines.push(token_id??ticker);
+    if(ticker==='KXSB-27-GB'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({ticker,rows:[.09,.1,.12,.11,.13,.12,.115].map((price,i)=>({time:now-(7-i)*3600,price}))}))}
     if(token_id!=='111'){res.writeHead(502,{'content-type':'application/json'});return res.end('{"error":"provider down"}')}
     res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[.36,.4,.385,.28,.23,.31,.42,.495].map((price,i)=>({time:now-(8-i)*3600,price}))}))}
   if(req.url==='/ask'){for await(const c of req);res.writeHead(200,{'content-type':'application/x-ndjson'});
-    for(const e of [{type:'trace',id:'trace-1'},{type:'gate',decision:'answer'},{type:'evidence',name:'top_prediction_markets',data:top},{type:'evidence_ref',name:'top_prediction_markets',evidence_id:'ev_7f3a91'},{type:'evidence',name:'get_price_series',data:series},{type:'evidence',name:'series_backtest',data:backtest},{type:'answer_preview',text:'The market BTC above $\uE000 trades near even odds'},{type:'answer',text},{type:'done'}])res.write(JSON.stringify(e)+'\n');return res.end()}
+    for(const e of [{type:'trace',id:'trace-1'},{type:'gate',decision:'answer'},{type:'evidence',name:'top_prediction_markets',data:top},{type:'evidence_ref',name:'top_prediction_markets',evidence_id:'ev_7f3a91'},{type:'evidence',name:'top_prediction_markets',data:kalshiTop},{type:'evidence',name:'get_price_series',data:series},{type:'evidence',name:'series_backtest',data:backtest},{type:'answer_preview',text:'The market BTC above $\uE000 trades near even odds'},{type:'answer',text},{type:'done'}])res.write(JSON.stringify(e)+'\n');return res.end()}
   res.writeHead(200,{'content-type':'text/html'});res.end(html);
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
@@ -45,11 +49,13 @@ try{
     const answer=page.locator('.answer').last();await answer.getByText('trades near even odds',{exact:false}).waitFor();
     assert.equal(await page.locator('.partial-venue').innerText(),'Kalshi left out: Kalshi did not answer within 8 s; its list is still loading, so ask again shortly','the card names the venue left out');
     const card=page.locator('#research-hover-card'),cardText=async()=>(await card.innerText()).replace(/\s+/g,' ');
+    // Each target comes into view and the scroll settles before the pointer moves: a scroll closes an open card, by design.
+    const hoverOn=async node=>{await node.scrollIntoViewIfNeeded();await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await node.hover()};
     const inView=async()=>{const r=await card.boundingBox();return r.x>=0&&r.y>=0&&r.x+r.width<=width+0.5&&r.y+r.height<=900+0.5};
 
     // A market named in running text: odds, volume and source at once, then its price line from one request.
     const market=answer.locator('.hover-entity',{hasText:'BTC above $76,000 on Nov 13'});
-    await market.hover();await card.waitFor({state:'visible'});
+    await hoverOn(market);await card.waitFor({state:'visible'});
     const marketText=await cardText();
     for(const part of ['BTC above $76,000 on Nov 13?','Polymarket · ends Nov 13','Yes 49.5¢','24 h volume $1.83M','From top_prediction_markets'])assert.ok(marketText.includes(part),`market card shows "${part}": ${marketText}`);
     await card.locator('svg.hover-spark').waitFor();
@@ -57,7 +63,7 @@ try{
     assert.equal(await card.getByText('Past week').count(),1,'the line says what span it covers');
     assert.ok(await inView(),`market card stays inside the ${width}px viewport`);
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
-    await market.hover();await card.locator('svg.hover-spark').waitFor();
+    await hoverOn(market);await card.locator('svg.hover-spark').waitFor();
     assert.deepEqual(lines,['111'],'the price line is fetched once per outcome');
 
     // A ticker in code, by keyboard: last price, signed change in the up color, and the turn's own series.
@@ -72,24 +78,29 @@ try{
     assert.equal(await page.locator('.answer').count(),1,'the draft became the answer');assert.equal(await page.locator('.draft-num').count(),0);
     // A cited backtest figure: what it is, the figures around it, its equity line, and no bookkeeping.
     const backtestFigure=answer.locator('.cited[data-tool="series_backtest"]');assert.equal(await backtestFigure.getAttribute('title'),null,'the native tooltip gives way to the card');
-    await backtestFigure.hover();await card.locator('svg.hover-spark').waitFor();const backtestText=await cardText();
+    await hoverOn(backtestFigure);await card.locator('svg.hover-spark').waitFor();const backtestText=await cardText();
     for(const part of ['Series backtest · Jan 2024 – Nov 2026','Total return · BTC momentum','-22.14%','Buy and hold return +61.30%','Max drawdown -31.50%','Sharpe -0.41','Win rate 43.20%','Trades 58','From series_backtest'])assert.ok(backtestText.includes(part),`backtest card shows "${part}": ${backtestText}`);
     for(const gone of ['verified','Field','Evidence','Run id'])assert.ok(!backtestText.includes(gone),`no "${gone}" in the card: ${backtestText}`);
     assert.equal(await card.locator('.hover-big.hover-down').count(),1,'a loss reads in the down color');assert.ok(await inView(),'the backtest card stays in the viewport');
     // A cited market price names its market and points to its source card; a click shows that card.
-    const cited=answer.locator('.cited').first();await cited.hover();await card.getByText('Click for source').waitFor();
+    const cited=answer.locator('.cited').first();await hoverOn(cited);await card.getByText('Click for source').waitFor();
     assert.ok((await cardText()).includes('Price · BTC above $76,000 on Nov 13?'));
     if(width>700){await cited.click();await page.waitForFunction(()=>document.querySelector('.cited-source')?.textContent.includes('Most traded prediction markets'));}
 
     // A bold market whose price line fails says so instead of spinning.
-    await answer.locator('strong.hover-entity').hover();await card.getByText('Price line unavailable').waitFor();
+    await hoverOn(answer.locator('strong.hover-entity'));await card.getByText('Price line unavailable').waitFor();
     assert.ok((await cardText()).includes('Yes 31¢'));
     // A market title in the card opens the same hover card; the title stays plain text, and the price line is cached.
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});const fetchedBefore=lines.length,title=page.locator('.top-title',{hasText:'Bitcoin price on Nov 13'});
-    assert.equal(await title.evaluate(n=>getComputedStyle(n).borderBottomStyle+' '+getComputedStyle(n).textDecorationLine),'none none','the title is not restyled');
-    await title.hover();await card.locator('svg.hover-spark').waitFor();const titleCard=await cardText();
+    assert.equal(await title.evaluate(n=>getComputedStyle(n).borderBottomStyle+' '+getComputedStyle(n).textDecorationLine),'none none','the title is not restyled at rest');
+    await hoverOn(title);assert.equal(await title.evaluate(n=>{const s=getComputedStyle(n);return `${s.textDecorationLine} ${s.textDecorationStyle} ${s.textDecorationThickness}`}),'underline dotted 1px','the hovered title gets a fine dotted underline');await card.locator('svg.hover-spark').waitFor();const titleCard=await cardText();
     for(const part of ['BTC above $76,000 on Nov 13?','Polymarket · ends Nov 13','Yes 49.5¢','24 h volume $1.83M','Liquidity $412K','From top_prediction_markets'])assert.ok(titleCard.includes(part),`title card shows "${part}": ${titleCard}`);
     assert.equal(lines.length,fetchedBefore,'the card reuses the cached price line');assert.ok(await inView(),'the title card stays in the viewport');
+    await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
+    // A Kalshi title loads its own line by ticker instead of waiting forever.
+    const kalshiTitle=page.locator('.top-title',{hasText:'Pro Football Champion 2027'});await hoverOn(kalshiTitle);await card.locator('svg.hover-spark').waitFor();const kalshiCard=await cardText();
+    for(const part of ['Kalshi · ends Feb 8','Will Green Bay win the 2027 Pro Football Championship?','Green Bay 11.5¢','52K contracts','Past week'])assert.ok(kalshiCard.includes(part),`Kalshi card shows "${part}": ${kalshiCard}`);
+    assert.equal(lines.at(-1),'KXSB-27-GB','the Kalshi line is asked for by ticker');assert.equal(await card.getByText('Loading price line').count(),0);
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1),false,`no sideways scroll at ${width}`);
     assert.deepEqual(errors,[]);

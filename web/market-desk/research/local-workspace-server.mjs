@@ -1,4 +1,4 @@
-import {openPolymarketHistory,openPolymarketBook,hoverLine} from './polymarket-history-action.mjs';
+import {openPolymarketHistory,openPolymarketBook,hoverLine,kalshiHoverLine} from './polymarket-history-action.mjs';
 // Private, local-only research workspace. Never attach to the public MCP server.
 import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
@@ -150,7 +150,7 @@ const server=createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({...result,journaled}));return;
     }
     if(req.url===root+'/polymarket-watch-samples'){const tool=tools.find(t=>t.name==='list_polymarket_watch_samples');const result=await tool.handler(body);res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
-    if(req.url===root+'/hover-line'){const result=await hoverLine({tool:tools.find(t=>t.name==='get_polymarket_price_history'),token_id:body.token_id});res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
+    if(req.url===root+'/hover-line'){const result=typeof body.ticker==='string'?await kalshiHoverLine({tool:tools.find(t=>t.name==='get_kalshi_history'),ticker:body.ticker}):await hoverLine({tool:tools.find(t=>t.name==='get_polymarket_price_history'),token_id:body.token_id});res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
     if(req.url===root+'/polymarket-book'){const result=await openPolymarketBook({...body,chatMemory,activeChats,tool:tools.find(t=>t.name==='get_polymarket_book')});res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
     if(req.url===root+'/polymarket-history'){const result=await openPolymarketHistory({...body,chatMemory,activeChats,tool:tools.find(t=>t.name==='get_polymarket_price_history')});res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
     if(req.url===root+'/comparison-observations'){const tool=tools.find(t=>t.name==='inspect_comparison_observations');const result=await tool.handler(body);res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
