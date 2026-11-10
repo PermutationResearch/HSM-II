@@ -180,6 +180,14 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   it round-trips byte for byte; errors, unstored and oversized results stay inline, and old rows are never rewritten.
   Anything reading `research-chats/*.sqlite` directly must read tool rows through `unpackToolRow`, and backups must
   carry `evidence.sqlite`. Check: `node --test web/market-desk/tests/research-chat-evidence-refs.test.mjs`.
+- **Tool guidance rides on the tool** (owner change 8, 2026-11-10). The always-on instructions hold only general
+  evidence, safety and honesty rules. What one tool needs (hashes to carry, explicit-request gates, units, steps
+  between list and inspect) lives in `TOOL_NOTES` in `core/local-research-agent.mjs`, appended to that tool's
+  description where the turn's tools are built, so it reaches the model only with its tool. No chart-picking advice:
+  a result's shape picks its visual. Measured on gpt-6-luna, 3 runs per side: routed accuracy within noise
+  (0.818–0.889 before, 0.831–0.860 after), input per correct tool 98–102k against 104–122k, and replies that broke
+  the JSON contract fell from 76 to 44 of 225. Opus has one pair only (0.947 before, 0.973 after). Check:
+  `node --test web/research/tests/tool-notes.test.mjs`.
 - **Measured and reverted: the frozen prefix as the Claude CLI's system prompt** (owner item 2, 2026-11-10). Sending
   the instructions and map with `--append-system-prompt` and `--exclude-dynamic-system-prompt-sections` cut cache
   writes by about 69% and input per correct route by about 17%, but tool accuracy fell outside run-to-run noise (full
