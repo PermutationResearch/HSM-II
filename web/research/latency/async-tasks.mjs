@@ -17,6 +17,9 @@
 //   deep and never wider than its parent. Steering takes an instruction: interrupt restarts with the brief plus the
 //   correction; enqueue runs the instruction after the task ends, with that task's result in its brief. The answer
 //   carries the subagent's tool results (sources), so the parent turn grounds and cites its figures like its own.
+// - Live progress (after T3 Code's subagent row): progress(id, text) sets a running task's one-line progress (a
+//   subagent's current step or the tail of its draft); listeners hear it at most every PROGRESS_MS, and
+//   eventStream(id, write, end) streams one task's views as NDJSON until it ends, for a chat whose turn is over.
 // - Report-back (§15 step 4): subscribe(fn) hears every state change (the host streams it to the open chat as a card
 //   update); inFlight() is the desk header's In flight slice; deliver(threadId) hands each finished task of a thread
 //   to the turn loop once, as a step-boundary note (check_async_task counts as delivery).
@@ -27,11 +30,13 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LIMIT = 4, SUMMARY_CHARS = 600, BRIEF_CHARS = 2000, SOURCES = 12;
+export const LIMIT = 4, SUMMARY_CHARS = 600, BRIEF_CHARS = 2000, SOURCES = 12, PROGRESS_MS = 250;
 export const TASK_TOOLS = Object.freeze(['start_async_task', 'check_async_task', 'update_async_task', 'cancel_async_task', 'list_async_tasks']);
 export const STATES = Object.freeze(['queued', 'running', 'done', 'failed', 'cancelled', 'superseded', 'lost']);
 const ID = /^task_[0-9a-f]{12}$/, OPEN = "status IN ('queued','running')";
 const canonical = v => (Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v);
+/** A subagent's answer from its stored summary (bounded JSON, possibly cut off), as one plain line. */
+const answerOf = summary => { const m = /"answer":"((?:[^"\\]|\\.)*)/.exec(summary); if (!m) return undefined; try { return JSON.parse(`"${m[1].replace(/\\$/, '')}"`).slice(0, 300); } catch { return m[1].slice(0, 300); } };
 const keyOf = (tool, args) => `${tool}\n${JSON.stringify(canonical(args ?? {}))}`;
 
 /** What a tool response holds: its structured payload or text, else the error. Accepts a JSON-RPC response or a bare payload. */
@@ -51,14 +56,15 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     finished_at INTEGER, ms INTEGER, evidence_id TEXT, summary TEXT, error TEXT, note TEXT)`);
   try { db.exec('ALTER TABLE async_tasks ADD COLUMN delivered_at INTEGER'); } catch { /* already there */ }
   db.prepare(`UPDATE async_tasks SET status='lost', note='the workspace stopped before it finished; it is not re-run' WHERE ${OPEN}`).run();
-  const live = new Map(), listeners = new Set(); // live: id -> { controller, settled, run, evidence }
+  const live = new Map(), listeners = new Set(), progressOf = new Map(); // live: id -> { controller, settled, run, evidence }; progressOf: id -> { text, at, timer }
   let closed = false;
   const row = id => db.prepare('SELECT * FROM async_tasks WHERE id=?').get(String(id ?? ''));
-  const set = (id, fields) => { db.prepare(`UPDATE async_tasks SET ${Object.keys(fields).map(k => `${k}=?`).join(', ')} WHERE id=?`).run(...Object.values(fields), id); if ('status' in fields) changed(id); };
+  const set = (id, fields) => { db.prepare(`UPDATE async_tasks SET ${Object.keys(fields).map(k => `${k}=?`).join(', ')} WHERE id=?`).run(...Object.values(fields), id); if ('status' in fields) { if (fields.status !== 'running') { clearTimeout(progressOf.get(id)?.timer); progressOf.delete(id); } changed(id); } };
   function changed(id) { const t = view(row(id)); for (const fn of listeners) { try { fn(t); } catch { /* a listener never breaks the registry */ } } }
   const view = r => r && { id: r.id, kind: r.kind, name: r.name ?? undefined, tool: r.tool, args: JSON.parse(r.args), status: r.status, provenance: JSON.parse(r.provenance), trigger: r.trigger ? JSON.parse(r.trigger) : null,
     created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at, ms: r.ms, ...(r.after ? { after: r.after } : {}), ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}),
-    ...(r.thread_id ? { thread_id: r.thread_id } : {}), ...(r.evidence_id ? { evidence_id: r.evidence_id } : {}), ...(r.summary ? { summary: r.summary } : {}), ...(r.error ? { error: r.error } : {}), ...(r.note ? { note: r.note } : {}) };
+    ...(r.thread_id ? { thread_id: r.thread_id } : {}), ...(r.evidence_id ? { evidence_id: r.evidence_id } : {}),
+    ...(progressOf.get(r.id)?.text ? { progress: progressOf.get(r.id).text } : {}), ...(r.kind === 'agent' && r.summary ? { result: answerOf(r.summary) } : {}), ...(r.summary ? { summary: r.summary } : {}), ...(r.error ? { error: r.error } : {}), ...(r.note ? { note: r.note } : {}) };
   const running = () => db.prepare("SELECT COUNT(*) n FROM async_tasks WHERE status='running'").get().n;
 
   function land(id, outcome) {
@@ -147,6 +153,24 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   }
 
   const settled = id => live.get(id)?.settled ?? Promise.resolve(view(row(id)));
+  /** A running task's one-line progress; listeners hear it at most every PROGRESS_MS (the last text always lands). */
+  function progress(id, text) {
+    if (closed || row(id)?.status !== 'running') return;
+    const p = progressOf.get(id) ?? { at: 0, timer: null };
+    p.text = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    progressOf.set(id, p);
+    const wait = PROGRESS_MS - (now() - p.at);
+    if (wait <= 0) { p.at = now(); changed(id); } else if (!p.timer) p.timer = setTimeout(() => { p.timer = null; p.at = now(); if (progressOf.get(id) === p) changed(id); }, wait);
+  }
+  /** Stream one task's views as NDJSON lines until it is no longer queued or running; returns a stop function. */
+  function eventStream(id, write, end) {
+    const first = view(row(id));
+    if (!first) { end(); return () => {}; }
+    write(JSON.stringify(first));
+    if (!['queued', 'running'].includes(first.status)) { end(); return () => {}; }
+    const stop = subscribe(t => { if (t?.id !== id) return; write(JSON.stringify(t)); if (!['queued', 'running'].includes(t.status)) { stop(); end(); } });
+    return stop;
+  }
   const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
   const age = s => { const m = Math.round((now() - s) / 60000); return m < 1 ? 'under a minute' : m < 90 ? `${m} min` : `${Math.round(m / 60)} h`; };
   /** One line per unfinished task, newest first, for the desk header's In flight slice. */
@@ -173,7 +197,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     const lookup = id => { if (!ID.test(String(id ?? ''))) throw new Error('A task id looks like task_ followed by 12 hex characters'); const t = row(id); if (!t) throw new Error(`No task ${id}; list_async_tasks shows recent ones`); return t; };
     const agentTools = turnTools.filter(t => isRead(t) && !TASK_TOOLS.includes(t.name));
     const brief = (text, label = 'brief') => { const b = String(text ?? '').trim(); if (!b || b.length > BRIEF_CHARS) throw new Error(`a subagent task needs a ${label} of 1 to ${BRIEF_CHARS} characters`); return b; };
-    const agentRun = text => (signal, id) => { if (!runAgent) throw new Error('subagents are not available in this workspace'); return Promise.resolve(runAgent({ brief: text, tools: agentTools, signal, threadId: `${threadId}:${id}` })).then(r => { const out = r && typeof r === 'object' ? r : { answer: r }; return { kind: 'agent_answer', brief: text, answer: String(out.answer ?? ''), sources: (out.calls ?? []).filter(c => c?.payload && typeof c.payload === 'object' && !c.payload.error).slice(0, SOURCES).map(c => ({ tool: c.tool, args: c.args ?? {}, result: c.payload })) }; }); };
+    const agentRun = text => (signal, id) => { if (!runAgent) throw new Error('subagents are not available in this workspace'); return Promise.resolve(runAgent({ brief: text, tools: agentTools, signal, threadId: `${threadId}:${id}`, progress: line => progress(id, line) })).then(r => { const out = r && typeof r === 'object' ? r : { answer: r }; return { kind: 'agent_answer', brief: text, answer: String(out.answer ?? ''), sources: (out.calls ?? []).filter(c => c?.payload && typeof c.payload === 'object' && !c.payload.error).slice(0, SOURCES).map(c => ({ tool: c.tool, args: c.args ?? {}, result: c.payload })) }; }); };
     const idProp = { task_id: { type: 'string', pattern: ID.source } }, obj = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
     function startTask({ kind = 'tool', tool, args = {}, brief: text, name = null }) {
       if (kind === 'agent') {
@@ -214,5 +238,5 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     ];
   }
 
-  return { start, detach, cancel, update, settled, get, list, tools, subscribe, inFlight, deliver, close: () => { closed = true; for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
+  return { start, detach, cancel, update, settled, get, list, tools, subscribe, inFlight, deliver, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
 }

@@ -208,3 +208,37 @@ test('a subagent\'s figures are citable in the parent turn: its answer carries i
   assert.deepEqual([stats.unverified, stats.mechanical], [0, 1], 'the figure verifies against the subagent\'s tool result');
   assert.match(text, /64250\.5 \(check_async_task: sources\[0\]\.result\.mark_px\)/);
 });
+
+test('live progress: a running subagent\'s step reaches listeners (throttled, last text wins), clears when it ends, and streams as NDJSON', async t => {
+  let clock = 1_000_000;
+  const tasks = registry(t, { now: () => clock }), { runs, runAgent } = subagents(), tool = agentTools(tasks, runAgent), heard = [];
+  tasks.subscribe(x => { if (x.progress) heard.push(x.progress); });
+  const task = tool('start_async_task')({ kind: 'agent', brief: 'Compare funding.' }).task;
+  const lines = [], ended = later();
+  tasks.eventStream(task.id, line => lines.push(JSON.parse(line)), () => ended.resolve());
+  runs[0].progress = line => tasks.progress(task.id, line);
+  tasks.progress(task.id, 'Reading funding');
+  tasks.progress(task.id, 'Writing: BTC ran');
+  tasks.progress(task.id, 'Writing: BTC ran above ETH');
+  assert.deepEqual(heard, ['Reading funding'], 'a burst is throttled');
+  clock += 300;
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepEqual(heard, ['Reading funding', 'Writing: BTC ran above ETH'], 'the last text lands after the throttle window');
+  assert.equal(tasks.get(task.id).progress, 'Writing: BTC ran above ETH');
+  runs[0].finish({ answer: 'BTC ran above ETH.' });
+  await tasks.settled(task.id);
+  await ended.promise;
+  assert.equal(tasks.get(task.id).progress, undefined, 'progress clears when the task ends');
+  assert.equal(tasks.get(task.id).result, 'BTC ran above ETH.', 'a settled subagent shows its answer as its result line');
+  assert.deepEqual([lines[0].status, lines.at(-1).status], ['running', 'done'], 'the stream starts with the current state and ends with the last');
+  assert.ok(lines.some(l => l.progress === 'Reading funding'), 'progress is in the stream');
+  tasks.progress(task.id, 'late');
+  assert.equal(tasks.get(task.id).progress, undefined, 'progress for a finished task is ignored');
+});
+
+test('the subagent runner receives a progress callback bound to its task', async t => {
+  const tasks = registry(t), seen = [];
+  const tool = agentTools(tasks, ({ progress }) => { progress('Reading funding'); seen.push(true); return new Promise(() => {}); });
+  const task = tool('start_async_task')({ kind: 'agent', brief: 'Compare funding.' }).task;
+  assert.deepEqual([seen.length, tasks.get(task.id).progress], [1, 'Reading funding']);
+});

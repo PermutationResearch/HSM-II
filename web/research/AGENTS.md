@@ -125,6 +125,11 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   with an instruction: interrupt aborts it and restarts with the brief plus the correction; enqueue runs the
   instruction after it ends, with its result in the brief. A tool task is steered with args. Not built yet: a `task`
   entry in the thread's memory log, `waiting_approval` and idle wake (step 6), the comparison queue (step 7).
+  Streaming follows T3 Code (owner, 2026-11-10): a task shows as one flat row (avatar with status dot, name, one muted
+  line, status label while not done, elapsed `45s`/`3m 05s`/`2h 07m`). A running subagent's line streams its current
+  step or draft tail (`progress`, at most every 250 ms); the row follows `task_update` during the turn and the host's
+  `task-events` NDJSON stream after it. The draft answer renders markdown block by block as it streams, new blocks fade
+  in, and a running step's label carries a moving shine; motion only under `prefers-reduced-motion: no-preference`.
   Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/async-task-delivery.test.mjs web/research/tests/source-calls.test.mjs`, `node web/market-desk/tests/chat-visual-browser.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
   `node web/market-desk/scripts/research/routing-eval.mjs <provider>` before and after. Fix a confusion pair where it

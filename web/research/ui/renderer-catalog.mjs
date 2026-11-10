@@ -92,47 +92,38 @@ export const RENDERER_CATALOG = {
   {
    "kind": "async_task",
    "family": "card",
-   "purpose": "One background task: tool, state, timing and arguments; updated in place while the turn streams.",
+   "purpose": "One background task as a row: name, live progress or result, status and elapsed time, kept current while it runs.",
    "renderer": "asyncTaskCard",
    "fields": {
     "required": [
      "kind"
     ],
     "optional": [
-     "note",
      "task",
-     "task.args",
-     "task.args.symbol",
-     "task.args.venue",
      "task.error",
      "task.id",
+     "task.kind",
      "task.ms",
-     "task.note",
-     "task.status",
-     "task.tool"
+     "task.name",
+     "task.status"
     ]
    },
    "tokens": [
-    "--vt-accent",
     "--vt-bg",
     "--vt-down",
     "--vt-fg",
-    "--vt-grid",
     "--vt-muted"
    ],
    "example": {
     "kind": "async_task",
     "task": {
-     "id": "task_a2f9770edd70",
-     "tool": "get_funding",
-     "args": {
-      "venue": "hyperliquid",
-      "symbol": "BTC"
-     },
-     "status": "done",
-     "ms": 433
-    },
-    "note": "Started in the background; check_async_task reads the result."
+     "id": "task_5b1c0e9a2d7f",
+     "kind": "agent",
+     "name": "funding compare",
+     "status": "failed",
+     "error": "HTTP 503 from venue",
+     "ms": 52900
+    }
    },
    "example_from": "renderer-docs"
   },
