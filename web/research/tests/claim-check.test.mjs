@@ -141,3 +141,13 @@ test('removing a statement never leaves an unbalanced bold marker on its line', 
   for (const line of text.split('\n')) assert.equal(line.split('**').length % 2, 1, `balanced ** on: ${line}`);
   assert.match(text, /Next line stays \*\*bold\*\*\.$/, 'a line with nothing removed keeps its bold');
 });
+
+test('a numbered list keeps its numbers: a list marker is not a sentence, so it is never repaired, removed or cited', async () => {
+  const { refs } = turn(); let calls = 0;
+  const draft = '1. **Bills vs. Vikings** (`nfl-buf-min`), NFL\n2. **Lakers vs. Hawks** traded nine hundred thousand.\n3. **Grizzlies vs. Raptors**, NBA';
+  const { text } = await checkClaims(draft, { refs, repair: async () => { calls++; return null; } });
+  const lines = text.split('\n');
+  assert.equal(lines[0], '1. **Bills vs. Vikings** (`nfl-buf-min`), NFL');
+  assert.equal(lines[2], '3. **Grizzlies vs. Raptors**, NBA', 'the 3 is a list number, not a cited figure');
+  assert.equal(calls, 1, 'only the line with an unverified number goes to repair');
+});

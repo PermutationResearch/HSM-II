@@ -12,9 +12,9 @@ export const REMOVED_NOTE = '(A statement was removed: its figures could not be 
 export const PARTIAL_ANSWER = /\(unverified figure\)|\(A statement was removed: its figures could not be verified/;
 export const REPAIR_PROMPT = 'Rewrite one sentence of a research answer so every number in it is a numeric_references token copied verbatim from the list (like {{value:c}}). Keep its meaning, units and caveats; never type digits or spelled numbers, and do no arithmetic. If no token fits a number, describe it without the number. Reply with the rewritten sentence only.';
 
-// Lines stay lines; inside a line, a sentence ends at . ! or ? followed by a space and a capital, backtick, bold or link
-// (not after vs., e.g. or an initial). A removal never leaves an odd **.
-const SENTENCE_END = /(?<!\b(?:vs|e\.g|i\.e|etc|Inc|St|U\.S|[A-Z])\.)(?<=[.!?])(\s+)(?=[A-Z`*[(])/;
+// Lines stay lines; a sentence ends at . ! or ? then a space and a capital, backtick, bold or link (not after a
+// list number, vs., e.g. or an initial). A removal never leaves an odd **.
+const SENTENCE_END = /(?<!^\s*\d+\.|\b(?:vs|e\.g|i\.e|etc|Inc|St|U\.S|[A-Z])\.)(?<=[.!?])(\s+)(?=[A-Z`*[(])/;
 const segmentsOf = text => text.split(/(\n+)/).flatMap(part => /^\n+$/.test(part) ? [part] : part.split(SENTENCE_END));
 const isGap = s => !s || /^\s+$/.test(s);
 
