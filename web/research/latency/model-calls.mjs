@@ -1,0 +1,40 @@
+// Per-call records (latency plan item 4, 2026-11-09). Phase timings say how long a turn spent on the model; these say
+// which calls that time was: one record per model call, with the model, its timing and how much of its input the
+// provider served from cache. The host wraps its provider call with this and feeds each record to the turn's trace
+// (learning/turn-traces.mjs keeps them in `calls` and names the step or repair a call belonged to).
+//
+// What the timings mean:
+// - ms: from the call being made to its reply, measured here. For a CLI provider that includes starting the CLI.
+// - ttft_ms: to the first streamed output the caller sees. For Claude that is after any thinking; a provider that
+//   does not stream delivers its whole reply at once, so this reads close to ms. null when nothing was streamed.
+// - decode_ms: ms less ttft_ms, the time spent producing the reply once it had started.
+// - api_ms: the provider's own count of time inside its API, when it reports one (Claude does).
+// What the tokens mean: input_tokens is the whole request as the provider counted it; cached_input_tokens the part it
+// read from cache; uncached_input_tokens the rest, which for Claude includes cache_write_input_tokens. Anything the
+// provider did not report is null: a missing cache count is never read as zero.
+const count = v => (Number.isFinite(v) ? v : null);
+
+/** Wrap a model call `(input, options) => reply`; `record` gets one object per call, whether it succeeded or failed. */
+export function meterModelCall(call, { record = () => {}, provider = () => null, now = () => performance.now() } = {}) {
+  return async (input, options = {}) => {
+    const { kind = null, tag = null, ...rest } = options;
+    const started = now(), from = provider();
+    let first = null, usage = null;
+    const finish = error => {
+      const ms = Math.round(now() - started), ttft = first === null ? null : Math.round(first - started), to = usage?.provider ?? provider() ?? from;
+      const input_tokens = count(usage?.input_tokens), cached = count(usage?.cached_input_tokens);
+      try {
+        record({ type: 'model_call', kind, tag, effort: rest.effort ?? null, provider: to, ...(from && to !== from ? { switched_from: from } : {}), model: usage?.model ?? null,
+          ms, ttft_ms: ttft, decode_ms: ttft === null ? null : ms - ttft, api_ms: count(usage?.api_ms),
+          input_tokens, cached_input_tokens: cached, uncached_input_tokens: input_tokens === null || cached === null ? null : Math.max(0, input_tokens - cached),
+          cache_write_input_tokens: count(usage?.cache_write_input_tokens), output_tokens: count(usage?.output_tokens),
+          ok: !error, ...(error ? { error: String(error?.message ?? error).slice(0, 160) } : {}) });
+      } catch { /* a record that cannot be kept never fails the call it describes */ }
+    };
+    try {
+      const reply = await call(input, { ...rest, onDelta: delta => { first ??= now(); rest.onDelta?.(delta); }, onUsage: u => { usage = u; rest.onUsage?.(u); } });
+      finish(null);
+      return reply;
+    } catch (error) { finish(error); throw error; }
+  };
+}

@@ -30,18 +30,24 @@ export function createTurnTraces({ home, now = () => Date.now() }) {
     playbook TEXT, groups TEXT NOT NULL, tools TEXT NOT NULL, refs TEXT NOT NULL, policy TEXT NOT NULL, outcome TEXT, answer_chars INTEGER, error TEXT)`);
   // Phase timings in ms (gate, model, fetch, check, repair), added 2026-11-08 (brief §14); older stores gain the column.
   if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'phases')) db.exec('ALTER TABLE turn_traces ADD COLUMN phases TEXT');
+  // One record per model call (latency/model-calls.mjs), added 2026-11-09 so the model phase decomposes by call.
+  if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'calls')) db.exec('ALTER TABLE turn_traces ADD COLUMN calls TEXT');
   const sec = () => Math.floor(now() / 1000);
 
   /** Start recording one turn; feed it the turn's events, then end it with the answer or the error. */
   function begin({ threadId = null, question, provider = null, policy = {} }) {
-    const t = { id: randomUUID(), playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {} };
+    const t = { id: randomUUID(), playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [] };
     db.prepare("INSERT INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy));
     return {
       id: t.id,
       observe(e) {
         if (!e || typeof e !== 'object') return;
+        // A call the host could not name (the agent's own) is named by the phase that closes it: a step's model
+        // phase, or the check that ran a repair. One that no phase claims (its step threw) stays unnamed.
+        if (e.type === 'model_call') { const { type, ...call } = e; t.calls.push(call); return; }
+        if (e.type === 'phase' && (e.name === 'model' || e.name === 'check')) for (const c of t.calls) if (c.kind == null) Object.assign(c, e.name === 'model' ? { kind: 'step', step: e.step ?? null } : { kind: 'repair' });
         if (e.type === 'phase' && e.name && Number.isFinite(e.ms)) { t.phases[e.name] = (t.phases[e.name] ?? 0) + e.ms; if (Number.isFinite(e.repair_ms) && e.repair_ms > 0) t.phases.repair = (t.phases.repair ?? 0) + e.repair_ms; }
-        else if (e.type === 'tool_timing' && Number.isFinite(e.data?.duration)) t.phases.fetch = (t.phases.fetch ?? 0) + e.data.duration;
+        else if (e.type === 'tool_timing' && Number.isFinite(e.data?.duration_ms ?? e.data?.duration)) t.phases.fetch = (t.phases.fetch ?? 0) + (e.data.duration_ms ?? e.data.duration);
         else if (e.type === 'playbook') t.playbook = e.id;
         else if (e.type === 'policy' && e.versions) t.policy = { ...e.versions };
         else if (e.type === 'route') for (const g of e.groups ?? []) t.groups.add(g);
@@ -51,14 +57,14 @@ export function createTurnTraces({ home, now = () => Date.now() }) {
       },
       end({ answer = null, error = null, outcome: given = null } = {}) {
         const outcome = given ?? (error ? 'error' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : PARTIAL.test(String(answer ?? '')) ? 'partial' : 'answered');
-        db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=?, phases=? WHERE id=?')
-          .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, JSON.stringify(Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, Math.round(v)]))), t.id);
+        db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=?, phases=?, calls=? WHERE id=?')
+          .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, JSON.stringify(Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, Math.round(v)]))), JSON.stringify(t.calls), t.id);
         return outcome;
       },
     };
   }
 
-  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', phases: r.phases ? JSON.parse(r.phases) : null });
+  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', phases: r.phases ? JSON.parse(r.phases) : null, calls: r.calls ? JSON.parse(r.calls) : null });
 
   /** Turns saved before tracing, from the conversation stores: question, tools, outcome; playbook inferred. */
   function historical(chatsDir = join(home, 'research-chats')) {

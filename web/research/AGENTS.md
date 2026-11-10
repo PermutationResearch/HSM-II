@@ -91,6 +91,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   deadline and names the one left out (`top_prediction_markets` `partial`). Steps before any tool has run use the
   mechanical effort; synthesis keeps the loader's. No serial fallback cascades. Checks:
   `node --test web/research/tests/source-calls.test.mjs web/research/tests/top-markets.test.mjs web/research/tests/agent-latency.test.mjs`.
+- **Every model call leaves a record** (latency plan item 4, 2026-11-09). The host wraps its provider call with
+  `latency/model-calls.mjs`. Each recall, gate, step and repair call lands in the turn trace's `calls`
+  (`learning/turn-traces.mjs`) with its model, total, first-output and decode time, and cached against uncached input.
+  A count the provider did not report is null, never zero. The records never reach the client. Not recorded: the
+  reflection and handoff calls, which run after the trace closes. Checks: `node --test web/research/tests/model-calls.test.mjs`
+  and `node web/market-desk/tests/research-model-calls-integration.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
   `node web/market-desk/scripts/research/routing-eval.mjs <provider>` before and after. Fix a confusion pair where it
   arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its

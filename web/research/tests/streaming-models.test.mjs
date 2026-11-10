@@ -40,5 +40,24 @@ process.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({t
 let buf='';process.stdin.on('data',c=>{buf+=c;let i;while((i=buf.indexOf('\\n'))>=0){const m=JSON.parse(buf.slice(0,i));buf=buf.slice(i+1);if(m.id===1)console.log(JSON.stringify({id:1,result:{}}));if(m.id===2)console.log(JSON.stringify({id:2,result:{thread:{id:'thread'}}}));if(m.id===3){console.log(JSON.stringify({method:'item/agentMessage/delta',params:{delta:JSON.stringify({content:String(process.env.CODEX_HOME),tool_calls:[]})}}));console.log(JSON.stringify({method:'turn/completed',params:{turn:{status:'completed'}}}));}}});
 `);await chmod(homeBin,0o755);
  assert.equal((await codexStreamingModelCall({messages:[],tools:[]},{command:homeBin,codexHome:'/tmp/second-codex',onDelta(){},onUsage(){}})).content,'/tmp/second-codex');
+ // Per-call records need the model and the cache split from the provider itself (latency plan item 4, 2026-11-09).
+ // Without cache counts (the first provider above) the totals keep their meaning and no split is invented.
+ const cached=join(dir,'cached');
+ await writeFile(cached,`#!/usr/bin/env node
+const result={content:'hello',tool_calls:[]};
+if(process.argv.includes('app-server')){
+ let buf='';process.stdin.on('data',c=>{buf+=c;let i;while((i=buf.indexOf('\\n'))>=0){const m=JSON.parse(buf.slice(0,i));buf=buf.slice(i+1);if(m.id===1)console.log(JSON.stringify({id:1,result:{}}));if(m.id===2)console.log(JSON.stringify({id:2,result:{thread:{id:'thread'},model:'fixture-codex-model'}}));if(m.id===3){console.log(JSON.stringify({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{inputTokens:120,cachedInputTokens:90,outputTokens:5},modelContextWindow:1000}}}));console.log(JSON.stringify({method:'item/agentMessage/delta',params:{delta:JSON.stringify(result)}}));console.log(JSON.stringify({method:'turn/completed',params:{turn:{status:'completed'}}}));}}});
+}else{process.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude-model'}));console.log(JSON.stringify({type:'result',structured_output:result,duration_api_ms:1234,usage:{input_tokens:8,cache_read_input_tokens:70,cache_creation_input_tokens:10,output_tokens:4}}));});}
+`);await chmod(cached,0o755);
+ const split={};for(const [name,call] of [['codex',codexStreamingModelCall],['claude',claudeStreamingModelCall]]){const usage=[];await call({messages:[],tools:[]},{command:cached,onDelta(){},onUsage:x=>usage.push(x)});split[name]=usage[0]}
+ assert.equal(split.codex.model,'fixture-codex-model','Codex names the model that answered');
+ assert.equal(split.codex.input_tokens,120);assert.equal(split.codex.cached_input_tokens,90,'Codex reports how much input came from cache');
+ assert.equal(split.codex.scope,'last provider call');
+ assert.equal(split.claude.model,'fixture-claude-model','Claude names the model that answered');
+ assert.equal(split.claude.input_tokens,88,'Claude input stays the whole request: new, cache read and cache write');
+ assert.equal(split.claude.cached_input_tokens,70);assert.equal(split.claude.cache_write_input_tokens,10);assert.equal(split.claude.api_ms,1234);
+ assert.equal(split.claude.scope,'cumulative request input, including cached tokens');
+ const plain=[];await claudeStreamingModelCall({messages:[],tools:[]},{command:bin,onDelta(){},onUsage:x=>plain.push(x)});
+ assert.equal(plain[0].input_tokens,88);assert.equal(plain[0].scope,'provider-reported input; cache counts unavailable');assert.ok(!Number.isFinite(plain[0].cached_input_tokens),'no cache count is made up');
  console.log('Codex and Claude streaming: incremental events and final schema passed');
 } finally {await rm(dir,{recursive:true,force:true})}
