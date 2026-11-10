@@ -136,6 +136,11 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its
   expectation was wrong, with the reason in a comment. On 2026-11-08 (codex) tool accuracy went from 0.80 to 0.92 after
   the first fixes, then 1.00 on one later run.
+- **The frozen prefix comes first** (owner item 2, 2026-11-10). The turn loop marks its instructions and tool map
+  `frozen`; providers send them before the tools and the changing messages. The Claude CLI gets them as
+  `--append-system-prompt` with `--exclude-dynamic-system-prompt-sections`, the only layout it caches across processes
+  (measured: 11,722 tokens read on the second call, against 0 in the user message or the system prompt alone), and the
+  date moves into the per-call message. Check: `node --test web/research/tests/prompt-prefix.test.mjs`.
 - **A measurement names its code and its tokens** (owner, 2026-11-10). Every turn trace (`code` column) and every
   routing-eval report carries `codeVersion()` (`learning/code-version.mjs`): a SHA-256 over the package's runtime files,
   the git commit and a dirty flag, so a figure is reproducible whether or not the code was committed. The routing eval
