@@ -104,13 +104,20 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   gathering, not the turn: the answer step and its claim check still run. Calls that offer no tools (gate, recall,
   repair) are never changed, and a turn with nothing gathered goes on. Checks:
   `node --test web/research/tests/turn-budget.test.mjs` and `node web/market-desk/tests/research-turn-budget-integration.test.mjs`.
-- **Work that outlives its turn is a task, never dropped** (brief §15 steps 1–2, 2026-11-09). A source read past its
-  deadline is detached into a task in `<home>/async-tasks.sqlite` (`latency/async-tasks.mjs`): the turn names the
-  task's id, the read keeps running, and its result is stored when it lands, so `task_result` returns it without asking
-  the source again; `task_status` lists tasks. A task is running, done, failed or lost: a restart marks running tasks
-  lost, never done, and nothing re-runs on its own. A result over 4 MB is kept as done with no payload, saying so.
-  Not built yet: the other §15 task tools, tasks for non-source work, and telling the conversation when a task lands
-  (§16). Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/source-calls.test.mjs`.
+- **Work that outlives its turn is a task, never dropped** (brief §15 steps 1–3, realigned to the brief 2026-11-10).
+  One registry (`latency/async-tasks.mjs`) holds detached work: a source read past its deadline becomes a task (the
+  step gets `{task_id, status: 'running'}` and the turn continues), and the model starts, checks, steers, cancels and
+  lists tasks with `start_async_task`, `check_async_task`, `update_async_task` (interrupt restarts with corrected
+  args and marks the old run superseded; enqueue waits for it to end), `cancel_async_task` and `list_async_tasks`,
+  bound per turn by the host. At most 4 run, the rest queue; an identical open task is returned, not duplicated; a
+  task runs only a read-only or source tool the turn may call. Every task records provenance and the turn's trigger
+  event (§16). Results are evidence handles plus a 600-character summary; `check_async_task` reads the payload back
+  from the evidence store. Owner-accepted deviations from §15B (2026-11-10): a seventh state, `lost`, for a task that
+  was queued or running when the workspace stopped (never re-run; §15D defers crash recovery); and its own store,
+  `<home>/async-tasks.sqlite`, not a table in `research.sqlite`, which belongs to the host (same home folder, so the
+  one-folder backup holds). Not built yet: subagent tasks and steering beyond tool args (§15 step 5),
+  `waiting_approval` (step 6), the header's in-flight slice and step-boundary delivery (step 4), and idle wake.
+  Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/source-calls.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
   `node web/market-desk/scripts/research/routing-eval.mjs <provider>` before and after. Fix a confusion pair where it
   arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its

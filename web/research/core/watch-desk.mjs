@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { schema } from './lifecycle.mjs';
 
 export const WATCH_KINDS = Object.freeze({ price: 'a price: asset and kind (crypto, perp, equity, fx, rate)', funding: 'Hyperliquid funding annualized for a coin', kalshi: 'a Kalshi market midpoint (ticker)', polymarket: 'a Polymarket outcome midpoint (token_id)', divergence: 'Kalshi minus Polymarket midpoint in points (ticker, token_id)', rule: 'whether a series rule fires on the latest bar (1 or 0)' });
 const round = (v, d = 6) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
@@ -162,7 +163,6 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
   const summary = () => ({ active_watches: db.prepare("SELECT COUNT(*) n FROM watches WHERE status='active'").get().n, unseen_alerts: db.prepare('SELECT COUNT(*) n FROM alerts WHERE seen=0').get().n, latest_alert: db.prepare('SELECT message, at FROM alerts ORDER BY at DESC LIMIT 1').get() ?? null, schedules: db.prepare("SELECT COUNT(*) n FROM schedules WHERE status='active'").get().n });
 
   const condition = { type: 'object', properties: { op: { type: 'string', enum: ['>', '<', 'crosses', 'moves_pct'] }, value: { type: 'number' } }, required: ['op', 'value'], additionalProperties: false };
-  const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const tools = () => [
     { name: 'create_watch', description: `Watch one measurement on a cadence and alert when a condition turns true (op >, <, crosses, or moves_pct from the first value). Kinds: ${Object.entries(WATCH_KINDS).map(([k, v]) => `${k} (${v})`).join('; ')}. The first value is read before saving. Only when the person asks to watch or be alerted.`,
       inputSchema: schema({ name: { type: 'string', maxLength: 80 }, kind: { type: 'string', enum: Object.keys(WATCH_KINDS) }, condition, every_minutes: { type: 'integer', minimum: 5, maximum: 1440 }, asset: { type: 'string', maxLength: 32 }, series_kind: { type: 'string', enum: ['crypto', 'perp', 'equity', 'fx', 'rate'] }, coin: { type: 'string', maxLength: 32 }, ticker: { type: 'string', maxLength: 80 }, token_id: { type: 'string', pattern: '^[0-9]{10,100}$' }, rule: { type: 'array', maxItems: 2 } }, ['name', 'kind', 'condition']), handler: createWatch },

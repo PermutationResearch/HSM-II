@@ -1,85 +1,176 @@
-// Async tasks (brief §15 steps 1–2, 2026-11-09): work that outlives the turn that started it. A source read that runs
-// past its deadline (source-calls.mjs) is detached into a task instead of being dropped: the turn continues and says
-// the task's id, the read keeps running, and its result is stored when it lands, so task_result returns it later
-// without asking the source again. The host composes this, as it does source-calls; core runs without it.
+// Async tasks (brief §15 steps 1–3, realigned 2026-11-10): one registry of detached work. A task is a tool call whose
+// promise the turn declines to await: started by the model (start_async_task) or detached by a source read that ran
+// past its deadline (source-calls.mjs). The host composes this, as it does source-calls; core runs without it.
 //
-// - Tasks live in <home>/async-tasks.sqlite (0600): tool, arguments, status, timings, and the result payload.
-// - Statuses: running, done, failed (the read returned an error), lost (the workspace stopped before it landed; a
-//   restart marks every running task lost, never done). A task is never re-run on its own.
-// - A stored result is capped at MAX_RESULT_BYTES; a larger one is kept as done with no payload, saying so.
-// - settled(id) is the awaitable completion seam for tests and callers.
+// - States: queued → running → done | failed | cancelled | superseded, plus lost (an amendment to §15B, recorded in
+//   web/research/AGENTS.md): a task that was queued or running when the workspace stopped is marked lost on the next
+//   start and is never re-run (§15D defers crash recovery). waiting_approval belongs to §15 step 6 and is not reached.
+// - Budget: at most LIMIT tasks run at once; the rest wait queued and start in order as running ones finish. A
+//   detached read is already in flight, so it starts running even past the budget and counts toward it.
+// - Provenance on every task (§15B): who started or steered it, and the trigger event of the turn (§16). Only the
+//   model's own calls (the orchestrator) and the deadline can start a task; fetched content has no path to these tools.
+// - Results are evidence handles plus a bounded summary (§15B), never the payload inline: check_async_task reads the
+//   payload back from the evidence store, so the loop shapes and grounds it like any tool result.
+// - Dedup: starting a task identical (tool and canonical arguments) to one queued or running returns that task.
+// - Store: <home>/async-tasks.sqlite (0600), its own file beside research.sqlite (a recorded deviation from §15B's
+//   one store: research.sqlite belongs to the host's research-jobs, and this package never reaches into the host).
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-// 4 MB: a live check on 2026-11-09 found three Polymarket events at 704 KB, over the first 512 KB cap.
-export const MAX_RESULT_BYTES = 4_000_000, LIST_LIMIT = 20;
-const ID = /^task_[0-9a-f]{12}$/;
+export const LIMIT = 4, SUMMARY_CHARS = 600;
+export const STATES = Object.freeze(['queued', 'running', 'done', 'failed', 'cancelled', 'superseded', 'lost']);
+const ID = /^task_[0-9a-f]{12}$/, OPEN = "status IN ('queued','running')";
+const canonical = v => (Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v);
+const keyOf = (tool, args) => `${tool}\n${JSON.stringify(canonical(args ?? {}))}`;
 
-export function createAsyncTasks({ home, now = () => Date.now(), maxResultBytes = MAX_RESULT_BYTES }) {
+/** What a tool response holds: its structured payload or text, else the error. Accepts a JSON-RPC response or a bare payload. */
+function outcomeOf(response) {
+  const r = response?.jsonrpc ? response.result : { structuredContent: response };
+  const message = response?.error?.message ?? (r?.isError ? r.content?.find(c => c.type === 'text')?.text ?? 'the tool returned an error' : null);
+  if (message) return { error: String(message).slice(0, 600) };
+  return { payload: r?.structuredContent ?? (r?.content?.length ? { kind: 'text', text: r.content.filter(c => c.type === 'text').map(c => c.text).join('\n') } : null) };
+}
+
+export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'async-tasks.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
-  db.exec(`CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, kind TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, status TEXT NOT NULL,
-    started_at INTEGER NOT NULL, detached_at INTEGER NOT NULL, finished_at INTEGER, ms INTEGER, result TEXT, error TEXT, note TEXT)`);
-  db.prepare("UPDATE tasks SET status='lost', note='the workspace stopped before the read finished' WHERE status='running'").run();
-  const pending = new Map();
+  db.exec(`CREATE TABLE IF NOT EXISTS async_tasks (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT, tool TEXT NOT NULL, args TEXT NOT NULL, key TEXT NOT NULL,
+    status TEXT NOT NULL, provenance TEXT NOT NULL, trigger TEXT, thread_id TEXT, after TEXT, superseded_by TEXT, created_at INTEGER NOT NULL, started_at INTEGER,
+    finished_at INTEGER, ms INTEGER, evidence_id TEXT, summary TEXT, error TEXT, note TEXT)`);
+  db.prepare(`UPDATE async_tasks SET status='lost', note='the workspace stopped before it finished; it is not re-run' WHERE ${OPEN}`).run();
+  const live = new Map(); // id -> { controller, settled, run, evidence, threadId }
   let closed = false;
-  const finish = db.prepare('UPDATE tasks SET status=?, finished_at=?, ms=?, result=?, error=?, note=? WHERE id=? AND status=\'running\'');
-  const row = id => db.prepare('SELECT * FROM tasks WHERE id=?').get(String(id ?? ''));
-  const view = (r, withResult = false) => r && { id: r.id, kind: r.kind, tool: r.tool, args: JSON.parse(r.args), status: r.status, started_at: r.started_at, detached_at: r.detached_at,
-    finished_at: r.finished_at, ms: r.ms, ...(r.error ? { error: r.error } : {}), ...(r.note ? { note: r.note } : {}), ...(withResult && r.result ? { result: JSON.parse(r.result) } : {}) };
+  const row = id => db.prepare('SELECT * FROM async_tasks WHERE id=?').get(String(id ?? ''));
+  const set = (id, fields) => db.prepare(`UPDATE async_tasks SET ${Object.keys(fields).map(k => `${k}=?`).join(', ')} WHERE id=?`).run(...Object.values(fields), id);
+  const view = r => r && { id: r.id, kind: r.kind, name: r.name ?? undefined, tool: r.tool, args: JSON.parse(r.args), status: r.status, provenance: JSON.parse(r.provenance), trigger: r.trigger ? JSON.parse(r.trigger) : null,
+    created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at, ms: r.ms, ...(r.after ? { after: r.after } : {}), ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}),
+    ...(r.evidence_id ? { evidence_id: r.evidence_id } : {}), ...(r.summary ? { summary: r.summary } : {}), ...(r.error ? { error: r.error } : {}), ...(r.note ? { note: r.note } : {}) };
+  const running = () => db.prepare("SELECT COUNT(*) n FROM async_tasks WHERE status='running'").get().n;
 
-  /** What a stored task keeps of a tool response: its structured payload, else its text, else the error message. */
-  function outcomeOf(response) {
-    const r = response?.result, message = response?.error?.message ?? (r?.isError ? r.content?.find(c => c.type === 'text')?.text ?? 'the tool returned an error' : null);
-    if (message) return { error: String(message).slice(0, 600) };
-    const payload = r?.structuredContent ?? (r?.content?.length ? { kind: 'text', text: r.content.filter(c => c.type === 'text').map(c => c.text).join('\n') } : null);
-    return { payload };
+  function land(id, outcome) {
+    if (closed) return null;
+    const t = row(id), entry = live.get(id);
+    live.delete(id);
+    if (!t || t.status !== 'running') return view(t); // cancelled or superseded meanwhile: no result
+    const end = now(), ms = Math.round(end - (t.started_at ?? t.created_at));
+    if (outcome.error) set(id, { status: 'failed', finished_at: end, ms, error: outcome.error });
+    else {
+      const json = outcome.payload == null ? null : JSON.stringify(outcome.payload);
+      const handle = json && entry?.evidence ? entry.evidence.put({ tool: t.tool, args: JSON.parse(t.args), payload: outcome.payload, threadId: t.thread_id }) : null;
+      set(id, { status: 'done', finished_at: end, ms, evidence_id: handle, summary: json ? json.slice(0, SUMMARY_CHARS) : null,
+        note: json && !handle ? (entry?.evidence ? 'the result was over the evidence store\'s size limit, so only its summary was kept' : 'no evidence store was attached, so only the summary was kept') : null });
+    }
+    pump();
+    return view(row(id));
   }
-
-  /**
-   * Detach an in-flight read. `promise` is the read itself; it is not restarted. Returns the task id at once.
-   */
-  function detach({ kind = 'source_read', tool, args = {}, promise, startedAt = now() }) {
-    const id = `task_${randomBytes(6).toString('hex')}`, at = now();
-    db.prepare("INSERT INTO tasks (id, kind, tool, args, status, started_at, detached_at) VALUES (?, ?, ?, ?, 'running', ?, ?)").run(id, kind, String(tool), JSON.stringify(args ?? {}), Math.round(startedAt), at);
-    const done = Promise.resolve(promise).then(outcomeOf, error => ({ error: String(error?.message ?? error).slice(0, 600) })).then(({ payload, error }) => {
-      pending.delete(id);
-      if (closed) return null;
-      const end = now(), json = payload === undefined || payload === null ? null : JSON.stringify(payload), tooBig = json !== null && Buffer.byteLength(json) > maxResultBytes;
-      finish.run(error ? 'failed' : 'done', end, Math.round(end - startedAt), tooBig ? null : json, error ?? null, tooBig ? `the result was ${Buffer.byteLength(json)} bytes, over the ${maxResultBytes}-byte limit, so it was not kept; ask the source again` : null, id);
-      return view(row(id));
-    });
-    pending.set(id, done);
+  function begin(id, run, evidence) {
+    const controller = new AbortController();
+    set(id, { status: 'running', started_at: now() });
+    let call; // called now, so the tool starts with the task
+    try { call = Promise.resolve(run(controller.signal)); } catch (e) { call = Promise.reject(e); }
+    const settled = call.then(outcomeOf, e => ({ error: String(e?.message ?? e).slice(0, 600) })).then(o => land(id, o));
+    live.set(id, { controller, settled, evidence });
+  }
+  /** Start queued tasks in creation order while the budget allows; a task waiting on another starts only after it ends. */
+  function pump() {
+    if (closed) return;
+    for (const t of db.prepare("SELECT * FROM async_tasks WHERE status='queued' ORDER BY created_at, rowid").all()) {
+      if (running() >= limit) return;
+      const prev = t.after ? row(t.after) : null, entry = live.get(t.id);
+      if (prev && ['queued', 'running'].includes(prev.status)) continue;
+      if (!entry?.run) continue;
+      begin(t.id, entry.run, entry.evidence);
+    }
+  }
+  function insert({ kind = 'tool', name = null, tool, args = {}, status, provenance, trigger = null, threadId = null, after = null, startedAt = null }) {
+    const id = `task_${randomBytes(6).toString('hex')}`;
+    db.prepare(`INSERT INTO async_tasks (id, kind, name, tool, args, key, status, provenance, trigger, thread_id, after, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, kind, name, String(tool), JSON.stringify(args ?? {}), keyOf(tool, args), status, JSON.stringify(provenance), trigger ? JSON.stringify(trigger) : null, threadId, after, now(), startedAt);
     return id;
   }
 
-  /** Resolves with the task once it is no longer running (immediately for a finished or lost task). */
-  const settled = id => pending.get(id) ?? Promise.resolve(view(row(id)));
+  /** Start a task (queued under the budget). run(signal) returns a JSON-RPC response or a payload. Identical open task: returned instead. */
+  function start({ tool, args = {}, run, name = null, provenance, trigger = null, threadId = null, evidence = null, after = null }) {
+    const same = after ? null : db.prepare(`SELECT * FROM async_tasks WHERE key=? AND ${OPEN} ORDER BY created_at LIMIT 1`).get(keyOf(tool, args));
+    if (same) return { ...view(same), deduplicated: true };
+    const id = insert({ name, tool, args, status: 'queued', provenance, trigger, threadId, after });
+    live.set(id, { run, evidence });
+    pump();
+    return view(row(id));
+  }
+  /** Detach a read already in flight (its promise is not restarted, and cannot be aborted). Returns the task id at once. */
+  function detach({ tool, args = {}, promise, startedAt = now(), provenance, trigger = null, threadId = null, evidence = null }) {
+    const id = insert({ tool, args, status: 'running', provenance, trigger, threadId, startedAt: Math.round(startedAt) });
+    const settled = Promise.resolve(promise).then(outcomeOf, e => ({ error: String(e?.message ?? e).slice(0, 600) })).then(o => land(id, o));
+    live.set(id, { controller: null, settled, evidence });
+    return id;
+  }
+  function cancel(id, { status = 'cancelled', by = null, note = null } = {}) {
+    const t = row(id);
+    if (!t || !['queued', 'running'].includes(t.status)) return view(t);
+    const entry = live.get(id);
+    entry?.controller?.abort();
+    set(id, { status, finished_at: now(), note: note ?? (t.status === 'running' && !entry?.controller ? 'a detached read cannot be stopped; its result will be discarded' : null), ...(by ? { superseded_by: by } : {}) });
+    for (const child of db.prepare("SELECT id FROM async_tasks WHERE after=? AND status='queued'").all(id)) cancel(child.id, { note: `the task it waited on was ${status}` });
+    if (t.status === 'queued') live.delete(id);
+    pump();
+    return view(row(id));
+  }
+  /** Steer a tool task (§15B): interrupt restarts it with the corrected arguments and marks the old run superseded;
+   *  enqueue starts the follow-up only after this task ends. */
+  function update(id, { args = {}, strategy = 'interrupt', provenance, trigger = null, threadId = null, run, evidence = null }) {
+    const t = row(id);
+    if (!t) throw new Error(`No task ${id}`);
+    const merged = { ...JSON.parse(t.args), ...args };
+    if (strategy === 'enqueue') return start({ tool: t.tool, args: merged, run, provenance, trigger, threadId, evidence, after: id });
+    if (!['queued', 'running'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}; interrupt steers only a queued or running task (use enqueue, or start a new one)`);
+    const next = insert({ tool: t.tool, args: merged, status: 'queued', provenance, trigger, threadId });
+    live.set(next, { run, evidence });
+    cancel(id, { status: 'superseded', by: next, note: 'steered: restarted with corrected arguments' });
+    pump();
+    return view(row(next));
+  }
+
+  const settled = id => live.get(id)?.settled ?? Promise.resolve(view(row(id)));
   const get = id => view(row(id));
-  const list = ({ status = null, limit = LIST_LIMIT } = {}) => db.prepare(`SELECT * FROM tasks ${status ? 'WHERE status=?' : ''} ORDER BY detached_at DESC LIMIT ?`)
-    .all(...(status ? [status] : []), Math.min(Math.max(Number(limit) || LIST_LIMIT, 1), 100)).map(r => view(r));
+  const list = ({ status = null, threadId = null, limit: n = 20 } = {}) => db.prepare(`SELECT * FROM async_tasks WHERE (? IS NULL OR status=?) AND (? IS NULL OR thread_id=?) ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+    .all(status, status, threadId, threadId, Math.min(Math.max(Number(n) || 20, 1), 100)).map(view);
 
-  const lookup = id => { if (!ID.test(String(id ?? ''))) throw new Error('A task id looks like task_ followed by 12 hex characters'); const t = row(id); if (!t) throw new Error(`No task ${id}; task_status lists recent ones`); return t; };
-  function taskStatus({ id } = {}) {
-    if (id) return { kind: 'task_status', tasks: [view(lookup(id))] };
-    return { kind: 'task_status', tasks: list({}), note: 'Background tasks, newest first. A detached read keeps running after its turn; task_result returns what it found.' };
+  /**
+   * The five task tools (§15B), bound to one turn: its thread, trigger event, evidence store and tool list. A task can
+   * start only a read-only tool the turn itself may call (isRead). kind 'agent' (subagents) is §15 step 5, not built.
+   */
+  function tools({ threadId = null, trigger = null, evidence = null, turnTools = [], isRead = t => t?.annotations?.readOnlyHint === true } = {}) {
+    const byName = new Map(turnTools.map(t => [t.name, t])), orchestrator = via => ({ class: 'orchestrator', via, thread_id: threadId });
+    const runner = name => { const t = byName.get(name); if (!t) throw new Error(`${name} is not a tool this turn can call`); if (!isRead(t)) throw new Error(`${name} is not a read-only tool; a background task only runs reads (approval classes are unchanged)`); return (args, signal) => t.handler(args, { signal }); };
+    const lookup = id => { if (!ID.test(String(id ?? ''))) throw new Error('A task id looks like task_ followed by 12 hex characters'); const t = row(id); if (!t) throw new Error(`No task ${id}; list_async_tasks shows recent ones`); return t; };
+    const idProp = { task_id: { type: 'string', pattern: ID.source } }, obj = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
+    function startTask({ kind = 'tool', tool, args = {}, name = null }) {
+      if (kind !== 'tool') throw new Error("Only kind 'tool' runs today; subagent tasks (kind 'agent') are not built yet (brief §15 step 5)");
+      const run = runner(tool);
+      return { kind: 'async_task', task: start({ tool, args, name, run: signal => run(args, signal), provenance: orchestrator('start_async_task'), trigger, threadId, evidence }) };
+    }
+    function checkTask({ task_id }) {
+      const t = view(lookup(task_id));
+      if (t.status === 'done' && t.evidence_id && evidence) { try { const e = evidence.get(t.evidence_id); return { ...(e.payload && typeof e.payload === 'object' ? e.payload : { value: e.payload }), task: t }; } catch { /* fall through to the summary */ } }
+      const why = { queued: t.after ? `waiting for ${t.after} to finish` : 'waiting for a free slot', running: `running for ${Math.round((now() - (t.started_at ?? t.created_at)) / 1000)} s; check again shortly`, failed: `it failed: ${t.error}`, cancelled: 'it was cancelled and emits no result', superseded: `it was steered; ${t.superseded_by} replaced it`, lost: t.note, done: t.note ?? 'it finished with no payload' }[t.status];
+      return { kind: 'async_task', task: t, note: `${t.id} is ${t.status}: ${why}.` };
+    }
+    function updateTask({ task_id, args = {}, update_strategy = 'interrupt' }) {
+      const t = lookup(task_id), run = runner(t.tool), merged = { ...JSON.parse(t.args), ...args };
+      return { kind: 'async_task', task: update(t.id, { args, strategy: update_strategy, run: signal => run(merged, signal), provenance: orchestrator(`update_async_task:${update_strategy}`), trigger, threadId, evidence }) };
+    }
+    return [
+      { name: 'start_async_task', description: 'Start a read-only tool call as a background task and get its id at once; the turn keeps working. At most 4 run together, the rest queue. An identical queued or running task is returned instead of a second one. kind is "tool" (subagents are not built yet).', inputSchema: obj({ kind: { type: 'string', enum: ['tool'] }, tool: { type: 'string', maxLength: 80 }, args: { type: 'object' }, name: { type: 'string', maxLength: 80 } }, ['tool']), handler: startTask },
+      { name: 'check_async_task', description: 'One background task by id (task_…): its state, and when done, the result it found, read back from the evidence store without asking the source again.', inputSchema: obj(idProp, ['task_id']), annotations: { readOnlyHint: true }, handler: checkTask },
+      { name: 'update_async_task', description: 'Steer a background task. update_strategy "interrupt" (default) restarts it with corrected args and marks the old run superseded; "enqueue" runs the follow-up with these args only after it ends.', inputSchema: obj({ ...idProp, args: { type: 'object' }, update_strategy: { type: 'string', enum: ['interrupt', 'enqueue'] } }, ['task_id']), handler: updateTask },
+      { name: 'cancel_async_task', description: 'Cancel a queued or running background task. A cancelled task emits no result.', inputSchema: obj(idProp, ['task_id']), handler: ({ task_id }) => ({ kind: 'async_task', task: cancel(lookup(task_id).id, { note: null }) }) },
+      { name: 'list_async_tasks', description: 'Background tasks, newest first: id, tool, state, age. Optionally filter by status.', inputSchema: obj({ status: { type: 'string', enum: [...STATES] } }), annotations: { readOnlyHint: true }, handler: ({ status = null } = {}) => ({ kind: 'async_tasks', tasks: list({ status }) }) },
+    ];
   }
-  function taskResult({ id } = {}) {
-    const t = view(lookup(id), true);
-    if (t.status === 'done' && t.result) return { ...t.result, task: { id: t.id, tool: t.tool, args: t.args, finished_at: t.finished_at, ms: t.ms } };
-    const why = { running: `still running after ${Math.round((now() - t.started_at) / 1000)} s; check again shortly`, failed: `the read failed: ${t.error}`, lost: t.note, done: t.note ?? 'it finished with no payload' }[t.status];
-    return { kind: 'task_status', tasks: [t], note: `No result for ${t.id}: ${why}.` };
-  }
 
-  const schema = props => ({ type: 'object', properties: props, additionalProperties: false });
-  const idProp = { id: { type: 'string', pattern: ID.source } };
-  const tools = () => [
-    { name: 'task_status', description: 'List background tasks (newest first) or show one by id: a source read that ran past its deadline keeps running as a task after its turn. Shows status (running, done, failed, lost) and timings, not the result.', inputSchema: schema(idProp), annotations: { readOnlyHint: true }, handler: taskStatus },
-    { name: 'task_result', description: 'The stored result of a finished background task, by the id a timed-out read reported (task_…). Returns what the read found without asking the source again; says so if it is still running, failed or was lost.', inputSchema: { ...schema(idProp), required: ['id'] }, annotations: { readOnlyHint: true }, handler: taskResult },
-  ];
-
-  return { detach, settled, get, list, tools, close: () => { closed = true; db.close(); } };
+  return { start, detach, cancel, update, settled, get, list, tools, close: () => { closed = true; for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
 }

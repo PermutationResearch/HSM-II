@@ -1,84 +1,126 @@
-// Async tasks (brief §15 steps 1–2): a source read past its deadline is detached into a background task whose result
-// task_result returns later, without asking the source again. Tested through createSourceCalls and the task tools.
+// Async tasks (brief §15 steps 1–3): one registry of detached work with states, a running budget, abort, provenance and
+// the turn's trigger, results as evidence handles, dedup, and the five task tools. Tested through createSourceCalls,
+// createAsyncTasks and the tools a turn receives, with fake tools and an in-memory evidence store.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSourceCalls } from '../latency/source-calls.mjs';
-import { createAsyncTasks } from '../latency/async-tasks.mjs';
+import { createAsyncTasks, LIMIT } from '../latency/async-tasks.mjs';
 
-const ok = data => ({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ok' }], structuredContent: data } });
-const later = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+const rpc = data => ({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ok' }], structuredContent: data } });
+const later = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const home = t => { const dir = mkdtempSync(join(tmpdir(), 'async-tasks-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
-function sources(t, dir = home(t), options = {}) {
-  const calls = createSourceCalls({ home: dir, tools: ['search_polymarket'], deadlineMs: 30, maxDeadlineMs: 300, ...options });
-  t.after(() => calls.close());
-  const tool = name => calls.tasks.tools().find(x => x.name === name).handler;
-  return { calls, dir, tool };
+function evidenceStore() {
+  const rows = new Map();
+  return { rows, put: ({ tool, args, payload, threadId }) => { const id = `ev_${String(rows.size + 1).padStart(16, '0')}`; rows.set(id, { tool, args, payload, thread_id: threadId }); return id; }, get: id => rows.get(id) };
+}
+const turn = (evidence = evidenceStore()) => ({ threadId: 'thread-1', trigger: { kind: 'user_message', at: 1, question: 'BTC funding?' }, evidence });
+function registry(t, options = {}) { const tasks = createAsyncTasks({ home: home(t), ...options }); t.after(() => tasks.close()); return tasks; }
+/** A turn's task tools over fake read tools whose calls the test resolves by hand. */
+function taskTools(tasks, ctx, reads = ['get_funding', 'get_book']) {
+  const pending = [], calls = [];
+  const turnTools = [...reads.map(name => ({ name, annotations: { readOnlyHint: true }, handler: (args, { signal }) => { calls.push({ name, args, signal }); const d = later(); pending.push(d); return d.promise; } })), { name: 'save_rule', handler: () => ({}) }];
+  const list = tasks.tools({ ...ctx, turnTools });
+  return { pending, calls, tool: name => list.find(x => x.name === name).handler };
 }
 
-test('a read past its deadline becomes a task; the turn gets its id and task_result returns what the read found', async t => {
-  const { calls, tool } = sources(t), read = later();
-  let asked = 0;
+test('a read past its deadline becomes a running task with the turn\'s provenance and trigger; its result is an evidence handle', async t => {
+  const dir = home(t), ctx = turn(), calls = createSourceCalls({ home: dir, tools: ['search_polymarket'], deadlineMs: 30, maxDeadlineMs: 300 }).forTurn(ctx);
+  t.after(() => calls.close());
+  const read = later(); let asked = 0;
   const partial = await calls.call('search_polymarket', { query: 'fed' }, () => { asked++; return read.promise; });
-  assert.equal(partial.partial, true);
-  assert.match(partial.task_id, /^task_[0-9a-f]{12}$/);
-  assert.match(partial.error.message, new RegExp(`timed out after 0.03 s .*background task ${partial.task_id}; task_result with that id`));
-  assert.equal((await tool('task_result')({ id: partial.task_id })).note, `No result for ${partial.task_id}: still running after 0 s; check again shortly.`);
-  read.resolve(ok({ kind: 'polymarket_search', markets: [{ question: 'Fed cut in December?', price: 0.62 }] }));
-  const settled = await calls.tasks.settled(partial.task_id);
-  assert.equal(settled.status, 'done');
-  const result = await tool('task_result')({ id: partial.task_id });
-  assert.deepEqual([result.kind, result.markets[0].price, result.task.id, result.task.tool, result.task.args], ['polymarket_search', 0.62, partial.task_id, 'search_polymarket', { query: 'fed' }]);
-  assert.equal(asked, 1, 'the source is asked once; the result comes from the task');
-  assert.deepEqual((await tool('task_status')({})).tasks.map(x => [x.id, x.status]), [[partial.task_id, 'done']]);
+  assert.deepEqual([partial.partial, partial.status], [true, 'running']);
+  assert.match(partial.error.message, new RegExp(`background task ${partial.task_id}; check_async_task with that id`));
+  const running = calls.tasks.get(partial.task_id);
+  assert.deepEqual([running.status, running.provenance.class, running.provenance.thread_id, running.trigger.kind], ['running', 'deadline', 'thread-1', 'user_message']);
+  read.resolve(rpc({ kind: 'polymarket_search', markets: [{ question: 'Fed cut in December?', price: 0.62 }] }));
+  const done = await calls.tasks.settled(partial.task_id);
+  assert.equal(done.status, 'done');
+  assert.match(done.evidence_id, /^ev_/);
+  assert.equal(ctx.evidence.rows.get(done.evidence_id).thread_id, 'thread-1');
+  assert.ok(done.summary.length <= 600 && done.summary.includes('Fed cut'), 'a bounded summary, not the payload inline');
+  const checked = calls.tasks.tools(ctx).find(x => x.name === 'check_async_task').handler({ task_id: partial.task_id });
+  assert.deepEqual([checked.kind, checked.markets[0].price, checked.task.id], ['polymarket_search', 0.62, partial.task_id]);
+  assert.equal(asked, 1, 'the source is asked once; the result is read back from evidence');
 });
 
-test('a detached read that fails is marked failed, with its error', async t => {
-  const { calls, tool } = sources(t), read = later();
-  const { task_id } = await calls.call('search_polymarket', {}, () => read.promise);
-  read.resolve({ jsonrpc: '2.0', id: 1, error: { message: 'HTTP 503 from gamma' } });
-  assert.deepEqual([(await calls.tasks.settled(task_id)).status, (await calls.tasks.settled(task_id)).error], ['failed', 'HTTP 503 from gamma']);
-  assert.match((await tool('task_result')({ id: task_id })).note, /the read failed: HTTP 503 from gamma/);
+test(`at most ${LIMIT} tasks run at once; the rest queue and start in order as running ones finish`, async t => {
+  const tasks = registry(t), { pending, tool } = taskTools(tasks, turn());
+  const ids = [1, 2, 3, 4, 5].map(n => tool('start_async_task')({ tool: 'get_funding', args: { coin: `C${n}` } }).task.id);
+  assert.deepEqual(ids.map(id => tasks.get(id).status), ['running', 'running', 'running', 'running', 'queued']);
+  pending[0].resolve({ kind: 'funding', rate: 0.0001 });
+  await tasks.settled(ids[0]);
+  assert.deepEqual([tasks.get(ids[0]).status, tasks.get(ids[4]).status], ['done', 'running']);
 });
 
-test('a read that answers within its deadline leaves no task', async t => {
-  const { calls } = sources(t);
-  const r = await calls.call('search_polymarket', {}, async () => ok({ kind: 'x' }));
-  assert.equal(r.result.structuredContent.kind, 'x');
-  assert.deepEqual(calls.tasks.list(), []);
+test('starting an identical queued or running task returns it instead of a second one', async t => {
+  const tasks = registry(t), { calls, tool } = taskTools(tasks, turn());
+  const first = tool('start_async_task')({ tool: 'get_funding', args: { coin: 'BTC', venue: 'hl' } }).task;
+  const again = tool('start_async_task')({ tool: 'get_funding', args: { venue: 'hl', coin: 'BTC' } }).task;
+  assert.deepEqual([again.id, again.deduplicated, calls.length], [first.id, true, 1]);
 });
 
-test('a restart marks running tasks lost, never done; the store is 0600', async t => {
-  const dir = home(t), first = createAsyncTasks({ home: dir });
-  const id = first.detach({ tool: 'search_polymarket', args: { query: 'x' }, promise: new Promise(() => {}) });
+test('cancel aborts a running task, drops a queued one, and a cancelled task never emits a result', async t => {
+  const tasks = registry(t, { limit: 1 }), { pending, calls, tool } = taskTools(tasks, turn());
+  const running = tool('start_async_task')({ tool: 'get_funding', args: { coin: 'BTC' } }).task, queued = tool('start_async_task')({ tool: 'get_book', args: { coin: 'ETH' } }).task;
+  assert.equal(tool('cancel_async_task')({ task_id: queued.id }).task.status, 'cancelled');
+  assert.equal(tool('cancel_async_task')({ task_id: running.id }).task.status, 'cancelled');
+  assert.equal(calls[0].signal.aborted, true, 'the running call\'s signal is aborted');
+  pending[0].resolve({ kind: 'funding', rate: 1 });
+  await tasks.settled(running.id);
+  const after = tool('check_async_task')({ task_id: running.id });
+  assert.deepEqual([after.task.status, after.task.evidence_id, calls.length], ['cancelled', undefined, 1], 'no result stored; the queued task never ran');
+});
+
+test('steering: interrupt restarts with corrected args and marks the old run superseded; enqueue waits for the task to end', async t => {
+  const tasks = registry(t), { pending, calls, tool } = taskTools(tasks, turn());
+  const first = tool('start_async_task')({ tool: 'get_book', args: { coin: 'BTC', venue: 'backpack' } }).task;
+  const restarted = tool('update_async_task')({ task_id: first.id, args: { venue: 'hyperliquid' } }).task;
+  assert.deepEqual([tasks.get(first.id).status, tasks.get(first.id).superseded_by, restarted.args], ['superseded', restarted.id, { coin: 'BTC', venue: 'hyperliquid' }]);
+  assert.equal(restarted.provenance.via, 'update_async_task:interrupt');
+  const follow = tool('update_async_task')({ task_id: restarted.id, args: { days: 7 }, update_strategy: 'enqueue' }).task;
+  assert.deepEqual([follow.status, follow.after], ['queued', restarted.id]);
+  pending[1].resolve({ kind: 'book', bids: [] });
+  await tasks.settled(restarted.id);
+  assert.equal(tasks.get(follow.id).status, 'running');
+  assert.deepEqual(calls.at(-1).args, { coin: 'BTC', venue: 'hyperliquid', days: 7 });
+});
+
+test('a restart marks queued and running tasks lost, never done, and nothing re-runs; the store is 0600', async t => {
+  const dir = home(t), first = createAsyncTasks({ home: dir, limit: 1 });
+  const a = first.start({ tool: 'get_funding', args: {}, run: () => new Promise(() => {}), provenance: { class: 'orchestrator' } }), b = first.start({ tool: 'get_book', args: {}, run: () => ({}), provenance: { class: 'orchestrator' } });
+  assert.deepEqual([a.status, b.status], ['running', 'queued']);
   first.close();
   const second = createAsyncTasks({ home: dir });
   t.after(() => second.close());
-  assert.deepEqual([second.get(id).status, second.get(id).note], ['lost', 'the workspace stopped before the read finished']);
+  assert.deepEqual([second.get(a.id).status, second.get(b.id).status], ['lost', 'lost']);
+  assert.match(second.get(a.id).note, /not re-run/);
   assert.equal(statSync(join(dir, 'async-tasks.sqlite')).mode & 0o777, 0o600);
 });
 
-test('a result over the size limit is kept as done with no payload, saying so', async t => {
-  const tasks = createAsyncTasks({ home: home(t), maxResultBytes: 100 });
-  t.after(() => tasks.close());
-  const id = tasks.detach({ tool: 'search_polymarket', promise: Promise.resolve(ok({ kind: 'big', text: 'x'.repeat(200) })) });
-  const done = await tasks.settled(id);
-  assert.equal(done.status, 'done');
-  assert.match(done.note, /over the 100-byte limit, so it was not kept/);
-  assert.equal(tasks.tools().find(x => x.name === 'task_result').handler({ id }).kind, 'task_status');
+test('a task runs only a read-only tool the turn can call; subagent tasks are refused as not built', async t => {
+  const tasks = registry(t), { tool } = taskTools(tasks, turn());
+  assert.throws(() => tool('start_async_task')({ tool: 'save_rule' }), /not a read-only tool/);
+  assert.throws(() => tool('start_async_task')({ tool: 'place_order' }), /not a tool this turn can call/);
+  assert.throws(() => tool('start_async_task')({ kind: 'agent', tool: 'get_funding' }), /not built yet/);
+  assert.throws(() => tool('check_async_task')({ task_id: '../etc' }), /looks like task_ followed by 12 hex/);
 });
 
-test('task tools refuse a malformed or unknown id', async t => {
-  const { tool } = sources(t);
-  assert.throws(() => tool('task_result')({ id: '../etc' }), /looks like task_ followed by 12 hex/);
-  assert.throws(() => tool('task_status')({ id: 'task_000000000000' }), /No task task_000000000000/);
+test('a failing task is failed with its error and no evidence', async t => {
+  const tasks = registry(t), { tool } = taskTools(tasks, turn(), []);
+  const id = tasks.start({ tool: 'get_funding', run: async () => { throw new Error('HTTP 503 from venue'); }, provenance: { class: 'orchestrator' } }).id;
+  const t2 = await tasks.settled(id);
+  assert.deepEqual([t2.status, t2.error, t2.evidence_id], ['failed', 'HTTP 503 from venue', undefined]);
+  assert.match(tool('check_async_task')({ task_id: id }).note, /failed: HTTP 503 from venue/);
 });
 
 test('without a registry the timeout still returns at once and names no task', async t => {
-  const { calls } = sources(t, home(t), { tasks: null });
+  const calls = createSourceCalls({ home: home(t), tools: ['search_polymarket'], deadlineMs: 30, tasks: null });
+  t.after(() => calls.close());
   const r = await calls.call('search_polymarket', {}, () => new Promise(() => {}));
   assert.equal(r.task_id, undefined);
   assert.match(r.error.message, /keeps running in the background; ask again shortly/);
+  assert.equal(calls.taskTools([{ name: 'x' }]).length, 1, 'no task tools without a registry');
 });

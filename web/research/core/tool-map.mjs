@@ -98,7 +98,7 @@ import { SOURCE_MANIFESTS } from '../sources/index.mjs';
 export const GROUPS = Object.freeze(AUTHORED.map(g => Object.freeze({ ...g, tools: [...new Set([...g.tools, ...fromSources(g.id)])] })));
 
 /** Always loaded: conversation memory, evidence paging and the loader itself. */
-export const CORE_TOOLS = Object.freeze(['research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'inspect_turn_evidence', 'research_tool_latency', 'load_tools', 'zoom_evidence', 'task_status', 'task_result']);
+export const CORE_TOOLS = Object.freeze(['research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'inspect_turn_evidence', 'research_tool_latency', 'load_tools', 'zoom_evidence', 'start_async_task', 'check_async_task', 'update_async_task', 'cancel_async_task', 'list_async_tasks']);
 export const MAX_GROUPS_PER_LOAD = 2;
 /** The map's size budget: 300 characters plus 400 per group (tests and the policy loop both hold it). */
 export const mapBudget = () => 300 + 400 * GROUPS.length;

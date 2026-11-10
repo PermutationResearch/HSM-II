@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { schema } from './lifecycle.mjs';
 
 const THREAD = /^[0-9a-f-]{36}\.sqlite$/;
 
@@ -87,7 +88,6 @@ export function createMemoryDesk({ home, summaries = () => ({}), now = () => Dat
       return { ...found, runs: found.runs.slice(0, Math.min(limit, 5)), gate: { judged: false, candidates: found.runs.length, admitted: Math.min(found.runs.length, 5), why: `judge failed (${String(e.message).slice(0, 120)}): top keyword matches only` } };
     }
   }
-  const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const tools = ({ question, judge } = {}) => [
     { name: 'recall_runs', description: 'Find earlier tool runs in saved conversations by words in the question, tool name or arguments (and optionally one tool), newest first, with thread_id and message to pin one. A relevance judge admits only runs that bear on this question; the result says how many were proposed and admitted.', inputSchema: schema({ query: { type: 'string', maxLength: 120 }, tool: { type: 'string', maxLength: 64 }, days: { type: 'integer', minimum: 1, maximum: 3650 }, limit: { type: 'integer', minimum: 1, maximum: 100 } }), handler: args => gatedRecall(args, { question, judge }) },
     { name: 'pin_evidence', description: 'Pin one earlier tool run (thread_id and message from recall_runs) as frozen evidence with a title and note. Only when the person asks to keep or pin something.', inputSchema: schema({ thread_id: { type: 'string', maxLength: 40 }, message: { type: 'integer', minimum: 1 }, title: { type: 'string', maxLength: 120 }, note: { type: 'string', maxLength: 500 } }, ['thread_id', 'message']), handler: pinEvidence },

@@ -8,8 +8,9 @@
 //   failure in a row up to 5 minutes, so the next turn does not repay its full timeout. An input error never opens it.
 // - Hedged requests. When two sources can answer the same read, the second starts once the first has run past its
 //   p95 (at least 2 s) while the first is still in flight, and the first good answer wins. Never a serial cascade.
-// - Detach on timeout (brief §15 step 2, 2026-11-09). A read past its deadline becomes a background task
-//   (async-tasks.mjs): the turn continues and names the task, and task_result returns what the read found.
+// - Detach on timeout (brief §15 step 2). A read past its deadline becomes a background task (async-tasks.mjs): the
+//   step gets {task_id, status: 'running'}, the turn continues, and check_async_task returns what the read found.
+//   forTurn(ctx) binds the turn's thread, trigger event and evidence store, so every detached task carries them.
 //
 // Durations live in <home>/source-latency.sqlite (tool, venue and milliseconds only), so the p95 survives restarts.
 import { chmodSync, mkdirSync } from 'node:fs';
@@ -68,7 +69,7 @@ export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 
    * One source read under the rules. run() returns the tool's own result; a refusal or a deadline comes back as
    * {error:{message}, partial:true} (the JSON-RPC error shape the loop reads), never as a thrown error.
    */
-  async function call(name, args, run) {
+  async function call(name, args, run, ctx = {}) {
     if (!isSource(name)) return run();
     const key = keyOf(name, args), open = blocked(key);
     if (open) return { error: { message: `${name} is not answering: it failed ${Math.round((now() - open.at) / 1000)} s ago (${open.reason}), so it is skipped for ${Math.ceil((open.until - now()) / 1000)} s more and this turn does not wait on it again.` }, partial: true, skipped: true };
@@ -85,9 +86,9 @@ export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 
     if (winner !== null) return winner;
     pending.catch(() => {});
     failed(key, `timed out after ${limit / 1000} s`);
-    const task = tasks ? tasks.detach({ tool: name, args, promise: pending, startedAt: now() - elapsed() }) : null;
-    const rest = task ? `The read keeps running as background task ${task}; task_result with that id returns what it found once it lands, without asking the source again.` : 'The read keeps running in the background; ask again shortly if you need it.';
-    return { error: { message: `${name} timed out after ${limit / 1000} s (the per-source deadline), so this turn continued without it. ${rest}` }, partial: true, deadline_ms: limit, ...(task ? { task_id: task } : {}) };
+    const task = tasks ? tasks.detach({ tool: name, args, promise: pending, startedAt: now() - elapsed(), provenance: { class: 'deadline', via: 'detach-on-timeout', deadline_ms: limit, thread_id: ctx.threadId ?? null }, trigger: ctx.trigger ?? null, threadId: ctx.threadId ?? null, evidence: ctx.evidence ?? null }) : null;
+    const rest = task ? `The read keeps running as background task ${task}; check_async_task with that id returns what it found once it lands, without asking the source again.` : 'The read keeps running in the background; ask again shortly if you need it.';
+    return { error: { message: `${name} timed out after ${limit / 1000} s (the per-source deadline), so this turn continued without it. ${rest}` }, partial: true, deadline_ms: limit, ...(task ? { task_id: task, status: 'running' } : {}) };
   }
 
   /**
@@ -109,5 +110,10 @@ export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 
       return { source, samples: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), deadline_ms: deadline(source), ...(b ? { skipped_until: Math.floor(b.until / 1000), reason: b.reason } : {}) }; });
   }
 
-  return { isSource, keyOf, deadline, hedgeDelay, p95, call, hedgeRead, stats, blocked, tasks, close: () => { db.close(); tasks?.close(); } };
+  const api = { isSource, keyOf, deadline, hedgeDelay, p95, call, hedgeRead, stats, blocked, tasks, close: () => { db.close(); tasks?.close(); } };
+  /** The same calls bound to one turn ({threadId, trigger, evidence}), so a detached read records them. */
+  api.forTurn = ctx => ({ ...api, call: (name, args, run) => call(name, args, run, ctx) });
+  /** A turn's tool list plus the five task tools bound to it; a task may run the turn's read-only and source tools. */
+  api.taskTools = (list, ctx = {}) => (tasks ? [...list, ...tasks.tools({ ...ctx, turnTools: list, isRead: t => t?.annotations?.readOnlyHint === true || isSource(t?.name) })] : list);
+  return api;
 }

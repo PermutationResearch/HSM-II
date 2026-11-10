@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { FEATURES, MIN_ROWS, backtest, checkRule, correlation, describeRule, features, fires, forward, labelStats, regimes, ruleSearch, scoreRule } from './series-compute.mjs';
 
-import { round } from './lifecycle.mjs';
+import { round, schema } from './lifecycle.mjs';
 
 export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   db.exec(`CREATE TABLE IF NOT EXISTS hypotheses (id TEXT PRIMARY KEY, statement TEXT NOT NULL, spec TEXT NOT NULL, frozen_at INTEGER NOT NULL, data_end INTEGER NOT NULL, in_sample TEXT NOT NULL, last_grade TEXT, graded_at INTEGER)`);
@@ -62,7 +62,6 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   const seriesArgs = { series_id: { type: 'string', maxLength: 120 }, asset: { type: 'string', maxLength: 32 }, kind: { type: 'string', enum: ['crypto', 'perp', 'fx', 'rate', 'equity'] }, interval: { type: 'string', enum: ['1h', '4h', '1d', '1wk'] }, days: { type: 'integer', minimum: 120, maximum: 3650 }, source: { type: 'string', enum: ['coinbase', 'binance'] } };
   const label = { horizon: { type: 'integer', minimum: 1, maximum: 120, description: 'bars ahead; default 5' }, threshold_pct: { type: 'number', minimum: 0, maximum: 100 }, direction: { type: 'string', enum: ['up', 'down'] } };
   const rule = { type: 'array', minItems: 1, maxItems: 2, items: { type: 'object', properties: { feature: { type: 'string', enum: Object.keys(FEATURES) }, op: { type: 'string', enum: ['<=', '>'] }, value: { type: 'number' } }, required: ['feature', 'op', 'value'], additionalProperties: false } };
-  const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const featureText = Object.entries(FEATURES).map(([k, v]) => `${k} (${v})`).join(', ');
   const tools = () => [
     { name: 'series_label_stats', description: 'Base rate of a forward move for any series (asset+kind or a stored series_id): how often the close rose (or fell) more than threshold_pct over horizon bars, overall, train and holdout. The number a rule must beat. A rule search or score reports it already; call this only when the base rate itself is the question.', inputSchema: schema({ ...seriesArgs, ...label }), handler: seriesLabelStats },
