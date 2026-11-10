@@ -136,6 +136,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its
   expectation was wrong, with the reason in a comment. On 2026-11-08 (codex) tool accuracy went from 0.80 to 0.92 after
   the first fixes, then 1.00 on one later run.
+- **A measurement names its code and its tokens** (owner, 2026-11-10). Every turn trace (`code` column) and every
+  routing-eval report carries `codeVersion()` (`learning/code-version.mjs`): a SHA-256 over the package's runtime files,
+  the git commit and a dirty flag, so a figure is reproducible whether or not the code was committed. The routing eval
+  records provider-reported tokens per case (input, cached, cache-write, output) and input tokens per correctly routed
+  case; `--repeat N` runs the whole suite N times and reports the spread. Compare arms on the full suite with at least
+  three repeats each; never on reruns of a few cases. Check: `node --test web/research/tests/code-version.test.mjs`.
 - **Cross-thread recall is judge-gated, handoffs are packets.** Anything that brings another conversation into context
   passes the recall judge first (`core/recall-judge.mjs`). A context-threshold handoff carries handles, and a stance must
   cite a handle from its own conversation. Checks: `tests/recall-judge.test.mjs`, `tests/handoff.test.mjs`.

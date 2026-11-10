@@ -22,7 +22,7 @@ export function refsOf(name, payload) {
   return refs;
 }
 
-export function createTurnTraces({ home, now = () => Date.now() }) {
+export function createTurnTraces({ home, now = () => Date.now(), code = null }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'traces.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -32,12 +32,15 @@ export function createTurnTraces({ home, now = () => Date.now() }) {
   if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'phases')) db.exec('ALTER TABLE turn_traces ADD COLUMN phases TEXT');
   // One record per model call (latency/model-calls.mjs), added 2026-11-09 so the model phase decomposes by call.
   if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'calls')) db.exec('ALTER TABLE turn_traces ADD COLUMN calls TEXT');
+  // The code that ran the turn (learning/code-version.mjs), added 2026-11-10 so a measured turn names its code.
+  if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'code')) db.exec('ALTER TABLE turn_traces ADD COLUMN code TEXT');
+  const codeJson = code ? JSON.stringify(code) : null;
   const sec = () => Math.floor(now() / 1000);
 
   /** Start recording one turn; feed it the turn's events, then end it with the answer or the error. */
   function begin({ threadId = null, question, provider = null, policy = {} }) {
     const t = { id: randomUUID(), playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [] };
-    db.prepare("INSERT INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy));
+    db.prepare("INSERT INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy, code) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?, ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy), codeJson);
     return {
       id: t.id,
       observe(e) {
@@ -64,7 +67,7 @@ export function createTurnTraces({ home, now = () => Date.now() }) {
     };
   }
 
-  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', phases: r.phases ? JSON.parse(r.phases) : null, calls: r.calls ? JSON.parse(r.calls) : null });
+  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', phases: r.phases ? JSON.parse(r.phases) : null, calls: r.calls ? JSON.parse(r.calls) : null, code: r.code ? JSON.parse(r.code) : null });
 
   /** Turns saved before tracing, from the conversation stores: question, tools, outcome; playbook inferred. */
   function historical(chatsDir = join(home, 'research-chats')) {

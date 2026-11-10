@@ -5,6 +5,7 @@
 import { createPolicyStore } from './policy-store.mjs';
 import { createPolicyLoop } from './policy-loop.mjs';
 import { createTurnTraces } from './turn-traces.mjs';
+import { codeVersion } from './code-version.mjs';
 import { createCritic } from './critic.mjs';
 import { createJudgeLog } from './judge-data.mjs';
 import { createEpisodes, entitiesOfCalls, REFLECTION_PROMPT } from './episodes.mjs';
@@ -24,7 +25,7 @@ export function memoryGuidance(provider) {
 }
 
 export function createLearning({ home, tools = () => [], research = null, reputation = null, evidence = null, handoffs = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
-  const policy = createPolicyStore({ home, now }), traces = createTurnTraces({ home, now }), critic = createCritic({ home, now }), judgeLog = createJudgeLog({ home, now });
+  const policy = createPolicyStore({ home, now }), traces = createTurnTraces({ home, now, code: codeVersion() }), critic = createCritic({ home, now }), judgeLog = createJudgeLog({ home, now });
   // The inner loop first: per-asset episodes and the maintained desk state, read at the start of every turn.
   const episodes = createEpisodes({ home, now, prompt: () => policy.active().prompts.reflection?.text ?? REFLECTION_PROMPT }), deskState = createDeskState({ home, summaries, now });
   // Explicit feedback feeds the loop; reports run the held-out split under a separate configuration.

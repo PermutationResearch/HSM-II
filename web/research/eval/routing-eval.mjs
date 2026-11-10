@@ -100,13 +100,13 @@ export const PEAK_CONTEXT_BUDGET_CHARS = 60_000;
 
 export async function routeOnce({ question, tools, modelCall, signal, policy }) {
   let captured = null, peak = 0;
-  const loaded = new Set(), calls = [];
+  const loaded = new Set(), calls = [], usage = [];
   const stubbed = tools.map(t => ({ ...t, handler: args => { calls.push({ name: t.name, args }); return { kind: 'routing_stub', note: 'Routing eval: no data was read.' }; } }));
   const wrapped = async (input, options) => {
     if (captured) return { role: 'assistant', content: 'Routing captured.', tool_calls: [] };
     // Peak live context: everything the model is sent on one call (messages and tool schemas), in characters.
     peak = Math.max(peak, JSON.stringify(input.messages ?? []).length + JSON.stringify(input.tools ?? []).length);
-    const reply = await modelCall(input, options);
+    const reply = await modelCall(input, { ...options, onUsage: u => { usage.push(u); options?.onUsage?.(u); } });
     const data = (reply.tool_calls || []).map(x => x.function?.name ?? x.name).find(n => n && n !== 'load_tools' && !CORE_TOOLS.includes(n));
     if (data) captured = data;
     for (const x of reply.tool_calls || []) if ((x.function?.name ?? x.name) === 'load_tools') { const a = x.function?.arguments ?? x.arguments; for (const g of (typeof a === 'string' ? JSON.parse(a) : a)?.groups || []) loaded.add(g); }
@@ -115,19 +115,24 @@ export async function routeOnce({ question, tools, modelCall, signal, policy }) 
   const events = [];
   await runAgentTurn({ question, tools: stubbed, modelCall: wrapped, emit: e => events.push(e), signal, policy }).catch(e => events.push({ type: 'error', text: e.message }));
   for (const e of events) if (e.type === 'route') for (const g of e.groups || []) loaded.add(g);
-  return { tool: captured, groups: [...loaded], answered_without_tool: !captured, peak_context_chars: peak, error: events.find(e => e.type === 'error')?.text ?? null };
+  // Provider-reported tokens over the case's calls (null when the provider reported none): the cost side of tokens per correct answer.
+  const sum = k => (usage.some(u => Number.isFinite(u[k])) ? usage.reduce((a, u) => a + (Number.isFinite(u[k]) ? u[k] : 0), 0) : null);
+  return { tool: captured, groups: [...loaded], answered_without_tool: !captured, peak_context_chars: peak, tokens: { calls: usage.length, input: sum('input_tokens'), cached: sum('cached_input_tokens'), cache_write: sum('cache_write_input_tokens'), output: sum('output_tokens') }, error: events.find(e => e.type === 'error')?.text ?? null };
 }
 
 /** Score routing results: group and tool accuracy, and the confusion pairs behind the misses. */
 export function scoreRouting(cases, results) {
   const rows = cases.map((k, i) => {
     const r = results[i] || {}, groupOk = (r.groups || []).some(g => k.groups.includes(g)) || (r.tool ? k.groups.includes(groupOf(r.tool)) : false);
-    return { id: k.id, question: k.question, expected_tools: k.tools, expected_groups: k.groups, chosen_tool: r.tool ?? null, loaded_groups: r.groups ?? [], group_ok: groupOk, tool_ok: k.tools.includes(r.tool), peak_context_chars: r.peak_context_chars ?? null, error: r.error ?? null };
+    return { id: k.id, question: k.question, expected_tools: k.tools, expected_groups: k.groups, chosen_tool: r.tool ?? null, loaded_groups: r.groups ?? [], group_ok: groupOk, tool_ok: k.tools.includes(r.tool), peak_context_chars: r.peak_context_chars ?? null, tokens: r.tokens ?? null, error: r.error ?? null };
   });
   const confusion = new Map();
   for (const r of rows.filter(r => !r.tool_ok)) { const key = `${r.expected_tools[0]} → ${r.chosen_tool ?? '(no tool)'}`; confusion.set(key, [...(confusion.get(key) || []), r.id]); }
   const n = rows.length || 1, peaks = rows.map(r => r.peak_context_chars).filter(Number.isFinite).sort((a, b) => a - b), q = f => (peaks.length ? peaks[Math.min(peaks.length - 1, Math.floor(f * peaks.length))] : null);
-  return { cases: rows.length, peak_context_chars: { p50: q(0.5), p95: q(0.95), max: peaks.at(-1) ?? null, budget: PEAK_CONTEXT_BUDGET_CHARS, over_budget: rows.filter(r => r.peak_context_chars > PEAK_CONTEXT_BUDGET_CHARS).map(r => r.id) }, group_accuracy: Math.round(rows.filter(r => r.group_ok).length / n * 1000) / 1000, tool_accuracy: Math.round(rows.filter(r => r.tool_ok).length / n * 1000) / 1000,
+  // Tokens: totals over every case, and input tokens per correctly routed case (the eval's tokens per correct answer).
+  const total = k => (rows.some(r => Number.isFinite(r.tokens?.[k])) ? rows.reduce((t, r) => t + (Number.isFinite(r.tokens?.[k]) ? r.tokens[k] : 0), 0) : null), correct = rows.filter(r => r.tool_ok).length;
+  const tokens = { input: total('input'), cached: total('cached'), cache_write: total('cache_write'), output: total('output'), input_per_correct_tool: total('input') != null && correct ? Math.round(total('input') / correct) : null };
+  return { cases: rows.length, tokens, peak_context_chars: { p50: q(0.5), p95: q(0.95), max: peaks.at(-1) ?? null, budget: PEAK_CONTEXT_BUDGET_CHARS, over_budget: rows.filter(r => r.peak_context_chars > PEAK_CONTEXT_BUDGET_CHARS).map(r => r.id) }, group_accuracy: Math.round(rows.filter(r => r.group_ok).length / n * 1000) / 1000, tool_accuracy: Math.round(rows.filter(r => r.tool_ok).length / n * 1000) / 1000,
     confusion_pairs: [...confusion.entries()].map(([pair, ids]) => ({ pair, count: ids.length, cases: ids })).sort((a, b) => b.count - a.count), rows };
 }
 
