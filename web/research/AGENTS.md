@@ -159,6 +159,14 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   no verdict under 3 runs per arm; a gap inside the arms' own range is within noise. The held-out report refuses a
   reporting provider equal to the loop's (`RESEARCH_LOOP_PROVIDER`). Checks: `node --test web/research/tests/code-version.test.mjs
   web/research/tests/eval-report.test.mjs web/research/tests/governance.test.mjs`.
+- **Products are scored apart, on pinned snapshots** (owner, 2026-11-10). A product case
+  (`eval/product-cases.mjs`, owner-written, part of the critic) names a pinned `research_workspace` snapshot, a question
+  that names it, and the figures the engine computed from it. A run passes when it scored that snapshot, states every
+  expected figure and states none its tool results lack (`learning/product-score.mjs`). Trenches, Pinechart and THELMA
+  get separate scorecards with no blended total; a provider failure is void; tokens come from the turn trace (steps,
+  repairs, recall). `web/market-desk/scripts/research/product-eval.mjs draft` pins snapshots and writes candidates to
+  `<home>/evals/product-case-drafts.json` for the owner; `run <workspace-url>` asks them on a workspace with that home.
+  Check: `node --test web/research/tests/product-score.test.mjs`.
 - **Cross-thread recall is judge-gated, handoffs are packets.** Anything that brings another conversation into context
   passes the recall judge first (`core/recall-judge.mjs`). A context-threshold handoff carries handles, and a stance must
   cite a handle from its own conversation. Checks: `tests/recall-judge.test.mjs`, `tests/handoff.test.mjs`.
