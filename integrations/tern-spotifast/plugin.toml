@@ -1,0 +1,12 @@
+schema = 1
+id = "spotifast"
+name = "Spotifast Mini"
+version = "0.1.0"
+description = "A classic Winamp-style mini player for Spotifast, right inside Tern."
+host = "host.luau"
+window = "window.luau"
+styles = ["player.css", "positions.css"]
+
+[[blocks]]
+id = "mini"
+title = "Spotifast Mini Player"

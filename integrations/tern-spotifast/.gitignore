@@ -1,0 +1,7 @@
+# Keep the user's third-party artwork local. Reimport with sync_skin.py.
+skin/
+__pycache__/
+
+# Machine-local permission and public playlist title cache.
+.playlist-name-lookup.json
+.playlist-titles.json
