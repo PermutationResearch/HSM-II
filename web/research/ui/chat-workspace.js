@@ -913,13 +913,19 @@ const hoverDate=text=>{const d=new Date(text);return Number.isNaN(d.getTime())?n
 // The line's caption is the time its own rows cover: a week of hourly closes, or the last day of a market opened today.
 // A failed read says which it was: the venue has no history yet, the page's server is gone, or the read failed.
 const hoverSpan=s=>{if(!(s>0))return null;if(s>=156*3600)return 'Past week';const [n,unit]=s>=36*3600?[Math.round(s/86400),'day']:s>=5400?[Math.round(s/3600),'hour']:[Math.max(1,Math.round(s/60)),'minute'];return `Past ${n} ${unit}${n===1?'':'s'}`};
-function hoverPriceLine(item,slot){
-  if(item.series){slot.replaceWith(hoverSpark(item.series,'var(--vt-accent,#b69ae5)',{format:cents}));return}
-  const ask=item.venue==='polymarket'&&item.token?{token_id:item.token}:item.venue==='kalshi'&&item.ticker?{ticker:item.ticker}:null;
-  if(!ask){slot.remove();return}
+// The card's price line, as the node to place: the turn's own series, a placeholder the fetched line replaces, or
+// nothing when there is no way to ask for one. It returns the node because the card is built before it is on the page,
+// where removing or replacing a placeholder does nothing and left "Loading price line…" up for good (2026-11-09).
+// A ticker from a result that names no venue is asked of Kalshi; if Kalshi does not know it, the line is dropped.
+function hoverPriceLine(item){
+  if(item.series)return hoverSpark(item.series,'var(--vt-accent,#b69ae5)',{format:cents});
+  const ask=item.venue==='polymarket'&&item.token?{token_id:item.token}:(item.venue==='kalshi'||!item.venue)&&item.ticker?{ticker:item.ticker}:null;
+  if(!ask)return null;
+  const slot=el('p','Loading price line…','hover-pending');
   const key=ask.token_id||`kalshi:${ask.ticker}`;let pending=hoverLines.get(key);
   if(!pending){pending=fetch(new URL('hover-line',location.href),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(ask),signal:AbortSignal.timeout(6000)}).catch(e=>{throw Error(e?.name==='TypeError'?'offline':'unavailable')}).then(r=>r.ok?r.json():Promise.reject(Error('unavailable'))).then(d=>{const rows=(d.rows||[]).filter(r=>hoverNum(r?.price)!==null).slice(-168);if(rows.length<2)throw Error('empty');const from=hoverNum(rows[0].time),to=hoverNum(rows.at(-1).time);return {prices:rows.map(r=>r.price),caption:from!==null&&to!==null?hoverSpan(to-from):null}});pending.catch(()=>hoverLines.delete(key));hoverLines.set(key,pending)}
-  pending.then(line=>{if(slot.isConnected)slot.replaceWith(hoverSpark(line.prices,'var(--vt-accent,#b69ae5)',{format:cents,caption:line.caption}))},e=>{if(slot.isConnected)slot.textContent=e?.message==='empty'?'No price history yet':e?.message==='offline'?'Server not reachable':'Price line unavailable'});
+  pending.then(line=>{if(slot.isConnected)slot.replaceWith(hoverSpark(line.prices,'var(--vt-accent,#b69ae5)',{format:cents,caption:line.caption}))},e=>{if(!slot.isConnected)return;if(!item.venue&&e?.message==='unavailable'){slot.remove();return}slot.textContent=e?.message==='empty'?'No price history yet':e?.message==='offline'?'Server not reachable':'Price line unavailable'});
+  return slot;
 }
 function hoverHead(venue,sub){const head=el('div',null,'hover-head'),logo=venue?sourceLogo(venue,{extra:'hover-logo'}):null;if(logo)head.append(logo);head.append(el('span',sub,'hover-sub'));return head}
 function marketHoverCard(m){
@@ -927,7 +933,7 @@ function marketHoverCard(m){
   if(sub)parts.push(hoverHead(m.venue,sub));parts.push(el('p',m.title,'hover-title'));
   const price=el('div',null,'hover-price');price.append(el('span',m.outcome||'Yes','hover-unit'),el('span',cents(m.price),'hover-big'));parts.push(price);
   const odds=el('div',null,'hover-odds');const fill=el('i');fill.style.width=`${Number.isFinite(m.price)?(m.price*100).toFixed(1):0}%`;odds.append(fill);odds.setAttribute('aria-hidden','true');parts.push(odds);
-  const slot=el('p','Loading price line…','hover-pending');parts.push(slot);hoverPriceLine(m,slot);
+  const line=hoverPriceLine(m);if(line)parts.push(line);
   const stats=el('div',null,'hover-stats');
   if(m.volume!==null)stats.append(hoverRow('24 h volume',m.venue==='polymarket'?`$${compactSize(m.volume)}`:`${compactSize(m.volume)} contracts`));
   if(m.liquidity!==null)stats.append(hoverRow('Liquidity',`$${compactSize(m.liquidity)}`));
