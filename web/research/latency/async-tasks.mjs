@@ -20,6 +20,11 @@
 // - Live progress (after T3 Code's subagent row): progress(id, text) sets a running task's one-line progress (a
 //   subagent's current step or the tail of its draft); listeners hear it at most every PROGRESS_MS, and
 //   eventStream(id, write, end) streams one task's views as NDJSON until it ends, for a chat whose turn is over.
+// - Results come back (owner, 2026-11-10): check_async_task can wait (wait_seconds, up to MAX_WAIT_S) so a turn can
+//   start subagents and collect them in the same answer, as other harnesses do. A task that lands after its turn ended
+//   wakes its open chat once: wakeFor(threadId, taskId) checks that the task is that thread's, has ended, was started
+//   by a person's turn (never by another wake turn) and has not been delivered or woken, and returns the question the
+//   server asks; the wake turn reads only (its question asks to save nothing, so the write gates stay closed).
 // - Report-back (§15 step 4): subscribe(fn) hears every state change (the host streams it to the open chat as a card
 //   update); inFlight() is the desk header's In flight slice; deliver(threadId) hands each finished task of a thread
 //   to the turn loop once, as a step-boundary note (check_async_task counts as delivery).
@@ -30,7 +35,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LIMIT = 4, SUMMARY_CHARS = 600, BRIEF_CHARS = 2000, SOURCES = 12, PROGRESS_MS = 250;
+export const LIMIT = 4, SUMMARY_CHARS = 600, BRIEF_CHARS = 2000, SOURCES = 12, PROGRESS_MS = 250, MAX_WAIT_S = 30;
 export const TASK_TOOLS = Object.freeze(['start_async_task', 'check_async_task', 'update_async_task', 'cancel_async_task', 'list_async_tasks']);
 export const STATES = Object.freeze(['queued', 'running', 'done', 'failed', 'cancelled', 'superseded', 'lost']);
 const ID = /^task_[0-9a-f]{12}$/, OPEN = "status IN ('queued','running')";
@@ -54,7 +59,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   db.exec(`CREATE TABLE IF NOT EXISTS async_tasks (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT, tool TEXT NOT NULL, args TEXT NOT NULL, key TEXT NOT NULL,
     status TEXT NOT NULL, provenance TEXT NOT NULL, trigger TEXT, thread_id TEXT, after TEXT, superseded_by TEXT, created_at INTEGER NOT NULL, started_at INTEGER,
     finished_at INTEGER, ms INTEGER, evidence_id TEXT, summary TEXT, error TEXT, note TEXT)`);
-  try { db.exec('ALTER TABLE async_tasks ADD COLUMN delivered_at INTEGER'); } catch { /* already there */ }
+  for (const col of ['delivered_at INTEGER', 'woken_at INTEGER']) { try { db.exec(`ALTER TABLE async_tasks ADD COLUMN ${col}`); } catch { /* already there */ } }
   db.prepare(`UPDATE async_tasks SET status='lost', note='the workspace stopped before it finished; it is not re-run' WHERE ${OPEN}`).run();
   const live = new Map(), listeners = new Set(), progressOf = new Map(); // live: id -> { controller, settled, run, evidence }; progressOf: id -> { text, at, timer }
   let closed = false;
@@ -63,7 +68,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   function changed(id) { const t = view(row(id)); for (const fn of listeners) { try { fn(t); } catch { /* a listener never breaks the registry */ } } }
   const view = r => r && { id: r.id, kind: r.kind, name: r.name ?? undefined, tool: r.tool, args: JSON.parse(r.args), status: r.status, provenance: JSON.parse(r.provenance), trigger: r.trigger ? JSON.parse(r.trigger) : null,
     created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at, ms: r.ms, ...(r.after ? { after: r.after } : {}), ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}),
-    ...(r.thread_id ? { thread_id: r.thread_id } : {}), ...(r.evidence_id ? { evidence_id: r.evidence_id } : {}),
+    ...(r.thread_id ? { thread_id: r.thread_id } : {}), ...(r.delivered_at || r.woken_at ? { reported: true } : {}), ...(r.evidence_id ? { evidence_id: r.evidence_id } : {}),
     ...(progressOf.get(r.id)?.text ? { progress: progressOf.get(r.id).text } : {}), ...(r.kind === 'agent' && r.summary ? { result: answerOf(r.summary) } : {}), ...(r.summary ? { summary: r.summary } : {}), ...(r.error ? { error: r.error } : {}), ...(r.note ? { note: r.note } : {}) };
   const running = () => db.prepare("SELECT COUNT(*) n FROM async_tasks WHERE status='running'").get().n;
 
@@ -176,6 +181,16 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   /** One line per unfinished task, newest first, for the desk header's In flight slice. */
   const inFlight = ({ limit: n = 6 } = {}) => db.prepare(`SELECT * FROM async_tasks WHERE ${OPEN} ORDER BY created_at DESC LIMIT ?`).all(n)
     .map(r => `${r.id} ${r.name ? `"${r.name}" ` : ''}${r.tool} ${r.status} for ${age(r.created_at)}${r.after ? `, waiting on ${r.after}` : ''}`);
+  /** Whether a landed task may wake its open chat, once; returns { task_id, question } or throws with the reason. */
+  function wakeFor(threadId, taskId) {
+    const t = row(taskId);
+    if (!t || !ID.test(String(taskId)) || t.thread_id !== threadId) throw new Error('No such task in this conversation');
+    if (!['done', 'failed', 'lost'].includes(t.status)) throw new Error(`Task ${t.id} is ${t.status}`);
+    if (JSON.parse(t.trigger || 'null')?.kind !== 'user_message') throw new Error('Only a task started by a person\'s turn wakes the chat');
+    if (t.delivered_at || t.woken_at) throw new Error(`Task ${t.id} was already reported`);
+    set(t.id, { woken_at: now() });
+    return { task_id: t.id, question: `Background task ${t.id} (${t.kind === 'agent' ? 'subagent' : t.tool}) ${t.status === 'done' ? 'finished' : t.status}. Tell me what it found.` };
+  }
   /** Each finished task of a thread, once: the notes the turn loop injects at its next step boundary. */
   function deliver(threadId) {
     if (closed || !threadId) return [];
@@ -209,8 +224,10 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
       const run = runner(tool);
       return { kind: 'async_task', task: start({ tool, args, name, run: signal => run(args, signal), provenance: orchestrator('start_async_task'), trigger, threadId, evidence }) };
     }
-    function checkTask({ task_id }) {
-      const t = view(lookup(task_id));
+    async function checkTask({ task_id, wait_seconds = 0 }) {
+      const wait = Math.min(Math.max(Number(wait_seconds) || 0, 0), MAX_WAIT_S), id = lookup(task_id).id;
+      if (wait && ['queued', 'running'].includes(row(id).status)) await Promise.race([settled(id), new Promise(r => { const timer = setTimeout(r, wait * 1000); timer.unref?.(); })]);
+      const t = view(row(id));
       if (['done', 'failed'].includes(t.status)) set(t.id, { delivered_at: now() });
       if (t.status === 'done' && t.evidence_id && evidence) { try { const e = evidence.get(t.evidence_id); return { ...(e.payload && typeof e.payload === 'object' ? e.payload : { value: e.payload }), task: t }; } catch { /* fall through to the summary */ } }
       const why = { queued: t.after ? `waiting for ${t.after} to finish` : 'waiting for a free slot', running: `running for ${Math.round((now() - (t.started_at ?? t.created_at)) / 1000)} s; check again shortly`, failed: `it failed: ${t.error}`, cancelled: 'it was cancelled and emits no result', superseded: `it was steered; ${t.superseded_by} replaced it`, lost: t.note, done: t.note ?? 'it finished with no payload' }[t.status];
@@ -230,13 +247,13 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
       return { kind: 'async_task', task: update(t.id, { args, strategy: update_strategy, run: signal => run(merged, signal), provenance: via, trigger, threadId, evidence }) };
     }
     return [
-      { name: 'start_async_task', description: 'Start background work and get its task id at once; the turn keeps working. kind "tool" runs one read-only tool with args; kind "agent" gives a subagent a brief to answer with this turn\'s read-only tools (it cannot start tasks or save anything). At most 4 run together, the rest queue. An identical queued or running task is returned instead of a second one.', inputSchema: obj({ kind: { type: 'string', enum: ['tool', 'agent'] }, tool: { type: 'string', maxLength: 80 }, args: { type: 'object' }, brief: { type: 'string', maxLength: BRIEF_CHARS }, name: { type: 'string', maxLength: 80 } }), handler: startTask },
-      { name: 'check_async_task', description: 'One background task by id (task_…): its state, and when done, the result it found, read back from the evidence store without asking the source again.', inputSchema: obj(idProp, ['task_id']), annotations: { readOnlyHint: true }, handler: checkTask },
+      { name: 'start_async_task', description: 'Start background work and get its task id at once; the turn keeps working. kind "tool" runs one read-only tool with args; kind "agent" gives a subagent a brief to answer with this turn\'s read-only tools (it cannot start tasks or save anything). For a question with independent parts (several assets, venues or periods), start one subagent per part, then collect each with check_async_task and wait_seconds before answering. At most 4 run together, the rest queue. An identical queued or running task is returned instead of a second one.', inputSchema: obj({ kind: { type: 'string', enum: ['tool', 'agent'] }, tool: { type: 'string', maxLength: 80 }, args: { type: 'object' }, brief: { type: 'string', maxLength: BRIEF_CHARS }, name: { type: 'string', maxLength: 80 } }), handler: startTask },
+      { name: 'check_async_task', description: 'One background task by id (task_…): its state, and when done, the result it found, read back from the evidence store without asking the source again. wait_seconds (up to 30) first waits for a queued or running task to finish.', inputSchema: obj({ ...idProp, wait_seconds: { type: 'number', minimum: 0, maximum: MAX_WAIT_S } }, ['task_id']), annotations: { readOnlyHint: true }, handler: checkTask },
       { name: 'update_async_task', description: 'Steer a background task. A tool task takes corrected args; a subagent takes an instruction. update_strategy "interrupt" (default) restarts it with the correction and marks the old run superseded; "enqueue" runs the follow-up only after it ends (a subagent follow-up sees the earlier result).', inputSchema: obj({ ...idProp, args: { type: 'object' }, instruction: { type: 'string', maxLength: BRIEF_CHARS }, update_strategy: { type: 'string', enum: ['interrupt', 'enqueue'] } }, ['task_id']), handler: updateTask },
       { name: 'cancel_async_task', description: 'Cancel a queued or running background task. A cancelled task emits no result.', inputSchema: obj(idProp, ['task_id']), handler: ({ task_id }) => ({ kind: 'async_task', task: cancel(lookup(task_id).id, { note: null }) }) },
       { name: 'list_async_tasks', description: 'Background tasks, newest first: id, tool, state, age. Optionally filter by status.', inputSchema: obj({ status: { type: 'string', enum: [...STATES] } }), annotations: { readOnlyHint: true }, handler: ({ status = null } = {}) => ({ kind: 'async_tasks', tasks: list({ status }) }) },
     ];
   }
 
-  return { start, detach, cancel, update, settled, get, list, tools, subscribe, inFlight, deliver, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
+  return { start, detach, cancel, update, settled, get, list, tools, subscribe, inFlight, deliver, wakeFor, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
 }

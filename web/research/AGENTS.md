@@ -125,6 +125,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   with an instruction: interrupt aborts it and restarts with the brief plus the correction; enqueue runs the
   instruction after it ends, with its result in the brief. A tool task is steered with args. Not built yet: a `task`
   entry in the thread's memory log, `waiting_approval` and idle wake (step 6), the comparison queue (step 7).
+  Results come back (owner, 2026-11-10): `check_async_task` takes `wait_seconds` (up to 30), so a turn can start
+  subagents and collect them in the same answer; `start_async_task` tells the model to split independent parts that
+  way. A task that lands after its turn ended wakes its open chat once: the client sends a wake turn (`trigger:
+  task_event`), and the host's `wakeFor` checks the task is that conversation's, has ended, was started by a person's
+  turn (never by a wake turn) and was not yet reported, then asks its own question, which saves nothing. A closed chat
+  is not woken; the next turn delivers the result at its first step.
   Streaming follows T3 Code (owner, 2026-11-10): a task shows as one flat row (avatar with status dot, name, one muted
   line, status label while not done, elapsed `45s`/`3m 05s`/`2h 07m`). A running subagent's line streams its current
   step or draft tail (`progress`, at most every 250 ms); the row follows `task_update` during the turn and the host's

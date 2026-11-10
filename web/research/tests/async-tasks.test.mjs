@@ -43,7 +43,7 @@ test('a read past its deadline becomes a running task with the turn\'s provenanc
   assert.match(done.evidence_id, /^ev_/);
   assert.equal(ctx.evidence.rows.get(done.evidence_id).thread_id, 'thread-1');
   assert.ok(done.summary.length <= 600 && done.summary.includes('Fed cut'), 'a bounded summary, not the payload inline');
-  const checked = calls.tasks.tools(ctx).find(x => x.name === 'check_async_task').handler({ task_id: partial.task_id });
+  const checked = await calls.tasks.tools(ctx).find(x => x.name === 'check_async_task').handler({ task_id: partial.task_id });
   assert.deepEqual([checked.kind, checked.markets[0].price, checked.task.id], ['polymarket_search', 0.62, partial.task_id]);
   assert.equal(asked, 1, 'the source is asked once; the result is read back from evidence');
 });
@@ -72,7 +72,7 @@ test('cancel aborts a running task, drops a queued one, and a cancelled task nev
   assert.equal(calls[0].signal.aborted, true, 'the running call\'s signal is aborted');
   pending[0].resolve({ kind: 'funding', rate: 1 });
   await tasks.settled(running.id);
-  const after = tool('check_async_task')({ task_id: running.id });
+  const after = await tool('check_async_task')({ task_id: running.id });
   assert.deepEqual([after.task.status, after.task.evidence_id, calls.length], ['cancelled', undefined, 1], 'no result stored; the queued task never ran');
 });
 
@@ -107,7 +107,7 @@ test('a task runs only a read-only tool the turn can call; without a runner, sub
   assert.throws(() => tool('start_async_task')({ tool: 'save_rule' }), /not a read-only tool/);
   assert.throws(() => tool('start_async_task')({ tool: 'place_order' }), /not a tool this turn can call/);
   assert.throws(() => tool('start_async_task')({ kind: 'agent', brief: 'Compare funding.' }), /subagents are not available/);
-  assert.throws(() => tool('check_async_task')({ task_id: '../etc' }), /looks like task_ followed by 12 hex/);
+  await assert.rejects(tool('check_async_task')({ task_id: '../etc' }), /looks like task_ followed by 12 hex/);
 });
 
 test('a failing task is failed with its error and no evidence', async t => {
@@ -115,7 +115,7 @@ test('a failing task is failed with its error and no evidence', async t => {
   const id = tasks.start({ tool: 'get_funding', run: async () => { throw new Error('HTTP 503 from venue'); }, provenance: { class: 'orchestrator' } }).id;
   const t2 = await tasks.settled(id);
   assert.deepEqual([t2.status, t2.error, t2.evidence_id], ['failed', 'HTTP 503 from venue', undefined]);
-  assert.match(tool('check_async_task')({ task_id: id }).note, /failed: HTTP 503 from venue/);
+  assert.match((await tool('check_async_task')({ task_id: id })).note, /failed: HTTP 503 from venue/);
 });
 
 test('without a registry the timeout still returns at once and names no task', async t => {
@@ -143,7 +143,7 @@ test('report-back: every state change is heard, the in-flight slice lists open t
   stop();
   pending[1].resolve({ kind: 'book' });
   await tasks.settled(b.id);
-  tool('check_async_task')({ task_id: b.id });
+  await tool('check_async_task')({ task_id: b.id });
   assert.deepEqual(tasks.deliver('thread-1'), [], 'a task the model already checked is not delivered again');
   assert.ok(!seen.some(s => s.startsWith(`${b.id.slice(-4)}:done`)), 'an unsubscribed listener hears nothing');
 });
@@ -167,7 +167,7 @@ test('a subagent task runs a nested turn on a child thread with only the parent\
   assert.deepEqual([runs[0].brief, runs[0].threadId, runs[0].tools], ['Compare BTC funding on two venues.', `thread-1:${task.id}`, ['get_funding']], 'no write tools and no task tools: one level deep');
   runs[0].finish('Hyperliquid ran above Binance.');
   await tasks.settled(task.id);
-  const result = tool('check_async_task')({ task_id: task.id });
+  const result = await tool('check_async_task')({ task_id: task.id });
   assert.deepEqual([result.kind, result.answer, result.brief], ['agent_answer', 'Hyperliquid ran above Binance.', 'Compare BTC funding on two venues.']);
   assert.throws(() => agentTools(registry(t), null)('start_async_task')({ kind: 'agent', brief: 'x' }), /subagents are not available/);
   assert.throws(() => tool('start_async_task')({ kind: 'agent', brief: '' }), /needs a brief/);
@@ -200,7 +200,7 @@ test('a subagent\'s figures are citable in the parent turn: its answer carries i
   const task = tool('start_async_task')({ kind: 'agent', brief: 'Read BTC on Hyperliquid.' }).task;
   runs[0].finish({ answer: 'BTC marked at 64,250.5.', calls: [{ tool: 'get_funding', args: { coin: 'BTC' }, payload: { kind: 'perp_funding', mark_px: 64250.5 } }, { tool: 'get_book', args: {}, payload: { error: 'HTTP 503' } }] });
   await tasks.settled(task.id);
-  const result = tool('check_async_task')({ task_id: task.id });
+  const result = await tool('check_async_task')({ task_id: task.id });
   assert.deepEqual(result.sources, [{ tool: 'get_funding', args: { coin: 'BTC' }, result: { kind: 'perp_funding', mark_px: 64250.5 } }], 'tool results kept, failed calls dropped');
   const refs = createNumericReferences();
   refs.add('check_async_task', result);
@@ -241,4 +241,31 @@ test('the subagent runner receives a progress callback bound to its task', async
   const tool = agentTools(tasks, ({ progress }) => { progress('Reading funding'); seen.push(true); return new Promise(() => {}); });
   const task = tool('start_async_task')({ kind: 'agent', brief: 'Compare funding.' }).task;
   assert.deepEqual([seen.length, tasks.get(task.id).progress], [1, 'Reading funding']);
+});
+
+test('a turn can wait for its task: check_async_task with wait_seconds returns the result once it lands', async t => {
+  const tasks = registry(t), { pending, tool } = taskTools(tasks, turn());
+  const task = tool('start_async_task')({ tool: 'get_funding', args: { coin: 'BTC' } }).task;
+  setTimeout(() => pending[0].resolve({ kind: 'funding', rate: 0.0001 }), 150);
+  const started = Date.now(), result = await tool('check_async_task')({ task_id: task.id, wait_seconds: 5 });
+  assert.deepEqual([result.kind, result.task.status], ['funding', 'done'], 'it waited for the result');
+  assert.ok(Date.now() - started < 3000, 'and returned as soon as it landed');
+});
+
+test('a landed task wakes its chat once, only for its thread, only when a person started it', async t => {
+  const tasks = registry(t), { pending, tool } = taskTools(tasks, turn());
+  const task = tool('start_async_task')({ tool: 'get_funding', args: { coin: 'BTC' } }).task;
+  assert.throws(() => tasks.wakeFor('thread-1', task.id), /is running/);
+  pending[0].resolve({ kind: 'funding', rate: 0.0001 });
+  await tasks.settled(task.id);
+  assert.throws(() => tasks.wakeFor('other-thread', task.id), /No such task in this conversation/);
+  const w = tasks.wakeFor('thread-1', task.id);
+  assert.deepEqual(w, { task_id: task.id, question: `Background task ${task.id} (get_funding) finished. Tell me what it found.` });
+  assert.equal(tasks.get(task.id).reported, true);
+  assert.throws(() => tasks.wakeFor('thread-1', task.id), /already reported/, 'once');
+  const chained = registry(t), cTools = taskTools(chained, { ...turn(), trigger: { kind: 'task_event', task_id: task.id } });
+  const child = cTools.tool('start_async_task')({ tool: 'get_book', args: {} }).task;
+  cTools.pending[0].resolve({ kind: 'book' });
+  await chained.settled(child.id);
+  assert.throws(() => chained.wakeFor('thread-1', child.id), /started by a person/, 'a task started by a wake turn never wakes the chat again');
 });
