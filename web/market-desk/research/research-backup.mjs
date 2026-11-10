@@ -30,7 +30,8 @@ export const FOLDER_NAME = /^research-\d{8}T\d{6}Z$/;
 // Pinechart database and THELMA ledger but has no restore drill.
 export const MANIFEST_SCHEMA = 'research-home-backup/v1';
 const MIN_FREE_BYTES = 3 * 1024 ** 3;
-const STORES = ['research.sqlite', 'research-observations.sqlite', 'research-runs.sqlite', 'harness.sqlite'];
+// evidence.sqlite holds the results chat threads refer to by evidence_id (2026-11-10), so a backup carries both.
+const STORES = ['research.sqlite', 'research-observations.sqlite', 'research-runs.sqlite', 'harness.sqlite', 'evidence.sqlite'];
 const DATASETS = /^(?:ironflow-hip4-[\w.-]+|pinechart-research-study|thelma-outcomes)\.json$/;
 
 const sha256File = path => createHash('sha256').update(readFileSync(path)).digest('hex');

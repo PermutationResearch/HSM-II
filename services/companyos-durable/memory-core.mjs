@@ -86,8 +86,12 @@ export class Memory {
    * when a node is resolved without the compressor, and
    * `{ type: "waiting", pending, failing }` when a turn waits for summaries.
    */
-  constructor(db, { summarize, judge, limits, onEvent, now }) {
+  constructor(db, { summarize, judge, limits, onEvent, now, codec }) {
     this.db = db;
+    // Optional storage codec (2026-11-10): encode(kind, text) is what a message row stores, decode(kind, text) what
+    // the log holds again on load. The log, sizes, views and summaries always see the decoded text; without a codec
+    // rows are stored as they are.
+    this.codec = codec ?? null;
     this.summarize = summarize;
     this.judge = judge;
     this.limits = { ...DEFAULT_LIMITS, ...limits };
@@ -107,6 +111,7 @@ export class Memory {
     this.closed = false;
     for (const row of db.prepare("SELECT i, kind, text, size, date, entry FROM messages ORDER BY i").all()) {
       if (row.i !== this.log.length) throw new Error(`Memory log is missing message ${this.log.length}; refusing to renumber.`);
+      if (this.codec) row.text = this.codec.decode(row.kind, row.text);
       this.log.push(row);
     }
     for (const row of db.prepare("SELECT l, i, text FROM nodes").all()) this.levelMap(row.l).set(row.i, row.text);
@@ -238,7 +243,7 @@ export class Memory {
           size: byteLength(`${item.kind}: ${item.text}`),
           date: (item.date ?? this.now()).toISOString(), entry: item.entry ?? null,
         };
-        insert.run(row.i, row.kind, row.text, row.size, row.date, row.entry);
+        insert.run(row.i, row.kind, this.codec ? this.codec.encode(row.kind, row.text) : row.text, row.size, row.date, row.entry);
         rows.push(row);
       }
       if (projected !== undefined) {

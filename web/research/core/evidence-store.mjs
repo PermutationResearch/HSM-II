@@ -10,6 +10,34 @@ import { digest, zoom } from './output-shape.mjs';
 
 const HANDLE = /^ev_[0-9a-f]{16}$/;
 
+/** The handle a result is kept under: ev_ + 16 hex of SHA-256 over tool, arguments and the result's JSON. */
+export const evidenceHandle = (tool, args, body) => `ev_${createHash('sha256').update(`${tool}\n${JSON.stringify(args)}\n${body}`).digest('hex').slice(0, 16)}`;
+
+// Tool rows by reference (2026-11-10). A chat thread's tool row {name, args, payload} is written as
+// {name, args, evidence_id} when the evidence store already holds that exact result, so each result is stored once
+// (as omp keeps blob:sha256 references in its transcripts). Reading puts the payload back, byte for byte; a row is
+// packed only when unpacking it reproduces the original text exactly. Anything else stays inline: errors, results
+// over the store's size limit, rows from routes that never stored evidence, and old rows.
+export function packToolRow(text, store) {
+  if (!store || typeof text !== 'string') return text;
+  let row; try { row = JSON.parse(text); } catch { return text; }
+  if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).join() !== 'name,args,payload') return text;
+  const body = JSON.stringify(row.payload ?? null), id = evidenceHandle(row.name, row.args, body);
+  if (!store.has(id)) return text;
+  const packed = JSON.stringify({ name: row.name, args: row.args, evidence_id: id });
+  return unpackToolRow(packed, store) === text ? packed : text;
+}
+/** The row as written before packing; a handle the store no longer has reads as an unavailable result, never a throw. */
+export function unpackToolRow(text, store) {
+  if (typeof text !== 'string' || !text.includes('"evidence_id"')) return text;
+  let row; try { row = JSON.parse(text); } catch { return text; }
+  if (!row || typeof row !== 'object' || Object.keys(row).join() !== 'name,args,evidence_id' || !HANDLE.test(String(row.evidence_id))) return text;
+  let payload;
+  try { payload = store?.get(row.evidence_id).payload; } catch { payload = undefined; }
+  if (payload === undefined) payload = { kind: 'evidence_unavailable', evidence_id: row.evidence_id, note: `Result not available (evidence ${row.evidence_id}).` };
+  return JSON.stringify({ name: row.name, args: row.args, payload });
+}
+
 export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8_000_000 }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'evidence.sqlite'), db = new DatabaseSync(path);
@@ -22,7 +50,7 @@ export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8
   function put({ tool, args = {}, payload, threadId = null }) {
     const body = JSON.stringify(payload ?? null);
     if (body.length > maxBytes) return null;
-    const id = `ev_${createHash('sha256').update(`${tool}\n${JSON.stringify(args)}\n${body}`).digest('hex').slice(0, 16)}`;
+    const id = evidenceHandle(tool, args, body);
     insert.run(id, String(tool), JSON.stringify(args ?? {}), body, body.length, now(), threadId);
     return id;
   }
@@ -41,5 +69,6 @@ export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8
   /** Handles kept in one conversation, newest first (for handoff receipts). */
   const list = ({ threadId, limit = 40 } = {}) => db.prepare('SELECT id, tool, args, bytes, created_at FROM evidence WHERE thread_id IS ? ORDER BY created_at DESC LIMIT ?').all(threadId ?? null, Math.min(Math.max(limit, 1), 200))
     .map(r => ({ id: r.id, tool: r.tool, args: JSON.parse(r.args), bytes: r.bytes, created_at: Math.floor(r.created_at / 1000) }));
-  return { put, get, describe, list, digestOf: id => digest(get(id).payload), tools, close: () => db.close() };
+  const has = id => HANDLE.test(String(id)) && !!db.prepare('SELECT 1 FROM evidence WHERE id=?').get(id);
+  return { put, get, has, describe, list, digestOf: id => digest(get(id).payload), tools, close: () => db.close() };
 }

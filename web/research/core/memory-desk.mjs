@@ -7,10 +7,15 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { schema } from './lifecycle.mjs';
+import { createEvidenceStore, unpackToolRow } from './evidence-store.mjs';
 
 const THREAD = /^[0-9a-f-]{36}\.sqlite$/;
 
-export function createMemoryDesk({ home, summaries = () => ({}), now = () => Date.now(), maxThreads = 200 }) {
+// Tool rows may refer to results by evidence_id (packToolRow); they read whole through the desk's evidence store,
+// the one passed in or, when the home has one, opened here.
+export function createMemoryDesk({ home, summaries = () => ({}), now = () => Date.now(), maxThreads = 200, evidence = null }) {
+  let evidenceStore = evidence;
+  const rowText = text => { if (!evidenceStore && existsSync(join(home, 'evidence.sqlite'))) evidenceStore = createEvidenceStore({ home, now }); return unpackToolRow(text, evidenceStore); };
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const chats = join(home, 'research-chats'), path = join(home, 'pins.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -32,7 +37,7 @@ export function createMemoryDesk({ home, summaries = () => ({}), now = () => Dat
         let question = null;
         for (const r of rows) {
           if (r.kind === 'user') { question = r.text.slice(0, 300); continue; }
-          let run; try { run = JSON.parse(r.text); } catch { continue; }
+          let run; try { run = JSON.parse(rowText(r.text)); } catch { continue; }
           if (tool && run.name !== tool) continue;
           const hay = `${question ?? ''} ${run.name} ${JSON.stringify(run.args ?? {})}`.toLowerCase();
           if (!words.every(w => hay.includes(w))) continue;
@@ -56,7 +61,7 @@ export function createMemoryDesk({ home, summaries = () => ({}), now = () => Dat
       question = db2.prepare("SELECT text FROM messages WHERE kind='user' AND i<? ORDER BY i DESC LIMIT 1").get(Number(message))?.text?.slice(0, 300) ?? null;
     } finally { db2?.close(); }
     if (!row) throw new Error('That message is not a tool run');
-    const run = JSON.parse(row.text), payload = JSON.stringify(run.payload ?? null), id = randomUUID(), sha256 = createHash('sha256').update(payload).digest('hex');
+    const run = JSON.parse(rowText(row.text)), payload = JSON.stringify(run.payload ?? null), id = randomUUID(), sha256 = createHash('sha256').update(payload).digest('hex');
     db.prepare('INSERT INTO pins (id, thread_id, message, tool, args, payload, sha256, title, note, question, ran_at, pinned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, thread_id, row.i, run.name, JSON.stringify(run.args ?? {}), payload, sha256, String(title || `${run.name} ${row.date.slice(0, 10)}`).slice(0, 120), note ? String(note).slice(0, 500) : null, question, row.date, sec());
     return { kind: 'pin', pin: { id, title: String(title || `${run.name} ${row.date.slice(0, 10)}`).slice(0, 120), tool: run.name, args: run.args ?? {}, ran_at: row.date, sha256, bytes: payload.length, note: note ?? null },

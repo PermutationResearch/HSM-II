@@ -174,6 +174,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   repairs, recall). `web/market-desk/scripts/research/product-eval.mjs draft` pins snapshots and writes candidates to
   `<home>/evals/product-case-drafts.json` for the owner; `run <workspace-url>` asks them on a workspace with that home.
   Check: `node --test web/research/tests/product-score.test.mjs`.
+- **Chat tool rows by evidence handle** (2026-11-10). A thread's tool row is stored as `{name, args, evidence_id}`
+  when `evidence.sqlite` holds that exact result, and read back whole (`packToolRow` / `unpackToolRow` in
+  `core/evidence-store.mjs`, through the durable-memory `codec`), so each result is kept once. A row is packed only if
+  it round-trips byte for byte; errors, unstored and oversized results stay inline, and old rows are never rewritten.
+  Anything reading `research-chats/*.sqlite` directly must read tool rows through `unpackToolRow`, and backups must
+  carry `evidence.sqlite`. Check: `node --test web/market-desk/tests/research-chat-evidence-refs.test.mjs`.
 - **Measured and reverted: the frozen prefix as the Claude CLI's system prompt** (owner item 2, 2026-11-10). Sending
   the instructions and map with `--append-system-prompt` and `--exclude-dynamic-system-prompt-sections` cut cache
   writes by about 69% and input per correct route by about 17%, but tool accuracy fell outside run-to-run noise (full

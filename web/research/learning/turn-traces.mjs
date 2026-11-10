@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { selectPlaybook } from '../core/playbooks.mjs';
+import { createEvidenceStore, unpackToolRow } from '../core/evidence-store.mjs';
 
 export const UNVERIFIED = /^I could not verify the model/;
 /** A claim the check could not ground ships marked; such a turn is partial, not answered (core/claim-check.mjs). */
@@ -22,7 +23,11 @@ export function refsOf(name, payload) {
   return refs;
 }
 
-export function createTurnTraces({ home, now = () => Date.now(), code = null }) {
+// Tool rows may refer to results by evidence_id (packToolRow); they read whole through the desk's evidence store,
+// the one passed in or, when the home has one, opened here.
+export function createTurnTraces({ home, now = () => Date.now(), code = null, evidence = null }) {
+  let evidenceStore = evidence;
+  const rowText = text => { if (!evidenceStore && existsSync(join(home, 'evidence.sqlite'))) evidenceStore = createEvidenceStore({ home, now }); return unpackToolRow(text, evidenceStore); };
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'traces.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -80,7 +85,7 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null }) 
         let turn = null;
         for (const row of d.prepare('SELECT i, kind, text FROM messages ORDER BY i').all()) {
           if (row.kind === 'user') { turn = { id: `${file.slice(0, -7)}:${row.i}`, source: 'conversation', thread_id: file.slice(0, -7), question: row.text, at: null, playbook: selectPlaybook(row.text)?.id ?? null, playbook_inferred: true, groups: [], tools: [], refs: [], policy: {}, outcome: 'interrupted' }; out.push(turn); }
-          else if (turn && row.kind === 'tool') { try { const v = JSON.parse(row.text); turn.tools.push({ name: v.name, error: !!v.payload?.error, ...(v.payload?.error ? { error_text: String(v.payload.error).slice(0, 160) } : {}) }); turn.refs.push(...refsOf(v.name, v.payload)); } catch { /* unreadable tool row */ } }
+          else if (turn && row.kind === 'tool') { try { const v = JSON.parse(rowText(row.text)); turn.tools.push({ name: v.name, error: !!v.payload?.error, ...(v.payload?.error ? { error_text: String(v.payload.error).slice(0, 160) } : {}) }); turn.refs.push(...refsOf(v.name, v.payload)); } catch { /* unreadable tool row */ } }
           else if (turn && row.kind === 'talk') turn.outcome = UNVERIFIED.test(row.text) ? 'unverified' : 'answered';
         }
       } catch { /* an unreadable conversation is skipped */ } finally { d?.close(); }

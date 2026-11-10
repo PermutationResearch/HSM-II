@@ -123,7 +123,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
     const c = cards()?.list?.({}) ?? null, running = jobs.list({ limit: 50 }).filter(j => j.status === 'running' || j.status === 'queued');
     return { series: series.status().series.length, jobs_running: running.length, jobs: running.slice(0, 5).map(j => j.label), ...watches.summary(), ...ideas.summary(), ...(extensions.summaries?.() ?? {}), hypotheses: research.list().hypotheses.length, cards: c ? c.cards.length : null, dashboards: c ? c.dashboards.length : null };
   };
-  const memory = createMemoryDesk({ home, now, summaries });
+  const memory = createMemoryDesk({ home, now, summaries, evidence });
   const code = createCodeRunner({ runTool, readOnlyTools, now, evidence });
   const NVDA = '0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec', USDC_SOL = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
   const health = createSourceHealth({ home, now, probes: {
