@@ -10,10 +10,10 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { round } from './lifecycle.mjs';
 import { schema } from './lifecycle.mjs';
 
 export const WATCH_KINDS = Object.freeze({ price: 'a price: asset and kind (crypto, perp, equity, fx, rate)', funding: 'Hyperliquid funding annualized for a coin', kalshi: 'a Kalshi market midpoint (ticker)', polymarket: 'a Polymarket outcome midpoint (token_id)', divergence: 'Kalshi minus Polymarket midpoint in points (ticker, token_id)', rule: 'whether a series rule fires on the latest bar (1 or 0)' });
-const round = (v, d = 6) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
 export function osNotify(title, message) {
   if (process.env.NODE_TEST_CONTEXT || process.env.RESEARCH_WATCH_NOTIFY === '0' || process.platform !== 'darwin') return false;

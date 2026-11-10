@@ -105,3 +105,12 @@ test('in a real turn a funding question can read funding on its first model call
   assert.equal(offered.length, 2, 'one call reads funding, one answers');
   assert.deepEqual(events.find(e => e.type === 'route'), { type: 'route', path: 'playbook', groups: ['perps'], why: 'playbook funding' });
 });
+
+// Preloaded groups get used (2026-11-09). The tool map says to call load_tools before the first lookup, and on 7 of
+// 12 playbook cases (Claude, one run each) the model spent its first call reloading groups the playbook had already
+// loaded. The playbook's own message now says they are loaded.
+test('a playbook that preloads groups tells the model to call their tools directly; one with none says nothing of it', () => {
+  const line = /Its tool groups are already loaded: call their tools directly; load_tools only for a group it lacks\./;
+  for (const p of PLAYBOOKS.filter(p => p.groups.length)) assert.match(playbookMessage(p), line, p.id);
+  assert.doesNotMatch(playbookMessage(PLAYBOOKS.find(p => p.id === 'recall')), /already loaded/, 'recall preloads nothing');
+});

@@ -84,7 +84,7 @@ export function selectPlaybook(question, overlay = {}) {
 export function playbookMessage(playbook) {
   if (!playbook) return null;
   const list = (xs, n = true) => xs.map((x, i) => `${n ? `${i + 1}.` : '-'} ${x}`).join('\n');
-  return [`Playbook for this question: ${playbook.title}. Follow it unless the question clearly needs something else; if you must stop early, say what you checked and what is left.`,
+  return [`Playbook for this question: ${playbook.title}. Follow it unless the question clearly needs something else; if you must stop early, say what you checked and what is left.${playbook.groups.length ? ' Its tool groups are already loaded: call their tools directly; load_tools only for a group it lacks.' : ''}`,
     `Guard (before any step):\n${list(playbook.guard, false)}`,
     `State (keep it current; render it on "show state" or "save state", and when handing off):\n${playbook.state}`,
     `Steps:\n${list(playbook.steps)}`, `Evaluation:\n${list(playbook.rules ?? [], false)}`, `Answer:\n${list(playbook.answer)}`,

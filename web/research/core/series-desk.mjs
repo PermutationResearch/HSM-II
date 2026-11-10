@@ -8,11 +8,11 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { median } from './series-compute.mjs';
+import { round } from './lifecycle.mjs';
 
 const CRYPTO = new Set(['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'BCH', 'DOT', 'SUI', 'HYPE', 'TRX', 'ATOM', 'NEAR', 'UNI', 'AAVE']);
 const BUSINESS_DAYS = new Set(['fx', 'rate', 'equity']);
 export const SERIES_KINDS = Object.freeze(['crypto', 'perp', 'fx', 'rate', 'equity']);
-const round = (v, d = 6) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
 /** Which kind an asset name most likely is, when the caller did not say. */
 export function guessKind(asset, fredIds = []) {
