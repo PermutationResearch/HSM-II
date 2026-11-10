@@ -25,17 +25,19 @@ const kalshiTop={kind:'prediction_top',observed_at:now-120,note:'Fixture.',polym
   {rank:1,event_ticker:'KXSB-27',title:'Pro Football Champion 2027',volume_24h:52000,markets:32,lead:{ticker:'KXSB-27-GB',title:'Will Green Bay win the 2027 Pro Football Championship?',outcome:'Green Bay',volume_24h:52000,yes_bid:0.11,yes_ask:0.12,last_price:0.115,close_time:'2027-02-08T20:00:00Z'}}]}};
 const series={kind:'price_series',symbol:'NVDA',name:'NVIDIA',venue:'yahoo',source:'Yahoo chart',observed_at:now-60,summary:{change_pct:2.31,points:4},rows:[{time:now-3*86400,close:178},{time:now-2*86400,close:181},{time:now-86400,close:183},{time:now,close:186.42}]};
 const backtest={kind:'backtest',strategy:'BTC momentum',start:'2024-01-01',end:'2026-11-01',total_return_pct:-22.14,max_drawdown_pct:-31.5,sharpe:-0.41,win_rate_pct:43.2,trades:58,buy_and_hold_return_pct:61.3,run_id:'bt_9',equity_curve:[100,104,97,92,88,95,83,77.86]};
-// Markets from a result that names no venue (2026-11-09): one with nothing to ask a price line by, one with a Kalshi
-// ticker, and one that carries its own series. None may be left saying "Loading price line…".
+// Markets from a result that names no venue (2026-11-09): a Polymarket game whose outcomes carry their token ids (the
+// shape a background task_result returned), one with nothing to ask a price line by, one with a Kalshi ticker, and one
+// that carries its own series. None may be left saying "Loading price line…".
 const games={kind:'game_markets',observed_at:now-90,markets:[
-  {title:'Grizzlies vs. Raptors',price:1,close_time:'2026-11-09T23:00:00Z',volume_24h:2500000,liquidity:1030},
+  {question:'Grizzlies vs. Raptors',slug:'nba-mem-tor-2026-11-09',end_date:'2026-11-10T00:30:00Z',volume_24h:2498354.6,liquidity:1031071.9,best_bid:0.999,best_ask:1,outcomes:[{outcome:'Grizzlies',price:0.9995,token_id:'13022157493267360807479915968073255707103551764586903852482308683663473631322'},{outcome:'Raptors',price:0.0005,token_id:'92660607599983807354001504899447457994322509993339281528816408702304365377364'}]},
+  {title:'Heat vs. Pelicans tonight',price:0.55,close_time:'2026-11-09T23:00:00Z',volume_24h:2500000,liquidity:1030},
   {title:'Celtics vs. Knicks',ticker:'KXNBAGAME-26NOV10BOSNYK-BOS',price:0.6,close_time:'2026-11-10T23:00:00Z',volume_24h:900000},
   {title:'Lakers vs. Timberwolves',price:0.4,volume_24h:700000,rows:[{price:0.3},{price:0.35},{price:0.4}]}]};
 const text=['The market BTC above $76,000 on Nov 13? trades near even odds, while `NVDA` held its gain.',
   'The leading market priced Yes at 0.495 (top_prediction_markets: polymarket.events[0].lead.price), against **Fed cuts rates in December 2026?**.',
   'An older reading was 0.52 (top_prediction_markets: polymarket.events[1].lead.price).',
   'The momentum backtest returned -22.14 (series_backtest: total_return_pct).',
-  'Tonight Grizzlies vs. Raptors has settled, Celtics vs. Knicks is open and Lakers vs. Timberwolves tips off late.'].join('\n\n');
+  'Tonight Grizzlies vs. Raptors has settled, Heat vs. Pelicans tonight is close, Celtics vs. Knicks is open and Lakers vs. Timberwolves tips off late.'].join('\n\n');
 const lines=[];
 const server=createServer(async(req,res)=>{
   if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(chat)}
@@ -43,6 +45,7 @@ const server=createServer(async(req,res)=>{
   if(req.url==='/mcp-app-host.js'){res.setHeader('content-type','text/javascript');return res.end('')}
   if(req.url==='/threads'){res.setHeader('content-type','application/json');return res.end('{"threads":[],"errors":[]}')}
   if(req.url==='/hover-line'){let b='';for await(const c of req)b+=c;const {token_id,ticker}=JSON.parse(b);lines.push(token_id??ticker);
+    if(token_id==='13022157493267360807479915968073255707103551764586903852482308683663473631322'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[.55,.62,.8,.97,.9995].map((price,i)=>({time:now-(5-i)*3600,price}))}))}
     if(ticker==='KXNBAGAME-26NOV10BOSNYK-BOS'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({ticker,rows:[.5,.55,.6].map((price,i)=>({time:now-(3-i)*3600,price}))}))}
     if(ticker==='KXSB-27-GB'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({ticker,rows:[.09,.1,.12,.11,.13,.12,.115].map((price,i)=>({time:now-(7-i)*3600,price}))}))}
     if(token_id==='222'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[{time:now-3600,price:.93}]}))}
@@ -125,9 +128,15 @@ try{
     for(const part of ['Kalshi · ends Feb 8','Will Green Bay win the 2027 Pro Football Championship?','Green Bay 11.5¢','52K contracts','Past 6 hours'])assert.ok(kalshiCard.includes(part),`Kalshi card shows "${part}": ${kalshiCard}`);
     assert.equal(lines.at(-1),'KXSB-27-GB','the Kalshi line is asked for by ticker');assert.equal(await card.getByText('Loading price line').count(),0);
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
+    // A Polymarket game from a result that names no venue: its outcome token says where it trades, so the card asks for
+    // that outcome's line, names the outcome, and shows its volume in dollars.
+    await hoverOn(answer.locator('.hover-entity',{hasText:'Grizzlies vs. Raptors'}));await card.locator('svg.hover-spark').waitFor();
+    const game=await cardText();for(const part of ['Polymarket · ends','Grizzlies 100¢','24 h volume $2.5M','Liquidity $1.03M'])assert.ok(game.includes(part),`venue-less Polymarket card shows "${part}": ${game}`);
+    assert.equal(lines.at(-1),'13022157493267360807479915968073255707103551764586903852482308683663473631322','the line is asked for by the outcome token');
+    await page.mouse.move(1,1);await card.waitFor({state:'hidden'});
     // A market with no venue and nothing to ask by shows its odds without a price line, and asks for none.
-    const asked=lines.length;await hoverOn(answer.locator('.hover-entity',{hasText:'Grizzlies vs. Raptors'}));await card.getByText('Grizzlies vs. Raptors').waitFor();
-    const settled=await cardText();assert.ok(settled.includes('Yes 100¢')&&settled.includes('2.5M contracts'),settled);
+    const asked=lines.length;await hoverOn(answer.locator('.hover-entity',{hasText:'Heat vs. Pelicans tonight'}));await card.getByText('Heat vs. Pelicans tonight').waitFor();
+    const settled=await cardText();assert.ok(settled.includes('Yes 55¢')&&settled.includes('2.5M contracts'),settled);
     assert.equal(await card.getByText('Loading price line').count(),0,`a market with no price line to ask for does not wait for one: ${settled}`);assert.equal(lines.length,asked,'and makes no request');
     // One that carries its own series draws it at once, with no request.
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});await hoverOn(answer.locator('.hover-entity',{hasText:'Lakers vs. Timberwolves'}));await card.locator('svg.hover-spark').waitFor();

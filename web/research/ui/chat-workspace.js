@@ -847,8 +847,10 @@ function hoverIndex(entries){
     if(isMarket){
       // The card is titled by the event's leading market, so it shows that market's own date and totals. The event's
       // stand in only when the event is that one market: a seven-market event ends, and trades, as a whole.
-      const solo=!lead||!question||o.markets===1;
-      const item={kind:'market',title:question||title,event:title&&question&&hoverKey(title)!==hoverKey(question)?title:null,venue,price,outcome:lead?.outcome||first?.label||(typeof o.outcome==='string'?o.outcome:null),volume:hoverNum(lead?.volume_24h)??(solo?hoverNum(o.volume_24h):null),liquidity:hoverNum(lead?.liquidity)??(solo?hoverNum(o.liquidity):null),ends:[lead?.end_date,lead?.close_time,...(solo?[o.end_date,o.close_time]:[])].find(v=>typeof v==='string')||null,token:[lead?.token_id,first?.token_id].find(v=>typeof v==='string'&&/^[0-9]{1,78}$/.test(v))||null,ticker:[lead?.ticker,o.ticker].find(v=>typeof v==='string'&&KALSHI_TICKER.test(v))||null,series:hoverSeries(o),tool:ctx.tool,event_ref:ctx.event,at};
+      // A result that names no venue (a background task_result, 2026-11-09) still carries Polymarket's outcome token ids:
+      // a long all-digit token can only be Polymarket's, so it says where the market trades and its line can be asked for.
+      const solo=!lead||!question||o.markets===1,token=[lead?.token_id,first?.token_id].find(v=>typeof v==='string'&&/^[0-9]{1,78}$/.test(v))||null;
+      const item={kind:'market',title:question||title,event:title&&question&&hoverKey(title)!==hoverKey(question)?title:null,venue:venue||(token&&token.length>=20?'polymarket':null),price,outcome:lead?.outcome||first?.label||(typeof first?.outcome==='string'?first.outcome:null)||(typeof o.outcome==='string'?o.outcome:null),volume:hoverNum(lead?.volume_24h)??(solo?hoverNum(o.volume_24h):null),liquidity:hoverNum(lead?.liquidity)??(solo?hoverNum(o.liquidity):null),ends:[lead?.end_date,lead?.close_time,...(solo?[o.end_date,o.close_time]:[])].find(v=>typeof v==='string')||null,token,ticker:[lead?.ticker,o.ticker].find(v=>typeof v==='string'&&KALSHI_TICKER.test(v))||null,series:hoverSeries(o),tool:ctx.tool,event_ref:ctx.event,at};
       for(const name of [question,title])if(name&&name.trim().length>=8)keep(markets,hoverKey(name),item);
     }
     const symbol=[o.symbol,o.coin].find(s=>typeof s==='string'&&HOVER_SYMBOL.test(s.trim()))?.trim();
