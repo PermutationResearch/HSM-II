@@ -142,11 +142,6 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its
   expectation was wrong, with the reason in a comment. On 2026-11-08 (codex) tool accuracy went from 0.80 to 0.92 after
   the first fixes, then 1.00 on one later run.
-- **The frozen prefix comes first** (owner item 2, 2026-11-10). The turn loop marks its instructions and tool map
-  `frozen`; providers send them before the tools and the changing messages. The Claude CLI gets them as
-  `--append-system-prompt` with `--exclude-dynamic-system-prompt-sections`, the only layout it caches across processes
-  (measured: 11,722 tokens read on the second call, against 0 in the user message or the system prompt alone), and the
-  date moves into the per-call message. Check: `node --test web/research/tests/prompt-prefix.test.mjs`.
 - **A measurement names its code and its tokens** (owner, 2026-11-10). Every turn trace (`code` column) and every
   routing-eval report carries `codeVersion()` (`learning/code-version.mjs`): a SHA-256 over the package's runtime files,
   the git commit and a dirty flag, so a figure is reproducible whether or not the code was committed. The routing eval
@@ -167,6 +162,11 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   repairs, recall). `web/market-desk/scripts/research/product-eval.mjs draft` pins snapshots and writes candidates to
   `<home>/evals/product-case-drafts.json` for the owner; `run <workspace-url>` asks them on a workspace with that home.
   Check: `node --test web/research/tests/product-score.test.mjs`.
+- **Measured and reverted: the frozen prefix as the Claude CLI's system prompt** (owner item 2, 2026-11-10). Sending
+  the instructions and map with `--append-system-prompt` and `--exclude-dynamic-system-prompt-sections` cut cache
+  writes by about 69% and input per correct route by about 17%, but tool accuracy fell outside run-to-run noise (full
+  suite, Claude, 3 runs per arm: 0.933–0.947 before, 0.867–0.892 after), so it was reverted. Retry caching through a
+  path that keeps the instructions where they were (the API's `cache_control`), measured the same way.
 - **Cross-thread recall is judge-gated, handoffs are packets.** Anything that brings another conversation into context
   passes the recall judge first (`core/recall-judge.mjs`). A context-threshold handoff carries handles, and a stance must
   cite a handle from its own conversation. Checks: `tests/recall-judge.test.mjs`, `tests/handoff.test.mjs`.
