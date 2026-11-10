@@ -109,6 +109,26 @@
         "cd /Users/cno/video-studio/cloud && exec npx --no-install wrangler dev --port 8787 --ip 127.0.0.1"
       ],
       "port": 8787
+    },
+    {
+      "name": "research-workspace",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/hsm-wt-market-desk-research/web/market-desk && RESEARCH_WORKSPACE_PORT=4318 RESEARCH_METRICS_PORT=9464 exec node research/local-workspace-server.mjs"
+      ],
+      "port": 4318,
+      "autoPort": false
+    },
+    {
+      "name": "research-workspace-check",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/hsm-wt-market-desk-research/web/market-desk && RESEARCH_WORKSPACE_PORT=4319 exec node research/local-workspace-server.mjs"
+      ],
+      "port": 4319,
+      "autoPort": false
     }
   ]
 }

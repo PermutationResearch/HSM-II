@@ -8,6 +8,44 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Explicit fast edit loop; keep root/batch compilation on its existing policy.
+# See docs/RUST_TEST_FEEDBACK.md for setup, measurements and correctness limits.
+cargo_command=(cargo)
+dev_loop=false
+case "${HSM_CARGO_ENGINE:-cargo}" in
+  cargo) ;;
+  ra-jit)
+    case "${1:-}" in
+      build|b|run|r|test|t) ;;
+      *) echo 'cargo-reliable: ra-jit mode supports build, run and test; use ordinary Cargo for verification.' >&2; exit 64 ;;
+    esac
+    dev_package=""
+    package_count=0
+    package_next=false
+    for argument in "${@:2}"; do
+      [[ "$argument" == -- ]] && break
+      if [[ "$package_next" == true ]]; then
+        dev_package="$argument"
+        package_next=false
+      fi
+      case "$argument" in
+        -p|--package) package_next=true; package_count=$((package_count + 1)) ;;
+        --package=*) dev_package="${argument#--package=}"; package_count=$((package_count + 1)) ;;
+        -p?*) dev_package="${argument#-p}"; package_count=$((package_count + 1)) ;;
+        --workspace|--all|--exclude|--exclude=*|--manifest-path|--manifest-path=*)
+          echo 'cargo-reliable: ra-jit mode requires a focused workspace package (-p NAME).' >&2; exit 64 ;;
+      esac
+    done
+    if [[ "$package_next" == true || "$package_count" != 1 || ! "$dev_package" =~ ^[a-zA-Z0-9_-]+$ || ! -f "${ROOT}/crates/${dev_package}/Cargo.toml" ]]; then
+      echo 'cargo-reliable: ra-jit mode requires -p NAME for a package under crates/; use ordinary Cargo for the root harness.' >&2
+      exit 64
+    fi
+    cargo_command+=(ra-jit)
+    dev_loop=true
+    ;;
+  *) echo 'cargo-reliable: HSM_CARGO_ENGINE must be cargo or ra-jit.' >&2; exit 64 ;;
+esac
+
 # The user-global Cargo config enables sccache, whose cache/daemon state lives
 # outside Codex's writable sandbox. An empty environment override bypasses the
 # wrapper there without disabling sccache for ordinary terminals or CI.
@@ -29,6 +67,17 @@ unset CARGO_TARGET_DIR || true
 # HSM_CARGO_TARGET_DIR moves artifacts off a full internal disk (for example
 # onto an external volume); the free-space watchdog follows it.
 export CARGO_TARGET_DIR="${HSM_CARGO_TARGET_DIR:-${ROOT}/target}"
+if [[ "$dev_loop" == true ]]; then
+  # Keep incremental/JIT artifacts separate from the ordinary batch harness.
+  export CARGO_TARGET_DIR="${HSM_CARGO_TARGET_DIR:-${ROOT}/target/ra-jit-dev}"
+  export CARGO_BUILD_JOBS="${HSM_CARGO_TEST_JOBS:-1}"
+  export CARGO_INCREMENTAL=1
+  export CARGO_PROFILE_DEV_DEBUG=0
+  export CARGO_PROFILE_TEST_DEBUG=0
+  export CARGO_PROFILE_DEV_OPT_LEVEL=0
+  export CARGO_PROFILE_TEST_OPT_LEVEL=0
+  export RA_JIT_MEMORY_MAX="${RA_JIT_MEMORY_MAX:-2G}"
+fi
 
 # A platform name alone has previously cleared the shared native cache too.
 # Require an explicit artifact directory before forwarding that cleanup shape.
@@ -61,7 +110,9 @@ fi
 # one job, no incremental state or debuginfo, and a free-space watchdog.
 if [[ "${1:-}" == "test" || "${1:-}" == "t" ]]; then
   export CARGO_BUILD_JOBS="${HSM_CARGO_TEST_JOBS:-1}"
-  export CARGO_INCREMENTAL=0
+  if [[ "$dev_loop" != true ]]; then
+    export CARGO_INCREMENTAL=0
+  fi
   export CARGO_PROFILE_TEST_DEBUG=0
   export CARGO_PROFILE_DEV_DEBUG=0
 
@@ -135,7 +186,7 @@ run_guarded_cargo() {
   # link wrapper too; signalling only cargo orphaned a multi-GiB rustc.
   set -m
   {
-    cargo "$@" | tee "${test_log}"
+    "${cargo_command[@]}" "$@" | tee "${test_log}"
     exit "${PIPESTATUS[0]}"
   } &
   cargo_pid=$!
@@ -153,7 +204,8 @@ run_guarded_cargo() {
       rm -f "${test_log}"
       exit 75
     fi
-    sleep 5
+    # The batch interval would hide the millisecond-scale warm JIT turnaround.
+    if [[ "$dev_loop" == true ]]; then sleep 0.1; else sleep 5; fi
   done
   cargo_status=0
   wait "${cargo_pid}" || cargo_status=$?
@@ -195,7 +247,7 @@ case "${1:-}" in
     done
     run_guarded_cargo "${build_args[@]}"
     hsm_build_queue_release
-    exec cargo "$@"
+    exec "${cargo_command[@]}" "$@"
     ;;
   *) run_guarded_cargo "$@" ;;
 esac

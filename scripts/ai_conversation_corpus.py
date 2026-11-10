@@ -17,7 +17,6 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-
 SCHEMA_VERSION = "hsm.ai_conversation.v1"
 ADAPTER_VERSION = "1"
 REDACTED = "[redacted]"
@@ -138,7 +137,7 @@ def redact_text(value, report, home_path=None):
             elif label == "url_credentials":
                 redacted, count = pattern.subn(r"\1://[redacted]@[redacted]", redacted)
             else:
-                redacted, count = pattern.subn("[redacted:{}]".format(label), redacted)
+                redacted, count = pattern.subn(f"[redacted:{label}]", redacted)
             if count:
                 report.add(label, count)
         if redacted == before:
@@ -168,7 +167,7 @@ def hash_ref(prefix, value):
     if value in (None, ""):
         return None
     digest = hashlib.sha256(str(value).encode("utf-8", errors="replace")).hexdigest()[:24]
-    return "{}_{}".format(prefix, digest)
+    return f"{prefix}_{digest}"
 
 
 def file_sha256(path):
@@ -576,7 +575,7 @@ def normalize_claude_code_file(path, report):
                     )
                     omitted["image_bytes"] += 1
                 else:
-                    omitted["content_block:{}".format(block_type)] += 1
+                    omitted[f"content_block:{block_type}"] += 1
     if not events:
         return None
     return conversation_record(
@@ -640,7 +639,7 @@ def normalize_codex_file(path, report):
                 created_at = payload.get("timestamp") or created_at
                 continue
             payload_type = payload.get("type")
-            source_id = payload.get("id") or "{}:{}".format(path.name, line_number)
+            source_id = payload.get("id") or f"{path.name}:{line_number}"
 
             if row_type == "event_msg" and payload_type == "user_message":
                 events.append(
@@ -709,7 +708,7 @@ def normalize_codex_file(path, report):
                 omitted["reasoning"] += 1
                 continue
             if payload_type in ("agent_message", "agent_reasoning", "token_count"):
-                omitted["projection:{}".format(payload_type)] += 1
+                omitted[f"projection:{payload_type}"] += 1
                 continue
             omitted["{}:{}".format(row_type or "unknown", payload_type or "unknown")] += 1
 
@@ -732,6 +731,106 @@ def normalize_codex_file(path, report):
 def normalize_codex(path, report):
     for candidate in source_files(path, "rollout-*.jsonl"):
         record = normalize_codex_file(candidate, report)
+        if record:
+            yield record
+
+
+def normalize_omp_file(path, report):
+    """Read native OMP/pi session trees without treating agent prompts as owner text."""
+    events = []
+    omitted = Counter()
+    identifier, title, created_at, updated_at = path.stem, None, None, None
+    snapshot = {}
+    with jsonl_snapshot_reader(path, snapshot) as handle:
+        for line_number, line in enumerate(handle, 1):
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                omitted["invalid_json"] += 1
+                continue
+            row_type = row.get("type")
+            timestamp = row.get("timestamp")
+            if row_type == "session":
+                identifier = row.get("id") or identifier
+                created_at = timestamp or created_at
+                title = row.get("title") or title
+                continue
+            if row_type in ("title", "title_change"):
+                title = row.get("title") or title
+                continue
+            if row_type in ("compaction", "branch_summary"):
+                message = {"role": "harness", "content": row.get("summary") or row.get("shortSummary") or ""}
+            elif row_type == "custom_message":
+                message = {"role": "harness", "content": row.get("content"), "attribution": row.get("attribution")}
+            elif row_type == "message":
+                message = row.get("message") or {}
+            elif row.get("recordType") == "message":
+                # OMP's worker/reviewer fallback transcripts contain dispatched prompts.
+                message = {**(row.get("message") or {}), "attribution": "agent"}
+            elif row.get("recordType") == "stderr":
+                message = {"role": "tool", "content": row.get("text") or ""}
+            else:
+                omitted[str(row_type or "unknown")] += 1
+                continue
+            role = message.get("role") or "unknown"
+            if message.get("attribution") == "agent":
+                role = "agent"
+            elif message.get("synthetic"):
+                role = "harness"
+            elif role == "human":
+                role = "user"
+            elif role in ("toolResult", "tool-result"):
+                role = "tool"
+            created_at = created_at or timestamp or message.get("timestamp")
+            updated_at = timestamp or message.get("timestamp") or updated_at
+            content = message.get("content")
+            blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+            for index, block in enumerate(blocks):
+                if not isinstance(block, dict):
+                    block = {"type": "text", "text": block}
+                block_type = block.get("type") or "text"
+                common = {
+                    "timestamp": timestamp or message.get("timestamp"),
+                    "source_event_id": "{}:{}".format(row.get("id") or line_number, index),
+                    "parent_event_id": row.get("parentId"),
+                    "model": message.get("model"),
+                }
+                if block_type == "image":
+                    events.append(event_record("attachment", role, "[image omitted]", report, media_type=block.get("mimeType"), **common))
+                    omitted["image_bytes"] += 1
+                elif role == "tool":
+                    events.append(event_record(
+                        "tool_result", "tool", block.get("text") or "", report,
+                        tool_name=message.get("toolName"),
+                        call_id=hash_ref("call", message.get("toolCallId")),
+                        is_error=message.get("isError"), **common,
+                    ))
+                elif block_type == "text":
+                    events.append(event_record("message", role, block.get("text") or "", report, **common))
+                elif block_type == "thinking":
+                    events.append(event_record(
+                        "reasoning", "assistant", block.get("thinking") or block.get("summary") or "", report, **common,
+                    ))
+                elif block_type == "toolCall":
+                    events.append(event_record(
+                        "tool_call", "assistant", block.get("arguments") or {}, report,
+                        tool_name=block.get("name"), call_id=hash_ref("call", block.get("id")), **common,
+                    ))
+                else:
+                    omitted[f"content_block:{block_type}"] += 1
+    if not events:
+        return None
+    return conversation_record(
+        "omp", identifier, title, created_at, updated_at, events, path, report,
+        omitted=omitted, snapshot=snapshot,
+    )
+
+
+def normalize_omp(path, report):
+    for candidate in source_files(path, "*.jsonl"):
+        if candidate.name.startswith("._"):
+            continue
+        record = normalize_omp_file(candidate, report)
         if record:
             yield record
 
@@ -759,7 +858,7 @@ def normalize_pi_brain_file(path, report):
             and before.st_size == hashed.st_size == bytes_hashed
             and before.st_mtime_ns == hashed.st_mtime_ns
         ):
-            raise ValueError("pi-brain source changed while hashing {}".format(path))
+            raise ValueError(f"pi-brain source changed while hashing {path}")
 
         snapshot = {
             "sha256": digest.hexdigest(),
@@ -774,26 +873,24 @@ def normalize_pi_brain_file(path, report):
                 session = json.loads(raw_line.decode("utf-8"))
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise ValueError(
-                    "invalid pi-brain JSONL at {}:{}".format(path, line_number)
+                    f"invalid pi-brain JSONL at {path}:{line_number}"
                 ) from error
             identifier = session.get("id")
             messages = session.get("messages")
             if not identifier or not isinstance(messages, list):
                 raise ValueError(
-                    "invalid pi-brain session at {}:{}".format(path, line_number)
+                    f"invalid pi-brain session at {path}:{line_number}"
                 )
             events = []
             for message_index, message in enumerate(messages, 1):
                 if not isinstance(message, dict):
                     raise ValueError(
-                        "invalid pi-brain message at {}:{}:{}".format(
-                            path, line_number, message_index
-                        )
+                        f"invalid pi-brain message at {path}:{line_number}:{message_index}"
                     )
                 role = message.get("role") or "unknown"
                 common = {
                     "timestamp": message.get("timestamp"),
-                    "source_event_id": "{}:{}".format(identifier, message_index),
+                    "source_event_id": f"{identifier}:{message_index}",
                     "model": message.get("model"),
                 }
                 if role == "tool-result":
@@ -838,7 +935,7 @@ def normalize_pi_brain_file(path, report):
                 r"[^a-z0-9_-]+", "-", str(session.get("source") or "unknown").lower()
             )
             yield conversation_record(
-                "pi-brain-{}".format(source),
+                f"pi-brain-{source}",
                 identifier,
                 None,
                 session.get("createdAt") or (timestamps[0] if timestamps else None),
@@ -857,7 +954,7 @@ def normalize_pi_brain_file(path, report):
             and before.st_size == after.st_size == bytes_read
             and before.st_mtime_ns == after.st_mtime_ns
         ):
-            raise ValueError("pi-brain source changed while parsing {}".format(path))
+            raise ValueError(f"pi-brain source changed while parsing {path}")
 
 
 def normalize_pi_brain(path, report):
@@ -870,6 +967,7 @@ NORMALIZERS = {
     "claude-export": normalize_claude_export,
     "claude-code": normalize_claude_code,
     "codex": normalize_codex,
+    "omp": normalize_omp,
     "pi-brain": normalize_pi_brain,
 }
 
@@ -879,7 +977,7 @@ def normalize_source(source, input_path, report):
     if not path.exists():
         raise FileNotFoundError(path)
     if path.is_symlink():
-        raise ValueError("refusing symlink input {}".format(path))
+        raise ValueError(f"refusing symlink input {path}")
     return NORMALIZERS[source](path, report)
 
 
@@ -887,10 +985,10 @@ def write_records_atomic(output_path, records, overwrite=False):
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if output.exists() and not overwrite:
-        raise FileExistsError("refusing to overwrite {}".format(output))
+        raise FileExistsError(f"refusing to overwrite {output}")
     if output.is_symlink():
-        raise ValueError("refusing symlink output {}".format(output))
-    temporary = output.with_name(".{}.tmp-{}".format(output.name, os.getpid()))
+        raise ValueError(f"refusing symlink output {output}")
+    temporary = output.with_name(f".{output.name}.tmp-{os.getpid()}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     descriptor = os.open(str(temporary), flags, 0o600)
     try:
@@ -902,7 +1000,7 @@ def write_records_atomic(output_path, records, overwrite=False):
             os.fsync(handle.fileno())
         os.chmod(temporary, 0o600)
         if output.exists() and not overwrite:
-            raise FileExistsError("refusing to overwrite {}".format(output))
+            raise FileExistsError(f"refusing to overwrite {output}")
         os.replace(temporary, output)
     except Exception:
         try:
@@ -966,7 +1064,7 @@ def normalize_command(args):
         "redactions": report.as_dict(),
         "redaction_total": report.total,
         "residual_findings": findings,
-        "mode": "{:04o}".format(mode),
+        "mode": f"{mode:04o}",
     }
     print(json.dumps(summary, sort_keys=True))
     return 0 if summary["ok"] else 1
@@ -979,7 +1077,7 @@ def verify_command(args):
         "ok": not findings and mode == 0o600,
         "input": str(Path(args.input)),
         "residual_findings": findings,
-        "mode": "{:04o}".format(mode),
+        "mode": f"{mode:04o}",
     }
     print(json.dumps(summary, sort_keys=True))
     return 0 if summary["ok"] else 1
@@ -1008,7 +1106,7 @@ def main(argv=None):
     try:
         return args.handler(args)
     except (FileExistsError, FileNotFoundError, ValueError, json.JSONDecodeError) as error:
-        print("error: {}".format(error), file=sys.stderr)
+        print(f"error: {error}", file=sys.stderr)
         return 2
 
 

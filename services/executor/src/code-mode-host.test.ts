@@ -354,3 +354,16 @@ test('pending protocol frame quota fails the host closed', async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('sending to a closed code-mode host fails immediately', async () => {
+  const root = workspace();
+  const host = new CodeModeHost({ workspaceRoot: root });
+  try {
+    await host.ready();
+    assert.equal(await host.terminate(), true);
+    assert.throws(() => host.sendLine({ type: 'execute', cell_id: 1 }), /stdin is closed/);
+  } finally {
+    await host.terminate();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -28,7 +28,7 @@ export interface ExecutionEvidenceScope {
 
 interface ActiveExecutionEvidence extends ExecutionEvidence {
   token: string;
-  pendingTools: string[];
+  pendingTools: { tool: string; callId?: number }[];
   judgeReceipts: KernelJudgeReceipt[];
   uncertain: boolean;
   onTerminal: (() => void) | null;
@@ -105,7 +105,7 @@ export class ExecutionEvidenceStore {
     return { token };
   }
 
-  beginToolCall(executionId: string, token: string, tool: string): void {
+  beginToolCall(executionId: string, token: string, tool: string, callId?: number): void {
     const evidence = this.requireScope(executionId, token);
     if (evidence.uncertain) throw new Error(`execution evidence reconciliation required: ${executionId}`);
     if (!tool.trim() || Array.from(tool).length > 256) {
@@ -117,7 +117,7 @@ export class ExecutionEvidenceStore {
     if (evidence.toolResults.length + evidence.pendingTools.length >= this.maxToolResults) {
       throw new Error(`execution evidence tool result limit reached: ${executionId}`);
     }
-    evidence.pendingTools.push(tool);
+    evidence.pendingTools.push({ tool, ...(callId === undefined ? {} : { callId }) });
   }
 
   finishToolCall(
@@ -127,9 +127,10 @@ export class ExecutionEvidenceStore {
     source: string,
     outcome: ToolOutcome | boolean,
     cleanup: CleanupStatus = 'unspecified',
+    callId?: number,
   ): void {
     const evidence = this.requireScope(executionId, token);
-    const pendingIndex = evidence.pendingTools.indexOf(tool);
+    const pendingIndex = evidence.pendingTools.findIndex(pending => pending.tool === tool && pending.callId === callId);
     if (pendingIndex < 0) {
       throw new Error(`execution evidence has no tool call in flight: ${executionId}`);
     }
@@ -137,7 +138,7 @@ export class ExecutionEvidenceStore {
       throw new Error(`execution evidence invalid source name: ${executionId}`);
     }
     evidence.pendingTools.splice(pendingIndex, 1);
-    const result = toolResult(tool, source, outcome, cleanup);
+    const result = toolResult(tool, source, outcome, cleanup, callId);
     evidence.toolResults.push(result);
     evidence.uncertain ||= requiresReconciliation(result);
   }
@@ -226,7 +227,7 @@ export class ExecutionEvidenceStore {
       outcome: evidence.uncertain ? { status: 'unknown' as const } : { ...finalFacts.outcome },
       cleanup: finalFacts.cleanup,
       phase: evidence.uncertain ? 'finished' as const : finalFacts.phase,
-      toolResults: evidence.toolResults.map(result => toolResult(result.tool, result.source, result.outcome, result.cleanup)),
+      toolResults: evidence.toolResults.map(result => toolResult(result.tool, result.source, result.outcome, result.cleanup, result.callId)),
       ...(evidence.judgeReceipts.length > 0
         ? { judgeReceipts: evidence.judgeReceipts.map(cloneJudgeReceipt) }
         : {}),
@@ -250,7 +251,7 @@ export class ExecutionEvidenceStore {
 
   interrupt(executionId: string, token: string, cleanup: CleanupStatus = 'unconfirmed'): ExecutionEvidence {
     const evidence = this.requireScope(executionId, token);
-    for (const tool of evidence.pendingTools) evidence.toolResults.push(toolResult(tool, 'unresolved', { status: 'unknown' }, 'unconfirmed'));
+    for (const pending of evidence.pendingTools) evidence.toolResults.push(toolResult(pending.tool, 'unresolved', { status: 'unknown' }, 'unconfirmed', pending.callId));
     evidence.pendingTools = [];
     evidence.uncertain = true;
     return this.finish(executionId, token, { outcome: { status: 'unknown' }, cleanup, phase: 'finished' });
@@ -279,7 +280,7 @@ export class ExecutionEvidenceStore {
       outcome: { ...evidence.outcome },
       cleanup: evidence.cleanup,
       phase: evidence.phase,
-      toolResults: evidence.toolResults.map(result => toolResult(result.tool, result.source, result.outcome, result.cleanup)),
+      toolResults: evidence.toolResults.map(result => toolResult(result.tool, result.source, result.outcome, result.cleanup, result.callId)),
       ...(evidence.judgeReceipts && evidence.judgeReceipts.length > 0
         ? { judgeReceipts: evidence.judgeReceipts.map(cloneJudgeReceipt) }
         : {}),

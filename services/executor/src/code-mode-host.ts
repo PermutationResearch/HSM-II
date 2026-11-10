@@ -127,18 +127,22 @@ export class CodeModeHost {
       (attestation) => this.confirmReady(attestation),
       (error: Error) => {
         this.fail(new CodeModeHostError(error.message));
-        void this.terminate();
+        void this.terminate().catch(() => {});
       },
     );
     this.child.stdout?.on('data', (chunk: Buffer) => this.onData(chunk));
     // Always drain stderr. Model console output is intentionally not part of
     // the protocol, and an unread pipe would let a noisy cell deadlock itself.
     this.child.stderr?.on('data', () => {});
+    this.child.stdin?.on('error', (error: Error) => {
+      this.fail(new CodeModeHostError(`host stdin failed: ${error.message}`));
+      void this.terminate().catch(() => {});
+    });
     this.child.on('error', (error) => this.fail(new CodeModeHostError(`host spawn failed: ${error.message}`)));
     this.child.on('close', () => this.onClose());
     this.leaseTimer = setTimeout(() => {
       this.fail(new CodeModeHostError('code-mode host exceeded its absolute session lease'));
-      void this.terminate();
+      void this.terminate().catch(() => {});
     }, options.maxSessionMs ?? MAX_CODE_MODE_SESSION_MS);
     this.leaseTimer.unref();
   }
@@ -158,8 +162,12 @@ export class CodeModeHost {
   /** Sends one protocol message as an NDJSON line. */
   sendLine(message: unknown): void {
     if (this.failure) throw this.failure;
+    const stdin = this.child.stdin;
+    if (this.ended || !stdin || stdin.destroyed || stdin.writableEnded || !stdin.writable) {
+      throw new CodeModeHostError('code-mode host stdin is closed');
+    }
     const encoded = `${JSON.stringify(message)}\n`;
-    this.child.stdin?.write(encoded);
+    stdin.write(encoded);
   }
 
   /**
@@ -197,9 +205,14 @@ export class CodeModeHost {
     if (this.termination) return this.termination;
     const termination = this.killAndConfirmClose();
     this.termination = termination;
-    const result = await termination;
-    if (!result && this.termination === termination) this.termination = null;
-    return result;
+    try {
+      const result = await termination;
+      if (!result && this.termination === termination) this.termination = null;
+      return result;
+    } catch (error) {
+      if (this.termination === termination) this.termination = null;
+      throw error;
+    }
   }
 
   private async killAndConfirmClose(): Promise<boolean> {
@@ -214,13 +227,13 @@ export class CodeModeHost {
       if (newline < 0) {
         if (this.buffer.length >= MAX_PROTOCOL_LINE_BYTES) {
           this.fail(new CodeModeHostError('code-mode protocol line exceeded 8 MiB'));
-          void this.terminate();
+          void this.terminate().catch(() => {});
         }
         return;
       }
       if (newline >= MAX_PROTOCOL_LINE_BYTES) {
         this.fail(new CodeModeHostError('code-mode protocol line exceeded 8 MiB'));
-        void this.terminate();
+        void this.terminate().catch(() => {});
         return;
       }
       const line = this.buffer.subarray(0, newline);
@@ -233,7 +246,7 @@ export class CodeModeHost {
           this.pendingBytes + line.length > this.maxPendingBytes
         ) {
           this.fail(new CodeModeHostError('code-mode host exceeded its pending protocol quota'));
-          void this.terminate();
+          void this.terminate().catch(() => {});
           return;
         }
         const retained = Buffer.from(line);

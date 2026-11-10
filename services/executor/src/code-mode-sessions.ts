@@ -44,6 +44,7 @@ import { validateSandboxUserCode } from './sandbox.js';
 
 /** Idle sessions are reaped so a crashed driver cannot leak host processes. */
 const SESSION_IDLE_MS = 10 * 60 * 1000;
+const MAX_SESSIONS = 32;
 
 interface Session {
   id: string;
@@ -52,6 +53,9 @@ interface Session {
   workspaceRoot: string;
   lastUsed: number;
   createdAt: number;
+  lastCellId: number;
+  polling: boolean;
+  poisoned: boolean;
   /** One host read survives HTTP poll timeouts so a late frame is not lost. */
   pendingRead?: Promise<Buffer | null>;
   execution?: {
@@ -84,6 +88,8 @@ export class CodeModeSessionError extends Error {
 
 export class CodeModeSessionRegistry {
   private readonly sessions = new Map<string, Session>();
+  private readonly pendingHosts = new Map<string, CodeModeHost>();
+  private creating = 0;
 
   constructor(
     private readonly evidence = new ExecutionEvidenceStore(),
@@ -94,14 +100,25 @@ export class CodeModeSessionRegistry {
 
   /** Spawns a sandboxed host and returns its session id. */
   async create(workspaceRoot: string): Promise<CreatedCodeModeSession> {
+    if (this.sessions.size + this.pendingHosts.size + this.creating >= MAX_SESSIONS) {
+      throw new CodeModeSessionError('code-mode session capacity exhausted');
+    }
+    this.creating += 1;
     const id = randomUUID();
-    const host = this.hostFactory(workspaceRoot);
+    let host: CodeModeHost;
+    try { host = this.hostFactory(workspaceRoot); }
+    catch (error) { this.creating -= 1; throw error; }
     let sandbox: CodeModeHost['sandboxAttestation'];
     try {
       sandbox = await host.ready();
     } catch (error) {
-      await host.terminate();
+      this.pendingHosts.set(id, host);
+      try {
+        if (await host.terminate()) this.pendingHosts.delete(id);
+      } catch { /* Keep the host tracked for a later cleanup attempt. */ }
       throw error;
+    } finally {
+      this.creating -= 1;
     }
     const now = Date.now();
     this.sessions.set(id, {
@@ -111,6 +128,9 @@ export class CodeModeSessionRegistry {
       workspaceRoot,
       lastUsed: now,
       createdAt: now,
+      lastCellId: 0,
+      polling: false,
+      poisoned: false,
     });
     return {
       sessionId: id,
@@ -132,6 +152,9 @@ export class CodeModeSessionRegistry {
       }
       if (!Number.isSafeInteger(frame.cell_id) || Number(frame.cell_id) < 1) {
         throw new CodeModeSessionError('invalid code-mode cell id');
+      }
+      if (Number(frame.cell_id) <= session.lastCellId) {
+        throw new CodeModeSessionError('code-mode cell id must increase');
       }
       if (typeof frame.source !== 'string') {
         throw new CodeModeSessionError('code-mode execute source is required');
@@ -156,11 +179,14 @@ export class CodeModeSessionRegistry {
         cellId: Number(frame.cell_id),
         pendingTools: new Map(),
       };
+      session.lastCellId = Number(frame.cell_id);
       try {
         session.host.sendLine(message);
       } catch (error) {
         abortExecutionBoundary(boundary, this.evidence);
         session.execution = undefined;
+        session.poisoned = true;
+        void this.abortSession(id).catch(() => {});
         throw error;
       }
       return;
@@ -181,13 +207,16 @@ export class CodeModeSessionRegistry {
     if (
       result.cell_id !== session.execution.cellId ||
       !Number.isSafeInteger(result.id) ||
+      Number(result.id) < 1 ||
       typeof result.success !== 'boolean'
     ) {
+      session.execution.reconciliationRequired = true;
       throw new CodeModeSessionError('invalid active-cell tool_result frame');
     }
     const callId = Number(result.id);
     const tool = session.execution.pendingTools.get(callId);
     if (!tool) {
+      session.execution.reconciliationRequired = true;
       throw new CodeModeSessionError('unknown active-cell tool_result id');
     }
     if (result.evidence_schema !== 'hsm.code_mode_tool_result.v2') {
@@ -197,6 +226,8 @@ export class CodeModeSessionRegistry {
         tool,
         'rust_governed_registry',
         result.success,
+        'unspecified',
+        callId,
       );
       session.execution.pendingTools.delete(callId);
       session.execution.reconciliationRequired = true;
@@ -212,6 +243,7 @@ export class CodeModeSessionRegistry {
         'rust_governed_registry',
         { status: 'unknown' },
         'unconfirmed',
+        callId,
       );
       session.execution.pendingTools.delete(callId);
       session.execution.reconciliationRequired = true;
@@ -226,6 +258,7 @@ export class CodeModeSessionRegistry {
         'rust_governed_registry',
         { status: 'unknown' },
         'unconfirmed',
+        callId,
       );
       session.execution.pendingTools.delete(callId);
       session.execution.reconciliationRequired = true;
@@ -238,13 +271,15 @@ export class CodeModeSessionRegistry {
       'rust_governed_registry',
       outcome,
       cleanup,
+      callId,
     );
     session.execution.pendingTools.delete(callId);
     if (requiresReconciliation(typed) || unresolvedToolEvidence(typed)) {
       session.execution.reconciliationRequired = true;
       throw new CodeModeSessionError('code-mode tool evidence: reconciliation required');
     }
-    session.host.sendLine(message);
+    try { session.host.sendLine(message); }
+    catch (error) { session.execution.reconciliationRequired = true; throw error; }
   }
 
   /**
@@ -253,8 +288,8 @@ export class CodeModeSessionRegistry {
    * Returns `{ line }` with the decoded JSON, `{ eof: true }` when the host
    * stream ended, or `{ pending: true }` when the budget elapsed with the cell
    * still quiet — the caller polls again. A protocol error (8 MiB cap, host
-   * death) rejects, and the session is dropped so a poisoned host is never
-   * reused.
+   * death) rejects. A poisoned host is never reused; unconfirmed cleanup is
+   * retained for a later termination attempt.
    */
   async next(
     id: string,
@@ -270,6 +305,8 @@ export class CodeModeSessionRegistry {
     if (session.execution?.reconciliationRequired) {
       throw new CodeModeSessionError('legacy code-mode tool evidence: reconciliation required');
     }
+    if (session.polling) throw new CodeModeSessionError('code-mode session already has an active poll');
+    session.polling = true;
     let timer: NodeJS.Timeout | undefined;
     const pending = new Promise<'pending'>((resolve) => {
       timer = setTimeout(() => resolve('pending'), waitMs);
@@ -280,6 +317,7 @@ export class CodeModeSessionRegistry {
       }
       const read = session.pendingRead;
       const outcome = await Promise.race([read, pending]);
+      if (session.poisoned) throw new CodeModeSessionError('code-mode session is poisoned; cleanup required');
       if (outcome === 'pending') return { pending: true };
       if (session.pendingRead === read) session.pendingRead = undefined;
       if (outcome === null) {
@@ -288,6 +326,7 @@ export class CodeModeSessionRegistry {
           abortExecutionBoundary(session.execution.boundary, this.evidence);
           session.execution = undefined;
         }
+        this.sessions.delete(id);
         return { eof: true, ...(stop ? { stop } : {}) };
       }
       const line = JSON.parse((outcome as Buffer).toString('utf8')) as {
@@ -299,6 +338,7 @@ export class CodeModeSessionRegistry {
         if (
           !session.execution ||
           !Number.isSafeInteger(line.id) ||
+          Number(line.id) < 1 ||
           typeof line.name !== 'string' ||
           session.execution.pendingTools.has(Number(line.id))
         ) {
@@ -308,10 +348,14 @@ export class CodeModeSessionRegistry {
           session.execution.boundary.executionId,
           session.execution.boundary.token,
           line.name,
+          Number(line.id),
         );
         session.execution.pendingTools.set(Number(line.id), line.name);
       }
       if ((line.type === 'done' || line.type === 'error') && session.execution) {
+        if (session.execution.pendingTools.size > 0) {
+          throw new CodeModeSessionError('cell finished with unresolved tool calls');
+        }
         const boundary = session.execution.boundary;
         const evidence = finishExecutionBoundary(boundary, this.evidence, {
           outcome: { status: line.type === 'done' ? 'succeeded' : 'failed' },
@@ -331,14 +375,16 @@ export class CodeModeSessionRegistry {
       }
       return { line };
     } catch (error) {
+      session.poisoned = true;
       const stop = await this.recordUnexpectedStop(session, 'protocol_failure');
-      await this.abortSession(id);
+      try { await this.abortSession(id); } catch { /* Retain poisoned host for cleanup. */ }
       throw new CodeModeSessionError(
         error instanceof Error ? error.message : String(error),
         stop,
       );
     } finally {
       if (timer) clearTimeout(timer);
+      session.polling = false;
       session.lastUsed = Date.now();
     }
   }
@@ -347,6 +393,7 @@ export class CodeModeSessionRegistry {
   async terminate(id: string): Promise<boolean> {
     const session = this.sessions.get(id);
     if (!session) return false;
+    session.poisoned = true;
     if (!(await session.host.terminate())) return false;
     if (session.execution) {
       abortExecutionBoundary(session.execution.boundary, this.evidence);
@@ -359,12 +406,17 @@ export class CodeModeSessionRegistry {
   /** Reaps sessions idle past the budget; returns how many were killed. */
   async sweepIdle(now = Date.now()): Promise<number> {
     let reaped = 0;
+    for (const [id, host] of this.pendingHosts) {
+      try {
+        if (await host.terminate()) { this.pendingHosts.delete(id); reaped += 1; }
+      } catch { /* Keep it tracked for the next sweep. */ }
+    }
     for (const [id, session] of this.sessions) {
       if (
-        now - session.lastUsed > SESSION_IDLE_MS ||
+        session.poisoned || now - session.lastUsed > SESSION_IDLE_MS ||
         now - session.createdAt > MAX_CODE_MODE_SESSION_MS
       ) {
-        if (await this.abortSession(id)) reaped += 1;
+        try { if (await this.abortSession(id)) reaped += 1; } catch { /* Retry later. */ }
       }
     }
     return reaped;
@@ -377,8 +429,10 @@ export class CodeModeSessionRegistry {
   private require(id: string): Session {
     const session = this.sessions.get(id);
     if (!session) throw new CodeModeSessionError(`unknown code-mode session: ${id}`);
+    if (session.poisoned) throw new CodeModeSessionError('code-mode session is poisoned; cleanup required');
     if (Date.now() - session.createdAt > MAX_CODE_MODE_SESSION_MS) {
-      void this.abortSession(id);
+      session.poisoned = true;
+      void this.abortSession(id).catch(() => {});
       throw new CodeModeSessionError(`code-mode session exceeded its absolute lease: ${id}`);
     }
     session.lastUsed = Date.now();
@@ -388,6 +442,7 @@ export class CodeModeSessionRegistry {
   private async abortSession(id: string): Promise<boolean> {
     const session = this.sessions.get(id);
     if (!session) return false;
+    session.poisoned = true;
     if (!(await session.host.terminate())) return false;
     if (session.execution) {
       abortExecutionBoundary(session.execution.boundary, this.evidence);

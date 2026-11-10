@@ -1344,3 +1344,64 @@ The user corrected an assertion that `evmAsk.js` and wallet extension frames pro
 - Evidence: the owner's authorized development device appeared stuck in first run because principal-exchange discovery required UPDATE privileges on protected authority tables. A company-agent credential made company records visible, but did not establish the human owner's session.
 - Guardrail: restore the existing human owner through signed device renewal, preserving the restricted runtime role and protected issuer validation. Verify the saved principal's human membership and owner role, then reopen the installed desktop. Company visibility or a company-agent principal alone is insufficient evidence.
 - Verification: the principal-exchange runtime-role regression in `src/company_os/human_access/mod.rs`, followed by an installed desktop reopen and the matching `human_device_principal_exchanged` governance receipt.
+
+## 2026-10-18 — Match the selected skin before recreating an app's appearance
+
+- Evidence: the user requested a Spotifast-controlled Tern mini player, then clarified that it must match their selected skin. A generic charcoal Winamp treatment missed their orange `chobits-chiii.wsz` selection.
+- Guardrail: when matching an existing app appearance, inspect its selected theme/skin setting and visible player first; reuse the selected local artwork and sprites where supported. Preserve the app's settings and keep third-party skin assets local.
+- Follow-up evidence: repeated corrections and the final reference established controls, artwork and playlist stacked edge to edge in one rectangle in the right sidebar. Treat the supplied visual as the arrangement specification; do not infer pane docking or remove artwork from an ambiguous word such as “horizontal.” Verify both the content stack and its workspace placement in a full-window screenshot.
+- Sizing evidence: the joined stack still left most of the sidebar empty because of a fixed 1×/2× cap. When the user asks for a sidebar player to use the space, fill its content area and let the queue scroll; check width and height coverage both before and after resizing, along with sprite hit targets.
+- Verification: `python3 integrations/tern-spotifast/sync_skin.py` imports the selected archive; `python3 -B integrations/tern-spotifast/test_player.py` exercises the native Tern integration, including live queue reads and selection. Compare the rendered pane to the actual Spotifast mini player as well as checking command behavior.
+
+## 2026-10-18 — Queue selection must preserve the playing context
+
+- Evidence: selecting an upcoming song through Spotifast `play-uri` replaced its playlist with a single-track context; repeat-context then produced a list of the same song. A native Tern regression reproduced the lost following songs.
+- Guardrail: a queue-row click must consume the existing queue to the chosen occurrence, matching Spotifast's documented picker behavior. Validate live queue identity and occurrence inside the owning app, preserve later rows during native confirmation, and stop on a failed command. Do not substitute standalone playback or deduplicate legitimate repeated queue entries.
+- Verification: `python3 integrations/tern-spotifast/test_player.py` checks selection followed by another selection, unchanged playlist context, remaining songs, repeated occurrences, a shifted saved queue and a failed skip.
+- Follow-up evidence: the user reported queue clicks that did not reach the chosen song. Native regressions reproduced acknowledged-but-unapplied skips, extra skips when playback was ahead of the saved file, and optimistic labels being mistaken for actual playback. A CLI acknowledgment is receipt only: serialize transitions, match live metadata and playback progress, reconcile the initial cursor, and use a shortened matching queue suffix for identical occurrences. Stop with visible feedback when confirmation fails. Those isolated fake-player tests established that asynchronous boundary, but the repeated real report showed that the saved-file approach still did not satisfy the actual picker. The native bridge below replaces the file and metadata heuristics.
+
+## 2026-10-18 — A stale-file guard is not a working song picker
+
+- Evidence: after the skip-pacing fix, the user again reported unclickable or wrong songs. The real pane showed every saved row disabled by its two-minute age; a native Tern regression also showed a completely different live queue while the plugin kept displaying saved songs. The old tests treated disabling old rows as success, which did not establish the requested selection behavior.
+- Guardrail: when an embedded control must select a specific item, obtain identity and occurrence from the owning app's live API. Extend its local control interface when needed instead of refining index-counted commands over persisted snapshots. Verify old session files, no session saves, paused zero-position playback and duplicates. Confirm an actual installed-app selection before declaring the integration fixed; fake CLI tests alone establish protocol behavior.
+- Installed-app evidence: the first native bridge passed 17 focused tests, but a real fifth-row click timed out. Spotifast displayed Spotify's Web API queue while local Next used librespot's own order; matching the current URI did not establish matching upcoming rows. Queue display, row validation and advancement must use the same playback owner's queue. For local playback, consume engine `SetQueue` events and require the bridge to identify its source; test disagreement between Web and engine order explicitly. A live failure overrides a green fixture suite.
+- Restart evidence: the native CLI legitimately returns the single word `stopped` before loading a track. Treat that as a connected idle app so song and playlist choices remain usable; do not classify it as malformed track data or invent a current song.
+- Cold-playlist evidence: starting Discover Weekly inside Tern produced the live engine queue but no selectable rows while Web catalog requests repeatedly hit Spotify's shared rate limit. Opening that playlist in native Spotifast populated its metadata cache immediately; real row-five and row-one selections then passed with exact URI, context and following-row verification. A warm native cache can hide a broken embedded flow. Resolve local queue labels through the existing authenticated session, preserve engine occurrence order, and verify a fresh playlist without native navigation.
+- Verification: `python3 -B integrations/tern-spotifast/test_player.py` includes the expired-file and different-live-queue regressions; the native bridge patch adds authoritative queue snapshots and confirmed occurrence-aware selection, bounded by the app's private transport.
+
+## 2026-10-18 — Embedded selection needs an in-pane return path
+
+- Evidence: the user asked to choose playlists directly in Tern after an empty-queue button merely opened Spotifast. The internal picker now browses saved playlists, accepts names/links and starts a playlist context while retaining Back to queue. Browsing alone must not open another app or start playback.
+- Guardrail: make the selection flow part of the integrated pane. Prefer account-matched local metadata. Public playlist-title requests require explicit opt-in; this user approved them after automatic approval review initially blocked disclosure of saved playlist links. Keep opt-in and cached names outside Git.
+- Runtime evidence: a cold Python helper import wrote bytecode in the linked plugin source and Tern hot-reloaded, closing the picker. The same native regression passed with Python `-B` and failed without it in a disposable plugin copy. Run runtime helpers without source writes, and put mutable caches in `tern.plugin.data`.
+- Verification: `python3 -B integrations/tern-spotifast/test_player.py` checks direct playlist selection, saved-name precedence, Unicode typing, links, empty queues, large-library scrolling and failed starts. Library/title helper tests use local fixtures and injected lookups; native test windows explicitly disable external title requests.
+
+## 2026-11-01 — Message actions belong below the message
+
+- Evidence: the user rejected copy and revert controls beside the prompt and copy at the top of a reply, and supplied an example showing an unboxed icon beneath the message.
+- Guardrail: in Hearth, place sent-message actions below the bubble and reply actions below the reply; confirm hover and keyboard access in a real browser rather than treating presence in the accessibility tree as visual verification.
+- Verification: `web/console/e2e/message-actions-fixture.mjs` checks the action positions and visibility in a built-console fixture.
+
+## 2026-11-04 — Format email drafts and use the real signature
+
+- Evidence: the user flagged a Gestion Velora draft whose paragraphs and signature were not presented as in their real emails.
+- Guardrail: format email drafts with readable paragraphs and lists, and use the sender's actual configured email signature at the bottom. Verify it from the mail application or an appropriate existing sent message; do not substitute a shortened invented signature. If the available drafting tool cannot preserve formatting or insert the genuine signature, tell the user outside the client-facing message that those items remain to be completed before sending.
+- Verification: inspect the saved draft in the mail application for formatting and the complete signature before reporting those as done.
+
+## 2026-11-04 — Attach the promised document to email drafts
+
+- Evidence: the user expected the Salami rental-management proposal to include the contract instead of promising it later; the first draft omitted it.
+- Guardrail: when a draft offers a contract or refers to a document the recipient needs, prepare or locate the appropriate document and attach it to the same draft. Adapt templates to the recipient and remove other clients' information. Make the email text match the attachment, and confirm the attachment is present before reporting the draft ready or sending. If the document cannot be prepared or verified, say what is missing instead of implying it was attached.
+- Verification: inspect the saved draft's attachment list and check the document's recipient, content, and confidentiality before sending.
+
+## 2026-11-06 — An agent interface must run an agent
+
+- Evidence: the user rejected a keyword-routed research demo presented after requesting a conversational, tool-using agent. A subsequent local model test called the real market tool but invented a number in its written summary.
+- Guardrail: distinguish a guided demo from an agent, verify the actual model → tool → result flow in the user-facing interface, and do not present unverified generated numbers as sourced market evidence. State remaining capability limits plainly.
+- Verification: `node web/market-desk/tests/local-research-agent.test.mjs` and `node web/market-desk/tests/local-research-workspace.test.mjs`; check a live question in the browser.
+
+## 2026-11-06 — Follow the requested product, not a substitute demo
+
+- Evidence: the user repeatedly supplied a chat-first research interface and fine-grained visual references. Earlier iterations substituted dashboard tabs, generic cards, and finally a conceptual flowchart, leaving the requested evidence-rich interaction and visual quality unfinished.
+- Guardrail: implement the user's stated interaction, visual hierarchy, data flow, and named capabilities. Do not replace them with an easier demo, generic diagram, mock data, or a superficially similar feature, or present a partial slice as the requested result. When a requirement cannot be met, state precisely what is missing and keep working on independent requirements. Use the user's references as acceptance criteria, and inspect the real user-facing flow before reporting completion.
+- Verification: exercise the requested conversation in the actual browser with real available evidence, compare the resulting cards to the supplied references, and state exactly which requested behaviors remain unverified or unavailable.

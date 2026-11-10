@@ -10,3 +10,9 @@
   - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
 - 2026-10-13T09:42:47Z [manual] Papercut audit: mutation-authorization inventory completed in 3.6s (no historical hang) but failed on 11 current classification errors across outside-agent routes, CLI grant evidence, OpenUI authority, and extension-application lock lifetime. Shared-tree doctor required; unrelated active source preserved. Rust compile check deferred because multiple other Cargo/rustc processes are active and disk is 4.8 GiB free.
   - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-04T08:51:12Z [manual] LaCie disk6s1 was visible to diskutil but unmounted after disconnect; diskutil mount readOnly hung and Disk Utility showed no external volume. The separate Hearth build VM cannot run until the volume is recovered; the prior regression build failed with a read-only filesystem.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-04T08:58:36Z [manual] A new Lima VZ VM using Ubuntu 26.04 repeatedly logged vsock forwarder accept failures (bad file descriptor, then operation not supported on socket) when SSH became available. Stopping the task-owned VM ended the loop; regression tests did not start.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-04T09:24:22Z [manual] After LaCie remounted and its nested APFS volume passed fsck_apfs -n, a sparse copy to that volume stalled at pwrite after roughly 267 MiB. The copy was interrupted; the stopped internal build VM disk was unchanged and was restarted.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

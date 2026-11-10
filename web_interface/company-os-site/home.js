@@ -25,10 +25,17 @@
     var inView = false;
     var raf = 0;
 
-    // Portrait phones and tablets get the portrait cut (chosen by <source media>, no reload); match its poster.
-    if (window.matchMedia("(max-width: 900px) and (orientation: portrait)").matches && video.dataset.posterPortrait) {
-      video.poster = video.dataset.posterPortrait;
-    }
+    // Some mobile browsers ignore media on video sources. Select the matching cut explicitly.
+    var portrait = window.matchMedia("(max-width: 900px) and (orientation: portrait)");
+    var sources = video.querySelectorAll("source");
+    var landscapePoster = video.poster;
+    var selectCut = function () {
+      var source = sources[portrait.matches ? 0 : 1];
+      if (!source) return;
+      video.poster = portrait.matches ? video.dataset.posterPortrait : landscapePoster;
+      video.src = source.src;
+    };
+    selectCut();
     if (reduceMotion) { video.removeAttribute("autoplay"); video.pause(); }
 
     var syncTabs = function () {
@@ -60,6 +67,16 @@
       }
       setUi();
     };
+    var onCutChange = function () {
+      var time = video.currentTime;
+      selectCut();
+      video.addEventListener("loadedmetadata", function restoreTime() {
+        video.currentTime = Math.min(time, video.duration || time);
+        update();
+      }, { once: true });
+    };
+    if (portrait.addEventListener) portrait.addEventListener("change", onCutChange);
+    else if (portrait.addListener) portrait.addListener(onCutChange);
     video.addEventListener("seeked", syncTabs);
     video.addEventListener("loadedmetadata", syncTabs);
     tabs.forEach(function (tab, i) {

@@ -1,11 +1,10 @@
-import importlib.util
 import hashlib
+import importlib.util
 import json
 import stat
 import tempfile
 import unittest
 from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "ai_conversation_corpus.py"
@@ -31,11 +30,9 @@ class ConversationCorpusTests(unittest.TestCase):
         value = self.module.redact_value(
             {
                 "authorization": "Bearer abcdefghijklmnopqrstuvwxyz",
-                "note": "key {} at /Users/example/work".format(fake_openai_key),
+                "note": f"key {fake_openai_key} at /Users/example/work",
                 "compound": (
-                    "api_key=prefix-{}-suffix Bearer {}".format(
-                        fake_openai_key, fake_openai_key
-                    )
+                    f"api_key=prefix-{fake_openai_key}-suffix Bearer {fake_openai_key}"
                 ),
                 "token_count": 42,
             },
@@ -271,6 +268,67 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertEqual(records[0]["events"][1]["metadata"]["tool_name"], "shell")
         self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
         self.assertTrue(records[0]["provenance"]["source_stable_at_read"])
+
+    def test_omp_preserves_authorship_tools_and_redacted_stable_session_identity(self):
+        rows = [
+            {"type": "title", "title": "A project session"},
+            {"type": "session", "id": "session-one", "timestamp": "2026-01-01T00:00:00Z", "cwd": "/private/project"},
+            {"type": "message", "id": "owner-turn", "parentId": None, "timestamp": "2026-01-01T00:00:01Z",
+             "message": {"role": "user", "attribution": "user", "content": [{"type": "text", "text": "I prefer plain answers."}]}},
+            {"type": "message", "id": "agent-turn", "parentId": "owner-turn",
+             "message": {"role": "user", "attribution": "agent", "content": "I prefer generated worker instructions."}},
+            {"type": "message", "id": "synthetic-turn",
+             "message": {"role": "user", "synthetic": True, "content": "Injected context"}},
+            {"type": "message", "id": "assistant-turn", "parentId": "agent-turn",
+             "message": {"role": "assistant", "model": "fixture-model", "content": [
+                 {"type": "thinking", "thinking": "Consider the task"},
+                 {"type": "toolCall", "id": "call-one", "name": "bash", "arguments": {"command": "pwd", "api_key": "fixture-secret-value"}},
+                 {"type": "text", "text": "Finished"}]}},
+            {"type": "message", "id": "tool-turn", "message": {
+                "role": "toolResult", "toolCallId": "call-one", "toolName": "bash", "isError": False,
+                "content": [{"type": "text", "text": "safe output"}, {"type": "image", "data": "private-image-bytes", "mimeType": "image/png"}]}},
+            {"type": "compaction", "id": "summary", "summary": "Summarized harness context"},
+            {"type": "custom_message", "id": "notification", "attribution": "agent", "content": "Worker completed"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "first.jsonl"
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            copy = path.with_name("renamed.jsonl")
+            copy.write_bytes(path.read_bytes())
+            record = list(self.module.normalize_source("omp", path, self.module.RedactionReport()))[0]
+            renamed = list(self.module.normalize_source("omp", copy, self.module.RedactionReport()))[0]
+            expected_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+
+        self.assertEqual(record["conversation_id"], renamed["conversation_id"])
+        self.assertEqual(record["source"], "omp")
+        self.assertEqual(record["title"], "A project session")
+        events = record["events"]
+        self.assertEqual([event["role"] for event in events], [
+            "user", "agent", "harness", "assistant", "assistant", "assistant", "tool", "tool", "harness", "agent",
+        ])
+        self.assertEqual([event["kind"] for event in events[3:7]], ["reasoning", "tool_call", "message", "tool_result"])
+        self.assertEqual(events[4]["metadata"]["call_id"], events[6]["metadata"]["call_id"])
+        self.assertEqual(events[4]["content"]["api_key"], "[redacted]")
+        self.assertNotIn("fixture-secret-value", json.dumps(record))
+        self.assertNotIn("private-image-bytes", json.dumps(record))
+        self.assertEqual(events[7]["kind"], "attachment")
+        self.assertEqual(events[7]["metadata"]["media_type"], "image/png")
+        self.assertEqual(record["provenance"]["input_sha256"], expected_sha256)
+        self.assertTrue(record["provenance"]["source_stable_at_read"])
+        self.assertTrue(all(event["trust"] == "untrusted_corpus" for event in events))
+
+    def test_omp_worker_fallback_transcripts_do_not_claim_owner_authorship(self):
+        rows = [
+            {"recordType": "message", "role": "user", "sourceEventType": "initial_prompt", "message": {"role": "user", "content": "Review the changes"}},
+            {"recordType": "stderr", "text": "Worker process failed"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "worker_transcript.jsonl"
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            records = list(self.module.normalize_source("omp", path, self.module.RedactionReport()))
+        self.assertEqual(len(records), 1)
+        self.assertEqual([event["role"] for event in records[0]["events"]], ["agent", "tool"])
+        self.assertEqual([event["content"] for event in records[0]["events"]], ["Review the changes", "Worker process failed"])
 
     def test_atomic_writer_uses_private_permissions_and_verifier_is_clean(self):
         record = {

@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset HSM_CARGO_ENGINE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hsm-cargo-reliable.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
+# These commands use a fake Cargo; they must not occupy the real build queue.
+export HSM_BUILD_QUEUE_DIR="${TMP_DIR}/build-queue"
 
 cat >"${TMP_DIR}/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -12,6 +15,7 @@ if [[ -n "${FAKE_CARGO_CALLS:-}" ]]; then
     "$*" "${CARGO_BUILD_JOBS-<unset>}" "${CARGO_INCREMENTAL-<unset>}" \
     "${CARGO_PROFILE_TEST_DEBUG-<unset>}" "${CARGO_PROFILE_DEV_DEBUG-<unset>}" >> "$FAKE_CARGO_CALLS"
 fi
+[[ "${1:-}" != ra-jit ]] || shift
 if [[ "${1:-}" == "test" ]]; then
   [[ -z "${FAKE_CARGO_SLEEP:-}" ]] || sleep "${FAKE_CARGO_SLEEP}"
   printf '%b' "${FAKE_LIBTEST_STDOUT:-}"
@@ -159,3 +163,46 @@ grep -q '^CARGO_BUILD_JOBS=1$' "${TMP_DIR}/cargo-calls"
 version_output="$(FAKE_DF_FREE_KIB=invalid HSM_CARGO_MIN_FREE_KIB=invalid run_wrapper env -u CODEX_SANDBOX)"
 [[ "$version_output" == "$terminal_output" ]] || { echo "--version unexpectedly used compilation policy" >&2; exit 1; }
 printf 'cargo-reliable sandbox and compilation disk contracts passed\n'
+
+# The dev loop must actually route through the explicit JIT command, enable
+# test splicing, and preserve the same disk/empty-selection/failure boundaries.
+dev_wrapper() {
+  env PATH="${TMP_DIR}:${PATH}" HSM_CARGO_TARGET_DIR="${TMP_DIR}/target" \
+    HSM_CARGO_ENGINE=ra-jit FAKE_CARGO_CALLS="${TMP_DIR}/cargo-calls" "$@" \
+    bash "${ROOT}/scripts/cargo-reliable.sh" test -p hsm-core --lib some_filter
+}
+rm -f "${TMP_DIR}/cargo-calls"
+dev_wrapper env FAKE_LIBTEST_STDOUT="$ran" >"${TMP_DIR}/out" 2>&1
+grep -q '^args=ra-jit test -p hsm-core --lib some_filter$' "${TMP_DIR}/cargo-calls"
+grep -q '^CARGO_INCREMENTAL=1$' "${TMP_DIR}/cargo-calls"
+grep -q '^CARGO_BUILD_JOBS=1$' "${TMP_DIR}/cargo-calls"
+for setting in CARGO_PROFILE_TEST_DEBUG CARGO_PROFILE_DEV_DEBUG; do
+  grep -q "^${setting}=0$" "${TMP_DIR}/cargo-calls"
+done
+for fixture in empty failure disk; do
+  status=0
+  case "$fixture" in
+    empty) dev_wrapper env FAKE_LIBTEST_STDOUT="$empty" >"${TMP_DIR}/out" 2>&1 || status=$?; want=66 ;;
+    failure) dev_wrapper env FAKE_LIBTEST_STDOUT="$ran" FAKE_CARGO_STATUS=101 >"${TMP_DIR}/out" 2>&1 || status=$?; want=101 ;;
+    disk)
+      rm -f "${TMP_DIR}/cargo-calls"
+      dev_wrapper env FAKE_DF_FREE_KIB=1000 >"${TMP_DIR}/out" 2>&1 || status=$?
+      want=75
+      [[ ! -e "${TMP_DIR}/cargo-calls" ]] || { echo 'JIT spawned below disk floor' >&2; exit 1; } ;;
+  esac
+  [[ "$status" == "$want" ]] || { cat "${TMP_DIR}/out" >&2; echo "dev $fixture: wanted $want, got $status" >&2; exit 1; }
+done
+for selection in missing root workspace multiple; do
+  case "$selection" in
+    missing) selection_args=() ;;
+    root) selection_args=(-p hyper-stigmergy) ;;
+    workspace) selection_args=(-p hsm-core --workspace) ;;
+    multiple) selection_args=(-p hyper-stigmergy -p hsm-core) ;;
+  esac
+  status=0
+  env PATH="${TMP_DIR}:${PATH}" HSM_CARGO_ENGINE=ra-jit \
+    bash "${ROOT}/scripts/cargo-reliable.sh" test ${selection_args[@]+"${selection_args[@]}"} \
+    >"${TMP_DIR}/out" 2>&1 || status=$?
+  [[ "$status" == 64 ]] || { cat "${TMP_DIR}/out" >&2; echo "dev $selection: wanted 64, got $status" >&2; exit 1; }
+done
+printf 'cargo-reliable focused ra-jit loop passed\n'

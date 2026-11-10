@@ -250,7 +250,7 @@ body.hm {
   background: #0d0d10 var(--poster) center / cover no-repeat;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 40px 120px rgba(0, 0, 0, 0.55);
 }
-.hm-frame-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.hm-frame-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 /* Landscape cut (16:10): never taller than the screen leaves room for, so the whole film is visible. */
 .hm-frame, .hm-demo-tabs { max-width: calc((100svh - 150px) * 1.6); margin-inline: auto; }
 @media (max-height: 520px) { .hm-frame, .hm-demo-tabs { max-width: calc((100svh - 100px) * 1.6); } .hm-demo-tabs { margin-top: 10px; } }
