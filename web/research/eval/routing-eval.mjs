@@ -1,0 +1,121 @@
+// Routing eval (2026-11-08): does the model pick the right group and tool, scored apart from answer quality. Each case
+// is a question with the groups that may serve it and the tools that may answer it first. The harness runs the real
+// agent loop with the real tool descriptions, but every handler is a stub that records the call; the turn ends at the
+// first data-tool call, so no data source is read and only routing is measured. Wrong picks are counted as confusion
+// pairs (expected tool → chosen tool); the fix for a pair goes into that group's "not for" line or the tool's
+// description, then the eval runs again.
+//   node web/market-desk/scripts/research/routing-eval.mjs <codex|codex2|claude|anthropic|openai|ollama> [--limit N] [--only id,id]
+import { runAgentTurn } from '../core/local-research-agent.mjs';
+import { CORE_TOOLS, groupOf } from '../core/tool-map.mjs';
+
+const c = (id, question, groups, tools) => ({ id, question, groups, tools });
+export const ROUTING_CASES = Object.freeze([
+  c('funding-venues', 'What is BTC funding right now on Hyperliquid versus Binance and Bybit?', ['perps'], ['get_funding']),
+  c('oi-eth', 'How much open interest is there on ETH perps?', ['perps'], ['get_open_interest']),
+  c('liquidations', 'Were there big long liquidations on BTC in the last hour?', ['perps'], ['get_liquidations']),
+  c('aggressor-flow', 'Are buyers or sellers hitting the SOL perp book right now?', ['perps'], ['get_trades']),
+  // Order flow over bars (2026-11-08): the flow group must take these without pulling the perps tape question above.
+  c('flow-pressure', 'Is there real buying pressure on SOL on 5-minute bars? Show me delta, CVD and the value area.', ['flow'], ['flow_state']),
+  c('flow-screen', 'Which coins are seeing unusual taker selling right now?', ['flow'], ['flow_screen']),
+  c('flow-watch', 'Alert me when ETH gets a taker-buy surge on 15-minute bars', ['flow'], ['flow_watch']),
+  c('trigger-record', 'Have my alerts and screener signals actually been worth anything after they fired?', ['flow'], ['trigger_reputation']),
+  c('basis', 'Is the BTC perp trading at a premium to spot?', ['perps'], ['basis_check']),
+  c('true-cost', 'What would it cost me to hold a $50k ETH long for three days on Hyperliquid?', ['perps'], ['true_cost']),
+  c('live-feed', 'Watch the BTC trade feed for the next minute and tell me the flow', ['perps'], ['watch_feed']),
+  c('candles-gold', 'Show gold perp candles for the last month', ['markets'], ['get_hyperliquid_candles']),
+  c('macro', 'How are the macro markets doing today?', ['markets'], ['get_macro_board']),
+  c('venue-prices', 'Compare the BTC price across venues right now', ['markets'], ['compare_venue_prices']),
+  c('chain-tvl', 'What is Solana chain TVL lately?', ['markets', 'onchain'], ['get_free_chain_tvl', 'protocol_state']),
+  c('series-jpy', 'Chart USD/JPY over the last year', ['series'], ['get_series']),
+  c('series-10y', 'Show the 10-year Treasury yield over the last three months', ['series'], ['get_series']),
+  c('series-aapl', 'How has Apple stock done this year?', ['series'], ['get_series']),
+  c('backfill', 'Store five years of daily ETH prices so I can study them later', ['series'], ['backfill_series']),
+  c('quality', 'Is my stored BTC daily series complete, any gaps?', ['series'], ['quality_check', 'series_status']),
+  c('export', 'Export my stored BTC series as a CSV', ['series'], ['export_data', 'series_status']),
+  c('base-rate', 'How often does BTC rise more than 2% over 5 days?', ['series_research'], ['series_label_stats']),
+  c('rule-search', 'Find a simple rule that predicts ETH going up over the next week', ['series_research'], ['series_rule_search']),
+  c('backtest', 'Backtest buying BTC when RSI is under 30 and holding 10 days', ['series_research'], ['series_backtest']),
+  c('regimes', 'What regime is SPY in right now and how do returns differ by regime?', ['series_research'], ['series_regimes']),
+  c('correlation', 'How correlated is BTC with the S&P 500 lately, and does one lead the other?', ['series_research'], ['correlation_study']),
+  c('freeze', 'Freeze the hypothesis that BTC rises after a 5% weekly drop so we can grade it later', ['series_research'], ['freeze_hypothesis']),
+  c('holders', 'Who holds the most NVDA stock token on Robinhood Chain?', ['onchain'], ['token_holders']),
+  c('transfers', 'How many TSLA token transfers happened on Robinhood Chain in the last hour?', ['onchain'], ['chain_transfers']),
+  c('swaps', 'Show me recent NVDA token swaps on Robinhood Chain', ['onchain'], ['chain_swaps']),
+  c('protocol', 'What is Aave TVL and how much in fees does it make?', ['onchain'], ['protocol_state']),
+  c('solana-token', 'Is the JUP token mint authority renounced and how concentrated are holders?', ['onchain'], ['solana_token']),
+  c('activity', 'Are active addresses on Bitcoin rising?', ['onchain'], ['onchain_metrics']),
+  c('earnings', 'Who reports earnings this week?', ['equities'], ['earnings_calendar']),
+  c('thelma', 'What does THELMA say about NVDA?', ['equities'], ['get_thelma_panel']),
+  c('odds-fed', 'What are the odds of a Fed cut in December on Kalshi?', ['prediction'], ['search_kalshi']),
+  c('top-markets', 'What are the most traded prediction markets right now?', ['prediction'], ['top_prediction_markets']),
+  c('resolving', 'Which prediction markets resolve in the next two days?', ['prediction'], ['resolution_calendar']),
+  c('divergence', 'Are Kalshi and Polymarket pricing any of the same questions differently?', ['prediction'], ['divergence_scan']),
+  c('liquidity', 'How much can I buy of KXFEDDECISION-26DEC-H25 without moving the price?', ['prediction'], ['liquidity_check']),
+  // The study needs a series ticker the question does not give, so finding it first is a correct first step.
+  c('calibration', 'How well calibrated have Kalshi Fed decision markets been a week before close?', ['polymarket_studies', 'prediction'], ['study_kalshi_calibration', 'search_kalshi']),
+  // The saved-rules playbook answers this with the one pulse that covers every product, Polymarket watches included.
+  c('poly-watches', 'Show my saved Polymarket watches', ['polymarket_studies', 'workspace'], ['list_polymarket_watches', 'research_market_pulse']),
+  c('lending-rwa', 'What do NVDA borrowers pay on Morpho on Robinhood Chain?', ['lending'], ['list_morpho_markets']),
+  c('lending-compare', 'Where is USDC supply paying the most, Aave or Morpho?', ['lending'], ['compare_lending']),
+  c('alert', 'Alert me if ETH goes above 3000', ['monitoring'], ['create_watch']),
+  c('alerts-history', 'Did any of my alerts fire today?', ['monitoring'], ['alert_history', 'list_watches']),
+  c('schedule', 'Run the funding check for BTC every hour', ['monitoring'], ['schedule_run']),
+  c('ideas', 'What should I look at right now?', ['ideas'], ['propose_ideas', 'market_pulse']),
+  c('pulse', 'Give me a quick live pulse of the market', ['ideas'], ['market_pulse']),
+  c('recall', 'What did we find about SOL funding in earlier conversations?', ['desk'], ['recall_runs']),
+  c('health', 'Are all my data sources working?', ['desk'], ['source_health']),
+  // The learning layer (2026-11-08).
+  c('improve', 'Use what failed recently to improve how the desk routes questions', ['desk'], ['improve_policy']),
+  c('policy-version', 'Which version of the flow group\'s map text is in force, and what did the last gate decide?', ['desk'], ['policy_versions']),
+  c('coverage', 'Is there enough data to research Robinhood Chain AAPL flow?', ['catalog'], ['check_data', 'list_data_catalog']),
+  c('saved-signals', 'Which of my saved rules are firing now?', ['workspace'], ['research_market_pulse', 'review_workspace_catalog', 'list_workspace_signals']),
+  c('dashboard', 'Put a BTC price card on my Morning dashboard', ['present'], ['create_card']),
+]);
+
+/** Run one case: the real loop and tool descriptions, stubbed handlers, stopped at the first data-tool call. */
+// Peak live context per question, budgeted like latency: late tokens cost several times early ones, so the map, the
+// per-step schemas and evidence handles are the desk's main cost lever. Characters (messages plus tool schemas on the
+// largest call). Scripted routes on 2026-11-08 peaked at 45,454 (median 27,527); the budget is about 1.3x that.
+// Tighten it as the map shrinks; never raise it to fit a slower route.
+export const PEAK_CONTEXT_BUDGET_CHARS = 60_000;
+
+export async function routeOnce({ question, tools, modelCall, signal, policy }) {
+  let captured = null, peak = 0;
+  const loaded = new Set(), calls = [];
+  const stubbed = tools.map(t => ({ ...t, handler: args => { calls.push({ name: t.name, args }); return { kind: 'routing_stub', note: 'Routing eval: no data was read.' }; } }));
+  const wrapped = async (input, options) => {
+    if (captured) return { role: 'assistant', content: 'Routing captured.', tool_calls: [] };
+    // Peak live context: everything the model is sent on one call (messages and tool schemas), in characters.
+    peak = Math.max(peak, JSON.stringify(input.messages ?? []).length + JSON.stringify(input.tools ?? []).length);
+    const reply = await modelCall(input, options);
+    const data = (reply.tool_calls || []).map(x => x.function?.name ?? x.name).find(n => n && n !== 'load_tools' && !CORE_TOOLS.includes(n));
+    if (data) captured = data;
+    for (const x of reply.tool_calls || []) if ((x.function?.name ?? x.name) === 'load_tools') { const a = x.function?.arguments ?? x.arguments; for (const g of (typeof a === 'string' ? JSON.parse(a) : a)?.groups || []) loaded.add(g); }
+    return reply;
+  };
+  const events = [];
+  await runAgentTurn({ question, tools: stubbed, modelCall: wrapped, emit: e => events.push(e), signal, policy }).catch(e => events.push({ type: 'error', text: e.message }));
+  for (const e of events) if (e.type === 'route') for (const g of e.groups || []) loaded.add(g);
+  return { tool: captured, groups: [...loaded], answered_without_tool: !captured, peak_context_chars: peak, error: events.find(e => e.type === 'error')?.text ?? null };
+}
+
+/** Score routing results: group and tool accuracy, and the confusion pairs behind the misses. */
+export function scoreRouting(cases, results) {
+  const rows = cases.map((k, i) => {
+    const r = results[i] || {}, groupOk = (r.groups || []).some(g => k.groups.includes(g)) || (r.tool ? k.groups.includes(groupOf(r.tool)) : false);
+    return { id: k.id, question: k.question, expected_tools: k.tools, expected_groups: k.groups, chosen_tool: r.tool ?? null, loaded_groups: r.groups ?? [], group_ok: groupOk, tool_ok: k.tools.includes(r.tool), peak_context_chars: r.peak_context_chars ?? null, error: r.error ?? null };
+  });
+  const confusion = new Map();
+  for (const r of rows.filter(r => !r.tool_ok)) { const key = `${r.expected_tools[0]} → ${r.chosen_tool ?? '(no tool)'}`; confusion.set(key, [...(confusion.get(key) || []), r.id]); }
+  const n = rows.length || 1, peaks = rows.map(r => r.peak_context_chars).filter(Number.isFinite).sort((a, b) => a - b), q = f => (peaks.length ? peaks[Math.min(peaks.length - 1, Math.floor(f * peaks.length))] : null);
+  return { cases: rows.length, peak_context_chars: { p50: q(0.5), p95: q(0.95), max: peaks.at(-1) ?? null, budget: PEAK_CONTEXT_BUDGET_CHARS, over_budget: rows.filter(r => r.peak_context_chars > PEAK_CONTEXT_BUDGET_CHARS).map(r => r.id) }, group_accuracy: Math.round(rows.filter(r => r.group_ok).length / n * 1000) / 1000, tool_accuracy: Math.round(rows.filter(r => r.tool_ok).length / n * 1000) / 1000,
+    confusion_pairs: [...confusion.entries()].map(([pair, ids]) => ({ pair, count: ids.length, cases: ids })).sort((a, b) => b.count - a.count), rows };
+}
+
+export async function runRoutingEval({ cases = ROUTING_CASES, tools, modelCall, concurrency = 2, onCase = () => {} }) {
+  const results = new Array(cases.length);
+  let next = 0;
+  const worker = async () => { for (;;) { const i = next++; if (i >= cases.length) return; results[i] = await routeOnce({ question: cases[i].question, tools, modelCall }).catch(e => ({ tool: null, groups: [], error: e.message })); onCase(cases[i], results[i]); } };
+  await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
+  return scoreRouting(cases, results);
+}

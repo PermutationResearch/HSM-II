@@ -1,0 +1,45 @@
+// Evidence store (2026-11-08): every tool result the research agent receives is kept by a content handle
+// (ev_ + 16 hex of its SHA-256) in <home>/evidence.sqlite, so a digest shown to the model can be zoomed later, a
+// run_code receipt points at the exact inner result, and a handoff packet carries handles instead of prose. Rows are
+// immutable; identical results share one row.
+import { chmodSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { digest, zoom } from './output-shape.mjs';
+
+const HANDLE = /^ev_[0-9a-f]{16}$/;
+
+export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8_000_000 }) {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const path = join(home, 'evidence.sqlite'), db = new DatabaseSync(path);
+  chmodSync(path, 0o600);
+  db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, tool TEXT NOT NULL, args TEXT NOT NULL, body TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, thread_id TEXT);
+    CREATE TRIGGER IF NOT EXISTS evidence_frozen BEFORE UPDATE ON evidence BEGIN SELECT RAISE(ABORT, 'evidence is immutable'); END;`);
+  const insert = db.prepare('INSERT OR IGNORE INTO evidence (id, tool, args, body, bytes, created_at, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?)');
+
+  /** Keep one result; returns its handle (the same handle for the same tool, arguments and result). */
+  function put({ tool, args = {}, payload, threadId = null }) {
+    const body = JSON.stringify(payload ?? null);
+    if (body.length > maxBytes) return null;
+    const id = `ev_${createHash('sha256').update(`${tool}\n${JSON.stringify(args)}\n${body}`).digest('hex').slice(0, 16)}`;
+    insert.run(id, String(tool), JSON.stringify(args ?? {}), body, body.length, now(), threadId);
+    return id;
+  }
+  function get(id) {
+    if (!HANDLE.test(String(id))) throw new Error('evidence_id looks like ev_ followed by 16 hex characters');
+    const row = db.prepare('SELECT * FROM evidence WHERE id=?').get(id);
+    if (!row) throw new Error(`No evidence ${id} on this desk`);
+    return { id: row.id, tool: row.tool, args: JSON.parse(row.args), payload: JSON.parse(row.body), bytes: row.bytes, created_at: Math.floor(row.created_at / 1000), thread_id: row.thread_id };
+  }
+  /** A short description of a handle for packets and receipts. */
+  function describe(id) { const e = get(id); return { id, tool: e.tool, args: e.args, kind: e.payload?.kind ?? e.payload?.schema ?? null, bytes: e.bytes, created_at: e.created_at }; }
+
+  const tools = () => [{ name: 'zoom_evidence', description: 'Read part of an earlier tool result by its evidence_id (from a digest, a run_code receipt or a handoff packet): give a path such as rows, events.0.markets or summary.last, and offset/limit to page through a list. Use instead of calling the tool again.',
+    inputSchema: { type: 'object', properties: { evidence_id: { type: 'string', pattern: '^ev_[0-9a-f]{16}$' }, path: { type: 'string', maxLength: 200 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 } }, required: ['evidence_id'], additionalProperties: false },
+    annotations: { readOnlyHint: true }, handler: ({ evidence_id, path = '', offset, limit }) => { const e = get(evidence_id); return { kind: 'evidence_zoom', evidence_id, tool: e.tool, args: e.args, ...zoom(e.payload, { path, offset, limit }) }; } }];
+  /** Handles kept in one conversation, newest first (for handoff receipts). */
+  const list = ({ threadId, limit = 40 } = {}) => db.prepare('SELECT id, tool, args, bytes, created_at FROM evidence WHERE thread_id IS ? ORDER BY created_at DESC LIMIT ?').all(threadId ?? null, Math.min(Math.max(limit, 1), 200))
+    .map(r => ({ id: r.id, tool: r.tool, args: JSON.parse(r.args), bytes: r.bytes, created_at: Math.floor(r.created_at / 1000) }));
+  return { put, get, describe, list, digestOf: id => digest(get(id).payload), tools, close: () => db.close() };
+}
