@@ -152,7 +152,13 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   the git commit and a dirty flag, so a figure is reproducible whether or not the code was committed. The routing eval
   records provider-reported tokens per case (input, cached, cache-write, output) and input tokens per correctly routed
   case; `--repeat N` runs the whole suite N times and reports the spread. Compare arms on the full suite with at least
-  three repeats each; never on reruns of a few cases. Check: `node --test web/research/tests/code-version.test.mjs`.
+  three repeats each; never on reruns of a few cases. A row whose route failed (quota, CLI error) is void, never a miss;
+  each report carries its envelope (models and efforts the provider reported, CLI version, concurrency, case-set and
+  critic hashes), its wall time, the range over repeats and the cases that flipped (`learning/eval-report.mjs`; the
+  scorer in `eval/` stays as written). `--compare a.json[,…] b.json[,…]` refuses arms whose envelopes differ and gives
+  no verdict under 3 runs per arm; a gap inside the arms' own range is within noise. The held-out report refuses a
+  reporting provider equal to the loop's (`RESEARCH_LOOP_PROVIDER`). Checks: `node --test web/research/tests/code-version.test.mjs
+  web/research/tests/eval-report.test.mjs web/research/tests/governance.test.mjs`.
 - **Cross-thread recall is judge-gated, handoffs are packets.** Anything that brings another conversation into context
   passes the recall judge first (`core/recall-judge.mjs`). A context-threshold handoff carries handles, and a stance must
   cite a handle from its own conversation. Checks: `tests/recall-judge.test.mjs`, `tests/handoff.test.mjs`.

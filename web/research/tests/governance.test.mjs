@@ -137,3 +137,13 @@ test('peak live context is measured per route and reported against its budget', 
   const s = scoreRouting([k('a', ['get_funding']), k('b', ['get_funding'])], [{ tool: 'get_funding', peak_context_chars: 30000 }, { tool: 'get_funding', peak_context_chars: 70000 }]);
   assert.deepEqual([s.peak_context_chars.max, s.peak_context_chars.budget, s.peak_context_chars.over_budget], [70000, PEAK_CONTEXT_BUDGET_CHARS, ['b']]);
 });
+
+test('the held-out report refuses to run on the loop\'s own provider', async t => {
+  const { createLearning } = await import('../learning/index.mjs'), { mkdtempSync: mk, rmSync: rm } = await import('node:fs'), { tmpdir: tmp } = await import('node:os'), { join: j } = await import('node:path');
+  const home = mk(j(tmp(), 'gov-')); t.after(() => rm(home, { recursive: true, force: true }));
+  const started = [], jobs = { start: (...a) => { started.push(a); return { id: 'j' }; } };
+  const report = env => createLearning({ home, jobs, env, reporter: 'codex', reportModelCall: async () => ({ content: '' }) }).tools().find(x => x.name === 'run_policy_report');
+  assert.throws(() => report({}).handler({}), /loop's own provider/, 'codex reports on the codex loop');
+  assert.equal(started.length, 0, 'no report job started');
+  assert.equal(report({ RESEARCH_LOOP_PROVIDER: 'claude' }).handler({}).kind, 'job', 'a different loop provider may be reported by codex');
+});

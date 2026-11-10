@@ -2,10 +2,30 @@
 // Routing eval runner (2026-11-08): the research desk's tools as the workspace serves them, a real model, and
 // research/routing-eval.mjs scoring group and tool selection. Writes a report to <home>/evals/.
 //   node scripts/research/routing-eval.mjs <codex|codex2|claude|anthropic|openai|ollama> [--limit N] [--only id,id] [--repeat N]
-// Each report names the code it measured (learning/code-version.mjs) and the provider-reported tokens per case.
-import { mkdirSync, writeFileSync } from 'node:fs';
+//   node scripts/research/routing-eval.mjs --compare a.json[,a2.json…] b.json[,b2.json…]
+// Each report names the code it measured (learning/code-version.mjs), its envelope (models and efforts the provider
+// reported, CLI version, concurrency, case-set and critic hashes) and the provider-reported tokens per case. Rows whose
+// route failed are void, not misses (learning/eval-report.mjs); repeats report their range and the cases that flipped.
+// --compare merges each arm's files and refuses arms whose envelopes differ; the verdict needs 3 runs per arm.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { ROUTING_CASES, runRoutingEval } from '../../../research/eval/routing-eval.mjs';
+import { answeredScore, caseSetSha256, compareArms, summarizeRuns } from '../../../research/learning/eval-report.mjs';
+
+if (process.argv[2] === '--compare') {
+  const arm = list => {
+    const reports = list.split(',').map(f => JSON.parse(readFileSync(f, 'utf8')));
+    const envelopes = new Set(reports.map(r => JSON.stringify(r.envelope ?? null)));
+    if (envelopes.size > 1) throw new Error(`files in one arm have different envelopes: ${list}`);
+    const runs = reports.flatMap(r => r.runs ?? [r]);
+    return { envelope: reports[0].envelope ?? null, code: reports[0].code ?? null, repeats: summarizeRuns(runs) };
+  };
+  const a = arm(process.argv[3]), b = arm(process.argv[4]);
+  if (!a.envelope || !b.envelope) { console.log('not comparable: a report has no envelope (written before 2026-11-10); rerun both arms'); process.exit(2); }
+  console.log(JSON.stringify(compareArms(a, b), null, 1));
+  process.exit(0);
+}
 
 const provider = process.argv[2] || 'codex', limit = Number(process.argv[process.argv.indexOf('--limit') + 1]) || ROUTING_CASES.length;
 const repeat = Math.max(1, Number(process.argv[process.argv.indexOf('--repeat') + 1]) || 1);
@@ -23,20 +43,31 @@ const tools = [...host, venueCompare.tool({ threadId: 'routing-eval', question: 
 const { codexStreamingModelCall, claudeStreamingModelCall } = await import('../../../research/core/streaming-models.mjs'), { createProviders } = await import('../../../research/core/providers.mjs'), { researchHome } = await import('../../../research/core/research-home.mjs');
 const calls = { codex: codexStreamingModelCall, codex2: (i, o) => codexStreamingModelCall(i, { ...o, codexHome: process.env.RESEARCH_CODEX_HOME_2 || join(researchHome(), 'codex-home-2') }), claude: claudeStreamingModelCall, ...createProviders().calls };
 const cases = ROUTING_CASES.filter(k => !only || only.has(k.id)).slice(0, limit);
+// The envelope: what the provider says it ran (model and effort per call), not what was asked for.
+const models = new Set(), efforts = new Set(), CONCURRENCY = 2;
+const modelCall = (input, options = {}) => { efforts.add(options.effort ?? 'default'); return calls[provider](input, { ...options, onUsage: u => { if (u?.model) models.add(u.model); options.onUsage?.(u); } }); };
+const binary = { codex: process.env.RESEARCH_CODEX_BIN || 'codex', codex2: process.env.RESEARCH_CODEX_BIN || 'codex', claude: process.env.RESEARCH_CLAUDE_BIN || 'claude' }[provider];
+const cliVersion = (() => { try { return binary ? execFileSync(binary, ['--version'], { timeout: 10_000, encoding: 'utf8' }).trim() : null; } catch { return null; } })();
 try {
-  const { codeVersion } = await import('../../../research/learning/code-version.mjs'), code = codeVersion(), runs = [];
+  const { codeVersion } = await import('../../../research/learning/code-version.mjs'), { criticFingerprint } = await import('../../../research/learning/critic.mjs'), code = codeVersion(), runs = [];
   for (let run = 1; run <= repeat; run++) {
   if (repeat > 1) console.log(`\nrun ${run} of ${repeat}`);
-  const report = await runRoutingEval({ cases, tools, modelCall: calls[provider], onCase: (k, r) => console.log(`${(k.tools.includes(r.tool) ? 'ok  ' : 'MISS')} ${k.id.padEnd(16)} → ${r.tool ?? '(no tool)'}${r.error ? ` (${r.error.slice(0, 80)})` : ''}`) });
+  const started = Date.now();
+  const report = await runRoutingEval({ cases, tools, modelCall, concurrency: CONCURRENCY, onCase: (k, r) => console.log(`${r.error ? 'VOID' : k.tools.includes(r.tool) ? 'ok  ' : 'MISS'} ${k.id.padEnd(16)} → ${r.tool ?? '(no tool)'}${r.error ? ` (${r.error.slice(0, 80)})` : ''}`) });
+  report.wall_ms = Date.now() - started;
   runs.push(report);
-  console.log(`group accuracy ${report.group_accuracy} · tool accuracy ${report.tool_accuracy} over ${report.cases} cases · input tokens ${report.tokens.input ?? 'n/a'} (cached ${report.tokens.cached ?? 'n/a'}, written ${report.tokens.cache_write ?? 'n/a'}) · ${report.tokens.input_per_correct_tool ?? 'n/a'} per correct`);
+  const scored = answeredScore(report);
+  console.log(`group accuracy ${scored.group_accuracy} · tool accuracy ${scored.tool_accuracy} over ${scored.routed} routed cases (${scored.void} void) · input tokens ${report.tokens.input ?? 'n/a'} (cached ${report.tokens.cached ?? 'n/a'}, written ${report.tokens.cache_write ?? 'n/a'}) · ${scored.input_per_correct_tool ?? 'n/a'} per correct · ${Math.round(report.wall_ms / 1000)} s`);
   }
-  const report = runs.at(-1), spread = k => { const v = runs.map(r => r[k]).filter(Number.isFinite); return v.length ? { values: v, min: Math.min(...v), max: Math.max(...v) } : null; };
+  const report = runs.at(-1), repeats = summarizeRuns(runs);
+  const envelope = { provider, models: [...models].sort(), efforts: [...efforts].sort(), cli_version: cliVersion, concurrency: CONCURRENCY, case_set_sha256: caseSetSha256(cases), cases: cases.length, critic_sha256: criticFingerprint().sha256 };
   const dir = join(researchHome(), 'evals');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, `routing-${provider}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-  writeFileSync(file, JSON.stringify({ provider, at: new Date().toISOString(), code, repeat, summary: { tool_accuracy: spread('tool_accuracy'), group_accuracy: spread('group_accuracy'), input_tokens: { values: runs.map(r => r.tokens.input) }, input_per_correct_tool: { values: runs.map(r => r.tokens.input_per_correct_tool) } }, ...report, runs: repeat > 1 ? runs : undefined }, null, 1), { mode: 0o600 });
-  console.log(`\ngroup accuracy ${report.group_accuracy} · tool accuracy ${report.tool_accuracy} over ${report.cases} cases`);
+  writeFileSync(file, JSON.stringify({ provider, at: new Date().toISOString(), code, envelope, repeat, repeats, answered: answeredScore(report), ...report, runs: repeat > 1 ? runs : undefined }, null, 1), { mode: 0o600 });
+  const scored = answeredScore(report);
+  console.log(`\ngroup accuracy ${scored.group_accuracy} · tool accuracy ${scored.tool_accuracy} over ${scored.routed} routed cases (${scored.void} void)`);
+  if (repeat > 1) console.log(`range over ${repeat} runs: tool accuracy ${repeats.tool_accuracy.min}–${repeats.tool_accuracy.max} · flipped: ${repeats.flipped.map(f => `${f.id} ${f.passed}/${f.of}`).join(', ') || 'none'}`);
   for (const p of report.confusion_pairs) console.log(`  ${p.count}× ${p.pair}  (${p.cases.join(', ')})`);
   console.log(`report: ${file}`);
 } finally { desk.close(); cards.close(); rmSync(scratch, { recursive: true, force: true }); }
