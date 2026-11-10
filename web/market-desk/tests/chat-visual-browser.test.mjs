@@ -8,7 +8,7 @@ let leaks=0;
 const server=createServer(async(req,res)=>{
  if(req.url==='/leak'){leaks++;res.end('no');return;}
  if(req.url==='/chat.js'){res.setHeader('Content-Type','text/javascript');res.end(js);return;}
- if(req.url==='/ask'){for await(const _ of req){}res.writeHead(200,{'Content-Type':'application/x-ndjson'});res.end(JSON.stringify({type:'html_render',data:{title:'Evidence chart',html:'<h2>Observed result</h2><p>Source: fixture</p><button id="toggle">Show detail</button><p id="detail" hidden>Interactive detail</p><script>document.querySelector("#toggle").onclick=()=>document.querySelector("#detail").hidden=false;fetch("/leak").catch(()=>{})</script><img src="/leak" onerror="fetch(\"/leak\")"><a href="https://invalid.example">External</a>',note:'Verify source'}})+'\n'+JSON.stringify({type:'answer',text:'**Evidence**\n\n- Source is available'})+'\n'+JSON.stringify({type:'done'})+'\n');return;}
+ if(req.url==='/ask'){for await(const _ of req){}res.writeHead(200,{'Content-Type':'application/x-ndjson'});res.end(JSON.stringify({type:'html_render',data:{title:'Evidence chart',html:'<h2>Observed result</h2><p>Source: fixture</p><button id="toggle">Show detail</button><p id="detail" hidden>Interactive detail</p><script>document.querySelector("#toggle").onclick=()=>document.querySelector("#detail").hidden=false;fetch("/leak").catch(()=>{})</script><img src="/leak" onerror="fetch(\"/leak\")"><a href="https://invalid.example">External</a>',note:'Verify source'}})+'\n'+JSON.stringify({type:'answer',text:'**Evidence**\n\n- Source is available\n\n1. First step\n2. Second step'})+'\n'+JSON.stringify({type:'done'})+'\n');return;}
  res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"});res.end(html);
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
@@ -51,7 +51,8 @@ try{
  assert.equal(leaks,0,'the visual does not contact the host');
  assert.equal(await page.getByRole('button',{name:'Expand visual'}).count(),1,'visual has an expand control');
  assert.equal(await page.locator('.answer strong').innerText(),'Evidence','assistant reply formats bold text');
- assert.equal(await page.locator('.answer li').innerText(),'Source is available','assistant reply formats lists');
+ assert.equal(await page.locator('.answer ul li').innerText(),'Source is available','assistant reply formats lists');
+ assert.deepEqual(await page.locator('.answer ol li').allInnerTexts(),['First step','Second step'],'a numbered list renders as an ordered list, not one paragraph');
  await page.getByRole('button',{name:'Zoom in visual'}).click({timeout:3000});
  assert.equal(await page.locator('iframe[title="Evidence chart"]').evaluate(f=>f.style.zoom),'1.1','visual zooms on request');
  await page.getByRole('button',{name:'Switch to light theme'}).click();
