@@ -12,19 +12,21 @@
 // What the tokens mean: input_tokens is the whole request as the provider counted it; cached_input_tokens the part it
 // read from cache; uncached_input_tokens the rest, which for Claude includes cache_write_input_tokens. Anything the
 // provider did not report is null: a missing cache count is never read as zero.
+// A caller may pass `labels` (the turn budget does, turn-budget.mjs): they are kept on the record, never sent to the
+// provider, and never replace a measured field.
 const count = v => (Number.isFinite(v) ? v : null);
 
 /** Wrap a model call `(input, options) => reply`; `record` gets one object per call, whether it succeeded or failed. */
 export function meterModelCall(call, { record = () => {}, provider = () => null, now = () => performance.now() } = {}) {
   return async (input, options = {}) => {
-    const { kind = null, tag = null, ...rest } = options;
+    const { kind = null, tag = null, labels = null, ...rest } = options;
     const started = now(), from = provider();
     let first = null, usage = null;
     const finish = error => {
       const ms = Math.round(now() - started), ttft = first === null ? null : Math.round(first - started), to = usage?.provider ?? provider() ?? from;
       const input_tokens = count(usage?.input_tokens), cached = count(usage?.cached_input_tokens);
       try {
-        record({ type: 'model_call', kind, tag, effort: rest.effort ?? null, provider: to, ...(from && to !== from ? { switched_from: from } : {}), model: usage?.model ?? null,
+        record({ ...labels, type: 'model_call', kind, tag, effort: rest.effort ?? null, provider: to, ...(from && to !== from ? { switched_from: from } : {}), model: usage?.model ?? null,
           ms, ttft_ms: ttft, decode_ms: ttft === null ? null : ms - ttft, api_ms: count(usage?.api_ms),
           input_tokens, cached_input_tokens: cached, uncached_input_tokens: input_tokens === null || cached === null ? null : Math.max(0, input_tokens - cached),
           cache_write_input_tokens: count(usage?.cache_write_input_tokens), output_tokens: count(usage?.output_tokens),

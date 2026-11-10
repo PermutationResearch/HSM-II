@@ -76,6 +76,16 @@ test('a record sink that throws never fails the turn\'s call', async () => {
   assert.deepEqual(await metered({ messages: [] }), { content: 'fine', tool_calls: [] });
 });
 
+test('labels a caller adds are kept on the record, never sent to the provider, and never replace a measurement', async () => {
+  const records = [];
+  let sent = null;
+  const metered = meterModelCall(async (input, options) => { sent = options; return { content: '', tool_calls: [] }; }, { record: r => records.push(r), provider: () => 'claude', now: () => 5 });
+  await metered({ messages: [] }, { labels: { budget_ms: 60000, budget_spent_ms: 80000, ms: 999, provider: 'someone-else' } });
+  assert.ok(!('labels' in sent), 'labels stay with the meter');
+  assert.equal(records[0].budget_ms, 60000); assert.equal(records[0].budget_spent_ms, 80000);
+  assert.equal(records[0].ms, 0, 'a label cannot overwrite the measured time'); assert.equal(records[0].provider, 'claude');
+});
+
 test('the trace keeps each call and names the step or the repair it belonged to', t => {
   const traces = createTurnTraces({ home: store(t) });
   t.after(() => traces.close?.());

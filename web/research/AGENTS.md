@@ -97,6 +97,13 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   A count the provider did not report is null, never zero. The records never reach the client. Not recorded: the
   reflection and handoff calls, which run after the trace closes. Checks: `node --test web/research/tests/model-calls.test.mjs`
   and `node web/market-desk/tests/research-model-calls-integration.test.mjs`.
+- **A turn has a time budget** (latency plan item 4, 2026-11-09). Once `RESEARCH_TURN_BUDGET_MS` (default 60 s, 0 is
+  off) is spent and the turn holds at least one tool result, the next step that would pick tools is offered none and
+  told to answer from what is gathered (`latency/turn-budget.mjs`). The person sees a step line with how long ago the
+  results were read, and the forced call's record carries `budget_ms` and `budget_spent_ms`. The budget bounds
+  gathering, not the turn: the answer step and its claim check still run. Calls that offer no tools (gate, recall,
+  repair) are never changed, and a turn with nothing gathered goes on. Checks:
+  `node --test web/research/tests/turn-budget.test.mjs` and `node web/market-desk/tests/research-turn-budget-integration.test.mjs`.
 - **Work that outlives its turn is a task, never dropped** (brief §15 steps 1–2, 2026-11-09). A source read past its
   deadline is detached into a task in `<home>/async-tasks.sqlite` (`latency/async-tasks.mjs`): the turn names the
   task's id, the read keeps running, and its result is stored when it lands, so `task_result` returns it without asking

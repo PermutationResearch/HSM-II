@@ -18,7 +18,8 @@ import {createHtmlRenderTool} from '../../research/core/html-render.mjs';
 import {createVisualTool,validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
 import {presentationHints} from '../../research/core/presentation-hints.mjs';
 import {polymarketRuleVisual} from '../../research/core/polymarket-rule-visual.mjs';
-import {summarizeToolLatency} from '../../research/latency/tool-latency.mjs';import {createSourceCalls} from '../../research/latency/source-calls.mjs';import {meterModelCall} from '../../research/latency/model-calls.mjs';import {SOURCE_MANIFESTS} from '../../research/sources/index.mjs';
+import {summarizeToolLatency} from '../../research/latency/tool-latency.mjs';import {createSourceCalls} from '../../research/latency/source-calls.mjs';import {meterModelCall} from '../../research/latency/model-calls.mjs';
+import {createTurnBudget,turnBudgetMs,budgetNotice} from '../../research/latency/turn-budget.mjs';import {SOURCE_MANIFESTS} from '../../research/sources/index.mjs';
 import {comparisonPdf,illustrativeComparison} from '../../research/core/comparison-pdf.mjs';
 import {createPdfReportTool,renderPdfReport} from '../../research/core/pdf-report.mjs';
 import {extractPdfText} from './pdf-extract.mjs';
@@ -217,15 +218,17 @@ const server=createServer(async(req,res)=>{
     // its evidence event, so the relay attaches the code. Answers never use em dashes (owner): the model is told, and
     // any that slip through read as commas before they are shown or saved.
     let lastRunCode=null;const noEmDash=t=>typeof t==='string'?t.replace(/\s*\u2014\s*/g,', '):t;
-    const emit=x=>{if(x?.type==='evidence'&&x.name==='run_code'&&typeof lastRunCode==='string'&&!x.args)x={...x,args:{code:lastRunCode}};if((x?.type==='answer'||x?.type==='answer_preview')&&typeof x.text==='string')x={...x,text:noEmDash(x.text)};trace?.observe(x);if(x?.type==='evidence_ref'&&x.evidence_id)turnHandles.push(x.evidence_id);if(controller.signal.aborted)return;if(x.type==='tool_timing'){metricTiming=x.data;toolTimings.push(x.data);if(toolTimings.length>1000)toolTimings.shift();return;}res.write(JSON.stringify(x)+'\n');};
+    // Turn latency budget (latency/turn-budget.mjs): once the time is spent and the turn holds results, the next step answers from them with no further lookups, and the person is told. RESEARCH_TURN_BUDGET_MS sets it; 0 turns it off.
+    const budget=createTurnBudget({ms:turnBudgetMs(),onSpent:info=>emit({type:'step',text:budgetNotice(info)})});
+    const emit=x=>{if(x?.type==='tool_progress'&&x.status==='completed')budget.gathered();if(x?.type==='evidence'&&x.name==='run_code'&&typeof lastRunCode==='string'&&!x.args)x={...x,args:{code:lastRunCode}};if((x?.type==='answer'||x?.type==='answer_preview')&&typeof x.text==='string')x={...x,text:noEmDash(x.text)};trace?.observe(x);if(x?.type==='evidence_ref'&&x.evidence_id)turnHandles.push(x.evidence_id);if(controller.signal.aborted)return;if(x.type==='tool_timing'){metricTiming=x.data;toolTimings.push(x.data);if(toolTimings.length>1000)toolTimings.shift();return;}res.write(JSON.stringify(x)+'\n');};
     const until=t=>t?new Date(t).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):null;
     const route=providers.forTurn(provider,{onSwitch:({from,to,until:t})=>emit({type:'step',text:`${PROVIDER_NAMES[from]} is at its usage limit${until(t)?` until ${until(t)}`:''}; answering with ${PROVIDER_NAMES[to]}`})});
     // Every model call the turn makes before it ends leaves one record in the trace (latency/model-calls.mjs): timing, model, cached against uncached input. Records stay in the trace and never reach the client. The reflection and handoff calls run after the trace closes and are not recorded.
-    const metered=meterModelCall((input,options)=>route.call(input,options),{record:r=>trace?.observe(r),provider:()=>route.provider()});
+    const metered=meterModelCall((input,options)=>route.call(input,options),{record:r=>trace?.observe(r),provider:()=>route.provider()}),budgeted=budget.wrap(metered);
     // The turn runs under the policy in force, and is traced for the improvement loop (turn-traces.mjs).
     const policyNow=learning.policy.active();trace=learning.traces.begin({threadId:thread_id,question:question.trim(),provider:route.provider(),policy:policyNow.versions});emit({type:'trace',id:trace.id});
     emit({type:'step',text:`Thinking with ${PROVIDER_NAMES[route.provider()]||'Codex'}`});
-    const turnModelCall=(input,options={})=>metered(input,{tag:options.effort_tag,signal:options.signal?AbortSignal.any([controller.signal,options.signal]):controller.signal,onDelta:delta=>{emit({type:'provider_delta',provider:route.provider(),delta});options.onDelta?.(delta)},onReset:()=>options.onReset?.(),effort:options.effort,onUsage:usage=>{lastUsage=usage;metrics.tokens(usage);emit({type:'context_usage',usage})}});let lastUsage=null;
+    const turnModelCall=(input,options={})=>budgeted(input,{tag:options.effort_tag,signal:options.signal?AbortSignal.any([controller.signal,options.signal]):controller.signal,onDelta:delta=>{emit({type:'provider_delta',provider:route.provider(),delta});options.onDelta?.(delta)},onReset:()=>options.onReset?.(),effort:options.effort,onUsage:usage=>{lastUsage=usage;metrics.tokens(usage);emit({type:'context_usage',usage})}});let lastUsage=null;
     const run=metrics.runStarted();try{await memory.settle(AbortSignal.any([controller.signal,AbortSignal.timeout(120000)]));controller.signal.throwIfAborted();run.running();const context=memory.render(memory.freezeTurn(turnEntry));
     // The turn gate: answer, clarify, decline or escalate, decided before the expensive loop runs.
     const gate=await gateTurn({question:question.trim(),modelCall:(input,options={})=>metered(input,{kind:'gate',effort:'low',signal:controller.signal})});emit({type:'gate',decision:gate.decision,reason:gate.reason,by:gate.by});
