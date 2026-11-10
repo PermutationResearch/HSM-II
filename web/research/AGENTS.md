@@ -85,7 +85,7 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
 - **The slowest source never holds the turn** (brief §14, 2026-11-08). Source reads in one step run together and each
   card shows as it lands; the model still reads results in call order. With the host's `latency/source-calls.mjs`, a
   source read gets 8 s or 1.5 times its measured p95 (never over 20 s); past it the turn continues, says what is
-  missing, and the read keeps warming its cache. A transport failure skips that source for 30 s, doubling to 5 minutes;
+  missing, and the read keeps warming its cache as a background task (below). A transport failure skips that source for 30 s, doubling to 5 minutes;
   an input error never does. Where two sources answer the same read (Coinbase and Binance spot), the second races the
   first after the first's p95, never after it fails, and the winner is labeled. A multi-venue tool gives each venue a
   deadline and names the one left out (`top_prediction_markets` `partial`). Steps before any tool has run use the
@@ -97,6 +97,13 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   A count the provider did not report is null, never zero. The records never reach the client. Not recorded: the
   reflection and handoff calls, which run after the trace closes. Checks: `node --test web/research/tests/model-calls.test.mjs`
   and `node web/market-desk/tests/research-model-calls-integration.test.mjs`.
+- **Work that outlives its turn is a task, never dropped** (brief §15 steps 1–2, 2026-11-09). A source read past its
+  deadline is detached into a task in `<home>/async-tasks.sqlite` (`latency/async-tasks.mjs`): the turn names the
+  task's id, the read keeps running, and its result is stored when it lands, so `task_result` returns it without asking
+  the source again; `task_status` lists tasks. A task is running, done, failed or lost: a restart marks running tasks
+  lost, never done, and nothing re-runs on its own. A result over 512 KB is kept as done with no payload, saying so.
+  Not built yet: the other §15 task tools, tasks for non-source work, and telling the conversation when a task lands
+  (§16). Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/source-calls.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
   `node web/market-desk/scripts/research/routing-eval.mjs <provider>` before and after. Fix a confusion pair where it
   arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its

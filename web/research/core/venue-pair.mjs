@@ -3,7 +3,7 @@
 // or deadlines, so both rule texts travel with the numbers and the gap is a quote difference, not an arbitrage claim.
 // Both prices are dollars per $1 Yes contract; the gap is in percentage points of that dollar.
 const GAMMA = 'https://gamma-api.polymarket.com/markets';
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
+import { round } from './lifecycle.mjs';
 const parseList = v => { if (Array.isArray(v)) return v; try { const x = JSON.parse(v); return Array.isArray(x) ? x : []; } catch { return []; } };
 
 export function createVenuePair({ kalshi, polymarketBook, polymarketHistory, fetchImpl = fetch, now = () => Date.now() }) {

@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { FEATURES, MIN_ROWS, backtest, checkRule, correlation, describeRule, features, fires, forward, labelStats, regimes, ruleSearch, scoreRule } from './series-compute.mjs';
 
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
+import { round } from './lifecycle.mjs';
 
 export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   db.exec(`CREATE TABLE IF NOT EXISTS hypotheses (id TEXT PRIMARY KEY, statement TEXT NOT NULL, spec TEXT NOT NULL, frozen_at INTEGER NOT NULL, data_end INTEGER NOT NULL, in_sample TEXT NOT NULL, last_grade TEXT, graded_at INTEGER)`);

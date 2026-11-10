@@ -1,7 +1,7 @@
 // Cross-venue comparisons (2026-11-08), built on readers passed in (no source imports): one asset's lending rates on
 // Aave and Morpho, a perpetual's mark against spot on Coinbase and Binance, and the modeled round-trip cost of a perp
 // position (fees, book walk and funding). Every figure is a snapshot; each venue fails on its own and says so.
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
+import { round } from './lifecycle.mjs';
 const failure = (venue, r) => ({ venue, error: String(r.reason?.message || r.reason).slice(0, 160) });
 // Hyperliquid's base-tier perp fees from its fee schedule as known when this was written (0.045% taker, 0.015% maker;
 // not re-checked live). Volume tiers, staking and referral discounts lower them; pass taker_fee_bps for your own.

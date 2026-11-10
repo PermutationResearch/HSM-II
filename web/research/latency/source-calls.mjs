@@ -8,6 +8,8 @@
 //   failure in a row up to 5 minutes, so the next turn does not repay its full timeout. An input error never opens it.
 // - Hedged requests. When two sources can answer the same read, the second starts once the first has run past its
 //   p95 (at least 2 s) while the first is still in flight, and the first good answer wins. Never a serial cascade.
+// - Detach on timeout (brief §15 step 2, 2026-11-09). A read past its deadline becomes a background task
+//   (async-tasks.mjs): the turn continues and names the task, and task_result returns what the read found.
 //
 // Durations live in <home>/source-latency.sqlite (tool, venue and milliseconds only), so the p95 survives restarts.
 import { chmodSync, mkdirSync } from 'node:fs';
@@ -15,6 +17,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
 import { SOURCE_MANIFESTS } from '../sources/index.mjs';
+import { createAsyncTasks } from './async-tasks.mjs';
 
 export const DEADLINE_MS = 8_000, MAX_DEADLINE_MS = 20_000, BREAKER_MS = 30_000, MAX_BREAKER_MS = 300_000;
 const TRANSPORT = /HTTP (5\d\d|429)|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|network/i;
@@ -38,7 +41,7 @@ export function hedge(primary, fallback, { delayMs = 2_000 } = {}) {
 // A manifest can give a tool a longer floor (deadline_s): a chain scan's first read cannot finish in 8 s, and with no
 // history yet the adaptive deadline never grew (TSLA holders timed out twice, 2026-11-09).
 const MANIFEST_FLOORS = Object.fromEntries(SOURCE_MANIFESTS.flatMap(m => m.tools.filter(t => Number.isFinite(t.deadline_s)).map(t => [t.name, t.deadline_s * 1000])));
-export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 200, deadlineMs = DEADLINE_MS, maxDeadlineMs = MAX_DEADLINE_MS, breakerMs = BREAKER_MS, hedgeFloorMs = 2_000, floors = MANIFEST_FLOORS }) {
+export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 200, deadlineMs = DEADLINE_MS, maxDeadlineMs = MAX_DEADLINE_MS, breakerMs = BREAKER_MS, hedgeFloorMs = 2_000, floors = MANIFEST_FLOORS, tasks = createAsyncTasks({ home, now }) }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'source-latency.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -82,7 +85,9 @@ export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 
     if (winner !== null) return winner;
     pending.catch(() => {});
     failed(key, `timed out after ${limit / 1000} s`);
-    return { error: { message: `${name} timed out after ${limit / 1000} s (the per-source deadline), so this turn continued without it. The read keeps running in the background; ask again shortly if you need it.` }, partial: true, deadline_ms: limit };
+    const task = tasks ? tasks.detach({ tool: name, args, promise: pending, startedAt: now() - elapsed() }) : null;
+    const rest = task ? `The read keeps running as background task ${task}; task_result with that id returns what it found once it lands, without asking the source again.` : 'The read keeps running in the background; ask again shortly if you need it.';
+    return { error: { message: `${name} timed out after ${limit / 1000} s (the per-source deadline), so this turn continued without it. ${rest}` }, partial: true, deadline_ms: limit, ...(task ? { task_id: task } : {}) };
   }
 
   /**
@@ -104,5 +109,5 @@ export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 
       return { source, samples: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), deadline_ms: deadline(source), ...(b ? { skipped_until: Math.floor(b.until / 1000), reason: b.reason } : {}) }; });
   }
 
-  return { isSource, keyOf, deadline, hedgeDelay, p95, call, hedgeRead, stats, blocked, close: () => db.close() };
+  return { isSource, keyOf, deadline, hedgeDelay, p95, call, hedgeRead, stats, blocked, tasks, close: () => { db.close(); tasks?.close(); } };
 }
