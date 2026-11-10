@@ -1,5 +1,5 @@
 from pathlib import Path
-import subprocess,hashlib,json,shutil,tempfile,os
+import subprocess,json,shutil,tempfile
 out=Path(__file__).resolve().parent
 record=json.loads((out/'proof/private-implementation.json').read_text());p=Path(record['candidate'])
 assert subprocess.check_output(['git','-C',str(p),'write-tree']).decode().strip()==record['source_tree']

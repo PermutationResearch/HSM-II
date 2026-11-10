@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import signal
 import subprocess
-import sys
 import time
 
 OWNED = Path(__file__).resolve().parent

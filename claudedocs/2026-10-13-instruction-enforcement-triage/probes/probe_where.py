@@ -16,9 +16,9 @@ for f in glob.glob(root+'/*.jsonl'):
             if not isinstance(cs,list): continue
             for c in cs:
                 if not(isinstance(c,dict) and c.get('type')=='tool_use' and c.get('name')=='Bash'): continue
-                cmd=clean((c.get('input') or {}).get('command',''))
+                cmd=clean((c.get('input') or {}).get('command',''))  # noqa: F821 (defined by the exec above)
                 for k,rd in want.items():
-                    if ts<rd or not re.search(pats[k][0],cmd,re.M): continue
+                    if ts<rd or not re.search(pats[k][0],cmd,re.M): continue  # noqa: F821
                     m=CD.search(cmd); tgt=(m.group(1) or m.group(2)) if m else cwd
                     tgt=tgt.strip("'\"")
                     where='main checkout' if tgt.rstrip('/') in (MAIN,'.','') or (not m and cwd==MAIN) else ('worktree/other' )

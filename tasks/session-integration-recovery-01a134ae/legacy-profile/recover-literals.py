@@ -3,7 +3,7 @@ The small AST interpreter accepts only path/string assignments, slicing, literal
 replacement, and writes within the owned proposal. All other syntax refuses.
 """
 from pathlib import Path
-import ast,json,shlex,subprocess
+import ast,shlex,subprocess
 ROOT=Path(__file__).resolve().parent
 OLD='/private/tmp/company-os-legacy-profile-proposal-01a134ae'
 PROPOSED=ROOT/'proposed'

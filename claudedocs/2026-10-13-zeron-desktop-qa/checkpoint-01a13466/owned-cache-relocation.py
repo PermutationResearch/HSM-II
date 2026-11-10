@@ -1,5 +1,5 @@
 from pathlib import Path
-import hashlib,shutil,os,json,stat,time
+import hashlib,shutil,os,json,stat
 source=Path('/Users/cno/hyper-stigmergic-morphogenesisII/target/company-os-commands/debug/deps')
 destination=Path('/Volumes/HSMAuditBuildCache/zeron-candidate-cache-01a13466/deps')
 assert source.is_dir() and not source.is_symlink()

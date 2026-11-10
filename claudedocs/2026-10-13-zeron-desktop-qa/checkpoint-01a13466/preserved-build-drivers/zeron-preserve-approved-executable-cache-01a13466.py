@@ -1,4 +1,4 @@
-import hashlib,json,os,shutil,stat,sys,time
+import hashlib,json,os,shutil,stat,sys
 from pathlib import Path
 plan_path=Path(sys.argv[1]);dest=Path(sys.argv[2]);receipt=Path(sys.argv[3])
 plan=json.loads(plan_path.read_text());root=Path(plan['root'])

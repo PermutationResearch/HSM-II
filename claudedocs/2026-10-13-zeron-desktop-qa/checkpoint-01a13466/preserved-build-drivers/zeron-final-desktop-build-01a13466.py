@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import shutil
 import tomllib
 import subprocess
 import sys
