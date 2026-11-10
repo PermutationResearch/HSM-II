@@ -177,8 +177,10 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
 - **Measured and reverted: the frozen prefix as the Claude CLI's system prompt** (owner item 2, 2026-11-10). Sending
   the instructions and map with `--append-system-prompt` and `--exclude-dynamic-system-prompt-sections` cut cache
   writes by about 69% and input per correct route by about 17%, but tool accuracy fell outside run-to-run noise (full
-  suite, Claude, 3 runs per arm: 0.933–0.947 before, 0.867–0.892 after), so it was reverted. Retry caching through a
-  path that keeps the instructions where they were (the API's `cache_control`), measured the same way.
+  suite, Claude, 3 runs per arm: 0.933–0.947 before, 0.867–0.892 after), so it was reverted. Re-applied with one line
+  after the question restating how to request a tool (owner's choice, 2026-11-10), it fell again: 0.880–0.907 against
+  0.947 on 4 base runs, and 12 of its 24 misses chose no tool. Do not retry the CLI system-prompt layout. Retry caching
+  through a path that keeps the instructions where they were (the API's `cache_control`), measured the same way.
 - **Cross-thread recall is judge-gated, handoffs are packets.** Anything that brings another conversation into context
   passes the recall judge first (`core/recall-judge.mjs`). A context-threshold handoff carries handles, and a stance must
   cite a handle from its own conversation. Checks: `tests/recall-judge.test.mjs`, `tests/handoff.test.mjs`.
