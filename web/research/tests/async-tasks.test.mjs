@@ -100,11 +100,11 @@ test('a restart marks queued and running tasks lost, never done, and nothing re-
   assert.equal(statSync(join(dir, 'async-tasks.sqlite')).mode & 0o777, 0o600);
 });
 
-test('a task runs only a read-only tool the turn can call; subagent tasks are refused as not built', async t => {
+test('a task runs only a read-only tool the turn can call; without a runner, subagents are refused', async t => {
   const tasks = registry(t), { tool } = taskTools(tasks, turn());
   assert.throws(() => tool('start_async_task')({ tool: 'save_rule' }), /not a read-only tool/);
   assert.throws(() => tool('start_async_task')({ tool: 'place_order' }), /not a tool this turn can call/);
-  assert.throws(() => tool('start_async_task')({ kind: 'agent', tool: 'get_funding' }), /not built yet/);
+  assert.throws(() => tool('start_async_task')({ kind: 'agent', brief: 'Compare funding.' }), /subagents are not available/);
   assert.throws(() => tool('check_async_task')({ task_id: '../etc' }), /looks like task_ followed by 12 hex/);
 });
 
@@ -144,4 +144,51 @@ test('report-back: every state change is heard, the in-flight slice lists open t
   tool('check_async_task')({ task_id: b.id });
   assert.deepEqual(tasks.deliver('thread-1'), [], 'a task the model already checked is not delivered again');
   assert.ok(!seen.some(s => s.startsWith(`${b.id.slice(-4)}:done`)), 'an unsubscribed listener hears nothing');
+});
+
+/** A runAgent stand-in that records each subagent run and lets the test finish it. */
+function subagents() {
+  const runs = [];
+  const runAgent = ({ brief, tools, signal, threadId }) => { const d = later(); runs.push({ brief, tools: tools.map(t => t.name), signal, threadId, finish: d.resolve }); return d.promise; };
+  return { runs, runAgent };
+}
+function agentTools(tasks, runAgent) {
+  const turnTools = [{ name: 'get_funding', annotations: { readOnlyHint: true }, handler: () => ({}) }, { name: 'save_rule', handler: () => ({}) }, { name: 'check_async_task', annotations: { readOnlyHint: true }, handler: () => ({}) }];
+  const list = tasks.tools({ ...turn(), turnTools, runAgent });
+  return name => list.find(x => x.name === name).handler;
+}
+
+test('a subagent task runs a nested turn on a child thread with only the parent\'s read-only tools, and its answer is the result', async t => {
+  const tasks = registry(t), { runs, runAgent } = subagents(), tool = agentTools(tasks, runAgent);
+  const task = tool('start_async_task')({ kind: 'agent', brief: 'Compare BTC funding on two venues.', name: 'funding compare' }).task;
+  assert.deepEqual([task.kind, task.tool, task.args, task.status], ['agent', 'agent', { brief: 'Compare BTC funding on two venues.' }, 'running']);
+  assert.deepEqual([runs[0].brief, runs[0].threadId, runs[0].tools], ['Compare BTC funding on two venues.', `thread-1:${task.id}`, ['get_funding']], 'no write tools and no task tools: one level deep');
+  runs[0].finish('Hyperliquid ran above Binance.');
+  await tasks.settled(task.id);
+  const result = tool('check_async_task')({ task_id: task.id });
+  assert.deepEqual([result.kind, result.answer, result.brief], ['agent_answer', 'Hyperliquid ran above Binance.', 'Compare BTC funding on two venues.']);
+  assert.throws(() => agentTools(registry(t), null)('start_async_task')({ kind: 'agent', brief: 'x' }), /subagents are not available/);
+  assert.throws(() => tool('start_async_task')({ kind: 'agent', brief: '' }), /needs a brief/);
+});
+
+test('steering a subagent: interrupt aborts it and restarts with the correction; enqueue runs after it, seeing its result', async t => {
+  const tasks = registry(t), { runs, runAgent } = subagents(), tool = agentTools(tasks, runAgent);
+  const first = tool('start_async_task')({ kind: 'agent', brief: 'Compare BTC funding on Backpack and Hyperliquid.' }).task;
+  const restarted = tool('update_async_task')({ task_id: first.id, instruction: 'Use Binance, not Backpack.' }).task;
+  assert.equal(runs[0].signal.aborted, true, 'the interrupted run is aborted');
+  assert.deepEqual([tasks.get(first.id).status, restarted.kind], ['superseded', 'agent']);
+  assert.equal(runs[1].brief, 'Compare BTC funding on Backpack and Hyperliquid.\n\nSteering from the desk: Use Binance, not Backpack.');
+  const follow = tool('update_async_task')({ task_id: restarted.id, instruction: 'Now do the same for ETH.', update_strategy: 'enqueue' }).task;
+  assert.deepEqual([follow.status, runs.length], ['queued', 2], 'the follow-up waits');
+  runs[1].finish('Binance ran above Hyperliquid.');
+  await tasks.settled(restarted.id);
+  assert.equal(tasks.get(follow.id).status, 'running');
+  assert.match(runs[2].brief, new RegExp(`^Now do the same for ETH\\.\\n\\nEarlier result \\(task ${restarted.id}, done\\): .*Binance ran above Hyperliquid`));
+  assert.throws(() => tool('update_async_task')({ task_id: restarted.id, instruction: '' }), /needs a instruction|needs an? instruction/);
+});
+
+test('a tool task is steered with args, not an instruction', async t => {
+  const tasks = registry(t), { tool } = taskTools(tasks, turn());
+  const task = tool('start_async_task')({ tool: 'get_funding', args: { coin: 'BTC' } }).task;
+  assert.throws(() => tool('update_async_task')({ task_id: task.id, instruction: 'use ETH' }), /steered with corrected args/);
 });

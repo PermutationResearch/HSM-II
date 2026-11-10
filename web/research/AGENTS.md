@@ -118,8 +118,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   one-folder backup holds). Report-back (step 4, 2026-11-10): the desk header has an In flight slice of open tasks
   (frozen at run start); each finished task of a thread reaches the model once as a system note at the loop's next
   step boundary, in the same turn or the thread's next one (`check_async_task` counts as delivery); and the open chat
-  updates the task's card in place from `task_update` events. Not built yet: a `task` entry in the thread's memory
-  log, subagent tasks and steering beyond tool args (step 5), `waiting_approval` and idle wake (step 6).
+  updates the task's card in place from `task_update` events. Subagents (step 5, 2026-11-10): `kind: 'agent'` with a
+  brief runs a nested turn on a child thread (`<thread>:<task id>`) with only the parent turn's read-only tools and
+  never the task tools (one level deep), on the parent's provider; its answer is the result. A subagent is steered
+  with an instruction: interrupt aborts it and restarts with the brief plus the correction; enqueue runs the
+  instruction after it ends, with its result in the brief. A tool task is steered with args. Not built yet: a `task`
+  entry in the thread's memory log, `waiting_approval` and idle wake (step 6), the comparison queue (step 7).
   Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/async-task-delivery.test.mjs web/research/tests/source-calls.test.mjs`, `node web/market-desk/tests/chat-visual-browser.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
   `node web/market-desk/scripts/research/routing-eval.mjs <provider>` before and after. Fix a confusion pair where it

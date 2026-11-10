@@ -8,6 +8,40 @@ export const RENDERER_CATALOG = {
  "token_roles": "Write a visual color as var(--vt-<role>,<fallback>); roles: bg, fg, muted, grid, accent, on-accent, up, down, series2, series3 (web/research/AGENTS.md).",
  "renderers": [
   {
+   "kind": "agent_answer",
+   "family": "card",
+   "purpose": "What a background subagent answered, with the brief it was given.",
+   "renderer": "agentAnswerCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "answer",
+     "brief",
+     "task",
+     "task.id"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "agent_answer",
+    "brief": "Compare BTC funding on Hyperliquid and Binance over the last day.",
+    "answer": "Hyperliquid funding ran slightly above Binance, both positive.",
+    "task": {
+     "id": "task_5b1c0e9a2d7f"
+    }
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "alerts",
    "family": "card",
    "purpose": "Alerts raised by watches: when each fired, which watch and what it said.",

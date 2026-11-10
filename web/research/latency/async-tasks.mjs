@@ -12,6 +12,10 @@
 // - Results are evidence handles plus a bounded summary (§15B), never the payload inline: check_async_task reads the
 //   payload back from the evidence store, so the loop shapes and grounds it like any tool result.
 // - Dedup: starting a task identical (tool and canonical arguments) to one queued or running returns that task.
+// - Subagents (§15 step 5): kind 'agent' runs a nested turn the host provides (runAgent) on a child thread
+//   (<thread>:<task id>), with only the parent turn's read-only tools and never the task tools, so it is one level
+//   deep and never wider than its parent. Steering takes an instruction: interrupt restarts with the brief plus the
+//   correction; enqueue runs the instruction after the task ends, with that task's result in its brief.
 // - Report-back (§15 step 4): subscribe(fn) hears every state change (the host streams it to the open chat as a card
 //   update); inFlight() is the desk header's In flight slice; deliver(threadId) hands each finished task of a thread
 //   to the turn loop once, as a step-boundary note (check_async_task counts as delivery).
@@ -22,7 +26,8 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LIMIT = 4, SUMMARY_CHARS = 600;
+export const LIMIT = 4, SUMMARY_CHARS = 600, BRIEF_CHARS = 2000;
+export const TASK_TOOLS = Object.freeze(['start_async_task', 'check_async_task', 'update_async_task', 'cancel_async_task', 'list_async_tasks']);
 export const STATES = Object.freeze(['queued', 'running', 'done', 'failed', 'cancelled', 'superseded', 'lost']);
 const ID = /^task_[0-9a-f]{12}$/, OPEN = "status IN ('queued','running')";
 const canonical = v => (Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v);
@@ -75,7 +80,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     const controller = new AbortController();
     set(id, { status: 'running', started_at: now() });
     let call; // called now, so the tool starts with the task
-    try { call = Promise.resolve(run(controller.signal)); } catch (e) { call = Promise.reject(e); }
+    try { call = Promise.resolve(run(controller.signal, id)); } catch (e) { call = Promise.reject(e); }
     const settled = call.then(outcomeOf, e => ({ error: String(e?.message ?? e).slice(0, 600) })).then(o => land(id, o));
     live.set(id, { controller, settled, evidence });
   }
@@ -99,10 +104,10 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   }
 
   /** Start a task (queued under the budget). run(signal) returns a JSON-RPC response or a payload. Identical open task: returned instead. */
-  function start({ tool, args = {}, run, name = null, provenance, trigger = null, threadId = null, evidence = null, after = null }) {
+  function start({ kind = 'tool', tool, args = {}, run, name = null, provenance, trigger = null, threadId = null, evidence = null, after = null }) {
     const same = after ? null : db.prepare(`SELECT * FROM async_tasks WHERE key=? AND ${OPEN} ORDER BY created_at LIMIT 1`).get(keyOf(tool, args));
     if (same) return { ...view(same), deduplicated: true };
-    const id = insert({ name, tool, args, status: 'queued', provenance, trigger, threadId, after });
+    const id = insert({ kind, name, tool, args, status: 'queued', provenance, trigger, threadId, after });
     live.set(id, { run, evidence });
     pump();
     return view(row(id));
@@ -131,9 +136,9 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     const t = row(id);
     if (!t) throw new Error(`No task ${id}`);
     const merged = { ...JSON.parse(t.args), ...args };
-    if (strategy === 'enqueue') return start({ tool: t.tool, args: merged, run, provenance, trigger, threadId, evidence, after: id });
+    if (strategy === 'enqueue') return start({ kind: t.kind, tool: t.tool, args: merged, run, provenance, trigger, threadId, evidence, after: id });
     if (!['queued', 'running'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}; interrupt steers only a queued or running task (use enqueue, or start a new one)`);
-    const next = insert({ tool: t.tool, args: merged, status: 'queued', provenance, trigger, threadId });
+    const next = insert({ kind: t.kind, tool: t.tool, args: merged, status: 'queued', provenance, trigger, threadId });
     live.set(next, { run, evidence });
     cancel(id, { status: 'superseded', by: next, note: 'steered: restarted with corrected arguments' });
     pump();
@@ -161,13 +166,21 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
    * The five task tools (§15B), bound to one turn: its thread, trigger event, evidence store and tool list. A task can
    * start only a read-only tool the turn itself may call (isRead). kind 'agent' (subagents) is §15 step 5, not built.
    */
-  function tools({ threadId = null, trigger = null, evidence = null, turnTools = [], isRead = t => t?.annotations?.readOnlyHint === true } = {}) {
+  function tools({ threadId = null, trigger = null, evidence = null, turnTools = [], isRead = t => t?.annotations?.readOnlyHint === true, runAgent = null } = {}) {
     const byName = new Map(turnTools.map(t => [t.name, t])), orchestrator = via => ({ class: 'orchestrator', via, thread_id: threadId });
     const runner = name => { const t = byName.get(name); if (!t) throw new Error(`${name} is not a tool this turn can call`); if (!isRead(t)) throw new Error(`${name} is not a read-only tool; a background task only runs reads (approval classes are unchanged)`); return (args, signal) => t.handler(args, { signal }); };
     const lookup = id => { if (!ID.test(String(id ?? ''))) throw new Error('A task id looks like task_ followed by 12 hex characters'); const t = row(id); if (!t) throw new Error(`No task ${id}; list_async_tasks shows recent ones`); return t; };
+    const agentTools = turnTools.filter(t => isRead(t) && !TASK_TOOLS.includes(t.name));
+    const brief = (text, label = 'brief') => { const b = String(text ?? '').trim(); if (!b || b.length > BRIEF_CHARS) throw new Error(`a subagent task needs a ${label} of 1 to ${BRIEF_CHARS} characters`); return b; };
+    const agentRun = text => (signal, id) => { if (!runAgent) throw new Error('subagents are not available in this workspace'); return Promise.resolve(runAgent({ brief: text, tools: agentTools, signal, threadId: `${threadId}:${id}` })).then(answer => ({ kind: 'agent_answer', brief: text, answer: String(answer ?? '') })); };
     const idProp = { task_id: { type: 'string', pattern: ID.source } }, obj = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
-    function startTask({ kind = 'tool', tool, args = {}, name = null }) {
-      if (kind !== 'tool') throw new Error("Only kind 'tool' runs today; subagent tasks (kind 'agent') are not built yet (brief §15 step 5)");
+    function startTask({ kind = 'tool', tool, args = {}, brief: text, name = null }) {
+      if (kind === 'agent') {
+        if (!runAgent) throw new Error('subagents are not available in this workspace');
+        const b = brief(text);
+        return { kind: 'async_task', task: start({ kind: 'agent', tool: 'agent', args: { brief: b }, name, run: agentRun(b), provenance: orchestrator('start_async_task'), trigger, threadId, evidence }) };
+      }
+      if (kind !== 'tool') throw new Error('kind is "tool" or "agent"');
       const run = runner(tool);
       return { kind: 'async_task', task: start({ tool, args, name, run: signal => run(args, signal), provenance: orchestrator('start_async_task'), trigger, threadId, evidence }) };
     }
@@ -178,14 +191,23 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
       const why = { queued: t.after ? `waiting for ${t.after} to finish` : 'waiting for a free slot', running: `running for ${Math.round((now() - (t.started_at ?? t.created_at)) / 1000)} s; check again shortly`, failed: `it failed: ${t.error}`, cancelled: 'it was cancelled and emits no result', superseded: `it was steered; ${t.superseded_by} replaced it`, lost: t.note, done: t.note ?? 'it finished with no payload' }[t.status];
       return { kind: 'async_task', task: t, note: `${t.id} is ${t.status}: ${why}.` };
     }
-    function updateTask({ task_id, args = {}, update_strategy = 'interrupt' }) {
-      const t = lookup(task_id), run = runner(t.tool), merged = { ...JSON.parse(t.args), ...args };
-      return { kind: 'async_task', task: update(t.id, { args, strategy: update_strategy, run: signal => run(merged, signal), provenance: orchestrator(`update_async_task:${update_strategy}`), trigger, threadId, evidence }) };
+    function updateTask({ task_id, args = {}, instruction, update_strategy = 'interrupt' }) {
+      const t = lookup(task_id), via = orchestrator(`update_async_task:${update_strategy}`);
+      if (t.kind === 'agent') {
+        const say = brief(instruction, 'instruction'), orig = JSON.parse(t.args).brief;
+        if (update_strategy === 'enqueue') return { kind: 'async_task', task: update(t.id, { args: { brief: say }, strategy: 'enqueue', provenance: via, trigger, threadId, evidence,
+          run: (signal, id) => { const prev = view(row(t.id)); return agentRun(`${say}${prev.summary ? `\n\nEarlier result (task ${prev.id}, ${prev.status}): ${prev.summary}` : ''}`)(signal, id); } }) };
+        const steered = `${orig}\n\nSteering from the desk: ${say}`;
+        return { kind: 'async_task', task: update(t.id, { args: { brief: steered }, strategy: 'interrupt', run: agentRun(steered), provenance: via, trigger, threadId, evidence }) };
+      }
+      if (instruction != null && !Object.keys(args).length) throw new Error('a tool task is steered with corrected args, not an instruction');
+      const run = runner(t.tool), merged = { ...JSON.parse(t.args), ...args };
+      return { kind: 'async_task', task: update(t.id, { args, strategy: update_strategy, run: signal => run(merged, signal), provenance: via, trigger, threadId, evidence }) };
     }
     return [
-      { name: 'start_async_task', description: 'Start a read-only tool call as a background task and get its id at once; the turn keeps working. At most 4 run together, the rest queue. An identical queued or running task is returned instead of a second one. kind is "tool" (subagents are not built yet).', inputSchema: obj({ kind: { type: 'string', enum: ['tool'] }, tool: { type: 'string', maxLength: 80 }, args: { type: 'object' }, name: { type: 'string', maxLength: 80 } }, ['tool']), handler: startTask },
+      { name: 'start_async_task', description: 'Start background work and get its task id at once; the turn keeps working. kind "tool" runs one read-only tool with args; kind "agent" gives a subagent a brief to answer with this turn\'s read-only tools (it cannot start tasks or save anything). At most 4 run together, the rest queue. An identical queued or running task is returned instead of a second one.', inputSchema: obj({ kind: { type: 'string', enum: ['tool', 'agent'] }, tool: { type: 'string', maxLength: 80 }, args: { type: 'object' }, brief: { type: 'string', maxLength: BRIEF_CHARS }, name: { type: 'string', maxLength: 80 } }), handler: startTask },
       { name: 'check_async_task', description: 'One background task by id (task_…): its state, and when done, the result it found, read back from the evidence store without asking the source again.', inputSchema: obj(idProp, ['task_id']), annotations: { readOnlyHint: true }, handler: checkTask },
-      { name: 'update_async_task', description: 'Steer a background task. update_strategy "interrupt" (default) restarts it with corrected args and marks the old run superseded; "enqueue" runs the follow-up with these args only after it ends.', inputSchema: obj({ ...idProp, args: { type: 'object' }, update_strategy: { type: 'string', enum: ['interrupt', 'enqueue'] } }, ['task_id']), handler: updateTask },
+      { name: 'update_async_task', description: 'Steer a background task. A tool task takes corrected args; a subagent takes an instruction. update_strategy "interrupt" (default) restarts it with the correction and marks the old run superseded; "enqueue" runs the follow-up only after it ends (a subagent follow-up sees the earlier result).', inputSchema: obj({ ...idProp, args: { type: 'object' }, instruction: { type: 'string', maxLength: BRIEF_CHARS }, update_strategy: { type: 'string', enum: ['interrupt', 'enqueue'] } }, ['task_id']), handler: updateTask },
       { name: 'cancel_async_task', description: 'Cancel a queued or running background task. A cancelled task emits no result.', inputSchema: obj(idProp, ['task_id']), handler: ({ task_id }) => ({ kind: 'async_task', task: cancel(lookup(task_id).id, { note: null }) }) },
       { name: 'list_async_tasks', description: 'Background tasks, newest first: id, tool, state, age. Optionally filter by status.', inputSchema: obj({ status: { type: 'string', enum: [...STATES] } }), annotations: { readOnlyHint: true }, handler: ({ status = null } = {}) => ({ kind: 'async_tasks', tasks: list({ status }) }) },
     ];
