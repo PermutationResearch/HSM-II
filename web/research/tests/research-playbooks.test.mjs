@@ -68,3 +68,40 @@ test('golden grading: routing cases check how the tools came into view', () => {
   assert.equal(gradeGolden(novel, novelRun([['map', []], ['map', ['markets']]])).pass, true);
   assert.match(gradeGolden(novel, novelRun([['map', []], ['implicit', ['markets']]])).failures.join(' '), /group markets not loaded by map/, 'reaching the tool without loading its group is not the map path');
 });
+
+// Funding route (owner-approved 2026-11-09). A funding question that named Hyperliquid with "compare" or "vs" used to
+// select venue_compare, which preloads price tools; the model then spent one whole call loading the funding tools
+// (4.7 to 27 s in live turns). Funding questions now select the funding playbook, which preloads perps.
+test('a funding question selects the funding playbook, whose preloaded group holds get_funding', () => {
+  for (const q of ['What is BTC funding right now on Hyperliquid versus Binance and Bybit?', 'Compare BTC funding across Hyperliquid, Binance and Bybit right now.',
+    'Is funding on Hyperliquid BTC perps positive right now, and how does it compare with other venues?', 'Compare BTC and ETH funding on Hyperliquid, then check Binance and Bybit for both',
+    'Is BTC funding rich right now?', 'What is ETH funding on Backpack?']) assert.equal(pick(q), 'funding', q);
+  assert.deepEqual(PLAYBOOKS.find(p => p.id === 'funding').groups, ['perps']);
+  // Without this line the model called load_tools for the group already loaded, spending the call anyway (live, 9 of 10 runs).
+  assert.match(playbookMessage(PLAYBOOKS.find(p => p.id === 'funding')), /calls get_funding directly, with no load_tools call/);
+});
+
+test('the funding route leaves price comparisons, asset comparisons and other funding meanings where they were', () => {
+  assert.equal(pick('compare backpack vs hyperliquid btc'), 'venue_compare');
+  assert.equal(pick('Is Hyperliquid cheaper than Backpack for BTC right now?'), 'venue_compare');
+  assert.equal(pick('Compare BTC and ETH prices over the last 90 days'), 'crypto_compare');
+  assert.equal(pick('What did we find about SOL funding in earlier conversations?'), 'recall', 'recall outscores it');
+  for (const q of ['How much funding does a BTC perpetual long pay on Thalex?', 'Run the funding check for BTC every hour', 'Watch BTC funding and alert me above 20%',
+    'Which trade.xyz stock perps moved the most today, and what is their funding?', 'What is the funding round for Anthropic?']) assert.notEqual(pick(q), 'funding', q);
+});
+
+test('in a real turn a funding question can read funding on its first model call, with no call spent loading tools', async () => {
+  const funding = { name: 'get_funding', description: 'get_funding', inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: async () => ({ kind: 'perp_funding', symbol: 'BTC', current: { rate_pct: 0.00125 } }) };
+  const price = { name: 'compare_venue_prices', description: 'compare_venue_prices', inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: async () => ({}) };
+  const offered = [], events = [];
+  const modelCall = async input => {
+    const names = input.tools.map(t => t.function?.name ?? t.name);
+    offered.push(names);
+    if (offered.length === 1 && !names.includes('get_funding')) return { tool_calls: [{ id: 'l', function: { name: 'load_tools', arguments: { groups: ['perps'], why: 'funding' } } }] };
+    return offered.some((n, i) => i < offered.length - 1 && n.includes('get_funding')) || !names.includes('get_funding') ? { content: 'Funding is positive.', tool_calls: [] } : { tool_calls: [{ id: 'f', function: { name: 'get_funding', arguments: { venue: 'hyperliquid', symbol: 'BTC' } } }] };
+  };
+  await runAgentTurn({ question: 'Compare BTC funding across Hyperliquid, Binance and Bybit right now.', tools: [funding, price], emit: e => events.push(e), modelCall });
+  assert.ok(offered[0].includes('get_funding'), `the first call already offers get_funding: ${JSON.stringify(offered[0])}`);
+  assert.equal(offered.length, 2, 'one call reads funding, one answers');
+  assert.deepEqual(events.find(e => e.type === 'route'), { type: 'route', path: 'playbook', groups: ['perps'], why: 'playbook funding' });
+});
