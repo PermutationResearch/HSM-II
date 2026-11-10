@@ -124,3 +124,20 @@ test('traces keep phase timings and call a turn with a removed claim partial', a
     assert.deepEqual(traces.get(t.id).phases, { model: 7000, fetch: 1200, check: 900, repair: 850 });
   } finally { traces.close?.(); rmSync(home, { recursive: true, force: true }); }
 });
+
+test('an abbreviation does not end a sentence, so a removed figure takes its whole sentence, not half of it', async () => {
+  const { refs } = turn();
+  const { text, stats } = await checkClaims('**Bills vs. Vikings** trades at sixty-two cents, e.g. on Polymarket. Lakers vs. Celtics is next.', { refs });
+  assert.equal(stats.sentences, 2, 'two sentences, not split after "vs." or "e.g."');
+  assert.ok(text.startsWith(REMOVED_NOTE), `the whole matchup sentence goes, no "**Bills vs." fragment: ${text}`);
+  assert.match(text, /Lakers vs\. Celtics is next\.$/);
+});
+
+test('removing a statement never leaves an unbalanced bold marker on its line', async () => {
+  const { refs } = turn();
+  const { text, stats } = await checkClaims('**Watch this. Volume hit nine hundred thousand.** Then it fell.\nNext line stays **bold**.', { refs });
+  assert.equal(stats.unverified, 1);
+  assert.ok(text.includes(REMOVED_NOTE), text);
+  for (const line of text.split('\n')) assert.equal(line.split('**').length % 2, 1, `balanced ** on: ${line}`);
+  assert.match(text, /Next line stays \*\*bold\*\*\.$/, 'a line with nothing removed keeps its bold');
+});

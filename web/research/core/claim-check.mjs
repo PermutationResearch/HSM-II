@@ -12,8 +12,9 @@ export const REMOVED_NOTE = '(A statement was removed: its figures could not be 
 export const PARTIAL_ANSWER = /\(unverified figure\)|\(A statement was removed: its figures could not be verified/;
 export const REPAIR_PROMPT = 'Rewrite one sentence of a research answer so every number in it is a numeric_references token copied verbatim from the list (like {{value:c}}). Keep its meaning, units and caveats; never type digits or spelled numbers, and do no arithmetic. If no token fits a number, describe it without the number. Reply with the rewritten sentence only.';
 
-// Lines stay lines; inside a line, a sentence ends at . ! or ? followed by a space and a capital, backtick, bold or link.
-const SENTENCE_END = /(?<=[.!?])(\s+)(?=[A-Z`*[(])/;
+// Lines stay lines; inside a line, a sentence ends at . ! or ? followed by a space and a capital, backtick, bold or link
+// (not after vs., e.g. or an initial). A removal never leaves an odd **.
+const SENTENCE_END = /(?<!\b(?:vs|e\.g|i\.e|etc|Inc|St|U\.S|[A-Z])\.)(?<=[.!?])(\s+)(?=[A-Z`*[(])/;
 const segmentsOf = text => text.split(/(\n+)/).flatMap(part => /^\n+$/.test(part) ? [part] : part.split(SENTENCE_END));
 const isGap = s => !s || /^\s+$/.test(s);
 
@@ -85,5 +86,5 @@ export async function checkClaims(draft, { refs, allow = [], repair = null, dead
   }
   signal?.throwIfAborted?.();
   for (const p of pending) if (!p.done) { out[p.i] = degrade(p.text, refs, allow); stats.unverified++; }
-  return { text: out.join(''), stats: { ...stats, check_ms: now() - started } };
+  return { text: out.join('').replace(/^.*$/gm, l => (stats.unverified && !(l.split('**').length % 2) ? l.replaceAll('**', '') : l)), stats: { ...stats, check_ms: now() - started } };
 }

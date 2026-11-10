@@ -1,7 +1,7 @@
 // Series computations (2026-11-08): pure functions over rows {time, close} oldest first. Features at bar i use only
 // closes up to i; outcomes look forward from i. Every study splits by time (first 70% train, last 30% holdout) and
 // says how many rules it tried, so a lucky rule reads as one of many.
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
+import { round } from './lifecycle.mjs';
 const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 export const median = xs => { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null; };
 const stdev = xs => { const m = mean(xs); return xs.length > 1 ? Math.sqrt(xs.reduce((a, x) => a + (x - m) ** 2, 0) / (xs.length - 1)) : null; };
