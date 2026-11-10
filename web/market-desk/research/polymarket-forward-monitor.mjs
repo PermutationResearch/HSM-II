@@ -1,0 +1,8 @@
+import {createMarketData} from '../../research/sources/market-data/market-data.mjs';
+
+// Sample live books after a watch is frozen; these are quotes, not trades or returns.
+export async function monitorPolymarketBooks(jobs,{marketData=createMarketData(),now=null}={}) {
+ const watches=jobs.listPolymarketWatches().filter(w=>w.active),errors=[];let sampled=0,unavailable=0,duplicates=0;
+ for(const watch of watches){try{const book=await marketData.polymarketBook({token_id:watch.token_id,fresh:true});if(book.observed_at>(now??Math.floor(Date.now()/1000)))throw Error('Book receipt is after monitor time');const sample=jobs.recordPolymarketBook(watch.id,book);if(!sample.recorded){duplicates++;continue}sampled++;if(sample.firing===null)unavailable++}catch(error){const failure={id:watch.id,error:String(error.message).slice(0,300)};try{const at=now??Math.floor(Date.now()/1000),sample=jobs.recordPolymarketBook(watch.id,{kind:'polymarket_book',token_id:watch.token_id,observed_at:at,best_bid:null,best_ask:null,availability:'fetch_failed'});if(!sample.recorded)failure.record_error='Failure timestamp already has a sample';else unavailable++;}catch(recordError){failure.record_error=String(recordError.message).slice(0,300)}errors.push(failure)}}
+ const checked_at=now??Math.floor(Date.now()/1000);const status=!watches.length?'no_saved_watches':errors.length||unavailable||duplicates?'partial':'ok';const report={status,checked_at,watches:watches.length,sampled,unavailable,duplicates,errors,note:'Observed public book midpoints, not fills, paper P&L or retrospective prices.'};jobs.recordMonitor('polymarket',status,report,null,checked_at);return report;
+}

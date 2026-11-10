@@ -1,0 +1,12 @@
+import { createHash } from 'node:crypto';
+
+export function shadowBookDataset(source) {
+  if(source?.kind!=='pinechart_shadow_book'||!source.market?.coin||!Array.isArray(source.rows)||source.interval_seconds!==300)throw new Error('Expected sampled Pinechart shadow books');
+  const points=source.rows, rows=points.map((row,i)=>{
+    const next=points[i+1];
+    const valid=Number.isFinite(row.received_at)&&Number.isFinite(row.mid)&&Number.isFinite(row.spread);
+    const paired=valid&&next&&Number.isFinite(next.received_at)&&Number.isFinite(next.mid)&&next.received_at>row.received_at&&Math.floor(next.received_at/300)===Math.floor(row.received_at/300)+1&&(!Number.isFinite(source.market.expiry)||next.received_at<source.market.expiry);
+    return {entity:source.market.coin,at:row.received_at,facts:{midpoint:{value:row.mid,available_at:row.received_at,source:source.source},spread:{value:row.spread,available_at:row.received_at,source:source.source}},outcome:{value:paired?next.mid-row.mid:null,end_at:paired?next.received_at:null,available_at:paired?next.received_at:null}};
+  });
+  return {schema:'research-dataset/v1',product:'pinechart_shadow',features:[{id:'midpoint',variant:'sampled_book',unit:'binary_price',source:source.source,warmup:'none'},{id:'spread',variant:'sampled_book',unit:'binary_price',source:source.source,warmup:'none'}],rows,outcome:{unit:'binary_price_change',description:'Change between first recorded midpoint samples in consecutive five-minute buckets'},costs:{description:'Fees, spread costs, slippage, queue position and fills are not modeled.',source:'No execution model'},source_coverage:{market:{coin:source.market.coin,target:Number.isFinite(source.market.target)?source.market.target:null,expiry:Number.isFinite(source.market.expiry)?source.market.expiry:null},sampled_observations:rows.length,retention:source.coverage??null,adjacent_pairs:rows.filter(row=>row.outcome.value!==null).length,connection_started_at:source.market.connection_started_at??null,connection_status:source.status,malformed_lines:source.malformed_lines??0},provenance:{sha256:createHash('sha256').update(JSON.stringify(source)).digest('hex'),source_schema:'pinechart-rust-shadow-public-book',availability:'local receipt time'},note:'Exploratory midpoint changes, not strategy returns, fills, or a backtest. Consecutive buckets need not be exactly five minutes apart; gaps and data coverage are not independently verified.'};
+}

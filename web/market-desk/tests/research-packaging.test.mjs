@@ -1,0 +1,165 @@
+// Packaging brief §10, checked from the host: one home, a provider interface, source manifests that feed the host's
+// tool registry and the tool map, a library entry (web/research/core/index.mjs) that imports nothing outside the
+// package, a package.json that declares exactly what it imports, a footprint budget, and the doctor.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readManifests, renderIndex } from '../../research/core/build-source-index.mjs';
+import { SOURCE_MANIFESTS } from '../../research/sources/index.mjs';
+import { GROUPS, groupOf } from '../../research/core/tool-map.mjs';
+import { researchHome, ensureHome } from '../../research/core/research-home.mjs';
+import { createProviders, toOpenAIMessages, toAnthropicRequest, fromAnthropic } from '../../research/core/providers.mjs';
+import { createProviderRouter } from '../../research/core/provider-fallback.mjs';
+import { runDoctor } from '../../research/core/doctor.mjs';
+import { createResearchDesk } from '../../research/core/index.mjs';
+import { researchTools } from '../research-mcp.mjs';
+
+const PKG = fileURLToPath(new URL('../../research/', import.meta.url)), CORE = join(PKG, 'core/');
+const temp = t => { const d = mkdtempSync(join(tmpdir(), 'pack-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+
+test('the home: RESEARCH_HOME first, then MARKET_DESK_HOME, then ~/.market-desk; created owner-only', t => {
+  assert.equal(researchHome({ RESEARCH_HOME: '/a', MARKET_DESK_HOME: '/b' }), '/a');
+  assert.equal(researchHome({ MARKET_DESK_HOME: '/b' }), '/b');
+  assert.match(researchHome({}), /\.market-desk$/);
+  const home = join(temp(t), 'h');
+  mkdirSync(home, { mode: 0o755 });
+  ensureHome(home);
+  assert.equal(statSync(home).mode & 0o777, 0o700);
+});
+
+test('source manifests: every source module has one, the generated index is current, and their tools join one group each', () => {
+  const manifests = readManifests();
+  assert.equal(readFileSync(join(PKG, 'sources/index.mjs'), 'utf8'), renderIndex(manifests), 'run node web/research/core/build-source-index.mjs');
+  const sources = readdirSync(join(PKG, 'sources'), { withFileTypes: true }).filter(d => d.isDirectory());
+  assert.equal(manifests.length, sources.length, 'every source folder has a manifest');
+  const modules = SOURCE_MANIFESTS.map(m => m.module.replace('./', ''));
+  for (const f of ['kalshi.mjs', 'morpho.mjs', 'coinbase.mjs', 'thelma.mjs', 'robinhood-chain.mjs', 'market-data.mjs']) assert.ok(modules.includes(f), `${f} has a manifest`);
+  assert.ok(sources.length > 20);
+  const live = new Set(researchTools({}, {}).map(t => t.name));
+  const byTool = new Map();
+  for (const m of SOURCE_MANIFESTS) for (const t of m.tools) {
+    assert.ok(live.has(t.name), `${m.id} names ${t.name}, which is not a tool`);
+    assert.ok(GROUPS.some(g => g.id === t.group), `${m.id}: no group ${t.group}`);
+    if (byTool.has(t.name)) assert.equal(byTool.get(t.name), t.group, `${t.name} is in two groups across manifests`);
+    byTool.set(t.name, t.group);
+    assert.equal(groupOf(t.name), t.group, `${t.name} reaches its group from the manifest`);
+  }
+});
+
+// The import graph of the library entry, followed through static and dynamic imports.
+function graph(entry) {
+  const seen = new Set(), bare = new Set(), queue = [entry];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = readFileSync(file, 'utf8');
+    for (const m of text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|(?:^|\n)\s*import\s*['"]([^'"]+)['"]/g)) {
+      const spec = m[1] ?? m[2] ?? m[3];
+      if (spec.startsWith('node:')) continue;
+      if (spec.startsWith('.')) queue.push(resolve(dirname(file), spec)); else bare.add(spec);
+    }
+  }
+  return { files: [...seen], bare: [...bare] };
+}
+
+test('the library entry imports only package files, Node built-ins and its two declared packages (the Claude API SDK is optional, loaded on demand)', () => {
+  const { files, bare } = graph(join(CORE, 'index.mjs'));
+  assert.deepEqual(files.filter(f => !f.startsWith(PKG)), [], 'nothing outside web/research/');
+  assert.deepEqual(bare.sort(), ['@anthropic-ai/sdk', '@json-render/core', 'zod']);
+  assert.match(readFileSync(join(CORE, 'providers.mjs'), 'utf8'), /loadAnthropic = \(\) => import\('@anthropic-ai\/sdk'\)/, 'the SDK is a dynamic, optional import');
+});
+
+test('footprint: exactly the declared dependencies, Node 24+, and the core stays within its byte budget', () => {
+  const pkg = JSON.parse(readFileSync(join(CORE, 'package.json'), 'utf8'));
+  const { bare } = graph(join(CORE, 'index.mjs'));
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), bare.filter(b => b !== '@anthropic-ai/sdk').sort(), 'every runtime import is declared, and nothing more');
+  assert.ok(pkg.peerDependenciesMeta['@anthropic-ai/sdk'].optional);
+  assert.equal(pkg.engines.node, '>=24');
+  assert.equal(pkg.exports['.'], './index.mjs');
+  const { files } = graph(join(CORE, 'index.mjs'));
+  const bytes = files.reduce((n, f) => n + statSync(f).size, 0);
+  // Measured 2026-11-08 at about 820 KB over ~95 files. A budget, not a hope: growth past it is a decision.
+  assert.ok(bytes < 1_000_000, `library graph is ${Math.round(bytes / 1024)} KB`);
+  assert.ok(files.length < 130, `library graph has ${files.length} files`);
+});
+
+test('providers: tool results pair with the calls that asked for them, for both API shapes', () => {
+  const messages = [{ role: 'system', content: 'S' }, { role: 'user', content: 'Q' }, { role: 'assistant', content: '', tool_calls: [{ function: { name: 'a', arguments: { x: 1 } } }, { function: { name: 'b', arguments: '{"y":2}' } }] },
+    { role: 'tool', tool_name: 'a', content: 'ra' }, { role: 'tool', tool_name: 'b', content: 'rb' }, { role: 'system', content: 'note' }, { role: 'tool', tool_name: 'load_tools', content: 'extra' }];
+  const o = toOpenAIMessages(messages);
+  assert.deepEqual(o[2].tool_calls.map(c => [c.id, c.function.name, c.function.arguments]), [['call_1', 'a', '{"x":1}'], ['call_2', 'b', '{"y":2}']]);
+  assert.deepEqual([o[3].tool_call_id, o[4].tool_call_id], ['call_1', 'call_2']);
+  assert.equal(o[6].role, 'user', 'a result with no open call becomes a note');
+  const a = toAnthropicRequest({ messages, tools: [{ type: 'function', function: { name: 'a', description: 'A', parameters: { type: 'object', properties: {} } } }] }, { model: 'claude-opus-5-5', effort: 'medium' });
+  assert.equal(a.system, 'S');
+  assert.deepEqual(a.messages.map(m => m.role), ['user', 'assistant', 'user']);
+  assert.deepEqual(a.messages[2].content.map(b => b.type), ['tool_result', 'tool_result', 'text', 'text'], 'all results of a step in one user message, later notes after them');
+  assert.equal(a.messages[2].content[0].tool_use_id, a.messages[1].content[0].id);
+  assert.deepEqual(a.messages[1].content[1].input, { y: 2 });
+  assert.deepEqual(a.tools[0], { name: 'a', description: 'A', input_schema: { type: 'object', properties: {} } });
+  assert.throws(() => fromAnthropic({ stop_reason: 'refusal', stop_details: { category: 'cyber' }, content: [] }), /declined this request \(cyber\)/);
+});
+
+test('providers: the Claude API call uses the SDK with refusal fallbacks; OpenAI-compatible and Ollama speak their wire formats; missing setup says what to do', async () => {
+  const sent = [];
+  class FakeAnthropic { constructor() { this.beta = { messages: { create: async body => { sent.push(body); return { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 't1', name: 'get_series', input: { asset: 'BTC' } }], usage: { input_tokens: 10, output_tokens: 5 } }; } } }; } }
+  const p = createProviders({ env: { ANTHROPIC_API_KEY: 'k' }, loadAnthropic: async () => ({ default: FakeAnthropic }) });
+  const reply = await p.calls.anthropic({ messages: [{ role: 'user', content: 'Q' }], tools: [] });
+  assert.deepEqual(reply.tool_calls, [{ function: { name: 'get_series', arguments: { asset: 'BTC' } } }]);
+  assert.deepEqual([sent[0].model, sent[0].fallbacks, sent[0].betas, sent[0].output_config.effort], ['claude-opus-5-5', 'default', ['server-side-fallback-2026-07-01'], 'medium']);
+  assert.deepEqual(await p.configured('anthropic'), { ok: true });
+  const missing = createProviders({ env: {}, loadAnthropic: async () => { throw Object.assign(new Error('nope'), { code: 'ERR_MODULE_NOT_FOUND' }); } });
+  assert.match((await missing.configured('anthropic')).why, /npm install @anthropic-ai\/sdk/);
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push([url, JSON.parse(init.body), init.headers]); return { ok: true, status: 200, json: async () => url.includes('/api/chat') ? { message: { content: '', tool_calls: [{ function: { name: 'x', arguments: { a: 1 } } }] }, prompt_eval_count: 3, eval_count: 2 } : { choices: [{ message: { content: 'Hi', tool_calls: [{ id: 'c', function: { name: 'y', arguments: '{"b":2}' } }] } }] } }; };
+  const q = createProviders({ env: { RESEARCH_OPENAI_BASE_URL: 'http://llm.local/v1/', RESEARCH_OPENAI_MODEL: 'm', RESEARCH_OPENAI_API_KEY: 's', RESEARCH_OLLAMA_MODEL: 'qwen' }, fetchImpl });
+  assert.deepEqual((await q.calls.openai({ messages: [{ role: 'user', content: 'Q' }], tools: [] })).tool_calls, [{ function: { name: 'y', arguments: { b: 2 } } }]);
+  assert.equal(calls[0][0], 'http://llm.local/v1/chat/completions');
+  assert.equal(calls[0][2].authorization, 'Bearer s');
+  assert.deepEqual((await q.calls.ollama({ messages: [{ role: 'user', content: 'Q' }], tools: [] })).tool_calls, [{ function: { name: 'x', arguments: { a: 1 } } }]);
+  assert.equal(calls[1][1].stream, false);
+  await assert.rejects(createProviders({ env: {} }).calls.ollama({ messages: [] }), /Set RESEARCH_OLLAMA_MODEL/);
+});
+
+test('a local model never hands a turn to a cloud provider; the Claude API is a fallback for the subscriptions', async () => {
+  const failing = async () => { throw new Error('You have hit your usage limit'); };
+  const router = createProviderRouter({ calls: { ollama: failing, codex: async () => 'codex' } });
+  await assert.rejects(router.forTurn('ollama').call({}), /usage limit/);
+  const r2 = createProviderRouter({ calls: { codex: failing, codex2: failing, claude: failing, anthropic: async () => 'api' } });
+  assert.equal(await r2.forTurn('codex').call({}), 'api');
+});
+
+test('createResearchDesk: a library caller gets the tools and runs a turn with its own model call, all state in its home', async t => {
+  const home = join(temp(t), 'desk');
+  const fetchImpl = async url => ({ ok: true, status: 200, json: async () => (String(url).includes('/products/') ? { price: '75000', bid: '74999', ask: '75001', time: '2026-11-08T12:00:00Z' } : {}), text: async () => '' });
+  const desk = createResearchDesk({ home, fetchImpl, env: {} });
+  t.after(() => desk.close());
+  const names = desk.tools().map(x => x.name);
+  for (const n of ['get_trades', 'get_series', 'create_watch', 'run_code', 'source_health']) assert.ok(names.includes(n), n);
+  assert.equal(statSync(home).mode & 0o777, 0o700);
+  let step = 0;
+  const { answer, events } = await desk.ask('Show the market pulse', { modelCall: async ({ tools }) => (step++ === 0 ? { content: '', tool_calls: [{ function: { name: 'load_tools', arguments: { groups: ['desk'], why: 'state' } } }] } : step === 2 ? { content: '', tool_calls: [{ function: { name: 'desk_state', arguments: {} } }] } : { content: 'The desk holds nothing yet.', tool_calls: [] }) });
+  assert.match(String(answer?.text ?? answer ?? events.findLast(e => e.type === 'answer')?.text), /holds nothing yet/);
+  assert.ok(events.some(e => e.type === 'evidence' && e.data?.kind === 'desk_state'));
+  await assert.rejects(desk.ask('x', {}), /needs a modelCall or a provider/);
+});
+
+test('the doctor reports the home, its stores and permissions, providers and sources, and fails on a world-readable home', async t => {
+  const home = join(temp(t), 'h');
+  mkdirSync(home, { mode: 0o755 });
+  writeFileSync(join(home, 'x.sqlite'), '');
+  const sourceCheck = async () => ({ sources: [{ source: 'kalshi', status: 'ok', ms: 120 }, { source: 'okx', status: 'failed', ms: 10, error: 'HTTP 503' }] });
+  const bad = await runDoctor({ home, env: { RESEARCH_CODEX_BIN: '/nonexistent/codex', RESEARCH_CLAUDE_BIN: '/nonexistent/claude' }, sourceCheck });
+  assert.equal(bad.ok, false);
+  assert.match(bad.checks.find(c => c.name === 'Research home').fix, /chmod 700/);
+  assert.equal(bad.checks.find(c => c.name === 'okx').status, 'warn');
+  assert.equal(bad.checks.find(c => c.name === 'Codex').status, 'warn');
+  ensureHome(home);
+  const good = await runDoctor({ home, env: {}, offline: true });
+  assert.equal(good.checks.find(c => c.name === 'Permission model for run_code').status, 'ok');
+  assert.ok(!good.checks.some(c => c.area === 'sources'), 'offline makes no source reads');
+});

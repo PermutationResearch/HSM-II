@@ -31,7 +31,10 @@ export const DEFAULT_HARNESS_CONFIG = Object.freeze({
   limits: {
     // max_order_usd bounds every fill: pool reserves are virtual (in-range liquidity), so large simulated
     // orders would look cheaper than a real swap that crosses ticks.
-    max_position_pct: 20, max_gross_pct: 80, max_impact_bps: 60, max_pool_quote_gap_bps: 150, max_order_usd: 10_000,
+    // max_quote_spread_bps: a wider Robinhood quote is not a reference for the pool gap. The widest
+    // regular-session quote recorded 2026-09-23..11-07 was 65.6 bps (6,155 quotes); weekend quotes
+    // ran at a median of 318 bps, and NVDA's froze at 237 bps from Friday 20:00 on 2026-11-06.
+    max_position_pct: 20, max_gross_pct: 80, max_impact_bps: 60, max_pool_quote_gap_bps: 150, max_quote_spread_bps: 100, max_order_usd: 10_000,
     min_order_usd: 250, max_drawdown_pct: 15, max_daily_loss_pct: 4, quote_max_age_s: 120, pool_max_age_s: 120,
     blocked_entry_windows_min: [[15 * 60 + 58, 16 * 60 + 2], [19 * 60 + 58, 20 * 60 + 2]],
   },

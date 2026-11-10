@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 import { buildTraderAccounting } from '../trader-accounting.mjs';
 
 const root = new URL('../', import.meta.url);
@@ -19,7 +19,7 @@ let dashboard = { ...fixtures, status, ...report, accounting: report, large: [],
 dashboard.overview.last_5m = { buys: 0, sells: 0, volume: 0 };
 dashboard.tape = [fill(7, 'buy', null, 100)].map((row) => ({ ...row, pool_verified: false, canonicality: 'unconfirmed' }));
 let requests = 0;
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch(launchOptions({ headless: true }));
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];

@@ -17,7 +17,7 @@ const gzip = promisify(gzipCallback);
 export const PUBLIC_FILES = Object.freeze(new Set([
   'index.html', 'stocks.html', 'portfolio.html', 'account.html', 'hyperliquid.html',
   'app.js', 'shell.js', 'tape-controls.js', 'tape-labels.js', 'tape-source.js', 'pulse-dashboard.js',
-  'stocks.js', 'stock-tape.js', 'stock-pulse.js', 'stock-flow.js', 'portfolio.js', 'account.js', 'account-privy.js', 'hyperliquid.js',
+  'stocks.js', 'research-card.js', 'stock-tape.js', 'stock-pulse.js', 'stock-flow.js', 'portfolio.js', 'account.js', 'account-privy.js', 'hyperliquid.js',
   // ES modules imported by the pages above.
   'stock-viz.mjs', 'position-sizing.mjs', 'portfolio-navigation.mjs', 'portfolio-model.mjs', 'portfolio-examples.mjs',
   'style.css', 'win98.css', 'instrument.css', 'stocks.css', 'portfolio.css', 'account.css', 'hyperliquid.css', 'hyperliquid-explorer.css', 'verify.css',

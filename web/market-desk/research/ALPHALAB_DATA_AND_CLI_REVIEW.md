@@ -1,0 +1,29 @@
+# Alpha Lab data provenance and research CLI review
+
+Reviewed November 6, 2026 using the captured Alpha Lab MCP responses, the public Glassnode documentation, and [Vercel's published CLI design system](https://github.com/vercel/vercel/blob/main/packages/cli/.agents/skills/cli-ux/SKILL.md). The user-supplied REA command list is a tool inventory, not evidence that those commands were run. This note distinguishes observed paths, provider statements, and unknown implementation details.
+
+## Data sources and availability
+
+The captured metric inventory contains 679 definitions: 501 on-chain, 68 options, 51 futures/perpetuals, 40 spot, 15 TradFi, and 4 ETF. These are category labels in the captured catalog, not proof of one uniform data source per category. There were 29 definitions with variant menus. The 677 BTC-compatible entries are a filtered subset; neither inventory contains the underlying histories.
+
+An authenticated Alpha Lab `get_heuristics` result returned feature IDs whose source components are `https://api.glassnode.com/v1/metrics/entities/profit_relative` and `https://api.glassnode.com/v1/metrics/distribution/balance_exchanges`, followed by preprocessing descriptors including forward-fill with a three-period limit and RSI or SMA-difference transforms. This shows the source and descriptors returned for those two features in that specific job; it does not prove the backing provider of every metric or expose the private execution engine.
+
+Glassnode describes [processing on-chain data from its own nodes](https://research.glassnode.com/introducing-point-in-time-data/). It documents [exchange-address labeling](https://docs.glassnode.com/further-information/exchange-data-transparency-notice) from verified exchange disclosures, external labels and clustering; exchange balances may be incomplete and revised. Market and derivatives data are separate from those on-chain exchange-address metrics. Glassnode's [derivatives documentation](https://docs.glassnode.com/basic-api/endpoints/derivatives) documents per-exchange futures, options, funding, basis and similar series; exact upstream exchange/feed coverage varies by metric and was not established for all Alpha Lab entries.
+
+A critical missing research contract is **when a value became available**, not merely its bar timestamp. Glassnode says metric timestamps mark the [start of the aggregation interval](https://docs.glassnode.com/data/timestamps-and-resolutions) and publishes data later, sometimes with further corrections; [availability](https://docs.glassnode.com/data/data-availability) and [finalization](https://docs.glassnode.com/data/data-finalization) vary by metric and chain. Its [point-in-time documentation](https://docs.glassnode.com/data/point-in-time-metrics) describes immutable PIT versions and `computed_at` where available; computation precedes API publication, so it is not an exact publication timestamp. PIT coverage began at different dates for different metrics, with broader tracking from July 2025. We have not established that the Alpha Lab run used PIT variants or that its full 2010s history was historically frozen.
+
+Glassnode publishes a separate [Glassnode data CLI (`gn`)](https://docs.glassnode.com/integrations-and-tools/glassnode-cli) and API. It can list and fetch data subject to the account's API plan, available history, resolutions and credits. The Alpha Lab agent key and a Glassnode data API key are distinct credentials; we have not established that the user's Alpha Lab key provides direct `gn` API access. The CLI is a data interface, not proven to expose Alpha Lab's optimization jobs. No data CLI was installed and no Glassnode data API credit was spent for this review.
+
+The concrete replication requirement is a versioned source record with metric/variant, asset, interval and time zone, source/version, source event or period time, `computed_at` when available, actual observed/published time where known, revision/finality status, entitlement and missingness. Historical values without trustworthy availability evidence need to remain qualified or excluded from point-in-time tests.
+
+## CLI review and checks
+
+Vercel's CLI design system is guidance, not a runnable linter. The reviewed invariants include offline `--help`, meaningful usage errors and exit codes, machine-readable stdout, command-specific option validation and actionable next steps. We checked representative local research CLIs; this is not a claim of complete compliance across all commands.
+
+- **Inventory CLI:** before this review, `--help` failed with a stack trace and exit 1, and `capabilities --asset BTC` silently ignored the option. The CLI now supports offline help and explicit `--json`, rejects irrelevant or unknown options with exit 2 and a recovery hint, and preserves its default JSON output. Regression tests cover help, filtered output and invalid options.
+- **Trenches research worker:** `--help` now works offline and documents the existing positional arguments; invalid invocations exit 2, while execution failures go to stderr. The worker's positional interface remains compatible.
+- **Pinechart:** the study, discovery, sensitivity and shadow-comparison scripts now have offline help, usage exit 2 and concise stderr errors. Other Pinechart commands were not audited comprehensively.
+- **THELMA:** `PYTHONPATH=. python3 -B scripts/decision_discovery.py --help` printed argparse help successfully. Its remaining commands and failure paths were not comprehensively audited.
+- **MCP:** the local research MCP uses stdio JSON-RPC, so human help or diagnostics must not contaminate stdout. The public MCP remains a separate read-only boundary. This review did not run the full MCP protocol suite.
+
+These fixes do not establish Vercel compliance for all CLIs. Other user-facing commands and failure paths still need review.

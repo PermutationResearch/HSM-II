@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 
 const root = new URL('../', import.meta.url);
 const now = Date.now();
@@ -23,8 +23,8 @@ const forecast = { schema: 'daily-forecast/v1', state: 'current', retrieved_at_m
 const rows = [row(1), row(2, { coin: 'ETH', side: 'sell', usd: 30_000, anchor_state: 'anchoring', effect: null }), row(3, { coin: 'SOL', usd: 20_000 })];
 let tapeBody = tape(rows, { state: 'quiet', latest_fill_ms: now - 10 * 60_000 });
 let overviewRequests = 0;
-const b = await chromium.launch(process.env.PLAYWRIGHT_CHROME_PATH
-  ? { executablePath: process.env.PLAYWRIGHT_CHROME_PATH } : {});
+const b = await chromium.launch(launchOptions(process.env.PLAYWRIGHT_CHROME_PATH
+  ? { executablePath: process.env.PLAYWRIGHT_CHROME_PATH } : {}));
 try {
   const p = await b.newPage({ viewport: { width: 1400, height: 1000 } });
   const errors = [];

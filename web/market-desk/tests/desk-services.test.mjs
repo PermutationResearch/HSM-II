@@ -42,7 +42,7 @@ try {
   // A data-writing service will not start on a nearly full volume.
   {
     lines.length = 0;
-    const started = await up({ home, env: { ...process.env, MARKET_DESK_DATA: join(home, 'd'), MARKET_DESK_MIN_FREE_BYTES: String(10 ** 18) }, names: ['trenches'], print });
+    const started = await up({ home, env: { ...process.env, MARKET_DESK_DATA: join(home, 'd'), MARKET_DESK_TRENCHES_PORT: String(await freePort()), MARKET_DESK_MIN_FREE_BYTES: String(10 ** 18) }, names: ['trenches'], print });
     assert.deepEqual(started, []);
     assert.match(lines.join('\n'), /not started, under .* GiB free/);
   }

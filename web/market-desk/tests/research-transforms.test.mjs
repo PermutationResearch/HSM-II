@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import {prepare,scoreRule} from '../research/common-engine.mjs';
+
+const base=1577836800,now=base+100;
+const row=(entity,at,value,available=at)=>({entity,at:base+at,facts:{x:{value,available_at:base+available,source:'fixture'}},outcome:{value:1,end_at:base+at+1,available_at:base+at+1}});
+const dataset={product:'thelma',features:[{id:'x'}],rows:[row('A',1,1),row('A',2,2),row('A',3,1),row('A',4,3),row('A',4,99),row('B',4,8),row('A',5,4,6)],outcome:{unit:'percentage_points'},costs:{description:'fixture'}};
+const values=(transform,window)=>prepare(dataset,[{id:'x',transform,window}],now);
+const sma=values('sma',3);assert.equal(sma.observed[3].values.x,2);assert.equal(sma.observed[4].values.x,34,'same-time rows use earlier history, not one another');assert.equal(sma.observed[5].values.x,undefined,'other entities do not inherit history');assert.equal(sma.coverage.features.x.late,1);
+const std=values('stddev',3);assert.ok(Math.abs(std.observed[3].values.x-Math.sqrt(2/3))<1e-12);
+const z=values('zscore',3);assert.ok(Math.abs(z.observed[3].values.x-Math.sqrt(1.5))<1e-12);
+const rsi=values('rsi',3);assert.equal(rsi.observed[3].values.x,75,'RSI uses the previous three changes');assert.equal(rsi.coverage.features.x.warmup,4);
+const flat={...dataset,rows:[row('A',1,4),row('A',2,4),row('A',3,4)]};const flatZ=prepare(flat,[{id:'x',transform:'zscore',window:3}],now);assert.equal(flatZ.coverage.features.x.undefined_transform,1);assert.equal(flatZ.observed[2].values.x,undefined);assert.equal(prepare(flat,[{id:'x',transform:'stddev',window:3}],now).observed[2].values.x,0);
+const flatRsi=prepare({...flat,rows:[...flat.rows,row('A',4,4)]},[{id:'x',transform:'rsi',window:3}],now);assert.equal(flatRsi.observed[3].values.x,50);
+assert.throws(()=>values('sma',1),/Invalid feature or transform/);assert.throws(()=>values('rsi',731),/Invalid feature or transform/);
+const percentile=values('percentile',3);assert.ok(Math.abs(percentile.observed[3].values.x-100*2.5/3)<1e-12,'percentile uses midrank including current observation');assert.equal(percentile.observed[4].values.x,100*2.5/3,'same-time observation does not affect the window');
+const diff=prepare(dataset,[{id:'x',transform:'sma_diff',window:3,short_window:2}],now);assert.equal(diff.observed[3].values.x,0,'short SMA minus long SMA');assert.equal(diff.observed[0].values.x,undefined,'long window requires warmup');
+assert.throws(()=>prepare(dataset,[{id:'x',transform:'sma_diff',window:3,short_window:3}],now),/Invalid feature or transform/);
+assert.equal(prepare(flat,[{id:'x',transform:'percentile',window:3}],now).observed[2].values.x,50,'ties use midrank');
+const scored=scoreRule(dataset,{features:[{id:'x',transform:'percentile',window:3}],rule:[{id:'x',op:'>',value:60}],split:base+4,evaluated_at:now});assert.equal(scored.train.samples,0);assert.equal(scored.holdout.samples,2,'transformed features are usable for rule scoring');
+console.log('Research transforms: chronological windows, warmup, same-time isolation and undefined values passed');
