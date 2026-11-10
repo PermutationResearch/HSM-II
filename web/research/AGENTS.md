@@ -55,6 +55,13 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   written, in `ui/renderer-docs.mjs` (a visual kind may take its gallery demo). A new renderer or visual kind needs an
   entry there, then `node web/market-desk/scripts/research/build-renderer-catalog.mjs`. Checks:
   `node --test web/research/tests/renderer-catalog.test.mjs`, `node --test web/market-desk/tests/renderer-catalog-browser.test.mjs`.
+  Shape views (owner, 2026-11-10): a result with no renderer of its own gets a json-render `VisualCard` chosen from
+  the shape of its largest record array, never by the model: open/high/low/close over time → candles, time or an
+  ordered index with a measure → series, explicit x/y → relationship, labelled rows with a measure → comparison, many
+  bare values → distribution, else a table; the result's errors, partial lists, more rows and excluded outcomes show
+  as a status line, and the footer names the rows and the evidence id. The person picks the measure or the table. One
+  contract for every product: a view that cannot draw two products' tables by changing only rows and columns does
+  not belong here. Check: `node web/market-desk/tests/shape-view-browser.test.mjs`.
   Obel Mono (`ui/fonts/`, with its OFL.txt) sets only what reads like a terminal: tool-call rows, steps, code and
   receipts, with ss01 masking keys on screen. Visuals and prose keep the system font. The host serves fonts from its own
   origin, since its CSP loads nothing else. Check: `node web/market-desk/tests/obel-mono-workspace-browser.test.mjs`.
