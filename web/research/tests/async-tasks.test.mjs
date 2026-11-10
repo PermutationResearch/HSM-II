@@ -124,3 +124,24 @@ test('without a registry the timeout still returns at once and names no task', a
   assert.match(r.error.message, /keeps running in the background; ask again shortly/);
   assert.equal(calls.taskTools([{ name: 'x' }]).length, 1, 'no task tools without a registry');
 });
+
+test('report-back: every state change is heard, the in-flight slice lists open tasks, and a finished task is delivered once', async t => {
+  const tasks = registry(t, { limit: 1 }), seen = [], { pending, tool } = taskTools(tasks, turn());
+  const stop = tasks.subscribe(x => seen.push(`${x.id.slice(-4)}:${x.status}`));
+  const a = tool('start_async_task')({ tool: 'get_funding', args: { coin: 'BTC' }, name: 'btc funding' }).task, b = tool('start_async_task')({ tool: 'get_book', args: { coin: 'ETH' } }).task;
+  assert.deepEqual(tasks.inFlight().map(l => l.split(' for ')[0]).sort(), [`${a.id} "btc funding" get_funding running`, `${b.id} get_book queued`].sort());
+  pending[0].resolve({ kind: 'funding', rate: 0.0001 });
+  await tasks.settled(a.id);
+  assert.deepEqual(seen.slice(0, 4), [`${a.id.slice(-4)}:queued`, `${a.id.slice(-4)}:running`, `${b.id.slice(-4)}:queued`, `${a.id.slice(-4)}:done`]);
+  assert.deepEqual(tasks.deliver('other-thread'), [], 'only to its own thread');
+  const notes = tasks.deliver('thread-1');
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], new RegExp(`^Background task ${a.id} \\(get_funding\\) finished: .*check_async_task ${a.id} returns the full result`));
+  assert.deepEqual(tasks.deliver('thread-1'), [], 'delivered once');
+  stop();
+  pending[1].resolve({ kind: 'book' });
+  await tasks.settled(b.id);
+  tool('check_async_task')({ task_id: b.id });
+  assert.deepEqual(tasks.deliver('thread-1'), [], 'a task the model already checked is not delivered again');
+  assert.ok(!seen.some(s => s.startsWith(`${b.id.slice(-4)}:done`)), 'an unsubscribed listener hears nothing');
+});

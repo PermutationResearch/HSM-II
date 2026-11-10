@@ -115,9 +115,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   from the evidence store. Owner-accepted deviations from §15B (2026-11-10): a seventh state, `lost`, for a task that
   was queued or running when the workspace stopped (never re-run; §15D defers crash recovery); and its own store,
   `<home>/async-tasks.sqlite`, not a table in `research.sqlite`, which belongs to the host (same home folder, so the
-  one-folder backup holds). Not built yet: subagent tasks and steering beyond tool args (§15 step 5),
-  `waiting_approval` (step 6), the header's in-flight slice and step-boundary delivery (step 4), and idle wake.
-  Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/source-calls.test.mjs`.
+  one-folder backup holds). Report-back (step 4, 2026-11-10): the desk header has an In flight slice of open tasks
+  (frozen at run start); each finished task of a thread reaches the model once as a system note at the loop's next
+  step boundary, in the same turn or the thread's next one (`check_async_task` counts as delivery); and the open chat
+  updates the task's card in place from `task_update` events. Not built yet: a `task` entry in the thread's memory
+  log, subagent tasks and steering beyond tool args (step 5), `waiting_approval` and idle wake (step 6).
+  Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/async-task-delivery.test.mjs web/research/tests/source-calls.test.mjs`, `node web/market-desk/tests/chat-visual-browser.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
   `node web/market-desk/scripts/research/routing-eval.mjs <provider>` before and after. Fix a confusion pair where it
   arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its

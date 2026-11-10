@@ -12,6 +12,9 @@
 // - Results are evidence handles plus a bounded summary (§15B), never the payload inline: check_async_task reads the
 //   payload back from the evidence store, so the loop shapes and grounds it like any tool result.
 // - Dedup: starting a task identical (tool and canonical arguments) to one queued or running returns that task.
+// - Report-back (§15 step 4): subscribe(fn) hears every state change (the host streams it to the open chat as a card
+//   update); inFlight() is the desk header's In flight slice; deliver(threadId) hands each finished task of a thread
+//   to the turn loop once, as a step-boundary note (check_async_task counts as delivery).
 // - Store: <home>/async-tasks.sqlite (0600), its own file beside research.sqlite (a recorded deviation from §15B's
 //   one store: research.sqlite belongs to the host's research-jobs, and this package never reaches into the host).
 import { chmodSync, mkdirSync } from 'node:fs';
@@ -40,14 +43,16 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   db.exec(`CREATE TABLE IF NOT EXISTS async_tasks (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT, tool TEXT NOT NULL, args TEXT NOT NULL, key TEXT NOT NULL,
     status TEXT NOT NULL, provenance TEXT NOT NULL, trigger TEXT, thread_id TEXT, after TEXT, superseded_by TEXT, created_at INTEGER NOT NULL, started_at INTEGER,
     finished_at INTEGER, ms INTEGER, evidence_id TEXT, summary TEXT, error TEXT, note TEXT)`);
+  try { db.exec('ALTER TABLE async_tasks ADD COLUMN delivered_at INTEGER'); } catch { /* already there */ }
   db.prepare(`UPDATE async_tasks SET status='lost', note='the workspace stopped before it finished; it is not re-run' WHERE ${OPEN}`).run();
-  const live = new Map(); // id -> { controller, settled, run, evidence, threadId }
+  const live = new Map(), listeners = new Set(); // live: id -> { controller, settled, run, evidence }
   let closed = false;
   const row = id => db.prepare('SELECT * FROM async_tasks WHERE id=?').get(String(id ?? ''));
-  const set = (id, fields) => db.prepare(`UPDATE async_tasks SET ${Object.keys(fields).map(k => `${k}=?`).join(', ')} WHERE id=?`).run(...Object.values(fields), id);
+  const set = (id, fields) => { db.prepare(`UPDATE async_tasks SET ${Object.keys(fields).map(k => `${k}=?`).join(', ')} WHERE id=?`).run(...Object.values(fields), id); if ('status' in fields) changed(id); };
+  function changed(id) { const t = view(row(id)); for (const fn of listeners) { try { fn(t); } catch { /* a listener never breaks the registry */ } } }
   const view = r => r && { id: r.id, kind: r.kind, name: r.name ?? undefined, tool: r.tool, args: JSON.parse(r.args), status: r.status, provenance: JSON.parse(r.provenance), trigger: r.trigger ? JSON.parse(r.trigger) : null,
     created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at, ms: r.ms, ...(r.after ? { after: r.after } : {}), ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}),
-    ...(r.evidence_id ? { evidence_id: r.evidence_id } : {}), ...(r.summary ? { summary: r.summary } : {}), ...(r.error ? { error: r.error } : {}), ...(r.note ? { note: r.note } : {}) };
+    ...(r.thread_id ? { thread_id: r.thread_id } : {}), ...(r.evidence_id ? { evidence_id: r.evidence_id } : {}), ...(r.summary ? { summary: r.summary } : {}), ...(r.error ? { error: r.error } : {}), ...(r.note ? { note: r.note } : {}) };
   const running = () => db.prepare("SELECT COUNT(*) n FROM async_tasks WHERE status='running'").get().n;
 
   function land(id, outcome) {
@@ -89,6 +94,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     const id = `task_${randomBytes(6).toString('hex')}`;
     db.prepare(`INSERT INTO async_tasks (id, kind, name, tool, args, key, status, provenance, trigger, thread_id, after, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, kind, name, String(tool), JSON.stringify(args ?? {}), keyOf(tool, args), status, JSON.stringify(provenance), trigger ? JSON.stringify(trigger) : null, threadId, after, now(), startedAt);
+    changed(id);
     return id;
   }
 
@@ -135,6 +141,18 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   }
 
   const settled = id => live.get(id)?.settled ?? Promise.resolve(view(row(id)));
+  const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
+  const age = s => { const m = Math.round((now() - s) / 60000); return m < 1 ? 'under a minute' : m < 90 ? `${m} min` : `${Math.round(m / 60)} h`; };
+  /** One line per unfinished task, newest first, for the desk header's In flight slice. */
+  const inFlight = ({ limit: n = 6 } = {}) => db.prepare(`SELECT * FROM async_tasks WHERE ${OPEN} ORDER BY created_at DESC LIMIT ?`).all(n)
+    .map(r => `${r.id} ${r.name ? `"${r.name}" ` : ''}${r.tool} ${r.status} for ${age(r.created_at)}${r.after ? `, waiting on ${r.after}` : ''}`);
+  /** Each finished task of a thread, once: the notes the turn loop injects at its next step boundary. */
+  function deliver(threadId) {
+    if (closed || !threadId) return [];
+    const rows = db.prepare("SELECT * FROM async_tasks WHERE thread_id=? AND status IN ('done','failed','lost') AND delivered_at IS NULL ORDER BY finished_at, created_at").all(threadId);
+    for (const r of rows) set(r.id, { delivered_at: now() });
+    return rows.map(r => `Background task ${r.id} (${r.tool}) ${r.status === 'done' ? `finished: ${String(r.summary ?? 'no payload').slice(0, 240)}${r.evidence_id ? ` (evidence ${r.evidence_id}; check_async_task ${r.id} returns the full result)` : ''}` : r.status === 'failed' ? `failed: ${r.error}` : `was lost: ${r.note}`}`);
+  }
   const get = id => view(row(id));
   const list = ({ status = null, threadId = null, limit: n = 20 } = {}) => db.prepare(`SELECT * FROM async_tasks WHERE (? IS NULL OR status=?) AND (? IS NULL OR thread_id=?) ORDER BY created_at DESC, rowid DESC LIMIT ?`)
     .all(status, status, threadId, threadId, Math.min(Math.max(Number(n) || 20, 1), 100)).map(view);
@@ -155,6 +173,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     }
     function checkTask({ task_id }) {
       const t = view(lookup(task_id));
+      if (['done', 'failed'].includes(t.status)) set(t.id, { delivered_at: now() });
       if (t.status === 'done' && t.evidence_id && evidence) { try { const e = evidence.get(t.evidence_id); return { ...(e.payload && typeof e.payload === 'object' ? e.payload : { value: e.payload }), task: t }; } catch { /* fall through to the summary */ } }
       const why = { queued: t.after ? `waiting for ${t.after} to finish` : 'waiting for a free slot', running: `running for ${Math.round((now() - (t.started_at ?? t.created_at)) / 1000)} s; check again shortly`, failed: `it failed: ${t.error}`, cancelled: 'it was cancelled and emits no result', superseded: `it was steered; ${t.superseded_by} replaced it`, lost: t.note, done: t.note ?? 'it finished with no payload' }[t.status];
       return { kind: 'async_task', task: t, note: `${t.id} is ${t.status}: ${why}.` };
@@ -172,5 +191,5 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     ];
   }
 
-  return { start, detach, cancel, update, settled, get, list, tools, close: () => { closed = true; for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
+  return { start, detach, cancel, update, settled, get, list, tools, subscribe, inFlight, deliver, close: () => { closed = true; for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
 }

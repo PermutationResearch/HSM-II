@@ -49,6 +49,98 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "async_task",
+   "family": "card",
+   "purpose": "One background task: tool, state, timing and arguments; updated in place while the turn streams.",
+   "renderer": "asyncTaskCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "note",
+     "task",
+     "task.args",
+     "task.args.symbol",
+     "task.args.venue",
+     "task.error",
+     "task.id",
+     "task.ms",
+     "task.note",
+     "task.status",
+     "task.tool"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "async_task",
+    "task": {
+     "id": "task_a2f9770edd70",
+     "tool": "get_funding",
+     "args": {
+      "venue": "hyperliquid",
+      "symbol": "BTC"
+     },
+     "status": "done",
+     "ms": 433
+    },
+    "note": "Started in the background; check_async_task reads the result."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "async_tasks",
+   "family": "card",
+   "purpose": "Background tasks, newest first: id, tool and state.",
+   "renderer": "asyncTasksCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "tasks",
+     "tasks[].error",
+     "tasks[].id",
+     "tasks[].ms",
+     "tasks[].note",
+     "tasks[].status",
+     "tasks[].tool"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "async_tasks",
+    "tasks": [
+     {
+      "id": "task_a2f9770edd70",
+      "tool": "get_funding",
+      "status": "running"
+     },
+     {
+      "id": "task_0cd0fb2f766e",
+      "tool": "top_prediction_markets",
+      "status": "failed",
+      "error": "HTTP 503 from venue"
+     }
+    ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "basis_check",
    "family": "card",
    "purpose": "A perpetual's mark and oracle price against spot venues, with basis in basis points and annualized funding.",
