@@ -10,7 +10,7 @@ export const RENDERER_CATALOG = {
   {
    "kind": "agent_answer",
    "family": "card",
-   "purpose": "What a background subagent answered, with the brief it was given.",
+   "purpose": "What a background subagent answered, with its brief and the tools it read.",
    "renderer": "agentAnswerCard",
    "fields": {
     "required": [
@@ -19,6 +19,8 @@ export const RENDERER_CATALOG = {
     "optional": [
      "answer",
      "brief",
+     "sources",
+     "sources[].tool",
      "task",
      "task.id"
     ]
@@ -35,6 +37,11 @@ export const RENDERER_CATALOG = {
     "kind": "agent_answer",
     "brief": "Compare BTC funding on Hyperliquid and Binance over the last day.",
     "answer": "Hyperliquid funding ran slightly above Binance, both positive.",
+    "sources": [
+     {
+      "tool": "get_funding"
+     }
+    ],
     "task": {
      "id": "task_5b1c0e9a2d7f"
     }

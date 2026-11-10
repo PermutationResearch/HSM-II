@@ -15,7 +15,8 @@
 // - Subagents (§15 step 5): kind 'agent' runs a nested turn the host provides (runAgent) on a child thread
 //   (<thread>:<task id>), with only the parent turn's read-only tools and never the task tools, so it is one level
 //   deep and never wider than its parent. Steering takes an instruction: interrupt restarts with the brief plus the
-//   correction; enqueue runs the instruction after the task ends, with that task's result in its brief.
+//   correction; enqueue runs the instruction after the task ends, with that task's result in its brief. The answer
+//   carries the subagent's tool results (sources), so the parent turn grounds and cites its figures like its own.
 // - Report-back (§15 step 4): subscribe(fn) hears every state change (the host streams it to the open chat as a card
 //   update); inFlight() is the desk header's In flight slice; deliver(threadId) hands each finished task of a thread
 //   to the turn loop once, as a step-boundary note (check_async_task counts as delivery).
@@ -26,7 +27,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LIMIT = 4, SUMMARY_CHARS = 600, BRIEF_CHARS = 2000;
+export const LIMIT = 4, SUMMARY_CHARS = 600, BRIEF_CHARS = 2000, SOURCES = 12;
 export const TASK_TOOLS = Object.freeze(['start_async_task', 'check_async_task', 'update_async_task', 'cancel_async_task', 'list_async_tasks']);
 export const STATES = Object.freeze(['queued', 'running', 'done', 'failed', 'cancelled', 'superseded', 'lost']);
 const ID = /^task_[0-9a-f]{12}$/, OPEN = "status IN ('queued','running')";
@@ -172,7 +173,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     const lookup = id => { if (!ID.test(String(id ?? ''))) throw new Error('A task id looks like task_ followed by 12 hex characters'); const t = row(id); if (!t) throw new Error(`No task ${id}; list_async_tasks shows recent ones`); return t; };
     const agentTools = turnTools.filter(t => isRead(t) && !TASK_TOOLS.includes(t.name));
     const brief = (text, label = 'brief') => { const b = String(text ?? '').trim(); if (!b || b.length > BRIEF_CHARS) throw new Error(`a subagent task needs a ${label} of 1 to ${BRIEF_CHARS} characters`); return b; };
-    const agentRun = text => (signal, id) => { if (!runAgent) throw new Error('subagents are not available in this workspace'); return Promise.resolve(runAgent({ brief: text, tools: agentTools, signal, threadId: `${threadId}:${id}` })).then(answer => ({ kind: 'agent_answer', brief: text, answer: String(answer ?? '') })); };
+    const agentRun = text => (signal, id) => { if (!runAgent) throw new Error('subagents are not available in this workspace'); return Promise.resolve(runAgent({ brief: text, tools: agentTools, signal, threadId: `${threadId}:${id}` })).then(r => { const out = r && typeof r === 'object' ? r : { answer: r }; return { kind: 'agent_answer', brief: text, answer: String(out.answer ?? ''), sources: (out.calls ?? []).filter(c => c?.payload && typeof c.payload === 'object' && !c.payload.error).slice(0, SOURCES).map(c => ({ tool: c.tool, args: c.args ?? {}, result: c.payload })) }; }); };
     const idProp = { task_id: { type: 'string', pattern: ID.source } }, obj = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
     function startTask({ kind = 'tool', tool, args = {}, brief: text, name = null }) {
       if (kind === 'agent') {

@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSourceCalls } from '../latency/source-calls.mjs';
 import { createAsyncTasks, LIMIT } from '../latency/async-tasks.mjs';
+import { createNumericReferences } from '../core/grounded-numbers.mjs';
+import { checkClaims } from '../core/claim-check.mjs';
 
 const rpc = data => ({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ok' }], structuredContent: data } });
 const later = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
@@ -191,4 +193,18 @@ test('a tool task is steered with args, not an instruction', async t => {
   const tasks = registry(t), { tool } = taskTools(tasks, turn());
   const task = tool('start_async_task')({ tool: 'get_funding', args: { coin: 'BTC' } }).task;
   assert.throws(() => tool('update_async_task')({ task_id: task.id, instruction: 'use ETH' }), /steered with corrected args/);
+});
+
+test('a subagent\'s figures are citable in the parent turn: its answer carries its tool results, which the claim checker verifies', async t => {
+  const tasks = registry(t), { runs, runAgent } = subagents(), tool = agentTools(tasks, runAgent);
+  const task = tool('start_async_task')({ kind: 'agent', brief: 'Read BTC on Hyperliquid.' }).task;
+  runs[0].finish({ answer: 'BTC marked at 64,250.5.', calls: [{ tool: 'get_funding', args: { coin: 'BTC' }, payload: { kind: 'perp_funding', mark_px: 64250.5 } }, { tool: 'get_book', args: {}, payload: { error: 'HTTP 503' } }] });
+  await tasks.settled(task.id);
+  const result = tool('check_async_task')({ task_id: task.id });
+  assert.deepEqual(result.sources, [{ tool: 'get_funding', args: { coin: 'BTC' }, result: { kind: 'perp_funding', mark_px: 64250.5 } }], 'tool results kept, failed calls dropped');
+  const refs = createNumericReferences();
+  refs.add('check_async_task', result);
+  const { text, stats } = await checkClaims('The subagent saw BTC marked at 64,250.5 on Hyperliquid.', { refs });
+  assert.deepEqual([stats.unverified, stats.mechanical], [0, 1], 'the figure verifies against the subagent\'s tool result');
+  assert.match(text, /64250\.5 \(check_async_task: sources\[0\]\.result\.mark_px\)/);
 });

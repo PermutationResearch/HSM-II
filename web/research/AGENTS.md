@@ -120,7 +120,8 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   step boundary, in the same turn or the thread's next one (`check_async_task` counts as delivery); and the open chat
   updates the task's card in place from `task_update` events. Subagents (step 5, 2026-11-10): `kind: 'agent'` with a
   brief runs a nested turn on a child thread (`<thread>:<task id>`) with only the parent turn's read-only tools and
-  never the task tools (one level deep), on the parent's provider; its answer is the result. A subagent is steered
+  never the task tools (one level deep), on the parent's provider; its result is its answer plus the tool results
+  it read (`sources`, up to 12, failed calls dropped), so the parent turn's claim checker verifies its figures. A subagent is steered
   with an instruction: interrupt aborts it and restarts with the brief plus the correction; enqueue runs the
   instruction after it ends, with its result in the brief. A tool task is steered with args. Not built yet: a `task`
   entry in the thread's memory log, `waiting_approval` and idle wake (step 6), the comparison queue (step 7).
