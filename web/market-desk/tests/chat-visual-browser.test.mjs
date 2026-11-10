@@ -62,6 +62,7 @@ try{
  assert.deepEqual([await agentRow.getAttribute('data-status'),await agentRow.locator('.task-title').innerText(),await agentRow.locator('.task-line').innerText(),await agentRow.locator('.task-state').innerText(),await agentRow.locator('.task-elapsed').innerText()],['done','funding compare','BTC ran above ETH.','','53s'],'a task_update settles the subagent row: its result as one plain line, no status label, elapsed frozen');
  const toolRow=page.locator('.task-row[data-task-id="task_00000000000f"]');await page.waitForFunction(()=>document.querySelector('.task-row[data-task-id="task_00000000000f"]')?.dataset.status==='done',null,{timeout:3000});
  assert.deepEqual([await toolRow.locator('.task-title').innerText(),await toolRow.locator('.task-elapsed').innerText()],['Get book','1s'],'a task the turn no longer streams follows the task-events stream to its end');
+ assert.notEqual(await toolRow.locator('.task-line').innerText(),'Reading the book','a finished row drops its live progress');
  const agentCard=page.locator('section,article,div').filter({hasText:'Subagent answer'}).filter({hasText:'Sign positive'}).last(),agentText=await agentCard.innerText();
  assert.ok(!agentText.includes('**')&&!agentText.includes('(get_funding:'),`a subagent answer renders like a main answer, with no raw markers: ${agentText}`);
  assert.equal(await agentCard.locator('.cited[data-tool="get_funding"]').count(),1,'its figure is a citation');

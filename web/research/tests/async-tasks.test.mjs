@@ -213,7 +213,7 @@ test('live progress: a running subagent\'s step reaches listeners (throttled, la
   let clock = 1_000_000;
   const tasks = registry(t, { now: () => clock }), { runs, runAgent } = subagents(), tool = agentTools(tasks, runAgent), heard = [];
   tasks.subscribe(x => { if (x.progress) heard.push(x.progress); });
-  const task = tool('start_async_task')({ kind: 'agent', brief: 'Compare funding.' }).task;
+  const task = tool('start_async_task')({ kind: 'agent', brief: `Compare funding. ${'Cite every figure. '.repeat(60)}` }).task;
   const lines = [], ended = later();
   tasks.eventStream(task.id, line => lines.push(JSON.parse(line)), () => ended.resolve());
   runs[0].progress = line => tasks.progress(task.id, line);
