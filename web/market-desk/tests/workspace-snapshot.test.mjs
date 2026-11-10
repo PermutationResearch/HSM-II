@@ -46,3 +46,12 @@ test('a snapshot is refused for another product, another source selection, or ta
   const db = new DatabaseSync(join(dir, 'research.sqlite')); db.prepare("UPDATE research_workspace_snapshots SET dataset=replace(dataset,'test feed','edited')").run(); db.close();
   await assert.rejects(run({ snapshot_id: snapshot.id }), /fingerprint mismatch/);
 });
+
+test('two source selections that map to the same rows get separate snapshots', async t => {
+  const { run } = setup(t);
+  const a = await run({ request_json: JSON.stringify({ ...JSON.parse(score), source: { label: 'a' } }) });
+  const b = await run({ request_json: JSON.stringify({ ...JSON.parse(score), source: { label: 'b' } }) });
+  assert.notEqual(a.snapshot.id, b.snapshot.id);
+  const again = await run({ snapshot_id: a.snapshot.id, request_json: JSON.stringify({ ...JSON.parse(score), source: { label: 'a' } }) });
+  assert.deepEqual(again.holdout, a.holdout, 'the first selection still replays after the second was pinned');
+});
