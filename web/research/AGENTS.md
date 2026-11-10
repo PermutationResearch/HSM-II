@@ -174,6 +174,11 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   repairs, recall). `web/market-desk/scripts/research/product-eval.mjs draft` pins snapshots and writes candidates to
   `<home>/evals/product-case-drafts.json` for the owner; `run <workspace-url>` asks them on a workspace with that home.
   Check: `node --test web/research/tests/product-score.test.mjs`.
+- **Tool guidance rides on the tool** (owner change 8, 2026-11-10). The always-on instructions hold only general
+  evidence, safety and honesty rules. What one tool needs (hashes to carry, explicit-request gates, units, steps
+  between list and inspect) lives in `TOOL_NOTES` in `core/local-research-agent.mjs`, appended to that tool's
+  description where the turn's tools are built, so it reaches the model only with its tool. No chart-picking advice:
+  a result's shape picks its visual. Check: `node --test web/research/tests/tool-notes.test.mjs`.
 - **Measured and reverted: the frozen prefix as the Claude CLI's system prompt** (owner item 2, 2026-11-10). Sending
   the instructions and map with `--append-system-prompt` and `--exclude-dynamic-system-prompt-sections` cut cache
   writes by about 69% and input per correct route by about 17%, but tool accuracy fell outside run-to-run noise (full
