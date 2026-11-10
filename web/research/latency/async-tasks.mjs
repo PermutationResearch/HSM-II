@@ -13,7 +13,8 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-export const MAX_RESULT_BYTES = 512_000, LIST_LIMIT = 20;
+// 4 MB: a live check on 2026-11-09 found three Polymarket events at 704 KB, over the first 512 KB cap.
+export const MAX_RESULT_BYTES = 4_000_000, LIST_LIMIT = 20;
 const ID = /^task_[0-9a-f]{12}$/;
 
 export function createAsyncTasks({ home, now = () => Date.now(), maxResultBytes = MAX_RESULT_BYTES }) {

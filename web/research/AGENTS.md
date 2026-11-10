@@ -101,7 +101,7 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   deadline is detached into a task in `<home>/async-tasks.sqlite` (`latency/async-tasks.mjs`): the turn names the
   task's id, the read keeps running, and its result is stored when it lands, so `task_result` returns it without asking
   the source again; `task_status` lists tasks. A task is running, done, failed or lost: a restart marks running tasks
-  lost, never done, and nothing re-runs on its own. A result over 512 KB is kept as done with no payload, saying so.
+  lost, never done, and nothing re-runs on its own. A result over 4 MB is kept as done with no payload, saying so.
   Not built yet: the other §15 task tools, tasks for non-source work, and telling the conversation when a task lands
   (§16). Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/source-calls.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
