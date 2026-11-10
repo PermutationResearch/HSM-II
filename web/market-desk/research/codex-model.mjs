@@ -1,8 +1,9 @@
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {stopChild} from './stop-child.mjs';
+import {stopChild} from '../../research/core/stop-child.mjs';
 
-const schema=fileURLToPath(new URL('./codex-response.schema.json',import.meta.url));
+// The Codex CLI provider the host uses for chat-memory summaries (moved from web/research/core on 2026-11-10: no core module uses it).
+const schema=fileURLToPath(new URL('../../research/core/codex-response.schema.json',import.meta.url));
 // The CLI uses the user's own Codex login; research tools remain in our validated MCP dispatcher.
 export async function codexModelCall({messages,tools}, {command=process.env.RESEARCH_CODEX_BIN||'codex',signal}={}) {
   signal?.throwIfAborted();

@@ -12,7 +12,7 @@ import {handleMcpMessage} from '../agent-mcp.mjs';
 import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
 import {createMacroBoard} from '../../research/sources/macro-board/macro-board.mjs';
 import {validateScenario} from '../../research/core/scenario-builder.mjs';
-import {codexModelCall as modelCall} from '../../research/core/codex-model.mjs';
+import {codexModelCall as modelCall} from './codex-model.mjs';
 import {codexStreamingModelCall,claudeStreamingModelCall} from '../../research/core/streaming-models.mjs';
 import {createHtmlRenderTool} from '../../research/core/html-render.mjs';
 import {createVisualTool,validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
