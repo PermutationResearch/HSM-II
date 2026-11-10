@@ -207,9 +207,9 @@ function classify(kind, family, probe, validate) {
 export async function buildCatalog({ chromium, launchOptions, only = null, docsUrl = at('research/ui/renderer-docs.mjs') } = {}) {
   const [registry, html, chat] = await Promise.all(['research/core/json-runtime/research-registry.bundle.js', 'research/ui/local-workspace.html', 'research/ui/chat-workspace.js'].map(p => readFile(at(p), 'utf8')));
   const { RENDERER_DOCS } = await import(`${docsUrl}?t=${Date.now()}`);
-  const { createVisualTool, validateVisual } = await import(at('research/core/json-runtime/visual-catalog.mjs'));
+  const { VISUAL_KINDS, validateVisual } = await import(at('research/core/json-runtime/visual-catalog.mjs'));
   const { CARD_SOURCES } = await import(at('research/core/research-cards.mjs'));
-  const visualKinds = createVisualTool().inputSchema.properties.kind.enum, names = rendererNames(chat);
+  const visualKinds = VISUAL_KINDS, names = rendererNames(chat);
   const server = await serve({ registry, html, chat }), browser = await chromium.launch(launchOptions());
   const problems = [];
   try {

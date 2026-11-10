@@ -77,12 +77,15 @@ test('visualize_data and PDF reports: rows, metrics and text are checked; illust
 
 const depthTool = {
   name: 'get_backpack_depth', description: 'Backpack depth', inputSchema: { type: 'object', properties: {} },
-  handler: async () => ({ kind: 'backpack_book', symbol: 'BTC_USDC_PERP', best_bid: 75698.6, best_ask: 75699.2, spread_bps: 0.0792 }),
+  handler: async () => BOOK,
 };
+const BOOK = { kind: 'backpack_book', symbol: 'BTC_USDC_PERP', best_bid: 75698.6, best_ask: 75699.2, spread_bps: 0.0792, levels: [{ side: 'bid', price: 75698.6 }, { side: 'ask', price: 75699.2 }] };
+// visualize_data reads rows by handle (2026-11-10); the fixture store holds the book under one handle.
+const evidence = { get: id => { if (id !== 'ev_00000000000000c1') throw new Error(`No evidence ${id}`); return { tool: 'get_backpack_depth', payload: BOOK }; } };
 const callTool = (name, args = {}) => ({ tool_calls: [{ id: `c-${name}`, function: { name, arguments: args } }] });
 
 async function turn({ question = 'How wide is the Backpack BTC book?', replies }) {
-  const events = [], tools = [depthTool, createHtmlRenderTool(), createVisualTool(), createPdfReportTool()];
+  const events = [], tools = [depthTool, createHtmlRenderTool(), createVisualTool({ evidence }), createPdfReportTool()];
   let index = 0;
   const answer = await runAgentTurn({
     question, tools, emit: event => events.push(event),
@@ -105,10 +108,10 @@ test('turn: html_render with an invented figure is refused, and with measured fi
   assert.ok(shown.types.includes('html_render'), shown.types.join());
 });
 
-test('turn: visualize_data rows must be measured; the person’s own numbers count as measured', async () => {
-  const invented = await turn({ replies: [callTool('get_backpack_depth'), callTool('visualize_data', { kind: 'bar', title: 'Book', source: 'Backpack public depth', unit: 'USDC', rows: [{ label: 'Bid', value: 75698.6 }, { label: 'Ask', value: 76000 }] }), { content: 'Done.' }] });
+test('turn: visualize_data draws a handle; figures in its words must be measured; the person’s own numbers count as measured', async () => {
+  const invented = await turn({ replies: [callTool('get_backpack_depth'), callTool('visualize_data', { evidence_id: 'ev_00000000000000c1', title: 'Book', summary: 'The ask sits at 76,000.' }), { content: 'Done.' }] });
   assert.equal(invented.types.includes('ui_spec'), false);
-  const measuredRows = await turn({ replies: [callTool('get_backpack_depth'), callTool('visualize_data', { kind: 'bar', title: 'Book', source: 'Backpack public depth', unit: 'USDC', rows: [{ label: 'Bid', value: 75698.6 }, { label: 'Ask', value: 75699.2 }] }), { content: 'Done.' }] });
+  const measuredRows = await turn({ replies: [callTool('get_backpack_depth'), callTool('visualize_data', { evidence_id: 'ev_00000000000000c1', title: 'Book', summary: 'The ask sits at 75,699.2.' }), { content: 'Done.' }] });
   assert.ok(measuredRows.types.includes('ui_spec'), measuredRows.types.join());
   const typed = await turn({ question: 'Show a budget of 25,000 USDC next to the bid', replies: [callTool('get_backpack_depth'), callTool('html_render', { title: 'Budget', html: '<p>Budget 25,000 USDC; bid 75,698.6</p>' }), { content: 'Done.' }] });
   assert.ok(typed.types.includes('html_render'), typed.types.join());
@@ -120,7 +123,7 @@ test('turn: a streamed visual draft with unmeasured rows is not previewed', asyn
     const events = [];
     let index = 0;
     await runAgentTurn({
-      question: 'How wide is the Backpack BTC book?', tools: [depthTool, createVisualTool()], emit: event => events.push(event),
+      question: 'How wide is the Backpack BTC book?', tools: [depthTool, createVisualTool({ evidence })], emit: event => events.push(event),
       modelCall: async (_request, { onDelta } = {}) => {
         if (index++ === 0) return callTool('get_backpack_depth');
         onDelta?.(draft(rows));
@@ -129,7 +132,7 @@ test('turn: a streamed visual draft with unmeasured rows is not previewed', asyn
     });
     return events.filter(e => e.type === 'visual_preview').length;
   };
-  assert.equal(await previews([{ label: 'Bid', value: 75698.6 }, { label: 'Ask', value: 75699.2 }]), 1, 'a measured draft is previewed');
+  // The model no longer types rows (visualize_data takes a handle); typed rows that slip into a draft are still guarded.
   assert.equal(await previews([{ label: 'Bid', value: 75698.6 }, { label: 'Ask', value: 76000 }]), 0, 'an invented draft is not');
 });
 

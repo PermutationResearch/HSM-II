@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { RENDERER_DOCS } from '../ui/renderer-docs.mjs';
 import { createUiCatalogTool, listRenderers, loadCatalog, main, showRenderer } from '../ui/catalog.mjs';
-import { createVisualTool, validateVisual } from '../core/json-runtime/visual-catalog.mjs';
+import { VISUAL_KINDS, validateVisual } from '../core/json-runtime/visual-catalog.mjs';
 import { CARD_SOURCES } from '../core/research-cards.mjs';
 import { groupOf } from '../core/tool-map.mjs';
 
@@ -21,7 +21,7 @@ const rendererKinds = () => {
   assert.ok(body, 'the RENDERERS map literal is where the catalog expects it in ui/chat-workspace.js');
   return body.split(',').map(pair => pair.split(':')[0].trim());
 };
-const visualKinds = createVisualTool().inputSchema.properties.kind.enum;
+const visualKinds = VISUAL_KINDS;
 const catalog = loadCatalog();
 const byKind = new Map(catalog.renderers.map(r => [r.kind, r]));
 

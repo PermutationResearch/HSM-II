@@ -61,7 +61,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   bare values → distribution, else a table; the result's errors, partial lists, more rows and excluded outcomes show
   as a status line, and the footer names the rows and the evidence id. The person picks the measure or the table. One
   contract for every product: a view that cannot draw two products' tables by changing only rows and columns does
-  not belong here. Check: `node web/market-desk/tests/shape-view-browser.test.mjs`.
+  not belong here. The shapes live in `core/json-runtime/shape-visual.mjs`, shared by the client (through
+  `window.researchShape`) and `visualize_data`, which takes `evidence_id` (with optional `path`, `measure`,
+  `columns`, and the model's own `title`, `summary`, `suggestions`) and draws the stored rows: the model never picks a
+  kind or re-types rows. `VISUAL_KINDS` and `checkVisual` are the renderer's contract, for the gallery and the
+  server-built cards. Checks: `node web/market-desk/tests/shape-view-browser.test.mjs`,
+  `node --test web/research/tests/visual-from-evidence.test.mjs`.
   Obel Mono (`ui/fonts/`, with its OFL.txt) sets only what reads like a terminal: tool-call rows, steps, code and
   receipts, with ss01 masking keys on screen. Visuals and prose keep the system font. The host serves fonts from its own
   origin, since its CSP loads nothing else. Check: `node web/market-desk/tests/obel-mono-workspace-browser.test.mjs`.

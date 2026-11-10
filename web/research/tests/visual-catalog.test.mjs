@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import {createVisualTool,visualSpecStream} from '../core/json-runtime/visual-catalog.mjs';
-const tool=createVisualTool(),input={kind:'bar',title:'Comparison',source:'Illustrative test',unit:'ms',rows:[{label:'A',value:2},{label:'B',value:-1}]};
+import {checkVisual,createVisualTool,visualSpecStream} from '../core/json-runtime/visual-catalog.mjs';
+const tool={handler:checkVisual},input={kind:'bar',title:'Comparison',source:'Illustrative test',unit:'ms',rows:[{label:'A',value:2},{label:'B',value:-1}]};
 const result=tool.handler(input);assert.equal(result.kind,'bar');const snapshots=[...visualSpecStream(result)];assert.ok(snapshots.some(s=>s.elements?.root?.children?.length===1),'first datum streams independently');assert.equal(snapshots.at(-1).elements.root.children.length,2);assert.throws(()=>tool.handler({...input,rows:[{label:'bad',value:Infinity}]}),/Invalid/);assert.throws(()=>tool.handler({...input,source:''}),/Invalid/);console.log('visual catalog: bounded data and incremental states passed');
 const {runAgentTurn}=await import('../core/local-research-agent.mjs');
-const events=[];let calls=0;await runAgentTurn({question:'Show my chart',tools:[tool],history:[],emit:e=>events.push(e),modelCall:async()=>++calls===1?{content:'',tool_calls:[{function:{name:'visualize_data',arguments:input}}]}:{content:'Here is the chart.'}});
+const events=[];let calls=0;const evidence={get:()=>({tool:'fixture_rows',payload:{source:input.source,rows:input.rows}})};await runAgentTurn({question:'Show my chart',tools:[createVisualTool({evidence})],history:[],emit:e=>events.push(e),modelCall:async()=>++calls===1?{content:'',tool_calls:[{function:{name:'visualize_data',arguments:{evidence_id:'ev_00000000000000d1'}}}]}:{content:'Here is the chart.'}});
 assert.ok(events.some(e=>e.type==='ui_spec'&&e.partial&&e.spec.elements?.root?.children?.length===1),'real tool call streams the first visual row');assert.equal(events.filter(e=>e.type==='ui_spec').at(-1)?.partial,false,'last visual snapshot is complete');console.log('visual catalog: agent tool streams visual states passed');
 
 const examples=[{kind:'time_series',rows:[{label:'d1',value:1}]},{kind:'candlestick',rows:[{label:'d1',open:1,high:3,low:0,close:2}]},{kind:'scatter',rows:[{label:'a',x:1,y:2}]},{kind:'waterfall',rows:[{label:'start',value:100},{label:'fee',value:-2}]},{kind:'heatmap',rows:[{label:'AM',group:'Mon',value:3}]}];
