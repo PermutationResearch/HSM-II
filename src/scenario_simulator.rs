@@ -126,14 +126,13 @@ impl ScenarioSimulator {
         // Phase 2: Simulate each branch in parallel
         use futures::stream::StreamExt;
         use futures::TryStreamExt;
-        let branches: Vec<ScenarioBranch> = futures::stream::iter(
-            variants.into_iter().map(|variant| async move {
+        let branches: Vec<ScenarioBranch> =
+            futures::stream::iter(variants.into_iter().map(|variant| async move {
                 self.simulate_branch(topic, seeds, vars, &variant).await
-            }),
-        )
-        .buffered(MAX_PARALLEL_BRANCH_SIMULATIONS)
-        .try_collect()
-        .await?;
+            }))
+            .buffered(MAX_PARALLEL_BRANCH_SIMULATIONS)
+            .try_collect()
+            .await?;
 
         // Phase 3: Synthesize
         let synthesis = self.synthesize(topic, &branches).await?;

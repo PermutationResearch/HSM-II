@@ -569,9 +569,11 @@ impl LLMDebateCouncil {
         // recorded Stance can't contradict the generated argument text; only
         // fall back to a target-based heuristic if the LLM omitted a STANCE line.
         let (parsed_stance, content, _key_points) = self.parse_argument_response(&response);
-        let stance_is_explicit = response
-            .lines()
-            .any(|line| line.trim_start().to_ascii_uppercase().starts_with("STANCE:"));
+        let stance_is_explicit = response.lines().any(|line| {
+            line.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("STANCE:")
+        });
         let stance = if stance_is_explicit {
             parsed_stance
         } else {

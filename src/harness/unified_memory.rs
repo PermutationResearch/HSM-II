@@ -456,8 +456,8 @@ impl UnifiedMemoryStore {
             };
             let tags_json =
                 serde_json::to_value(&entry.tags).unwrap_or_else(|_| serde_json::json!([]));
-            let related_ids_json = serde_json::to_value(&entry.related_ids)
-                .unwrap_or_else(|_| serde_json::json!([]));
+            let related_ids_json =
+                serde_json::to_value(&entry.related_ids).unwrap_or_else(|_| serde_json::json!([]));
             let metadata_json =
                 serde_json::to_value(&entry.metadata).unwrap_or_else(|_| serde_json::json!({}));
 

@@ -50,6 +50,9 @@ repos:
         entry: scripts/hooks/rustfmt-staged.sh
         language: script
         types: [rust]
+        # Recorded copies of source at a point in time (QA proofs and fixture snapshots). They are
+        # evidence, not build inputs; reformatting them would rewrite the record.
+        exclude: ^(claudedocs/|tasks/session-integration-recovery-[^/]+/human-inventory/)
       - id: console-oxlint
         name: oxlint (web/company-console)
         entry: scripts/hooks/console-oxlint.sh
