@@ -104,9 +104,9 @@ test('the budget in force comes from RESEARCH_TURN_BUDGET_MS, else the default',
 
 test('the line shown to the person says what was spent and how old the results are', () => {
   assert.equal(budgetNotice({ budget_ms: 60_000, spent_ms: 62_400, results: 2, newest_read_ms: 12_000, oldest_read_ms: 42_000 }),
-    'Time budget reached (62 s of 60 s): answering from 2 results read 12 to 42 s ago, with no further lookups');
+    'Answering from the 2 results already read (60 s limit for new lookups reached; charts of them can still be drawn)');
   assert.equal(budgetNotice({ budget_ms: 60_000, spent_ms: 75_000, results: 1, newest_read_ms: 9_000, oldest_read_ms: 9_000 }),
-    'Time budget reached (75 s of 60 s): answering from 1 result read 9 s ago, with no further lookups');
+    'Answering from the 1 result already read (60 s limit for new lookups reached; charts of them can still be drawn)');
 });
 
 test('a real turn: the step after the budget is spent answers instead of looking up more, and its record says why', async t => {
@@ -140,4 +140,15 @@ test('a real turn: the step after the budget is spent answers instead of looking
   const uncut = await run(0);
   assert.equal(uncut.lookups, 5, 'fixture: without a budget the same turn runs to the loop\'s own step limit');
   assert.deepEqual(uncut.spent, []);
+});
+
+// A chart being drawn at second 60 was dropped with the lookups (2026-11-11): tools that only present evidence already
+// read stay offered, and a visual call is kept while a lookup call is dropped.
+test('after the budget, presentation tools stay offered and their calls are kept; lookups are not', async () => {
+  const visual = { type: 'function', function: { name: 'visualize_data', parameters: {} } }, lookup = { type: 'function', function: { name: 'get_funding', parameters: {} } };
+  const h = harness({ reply: { content: '', tool_calls: [{ id: 'v', function: { name: 'visualize_data', arguments: { evidence_id: 'ev_0000000000000001' } } }, { id: 'l', function: { name: 'get_funding', arguments: { coin: 'ETH' } } }] } });
+  h.clock = 10_000; h.budget.gathered(); h.clock = 61_000;
+  const reply = await h.call({ messages: [{ role: 'user', content: 'chart it' }], tools: [visual, lookup] }, {});
+  assert.deepEqual(h.seen[0].input.tools.map(t => t.function.name), ['visualize_data'], 'only the presentation tool is offered');
+  assert.deepEqual(reply.tool_calls.map(c => c.function.name), ['visualize_data'], 'the visual call is kept, the lookup dropped');
 });

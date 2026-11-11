@@ -30,9 +30,9 @@ try{
  assert.equal(response.status,200,body.slice(0,200));
  const events=body.trim().split('\n').map(JSON.parse),id=events.find(e=>e.type==='trace')?.id;
  assert.ok(events.some(e=>e.type==='done'),`fixture: the turn ran to its end: ${body.slice(-300)}`);
- const steps=events.filter(e=>e.type==='step').map(e=>e.text),notice=steps.filter(t=>/^Time budget reached/.test(t));
+ const steps=events.filter(e=>e.type==='step').map(e=>e.text),notice=steps.filter(t=>/^Answering from the \d+ results? already read/.test(t));
  assert.equal(notice.length,1,`the person is told once that the budget was reached: ${JSON.stringify(steps)}`);
- assert.match(notice[0],/answering from 1 result read \d+ s ago, with no further lookups$/);
+ assert.match(notice[0],/^Answering from the 1 result already read \(\d+ s limit for new lookups reached; charts of them can still be drawn\)$/);
  assert.equal(events.filter(e=>e.type==='answer').at(-1)?.text,'Tool latency is within its usual range.');
  assert.equal(events.filter(e=>e.type==='tool_progress'&&e.status==='completed').length,1,'one lookup ran; a second was never started');
  // What the provider was asked, in order, for the research steps (the reflection after the turn offers no tools either).

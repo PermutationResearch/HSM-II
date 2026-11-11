@@ -10,7 +10,11 @@
 // `onSpent` (budgetNotice gives the line, with how long ago the results were read). The forced call carries labels, so
 // its per-call record (model-calls.mjs) shows the budget and the time already spent.
 export const DEFAULT_TURN_BUDGET_MS = 60_000;
-export const BUDGET_NOTE = 'The time budget for this turn is spent. Answer now from the evidence already gathered; do not call tools. If something you meant to check was left unchecked, say so plainly.';
+export const BUDGET_NOTE = 'The time budget for this turn is spent. Answer now from the evidence already gathered: look nothing else up. You may still draw a visual from results already read. If something you meant to check was left unchecked, say so plainly.';
+// Tools that only present evidence already read stay offered after the budget (2026-11-11: a chart being drawn at
+// second 60 was dropped with the lookups). Nothing that reads a source is.
+export const PRESENTATION_TOOLS = new Set(['visualize_data', 'present_evidence_visual']);
+const toolName = t => t?.function?.name ?? t?.name;
 
 /** The budget in force: RESEARCH_TURN_BUDGET_MS in milliseconds (0 turns it off), else the default. */
 export function turnBudgetMs(env = process.env) {
@@ -33,9 +37,11 @@ export function createTurnBudget({ ms = DEFAULT_TURN_BUDGET_MS, now = () => perf
         told = true;
         try { onSpent({ budget_ms: ms, spent_ms: spent, results: reads.length, newest_read_ms: Math.round(at - reads.at(-1)), oldest_read_ms: Math.round(at - reads[0]) }); } catch { /* telling the person never fails the turn's call */ }
       }
-      const reply = await call({ ...input, messages: [...(input.messages ?? []), { role: 'system', content: BUDGET_NOTE }], tools: [] }, { ...options, labels: { ...options.labels, budget_ms: ms, budget_spent_ms: spent } });
-      // An answer that still names tools is kept as the answer. A reply with no answer is left to the loop's own step limit.
-      return typeof reply?.content === 'string' && reply.content.trim() && reply.tool_calls?.length ? { ...reply, tool_calls: [] } : reply;
+      const reply = await call({ ...input, messages: [...(input.messages ?? []), { role: 'system', content: BUDGET_NOTE }], tools: input.tools.filter(t => PRESENTATION_TOOLS.has(toolName(t))) }, { ...options, labels: { ...options.labels, budget_ms: ms, budget_spent_ms: spent } });
+      // A lookup the reply still names is dropped; a visual of what was read is kept. An answer naming only lookups is
+      // kept as the answer; a reply with no answer is left to the loop's own step limit.
+      const kept = (reply?.tool_calls ?? []).filter(c => PRESENTATION_TOOLS.has(c?.function?.name ?? c?.name));
+      return reply?.tool_calls?.length && kept.length !== reply.tool_calls.length && (kept.length || (typeof reply.content === 'string' && reply.content.trim())) ? { ...reply, tool_calls: kept } : reply;
     },
   };
 }
@@ -44,5 +50,5 @@ const secs = ms => Math.round(ms / 1000);
 /** The line shown to the person when the budget is reached. */
 export function budgetNotice({ budget_ms, spent_ms, results, newest_read_ms, oldest_read_ms }) {
   const newest = secs(newest_read_ms), oldest = secs(oldest_read_ms);
-  return `Time budget reached (${secs(spent_ms)} s of ${secs(budget_ms)} s): answering from ${results} result${results === 1 ? '' : 's'} read ${newest === oldest ? newest : `${newest} to ${oldest}`} s ago, with no further lookups`;
+  return `Answering from the ${results} result${results === 1 ? '' : 's'} already read (${secs(budget_ms)} s limit for new lookups reached; charts of them can still be drawn)`;
 }
