@@ -2,15 +2,10 @@
 export function createNumericReferences() {
   const values=new Map();let sequence=0;
   const label=n=>{let result='';do{result=String.fromCharCode(97+n%26)+result;n=Math.floor(n/26)-1;}while(n>=0);return result;};
-  // At most 48 references per result, so they go to the figures a reader quotes. Every number
-  // (20 items per array, depth 6, 1000 nodes) is collected with its nesting level, each array read
-  // first item, last item, then the rest. They are then taken in this order: top-level scalars whose
-  // key names a price, return or total; up to 10 other top-level scalars (the counts a summary cites);
-  // deeper priority scalars, by level; then everything else. So neither a long row array nor a block
-  // of bookkeeping fields can use up the cap.
-  // Volumes and sizes are what a ranked list is about ("the hottest markets"), so they rank with prices; bookkeeping
-  // (timestamps, ages, scan counts, ranks, ids) is never quoted and goes last (2026-11-08: a prediction_top result spent
-  // 5 of 30 tokens on it and gave none of its 40 volumes one, so every answer about volume failed verification).
+  // At most 48 references per result, for the figures a reader quotes. Every number (20 items per array, depth 6, 1000
+  // nodes; arrays read first, last, then the rest) is ranked: top-level price/return/total/volume/size keys, up to 10
+  // other top-level scalars, deeper priority keys by level, the rest, and bookkeeping (timestamps, ages, ranks, ids)
+  // last, so no row array or bookkeeping block uses up the cap (2026-11-08: 40 volumes got no reference).
   const PRIORITY=/(?:price|px|mid|bid|ask|close|open|high|low|return|pct|percent|bps|pnl|total|change|basis|spread|rate|value|net|in_usd|out_usd|volume|notional|open_interest|tvl|apy|apr|size|balance|amount|usd)[^.\[]*$/i;
   const BOOKKEEPING=/(?:_at|_ms|_ts|timestamp|age_seconds|epoch|scanned_[a-z_]+|rank|_id|^id|^at)$/i;
   function add(tool,payload){
@@ -43,6 +38,8 @@ export function createNumericReferences() {
   // A token stands for one value with one meaning: refuse malformed tokens, a sign or
   // arithmetic next to a token, and a unit word that contradicts the token's path.
   function misused(text){
+    // A token right after a month stands for a day or year: refused unless its field is one (2026-11-10: "November of 966").
+    for(const [,token] of text.matchAll(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:of\s+)?(\{\{value:[a-z]+\}\})/gi))if(!/day|date|year|time|_at$|from|to$|expir/i.test(values.get(token)?.path??''))return true;
     if(/\{\{(?!value:[a-z]+\}\})[^{}]*\}\}/.test(text))return true;
     if(/[-+−±]\s*\{\{value:/.test(text))return true;
     if(/\}\}\s*(?:[-+*\/×÷]|minus|plus|times|divided\s+by|less)\s*\{\{value:/i.test(text))return true;

@@ -41,3 +41,21 @@ test('"24-hour" and a year in a title are not figures; counts and window lengths
   for (const t of ['The top event by 24-hour volume was the Fed decision.', 'Kalshi lists "Fed rate cut before 2027?".', 'The 2026 midterms market leads.']) assert.equal(hasNumericClaim(t, { allow: [] }), false, t);
   for (const t of ['Volume was 2027 contracts.', 'TVL rose 24 percent.', 'It covers a 30-day window.']) assert.equal(hasNumericClaim(t, { allow: [] }), true, t);
 });
+
+// "The week beginning in November of 966": the calendar's count of companies cited where a day or year belongs (2026-11-10).
+test('a citation placed right after a month must be a day, date or year field', async () => {
+  const refs = createNumericReferences(), r = refs.add('earnings_calendar', { total: 966, from_day: 11 }), tok = p => r.find(x => x.path === p).token;
+  assert.equal(refs.resolve(`The week beginning in November of ${tok('total')}.`), null, 'a count in a date slot is refused');
+  assert.notEqual(refs.resolve(`Nasdaq lists ${tok('total')} reports for the week of November 11.`), null, 'the same count in a sentence is fine');
+  assert.notEqual(refs.resolve(`From November ${tok('from_day')}.`), null, 'a day field after a month is fine');
+  const tool = { name: 'earnings_calendar', description: 'Earnings.', inputSchema: { type: 'object', properties: {} }, handler: () => ({ kind: 'earnings_calendar', from: '2026-11-11', to: '2026-11-17', total: 966 }) };
+  let call = 0;
+  const answer = await runAgentTurn({ question: 'Which companies report this week?', tools: [tool], emit: () => {},
+    modelCall: async input => {
+      if (call++ === 0) return { content: '', tool_calls: [{ function: { name: 'earnings_calendar', arguments: {} } }] };
+      const refsSeen = JSON.parse(String(input.messages.filter(m => m.role === 'tool').at(-1)?.content ?? '{}')).numeric_references ?? [];
+      const total = refsSeen.find(x => x.path === 'total')?.token;
+      return { content: total ? `The calendar covers the week beginning in November of ${total}.` : 'No calendar.', tool_calls: [] };
+    } });
+  assert.doesNotMatch(answer, /November of 966/, answer);
+});
