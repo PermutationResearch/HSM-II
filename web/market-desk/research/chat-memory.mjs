@@ -24,7 +24,7 @@ export function createChatMemory({home,modelCall,reopenRun,evidence=null}){
    if(!reply.content?.trim())throw Error('Memory compressor returned no text');
    return {role:'assistant',content:[{type:'text',text:reply.content}]};
   };
-  const path=join(dir,`${id}.sqlite`);const memory=Memory.open(path,{summarize,limits:{attempts:2,retryMs:1000},codec});chmodSync(path,0o600);sessions.set(id,memory);return memory;
+  const path=join(dir,`${id}.sqlite`);const memory=Memory.open(path,{summarize,codec});chmodSync(path,0o600);sessions.set(id,memory);return memory;
  }
  function list({activeIds=new Set()}={}){
   const dir=join(home,'research-chats'),threads=[],errors=[],meta=readMeta();let files;try{files=readdirSync(dir)}catch(e){if(e.code==='ENOENT')return {threads,errors};throw e}
