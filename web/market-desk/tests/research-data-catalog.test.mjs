@@ -108,3 +108,11 @@ test('a product whose pipeline is failing says so, with the date of its last goo
   const ok = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW, health: { thelma: () => ({ status: 'ok', kind: 'weekly', last_success: { started_at: '2026-11-08T14:00:01Z' }, days_since_success: 0 }) } }).list();
   assert.deepEqual(ok.sources.find(s => s.id === 'thelma').pipeline, { status: 'ok', latest_run: 'weekly', last_success_at: '2026-11-08T14:00:01Z', days_since_success: 0 });
 });
+
+test('check_data: Coin Metrics and Bitview fetch history on request and say which tool runs the study (2026-11-10)', async () => {
+  const report = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW }).check({ metrics: ['coinmetrics:CapMVRVCur', 'bitview:mvrv'] });
+  const byMetric = Object.fromEntries(report.metrics.map(m => [m.metric, m]));
+  assert.equal(byMetric['coinmetrics:CapMVRVCur'].status, 'history_on_request');
+  assert.match(byMetric['coinmetrics:CapMVRVCur'].reason, /research_free_crypto .*holdout/);
+  assert.match(byMetric['bitview:mvrv'].reason, /bitcoin_chain_metric/);
+});

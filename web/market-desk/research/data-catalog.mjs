@@ -39,6 +39,7 @@ const LIVE_SOURCES = Object.freeze([
     metrics: [['pool_price', 'quote per base'], ['pool_tvl', 'USD'], ['volume_24h', 'USD']] },
 ]);
 
+const ON_REQUEST = Object.freeze({ coinmetrics: 'research_free_crypto fetches the daily rows and runs threshold studies with a holdout; list ids with list_free_crypto_metrics.', bitview: 'bitcoin_chain_metric returns the daily history; for a threshold study with a holdout use the Coin Metrics id (CapMVRVCur is MVRV) with research_free_crypto.' });
 const PRODUCTS = Object.freeze([
   { id: 'trenches', title: 'Robinhood Chain stock tokens (recorded)', cadence: 'quotes and pools every minute, stock flow every 15 minutes', freshness_seconds: 900, needs_symbol: true },
   { id: 'pinechart', title: 'Pinechart HIP-4 recordings', cadence: 'per local recording', freshness_seconds: null },
@@ -114,6 +115,9 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
       if (!match) { results.push({ metric: id, status: 'unknown', reason: 'Not a catalog metric id (source:metric)' }); continue; }
       const [, sourceId, name] = match;
       const live = LIVE_SOURCES.find(s => s.id === sourceId);
+      // Sources that fetch years of daily history on request are not snapshots (2026-11-10: a demo gave up on an MVRV
+      // threshold study because check_data called Coin Metrics live-only).
+      if (live && ON_REQUEST[live.id]) { results.push({ metric: id, status: 'history_on_request', reason: `${live.title}: ${live.history}. ${ON_REQUEST[live.id]}`, history: live.history, provider_time: live.provider_time }); continue; }
       if (live) {
         results.push({ metric: id, status: 'live_only', reason: `${live.title}: ${live.history}. Research needs recorded observations; a live read is a snapshot, not history.`, history: live.history, provider_time: live.provider_time });
         continue;
