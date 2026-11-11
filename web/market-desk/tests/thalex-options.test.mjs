@@ -85,3 +85,8 @@ test('the chain names each month\'s last listed expiry, so "end of month" maps t
   assert.equal(c.is_month_end, true);
   assert.equal(c.month_end_expiry, EXPIRY2);
 });
+
+test('expiry month_end resolves to the first listed month\'s last expiry, for the chain and a payoff leg (2026-11-11)', async () => {
+  assert.equal((await tools().option_chain({ expiry: 'month_end' })).expiry, EXPIRY, 'the chain');
+  assert.equal((await tools().options_payoff({ legs: [{ type: 'call', strike: 'atm', expiry: 'month_end' }] })).first_expiry, EXPIRY, 'a payoff leg');
+});
