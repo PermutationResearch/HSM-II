@@ -147,3 +147,8 @@ test('a later tool-group load only appends tools, so the prompt prefix through e
   assert.ok(after.length > before.length, 'the second load added tools');
   assert.deepEqual(after.slice(0, before.length), before, `earlier tools keep their places: ${before} -> ${after}`);
 });
+
+test('recall needs words about the conversation; "before" or "earlier" alone is not a recall (2026-11-11)', async () => {
+  const { selectPlaybook } = await import('../core/playbooks.mjs');
+  for (const [q, want] of [['What are the odds BTC hits 100k before December?', 'polymarket_odds'], ['What will BTC funding do before the FOMC?', 'funding'], ['Is ETH funding higher than earlier this week?', 'funding'], ['what did we look at earlier about funding', 'recall'], ['remind me what we decided on ETH', 'recall'], ['earlier in this chat you priced a call', 'recall'], ['last time you said funding was negative', 'recall']]) assert.equal(selectPlaybook(q)?.id ?? null, want, q);
+});

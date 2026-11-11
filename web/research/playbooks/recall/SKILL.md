@@ -6,7 +6,8 @@ order: 2
 groups:
   []
 patterns:
-  - /\b(last time|earlier|before|previously|the other day|last week|yesterday)\b/i
+  - /\b(last time|previously|the other day|remind me)\b/i
+  - /\b(earlier|before|yesterday|last week)\b.{0,24}\b(chat|conversation|session|we (found|looked|discussed|said)|you (said|found))\b/i
   - /\bwhat did (we|i|you)\b/i
   - /\bwe (found|decided|said|discussed|concluded|agreed)\b/i
   - /\b(remind me|recall)\b/i
