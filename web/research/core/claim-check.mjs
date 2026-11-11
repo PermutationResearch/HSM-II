@@ -1,9 +1,6 @@
-// Claim-level grounding (2026-11-08, brief §14). A draft is never rejected whole: each sentence is a claim set, checked
-// mechanically against the turn's references. A typed figure that matches exactly one tool value at its shown precision
-// becomes that value's reference, with no model call. Each sentence still failing gets one local repair, in parallel,
-// against a compact context: the sentence and the references, nothing else. A sentence that still fails ships with its
-// figures removed and marked: an unverified number is never shown as evidence, and the reader sees the limitation
-// instead of waiting on a second rewrite of the whole answer.
+// Claim-level grounding (brief §14): each sentence is checked against the turn's references; a typed figure matching a
+// tool value at its precision becomes its reference; a failing sentence gets one local repair, then ships with its
+// figures removed and marked, never shown as evidence.
 import { hasNumericClaim, numeralsIn } from './numeric-grounding.mjs';
 
 export const UNVERIFIED_MARK = '(unverified figure)';
@@ -19,22 +16,25 @@ const segmentsOf = text => text.split(/(\n+)/).flatMap(part => /^\n+$/.test(part
 const isGap = s => !s || /^\s+$/.test(s);
 
 /** The reference a typed figure stands for: exactly one reference matches at its shown precision, else null. */
-function referenceFor(figure, references) {
+function referenceFor(figure, references, text = '') {
   if (figure.percent) return null;
   const target = figure.value * figure.scale, tolerance = 0.5 * 10 ** -figure.decimals * figure.scale * (1 + 1e-9);
   const matches = references.filter(r => Math.abs(r.value - target) <= tolerance || (!figure.signed && Math.abs(-r.value - target) <= tolerance));
-  return matches.length === 1 ? matches[0] : null; // two fields with the same value are two meanings: repair decides
+  // Several fields hold it (a strike in chain and legs): take the one the sentence names, else the latest (2026-11-11).
+  if (matches.length < 2) return matches[0] ?? null;
+  const words = new Set(String(text).toLowerCase().match(/[a-z]+/g)), named = matches.filter(r => r.path.toLowerCase().split(/[^a-z]+/).some(w => w.length > 3 && words.has(w)));
+  return (named.length ? named : matches).at(-1);
 }
 
 const allowed = (figure, allow) => allow?.some(a => a.num.replace(/,/g, '') === String(figure.value) || a.num === figure.text.replace(/^\$/, ''));
 const typedFigures = (text, allow) => numeralsIn(text).filter(f => !allowed(f, allow) && !(f.scale === 1 && !f.percent && !f.unit && f.decimals === 0 && Math.abs(f.value) <= 10));
 const verified = (text, refs, allow) => !hasNumericClaim(text, { allow }) && refs.resolve(text) !== null;
 
-/** Swap each typed figure that matches exactly one reference for its token ("$" kept outside the token). */
+/** Swap each typed figure that matches a reference for its token ("$" kept outside the token). */
 function mechanical(text, list, allow) {
   let out = text, swapped = 0;
   for (const figure of typedFigures(text, allow)) {
-    const ref = referenceFor(figure, list);
+    const ref = referenceFor(figure, list, text);
     if (!ref || !out.includes(figure.text)) continue;
     out = out.replace(figure.text, `${figure.text.startsWith('$') ? '$' : ''}${ref.token}`);
     swapped++;

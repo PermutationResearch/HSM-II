@@ -30,11 +30,11 @@ test('a typed figure matching exactly one value becomes its reference with no mo
 
 test('only the failing sentence is repaired, once, against the sentence and the references alone', async () => {
   const { refs, tok } = turn(), prompts = [];
-  const draft = `Polymarket leads at ${tok('polymarket.events[0].lead.price')}. Both venues show 920114 contracts traded.`;
+  const draft = `Polymarket leads at ${tok('polymarket.events[0].lead.price')}. Both venues show 920000 contracts traded.`;
   const { text, stats } = await checkClaims(draft, { refs, repair: async prompt => { prompts.push(prompt); return `Both venues show ${tok('kalshi.events[0].volume_24h')} traded.`; } });
   assert.equal(prompts.length, 1, 'one repair for one failing sentence');
   assert.ok(!prompts[0].includes('Polymarket leads at'), 'the passing sentence is not sent back');
-  assert.match(prompts[0], /Sentence:\nBoth venues show 920114 contracts traded\./);
+  assert.match(prompts[0], /Sentence:\nBoth venues show 920000 contracts traded\./);
   assert.match(text, /^Polymarket leads at 0\.9665 \(top_prediction_markets: polymarket\.events\[0\]\.lead\.price\)\. Both venues show 920114 \(top_prediction_markets: kalshi\.events\[0\]\.volume_24h\) traded\.$/);
   assert.equal(stats.repaired, 1); assert.equal(stats.unverified, 0);
 });
@@ -58,7 +58,7 @@ test('a repair past the deadline degrades instead of holding the turn', async ()
 
 test('at the deadline a finished repair is kept and only the late sentence degrades', async () => {
   const { refs, tok } = turn(), started = Date.now();
-  const draft = 'Both venues show 920114 contracts traded. Liquidity was roughly 77 thousand dollars per side.';
+  const draft = 'Both venues show 920000 contracts traded. Liquidity was roughly 77 thousand dollars per side.';
   const { text, stats } = await checkClaims(draft, { refs, deadlineMs: 50, repair: prompt => /Sentence:\nBoth venues/.test(prompt) ? Promise.resolve(`Both venues show ${tok('kalshi.events[0].volume_24h')} traded.`) : new Promise(() => {}) });
   assert.ok(Date.now() - started < 1000, 'the deadline still bounds the check');
   assert.match(text, /^Both venues show 920114 \(top_prediction_markets: kalshi\.events\[0\]\.volume_24h\) traded\. /, 'the repair that finished in time is used');
@@ -150,4 +150,17 @@ test('a numbered list keeps its numbers: a list marker is not a sentence, so it 
   assert.equal(lines[0], '1. **Bills vs. Vikings** (`nfl-buf-min`), NFL');
   assert.equal(lines[2], '3. **Grizzlies vs. Raptors**, NBA', 'the 3 is a list number, not a cited figure');
   assert.equal(calls, 1, 'only the line with an unverified number goes to repair');
+});
+
+// "Long the (unverified figure) put": a strike is in the chain rows and in the spread's legs, so the old rule (exactly
+// one match) blanked it. Several fields with the value: the one the sentence names, else the latest result (2026-11-11).
+test('a typed figure that several fields hold takes the field the sentence names, else the latest result', async () => {
+  const refs = createNumericReferences();
+  refs.add('option_chain', { rows: [{ strike: 68000 }, { strike: 70000 }] });
+  refs.add('options_payoff', { net_premium: 354.82, legs: [{ strike: 70000 }, { strike: 68000 }], max_loss: -354.82 });
+  const spread = await checkClaims('Long the 70,000 put and short the 68,000 put.', { refs });
+  assert.match(spread.text, /70000 \(options_payoff: legs\[0\]\.strike\) put and short the 68000 \(options_payoff: legs\[1\]\.strike\)/);
+  assert.match((await checkClaims('The net premium is 354.82.', { refs })).text, /options_payoff: net_premium/);
+  assert.match((await checkClaims('Max loss is 354.82.', { refs })).text, /options_payoff: max_loss/);
+  assert.match((await checkClaims('A 71,500 strike would cost more.', { refs })).text, /unverified figure/, 'a figure no tool returned is still refused');
 });
