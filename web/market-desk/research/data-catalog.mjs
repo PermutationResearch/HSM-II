@@ -84,7 +84,7 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
 
   async function list({ symbol } = {}) {
     const sources = LIVE_SOURCES.map(source => ({
-      id: source.id, title: source.title, kind: 'live_api', status: 'implemented', access: source.access, cadence: source.cadence,
+      id: source.id, title: source.title, kind: ON_REQUEST[source.id] ? 'history_api' : 'live_api', history_tools: ON_REQUEST[source.id], status: 'implemented', access: source.access, cadence: source.cadence,
       history: source.history, provider_time: source.provider_time, usage_rights: source.usage_rights, tools: source.tools,
       metrics: source.metrics.map(([name, unit]) => ({ id: `${source.id}:${name}`, unit })),
     }));

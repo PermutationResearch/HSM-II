@@ -33,7 +33,9 @@ test('the catalog lists live sources and each recorded product with its own metr
   const catalog = await createDataCatalog({ workspace, configured, now: () => NOW }).list();
   const byId = Object.fromEntries(catalog.sources.map(s => [s.id, s]));
   assert.equal(catalog.schema, 'research-data-catalog/v1');
-  for (const id of ['backpack', 'hyperliquid', 'polymarket', 'coinmetrics', 'defillama', 'meteora']) assert.equal(byId[id].kind, 'live_api', id);
+  for (const id of ['backpack', 'hyperliquid', 'polymarket', 'defillama', 'meteora']) assert.equal(byId[id].kind, 'live_api', id);
+  // Coin Metrics and Bitview fetch years of daily history on request: not a snapshot (2026-11-10).
+  for (const id of ['coinmetrics', 'bitview']) { assert.equal(byId[id].kind, 'history_api', id); assert.match(byId[id].history_tools, /research_free_crypto|bitcoin_chain_metric/, id); }
   assert.deepEqual(byId.trenches.metrics.map(m => m.id), ['trenches:pool_quote_gap_bps', 'trenches:estimated_flow_15m_usd']);
   assert.equal(byId.trenches.metrics[0].unit, 'basis_points');
   assert.equal(byId.pinechart.status, 'configured');

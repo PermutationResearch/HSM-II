@@ -56,7 +56,7 @@ const AUTHORED = Object.freeze([
     tools: ['discover_polymarket_watch', 'research_polymarket_watch', 'start_polymarket_watch', 'list_polymarket_watches', 'list_polymarket_watch_samples', 'review_polymarket_watch', 'list_polymarket_watch_outcomes', 'retire_polymarket_watch', 'save_polymarket_threshold_study', 'replay_polymarket_threshold_study', 'resweep_polymarket_study', 'save_polymarket_threshold_sweep', 'sweep_polymarket_thresholds', 'study_polymarket_threshold', 'review_polymarket_rules', 'save_polymarket_forest_rule', 'study_kalshi_calibration'] },
   { id: 'lending', title: 'Lending rates',
     ask: 'borrow and supply APY, utilization and size of Morpho markets (Robinhood Chain stock tokens or other chains), and one asset compared across Aave and Morpho',
-    not: 'token prices (markets)', key: ['list_morpho_markets', 'compare_lending'], gate: 'thin or fully borrowed markets have curve-set rates', returns: 'rates and history',
+    not: 'token prices (markets); a protocol\'s TVL or total borrowed (onchain)', key: ['list_morpho_markets', 'compare_lending'], gate: 'thin or fully borrowed markets have curve-set rates', returns: 'rates and history',
     tools: ['compare_lending'] },
   { id: 'monitoring', title: 'Watches, alerts and jobs',
     ask: 'watching a price, funding, a prediction price, a cross-venue gap or a rule with alerts; alert history; recurring runs; job status',
