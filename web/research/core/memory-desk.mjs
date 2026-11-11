@@ -11,11 +11,10 @@ import { createEvidenceStore, unpackToolRow } from './evidence-store.mjs';
 
 const THREAD = /^[0-9a-f-]{36}\.sqlite$/;
 
-// Tool rows may refer to results by evidence_id (packToolRow); they read whole through the desk's evidence store,
-// the one passed in or, when the home has one, opened here.
+// Tool rows may hold an evidence_id (packToolRow); read them through the evidence store.
 export function createMemoryDesk({ home, summaries = () => ({}), now = () => Date.now(), maxThreads = 200, evidence = null }) {
-  let evidenceStore = evidence;
-  const rowText = text => { if (!evidenceStore && existsSync(join(home, 'evidence.sqlite'))) evidenceStore = createEvidenceStore({ home, now }); return unpackToolRow(text, evidenceStore); };
+  let ev = evidence;
+  const rowText = text => { if (!ev && existsSync(join(home, 'evidence.sqlite'))) ev = createEvidenceStore({ home, now }); return unpackToolRow(text, ev); };
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const chats = join(home, 'research-chats'), path = join(home, 'pins.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);

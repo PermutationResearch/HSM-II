@@ -10,31 +10,26 @@ import { digest, zoom } from './output-shape.mjs';
 
 const HANDLE = /^ev_[0-9a-f]{16}$/;
 
-/** The handle a result is kept under: ev_ + 16 hex of SHA-256 over tool, arguments and the result's JSON. */
 export const evidenceHandle = (tool, args, body) => `ev_${createHash('sha256').update(`${tool}\n${JSON.stringify(args)}\n${body}`).digest('hex').slice(0, 16)}`;
 
-// Tool rows by reference (2026-11-10). A chat thread's tool row {name, args, payload} is written as
-// {name, args, evidence_id} when the evidence store already holds that exact result, so each result is stored once
-// (as omp keeps blob:sha256 references in its transcripts). Reading puts the payload back, byte for byte; a row is
-// packed only when unpacking it reproduces the original text exactly. Anything else stays inline: errors, results
-// over the store's size limit, rows from routes that never stored evidence, and old rows.
+// Chat tool rows by reference (2026-11-10): {name, args, evidence_id} when the store holds that exact result, packed
+// only if it reads back byte for byte; anything else stays inline (web/research/AGENTS.md).
 export function packToolRow(text, store) {
   if (!store || typeof text !== 'string') return text;
   let row; try { row = JSON.parse(text); } catch { return text; }
-  if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).join() !== 'name,args,payload') return text;
+  if (Object.keys(row ?? {}).join() !== 'name,args,payload') return text;
   const body = JSON.stringify(row.payload ?? null), id = evidenceHandle(row.name, row.args, body);
   if (!store.has(id)) return text;
   const packed = JSON.stringify({ name: row.name, args: row.args, evidence_id: id });
   return unpackToolRow(packed, store) === text ? packed : text;
 }
-/** The row as written before packing; a handle the store no longer has reads as an unavailable result, never a throw. */
+/** The row as written; a missing handle reads as an unavailable result. */
 export function unpackToolRow(text, store) {
   if (typeof text !== 'string' || !text.includes('"evidence_id"')) return text;
   let row; try { row = JSON.parse(text); } catch { return text; }
-  if (!row || typeof row !== 'object' || Object.keys(row).join() !== 'name,args,evidence_id' || !HANDLE.test(String(row.evidence_id))) return text;
+  if (Object.keys(row ?? {}).join() !== 'name,args,evidence_id' || !HANDLE.test(row.evidence_id)) return text;
   let payload;
-  try { payload = store?.get(row.evidence_id).payload; } catch { payload = undefined; }
-  if (payload === undefined) payload = { kind: 'evidence_unavailable', evidence_id: row.evidence_id, note: `Result not available (evidence ${row.evidence_id}).` };
+  try { payload = store.get(row.evidence_id).payload; } catch { payload = { kind: 'evidence_unavailable', evidence_id: row.evidence_id, note: `Result not available (evidence ${row.evidence_id}).` } }
   return JSON.stringify({ name: row.name, args: row.args, payload });
 }
 
