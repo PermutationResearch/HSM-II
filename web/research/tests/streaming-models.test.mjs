@@ -33,6 +33,17 @@ process.stdin.resume();process.stdin.on('end',()=>{const out=e=>console.log(JSON
 process.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'StructuredOutput',input:{name:'search_kalshi',arguments_json:'{"query":"KXFED"}'}}]}}));setTimeout(()=>{},5000)});
 `);await chmod(flat,0o755);
  assert.deepEqual(await claudeStreamingModelCall({messages:[],tools:[{name:'search_kalshi'}]},{command:flat,onDelta(){},onUsage(){}}),{content:'',tool_calls:[{function:{name:'search_kalshi',arguments:{query:'KXFED'}}}]});
+ // Its own calls carry JSON values as strings or wrap the arguments in arguments_json (2026-11-11 routing evals: load_tools
+ // loaded nothing from groups:'["perps"]' and get_funding lost its symbol). They are decoded where the schema asks for that type.
+ const stringly=join(dir,'stringly');
+ await writeFile(stringly,`#!/usr/bin/env node
+const input=JSON.parse(process.env.FIXTURE_INPUT);process.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:process.env.FIXTURE_TOOL,input}]}}));setTimeout(()=>{},5000)});
+`);await chmod(stringly,0o755);
+ const schema={type:'object',properties:{groups:{type:'array'},days:{type:'number'},symbol:{type:'string'},note:{type:'string'}}};
+ const call=async(tool,input)=>{process.env.FIXTURE_TOOL=tool;process.env.FIXTURE_INPUT=JSON.stringify(input);try{return (await claudeStreamingModelCall({messages:[],tools:[{type:'function',function:{name:tool,parameters:schema}}]},{command:stringly,onDelta(){},onUsage(){}})).tool_calls[0].function.arguments}finally{delete process.env.FIXTURE_TOOL;delete process.env.FIXTURE_INPUT}};
+ assert.deepEqual(await call('load_tools',{groups:'["perps"]',days:'7',symbol:'7',note:'[x]'}),{groups:['perps'],days:7,symbol:'7',note:'[x]'},'typed values decode; string fields stay strings');
+ assert.deepEqual(await call('get_funding',{arguments_json:'{"symbol":"BTC","days":"7"}'}),{symbol:'BTC',days:7},'wrapped arguments unwrap');
+ assert.deepEqual(await call('get_funding',{groups:'not json',days:'seven'}),{groups:'not json',days:'seven'},'an undecodable value is left for the tool to reject');
  // A tool that was not offered is not turned into a request.
  await assert.rejects(claudeStreamingModelCall({messages:[],tools:[{name:'other_tool'}]},{command:direct,onDelta(){},onUsage(){}}),/Claude request failed|timed out|invalid/);
  // A second ChatGPT account runs the same Codex with its own login folder.
