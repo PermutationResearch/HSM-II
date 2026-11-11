@@ -12,7 +12,7 @@ const registry=await readFile(new URL('../../research/core/json-runtime/research
 const T=1794135000,D=86400,ev=(name,data)=>({type:'evidence',name,data}),A='0x8366a39cc670b4001a1121b8f6a443a643e40951';
 const stat=(n,h,m,extra={})=>({n,hit_rate:h,mean_pct:m,...extra});
 const events=[
-  ev('protocol_state',{kind:'protocol_state',name:'Aave V3',category:'Lending',tvl:15.8e9,change_1d_pct:-0.35,change_7d_pct:2.1,market_cap:0,chains:[{chain:'Ethereum',tvl:13.2e9},{chain:'Base',tvl:5.2e8}],fees:{h24:1171849,d7:9905608,d30:38738802},revenue:null,fees_scope:'the aave family',note:'DefiLlama figures.'}),
+  ev('protocol_state',{kind:'protocol_state',name:'Aave V3',category:'Lending',tvl:15.8e9,borrowed:11.2e9,change_1d_pct:-0.35,change_7d_pct:2.1,market_cap:0,chains:[{chain:'Ethereum',tvl:13.2e9},{chain:'Base',tvl:5.2e8}],fees:{h24:1171849,d7:9905608,d30:38738802},revenue:null,fees_scope:'the aave family',note:'DefiLlama figures.'}),
   ev('chain_transfers',{kind:'chain_transfers',token:'0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec',symbol:'NVDA',hours:1,count:1204,volume:1762.97,minted:0,burned:0,unique_senders:224,unique_receivers:230,largest:[{block:109170220,from:A,to:'0x'+'22'.repeat(20),amount:120.5}],recent:[],note:'Movement, not trades.'}),
   ev('token_holders',{kind:'token_holders',token:'0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec',symbol:'NVDA',total_supply:93815.35,addresses_seen:1603,checked:60,holders:[{address:A,balance:23916.24,share:0.2549}],top_share:0.4469,note:'Not a full holder list.'}),
   ev('chain_swaps',{kind:'chain_swaps',filter:'NVDA',rows:[{time:T,side:'buy',symbol:'NVDA',usd:12.5,price_usd:187.76},{time:T-5,side:'sell',symbol:'NVDA',usd:4.5,price_usd:187.7}],buy_usd:12.5,sell_usd:4.5,wallets:2,note:'Estimates.'}),
@@ -45,7 +45,7 @@ try{
     await page.getByText('Done.',{exact:true}).waitFor();
     await page.evaluate(()=>document.querySelectorAll('details.work-row').forEach(d=>{d.open=true}));
     const byTitle=t=>page.locator('.card').filter({has:page.getByRole('heading',{name:t})});
-    assert.match(await byTitle('Aave V3 · Lending').innerText(),/TVL \$15\.80B · -0\.35% 1 d · \+2\.10% 7 d[\s\S]*Fees\s+\$1\.17M\s+\$9\.91M\s+\$38\.74M[\s\S]*Fees cover the aave family/);
+    assert.match(await byTitle('Aave V3 · Lending').innerText(),/TVL \$15\.80B · borrowed \$11\.20B · -0\.35% 1 d · \+2\.10% 7 d[\s\S]*Fees\s+\$1\.17M\s+\$9\.91M\s+\$38\.74M[\s\S]*Fees cover the aave family/);
     assert.doesNotMatch(await byTitle('Aave V3 · Lending').innerText(),/market cap/,'a zero market cap is not shown');
     assert.match(await byTitle('NVDA transfers · last 1 h').innerText(),/1\.2K transfers · 1\.8K NVDA moved · 224 senders[\s\S]*0x8366…0951/);
     assert.match(await byTitle('NVDA largest holders seen').innerText(),/60 of 1\.6K receiving addresses checked · top 10 hold 44\.69%[\s\S]*25\.49%/);
