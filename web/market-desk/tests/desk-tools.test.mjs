@@ -145,3 +145,11 @@ test('card tools: remove and move are new versions, dashboards list in order, an
   assert.equal(tools.list_dashboards().dashboards.length, 0);
   assert.match((await tools.publish_dashboard({ dashboard: 'Weekly' })).error, /No cards on the dashboard Weekly; nothing published/);
 });
+
+test('the macro board quotes ETH and SOL next to BTC (2026-11-11: "and eth?" found no ETH on the board)', async () => {
+  const { createMacroBoard } = await import('../../research/sources/macro-board/macro-board.mjs');
+  const ctx = (name, mid) => [{ name }, { midPx: String(mid), prevDayPx: String(mid) }];
+  const fetchImpl = async (_url, init) => { const dex = JSON.parse(init.body).dex; const rows = dex ? [] : [ctx('BTC', 74000), ctx('ETH', 2066), ctx('SOL', 83)]; return { ok: true, json: async () => [{ universe: rows.map(r => r[0]) }, rows.map(r => r[1])] }; };
+  const board = await createMacroBoard({ fetchImpl })();
+  assert.deepEqual(['Bitcoin', 'Ether', 'Solana'].map(l => board.quotes.find(q => q.label === l)?.price), [74000, 2066, 83]);
+});
