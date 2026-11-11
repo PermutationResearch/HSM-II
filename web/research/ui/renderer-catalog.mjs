@@ -4254,6 +4254,7 @@ export const RENDERER_CATALOG = {
      "fees_scope"
     ],
     "optional": [
+     "borrowed",
      "category",
      "chains",
      "chains[].chain",
