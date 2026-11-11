@@ -27,3 +27,10 @@ test('an answer can cite the RSI period with its own token, so it renders as 14,
   assert.match(answer, /RSI\(14\b/, answer);
   assert.doesNotMatch(answer, /14\.46|could not be verified/, answer);
 });
+
+// A demo answer about Aave lost its TVL sentence: "Aave V3" counted as an unverified figure (2026-11-10).
+test('a version name such as Aave V3 is not a figure; a real figure still is', async () => {
+  const { hasNumericClaim } = await import('../core/numeric-grounding.mjs');
+  assert.equal(hasNumericClaim('Aave V3 is a lending protocol, like Uniswap v4 is a DEX.', { allow: [] }), false);
+  assert.equal(hasNumericClaim('Aave V3 holds 15 billion.', { allow: [] }), true);
+});

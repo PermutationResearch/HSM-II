@@ -87,7 +87,7 @@ const NOT_A_FIGURE = [
   /\bQ[1-4]\b/gi,
 ];
 // Names whose digits are part of the name, not a figure.
-const NAMES = /\b(?:S&P\s?500|ERC-?\d+|GPT-\d+(?:\.\d+)?|10-[KQ]|8-K|Layer\s?[123]|Web[23]|L[123]|H100|A100|x402|1INCH|HIP-4|BTC_USDC_PERP|m15|1m|5m|15m|1h|4h|1d|1w)\b/gi;
+const NAMES = /\b(?:S&P\s?500|[Vv]\d{1,2}(?:\.\d+)?|ERC-?\d+|GPT-\d+(?:\.\d+)?|10-[KQ]|8-K|Layer\s?[123]|Web[23]|L[123]|H100|A100|x402|1INCH|HIP-4|BTC_USDC_PERP|m15|1m|5m|15m|1h|4h|1d|1w)\b/gi;
 const LIST_MARKER = /^\s*\d+[.)]\s/gm;
 const URL = /\bhttps?:\/\/\S+/gi;
 

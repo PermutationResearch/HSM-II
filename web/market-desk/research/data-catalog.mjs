@@ -113,7 +113,8 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
     for (const id of metrics) {
       const match = METRIC_ID.exec(String(id));
       if (!match) { results.push({ metric: id, status: 'unknown', reason: 'Not a catalog metric id (source:metric)' }); continue; }
-      const [, sourceId, name] = match;
+      // coin_metrics or Coin-Metrics names the coinmetrics source (2026-11-10: a demo stopped on "No source named coin_metrics").
+      const [, written, name] = match, flat = written.replace(/[_-]/g, ''), sourceId = [...LIVE_SOURCES, ...PRODUCTS].find(s => s.id === written || s.id.replace(/[_-]/g, '') === flat)?.id ?? written;
       const live = LIVE_SOURCES.find(s => s.id === sourceId);
       // Sources that fetch years of daily history on request are not snapshots (2026-11-10: a demo gave up on an MVRV
       // threshold study because check_data called Coin Metrics live-only).
@@ -122,7 +123,7 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
         results.push({ metric: id, status: 'live_only', reason: `${live.title}: ${live.history}. Research needs recorded observations; a live read is a snapshot, not history.`, history: live.history, provider_time: live.provider_time });
         continue;
       }
-      if (!PRODUCTS.some(p => p.id === sourceId)) { results.push({ metric: id, status: 'unknown', reason: `No source named ${sourceId}` }); continue; }
+      if (!PRODUCTS.some(p => p.id === sourceId)) { results.push({ metric: id, status: 'unknown', reason: `No source named ${sourceId}; sources: ${[...LIVE_SOURCES, ...PRODUCTS].map(s => s.id).join(', ')}` }); continue; }
       if (!byProduct.has(sourceId)) byProduct.set(sourceId, []);
       byProduct.get(sourceId).push({ id, name });
     }

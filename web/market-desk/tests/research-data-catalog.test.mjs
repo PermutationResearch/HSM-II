@@ -117,4 +117,7 @@ test('check_data: Coin Metrics and Bitview fetch history on request and say whic
   assert.equal(byMetric['coinmetrics:CapMVRVCur'].status, 'history_on_request');
   assert.match(byMetric['coinmetrics:CapMVRVCur'].reason, /research_free_crypto .*holdout/);
   assert.match(byMetric['bitview:mvrv'].reason, /bitcoin_chain_metric/);
+  const loose = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW }).check({ metrics: ['coin_metrics:CapMVRVCur', 'nowhere:x'] });
+  assert.equal(loose.metrics[0].status, 'history_on_request', 'coin_metrics names the coinmetrics source');
+  assert.match(loose.metrics[1].reason, /sources: .*coinmetrics/, 'an unknown source lists the real ones');
 });
