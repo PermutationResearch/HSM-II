@@ -2,6 +2,7 @@
 // so it is spent before the first step. That step has gathered nothing and still runs its lookup; the step after it
 // holds a result, so it is asked to answer with no tools, the person is told, and its record carries the budget.
 // The fake provider always asks for one more lookup while it is offered tools.
+// Chat-memory summaries share the provider (2026-11-11); the fake leaves them out of its record of research steps.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -16,7 +17,7 @@ writeFileSync(bin,`#!/usr/bin/env node
 const readline=require('readline'),fs=require('fs');
 readline.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line),send=v=>console.log(JSON.stringify(v));if(m.id===1)send({id:1,result:{}});else if(m.id===2)send({id:2,result:{thread:{id:'fixture'},model:'fixture-model'}});else if(m.id===3){
  const text=m.params.input[0].text,asked=JSON.parse(text.slice(text.indexOf('\\n\\n')+2)),last=asked.messages[asked.messages.length-1];
- fs.appendFileSync(${JSON.stringify(seen)},JSON.stringify({tools:asked.tools.length,last_role:last.role,last:String(last.content).slice(0,400)})+'\\n');
+ if(!/^You write the memory of|for a memory compressor/.test(String(asked.messages[0]?.content)))fs.appendFileSync(${JSON.stringify(seen)},JSON.stringify({tools:asked.tools.length,last_role:last.role,last:String(last.content).slice(0,400)})+'\\n');
  const reply=asked.tools.length?{content:'',tool_calls:[{name:'research_tool_latency',arguments_json:'{}'}]}:{content:'Tool latency is within its usual range.',tool_calls:[]};
  send({method:'item/agentMessage/delta',params:{delta:JSON.stringify(reply)}});send({method:'turn/completed',params:{turn:{status:'completed'}}})}});
 `);chmodSync(bin,0o700);
