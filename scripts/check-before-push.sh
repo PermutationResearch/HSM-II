@@ -157,7 +157,13 @@ done
 # The research chat's package tests (about 15 s), when the branch touched it.
 if [ -n "$(git diff --name-only "$base" HEAD -- web/research web/market-desk/research)" ]; then
   step "[research] package tests (web/research/tests)"
-  node --test --test-concurrency=4 web/research/tests/*.test.mjs || status=1
+  if [ -e web/research/core/json-runtime/node_modules ]; then
+    node --test --test-concurrency=4 web/research/tests/*.test.mjs || status=1
+  else
+    printf '%s\n' 'The research package dependencies are not installed, so its tests cannot run.' \
+      '  Install them: npm --prefix web/research/core/json-runtime ci' >&2
+    status=1
+  fi
 fi
 
 # The test suite of every services/* package the branch touched.
