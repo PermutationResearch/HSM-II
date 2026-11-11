@@ -95,3 +95,10 @@ test('the person\'s own number may come back with commas, a $ or another word; a
   assert.equal(hasNumericClaim('a 25 bp cut', { allow: bp }), false);
   assert.equal(hasNumericClaim('a 25% cut', { allow: bp }), true, 'bp restated as % is still a typed figure');
 });
+
+test('a follow-up without a playbook starts with the tool groups the thread last used', async () => {
+  const memoryLog = [{ kind: 'user', text: 'price a BTC 95000 call expiring end of month' }, { kind: 'tool', text: JSON.stringify({ name: 'options_payoff', args: {}, evidence_id: 'ev_0123456789abcdef' }) }, { kind: 'talk', text: 'Priced.' }];
+  const { inputs, events } = await turn({ question: 'and bearish?', routingQuestion: 'price a BTC 95000 call expiring end of month\nand bearish?', memoryLog, tools: [tool('options_payoff')] }, [{ content: 'Reading this as a put.' }, { content: 'Reading this as a put.' }]);
+  assert.ok(inputs[0].tools.some(t => t.function?.name === 'options_payoff'), 'the payoff tool is visible on the first step');
+  assert.equal(events.find(e => e.type === 'route')?.why, 'follow-up: last groups');
+});
