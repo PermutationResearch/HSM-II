@@ -25,7 +25,7 @@ step:
 
 ## Steps
 1. For what THELMA says about a stock or its top names (expected return, scores, verdict, constraints), call get_thelma_panel, with the symbol when one is named.
-2. When the question also asks who reports earnings (this week, a date), call earnings_calendar first, then get_thelma_panel for the names it returns; answer both halves.
+2. When the question also asks who reports earnings (this week, a date), call earnings_calendar, then get_thelma_panel once without a symbol and match the reporting names against its targets (it covers a fixed universe, so most reporters are not in it); report THELMA's view for the names it covers and say how many reporters it does not cover.
 3. For THELMA's pipeline state or its recorded data, call list_data_catalog and read THELMA's entry; only then research_workspace for THELMA if metrics are asked about.
 
 ## Evaluation
