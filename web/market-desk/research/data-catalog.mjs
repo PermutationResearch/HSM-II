@@ -82,8 +82,11 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
     return { source: { symbol: symbol ?? 'NVDA', from: Math.floor(from ?? end - 7 * 86400), to: end } };
   };
 
-  async function list({ symbol } = {}) {
-    const sources = LIVE_SOURCES.map(source => ({
+  // Compact by default (2026-11-10): the full catalog (10.5k characters) passed the 6,000 a tool result shows the model,
+  // so later sources such as THELMA were cut off. Each source is one line of what it is and its metric ids; naming a
+  // source (or detail: true) returns the full entries with cadence, rights, outcome and costs.
+  async function list({ symbol, source, detail = false } = {}) {
+    let sources = LIVE_SOURCES.map(source => ({
       id: source.id, title: source.title, kind: ON_REQUEST[source.id] ? 'history_api' : 'live_api', history_tools: ON_REQUEST[source.id], status: 'implemented', access: source.access, cadence: source.cadence,
       history: source.history, provider_time: source.provider_time, usage_rights: source.usage_rights, tools: source.tools,
       metrics: source.metrics.map(([name, unit]) => ({ id: `${source.id}:${name}`, unit })),
@@ -102,7 +105,10 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
         sources.push({ ...entry, status: 'unavailable', error: String(error?.message ?? error).slice(0, 300), metrics: [] });
       }
     }
-    return { schema: CATALOG_SCHEMA, generated_at: Math.floor(now()), sources,
+    if (source !== undefined && !sources.some(s => s.id === source)) throw new Error(`No source named ${source}; sources: ${sources.map(s => s.id).join(', ')}`);
+    const brief = s => ({ id: s.id, title: s.title, kind: s.kind, status: s.status, tools: s.tools, ...(s.history_tools ? { history_tools: s.history_tools } : {}), metrics: (s.metrics || []).map(m => ({ id: m.id })) });
+    if (source !== undefined) sources = sources.filter(s => s.id === source); else if (!detail) sources = sources.map(brief);
+    return { schema: CATALOG_SCHEMA, generated_at: Math.floor(now()), sources, ...(source === undefined && !detail ? { detail: 'Each source in brief; name a source for its cadence, history, usage rights, outcome and costs.' } : {}),
       note: 'Implemented means a reader exists, not that the provider is reachable now. Usage rights are as far as this code establishes them.' };
   }
 

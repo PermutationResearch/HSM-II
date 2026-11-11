@@ -30,7 +30,7 @@ const configured = { trenches: true, pinechart: true, thelma: true, ironflow_hip
 
 test('the catalog lists live sources and each recorded product with its own metrics, in one shape', async () => {
   const { workspace } = engine();
-  const catalog = await createDataCatalog({ workspace, configured, now: () => NOW }).list();
+  const catalog = await createDataCatalog({ workspace, configured, now: () => NOW }).list({ detail: true });
   const byId = Object.fromEntries(catalog.sources.map(s => [s.id, s]));
   assert.equal(catalog.schema, 'research-data-catalog/v1');
   for (const id of ['backpack', 'hyperliquid', 'polymarket', 'defillama', 'meteora']) assert.equal(byId[id].kind, 'live_api', id);
@@ -49,7 +49,7 @@ test('the catalog lists live sources and each recorded product with its own metr
 
 test('a product that fails to load is listed as unavailable with its reason, not dropped', async () => {
   const { workspace } = engine({ fail: { pinechart: 'Research source exceeds 20 MB' } });
-  const catalog = await createDataCatalog({ workspace, configured, now: () => NOW }).list();
+  const catalog = await createDataCatalog({ workspace, configured, now: () => NOW }).list({ detail: true });
   const pine = catalog.sources.find(s => s.id === 'pinechart');
   assert.equal(pine.status, 'unavailable');
   assert.match(pine.error, /20 MB/);
@@ -101,13 +101,13 @@ test('check_data: a thin verdict for several metrics of one source says the coun
 
 test('a product whose pipeline is failing says so, with the date of its last good run', async () => {
   const failing = { status: 'failed', kind: 'postmarket', failure: 'missing_python_dependency', missing_module: 'yaml', last_success: { started_at: '2026-10-22T20:30:03Z' }, days_since_success: 16 };
-  const catalog = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW, health: { thelma: () => failing, pinechart: () => { throw new Error('logs unreadable'); } } }).list();
+  const catalog = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW, health: { thelma: () => failing, pinechart: () => { throw new Error('logs unreadable'); } } }).list({ detail: true });
   const byId = Object.fromEntries(catalog.sources.map(s => [s.id, s]));
   assert.equal(byId.thelma.pipeline.status, 'failed');
   assert.equal(byId.thelma.pipeline.warning, 'Pipeline failing: a Python module is missing (yaml); last good run 2026-10-22 (16 days ago). Its data is only as fresh as that run.');
   assert.equal(byId.pinechart.pipeline, undefined, 'a reader that fails adds nothing rather than breaking the catalog');
   assert.equal(byId.trenches.pipeline, undefined, 'no reader, no pipeline field');
-  const ok = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW, health: { thelma: () => ({ status: 'ok', kind: 'weekly', last_success: { started_at: '2026-11-08T14:00:01Z' }, days_since_success: 0 }) } }).list();
+  const ok = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW, health: { thelma: () => ({ status: 'ok', kind: 'weekly', last_success: { started_at: '2026-11-08T14:00:01Z' }, days_since_success: 0 }) } }).list({ detail: true });
   assert.deepEqual(ok.sources.find(s => s.id === 'thelma').pipeline, { status: 'ok', latest_run: 'weekly', last_success_at: '2026-11-08T14:00:01Z', days_since_success: 0 });
 });
 
@@ -120,4 +120,16 @@ test('check_data: Coin Metrics and Bitview fetch history on request and say whic
   const loose = await createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW }).check({ metrics: ['coin_metrics:CapMVRVCur', 'nowhere:x'] });
   assert.equal(loose.metrics[0].status, 'history_on_request', 'coin_metrics names the coinmetrics source');
   assert.match(loose.metrics[1].reason, /sources: .*coinmetrics/, 'an unknown source lists the real ones');
+});
+
+test('the default listing fits what the model sees and names every source, THELMA included (2026-11-10)', async () => {
+  const catalog = createDataCatalog({ workspace: engine().workspace, configured, now: () => NOW });
+  const brief = await catalog.list();
+  assert.ok(JSON.stringify(brief).length < 6000, `the brief listing is ${JSON.stringify(brief).length} characters; a tool result shows 6,000`);
+  assert.ok(brief.sources.some(s => s.id === 'thelma'), 'THELMA is listed');
+  assert.equal(brief.sources[0].usage_rights, undefined, 'detail stays out of the brief listing');
+  const one = await catalog.list({ source: 'coinmetrics' });
+  assert.deepEqual(one.sources.map(s => s.id), ['coinmetrics']);
+  assert.equal(one.sources[0].usage_rights, 'Community license: non-commercial use', 'naming a source returns its full entry');
+  await assert.rejects(catalog.list({ source: 'nowhere' }), /sources: .*thelma/);
 });
