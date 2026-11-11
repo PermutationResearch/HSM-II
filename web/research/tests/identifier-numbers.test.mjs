@@ -59,3 +59,12 @@ test('a citation placed right after a month must be a day, date or year field', 
     } });
   assert.doesNotMatch(answer, /November of 966/, answer);
 });
+
+// "It eased from 1.50 on 1.50": a value cited where its own date belongs (its period_high_date; 2026-11-11).
+test('a value that has a date beside it is refused right after on, for, since or as of; other numbers are not', () => {
+  const refs = createNumericReferences(), r = refs.add('bitcoin_chain_metric', { latest: 1.36, period_high: 1.5, period_high_date: '2026-11-03', days: 30, trades: 47, rows: [{ date: '2026-11-10', value: 1.36 }] });
+  const tok = p => r.find(x => x.path === p).token;
+  assert.equal(refs.resolve(`It eased from ${tok('period_high')} on ${tok('period_high')}.`), null);
+  assert.equal(refs.resolve(`Latest is ${tok('latest')} for ${tok('rows[0].value')}.`), null);
+  for (const ok of [`It peaked at ${tok('period_high')} on Nov 3.`, `Held for ${tok('days')} days.`, `It traded on ${tok('trades')} days.`]) assert.notEqual(refs.resolve(ok), null, ok);
+});

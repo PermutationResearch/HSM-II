@@ -2,10 +2,8 @@
 export function createNumericReferences() {
   const values=new Map();let sequence=0;
   const label=n=>{let result='';do{result=String.fromCharCode(97+n%26)+result;n=Math.floor(n/26)-1;}while(n>=0);return result;};
-  // At most 48 references per result, for the figures a reader quotes. Every number (20 items per array, depth 6, 1000
-  // nodes; arrays read first, last, then the rest) is ranked: top-level price/return/total/volume/size keys, up to 10
-  // other top-level scalars, deeper priority keys by level, the rest, and bookkeeping (timestamps, ages, ranks, ids)
-  // last, so no row array or bookkeeping block uses up the cap (2026-11-08: 40 volumes got no reference).
+  // <=48 references per result (20 per array, depth 6, 1000 nodes): price/return/volume keys first, 10 other top-level
+  // scalars, deeper keys by level, bookkeeping (timestamps, ranks, ids) last, so rows or ids never use up the cap.
   const PRIORITY=/(?:price|px|mid|bid|ask|close|open|high|low|return|pct|percent|bps|pnl|total|change|basis|spread|rate|value|net|in_usd|out_usd|volume|notional|open_interest|tvl|apy|apr|size|balance|amount|usd)[^.\[]*$/i;
   const BOOKKEEPING=/(?:_at|_ms|_ts|timestamp|age_seconds|epoch|scanned_[a-z_]+|rank|_id|^id|^at)$/i;
   function add(tool,payload){
@@ -14,9 +12,9 @@ export function createNumericReferences() {
     for(let level=0;level<levels.length&&visited<1000;level++){
       const queue=levels[level];
       for(let i=0;i<queue.length&&visited<1000;i++,visited++){
-        const [value,path,depth]=queue[i];
+        const [value,path,depth,dated]=queue[i];
         if(depth>6)continue;
-        if(typeof value==='number'&&Number.isFinite(value)&&path){const field=path.slice(path.lastIndexOf('.')+1).replace(/\[\d+\]$/,'');candidates.push({value,path,level,order:order++,key:PRIORITY.test(path)&&!BOOKKEEPING.test(field),bookkeeping:BOOKKEEPING.test(field)});continue;}
+        if(typeof value==='number'&&Number.isFinite(value)&&path){const field=path.slice(path.lastIndexOf('.')+1).replace(/\[\d+\]$/,'');candidates.push({value,path,level,order:order++,key:PRIORITY.test(path)&&!BOOKKEEPING.test(field),bookkeeping:BOOKKEEPING.test(field),dated});continue;}
         const id=/^[a-z][a-z_]*_(\d+)$/i.exec(value);if(id&&path)candidates.push({value:+id[1],path,level,order:order++});
         if(!value||typeof value!=='object')continue;
         if(Array.isArray(value)){
@@ -24,7 +22,7 @@ export function createNumericReferences() {
           const indices=count<2?[...Array(count).keys()]:[0,last,...Array.from({length:count-2},(_,j)=>j+1)];
           (levels[level+1]??=[]).push(...indices.map(j=>[value[j],`${path}[${j}]`,depth+1]));
         }
-        else for(const [key,item] of Object.entries(value)){if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))continue;queue.push([item,path?`${path}.${key}`:key,depth+1]);}
+        else for(const [key,item] of Object.entries(value)){if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))continue;queue.push([item,path?`${path}.${key}`:key,depth+1,'date' in value||'time' in value||`${key}_date` in value||`${key}_at` in value]);}
       }
     }
     const byLevel=(a,b)=>a.level-b.level||a.order-b.order;
@@ -32,13 +30,13 @@ export function createNumericReferences() {
     const topOther=top.filter(c=>!c.key);
     const ranked=[...top.filter(c=>c.key),...topOther.slice(0,10),...deeper.filter(c=>c.key).sort(byLevel),...deeper.filter(c=>!c.key).sort(byLevel),...topOther.slice(10),...candidates.filter(c=>c.bookkeeping).sort(byLevel)];
     const references=[];
-    for(const {value,path} of ranked.slice(0,48)){const token=`{{value:${label(sequence++)}}}`;values.set(token,{value,tool,path});references.push({token,path,value});}
+    for(const {value,path,dated} of ranked.slice(0,48)){const token=`{{value:${label(sequence++)}}}`;values.set(token,{value,tool,path,dated});references.push({token,path,value});}
     return references;
   }
-  // A token stands for one value with one meaning: refuse malformed tokens, a sign or
-  // arithmetic next to a token, and a unit word that contradicts the token's path.
+  // Refused: a malformed token, a sign or arithmetic at a token, a unit contradicting its path, a token where a date
+  // belongs (after a month unless a day or year field; a dated value after on/for/since/as of, 2026-11-11).
   function misused(text){
-    // A token right after a month stands for a day or year: refused unless its field is one (2026-11-10: "November of 966").
+    for(const [,token] of text.matchAll(/\b(?:on|for|since|as of)\s+(\{\{value:[a-z]+\}\})/gi))if(values.get(token)?.dated)return true;
     for(const [,token] of text.matchAll(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:of\s+)?(\{\{value:[a-z]+\}\})/gi))if(!/day|date|year|time|_at$|from|to$|expir/i.test(values.get(token)?.path??''))return true;
     if(/\{\{(?!value:[a-z]+\}\})[^{}]*\}\}/.test(text))return true;
     if(/[-+−±]\s*\{\{value:/.test(text))return true;
