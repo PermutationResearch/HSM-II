@@ -1,0 +1,29 @@
+// A number inside an identifier (rsi_14, ma_50) is the tool's own figure (2026-11-10). A demo answer wrote
+// "RSI(14.46)" citing buy_hold_return_pct: the period 14 lived only in the string "rsi_14", typed numbers are not
+// allowed, so the model took the closest-looking citation and a wrong number showed as verified.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createNumericReferences } from '../core/grounded-numbers.mjs';
+import { runAgentTurn } from '../core/local-research-agent.mjs';
+
+const backtest = { kind: 'series_backtest', symbol: 'BTC', rule: [{ feature: 'rsi_14', op: '<=', value: 30 }], hold: 10, trades: 47, buy_hold_return_pct: 14.46 };
+
+test('the period inside rsi_14 gets a citation of its own', () => {
+  const refs = createNumericReferences().add('series_backtest', backtest);
+  assert.deepEqual(refs.filter(r => r.path === 'rule[0].feature').map(r => r.value), [14]);
+});
+
+test('an answer can cite the RSI period with its own token, so it renders as 14, not another field', async () => {
+  const tool = { name: 'series_backtest', description: 'Backtest a rule.', inputSchema: { type: 'object', properties: {} }, handler: () => backtest };
+  let call = 0;
+  const answer = await runAgentTurn({ question: 'Backtest buying BTC when RSI is under 30', tools: [tool], emit: () => {},
+    modelCall: async input => {
+      if (call++ === 0) return { content: '', tool_calls: [{ function: { name: 'series_backtest', arguments: {} } }] };
+      const tool = input.messages.filter(m => m.role === 'tool').at(-1), refs = JSON.parse(String(tool.content)).numeric_references ?? [];
+      const token = path => refs.find(r => r.path === path)?.token, period = token('rule[0].feature'), level = token('rule[0].value'), trades = token('trades');
+      assert.ok(period, 'the RSI period is offered as a citation');
+      return { content: `It bought when RSI(${period}) was at or below ${level} and made ${trades} trades.`, tool_calls: [] };
+    } });
+  assert.match(answer, /RSI\(14\b/, answer);
+  assert.doesNotMatch(answer, /14\.46|could not be verified/, answer);
+});

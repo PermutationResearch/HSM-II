@@ -189,6 +189,7 @@ export function createMeasuredValues() {
       if (typeof value === 'number') push(value);
       else if (typeof value === 'string') {
         if (DECIMAL_STRING.test(value.trim())) push(Number(value));
+        else if (/^[a-z][a-z_]*_\d+$/i.test(value)) push(+value.split('_').pop());
         else if (value.length <= 4000) for (const n of numeralsIn(value)) push(n.value * n.scale);
       } else if (value && typeof value === 'object' && depth < 16) {
         for (const item of Array.isArray(value) ? value : Object.values(value)) stack.push([item, depth + 1]);

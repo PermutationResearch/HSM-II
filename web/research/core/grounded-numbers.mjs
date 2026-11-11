@@ -22,6 +22,7 @@ export function createNumericReferences() {
         const [value,path,depth]=queue[i];
         if(depth>6)continue;
         if(typeof value==='number'&&Number.isFinite(value)&&path){const field=path.slice(path.lastIndexOf('.')+1).replace(/\[\d+\]$/,'');candidates.push({value,path,level,order:order++,key:PRIORITY.test(path)&&!BOOKKEEPING.test(field),bookkeeping:BOOKKEEPING.test(field)});continue;}
+        const id=/^[a-z][a-z_]*_(\d+)$/i.exec(value);if(id&&path)candidates.push({value:+id[1],path,level,order:order++});
         if(!value||typeof value!=='object')continue;
         if(Array.isArray(value)){
           const count=Math.min(value.length,20),last=value.length-1;
