@@ -27,3 +27,12 @@ test('the model path: a validated clarify comes back with its reply; an invalid 
   assert.deepEqual([short.decision, short.reply], ['answer', null]);
   assert.equal((await gateTurn({ question: 'SOL?' })).decision, 'answer', 'no gate model: answer');
 });
+
+test('a reply to the desk\'s own question answers, and the gate model sees the previous reply (2026-11-10)', async () => {
+  const asked = 'The nearest listed expiry is December 25, 2026. Should I price the December 25 call instead?';
+  for (const reply of ['yes', 'ok', 'Dec 25']) assert.equal(ruleGate(reply, asked)?.decision, 'answer', reply);
+  assert.equal(ruleGate('ok', 'Here is the funding table.')?.decision, 'decline', 'plain chatter after an answer is still chatter');
+  let seen = '';
+  await gateTurn({ question: 'the second one', previous: 'Which venue: Kalshi or Polymarket', modelCall: async input => { seen = input.messages.at(-1).content; return { content: '{"decision":"answer","reason":"follow-up"}' }; } });
+  assert.match(seen, /previous reply in this chat: Which venue: Kalshi or Polymarket/);
+});
