@@ -72,3 +72,8 @@ test('funding carry sums what a long paid; each interval annualizes by intervals
   near(r.cumulative_pct, (24 * 2 + 24 * 1) / 100000 * 100, 1e-6, 'cumulative carry');
   near(r.rows[0].annualized_pct, 2 / 100000 * YEAR_SECONDS / 3600 * 100, 1e-3, 'hourly annualized');
 });
+
+test('an expiry that is not listed names the nearest listed one to price instead (2026-11-10)', async () => {
+  const want = new Date(Date.parse(EXPIRY) + 2 * 86400_000).toISOString().slice(0, 10);
+  await assert.rejects(tools().option_chain({ expiry: want }), new RegExp(`nearest listed is ${EXPIRY}: price that one`));
+});

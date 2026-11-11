@@ -38,7 +38,7 @@ export function optionChain(instrumentsList, snapshot, underlying, nowSec) {
 
 export function pickExpiry(chain, { expiry, days } = {}, minDays = 7) {
   if (!chain.length) throw new Error('No listed options with live marks');
-  if (expiry) { const hit = chain.find(e => e.expiry === expiry); if (!hit) throw new Error(`No listed expiry ${expiry}; listed: ${chain.map(e => e.expiry).join(', ')}`); return hit; }
+  if (expiry) { const hit = chain.find(e => e.expiry === expiry); if (!hit) { const t = Date.parse(expiry), near = Number.isFinite(t) ? [...chain].sort((a, b) => Math.abs(Date.parse(a.expiry) - t) - Math.abs(Date.parse(b.expiry) - t))[0]?.expiry : null; throw new Error(`No listed expiry ${expiry}${near ? `; the nearest listed is ${near}: price that one and say it replaces ${expiry}` : ''}; listed: ${chain.map(e => e.expiry).join(', ')}`); } return hit; }
   const target = Number.isFinite(days) ? days : minDays;
   return chain.reduce((best, e) => (Math.abs(e.T * 365.25 - target) < Math.abs(best.T * 365.25 - target) ? e : best));
 }
