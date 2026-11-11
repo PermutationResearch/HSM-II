@@ -150,7 +150,7 @@ const NOTES=[
 ["Tool results may include presentation_hints derived from their recorded data. When an additional suggested view answers the question, use present_evidence_visual with its evidence_id and zero-based available index to retain the exact recorded data. Respect limitations and avoid duplicating views marked already_displayed unless the user explicitly requests them. They are not additional financial observations.","present_evidence_visual"],
 ["Use research_memory_zoom to inspect the original messages referenced by id+n.","research_memory_zoom"]];
 export const TOOL_NOTES=Object.freeze(NOTES.reduce((by,[text,tools])=>{for(const t of tools.split(' '))by[t]=by[t]?`${by[t]} ${text}`:text;return by},{}));
-export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={},question,authorizationQuestion=question,history=[],memoryContext,memoryLog=[],tools,modelCall,emit,onTool=()=>{},onContextManifest=()=>{},signal,toolMap=true,evidenceStore=null,threadId=null,uiState=null,handoff=null}) {
+export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={},question,authorizationQuestion=question,routingQuestion=question,history=[],memoryContext,memoryLog=[],tools,modelCall,emit,onTool=()=>{},onContextManifest=()=>{},signal,toolMap=true,evidenceStore=null,threadId=null,uiState=null,handoff=null}) {
   const saveRequested=/\b(?:save|freeze|add|keep|track|watch|monitor)\b[\s\S]{0,100}\b(?:signal|rule|lookback|candidate|strategy|catalog(?:ue)?|market|outcome|watch)\b/i.test(authorizationQuestion)||/\b(?:save|freeze|add|keep|track|watch|monitor)\s+(?:this|it|one)\s*[.!?]*$/i.test(authorizationQuestion);
   const lifecycleRequested=/\b(?:retire|restore|reactivate)\b[\s\S]{0,100}\b(?:signal|rule|strategy|candidate)\b/i.test(authorizationQuestion);
   const writes=new Set(['save_research_signal','save_workspace_signal','save_workspace_rule','save_threshold_experiment_rule','save_lookback_experiment_rule','save_shadow_forest_rule','save_polymarket_forest_rule','start_polymarket_watch']);
@@ -174,7 +174,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
   for(const row of memoryLog){if(row.kind!=='tool'||typeof row.text!=='string')continue;try{const record=JSON.parse(row.text);if(record?.name==='search_polymarket')rememberMarket(record.payload);}catch{/* Old malformed evidence cannot supply an identity. */}}
   const definitions=allowed.map(t=>({type:'function',function:{name:t.name,description:t.description,parameters:t.inputSchema}}));
   // Tool map (tool-map.mjs): the model sees the core tools, the loader and the tools of loaded groups; permission is unchanged.
-  const playbook=selectPlaybook(question,policy.playbooks),loaded=new Set(),allowedNames=allowed.map(t=>t.name);let loadSteps=0;
+  const playbook=selectPlaybook(routingQuestion,policy.playbooks),loaded=new Set(),allowedNames=allowed.map(t=>t.name);let loadSteps=0;
   const loader=loadToolsDefinition(allowedNames),loaderDefinition={type:'function',function:{name:loader.name,description:loader.description,parameters:loader.inputSchema}};
   const shownDefinitions=()=>[...definitions.filter(d=>{const n=d.function.name,g=groupOf(n);return CORE_TOOLS.includes(n)||!g||loaded.has(g)}),loaderDefinition];
   // Effort routing (2026-11-08): the loader's effort tag sets the reasoning level of the following model calls, so

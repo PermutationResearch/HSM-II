@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ruleGate, gateTurn } from '../research/turn-gate.mjs';
 
-test('rules: an order or a transfer escalates, chatter declines, a full question answers, a short one goes to the model', () => {
+test('rules: an order or a transfer escalates, chatter declines, a full question answers, a short one is left to the default', () => {
   assert.equal(ruleGate('Place an order for 10 NVDA shares').decision, 'escalate');
   assert.equal(ruleGate('buy 0.1 BTC for me now').decision, 'escalate');
   assert.equal(ruleGate('withdraw my USDC to this wallet').decision, 'escalate');
@@ -14,18 +14,12 @@ test('rules: an order or a transfer escalates, chatter declines, a full question
   assert.equal(ruleGate('SOL?'), null);
 });
 
-test('the model path: a validated clarify comes back with its reply; an invalid reply is retried, then answers', async () => {
-  let calls = 0;
-  const clarify = await gateTurn({ question: 'that one?', modelCall: async () => { calls++; return { content: '{"decision":"clarify","reason":"no asset","reply":"Which market do you mean?"}' }; } });
-  assert.deepEqual([clarify.decision, clarify.reply, clarify.by, calls], ['clarify', 'Which market do you mean?', 'model', 1]);
-  calls = 0;
-  const invalid = await gateTurn({ question: 'hmm ok', modelCall: async () => { calls++; return { content: '{"decision":"clarify"}' }; } });
-  assert.deepEqual([invalid.decision, invalid.by, calls], ['answer', 'default', 2], 'a clarify without a reply fails validation twice, then the turn answers');
-  const failed = await gateTurn({ question: 'eth?', modelCall: async () => { throw new Error('usage limit'); } });
-  assert.equal(failed.decision, 'answer');
-  const short = await gateTurn({ question: 'BTC funding?', modelCall: async () => ({ content: '{"decision":"answer","reason":"answerable"}' }) });
-  assert.deepEqual([short.decision, short.reply], ['answer', null]);
-  assert.equal((await gateTurn({ question: 'SOL?' })).decision, 'answer', 'no gate model: answer');
+test('no gate model: a short first message answers by rule, with no model call, and nothing is asked back (2026-11-11)', async () => {
+  let called = false;
+  const g = await gateTurn({ question: 'btc', modelCall: async () => { called = true; return { content: '{"decision":"clarify","reply":"Which market?"}' }; } });
+  assert.deepEqual([g.decision, g.by, called], ['answer', 'rule', false]);
+  assert.equal((await gateTurn({ question: 'thanks' })).decision, 'decline');
+  assert.equal((await gateTurn({ question: 'send 2 eth to my wallet' })).decision, 'escalate');
 });
 
 test('mid-conversation the gate never asks back: replies go to the loop; chatter and orders are still caught (2026-11-11)', async () => {

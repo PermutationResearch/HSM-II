@@ -180,6 +180,15 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   it round-trips byte for byte; errors, unstored and oversized results stay inline, and old rows are never rewritten.
   Anything reading `research-chats/*.sqlite` directly must read tool rows through `unpackToolRow`, and backups must
   carry `evidence.sqlite`. Check: `node --test web/market-desk/tests/research-chat-evidence-refs.test.mjs`.
+- **Comprehension reads the thread; authorization reads the latest message** (owner, 2026-11-11). There is no
+  classifier before the loop that asks back: the turn gate (`market-desk/research/turn-gate.mjs`) is rules only, for
+  orders (escalate) and chatter (decline), and clarifying is the loop's own call with the whole thread in view. A short
+  follow-up ("BTC", "Bearish", under four words) is routed with the last two user messages (`routingQuestion`, so the
+  playbook and groups follow the conversation) and its answer opens with the reading it assumed, asking only when a wrong
+  reading would save, watch or change something (`market-desk/research/follow-up.mjs`). The write gates keep
+  `authorizationQuestion`, the latest message alone: history never widens what a turn may do. Query rewriting stays
+  inside retrieval (memory recall narrows titles by the model's query; the relevance judge still reads the original
+  question). Checks: `node --test web/market-desk/tests/follow-up.test.mjs web/research/tests/follow-up-routing.test.mjs`.
 - **Tool guidance rides on the tool** (owner change 8, 2026-11-10). The always-on instructions hold only general
   evidence, safety and honesty rules. What one tool needs (hashes to carry, explicit-request gates, units, steps
   between list and inspect) lives in `TOOL_NOTES` in `core/local-research-agent.mjs`, appended to that tool's

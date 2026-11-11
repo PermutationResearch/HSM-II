@@ -1,6 +1,6 @@
 // A turn through the real workspace server leaves one record per model call in its trace (latency plan item 4,
 // 2026-11-09): the gate's calls and the research step's, each with the model, its timing and the cached against
-// uncached input the provider reported. The question is short and not chatter, so the gate asks the model.
+// uncached input the provider reported. The gate makes no model call (rules only since 2026-11-11), so none is recorded.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -28,7 +28,7 @@ try{
  const calls=traces.get(id)?.calls;
  assert.ok(Array.isArray(calls)&&calls.length,`the trace holds the turn's model calls: ${JSON.stringify(traces.get(id))?.slice(0,300)}`);
  const kinds=calls.map(c=>c.kind);
- assert.ok(kinds.includes('gate'),`the gate's call is recorded as the gate's: ${kinds}`);
+ assert.ok(!kinds.includes('gate'),`the gate makes no model call: ${kinds}`);
  assert.ok(calls.some(c=>c.kind==='step'&&c.step===0),`the research step's call is recorded with its step: ${JSON.stringify(calls.map(c=>[c.kind,c.step]))}`);
  for(const c of calls){
   assert.equal(c.provider,'codex');assert.equal(c.model,'fixture-model',`${c.kind}: the model that answered`);
@@ -36,6 +36,5 @@ try{
   assert.equal(c.output_tokens,5);assert.equal(c.ok,true);
   assert.ok(Number.isFinite(c.ms)&&c.ms>=0&&Number.isFinite(c.ttft_ms)&&c.ttft_ms<=c.ms&&c.decode_ms===c.ms-c.ttft_ms,`${c.kind}: total, first-output and decode times: ${JSON.stringify(c)}`);
  }
- assert.equal(calls.find(c=>c.kind==='gate').effort,'low');
  console.log(`model calls recorded: ${kinds.join(', ')}`);
 }finally{traces?.close?.();child.kill('SIGTERM');if(child.exitCode===null)await once(child,'exit');rmSync(dir,{recursive:true,force:true})}
