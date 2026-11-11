@@ -2,7 +2,7 @@ import {openPolymarketHistory,openPolymarketBook,hoverLine,kalshiHoverLine} from
 // Private, local-only research workspace. Never attach to the public MCP server.
 import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
-import {readFileSync,existsSync} from 'node:fs';
+import {readFileSync,existsSync,writeFileSync,chmodSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {deskHome,resolveStorePath} from '../desk-home.mjs';
@@ -38,7 +38,9 @@ import {createFlowScreener} from './flow-screener.mjs';
 import {createBinance} from '../../research/sources/binance/binance.mjs';
 import {createResearchMetrics} from './research-metrics.mjs';
 
-const token=randomBytes(24).toString('hex'), root=`/${token}`, home=deskHome();
+// The private address survives restarts (2026-11-10): a new one on every start broke every open tab, whose task cards
+// then never heard their tasks end. It lives owner-only in the desk home; delete the file to issue a new one.
+const home=deskHome(), tokenFile=join(home,'research-workspace.token'), token=(()=>{try{const t=readFileSync(tokenFile,'utf8').trim();if(/^[0-9a-f]{48}$/.test(t))return t}catch{}const t=randomBytes(24).toString('hex');try{mkdirSync(home,{recursive:true,mode:0o700});writeFileSync(tokenFile,t,{mode:0o600});chmodSync(tokenFile,0o600)}catch{}return t})(), root=`/${token}`;
 const storePath=process.env.MARKET_DESK_RESEARCH_STORE||resolveStorePath({root:fileURLToPath(new URL('..',import.meta.url))});
 const jobs=createResearchJobs({dbPath:join(home,'research.sqlite'),storePath});
 const paths={pineMakerRecordings:process.env.PINECHART_MAKER_RECORDINGS||join(home,'pinechart-maker-recordings'),pineProject:process.env.PINECHART_RESEARCH_PROJECT||join(process.env.HOME,'pinechart'),trenches:storePath,pinechart:process.env.PINECHART_RESEARCH_STUDY||join(home,'pinechart-research-study.json'),pineShadow:join(process.env.PINECHART_PAPER_DIR||join(process.env.HOME,'.pinechart'),'hip4-shadow'),thelma:process.env.THELMA_RESEARCH_LEDGER||join(process.env.HOME,'alloiq-replica/data/state/decision_ledger.json'),thelmaOutcomes:process.env.THELMA_RESEARCH_OUTCOMES||join(home,'thelma-outcomes.json'),ironflow_hip4:resolveHip4DatasetPath({home}),get ironflow_datasets(){return resolveHip4NamedDatasets({home})}};
