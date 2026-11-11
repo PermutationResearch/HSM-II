@@ -1,6 +1,6 @@
 ---
 name: lending
-description: Reads Morpho lending markets: borrow and supply rates, utilization and collateral. Use when the person asks about Morpho, borrowing or lending rates, APY, utilization or collateral. Not for funding rates or for cross-protocol comparisons beyond Morpho.
+description: Reads lending rates across protocols, protocol TVL and amount borrowed, and Morpho markets: borrow and supply rates, utilization and collateral. Use when the person asks about Morpho, borrowing or lending rates, APY, utilization or collateral. Not for funding rates.
 title: Lending rates
 order: 9
 groups:
@@ -16,7 +16,7 @@ patterns:
 # Lending rates
 
 ## Guard
-- Read list_morpho_markets for the chain and collateral asked about first, and flag thin or fully borrowed markets before quoting them. A false start costs a curve-set rate presented as a market rate; a check costs one call.
+- For Morpho markets, read list_morpho_markets for the chain and collateral asked about before quoting them, and flag thin or fully borrowed markets. A false start costs a curve-set rate presented as a market rate; a check costs one call.
 
 ## State
 Keep this block current as you work. Render it on "show state" or "save state", and when handing off:

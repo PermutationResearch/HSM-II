@@ -24,7 +24,8 @@ let buf='';process.stdin.on('data',c=>{buf+=c;let i;while((i=buf.indexOf('\\n'))
  await writeFile(direct,`#!/usr/bin/env node
 process.stdin.resume();process.stdin.on('end',()=>{const out=e=>console.log(JSON.stringify({type:'stream_event',event:e}));out({type:'content_block_start',index:0,content_block:{type:'tool_use',name:'search_kalshi',input:{}}});out({type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'{"query":"KXFED'}});out({type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'DECISION"}'}});out({type:'content_block_stop',index:0});setTimeout(()=>{},5000)});
 `);await chmod(direct,0o755);
- const asked=await claudeStreamingModelCall({messages:[],tools:[{name:'search_kalshi'}]},{command:direct,onDelta(){},onUsage(){}});
+ // The agent passes tools in OpenAI shape (2026-11-11: the bare {name} shape here hid that recovery never fired).
+ const asked=await claudeStreamingModelCall({messages:[],tools:[{type:'function',function:{name:'search_kalshi'}}]},{command:direct,onDelta(){},onUsage(){}});
  assert.deepEqual(asked,{content:'',tool_calls:[{function:{name:'search_kalshi',arguments:{query:'KXFEDDECISION'}}}]});
  // Or it puts one call at the top of its structured reply instead of inside tool_calls.
  const flat=join(dir,'flat');

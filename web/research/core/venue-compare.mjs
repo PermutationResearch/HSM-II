@@ -174,8 +174,7 @@ function calculationRecords(calc, snapshots) {
   ];
 }
 
-// Render v1, kept so receipts saved before render versions still reproduce. It hashes
-// the visual after the catalog validator, so a catalog change can break those receipts.
+// Render v1, kept for old receipts; it hashes after the catalog validator.
 function buildRenderV1({ snapshots, calculation }) {
   const observed = Math.max(...Object.values(snapshots).map(snapshot => snapshot.observed_at_ms));
   const metric = (label, value, detail) => (value === null ? null : { label, value, detail });
@@ -197,12 +196,10 @@ function buildRenderV1({ snapshots, calculation }) {
   return { book: snapshots.backpack?.card ?? null, macro: snapshots.hyperliquid?.card ?? null, market: snapshots.polymarket?.card ?? null, visual };
 }
 
-// Any change to buildRender's output for the same run must bump RENDER_VERSION and keep
-// the previous renderer in `renderers`, so receipts it drew keep reproducing.
+// A change to buildRender's output bumps RENDER_VERSION and keeps the old renderer in `renderers`.
 export const RENDER_VERSION = '4';
 
-// Render v2, kept for receipts it drew. Pure. The hash covers only what this module builds; the
-// catalog validates the visual when it is drawn (runEvents), so a catalog change cannot alter a saved hash.
+// Render v2, kept for its receipts. Pure; the hash covers only this module's output (validated when drawn).
 function buildRenderV2({ snapshots, calculation }) {
   const observed = Math.max(...Object.values(snapshots).map(snapshot => snapshot.observed_at_ms));
   const metric = (label, value, detail) => (value === null ? null : { label, value, detail });
@@ -230,9 +227,7 @@ function buildRenderV2({ snapshots, calculation }) {
   return { book: snapshots.backpack?.card ?? null, macro: snapshots.hyperliquid?.card ?? null, market: snapshots.polymarket?.card ?? null, visual };
 }
 
-// Render v3, kept for receipts it drew: v2's table plus the Backpack book age, every policy check
-// that fired, the USDC = USD assumption, and a note when the Hyperliquid card shows mark because
-// there is no mid.
+// Render v3, kept for its receipts: v2 plus book age, fired checks, USDC = USD, and mark-for-mid.
 function buildRenderV3({ snapshots, calculation }) {
   const base = buildRenderV2({ snapshots, calculation });
   const records = [...base.visual.grid.records];
@@ -255,10 +250,8 @@ const trimDecimal = value => (typeof value === 'string' && /^-?\d+\.\d+$/.test(v
 const withUnit = (value, unit) => (value === null || value === undefined ? 'Unavailable' : `${trimDecimal(String(value))} ${unit}`);
 const clip = (text, max) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-// Render v4 (2026-11-08, after the owner found v3's table unreadable): the figures as a two-column
-// table, measure then value with a short unit. One sentence of finding and checks above it; two
-// short caveats under it. Sources, their freshness and the time are the run receipt's one line
-// (citations), so the card does not repeat them. Every figure is still the calculation's exact decimal.
+// Render v4 (2026-11-08): measure and value in two columns, a finding above, two caveats under; sources
+// and time stay in the receipt line. Every figure is the calculation's exact decimal.
 export function buildRender({ snapshots, calculation }) {
   const { backpack: bp, hyperliquid: hl, basis } = calculation;
   const bps = basis.bps_of_hyperliquid;

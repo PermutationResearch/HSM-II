@@ -7,7 +7,7 @@ export const UNVERIFIED_MARK = '(unverified figure)';
 export const REMOVED_NOTE = '(A statement was removed: its figures could not be verified against the tool results.)';
 /** An answer that shipped with a claim removed or marked. */
 export const PARTIAL_ANSWER = /\(unverified figure\)|\(A statement was removed: its figures could not be verified/;
-export const REPAIR_PROMPT = 'Rewrite one sentence of a research answer so every number in it is a numeric_references token copied verbatim from the list (like {{value:c}}). Keep its meaning, units and caveats; never type digits or spelled numbers, and do no arithmetic. If no token fits a number, describe it without the number. Reply with the rewritten sentence only.';
+export const REPAIR_PROMPT = 'Rewrite one sentence of a research answer so every number in it is a numeric_references token copied verbatim from the list (like {{value:c}}). Keep its meaning, units and caveats; never type digits or spelled numbers, and do no arithmetic; a token carries its own sign, so put no -, + or dash next to it. If no token fits a number, describe it without the number. Reply with the rewritten sentence only.';
 
 // Lines stay lines; a sentence ends at . ! or ? then a space and a capital, backtick, bold or link (not after a
 // list number, vs., e.g. or an initial). A removal never leaves an odd **.
@@ -16,10 +16,10 @@ const segmentsOf = text => text.split(/(\n+)/).flatMap(part => /^\n+$/.test(part
 const isGap = s => !s || /^\s+$/.test(s);
 
 /** The reference a typed figure stands for: exactly one reference matches at its shown precision, else null. */
+// A typed percent matches a percent field, or a fraction field at 100x.
 function referenceFor(figure, references, text = '') {
-  if (figure.percent) return null;
-  const target = figure.value * figure.scale, tolerance = 0.5 * 10 ** -figure.decimals * figure.scale * (1 + 1e-9);
-  const matches = references.filter(r => Math.abs(r.value - target) <= tolerance || (!figure.signed && Math.abs(-r.value - target) <= tolerance));
+  const target = figure.value * figure.scale, tolerance = 0.5 * 10 ** -figure.decimals * figure.scale * (1 + 1e-9), near = v => Math.abs(v - target) <= tolerance || (!figure.signed && Math.abs(-v - target) <= tolerance);
+  const matches = references.filter(r => !figure.percent ? near(r.value) : /pct|percent/i.test(r.path) ? near(r.value) : /(rate|share|probability|apy|utilization|annualized)$/i.test(r.path) && near(r.value * 100));
   // Several fields hold it (a strike in chain and legs): take the one the sentence names, else the latest (2026-11-11).
   if (matches.length < 2) return matches[0] ?? null;
   const words = new Set(String(text).toLowerCase().match(/[a-z]+/g)), named = matches.filter(r => r.path.toLowerCase().split(/[^a-z]+/).some(w => w.length > 3 && words.has(w)));
@@ -61,6 +61,9 @@ export async function checkClaims(draft, { refs, allow = [], repair = null, dead
   const started = now(), stats = { sentences: 0, failing: 0, mechanical: 0, repaired: 0, unverified: 0, repair_ms: 0 };
   // A trailing run of bare citations says nothing (2026-11-11): dropped.
   draft = String(draft).replace(/([.!?])\s+(?:\{\{value:[a-z]+\}\}[\s,]*(?:and|or|vs\.?)?\s*)+\.?\s*$/, '$1');
+  // A dash between two references is a range; a minus before a negative value repeats its sign.
+  const neg = new Set(refs.list().filter(r => r.value < 0).map(r => r.token));
+  draft = draft.replace(/\}\}\s*[-–]\s*\{\{/g, '}} to {{').replace(/[-−]\s*(\{\{value:[a-z]+\}\})/g, (m, t) => neg.has(t) ? t : m);
   if (verified(draft, refs, allow)) return { text: refs.resolve(draft), stats: { ...stats, check_ms: now() - started } };
   const list = refs.list(), segments = segmentsOf(draft), out = [...segments], pending = [];
   segments.forEach((segment, i) => {

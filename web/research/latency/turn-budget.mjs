@@ -24,9 +24,11 @@ export function turnBudgetMs(env = process.env) {
 
 /** One turn's budget. The clock starts when this is made. */
 export function createTurnBudget({ ms = DEFAULT_TURN_BUDGET_MS, now = () => performance.now(), onSpent = () => {} } = {}) {
-  const started = now(), reads = [];
-  let told = false;
+  const reads = [];
+  let started = now(), told = false;
   return {
+    /** Start the clock again: the host calls it when gathering begins, after memory and recall (2026-11-11). */
+    start() { started = now(); },
     /** A tool result landed: the turn now has something to answer from. */
     gathered() { reads.push(now()); },
     /** Wrap a model call `(input, options) => reply`. */
