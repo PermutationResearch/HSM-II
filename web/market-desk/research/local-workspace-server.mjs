@@ -23,7 +23,7 @@ import {createTurnBudget,turnBudgetMs,budgetNotice} from '../../research/latency
 import {comparisonPdf,illustrativeComparison} from '../../research/core/comparison-pdf.mjs';
 import {createPdfReportTool,renderPdfReport} from '../../research/core/pdf-report.mjs';
 import {extractPdfText} from './pdf-extract.mjs';
-import {createChatMemory} from './chat-memory.mjs';import {createResearchCards} from '../../research/core/research-cards.mjs';import {createProviderRouter,PROVIDER_NAMES} from '../../research/core/provider-fallback.mjs';import {createKalshiRanking} from '../../research/sources/top-markets/top-markets.mjs';
+import {createChatMemory} from './chat-memory.mjs';import {createResearchCards} from '../../research/core/research-cards.mjs';import {createProviderRouter,PROVIDER_NAMES} from './provider-fallback.mjs';import {createKalshiRanking} from '../../research/sources/top-markets/top-markets.mjs';
 import {createResearchContextFiles} from './research-context-files.mjs';
 import {resolveHip4DatasetPath,resolveHip4NamedDatasets} from './source-paths.mjs';
 import {createVenueCompare} from '../../research/core/venue-compare.mjs';

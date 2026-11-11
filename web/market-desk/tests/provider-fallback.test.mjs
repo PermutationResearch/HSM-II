@@ -2,7 +2,7 @@
 // remembered until the reset time, and other errors are not hidden. Providers are fakes; the clock is injected.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProviderRouter, isQuotaError, resetTime } from '../core/provider-fallback.mjs';
+import { createProviderRouter, isQuotaError, resetTime } from '../research/provider-fallback.mjs';
 
 const LIMIT = 'Codex turn did not complete: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 12th, 2026 3:36 PM.';
 const NOW = Date.parse('Nov 8, 2026 9:00 AM');

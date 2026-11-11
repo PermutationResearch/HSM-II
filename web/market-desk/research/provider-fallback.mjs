@@ -1,3 +1,4 @@
+// Host composition (moved from web/research/core on 2026-11-11): which providers exist and their fallback order.
 // Provider fallback (2026-11-08): when the chosen model provider is out of quota, a research turn continues on the next
 // signed-in provider instead of failing, and says so. A usage limit is remembered until the reset time the provider
 // gave (or an hour), so later turns go straight to a provider that can answer. Only quota and rate-limit failures move

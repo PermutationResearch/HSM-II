@@ -12,7 +12,7 @@ import { SOURCE_MANIFESTS } from '../../research/sources/index.mjs';
 import { GROUPS, groupOf } from '../../research/core/tool-map.mjs';
 import { researchHome, ensureHome } from '../../research/core/research-home.mjs';
 import { createProviders, toOpenAIMessages, toAnthropicRequest, fromAnthropic } from '../../research/core/providers.mjs';
-import { createProviderRouter } from '../../research/core/provider-fallback.mjs';
+import { createProviderRouter } from '../research/provider-fallback.mjs';
 import { runDoctor } from '../../research/core/doctor.mjs';
 import { createResearchDesk } from '../../research/core/index.mjs';
 import { researchTools } from '../research-mcp.mjs';
