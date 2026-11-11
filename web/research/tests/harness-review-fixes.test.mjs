@@ -87,13 +87,27 @@ test('the turn budget can start its clock when gathering begins', () => {
   return budget.wrap(async input => { offered = input.tools.length; return { content: '' }; })({ tools: [{ name: 'get_funding' }], messages: [] }).then(() => assert.equal(offered, 1, 'not spent: 50 ms since start'));
 });
 
-test('the person\'s own number may come back with commas, a $ or another word; a measuring unit must still match', async () => {
+test('the person\'s own number is compared by value: thousands and decimal commas, spaces, units and currency', async () => {
   const { hasNumericClaim, numbersInQuestion } = await import('../core/numeric-grounding.mjs');
-  const allow = numbersInQuestion('price a BTC 95000 call expiring end of month');
-  for (const s of ['the 95,000 strike', 'the $95,000 strike', 'the BTC 95,000 call']) assert.equal(hasNumericClaim(s, { allow }), false, s);
-  const bp = numbersInQuestion('a 25 bp cut');
-  assert.equal(hasNumericClaim('a 25 bp cut', { allow: bp }), false);
-  assert.equal(hasNumericClaim('a 25% cut', { allow: bp }), true, 'bp restated as % is still a typed figure');
+  const cases = [
+    ['a 2,5% move', 'a 25% move', true, 'a decimal comma is not a thousands separator (10x)'],
+    ['a 2,5% move', 'a 2.5% move', false, 'the same value with a decimal point'],
+    ['price a BTC 95000 call', 'the €95,000 strike', true, 'a currency the person never used'],
+    ['95 000 liquidity', '95,000 liquidity', false, 'a space separates thousands'],
+    ['95\u202f000 liquidity', '95,000 liquidity', false, 'so does a narrow no-break space'],
+    ['price a BTC 95000 call', 'the $95,000 strike', false, '$ on a bare number, another word after it'],
+    ['price a BTC 95000 call', 'the BTC 95,000 call', false, 'a thousands comma'],
+    ['a 25 bp cut', 'a 25% cut', true, 'bp restated as %'],
+    ['€500 budget', '$500 budget', true, 'one currency for another'],
+    ['€500 budget', '500 budget', false, 'the currency dropped'],
+  ];
+  for (const [question, restated, refused, why] of cases) assert.equal(hasNumericClaim(restated, { allow: numbersInQuestion(question) }), refused, `${question} -> ${restated}: ${why}`);
+});
+
+test('the claim check refuses "2,5%" restated as "25%"', async () => {
+  const { numbersInQuestion } = await import('../core/numeric-grounding.mjs');
+  const { stats } = await checkClaims('The move was 25% today.', { refs: refsOf({ x: 1 }), allow: numbersInQuestion('a 2,5% move') });
+  assert.equal(stats.unverified, 1);
 });
 
 test('a follow-up without a playbook starts with the tool groups the thread last used', async () => {
@@ -101,4 +115,25 @@ test('a follow-up without a playbook starts with the tool groups the thread last
   const { inputs, events } = await turn({ question: 'and bearish?', routingQuestion: 'price a BTC 95000 call expiring end of month\nand bearish?', memoryLog, tools: [tool('options_payoff')] }, [{ content: 'Reading this as a put.' }, { content: 'Reading this as a put.' }]);
   assert.ok(inputs[0].tools.some(t => t.function?.name === 'options_payoff'), 'the payoff tool is visible on the first step');
   assert.equal(events.find(e => e.type === 'route')?.why, 'follow-up: last groups');
+});
+
+const priorTurn = (...names) => names.map(name => ({ kind: 'tool', text: JSON.stringify({ name, args: {}, evidence_id: 'ev_0123456789abcdef' }) }));
+async function followUpTurn(memoryLog, tools) {
+  return turn({ question: 'and bearish?', routingQuestion: 'price a BTC 95000 call\nand bearish?', memoryLog: [...memoryLog, { kind: 'user', text: 'and bearish?' }], tools }, [{ content: 'Reading this as a put.' }, { content: 'Reading this as a put.' }]);
+}
+const visible = (inputs, name) => inputs[0].tools.some(t => t.function?.name === name);
+
+test('a follow-up inherits only its previous turn\'s groups, labelled follow-up', async () => {
+  const memoryLog = [{ kind: 'user', text: 'BTC funding?' }, ...priorTurn('get_funding'), { kind: 'talk', text: 'Funding.' }, { kind: 'user', text: 'price a BTC 95000 call' }, ...priorTurn('options_payoff'), { kind: 'talk', text: 'Priced.' }];
+  const { inputs, events } = await followUpTurn(memoryLog, [tool('options_payoff'), tool('get_funding')]);
+  assert.ok(visible(inputs, 'options_payoff'), 'the previous turn\'s group');
+  assert.ok(!visible(inputs, 'get_funding'), 'an older turn\'s group stays out');
+  assert.equal(events.find(e => e.type === 'route')?.path, 'follow-up');
+});
+
+test('a follow-up after a tools-free turn loads nothing, and never inherits run_code', async () => {
+  const none = await turn({ question: 'and bearish?', routingQuestion: 'hello\nand bearish?', memoryLog: [{ kind: 'user', text: 'hello' }, { kind: 'talk', text: 'Hi.' }, { kind: 'user', text: 'and bearish?' }] }, [{ content: 'Hi.' }]);
+  assert.deepEqual(none.events.find(e => e.type === 'route')?.groups, []);
+  const { inputs } = await followUpTurn([{ kind: 'user', text: 'compute it' }, ...priorTurn('run_code'), { kind: 'talk', text: 'Done.' }], [tool('run_code')]);
+  assert.ok(!visible(inputs, 'run_code'), 'code execution is not inherited by a two-word follow-up');
 });

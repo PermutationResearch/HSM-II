@@ -26,7 +26,7 @@ function referenceFor(figure, references, text = '') {
   return (named.length ? named : matches).at(-1);
 }
 
-const allowed = (figure, allow) => allow?.some(a => a.num.replace(/,/g, '') === String(figure.value) || a.num === figure.text.replace(/^\$/, ''));
+const allowed = (figure, allow) => allow?.some(a => a.value === figure.value);
 const typedFigures = (text, allow) => numeralsIn(text).filter(f => !allowed(f, allow) && !(f.scale === 1 && !f.percent && !f.unit && f.decimals === 0 && Math.abs(f.value) <= 10));
 const verified = (text, refs, allow) => !hasNumericClaim(text, { allow }) && refs.resolve(text) !== null;
 

@@ -77,22 +77,25 @@ const URL = /\bhttps?:\/\/\S+/gi;
 const stripReferences = text => text.replace(/\{\{value:[a-z]+\}\}/g, ' ');
 // A code-formatted identifier (`KXFEDDECISION-26DEC-H25`) is a name; `76%` in code formatting is still a figure.
 const CODE_IDENTIFIER = /`[A-Za-z][A-Za-z0-9_.:\/-]*`/g;
-// Units after a number.
-const UNIT_AFTER = String.raw`\s?(%|percent|pct|bps?|pp|x|k|m|b|bn|usd|dollars?|cents?|¢|[a-z]+)?`;
+// The person's own numbers (2026-11-11). A numeral is compared by value: a comma or space before groups of exactly
+// three digits separates thousands ("95,000", "95 000"); any other comma is a decimal ("2,5" is 2.5, never 25). Only a
+// measuring unit counts as a unit, and it must match ("25 bp" is not "25%"); other words may change ("95000 call" as
+// "the 95,000 strike"). A currency may be kept, dropped or, on a bare number, given as "$"; another one is refused.
+// Text is NFKC-normalized first, so no-break and narrow spaces arrive as plain spaces.
+const NUM = String.raw`([$€£¥])?(\d{1,3}(?:[, ]\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)`;
+const UNIT_AFTER = String.raw`(?:\s?(%|percent|pct|bps?|pp|x|k|m|bn|b|usd|dollars?|cents?|¢)(?![a-z]))?`;
 const unitOf = u => String(u || '').toLowerCase().replace(/s$/, '');
-/** Numbers the person typed in the question, each with the word after it, for restating in an answer. */
+const valueOf = t => /^\d{1,3}([, ]\d{3})+(\.\d+)?$/.test(t) ? Number(t.replace(/[, ]/g, '')) : Number(t.replace(',', '.'));
+/** Numbers the person typed, each with its value, measuring unit and currency, for restating in an answer. */
 export function numbersInQuestion(question) {
   const out = [];
-  for (const m of String(question || '').normalize('NFKC').matchAll(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'))) out.push({ dollar: Boolean(m[1]), num: m[2], unit: unitOf(m[3]) });
+  for (const m of String(question || '').normalize('NFKC').matchAll(new RegExp(NUM + UNIT_AFTER, 'gi'))) out.push({ cur: m[1] || '', num: m[2], value: valueOf(m[2]), unit: unitOf(m[3]) });
   return out;
 }
-// Remove restatements of the person's own numbers: same numeral (commas aside); a measuring unit or $ must match too,
-// other words may change ("95000 call" as "$95,000 strike", 2026-11-11).
-const MEASURE = /^(%|percent|pct|bp|pp|x|k|m|b|bn|usd|dollar|cent|¢)$/, bare = n => n.replace(/,/g, '');
 const stripAllowed = (text, allow) => {
   if (!allow?.length) return text;
-  return text.replace(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)*)` + UNIT_AFTER, 'gi'), (whole, dollar, num, unit) =>
-    allow.some(a => bare(a.num) === bare(num) && (!MEASURE.test(a.unit) && !MEASURE.test(unitOf(unit)) || a.unit === unitOf(unit) && a.dollar === Boolean(dollar))) ? ' ' : whole);
+  return text.replace(new RegExp(NUM + UNIT_AFTER, 'gi'), (whole, cur = '', num, unit) =>
+    allow.some(a => a.value === valueOf(num) && a.unit === unitOf(unit) && (!cur || cur === a.cur || cur === '$' && !a.cur)) ? ' ' : whole);
 };
 const stripNonFigures = (text, allow) => {
   let rest = stripAllowed(stripReferences(text).normalize('NFKC').replace(URL, ' ').replace(CODE_IDENTIFIER, ' '), allow).replace(LIST_MARKER, ' ').replace(NAMES, ' ');

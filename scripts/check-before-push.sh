@@ -157,7 +157,8 @@ done
 # The research chat's package tests (about 15 s), when the branch touched it.
 if [ -n "$(git diff --name-only "$base" HEAD -- web/research web/market-desk/research)" ]; then
   step "[research] package tests (web/research/tests)"
-  if [ -e web/research/core/json-runtime/node_modules ]; then
+  # Resolve the package, not just its folder: an empty or broken install fails here too.
+  if (cd web/research/core/json-runtime && node --input-type=module -e "await import('@json-render/core')") >/dev/null 2>&1; then
     node --test --test-concurrency=4 web/research/tests/*.test.mjs || status=1
   else
     printf '%s\n' 'The research package dependencies are not installed, so its tests cannot run.' \
