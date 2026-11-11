@@ -34,3 +34,10 @@ test('a version name such as Aave V3 is not a figure; a real figure still is', a
   assert.equal(hasNumericClaim('Aave V3 is a lending protocol, like Uniswap v4 is a DEX.', { allow: [] }), false);
   assert.equal(hasNumericClaim('Aave V3 holds 15 billion.', { allow: [] }), true);
 });
+
+// Demo answers lost sentences over "24-hour" and a year inside a market title (2026-11-10).
+test('"24-hour" and a year in a title are not figures; counts and window lengths still are', async () => {
+  const { hasNumericClaim } = await import('../core/numeric-grounding.mjs');
+  for (const t of ['The top event by 24-hour volume was the Fed decision.', 'Kalshi lists "Fed rate cut before 2027?".', 'The 2026 midterms market leads.']) assert.equal(hasNumericClaim(t, { allow: [] }), false, t);
+  for (const t of ['Volume was 2027 contracts.', 'TVL rose 24 percent.', 'It covers a 30-day window.']) assert.equal(hasNumericClaim(t, { allow: [] }), true, t);
+});
