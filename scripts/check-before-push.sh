@@ -154,6 +154,12 @@ for service_dir in services/*/; do
   (cd "$service" && node node_modules/typescript/bin/tsc --noEmit) || status=1
 done
 
+# The research chat's package tests (about 15 s), when the branch touched it.
+if [ -n "$(git diff --name-only "$base" HEAD -- web/research web/market-desk/research)" ]; then
+  step "[research] package tests (web/research/tests)"
+  node --test --test-concurrency=4 web/research/tests/*.test.mjs || status=1
+fi
+
 # The test suite of every services/* package the branch touched.
 touched_services=
 for service_dir in services/*/; do
