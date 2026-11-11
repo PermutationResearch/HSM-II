@@ -25,6 +25,10 @@ export function ruleGate(question, previous = '') {
 export async function gateTurn({ question, modelCall, previous = '' }) {
   const r = ruleGate(question, previous);
   if (r) return { ...r, by: 'rule' };
+  // Mid-conversation the loop reads the whole chat and can ask itself; the gate only sees a slice, so it does not ask
+  // back (2026-11-11: "Bearish", answering a question three messages in, got "What expiry?" though the first message
+  // said end of month). Orders and chatter are still caught by the rules above.
+  if (String(previous ?? '').trim()) return { decision: 'answer', reason: 'a follow-up in this conversation', by: 'rule' };
   if (!modelCall) return { decision: 'answer', reason: 'no gate model', by: 'default' };
   const t = await typedCall({ modelCall, retries: 1, parse: text => {
     const j = jsonIn(text), v = j.value;
@@ -34,6 +38,6 @@ export async function gateTurn({ question, modelCall, previous = '' }) {
     return { ok: true, value: { decision: v.decision, reason: String(v.reason ?? '').slice(0, 160), reply: v.decision === 'answer' ? null : v.reply.trim() } };
   }, messages: [
     { role: 'system', content: 'You gate one message to a market research desk before research runs. Reply with JSON only: {"decision":"answer|clarify|decline|escalate","reason":"...","reply":"... (unless answer)"}. Prefer answer: a short question about a market, asset, price, rate or study is answerable. clarify only when nothing can be researched without one missing fact (which asset or market). decline only for chatter or requests outside market research. escalate only for requests to place orders or move money.' },
-    { role: 'user', content: previous ? `The desk's previous reply in this chat: ${String(previous).slice(-400)}\n\nThe person's message: ${String(question).slice(0, 500)}` : String(question).slice(0, 500) }] });
+    { role: 'user', content: String(question).slice(0, 500) }] });
   return t.ok ? { ...t.value, by: 'model' } : { decision: 'answer', reason: `gate fell back to answer (${t.error})`, by: 'default' };
 }

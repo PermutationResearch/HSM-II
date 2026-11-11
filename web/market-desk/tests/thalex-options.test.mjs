@@ -77,3 +77,11 @@ test('an expiry that is not listed names the nearest listed one to price instead
   const want = new Date(Date.parse(EXPIRY) + 2 * 86400_000).toISOString().slice(0, 10);
   await assert.rejects(tools().option_chain({ expiry: want }), new RegExp(`nearest listed is ${EXPIRY}: price that one`));
 });
+
+test('the chain names each month\'s last listed expiry, so "end of month" maps to one (2026-11-11)', async () => {
+  const c = await tools().option_chain({ expiry: EXPIRY2 });
+  const month = EXPIRY2.slice(0, 7);
+  assert.equal(c.month_end_expiries[month], EXPIRY2, 'the last listed expiry of its month');
+  assert.equal(c.is_month_end, true);
+  assert.equal(c.month_end_expiry, EXPIRY2);
+});

@@ -28,11 +28,16 @@ test('the model path: a validated clarify comes back with its reply; an invalid 
   assert.equal((await gateTurn({ question: 'SOL?' })).decision, 'answer', 'no gate model: answer');
 });
 
-test('a reply to the desk\'s own question answers, and the gate model sees the previous reply (2026-11-10)', async () => {
+test('mid-conversation the gate never asks back: replies go to the loop; chatter and orders are still caught (2026-11-11)', async () => {
   const asked = 'The nearest listed expiry is December 25, 2026. Should I price the December 25 call instead?';
   for (const reply of ['yes', 'ok', 'Dec 25']) assert.equal(ruleGate(reply, asked)?.decision, 'answer', reply);
   assert.equal(ruleGate('ok', 'Here is the funding table.')?.decision, 'decline', 'plain chatter after an answer is still chatter');
-  let seen = '';
-  await gateTurn({ question: 'the second one', previous: 'Which venue: Kalshi or Polymarket', modelCall: async input => { seen = input.messages.at(-1).content; return { content: '{"decision":"answer","reason":"follow-up"}' }; } });
-  assert.match(seen, /previous reply in this chat: Which venue: Kalshi or Polymarket/);
+  // Mid-conversation nothing is asked back by the gate: the loop reads the whole chat (2026-11-11: "Bearish", three
+  // messages after "expiration end of month", got "What expiry?").
+  let called = false;
+  const previous = 'You haven\'t specified a directional view. Tell me your view (bullish, bearish, or neutral). This is a research hypothesis, not a trade instruction.';
+  const gate = await gateTurn({ question: 'Bearish', previous, modelCall: async () => { called = true; return { content: '{"decision":"clarify","reason":"x","reply":"What expiry?"}' }; } });
+  assert.deepEqual([gate.decision, called], ['answer', false], 'a follow-up goes to the loop without a gate model call');
+  assert.equal((await gateTurn({ question: 'hey', previous })).decision, 'decline', 'chatter is still caught');
+  assert.equal((await gateTurn({ question: 'buy 1 btc for me', previous })).decision, 'escalate', 'orders are still caught');
 });
