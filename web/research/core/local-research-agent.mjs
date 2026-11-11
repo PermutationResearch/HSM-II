@@ -175,7 +175,10 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
   // Tool map (tool-map.mjs): the model sees the core tools, the loader and the tools of loaded groups; permission is unchanged.
   const playbook=selectPlaybook(routingQuestion,policy.playbooks),loaded=new Set(),allowedNames=allowed.map(t=>t.name);let loadSteps=0;
   const loader=loadToolsDefinition(allowedNames),loaderDefinition={type:'function',function:{name:loader.name,description:loader.description,parameters:loader.inputSchema}};
-  const shownDefinitions=()=>[...definitions.filter(d=>{const n=d.function.name,g=groupOf(n);return CORE_TOOLS.includes(n)||!g||loaded.has(g)}),loaderDefinition];
+  // Tools show in load order (core, the loader, then each group as loaded), so a later load only appends and the
+  // prompt's cached prefix holds (2026-11-11: a second load inserted mid-list and the prefix fell to the framing text).
+  const always=n=>CORE_TOOLS.includes(n)||!groupOf(n);
+  const shownDefinitions=()=>[...definitions.filter(d=>always(d.function.name)),loaderDefinition,...[...loaded].flatMap(g=>definitions.filter(d=>!always(d.function.name)&&groupOf(d.function.name)===g))];
   // Effort routing (2026-11-08): the loader's effort tag sets the reasoning level of the following model calls, so
   // lookups and plumbing run light and only synthesis and stance pay for deep thinking.
   let effortTag='standard';const EFFORT_LEVEL={mechanical:'low',standard:'medium',deep:'high'};

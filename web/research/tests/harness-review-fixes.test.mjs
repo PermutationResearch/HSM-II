@@ -137,3 +137,13 @@ test('a follow-up after a tools-free turn loads nothing, and never inherits run_
   const { inputs } = await followUpTurn([{ kind: 'user', text: 'compute it' }, ...priorTurn('run_code'), { kind: 'talk', text: 'Done.' }], [tool('run_code')]);
   assert.ok(!visible(inputs, 'run_code'), 'code execution is not inherited by a two-word follow-up');
 });
+
+test('a later tool-group load only appends tools, so the prompt prefix through earlier tools holds', async () => {
+  const names = [];
+  const script = [load(['options']), call('options_payoff'), load(['perps']), { content: 'Done.' }, { content: 'Done.' }];
+  let step = 0;
+  await runAgentTurn({ question: 'Two quick checks please.', tools: [tool('get_funding'), tool('options_payoff')], emit: () => {}, modelCall: async input => { names.push((input.tools || []).map(t => t.function?.name)); return script[step++]; } });
+  const before = names[2], after = names[3];
+  assert.ok(after.length > before.length, 'the second load added tools');
+  assert.deepEqual(after.slice(0, before.length), before, `earlier tools keep their places: ${before} -> ${after}`);
+});
