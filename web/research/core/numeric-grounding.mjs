@@ -362,7 +362,7 @@ export function visualProblem(name, args, measured) {
     if (args.kind === 'cost_simulator') return null; // labelled illustrative hosting model
     // Suggestions are follow-up questions and assumptions are labelled what-ifs;
     // neither states a measurement. Skipped only at the top level.
-    read = figuresInArguments(args, new Set(['kind', 'moving_average', 'source_url', 'observed_at', 'suggestions', 'assumptions']), { percent: /%|percent|pct/i.test(String(args.unit ?? '')) });
+    read = figuresInArguments(args, new Set(['kind', 'moving_average', 'source_url', 'observed_at', 'suggestions', 'assumptions', 'evidence_id', 'path', 'measure', 'columns']), { percent: /%|percent|pct/i.test(String(args.unit ?? '')) });
   } else if (name === 'create_pdf_report') {
     if (args.illustrative === true) return null;
     read = figuresInArguments({ title: args.title, sections: args.sections }, new Set());
@@ -389,13 +389,14 @@ const RULE = ' Every figure shown must be copied from a research tool result in 
  * unmeasured figures. `measured` is read when each call runs, so tool results
  * added later in the turn count.
  */
-export function guardVisualTools(tools, measured) {
+export function guardVisualTools(tools, measured, { evidence } = {}) {
   for (const [index, tool] of tools.entries()) {
     if (!GROUNDED_VISUAL_TOOLS.includes(tool?.name)) continue;
     tools[index] = {
       ...tool,
       description: tool.description + RULE,
       handler: args => {
+        if (args?.evidence_id && evidence) try { measured.add(evidence.get(args.evidence_id).payload); } catch {} // tests/visual-evidence-grounding
         const problem = visualProblem(tool.name, args, measured);
         if (problem) throw new Error(problem);
         return tool.handler(args);
