@@ -130,7 +130,9 @@ test('Nasdaq earnings skip weekends, parse money, filter symbols; THELMA states 
   assert.deepEqual(t.targets.map(x => x.symbol), ['NVDA', 'MSFT']);
   assert.equal(t.age_days, 41);
   assert.match(t.note, /41 days old/);
-  await assert.rejects(thelma.panel({ symbol: 'ZZZ' }), /do not include ZZZ \(2 names\)/);
+  const outside = await thelma.panel({ symbol: 'ZZZ' });
+  assert.deepEqual([outside.covered, outside.universe, outside.targets.length], [false, 2, 0], 'a stock outside the universe is an answer with its size, not an error');
+  assert.match(outside.note, /cover 2 names and do not include ZZZ/);
 });
 
 test('holder and transfer tools take a stock ticker and resolve it to the official token', async () => {

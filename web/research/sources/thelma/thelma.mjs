@@ -38,11 +38,13 @@ export function createThelma({ fetchImpl = fetch, now = () => Date.now(), ttlMs 
       company_score: r.company_score ?? null, sector_score: r.sector_score ?? null, evidence_score: r.evidence_score ?? null, model_target_weight: r.model_target_weight ?? null, max_allowed_weight: r.max_allowed_weight ?? null,
       constraints: Array.isArray(r.constraints) ? r.constraints.slice(0, 6).map(c => (typeof c === 'string' ? c : c.label || c.code || c.type)).filter(Boolean) : null });
     const chosen = s ? rows.filter(r => String(r.symbol || r.ticker).toUpperCase() === s).map(pick) : rows.map(pick).filter(r => Number.isFinite(r.expected_return_pct)).sort((a, b) => b.expected_return_pct - a.expected_return_pct).slice(0, Math.min(Math.max(limit, 1), 64));
-    if (s && !chosen.length) throw new Error(`THELMA's model targets do not include ${s} (${rows.length} names)`);
+    // A stock outside THELMA's universe is an answer, not a failure (2026-11-11): the result says so with the universe
+    // size, so "64 names" can be cited instead of typed from an error message.
+    const covered = !s || chosen.length > 0;
     const local = origin === 'local';
-    return { kind: 'thelma_panel', source: local ? 'THELMA model targets (local pipeline build, not yet on thelmafinance.com)' : 'THELMA public model targets (thelmafinance.com)', as_of: body.as_of ?? body.model_targets?.as_of ?? null, age_days: age(body.as_of), published: !local, site_as_of, observed_at: Math.floor(now() / 1000), symbol: s, universe: rows.length, targets: chosen,
-      note: local ? `THELMA's own model output as of ${body.as_of}, from the pipeline's local build; thelmafinance.com still serves ${site_as_of ?? 'an older build'} because the pipeline builds without publishing. Model estimates, not measured returns.`
-        : `THELMA's own model output as of ${body.as_of}${age(body.as_of) > 7 ? `, ${age(body.as_of)} days old: its pipeline has not published since` : ''}. Model estimates, not measured returns.` };
+    return { kind: 'thelma_panel', source: local ? 'THELMA model targets (local pipeline build, not yet on thelmafinance.com)' : 'THELMA public model targets (thelmafinance.com)', as_of: body.as_of ?? body.model_targets?.as_of ?? null, age_days: age(body.as_of), published: !local, site_as_of, observed_at: Math.floor(now() / 1000), symbol: s, covered, universe: rows.length, targets: chosen,
+      note: (covered ? '' : `THELMA's model targets cover ${rows.length} names and do not include ${s}. `) + (local ? `THELMA's own model output as of ${body.as_of}, from the pipeline's local build; thelmafinance.com still serves ${site_as_of ?? 'an older build'} because the pipeline builds without publishing. Model estimates, not measured returns.`
+        : `THELMA's own model output as of ${body.as_of}${age(body.as_of) > 7 ? `, ${age(body.as_of)} days old: its pipeline has not published since` : ''}. Model estimates, not measured returns.`) };
   }
   return { panel };
 }
