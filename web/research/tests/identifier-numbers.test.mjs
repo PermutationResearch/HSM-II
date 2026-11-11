@@ -68,3 +68,10 @@ test('a value that has a date beside it is refused right after on, for, since or
   assert.equal(refs.resolve(`Latest is ${tok('latest')} for ${tok('rows[0].value')}.`), null);
   for (const ok of [`It peaked at ${tok('period_high')} on Nov 3.`, `Held for ${tok('days')} days.`, `It traded on ${tok('trades')} days.`]) assert.notEqual(refs.resolve(ok), null, ok);
 });
+
+// "Best place to park USDC" lost the sentence naming its market: "PT-reUSD-10DEC2026" counted as figures (2026-11-11).
+test('a date-coded token name such as PT-reUSD-10DEC2026 is a name; figures beside it are still figures', async () => {
+  const { hasNumericClaim } = await import('../core/numeric-grounding.mjs');
+  for (const t of ['The best usable supply is Morpho on Ethereum, the PT-reUSD-10DEC2026 market.', 'Use the PT-sUSDe-27MAR2025 pool.']) assert.equal(hasNumericClaim(t, { allow: [] }), false, t);
+  assert.equal(hasNumericClaim('The PT-reUSD-10DEC2026 market pays 8.1%.', { allow: [] }), true);
+});

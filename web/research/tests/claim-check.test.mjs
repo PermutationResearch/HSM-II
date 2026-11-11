@@ -164,3 +164,10 @@ test('a typed figure that several fields hold takes the field the sentence names
   assert.match((await checkClaims('Max loss is 354.82.', { refs })).text, /options_payoff: max_loss/);
   assert.match((await checkClaims('A 71,500 strike would cost more.', { refs })).text, /unverified figure/, 'a figure no tool returned is still refused');
 });
+
+// "…observed at the same time. 11.18B and 5.62B": a trailing run of bare citations (2026-11-11).
+test('a trailing run of bare citations is dropped; a sentence that uses them is not', async () => {
+  const refs = createNumericReferences(), [a, b] = refs.add('protocol_state', { tvl: 15e9, borrowed: 11e9 }).map(r => r.token);
+  assert.match((await checkClaims(`Aave has ${a} of TVL and ${b} borrowed. Observed at the same time. ${a} and ${b}`, { refs })).text, /Observed at the same time\.$/);
+  assert.match((await checkClaims(`The totals: ${a} and ${b}.`, { refs })).text, /^The totals: 15000000000 .* and 11000000000 .*\.$/);
+});

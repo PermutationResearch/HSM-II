@@ -1,30 +1,15 @@
-// Numbers the research chat shows must come from a tool, not from the model.
-//
-// Two checks, both pure:
-//
-// 1. `hasNumericClaim(text)` — does an answer state a number the model typed
-//    itself? Answers carry measured numbers only as {{value:x}} references
-//    (grounded-numbers.mjs). Digits in any script, fractions, superscripts and
-//    spelled-out quantities (English, French, Spanish, Chinese) count. Dates,
-//    clock times, list markers, URLs and names such as "S&P 500" do not, so an
-//    ordinary answer is not sent back for a retry.
-//
-// 2. `createMeasuredValues()` + `guardVisualTools(tools, measured)` — every
-//    number a model-written visual shows (visualize_data, create_pdf_report,
-//    html_render) must match a value a research tool returned earlier in the
-//    same turn, or one the person typed, allowing for rounding, k/M/B suffixes,
-//    a "%" figure shown for a fraction, and a loss shown without its sign. An
-//    explicit minus sign must match the measured sign. HTML is read the way a
-//    browser shows it: entities decoded, inline tags joined, tooltip and ARIA
-//    attributes, CSS `content`, every script literal, and SVG data URLs.
-//    Exempt: dates and times, identifiers (HIP-4, #106090, BTC_USDC_PERP, v1),
-//    whole numbers from 0 to 10, numbers assigned to layout properties in
-//    scripts, round axis labels inside SVG text near the data, the
-//    illustrative hosting cost simulator, and reports marked illustrative.
-//
-// Revised 2026-11-07 after an independent adversarial review proved bypasses
-// (month-prefix words, split digits, hex entities, CSS and script text, 100x
-// and sign errors, bare years, spelled numbers in visuals). Each has a test.
+// Numbers the research chat shows must come from a tool, not the model. Two pure checks:
+// 1. hasNumericClaim(text): does an answer state a number the model typed? Measured numbers travel as {{value:x}}
+//    references (grounded-numbers.mjs). Digits in any script, fractions, superscripts and spelled quantities
+//    (English, French, Spanish, Chinese) count; dates, clock times, list markers, URLs and names ("S&P 500") do not.
+// 2. createMeasuredValues() + guardVisualTools(tools, measured): every number a model-written visual shows
+//    (visualize_data, create_pdf_report, html_render) matches a value a tool returned this turn or the person typed,
+//    allowing rounding, k/M/B suffixes, a % shown for a fraction and a loss without its sign; an explicit minus must
+//    match. HTML is read as a browser shows it (entities, joined tags, tooltip/ARIA text, CSS content, script literals,
+//    SVG data URLs). Exempt: dates and times, identifiers (HIP-4, #106090, BTC_USDC_PERP, v1), whole numbers 0 to 10,
+//    layout numbers in scripts, round SVG axis labels near the data, the illustrative cost simulator, illustrative
+//    reports. Revised 2026-11-07 after an adversarial review's bypasses (month-prefix words, split digits, hex
+//    entities, CSS and script text, 100x and sign errors, bare years, spelled numbers); each has a test.
 
 // --- spelled-out quantities ----------------------------------------------------
 
@@ -88,7 +73,7 @@ const NOT_A_FIGURE = [
   /\b24-hour\b/gi,
 ];
 // Names whose digits are part of the name, not a figure.
-const NAMES = /\b(?:S&P\s?500|[Vv]\d{1,2}(?:\.\d+)?|ERC-?\d+|GPT-\d+(?:\.\d+)?|10-[KQ]|8-K|Layer\s?[123]|Web[23]|L[123]|H100|A100|x402|1INCH|HIP-4|BTC_USDC_PERP|m15|1m|5m|15m|1h|4h|1d|1w)\b/gi;
+const NAMES = /\b(?:S&P\s?500|[Vv]\d{1,2}(?:\.\d+)?|[A-Za-z][\w.]*(?:-[\w.]+)*-\d{1,2}[A-Z]{3}\d{2,4}\b(?:-[\w.]+)*|ERC-?\d+|GPT-\d+(?:\.\d+)?|10-[KQ]|8-K|Layer\s?[123]|Web[23]|L[123]|H100|A100|x402|1INCH|HIP-4|BTC_USDC_PERP|m15|1m|5m|15m|1h|4h|1d|1w)\b/gi;
 const LIST_MARKER = /^\s*\d+[.)]\s/gm;
 const URL = /\bhttps?:\/\/\S+/gi;
 

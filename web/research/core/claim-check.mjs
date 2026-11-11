@@ -59,6 +59,8 @@ function degrade(text, refs, allow) {
  */
 export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 12_000, maxRepairs = 8, signal = null, now = () => Date.now() }) {
   const started = now(), stats = { sentences: 0, failing: 0, mechanical: 0, repaired: 0, unverified: 0, repair_ms: 0 };
+  // A trailing run of bare citations says nothing (2026-11-11): dropped.
+  draft = String(draft).replace(/([.!?])\s+(?:\{\{value:[a-z]+\}\}[\s,]*(?:and|or|vs\.?)?\s*)+\.?\s*$/, '$1');
   if (verified(draft, refs, allow)) return { text: refs.resolve(draft), stats: { ...stats, check_ms: now() - started } };
   const list = refs.list(), segments = segmentsOf(draft), out = [...segments], pending = [];
   segments.forEach((segment, i) => {
