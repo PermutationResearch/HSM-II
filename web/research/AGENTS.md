@@ -15,6 +15,11 @@ Apply the root `AGENTS.md` first. This folder is the research chat as its own pa
   grounding checker they are the critic (`learning/critic.mjs`).
 - `learning/`: the layer that improves policy from recorded turns: versioned policy, turn traces, the gated loop, the
   critic pin and the judge's labeled decisions. Core runs without it; the host composes it (`learning/index.mjs`).
+- `memory/`: the chat memory (the OptChat binary tree), the research chat's own copy of Company OS's
+  `services/companyos-durable` memory taken at c9f7c21a8 (2026-11-11). Change it here; nothing is synced either way.
+  It follows `docs/company-os/optchat.v1.json` except that the host also writes `context` rows. Checks:
+  `node --test web/research/tests/memory.test.mjs` and, in a checkout with `docs/`,
+  `node --test web/market-desk/tests/research-memory-conformance.test.mjs`.
 - `tests/`: tests that exercise only this package. Run `node --test --test-concurrency=4 'web/research/tests/*.test.mjs'`.
 
 The host stays in `web/market-desk/`. That covers the workspace server (`research/local-workspace-server.mjs`), the MCP
