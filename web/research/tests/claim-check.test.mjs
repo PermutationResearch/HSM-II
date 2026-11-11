@@ -171,3 +171,18 @@ test('a trailing run of bare citations is dropped; a sentence that uses them is 
   assert.match((await checkClaims(`Aave has ${a} of TVL and ${b} borrowed. Observed at the same time. ${a} and ${b}`, { refs })).text, /Observed at the same time\.$/);
   assert.match((await checkClaims(`The totals: ${a} and ${b}.`, { refs })).text, /^The totals: 15000000000 .* and 11000000000 .*\.$/);
 });
+
+test('a trace keeps each removed sentence and the figures that failed, so a partial answer is explained (2026-11-11)', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
+  const { createTurnTraces } = await import('../learning/turn-traces.mjs');
+  const refs = createNumericReferences();refs.add('get_funding', { rate: 0.5 });
+  const { stats } = await checkClaims('Funding is 0.5 now. Open interest is 7123 contracts.', { refs });
+  assert.deepEqual(stats.dropped, [{ text: 'Open interest is 7123 contracts.', figures: ['7123'] }]);
+  const home = mkdtempSync(join(tmpdir(), 'dropped-')), traces = createTurnTraces({ home });
+  try {
+    const t = traces.begin({ threadId: 'th', question: 'Funding?' });
+    t.observe({ type: 'phase', name: 'check', ms: 5, claims: stats });
+    t.end({ answer: 'Funding is 0.5 now. (A statement was removed...)' });
+    assert.deepEqual(traces.get(t.id).dropped, stats.dropped);
+  } finally { traces.close?.(); rmSync(home, { recursive: true, force: true }); }
+});

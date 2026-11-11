@@ -90,6 +90,6 @@ export async function checkClaims(draft, { refs, allow = [], repair = null, dead
     });
   }
   signal?.throwIfAborted?.();
-  for (const p of pending) if (!p.done) { out[p.i] = degrade(p.text, refs, allow); stats.unverified++; }
+  for (const p of pending) if (!p.done) { out[p.i] = degrade(p.text, refs, allow); stats.unverified++; (stats.dropped ??= []).push({ text: p.text.slice(0, 240), figures: typedFigures(p.text, allow).map(f => f.text) }); }
   return { text: out.join('').replace(/^.*$/gm, l => (stats.unverified && !(l.split('**').length % 2) ? l.replaceAll('**', '') : l)), stats: { ...stats, check_ms: now() - started } };
 }
