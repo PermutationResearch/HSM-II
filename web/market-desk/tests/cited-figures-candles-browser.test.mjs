@@ -12,7 +12,7 @@ const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.m
 const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const t0=Date.UTC(2026,9,10)/1000,rows=Array.from({length:30},(_,i)=>({time:t0+i*86400,open:80000+i*10,high:i===11?84850:81000,low:i===29?73457:79000,close:80000+i*5}));
 const candles={kind:'hyperliquid_candles',source:'Hyperliquid public candles',coin:'BTC',interval:'1d',observed_at:t0+30*86400,period_high:84850,period_high_at:'2026-10-21',period_low:73457,period_low_at:'2026-11-08',first_open:80000,last_close:80145,change_pct:0.18,rows,note:'Perpetual trade-price candles.'};
-const text='The 30-day risk reversal is 3.64 (vol_skew: tenors[2].risk_reversal_pts) vol points, at 17.54 (vol_term_structure: rows[4].days) days, for a premium of $162.26 (options_payoff: net_premium) and a call mark of $69.29 (options_payoff: legs[0].mark). Ratio 2.5 (series_backtest: ratio_value).';
+const text='The 30-day risk reversal is 3.64 (vol_skew: tenors[2].risk_reversal_pts) vol points, at 17.54 (vol_term_structure: rows[4].days) days, for a premium of $162.26 (options_payoff: net_premium) and a call mark of $69.29 (options_payoff: legs[0].mark). Ratio 2.5 (series_backtest: ratio_value). Win rate 0.25 (series_backtest: win_rate)% over the holdout.';
 const server=createServer(async(req,res)=>{
   if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(chat)}
   if(req.url==='/research-registry.js'){res.setHeader('content-type','text/javascript');return res.end(registry)}
@@ -29,7 +29,9 @@ try{
   await page.getByLabel('Research question').fill('Chart BTC over 30 days with the high and low');await page.getByLabel('Research question').press('Enter');
   const answer=page.locator('#messages .answer').last();await answer.getByText(/risk reversal/).waitFor();
   const shown=await answer.locator('.cited').allInnerTexts();
-  assert.deepEqual(shown,['3.64','17.54','162.26','69.29','2.50'],`cited figures read without trailing zeros: ${shown}`);
+  assert.deepEqual(shown,['3.64','17.54','162.26','69.29','2.50','25%'],`cited figures read without trailing zeros: ${shown}`);
+  // A fraction the model followed with "%" (2026-11-11: a 25% win rate read "0.25%") shows as a percent, once.
+  assert.match(await answer.innerText(),/Win rate 25% over the holdout/);
   assert.equal(await page.getByText(/^Get hyperliquid candles$/).count(),0,'no generic card titled after the tool');
   assert.ok(await page.getByText('BTC · 1d candles · Hyperliquid').isVisible(),'candles draw a titled candlestick chart');
   assert.ok(await page.getByText(/High 84,850 on 2026-10-21 · low 73,457 on 2026-11-08/).isVisible(),'the chart names the period high and low');
