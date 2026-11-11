@@ -8,11 +8,11 @@ import {CORE_TOOLS,MAX_GROUPS_PER_LOAD,groupById,groupLines,groupOf,loadToolsDef
 import {createHash,randomUUID} from 'node:crypto';
 import {comparisonSpecStream} from './json-runtime/comparison-specstream.mjs';
 import {visualSpecStream,validateVisual} from './json-runtime/visual-catalog.mjs';
-import {parsePrefix,COMPLETE} from './partial-json.mjs';
+import {parsePrefix} from './partial-json.mjs';
 import {presentationHints} from './presentation-hints.mjs';
 import {polymarketRuleVisual} from './polymarket-rule-visual.mjs';
 import {createNumericReferences} from './grounded-numbers.mjs';
-import {createMeasuredValues,guardVisualTools,hasNumericClaim,numbersInQuestion,visualProblem,GROUNDED_VISUAL_TOOLS} from './numeric-grounding.mjs';
+import {createMeasuredValues,guardVisualTools,hasNumericClaim,numbersInQuestion,GROUNDED_VISUAL_TOOLS} from './numeric-grounding.mjs';
 import {checkClaims} from './claim-check.mjs';
 import {runEvents,modelEnvelope} from './venue-compare.mjs';
 import {SOURCE_MANIFESTS} from '../sources/index.mjs';
@@ -196,14 +196,10 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
   let usedTools=false,ranTools=false;
   for(let turn=0;turn<=5;turn++) {
     signal?.throwIfAborted();for(const n of pendingNotes?.()??[])messages.push({role:'system',content:n});
-    let raw='',lastAnswer='',lastVisual='',hadPreview=false;
+    let raw='',lastAnswer='',hadPreview=false;
     const preview=delta=>{raw+=delta;if(raw.length>100000)return;const parsed=parsePrefix(raw);const prefix=parsed?.arguments_json&&typeof parsed.arguments_json==='object'?parsed.arguments_json:parsed;if(!prefix||typeof prefix!=='object')return;
       const d=typeof prefix.content==='string'?prefix.content.replace(/\{\{[^}]*(\}\}?|$)|\{$|(?<![A-Za-z]-?)\d([\d,.]*\d)?/g,'\uE000'):'',s=d.split(/(?<=[.!?]\s+)/),k=s.findIndex(x=>hasNumericClaim(x)),draft=k<0?d:s.slice(0,k).join('');
       if(draft!==lastAnswer){lastAnswer=draft;hadPreview=true;emit({type:'answer_preview',text:draft});}
-      const candidates=Array.isArray(prefix.tool_calls)?prefix.tool_calls:[];if(parsed?.arguments_json?.kind)candidates.push({name:'visualize_data',arguments_json:parsed.arguments_json});for(const call of candidates){if(call?.name!=='visualize_data'||!call.arguments_json)continue;const args=typeof call.arguments_json==='string'?parsePrefix(call.arguments_json):call.arguments_json;if(!args||typeof args!=='object')continue;
-        if(Array.isArray(args.rows))args.rows=args.rows.filter(row=>row&&row[COMPLETE]);const visual=validateVisual(args);if(!visual||visualProblem('visualize_data',visual,measured))continue;
-        const fingerprint=JSON.stringify(visual);if(fingerprint!==lastVisual){lastVisual=fingerprint;hadPreview=true;emit({type:'visual_preview',data:visual});}
-      }
     };
     const finalTurn=turn===5;
     const modelStarted=Date.now();
