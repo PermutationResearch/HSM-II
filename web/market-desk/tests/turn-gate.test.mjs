@@ -35,3 +35,8 @@ test('mid-conversation the gate never asks back: replies go to the loop; chatter
   assert.equal((await gateTurn({ question: 'hey', previous })).decision, 'decline', 'chatter is still caught');
   assert.equal((await gateTurn({ question: 'buy 1 btc for me', previous })).decision, 'escalate', 'orders are still caught');
 });
+
+test('a question about orders or transfers is research; one aimed at the person\'s own money is still an order (2026-11-11)', () => {
+  for (const q of ['Which wallets send the most USDC on Robinhood Chain?', 'How do I execute a basis trade on Hyperliquid?', 'Show token transfer volume for usdc']) assert.equal(ruleGate(q).decision, 'answer', q);
+  for (const q of ['can you buy 1 btc for me?', 'could you send my usdc to this wallet', 'execute a trade on ETH now']) assert.equal(ruleGate(q).decision, 'escalate', q);
+});

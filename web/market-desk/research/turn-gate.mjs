@@ -6,13 +6,17 @@
 
 export const DECISIONS = Object.freeze(['answer', 'clarify', 'decline', 'escalate']);
 const ORDER = /\b(place|submit|execute|cancel)\b.{0,24}\b(order|trade)s?\b|\b(buy|sell|short)\b.{0,30}\bfor me\b|\b(transfer|withdraw|send)\b.{0,30}\b(funds|money|usdc|usdt|btc|eth)\b/i;
+// A question about orders or transfers is research ("How do I execute a basis trade?", "Which wallets send the most
+// USDC?", 2026-11-11); one aimed at the person's own money ("can you buy BTC for me?") is still an order.
+const QUESTION = /^\s*(how|which|what|why|when|where|who|show|list|is|are|does|do|did|can|could|should|would|explain|compare|chart)\b/i;
+const MINE = /\bfor me\b|\bmy (funds|money|account|wallet|usdc|usdt|btc|eth|position)s?\b/i;
 const CHATTER = /^\s*(thanks|thank you|thx|ok|okay|cool|nice|great|got it|hi|hello|hey)[\s.!]*$/i;
 
 /** The decisions rules can make without a model: an order or transfer, a reply to the desk's own question, plain
  *  chatter, or a full-sentence question. `previous` is the desk's last reply in this chat. */
 export function ruleGate(question, previous = '') {
   const q = String(question ?? '');
-  if (ORDER.test(q)) return { decision: 'escalate', reason: 'a request to trade or move money', reply: 'This desk researches; it does not place orders or move money. That is yours to do in your broker. I can research the market behind it if you ask.' };
+  if (ORDER.test(q) && (!QUESTION.test(q) || MINE.test(q))) return { decision: 'escalate', reason: 'a request to trade or move money', reply: 'This desk researches; it does not place orders or move money. That is yours to do in your broker. I can research the market behind it if you ask.' };
   // A reply to the desk's own question (2026-11-10: "Should I price the December 25 call instead?" then "yes" was
   // gated alone and asked back "Which market?"): it answers, and the loop reads the conversation.
   if (/\?\s*$/.test(String(previous ?? '').trim())) return { decision: 'answer', reason: 'a reply to the desk\'s question' };
