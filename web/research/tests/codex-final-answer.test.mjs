@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { codexStreamingModelCall } from '../core/streaming-models.mjs';
 
 const answer = JSON.stringify({ content: '', tool_calls: [{ name: 'search_kalshi', arguments_json: '{"query":"Fed cut"}' }] });
-function fakeCodex(t, commentary) {
+function fakeCodex(t, commentary, finalText = answer) {
   const dir = mkdtempSync(join(tmpdir(), 'codex-final-')), bin = join(dir, 'codex');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const events = [
@@ -17,8 +17,8 @@ function fakeCodex(t, commentary) {
     ...[...commentary].map(ch => ({ method: 'item/agentMessage/delta', params: { itemId: 'c1', delta: ch } })),
     { method: 'item/completed', params: { item: { type: 'agentMessage', id: 'c1', phase: 'commentary', text: commentary } } },
     { method: 'item/started', params: { item: { type: 'agentMessage', id: 'f1', phase: 'final_answer', text: '' } } },
-    ...[answer.slice(0, 20), answer.slice(20)].map(delta => ({ method: 'item/agentMessage/delta', params: { itemId: 'f1', delta } })),
-    { method: 'item/completed', params: { item: { type: 'agentMessage', id: 'f1', phase: 'final_answer', text: answer } } },
+    ...[finalText.slice(0, 20), finalText.slice(20)].map(delta => ({ method: 'item/agentMessage/delta', params: { itemId: 'f1', delta } })),
+    { method: 'item/completed', params: { item: { type: 'agentMessage', id: 'f1', phase: 'final_answer', text: finalText } } },
     { method: 'turn/completed', params: { turn: { status: 'completed' } } },
   ];
   writeFileSync(bin, `#!/usr/bin/env node
@@ -38,3 +38,9 @@ for (const [label, commentary] of [['a progress line', 'I’ll search Kalshi for
     assert.equal(deltas.join(''), answer, 'only the final answer streams to the preview');
   });
 }
+
+// "Unexpected non-whitespace character after JSON": the final answer itself carried text after its JSON (2026-11-11).
+test('a final answer with text after its JSON is read up to the end of the JSON value', async t => {
+  const reply = await codexStreamingModelCall({ messages: [], tools: [] }, { command: fakeCodex(t, 'Checking.', `${answer} (no schema)\n`), onDelta: () => {} });
+  assert.equal(reply.tool_calls[0].function.name, 'search_kalshi');
+});
