@@ -86,3 +86,12 @@ test('the turn budget can start its clock when gathering begins', () => {
   let offered;
   return budget.wrap(async input => { offered = input.tools.length; return { content: '' }; })({ tools: [{ name: 'get_funding' }], messages: [] }).then(() => assert.equal(offered, 1, 'not spent: 50 ms since start'));
 });
+
+test('the person\'s own number may come back with commas, a $ or another word; a measuring unit must still match', async () => {
+  const { hasNumericClaim, numbersInQuestion } = await import('../core/numeric-grounding.mjs');
+  const allow = numbersInQuestion('price a BTC 95000 call expiring end of month');
+  for (const s of ['the 95,000 strike', 'the $95,000 strike', 'the BTC 95,000 call']) assert.equal(hasNumericClaim(s, { allow }), false, s);
+  const bp = numbersInQuestion('a 25 bp cut');
+  assert.equal(hasNumericClaim('a 25 bp cut', { allow: bp }), false);
+  assert.equal(hasNumericClaim('a 25% cut', { allow: bp }), true, 'bp restated as % is still a typed figure');
+});

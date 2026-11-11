@@ -11,6 +11,6 @@ export function followUp({ question, priorUser = [] }) {
   if (!prior.length || words >= SHORT) return null;
   return {
     routingQuestion: [...prior.slice(-2), q].join('\n'),
-    note: 'This message is a short follow-up. Read it with the earlier turns, open with one line stating the reading you assumed (for example "Reading this as a bearish view on the November 27 BTC expiry you asked about."), then answer. Ask the person only when a wrong reading would save, watch or change something.',
+    note: 'This message is a short follow-up. Read it with the earlier turns, open with one line stating the reading you assumed (for example "Reading this as a bearish view on the November 27 BTC expiry you asked about."), then do the work that reading needs: run the lookups or pricing for it again, never offer to. Ask the person only when a wrong reading would save, watch or change something.',
   };
 }

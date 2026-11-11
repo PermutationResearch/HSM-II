@@ -7,6 +7,8 @@ test('a short follow-up routes with the last two user messages and asks for the 
   const f = followUp({ question: 'Bearish', priorUser: ['hi', 'what option position would you suggest based on the expiration end of month', 'BTC'] });
   assert.equal(f.routingQuestion, 'what option position would you suggest based on the expiration end of month\nBTC\nBearish');
   assert.match(f.note, /open with one line stating the reading you assumed/);
+  // 2026-11-11 live: "and bearish?" got "I can price a put..." instead of the priced put.
+  assert.match(f.note, /run the lookups or pricing for it again, never offer to/);
   assert.match(f.note, /only when a wrong reading would save, watch or change something/);
 });
 

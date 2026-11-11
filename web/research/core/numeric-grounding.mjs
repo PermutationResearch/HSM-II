@@ -4,12 +4,9 @@
 //    (English, French, Spanish, Chinese) count; dates, clock times, list markers, URLs and names ("S&P 500") do not.
 // 2. createMeasuredValues() + guardVisualTools(tools, measured): every number a model-written visual shows
 //    (visualize_data, create_pdf_report, html_render) matches a value a tool returned this turn or the person typed,
-//    allowing rounding, k/M/B suffixes, a % shown for a fraction and a loss without its sign; an explicit minus must
-//    match. HTML is read as a browser shows it (entities, joined tags, tooltip/ARIA text, CSS content, script literals,
-//    SVG data URLs). Exempt: dates and times, identifiers (HIP-4, #106090, BTC_USDC_PERP, v1), whole numbers 0 to 10,
-//    layout numbers in scripts, round SVG axis labels near the data, the illustrative cost simulator, illustrative
-//    reports. Revised 2026-11-07 after an adversarial review's bypasses (month-prefix words, split digits, hex
-//    entities, CSS and script text, 100x and sign errors, bare years, spelled numbers); each has a test.
+//    allowing rounding, k/M/B, a % for a fraction and a loss without its sign (an explicit minus must match). HTML is
+//    read as a browser shows it. Exempt: dates, times, identifiers, whole numbers 0 to 10, script layout numbers, SVG
+//    axis labels near the data, illustrative simulators and reports. Each bypass found on 2026-11-07 has a test.
 
 // --- spelled-out quantities ----------------------------------------------------
 
@@ -78,10 +75,9 @@ const LIST_MARKER = /^\s*\d+[.)]\s/gm;
 const URL = /\bhttps?:\/\/\S+/gi;
 
 const stripReferences = text => text.replace(/\{\{value:[a-z]+\}\}/g, ' ');
-// An identifier in code formatting (`KXFEDDECISION-26DEC-H25`, `xyz:JPY`) is a name: it starts with a letter and has
-// no spaces, signs or units. `76%` or `0.77` in code formatting is still a figure.
+// A code-formatted identifier (`KXFEDDECISION-26DEC-H25`) is a name; `76%` in code formatting is still a figure.
 const CODE_IDENTIFIER = /`[A-Za-z][A-Za-z0-9_.:\/-]*`/g;
-// Units after a number; a number the person typed may be restated only with the same unit word ("25 bp" again).
+// Units after a number.
 const UNIT_AFTER = String.raw`\s?(%|percent|pct|bps?|pp|x|k|m|b|bn|usd|dollars?|cents?|¢|[a-z]+)?`;
 const unitOf = u => String(u || '').toLowerCase().replace(/s$/, '');
 /** Numbers the person typed in the question, each with the word after it, for restating in an answer. */
@@ -90,11 +86,13 @@ export function numbersInQuestion(question) {
   for (const m of String(question || '').normalize('NFKC').matchAll(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'))) out.push({ dollar: Boolean(m[1]), num: m[2], unit: unitOf(m[3]) });
   return out;
 }
-// Remove restatements of the person's own numbers: same numeral, same unit word, same currency sign.
+// Remove restatements of the person's own numbers: same numeral (commas aside); a measuring unit or $ must match too,
+// other words may change ("95000 call" as "$95,000 strike", 2026-11-11).
+const MEASURE = /^(%|percent|pct|bp|pp|x|k|m|b|bn|usd|dollar|cent|¢)$/, bare = n => n.replace(/,/g, '');
 const stripAllowed = (text, allow) => {
   if (!allow?.length) return text;
-  return text.replace(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'), (whole, dollar, num, unit) =>
-    allow.some(a => a.num === num && a.unit === unitOf(unit) && a.dollar === Boolean(dollar)) ? ' ' : whole);
+  return text.replace(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)*)` + UNIT_AFTER, 'gi'), (whole, dollar, num, unit) =>
+    allow.some(a => bare(a.num) === bare(num) && (!MEASURE.test(a.unit) && !MEASURE.test(unitOf(unit)) || a.unit === unitOf(unit) && a.dollar === Boolean(dollar))) ? ' ' : whole);
 };
 const stripNonFigures = (text, allow) => {
   let rest = stripAllowed(stripReferences(text).normalize('NFKC').replace(URL, ' ').replace(CODE_IDENTIFIER, ' '), allow).replace(LIST_MARKER, ' ').replace(NAMES, ' ');
