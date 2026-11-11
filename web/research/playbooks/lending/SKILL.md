@@ -5,6 +5,7 @@ title: Lending rates
 order: 9
 groups:
   - lending
+  - onchain
 patterns:
   - /\bmorpho\b/i
   - /\b(borrow|lending|lend)\b.*\b(rate|apy|cost|against)\b/i
@@ -29,8 +30,10 @@ step:
 ```
 
 ## Steps
-1. Call list_morpho_markets once (chain robinhood unless another is named; collateral set to an exact symbol when one is named).
-2. For a trend, call get_morpho_market_history for the single market the question is about, by its market_id.
+1. For one asset across protocols ("where to park USDC", the best rate), call compare_lending without chains: it covers Ethereum, Base and Arbitrum at once, so do not ask which chain.
+2. For a protocol's total TVL or amount borrowed ("how much is borrowed on Aave vs Morpho"), call protocol_state for each protocol named.
+3. For Morpho markets on one chain, call list_morpho_markets once (chain robinhood unless another is named; collateral set to an exact symbol when one is named).
+4. For a trend, call get_morpho_market_history for the single market the question is about, by its market_id.
 
 ## Evaluation
 - A figure ships only when a tool result in this run returned it; cite it by reference, and say "single source" when no second read confirms it.
