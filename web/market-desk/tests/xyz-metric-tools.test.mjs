@@ -71,3 +71,14 @@ test('a pair quotes its deepest pool; a pool whose feed is down is not quotable 
   assert.deepEqual(tsla.fill, {});
   assert.match(tsla.note, /not quotable now/);
 });
+
+test('perp_funding_board ranks main-dex funding at both ends (2026-11-10: "the most extreme funding" had no tool)', async () => {
+  let asked;
+  const ctx = (coin, funding_hourly, volume) => ({ coin, mark: 1, oracle: 1, prev_day_price: 1, funding_hourly, premium: 0, open_interest: 10, volume_24h_usd: volume, max_leverage: 10 });
+  const tools = hip3Tools({ contexts: async ({ dex }) => { asked = dex; return [ctx('BTC', 0.0000125, 9e9), ctx('INIT', -0.005, 1e6), ctx('PEPE', 0.0000217, 5e7), ctx('ETH', 0.00001, 4e9)]; }, dexes: async () => [] });
+  const board = await tools.find(t => t.name === 'perp_funding_board').handler({ limit: 2 });
+  assert.equal(asked, '', 'the main dex, not a builder dex');
+  assert.deepEqual(board.highest.map(r => r.symbol), ['PEPE', 'BTC']);
+  assert.deepEqual(board.lowest.map(r => r.symbol), ['INIT', 'ETH']);
+  assert.equal(board.lowest[0].funding_annualized_pct, -4380, 'annualized = hourly x 8760, in percent');
+});

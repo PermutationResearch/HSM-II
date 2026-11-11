@@ -285,6 +285,11 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "name": "builder_perp_markets",
     "group": "perps",
     "label": "Reading the trade.xyz market board on Hyperliquid"
+   },
+   {
+    "name": "perp_funding_board",
+    "group": "perps",
+    "label": "Ranking funding across Hyperliquid perps"
    }
   ],
   "feeds": [

@@ -33,7 +33,18 @@ export function hip3Tools(hyperliquid, { now = () => Date.now() } = {}) {
       note: `${name} lists perpetuals on Hyperliquid as the builder dex "${d}"; names carry the prefix (${d}:TSLA) and work in the per-market tools (trades, funding, open interest, candles, live feed). Change is the mark against the prior day's price. Premium is the mark against the oracle, which follows the underlying's own market while it trades. Funding is hourly; annualized multiplies by 8,760 without compounding, positive when longs pay.` };
   }
   const read = { readOnlyHint: true, openWorldHint: true };
+  // Funding across every main-dex perp (2026-11-10: "which perps have the most extreme funding?" had no tool, since
+  // get_funding reads one coin and the board above lists builder dexes).
+  async function fundingBoard({ limit = 10 } = {}) {
+    const n = Math.min(Math.max(Number.isInteger(limit) ? limit : 10, 1), 30), b = boardRows(await hyperliquid.contexts({ dex: '' }), { sort: 'volume', limit: 150 });
+    const rows = b.rows.filter(r => Number.isFinite(r.funding_annualized_pct)).sort((x, y) => y.funding_annualized_pct - x.funding_annualized_pct);
+    return { kind: 'perp_funding_board', venue: 'hyperliquid', source: 'Hyperliquid asset contexts (main dex)', observed_at: Math.floor(now() / 1000), markets: rows.length,
+      highest: rows.slice(0, n), lowest: rows.slice(-n).reverse(),
+      note: 'Current hourly funding per perpetual, the 150 most traded markets by 24 h volume; annualized = hourly x 8760, no compounding. Positive: longs pay shorts.' };
+  }
   return [{ name: 'builder_perp_markets', description: 'Board of HIP-3 builder perpetual markets on Hyperliquid, trade.xyz by default (dex xyz: stocks such as TSLA and NVDA, indices such as SP500 and XYZ100, FX such as JPY and EUR, commodities such as GOLD, BRENTOIL and NATGAS): mark and oracle price, 24h change, premium to oracle, funding annualized, open interest and 24h volume per market, sorted and filtered. Also lists the other builder dexes (flx, vntl, km, cash, para...).',
     inputSchema: { type: 'object', additionalProperties: false, properties: { dex: { type: 'string', pattern: '^[a-zA-Z]{2,10}$', description: 'Builder dex name; xyz is trade.xyz (default)' }, query: { type: 'string', maxLength: 200, description: 'Symbols to keep, comma or space separated (TSLA, NVDA, GOLD)' }, sort: { type: 'string', enum: Object.keys(SORTS) }, limit: { type: 'integer', minimum: 1, maximum: 150 } } },
-    annotations: read, handler: board }];
+    annotations: read, handler: board },
+  { name: 'perp_funding_board', description: 'Rank the funding of Hyperliquid\'s main perpetuals right now: the highest and lowest annualized rates across the 150 most traded markets, with mark, open interest and volume. For one coin\'s history use get_funding.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: { limit: { type: 'integer', minimum: 1, maximum: 30, description: 'Rows at each end; default 10' } } }, annotations: { readOnlyHint: true, openWorldHint: true }, handler: fundingBoard }];
 }
