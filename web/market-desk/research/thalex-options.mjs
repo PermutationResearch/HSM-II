@@ -174,8 +174,10 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
     const wanted = legs.filter(l => Number.isFinite(l.strike) && l.expiry).map(l => list.find(i => i.underlying === ul && i.type === 'option' && i.expiry_date === l.expiry && i.strike_price === l.strike && i.option_type === l.type)?.instrument_name).filter(Boolean);
     const chain = await chainFor(venue, ul, wanted), resolved = legs.map(l => resolveLeg(chain, l)), spot = chain[0].index;
     const a = payoffAnalysis(resolved, spot), net = resolved.reduce((s, l) => s + l.sign * l.qty * l.mark, 0);
-    return head('options_payoff', ul, { index: round(spot, 2), first_expiry: resolved.reduce((a2, l) => (l.T < a2.T ? l : a2)).expiry,
-      legs: resolved.map(l => ({ instrument: l.name, type: l.type, strike: l.strike, ...(l.requested_strike ? { requested_strike: l.requested_strike } : {}), expiry: l.expiry, side: l.side, quantity: l.qty, mark: round(l.mark, 2), iv: round(l.iv, 4), iv_pct: pct(l.iv), delta: round(black(l.type, l.forward, l.strike, l.T, l.iv).delta, 4) })),
+    return head('options_payoff', ul, { index: round(spot, 2), quote_kind: 'mark', first_expiry: resolved.reduce((a2, l) => (l.T < a2.T ? l : a2)).expiry,
+      // Bid, ask and open interest where the venue reports them (2026-11-11): the mark alone cannot say whether a
+      // position is executable or how deep it is. Null is a missing reading, never zero.
+      legs: resolved.map(l => ({ instrument: l.name, type: l.type, strike: l.strike, ...(l.requested_strike ? { requested_strike: l.requested_strike } : {}), expiry: l.expiry, side: l.side, quantity: l.qty, mark: round(l.mark, 2), bid: round(l.bid, 2), ask: round(l.ask, 2), open_interest: l.open_interest ?? null, volume: l.volume ?? null, iv: round(l.iv, 4), iv_pct: pct(l.iv), delta: round(black(l.type, l.forward, l.strike, l.T, l.iv).delta, 4) })),
       net_premium: round(net, 2), net_label: net >= 0 ? 'debit' : 'credit', ...a, probability_of_profit_pct: pct(a.probability_of_profit), presentation_hints: shown('options payoff card: P&L curves, break-evens, limits, greeks and legs'),
       note: `P&L in USD per the quantities shown, from ${VENUE[venue]} marks; curves price each leg with Black-76 at its own IV held fixed, so they show time decay, not a volatility change. The range covers three standard deviations to the first expiry; profit and loss beyond it are flagged unbounded when the curve keeps rising or falling. Probability of profit is lognormal at the average leg IV, not a forecast.` }, venue);
   };

@@ -35,7 +35,7 @@ export function deribitFetch({ pageSize = 3, calls = [] } = {}) {
     calls.push([method, q]);
     let result;
     if (method === 'get_instruments') result = options.map(o => ({ instrument_name: nameOf(o), option_type: o.type, strike: o.strike, expiration_timestamp: o.exp }));
-    else if (method === 'get_book_summary_by_currency') result = options.map(o => ({ instrument_name: nameOf(o), mark_price: 0.01, mark_iv: 50, underlying_price: o.forward, estimated_delivery_price: INDEX, open_interest: o.oi, volume: o.volume, volume_usd: o.volume * 1000 }));
+    else if (method === 'get_book_summary_by_currency') result = options.map(o => ({ instrument_name: nameOf(o), mark_price: 0.01, mark_iv: 50, underlying_price: o.forward, estimated_delivery_price: INDEX, bid_price: 0.0098, ask_price: 0.0102, open_interest: o.oi, volume: o.volume, volume_usd: o.volume * 1000 }));
     else if (method === 'get_last_trades_by_currency_and_time') { const within = TAPE.filter(t => t.timestamp <= Number(q.end_timestamp) && t.timestamp >= Number(q.start_timestamp)); result = { trades: within.slice(0, pageSize), has_more: within.length > pageSize }; }
     else if (method === 'get_volatility_index_data') result = { data: DVOL_CLOSES.map((c, i) => [NOW - (DVOL_CLOSES.length - 1 - i) * 86400000, c, c + 2, c - 2, c]), continuation: null };
     else return new Response(JSON.stringify({ error: { message: `unknown method ${method}` } }), { status: 400 });

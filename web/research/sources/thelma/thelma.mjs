@@ -1,8 +1,8 @@
 // THELMA public panels (2026-11-08): the owner's own site, thelmafinance.com, public /data views, no login. The model
 // targets carry, per stock, an expected return, company, sector and evidence scores and constraints. The pipeline
 // that builds them stopped in late September 2026, so every answer states the panel's as-of date and age.
-// 2026-11-09: the pipeline did not stop; it builds public/data on the owner's Mac every market day but never publishes
-// (the site deploys from git, and the last data commit is Sept 28). With `localDir` set to that output folder the
+// 2026-11-09: the pipeline did not stop; it builds public/data on the owner's Mac every market day. A publish step now
+// commits and pushes it (the site served Sept 28 data until Nov 9). With `localDir` set to that output folder the
 // reader takes whichever of the site and the local build is newer, and says which it used and the site's date.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';

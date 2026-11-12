@@ -621,7 +621,7 @@ export const SOURCE_MANIFESTS = Object.freeze([
    }
   ],
   "feeds": [],
-  "limits": "the site last published 2026-09-28; with localDir the reader also reads the pipeline's newer local build",
+  "limits": "the site republished on 2026-11-09 after serving 2026-09-28 data; with localDir the reader also reads the pipeline's newer local build",
   "terms": ""
  },
  {

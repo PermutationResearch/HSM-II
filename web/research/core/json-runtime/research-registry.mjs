@@ -46,7 +46,7 @@ window.renderResearchRegistry=(target,snapshot,options={})=>{
  let reactRoot=roots.get(target);if(!reactRoot){reactRoot=createRoot(target);roots.set(target,reactRoot)}
  let debug=false;try{debug=localStorage.getItem('research-json-devtools')==='on'}catch{}
  const messages=options.parts?[{id:'research-stream',role:'assistant',parts:options.parts}]:undefined;
- reactRoot.render(h(JSONUIProvider,{initialState:{research:{view:'comparison'}}},h(Renderer,{spec,registry,loading:!!options.partial}),debug?h(React.Fragment,null,h(JsonRenderDevtools,{spec,catalog,messages,reserveSpace:false}),h(ProviderEvents,{events:options.providerEvents})):null));return true;
+ reactRoot.render(h(JSONUIProvider,{initialState:{research:{view:'comparison'},...(snapshot.state||{})}},h(Renderer,{spec,registry,loading:!!options.partial}),debug?h(React.Fragment,null,h(JsonRenderDevtools,{spec,catalog,messages,reserveSpace:false}),h(ProviderEvents,{events:options.providerEvents})):null));return true;
 };
 // Motion for the chat (2026-11-08): torph morphs status text in place, skullet draws a skeleton measured from
 // sample markup and reveals the real card over it. Both respect prefers-reduced-motion. The chat reads them lazily.

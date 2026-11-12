@@ -63,3 +63,9 @@ export function zoom(value, { path = '', offset = 0, limit = 20, budget = 12000 
   }
   return { path, type: typeof here, value: here };
 }
+
+/** Point rows the engine draws: counts and endpoints, never the rows, even under budget (2026-11-11). */
+export const seriesHeavy = (value, depth = 0) => {
+  if (depth > 2 || value === null || typeof value !== 'object') return false;
+  return Object.values(value).some(item => Array.isArray(item) ? item.length > 20 : seriesHeavy(item, depth + 1));
+};

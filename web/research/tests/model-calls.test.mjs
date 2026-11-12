@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { meterModelCall } from '../latency/model-calls.mjs';
 import { createTurnTraces } from '../learning/turn-traces.mjs';
 import { runAgentTurn } from '../core/local-research-agent.mjs';
@@ -40,7 +41,8 @@ test('a metered call records its timing, model and cached against uncached input
   assert.equal(seen.options.signal, 'the-signal'); assert.equal(seen.options.effort, 'low');
   assert.ok(!('kind' in seen.options) && !('tag' in seen.options), 'the meter\'s own labels never reach the provider');
   assert.deepEqual(records, [{ type: 'model_call', kind: 'gate', tag: 'mechanical', effort: 'low', provider: 'claude', model: 'model-a', ms: 1000, ttft_ms: 700, decode_ms: 300, api_ms: 900,
-    input_tokens: 1000, cached_input_tokens: 800, uncached_input_tokens: 200, cache_write_input_tokens: 150, output_tokens: 40, ok: true }]);
+    input_tokens: 1000, cached_input_tokens: 800, uncached_input_tokens: 200, cache_write_input_tokens: 150, output_tokens: 40,
+    messages_chars: JSON.stringify(input.messages).length, messages_prefix_shared_chars: null, tools_sha256: createHash('sha256').update(JSON.stringify(input.tools)).digest('hex').slice(0, 16), ok: true }]);
 });
 
 test('a call that fails is recorded and still fails; what the provider did not report is null, never a guess', async () => {
@@ -142,4 +144,23 @@ test('a real turn through the meter: every step\'s call is in the trace, beside 
   assert.ok(steps.some(c => c.step === 0) && steps.some(c => c.step === 1), `both steps are attributed, numbered from 0 as the agent's phase events number them: ${JSON.stringify(stored.calls.map(c => [c.kind, c.step]))}`);
   assert.ok(steps.every(c => c.model === 'model-a' && c.cached_input_tokens === 60 && c.uncached_input_tokens === c.input_tokens - 60 && Number.isFinite(c.ms)));
   assert.ok(stored.phases.fetch >= 25, `the tool's time is in the fetch phase: ${JSON.stringify(stored.phases)}`);
+});
+
+test('a record says whether the conversation only grew and whether the tool list changed', async () => {
+  const records = [];
+  const metered = meterModelCall(async (input, options) => {
+    options.onUsage({ provider: 'codex', input_tokens: 100, cached_input_tokens: 0 });
+    return { content: '', tool_calls: [] };
+  }, { record: r => records.push(r), provider: () => 'codex' });
+  const messages = [{ role: 'user', content: 'q' }];
+  await metered({ messages, tools: [] });
+  await metered({ messages: [...messages, { role: 'tool', content: 'r' }], tools: [] });
+  await metered({ messages: [{ role: 'system', content: 'changed' }, ...messages], tools: [{ name: 'a' }] });
+
+  const size = JSON.stringify(messages).length;
+  assert.equal(records[0].messages_prefix_shared_chars, null, 'the first call has no previous prompt to compare with');
+  assert.equal(records[1].messages_prefix_shared_chars, size - 1, 'an appended tool result keeps the conversation prefix');
+  assert.ok(records[2].messages_prefix_shared_chars < size - 1, 'a rewrite before the conversation is visible in the record');
+  assert.equal(records[0].tools_sha256, records[1].tools_sha256, 'the same tool list has the same fingerprint');
+  assert.notEqual(records[1].tools_sha256, records[2].tools_sha256, 'a changed tool list has a different fingerprint');
 });

@@ -5,7 +5,7 @@
 // no credentials and every research tool call still goes through this parent, which allows read-only tools only.
 // The vm is not the boundary (code can reach the child's process object through any host function); the process
 // permissions are: on 2026-11-08 an escaped program still got ERR_ACCESS_DENIED reading or writing files, spawning or
-// starting a worker, and saw an empty environment (tests/code-runner.test.mjs keeps that checked).
+// starting a worker, and saw an empty environment (web/market-desk/tests/desk-tools.test.mjs keeps that checked).
 // Budgets: wall time, tool calls and result size. Every tool call is returned as a receipt.
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';

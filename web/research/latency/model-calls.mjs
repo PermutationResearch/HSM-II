@@ -14,13 +14,28 @@
 // provider did not report is null: a missing cache count is never read as zero.
 // A caller may pass `labels` (the turn budget does, turn-budget.mjs): they are kept on the record, never sent to the
 // provider, and never replace a measured field.
+import { createHash } from 'node:crypto';
 const count = v => (Number.isFinite(v) ? v : null);
+// The cache question a trace must answer (2026-11-11): did this call reuse the previous call's surroundings, or did the
+// harness rewrite them? `messages_prefix_shared_chars` is the common prefix with the previous call's messages in the
+// same turn, closing bracket aside: when it equals that call's `messages_chars` - 1 the conversation only grew.
+// `tools_sha256` says whether the offered tool list changed, which sits before the conversation in the provider prompt
+// unless promptFor puts it after.
+const serialized = value => { try { return JSON.stringify(value ?? null); } catch { return null; } };
+const shortHash = value => { try { return createHash('sha256').update(value).digest('hex').slice(0, 16); } catch { return null; } };
+const commonPrefix = (a, b) => { const n = Math.min(a.length, b.length); let i = 0; while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i += 1; return i; };
+// An appended message changes the array's closing bracket, not the text before it; compare without that bracket.
+const prefixOf = value => { const text = serialized(value); return text !== null && text.endsWith(']') ? text.slice(0, -1) : text; };
 
 /** Wrap a model call `(input, options) => reply`; `record` gets one object per call, whether it succeeded or failed. */
 export function meterModelCall(call, { record = () => {}, provider = () => null, now = () => performance.now() } = {}) {
+  let previousPrefix = null;
   return async (input, options = {}) => {
     const { kind = null, tag = null, labels = null, ...rest } = options;
     const started = now(), from = provider();
+    const messages = serialized(input?.messages), prefix = prefixOf(input?.messages), toolsHash = shortHash(serialized(input?.tools));
+    const shared = prefix === null || previousPrefix === null ? null : commonPrefix(previousPrefix, prefix);
+    if (prefix !== null) previousPrefix = prefix;
     let first = null, usage = null;
     const finish = error => {
       const ms = Math.round(now() - started), ttft = first === null ? null : Math.round(first - started), to = usage?.provider ?? provider() ?? from;
@@ -30,6 +45,7 @@ export function meterModelCall(call, { record = () => {}, provider = () => null,
           ms, ttft_ms: ttft, decode_ms: ttft === null ? null : ms - ttft, api_ms: count(usage?.api_ms),
           input_tokens, cached_input_tokens: cached, uncached_input_tokens: input_tokens === null || cached === null ? null : Math.max(0, input_tokens - cached),
           cache_write_input_tokens: count(usage?.cache_write_input_tokens), output_tokens: count(usage?.output_tokens),
+          messages_chars: messages === null ? null : messages.length, messages_prefix_shared_chars: shared, tools_sha256: toolsHash,
           ok: !error, ...(error ? { error: String(error?.message ?? error).slice(0, 160) } : {}) });
       } catch { /* a record that cannot be kept never fails the call it describes */ }
     };

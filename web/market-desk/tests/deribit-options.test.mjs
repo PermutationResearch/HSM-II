@@ -83,4 +83,12 @@ test('the options views read Deribit by default when the desk has its reader, an
   assert.equal((await plain.vol_skew({})).exchange, 'thalex', 'no Deribit reader: Thalex');
 });
 
+// The mark alone cannot say whether a leg is executable or how deep it is (2026-11-11): the payoff carries the venue's
+// bid, ask, open interest and volume, and names the mark as a mark.
+test('a payoff leg carries its quote and open interest, and the mark is named as such', async () => {
+  const r = await tools().options_payoff({ legs: [{ type: 'call', strike: 100000, expiry: EXPIRY_A }] });
+  assert.equal(r.quote_kind, 'mark');
+  assert.deepEqual([r.legs[0].bid, r.legs[0].ask, r.legs[0].open_interest, r.legs[0].volume], [980, 1020, 50, 8]);
+});
+
 function round(v) { return Math.round(v * 1e4) / 1e4; }
