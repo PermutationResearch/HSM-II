@@ -18,7 +18,7 @@ const isGap = s => !s || /^\s+$/.test(s);
 function referenceFor(figure, references, text = '') {
   const target = figure.value * figure.scale, tolerance = 0.5 * 10 ** -figure.decimals * figure.scale * (1 + 1e-9), near = v => Math.abs(v - target) <= tolerance || (!figure.signed && Math.abs(-v - target) <= tolerance);
   const matches = references.filter(r => !figure.percent ? near(r.value) : /pct|percent/i.test(r.path) ? near(r.value) : /(rate|share|probability|apy|utilization|annualized)$/i.test(r.path) && near(r.value * 100));
-  // Several fields hold it (a strike in chain and legs): take the one the sentence names, else the latest (2026-11-11).
+  // Several fields hold it (a strike in chain and legs): take the one the sentence names, else the latest.
   if (matches.length < 2) return matches[0] ?? null;
   const words = new Set(String(text).toLowerCase().match(/[a-z]+/g)), named = matches.filter(r => r.path.toLowerCase().split(/[^a-z]+/).some(w => w.length > 3 && words.has(w)));
   return (named.length ? named : matches).at(-1);

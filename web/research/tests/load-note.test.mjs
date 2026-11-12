@@ -16,3 +16,13 @@ test('the step after a load reads that its tools are callable now, with them in 
   assert.match(result, /now/, 'the load result says the tools are usable on this step');
   assert.doesNotMatch(result, /next step/, 'the load result does not push the tools to a later step');
 });
+
+// Live, 2026-11-12: a load_tools call that arrived with no arguments answered "Nothing new was loaded", and the model
+// retried the same empty call until the tool-call limit. The result now says what was missing and how to call it.
+test('a load_tools call that names no groups is told to name them', async () => {
+  const inputs = [];
+  const script = [{ content: '', tool_calls: [{ function: { name: 'load_tools', arguments: {} } }] }, { content: 'done' }];
+  await runAgentTurn({ question: 'What is the most interesting option structure on ETH right now?', tools: [tool('option_chain')], emit: () => {}, modelCall: async input => { inputs.push(input); return script[inputs.length - 1] ?? { content: 'done' }; } });
+  const result = inputs[1].messages.filter(m => m.role === 'tool').map(m => String(m.content)).join('\n');
+  assert.match(result, /Name groups: \{\\"groups\\"/, `the result names the missing argument: ${result}`);
+});
