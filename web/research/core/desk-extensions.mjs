@@ -66,7 +66,6 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
 
   let own = [];
   const allTools = () => [...hostTools(), ...own];
-  // Host tools opt in by readOnlyHint; a source manifest's label is the host's assertion that the tool only reads.
   const readOnlyTools = () => [...hostTools().filter(t => t.annotations?.readOnlyHint === true).map(t => t.name), ...own.filter(t => DESK_READS.has(t.name)).map(t => t.name)];
   async function runTool(name, args, signal) {
     const tool = allTools().find(t => t.name === name);

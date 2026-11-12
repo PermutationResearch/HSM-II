@@ -2,11 +2,8 @@
 // 1. hasNumericClaim(text): does an answer state a number the model typed? Measured numbers travel as {{value:x}}
 //    references (grounded-numbers.mjs). Digits in any script, fractions, superscripts and spelled quantities
 //    (English, French, Spanish, Chinese) count; dates, clock times, list markers, URLs and names ("S&P 500") do not.
-// 2. createMeasuredValues() + guardVisualTools(tools, measured): every number a model-written visual shows
-//    (visualize_data, create_pdf_report, html_render) matches a value a tool returned this turn or the person typed,
-//    allowing rounding, k/M/B, a % for a fraction and a loss without its sign (an explicit minus must match). HTML is
-//    read as a browser shows it. Exempt: dates, times, identifiers, whole numbers 0 to 10, script layout numbers, SVG
-//    axis labels near the data, illustrative simulators and reports. Each bypass found on 2026-11-07 has a test.
+// 2. createMeasuredValues() + guardVisualTools(...): every number a model-written visual shows matches a value a tool
+//    returned this turn or the person typed; each bypass found on 2026-11-07 has a test.
 
 // --- spelled-out quantities ----------------------------------------------------
 
@@ -78,12 +75,9 @@ const URL = /\bhttps?:\/\/\S+/gi;
 
 const stripReferences = text => text.replace(/\{\{value:[a-z]+\}\}/g, ' ');
 // A code-formatted identifier (`KXFEDDECISION-26DEC-H25`) is a name; `76%` in code formatting is still a figure.
-const CODE_IDENTIFIER = /`[A-Za-z][A-Za-z0-9_.:\/-]*`/g;
-// The person's own numbers (2026-11-11). A numeral is compared by value: a comma or space before groups of exactly
-// three digits separates thousands ("95,000", "95 000"); any other comma is a decimal ("2,5" is 2.5, never 25). Only a
-// measuring unit counts as a unit, and it must match ("25 bp" is not "25%"); other words may change ("95000 call" as
-// "the 95,000 strike"). A currency may be kept, dropped or, on a bare number, given as "$"; another one is refused.
-// Text is NFKC-normalized first, so no-break and narrow spaces arrive as plain spaces.
+const CODE_IDENTIFIER = /`(?:[A-Za-z][A-Za-z0-9_.:\/-]*|(?=[^`]*[A-Za-z])[A-Za-z0-9_.:\/-]{12,})`/g;
+// The person's own numbers (2026-11-11): compare by value (comma/space thousands, comma decimals), require a measuring
+// unit match, and allow a currency to be kept, dropped or "$" on a bare number; NFKC first.
 const NUM = String.raw`([$€£¥])?(\d{1,3}(?:[, ]\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)`;
 const UNIT_AFTER = String.raw`(?:\s?(%|percent|pct|bps?|pp|x|k|m|bn|b|usd|dollars?|cents?|¢)(?![a-z]))?`;
 const unitOf = u => String(u || '').toLowerCase().replace(/s$/, '');

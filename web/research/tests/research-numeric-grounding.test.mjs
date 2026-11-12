@@ -208,3 +208,9 @@ test('an answer may restate the person\'s own number with the same unit, and nam
   assert.equal(hasNumericClaim('Kalshi prices the 25 bp hike.'), true, 'without the question, the same text is a typed figure');
   assert.deepEqual(unsupportedFigures('The $1 contract at 0.77 and 76%.', { allow }), ['$1', '0.77', '76%'], 'the rewrite request can quote each typed figure');
 });
+
+test('a long code identifier is not a figure, while a stated duration is', () => {
+  assert.equal(hasNumericClaim('`7GM6DTUa3q9V2Dv6efRuGhrvW4aDz6Gk2GAgoC4AUTd9`', { allow: [] }), false);
+  for (const text of ['a 30-day return', 'It covers a 30-day window.', 'a 5-day 10% move'])
+    assert.equal(hasNumericClaim(text, { allow: [] }), true, text);
+});
