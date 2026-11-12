@@ -238,3 +238,10 @@ test('trader handles and wallet addresses are names; "$5M" and "15M" are figures
     assert.equal(hasNumericClaim(s), false, s);
   for (const s of ['Volume hit $5M.', 'It has a 15M market cap.', 'There were 10k trades.']) assert.equal(hasNumericClaim(s), true, s);
 });
+
+// Live pump.fun answer, 2026-11-11: "Mints, for reference: PREDICT `7GM6…AUTd9`" was removed; a Solana mint is a name.
+test('a Solana mint address is a name, not a figure', async () => {
+  const { hasNumericClaim } = await import('../core/numeric-grounding.mjs');
+  assert.equal(hasNumericClaim('Mints: PREDICT `7GM6DTUa3q9V2Dv6efRuGhrvW4aDz6Gk2GAgoC4AUTd9`, mihao 4CxjZyMNoF1p6eXHXHv1TWpS2X47CuUmLwtGe18spump.'), false);
+  assert.equal(hasNumericClaim('Liquidity is 474812 USD.'), true);
+});
