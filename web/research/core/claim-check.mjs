@@ -1,6 +1,4 @@
-// Claim-level grounding (brief §14): each sentence is checked against the turn's references; a typed figure matching a
-// tool value at its precision becomes its reference; a failing sentence gets one local repair, then ships with its
-// figures removed and marked, never shown as evidence.
+// Claim-level grounding (brief §14): a failing sentence gets one repair, then only its failing clause is removed.
 import { hasNumericClaim, numeralsIn } from './numeric-grounding.mjs';
 
 export const UNVERIFIED_MARK = '(unverified figure)';
@@ -44,12 +42,26 @@ function mechanical(text, list, allow) {
 
 /** Remove the figures that could not be checked and say so; a sentence still stating a number (spelled, or with a
  * misused reference) is removed whole. Tokens that are fine resolve. */
+// Clause-level degrade: keep resolving clauses, drop only the failing one; a lone failing clause keeps the removal note.
+const CLAUSE = /(,\s+|;\s*|:\s+|\s+—\s+)/;
 function degrade(text, refs, allow) {
-  let out = text;
-  for (const figure of typedFigures(text, allow)) out = out.replace(figure.text, UNVERIFIED_MARK);
-  const trailing = text.match(/\s+$/)?.[0] ?? '';
-  if (hasNumericClaim(out.replaceAll(UNVERIFIED_MARK, ' '), { allow }) || refs.resolve(out.replaceAll(UNVERIFIED_MARK, ' ')) === null) return REMOVED_NOTE + trailing;
-  return refs.resolve(out);
+  const trailing = text.match(/\s+$/)?.[0] ?? '', parts = text.split(CLAUSE), kept = [];
+  let afterDrop = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const body = parts[i], sep = parts[i + 1] ?? '';
+    if (!body.trim()) continue;
+    const figures = typedFigures(body, allow);
+    if (figures.length && parts.length > 2) { afterDrop = true; continue; }
+    let marked = body;
+    for (const figure of figures) marked = marked.replace(figure.text, UNVERIFIED_MARK);
+    const stripped = marked.replaceAll(UNVERIFIED_MARK, ' ');
+    if (hasNumericClaim(stripped, { allow }) || refs.resolve(stripped) === null) { afterDrop = true; continue; }
+    if (afterDrop && /^(?:e\.g\.|i\.e\.|and\b|but\b|or\b|nor\b|yet\b|so\b|which\b|while\b|whereas\b|though\b|although\b)/i.test(body.trim())) continue;
+    afterDrop = false;
+    kept.push({ text: refs.resolve(marked), sep });
+  }
+  if (!kept.length) return REMOVED_NOTE + trailing;
+  return kept.map((part, i) => part.text + (i < kept.length - 1 ? (part.sep || ', ') : '')).join('').trimEnd() + trailing;
 }
 
 /**

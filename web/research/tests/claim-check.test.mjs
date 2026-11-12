@@ -245,3 +245,20 @@ test('a Solana mint address is a name, not a figure', async () => {
   assert.equal(hasNumericClaim('Mints: PREDICT `7GM6DTUa3q9V2Dv6efRuGhrvW4aDz6Gk2GAgoC4AUTd9`, mihao 4CxjZyMNoF1p6eXHXHv1TWpS2X47CuUmLwtGe18spump.'), false);
   assert.equal(hasNumericClaim('Liquidity is 474812 USD.'), true);
 });
+
+test('a failing clause is dropped while its grounded neighbours survive', async () => {
+  const { refs, tok } = turn();
+  const price = tok('polymarket.events[0].lead.price'), volume = tok('polymarket.events[0].volume_24h');
+  const { text, stats } = await checkClaims(`The 48h window: low ${price} to high ${volume}, last ${price}.`, { refs });
+  assert.ok(!text.includes('48h'), text);
+  assert.match(text, /low 0\.9665/, 'the grounded clauses are kept');
+  assert.ok(!text.includes(REMOVED_NOTE), 'the sentence is not removed whole');
+  assert.equal(stats.unverified, 1);
+});
+
+test('a trailing failing clause is dropped without taking the grounded lead', async () => {
+  const { refs, tok } = turn();
+  const price = tok('polymarket.events[0].lead.price');
+  const { text } = await checkClaims(`Polymarket leads at ${price}, a 30-day mean.`, { refs });
+  assert.match(text, /^Polymarket leads at 0\.9665 \(top_prediction_markets: polymarket\.events\[0\]\.lead\.price\)$/);
+});
