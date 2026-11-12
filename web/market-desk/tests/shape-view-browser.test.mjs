@@ -61,7 +61,6 @@ try {
   assert.match(await cardText(1),/holdout\.samples/,'the table shows every column');
   await views.nth(2).locator('.shape-chip[data-measure="values.TxCnt"]').click();
   assert.match(await cardText(2),/Values TxCnt/);
-  assert.equal(await views.nth(2).getAttribute('data-trend'),'down','a series is tinted by its change (TxCnt falls)');
   assert.deepEqual(errors,[],'no page errors');
   console.log('shape views: ok');
 } finally { await browser?.close(); server.close(); }

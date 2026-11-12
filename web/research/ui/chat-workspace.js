@@ -1088,15 +1088,14 @@ function displayValue(value,key=''){if(Array.isArray(value))return value.map(v=>
 // Shape views (owner, 2026-11-10): a result with no renderer of its own still gets a json-render visual chosen from the
 // shape of its rows (core/json-runtime/shape-visual.mjs, through window.researchShape), never by the model. The person
 // picks the measure or the table; the result's gaps show as a status line and the footer names the evidence id.
-const unitOf=k=>/(^|[._])usd($|[._])/i.test(k||'')?'USD':/(^|[._])(pct|percent)($|[._])/i.test(k||'')?'%':'';
 const measureLabel=k=>{const t=String(k).replace(/[._]+/g,' ').replace(/\bpct\b/gi,'%').replace(/\busd\b/gi,'USD').replace(/\s+%/g,' %').trim();return t.charAt(0).toUpperCase()+t.slice(1)};
 function shapeView(x,d){const S=window.researchShape;if(!S)return null;const found=S.shapeRecords(d);if(!found)return null;let current=S.shapeOf(found.rows);if(!current.columns.length)return null;const wrap=el('div',null,'shape-view'),stage=el('div',null,'shape-stage'),observed=S.seconds(d.observed_at??d.as_of);
  const source=[d.source||humanName(x.name),Number.isFinite(observed)?`observed ${new Date(observed*1000).toISOString().slice(0,16).replace('T',' ')} UTC`:null].filter(Boolean).join(' · '),named=()=>current.measure&&!['candles','x/y'].includes(current.measure)?measureLabel(current.measure):'';
- // Robinhood-style card (owner, 2026-11-12): measures as chips rather than a native select, readable labels, and for a
- // series the chart tinted green or red by its change (the chart draws the latest value and change itself).
+ // Measure picker (owner, 2026-11-12): chips rather than a native select, and readable labels in the chips and the title.
+ // The chart itself is unchanged.
  const chips=el('div',null,'shape-chips');chips.setAttribute('role','group');chips.setAttribute('aria-label','Measure shown');
- const headline=()=>{delete wrap.dataset.trend;const rows=current.visual.rows;if(!['series','candles'].includes(current.shape)||!Array.isArray(rows))return;const vals=rows.map(r=>r.close??r.value).filter(Number.isFinite);if(vals.length>1)wrap.dataset.trend=vals.at(-1)>=vals[0]?'up':'down'};
- const draw=()=>{stage.replaceChildren(registeredVisual({...current.visual,title:`${humanName(x.name)} · ${named()||(current.shape==='table'?'Table':humanName(current.shape))}`,source,unit:unitOf(current.measure)}));wrap.dataset.shape=current.shape;headline();for(const b of chips.children)b.setAttribute('aria-pressed',String(b.dataset.measure===(current.measure??'__table')))};
+ 
+ const draw=()=>{stage.replaceChildren(registeredVisual({...current.visual,title:`${humanName(x.name)} · ${named()||(current.shape==='table'?'Table':humanName(current.shape))}`,source,unit:current.measure&&!['candles','x/y'].includes(current.measure)?current.measure:''}));wrap.dataset.shape=current.shape;for(const b of chips.children)b.setAttribute('aria-pressed',String(b.dataset.measure===(current.measure??'__table')))};
  if(current.measures.length>1||current.shape!=='table'){const chip=(value,label)=>{const b=el('button',label,'shape-chip');b.type='button';b.dataset.measure=value;b.addEventListener('click',()=>{current=S.shapeOf(found.rows,{measure:value});draw()});chips.append(b)};if(current.shape==='candles')chip('candles','Candles');if(current.shape==='relationship')chip('x/y','X vs Y');for(const m of current.measures.slice(0,6))chip(m,measureLabel(m));chip('__table','Table')}
  wrap.append(stage);if(chips.children.length)wrap.append(chips);draw();const gaps=S.shapeGaps(d,found);if(gaps.length)wrap.append(el('p',gaps.join(' · '),'research-caption shape-gaps'));
  const foot=el('p',`${found.rows.length} rows from ${found.path}${x.evidence_id?` · evidence ${x.evidence_id}`:''}`,'research-caption shape-handle');if(!x.evidence_id)x._evidenceSlot=foot;wrap.append(foot);return wrap}

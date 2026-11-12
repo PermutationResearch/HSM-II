@@ -893,20 +893,15 @@
 @media (max-width:720px){.watch-row{grid-template-columns:20px 1fr auto}.watch-row .watch-chart,.watch-nochart{grid-column:1/-1}.watch-band>*+*{padding-left:0;border-left:0}.watch-big{font-size:32px}.watch-tile+.watch-tile{padding-left:0;border-left:0}}
 .answer .answer-heading{margin:16px 0 6px;font-size:14px;font-weight:650;letter-spacing:.005em}.answer .answer-heading:first-child{margin-top:0}
 .image-strip{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 8px}.image-chip{position:relative;margin:0}.image-chip img{display:block;height:56px;width:auto;max-width:96px;border-radius:6px;border:1px solid var(--border,#3a373d);object-fit:cover}.image-chip button{position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:1px solid var(--border,#3a373d);background:var(--panel,#222);color:inherit;font-size:13px;line-height:1;padding:0}.turn-images{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin:6px 0}.turn-images img{height:72px;width:auto;max-width:140px;border-radius:6px;object-fit:cover}
-/* Shape cards, Robinhood-style (owner, 2026-11-12): a series chart tinted green or red by its change, measures as pill chips under the chart, and a small borderless Line/Area switch. */
-.shape-view{--rh-up:#00c805;--rh-down:#ff5000}
-:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .shape-view{--rh-up:#00a804;--rh-down:#e04400}
-.shape-view[data-trend=up]{--vt-accent:var(--rh-up);--visual-accent:var(--rh-up)}.shape-view[data-trend=down]{--vt-accent:var(--rh-down);--visual-accent:var(--rh-down)}
-.timeline .shape-view .research-controls button{font-size:11px;font-weight:600;padding:3px 10px;min-height:0;border:1px solid var(--visual-border,#45434a)!important;border-radius:999px!important;background:transparent;color:var(--visual-muted,#a6a2ac)}
+/* Shape card measure picker (owner, 2026-11-12): pill chips instead of a native select, and a small borderless
+   Line/Area switch. The chart itself is untouched. */
 .shape-chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:10px 0 4px;padding-bottom:2px}.shape-chips::-webkit-scrollbar{display:none}
 .timeline .shape-chips .shape-chip,.shape-chip{flex:none;font:inherit;font-size:12px;font-weight:600;padding:6px 12px;border:1px solid var(--visual-border,#45434a)!important;border-radius:999px!important;background:transparent;color:var(--visual-muted,#a6a2ac);cursor:pointer;white-space:nowrap}
-.shape-chip:hover{color:var(--visual-fg,#edecef)}.shape-chip:focus-visible{outline:2px solid var(--vt-accent,#b69ae5);outline-offset:2px}
-.timeline .shape-chips .shape-chip[aria-pressed=true],.shape-chip[aria-pressed=true]{background:var(--vt-accent,#b69ae5);border-color:transparent!important;color:#000}
-.shape-view .catalog-visual{border:0!important;padding:0!important;margin:0!important;background:transparent!important}
+.shape-chip:hover{color:var(--visual-fg,#edecef)}.shape-chip:focus-visible{outline:2px solid var(--visual-accent,#b69ae5);outline-offset:2px}
+.timeline .shape-chips .shape-chip[aria-pressed=true],.shape-chip[aria-pressed=true]{background:var(--visual-fg,#edecef);border-color:transparent!important;color:var(--visual-bg,#101012)}
 .timeline .shape-view .segmented{border:0;background:transparent;padding:0;gap:2px;margin:4px 0}
 .timeline .shape-view .segmented .segment{border:0!important;border-radius:999px!important;background:transparent;padding:3px 10px;font-size:11px;font-weight:600;min-height:0;color:var(--visual-muted,#a6a2ac)}
-.timeline .shape-view .segmented .segment[aria-pressed=true]{color:var(--vt-accent,#b69ae5);background:color-mix(in srgb,var(--vt-accent,#b69ae5) 14%,transparent)}
-.shape-handle{opacity:.7}
+.timeline .shape-view .segmented .segment[aria-pressed=true]{color:var(--visual-fg,#edecef);background:rgba(127,127,127,.18)}
 /* Incomplete turn receipt (2026-11-12): held and missing reads, and one Resume action. */
 .remainder-card{margin:10px 0;padding:10px 12px;border:1px solid var(--visual-border,#45434a);border-left:3px solid #ff5000;border-radius:8px;font-size:12px}
 .remainder-title{margin:0 0 6px;font-weight:600;color:var(--visual-fg,#edecef)}.remainder-list{margin:0 0 8px;padding:0;list-style:none;display:grid;gap:3px;color:var(--visual-muted,#a6a2ac);font-variant-numeric:tabular-nums}

@@ -1,6 +1,5 @@
 // Shape measures (owner, 2026-11-12, a Trenches market card drew "is_stock"): a 0/1 column is a flag, never a measure;
-// the default measure is the telling one (a price, value or volume), not the first column; bars read largest first
-// unless the rows carry a rank.
+// the default measure is the telling one (a price, value or volume), not the first column.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shapeOf } from '../core/json-runtime/shape-visual.mjs';
@@ -13,8 +12,3 @@ test('a 0/1 column is a flag and the default measure is the price', () => {
   assert.equal(s.measure, 'price_usd');
 });
 
-test('bars read largest first unless the rows are ranked', () => {
-  assert.deepEqual(shapeOf(markets).visual.rows.map(r => r.label), ['TSLA', 'AAPL', 'NVDA']);
-  const ranked = markets.map((r, i) => ({ rank: i + 1, ...r }));
-  assert.deepEqual(shapeOf(ranked).visual.rows.map(r => r.label), ['AAPL', 'NVDA', 'TSLA']);
-});

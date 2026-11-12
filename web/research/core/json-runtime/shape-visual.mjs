@@ -79,8 +79,7 @@ export function shapeOf(rows, { measure, columns } = {}) {
   if (order) return { shape: 'series', ...describe, measure: pick.key, visual: { kind: 'time_series', rows: sorted.slice(-MAX_ROWS).map(r => ({ label: time ? stamp(at(r)) : `${order.key} ${order.get(r)}`, ...(time ? { at: at(r) } : {}), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
   const x = measures.find(c => c.key === 'x'), y = measures.find(c => c.key === 'y');
   if (x && y && (measure == null || measure === 'x/y')) return { shape: 'relationship', ...describe, measure: 'x/y', visual: { kind: 'scatter', rows: rows.slice(0, MAX_ROWS).map((r, i) => ({ label: name(r, i).slice(0, 140), x: x.get(r), y: y.get(r) })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y)) } };
-  // Bars read largest first unless the rows carry their own rank (2026-11-12).
-  if (labels.length && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: rows.map((r, i) => ({ label: name(r, i).slice(0, 140), value: pick.get(r) })).filter(r => Number.isFinite(r.value)).sort((a, b) => (by('id').some(c => /rank/i.test(c.key)) ? 0 : b.value - a.value)) } };
+  if (labels.length && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: rows.map((r, i) => ({ label: name(r, i).slice(0, 140), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
   const values = rows.map(pick.get).filter(Number.isFinite);
   if (values.length >= MIN_DISTRIBUTION) {
     const lo = Math.min(...values), hi = Math.max(...values), w = (hi - lo) / BINS || 1, edge = v => String(Number(v.toPrecision(3)));
