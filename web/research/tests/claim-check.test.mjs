@@ -229,3 +229,12 @@ test('a list bullet is not a minus sign and a token name with a hyphen is not a 
   assert.equal(hasNumericClaim('The two USDT-hop legs beat the main pool.'), false);
   assert.equal(hasNumericClaim('It costs two dollars.'), true);
 });
+
+// Live FOMO answer, 2026-11-11: five sentences were removed for naming traders (notanicecat69, 0xAvast) and short wallet
+// addresses (0xd5f1...e725). And "$5M" was never checked at all: the 5m candle interval matched it, case-insensitively.
+test('trader handles and wallet addresses are names; "$5M" and "15M" are figures, a "5m candle" is not', async () => {
+  const { hasNumericClaim } = await import('../core/numeric-grounding.mjs');
+  for (const s of ['Most active names: notanicecat69 and 0xAvast.', '- **microduck** (`0xd5f1...e725`): buys lead the tape.', 'Wallet 0x0b5748af9a52e09cd7bb2d66b2318b3b22c21295 sold.', 'Read the 5m candles.'])
+    assert.equal(hasNumericClaim(s), false, s);
+  for (const s of ['Volume hit $5M.', 'It has a 15M market cap.', 'There were 10k trades.']) assert.equal(hasNumericClaim(s), true, s);
+});
