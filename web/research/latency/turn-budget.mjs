@@ -10,7 +10,7 @@
 // `onSpent` (budgetNotice gives the line, with how long ago the results were read). The forced call carries labels, so
 // its per-call record (model-calls.mjs) shows the budget and the time already spent.
 export const DEFAULT_TURN_BUDGET_MS = 60_000;
-export const BUDGET_NOTE = 'The time budget for this turn is spent. Answer now from the evidence already gathered: look nothing else up. You may still draw a visual from results already read. If something you meant to check was left unchecked, say so plainly.';
+export const BUDGET_NOTE = 'The time budget for this turn is spent. Answer now from the evidence already gathered: look nothing else up. You may still draw a visual from results already read. Do not write about what was left unchecked: the harness records the remainder and the person can resume it.';
 // Tools that only present evidence already read stay offered after the budget (2026-11-11: a chart being drawn at
 // second 60 was dropped with the lookups). Nothing that reads a source is.
 export const PRESENTATION_TOOLS = new Set(['visualize_data', 'present_evidence_visual']);
@@ -29,6 +29,8 @@ export function createTurnBudget({ ms = DEFAULT_TURN_BUDGET_MS, now = () => perf
   return {
     /** Start the clock again: the host calls it when gathering begins, after memory and recall (2026-11-11). */
     start() { started = now(); },
+    /** Whether the budget ran out this turn (the remainder's reason). */
+    spent: () => told,
     /** A tool result landed: the turn now has something to answer from. */
     gathered() { reads.push(now()); },
     /** Wrap a model call `(input, options) => reply`. */
