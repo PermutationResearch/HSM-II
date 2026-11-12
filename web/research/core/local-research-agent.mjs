@@ -150,7 +150,7 @@ const NOTES=[
 ["Use research_memory_zoom to inspect the original messages referenced by id+n.","research_memory_zoom"],
 ["Save a comparison only when the user asks to compare or test.","run_research_comparison"]];
 export const TOOL_NOTES=Object.freeze(NOTES.reduce((by,[text,tools])=>{for(const t of tools.split(' '))by[t]=by[t]?`${by[t]} ${text}`:text;return by},{}));
-export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={},question,authorizationQuestion=question,routingQuestion=question,history=[],memoryContext,memoryLog=[],tools,modelCall,emit,onTool=()=>{},onContextManifest=()=>{},signal,toolMap=true,evidenceStore=null,shown=null,threadId=null,uiState=null,handoff=null,turnNotes=''}) {
+export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={},question,authorizationQuestion=question,routingQuestion=question,history=[],memoryContext,memoryLog=[],tools,modelCall,emit,onTool=()=>{},onContextManifest=()=>{},signal,toolMap=true,evidenceStore=null,shown=null,threadId=null,uiState=null,handoff=null,turnNotes='',images=[]}) {
   const saveRequested=/\b(?:save|freeze|add|keep|track|watch|monitor)\b[\s\S]{0,100}\b(?:signal|rule|lookback|candidate|strategy|catalog(?:ue)?|market|outcome|watch)\b/i.test(authorizationQuestion)||/\b(?:save|freeze|add|keep|track|watch|monitor)\s+(?:this|it|one)\s*[.!?]*$/i.test(authorizationQuestion);
   const lifecycleRequested=/\b(?:retire|restore|reactivate)\b[\s\S]{0,100}\b(?:signal|rule|strategy|candidate)\b/i.test(authorizationQuestion);
   const writes=new Set(['save_research_signal','save_workspace_signal','save_workspace_rule','save_threshold_experiment_rule','save_lookback_experiment_rule','save_shadow_forest_rule','save_polymarket_forest_rule','start_polymarket_watch']);
@@ -213,7 +213,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
     const finalTurn=turn===5;
     const modelStarted=Date.now();
     // A step that only picks tools runs light; one that answers is redone (§14).
-    const ask=tag=>modelCall({messages:finalTurn?[...messages,{role:'system',content:'The tool-call limit has been reached. Summarize the existing evidence or explain what remains unavailable; do not call tools.'}]:messages,tools:finalTurn?[]:toolMap?shownDefinitions():definitions},{onDelta:preview,onReset:()=>{raw=''},effort:EFFORT_LEVEL[tag],effort_tag:tag}),routing=!ranTools&&!finalTurn&&effortTag!=='deep'&&loaded.size>0,tag=routing?'mechanical':ranTools&&effortTag==='mechanical'?'standard':effortTag;
+    const ask=tag=>modelCall({messages:finalTurn?[...messages,{role:'system',content:'The tool-call limit has been reached. Summarize the existing evidence or explain what remains unavailable; do not call tools.'}]:messages,tools:finalTurn?[]:toolMap?shownDefinitions():definitions,...(images.length?{images}:{})},{onDelta:preview,onReset:()=>{raw=''},effort:EFFORT_LEVEL[tag],effort_tag:tag}),routing=!ranTools&&!finalTurn&&effortTag!=='deep'&&loaded.size>0,tag=routing?'mechanical':ranTools&&effortTag==='mechanical'?'standard':effortTag;
     let reply=await ask(tag),effortUsed=tag;
     if(routing&&reply&&typeof reply==='object'&&!(Array.isArray(reply.tool_calls)&&reply.tool_calls.length)){raw='';lastAnswer='';reply=await ask(effortTag);effortUsed=effortTag;}
     emit({type:'phase',name:'model',ms:Date.now()-modelStarted,step:turn,effort:effortUsed});
@@ -225,7 +225,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       if(typeof reply.content!=='string'||!reply.content.trim())throw new Error(finalTurn?'Research stopped after the tool-call limit; try a narrower question':'Codex returned an empty response');
       let answer=reply.content;
       // The person's numbers (this and their last 5 messages) may be restated; others must be references (claim-check.mjs).
-      const allow=numbersInQuestion([question,...memoryLog.filter(r=>r.kind==='user').slice(-5).map(r=>r.text)].join(' ')),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,repair:usedTools?(prompt,o)=>modelCall({messages:[{role:'user',content:prompt}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical',signal:o?.signal}).then(r=>typeof r?.content==='string'?r.content:null):null});
+      const allow=numbersInQuestion([question,...memoryLog.filter(r=>r.kind==='user').slice(-5).map(r=>r.text)].join(' ')),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,exempt:images.length?(usedTools?/\b(?:attached|pasted|uploaded|your|the|this|that)\s+(?:image|screenshot|picture|photo|chart)s?\b/i:/[^]/):null,repair:usedTools?(prompt,o)=>modelCall({messages:[{role:'user',content:prompt}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical',signal:o?.signal}).then(r=>typeof r?.content==='string'?r.content:null):null});
       answer=checked.text;emit({type:'phase',name:'check',ms:checked.stats.check_ms,repair_ms:checked.stats.repair_ms,claims:checked.stats});
       signal?.throwIfAborted();emit({type:'answer',text:answer});return answer;
     }

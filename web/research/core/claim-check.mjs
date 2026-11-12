@@ -57,7 +57,8 @@ function degrade(text, refs, allow) {
  * rewritten sentence (or null): once per failing sentence, the first `maxRepairs` only, in parallel. At `deadlineMs`
  * finished repairs are kept and the signal aborts the rest.
  */
-export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 25_000, maxRepairs = 8, signal = null, now = () => Date.now() }) {
+// exempt: sentences kept as written (figures read off a pasted image, 2026-11-11).
+export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 25_000, maxRepairs = 8, signal = null, exempt = null, now = () => Date.now() }) {
   const started = now(), stats = { sentences: 0, failing: 0, mechanical: 0, repaired: 0, unverified: 0, repair_ms: 0 };
   // A trailing run of bare citations says nothing (2026-11-11): dropped.
   draft = String(draft).replace(/([.!?])\s+(?:\{\{value:[a-z]+\}\}[\s,]*(?:and|or|vs\.?)?\s*)+\.?\s*$/, '$1');
@@ -70,6 +71,7 @@ export async function checkClaims(draft, { refs, allow = [], repair = null, dead
     if (isGap(segment)) return;
     stats.sentences++;
     if (verified(segment, refs, allow)) { out[i] = refs.resolve(segment); return; }
+    if (exempt?.test(segment)) { out[i] = refs.resolveLoose(segment); return; }
     stats.failing++;
     const fixed = mechanical(segment, list, allow);
     if (fixed.swapped && verified(fixed.text, refs, allow)) { stats.mechanical++; out[i] = refs.resolve(fixed.text); return; }
