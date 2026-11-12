@@ -126,6 +126,24 @@ export async function stockUniverse({ fetchImpl = fetch } = {}) {
   } catch (e) { errors.push(`hyperliquid: ${e.message}`); }
   return { symbols: [...symbols], errors };
 }
+/**
+ * Reproducibility check from V-Lab's own numbers (2026-11-12, matched to 6 decimals on VOL.AAPL:US-HL.APMEM): the
+ * forecast curve follows from the stored omega, persistence and delta (2 for the GARCH family) and current_vol. In daily
+ * percent, mu_h^d = omega + persistence * mu_(h-1)^d from mu_1 = current_vol; each horizon is the square root of the mean
+ * daily variance over its first N days, annualized by sqrt(252). A match means the stored parameters are the ones that
+ * made V-Lab's forecast; a miss marks the row unverified. Models outside this recursion are not checked.
+ */
+export function reproduceForecast({ model, params, persistence, forecast }, { tolerance = 5e-5 } = {}) {
+  const d = model === 'APMEM' ? params?.delta?.estimate : ['GARCH', 'GJR-GARCH'].includes(model) ? 2 : null, w = params?.omega?.estimate;
+  if (!Number.isFinite(d) || !Number.isFinite(w) || !Number.isFinite(persistence) || !Number.isFinite(forecast?.current_vol) || !forecast.horizon_days?.length) return { status: 'not_checked', reason: `no closed-form recursion for ${model}` };
+  const toDaily = v => v * 100 / Math.sqrt(252), fromDaily = s => s * Math.sqrt(252) / 100, horizon = Math.max(...forecast.horizon_days.filter(h => h <= 252));
+  let m = toDaily(forecast.current_vol) ** d; const variance = [];
+  for (let h = 1; h <= horizon; h++) { if (h > 1) m = w + persistence * m; variance.push(m ** (2 / d)); }
+  const recomputed = forecast.horizon_days.map(h => (h <= 252 ? Math.round(fromDaily(Math.sqrt(variance.slice(0, h).reduce((a, b) => a + b, 0) / h)) * 1e6) / 1e6 : null));
+  const errors = recomputed.map((v, i) => (v == null || forecast.vol[i] == null ? 0 : Math.abs(v - forecast.vol[i]))), max = Math.max(...errors);
+  return { status: max <= tolerance ? 'reproduced' : 'mismatch', max_error: Math.round(max * 1e7) / 1e7, recomputed };
+}
+
 const shape = (name, ok) => { if (!ok) throw new Error(`V-Lab ${name} response format changed; refusing to read it`); };
 
 /**
@@ -154,12 +172,15 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
     if (credit == null) { try { const info = await mcp.call('server.info', {}); credit = typeof info?.citation === 'string' ? info.citation : 'NYU Stern V-Lab (vlab.stern.nyu.edu)'; } catch { credit = 'NYU Stern V-Lab (vlab.stern.nyu.edu)'; } }
     const rows = d.date.map((date, i) => ({ date, volatility: d.volatility[i], type: d.type[i] })), fitted = rows.filter(r => r.type !== 'forecast');
     const params = Object.fromEntries(Object.entries(fit.params).map(([k, v]) => [k, { estimate: v.estimate, std_error: v.std_error ?? null, t_stat: Number.isFinite(v.std_error) && v.std_error > 0 ? Math.round(v.estimate / v.std_error * 100) / 100 : null }]));
-    return { kind: 'vlab_volatility', source: 'NYU Stern V-Lab', provider: VLAB_MCP, server_version: mcp.version(), ticker: series.ticker ?? base.ticker, asset_name: series.asset_name ?? null, model: series.model ?? base.model,
+    const row = { kind: 'vlab_volatility', source: 'NYU Stern V-Lab', provider: VLAB_MCP, server_version: mcp.version(), ticker: series.ticker ?? base.ticker, asset_name: series.asset_name ?? null, model: series.model ?? base.model,
       dataset: series.dataset ?? null, analysis_memo: series.analysis_memo ?? null, as_of: series.result_date, unit: 'annualized, decimal (0.20 = 20%)',
       latest_fitted: fitted.at(-1) ?? null, next_forecasts: rows.filter(r => r.type === 'forecast'), recent: rows.slice(-10),
       params, persistence: fit.persistence ?? null, half_life_days: fit.half_life ?? null,
       forecast: { current_vol: forecast.current_vol, horizon_days: forecast.forecast.horizon, vol: forecast.forecast.vol, note: 'cumulative-average term structure over the next N trading days, V-Lab\'s own' },
       note: series.data_note ?? null, credit, fetched_day: today };
+    row.reproduction = reproduceForecast(row);
+    if (row.reproduction.status === 'mismatch') row.verified = false;
+    return row;
   }
   async function read(args, { asOf = now() } = {}) {
     if (typeof args?.ticker !== 'string' || !args.ticker.trim()) throw new Error('ticker is required, with its exchange suffix (AAPL:US)');

@@ -150,3 +150,17 @@ test('the daily pull resolves the universe to V-Lab, adds APMEM where fitted, pa
     vol.close();
   } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
 });
+
+// Owner, 2026-11-12: "find a better solution to V-Lab APMEM data extraction". The MCP serves no range series, but the
+// forecast curve follows from the fitted parameters. Real values from VOL.AAPL:US-HL.APMEM (fit 2026-11-06).
+test('the stored APMEM parameters reproduce V-Lab\'s own forecast curve, and a wrong delta does not', async () => {
+  const { reproduceForecast } = await import('../research/vlab.mjs');
+  const row = { model: 'APMEM', persistence: 0.956542,
+    params: { omega: { estimate: 0.06635259370520503 }, alpha: { estimate: 0.20395147817418557 }, gamma: { estimate: 0.0972352863643039 }, beta: { estimate: 0.7910264576009874 }, delta: { estimate: 1.1735861713796143 } },
+    forecast: { current_vol: 0.3078, horizon_days: [1, 5, 22, 126, 252], vol: [0.3078, 0.30131, 0.280719, 0.243243, 0.235612] } };
+  const ok = reproduceForecast(row);
+  assert.equal(ok.status, 'reproduced', JSON.stringify(ok));
+  assert.ok(ok.max_error <= 5e-5);
+  assert.equal(reproduceForecast({ ...row, params: { ...row.params, delta: { estimate: 2 } } }).status, 'mismatch');
+  assert.equal(reproduceForecast({ ...row, model: 'EGARCH' }).status, 'not_checked');
+});
