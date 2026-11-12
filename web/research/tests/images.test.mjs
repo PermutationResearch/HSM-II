@@ -92,10 +92,8 @@ test('an image-only turn keeps the figures read off the image; a turn that ran t
   assert.match(mixed, PARTIAL_ANSWER, 'an uncited figure no tool holds is still caught');
 });
 
-// Live, 2026-11-12: "My first load_tools call went out with empty arguments … repeated attempts were deduplicated …
-// until the tool-call limit". Claude's direct call to a research tool streamed its block with no input fragments, the
-// provider resolved it at the block's end as {}, and the full input in the assistant message that followed was lost.
-// A block with no fragments now waits for that message.
+// A direct call whose block streams no input fragments has no input yet; the assistant message that follows carries it.
+// (Written while chasing the live empty-args bug below; the raw stream showed that bug took the flat path instead.)
 test('a direct tool call whose stream carries no input fragments takes its input from the assistant message', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'direct-empty-')); t.after(() => rm(dir, { recursive: true, force: true }));
   const bin = join(dir, 'claude');
@@ -103,6 +101,21 @@ test('a direct tool call whose stream carries no input fragments takes its input
 process.stdin.resume();process.stdin.on('end',()=>{const out=e=>console.log(JSON.stringify({type:'stream_event',event:e}));
 out({type:'content_block_start',index:0,content_block:{type:'tool_use',name:'load_tools',input:{}}});out({type:'content_block_stop',index:0});
 console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'load_tools',input:{groups:['options'],why:'price a structure'}}]}}));setTimeout(()=>{},5000)});
+`); await chmod(bin, 0o755);
+  const schema = { type: 'object', properties: { groups: { type: 'array' }, why: { type: 'string' } } };
+  const reply = await claudeStreamingModelCall({ messages: [], tools: [{ type: 'function', function: { name: 'load_tools', parameters: schema } }] }, { command: bin });
+  assert.deepEqual(reply.tool_calls[0].function, { name: 'load_tools', arguments: { groups: ['options'], why: 'price a structure' } });
+});
+
+// Live, 2026-11-12: "My first load_tools call went out with empty arguments … repeated attempts were deduplicated …
+// until the tool-call limit". The raw stream: Claude's structured reply was one call at its root,
+// {"name":"load_tools","arguments_json":{"groups":["options"],…}}, with arguments_json an object. The provider parsed it
+// only as a string, else read a missing "arguments", so every retry resolved as {} before Claude's corrected reply.
+test('a single call at the root of the structured reply keeps arguments_json given as an object', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'flat-object-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'claude');
+  await writeFile(bin, `#!/usr/bin/env node
+process.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'StructuredOutput',input:{arguments_json:{groups:['options'],why:'price a structure'},name:'load_tools'}}]}}));setTimeout(()=>{},5000)});
 `); await chmod(bin, 0o755);
   const schema = { type: 'object', properties: { groups: { type: 'array' }, why: { type: 'string' } } };
   const reply = await claudeStreamingModelCall({ messages: [], tools: [{ type: 'function', function: { name: 'load_tools', parameters: schema } }] }, { command: bin });
