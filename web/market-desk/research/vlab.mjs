@@ -97,6 +97,8 @@ export function createVlabMcp({ auth, fetchImpl = fetch, url = VLAB_MCP, pinned 
   }
   return {
     version: () => version,
+    /** The server's tool list (names and input schemas), for checking the pin against what is served. */
+    async list() { if (!session) await init(); return (await post({ jsonrpc: '2.0', id: ++id, method: 'tools/list', params: {} }))?.tools ?? []; },
     /** One tool call; the result object (structuredContent, else the JSON in its text content). */
     async call(name, args = {}) {
       if (!session) await init();
@@ -124,17 +126,26 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
   let credit = null;
   const keyOf = ({ ticker, model = 'GJR-GARCH', dataset_memo = null }) => [String(ticker).toUpperCase(), model, dataset_memo ?? ''].join('|');
 
+  // Shapes as served by 0.13.0 (checked live 2026-11-12): volatility.get {result_date, data:{date[], volatility[], type[]}}
+  // where dates after result_date are one-step forecasts; volatility.params {params:{name:{estimate, std_error}},
+  // persistence, half_life}; volatility.forecast {current_vol, forecast:{horizon[], vol[]}}. V-Lab keeps no parameter
+  // history, so these rows are the only record of what the fit was on a given day.
   async function fetchRow(args, today) {
     const base = { ticker: args.ticker, model: args.model ?? 'GJR-GARCH', ...(args.dataset_memo ? { dataset_memo: args.dataset_memo } : {}) };
-    const [series, params, forecast] = [await mcp.call('volatility.get', { ...base, limit: 30 }), await mcp.call('volatility.params', base), await mcp.call('volatility.forecast', base)];
-    shape('volatility.get', Array.isArray(series?.data?.date) && Array.isArray(series?.data?.volatility) && series.data.date.length === series.data.volatility.length && series.data.date.length > 0);
-    shape('volatility.params', params && typeof params === 'object');
-    shape('volatility.forecast', forecast && typeof forecast === 'object');
+    const [series, fit, forecast] = [await mcp.call('volatility.get', { ...base, limit: 30 }), await mcp.call('volatility.params', base), await mcp.call('volatility.forecast', base)];
+    const d = series?.data, list = k => Array.isArray(d?.[k]) && d[k].length === d?.date?.length;
+    shape('volatility.get', typeof series?.result_date === 'string' && list('date') && list('volatility') && list('type') && d.date.length > 0);
+    shape('volatility.params', fit?.params && typeof fit.params === 'object' && Object.values(fit.params).every(v => Number.isFinite(v?.estimate)));
+    shape('volatility.forecast', Number.isFinite(forecast?.current_vol) && Array.isArray(forecast?.forecast?.horizon) && Array.isArray(forecast?.forecast?.vol) && forecast.forecast.horizon.length === forecast.forecast.vol.length);
     if (credit == null) { try { const info = await mcp.call('server.info', {}); credit = typeof info?.citation === 'string' ? info.citation : 'NYU Stern V-Lab (vlab.stern.nyu.edu)'; } catch { credit = 'NYU Stern V-Lab (vlab.stern.nyu.edu)'; } }
-    const n = series.data.date.length;
-    return { kind: 'vlab_volatility', source: 'NYU Stern V-Lab', provider: VLAB_MCP, server_version: mcp.version(), ticker: base.ticker, model: base.model, dataset_memo: base.dataset_memo ?? null,
-      analysis_memo: series.analysis_memo ?? params.analysis_memo ?? null, as_of: series.data.date[n - 1], volatility: series.data.volatility[n - 1], unit: 'annualized, decimal (0.20 = 20%)',
-      recent: series.data.date.slice(-10).map((d, i) => ({ date: d, volatility: series.data.volatility.slice(-10)[i] })), params, forecast, credit, fetched_day: today };
+    const rows = d.date.map((date, i) => ({ date, volatility: d.volatility[i], type: d.type[i] })), fitted = rows.filter(r => r.type !== 'forecast');
+    const params = Object.fromEntries(Object.entries(fit.params).map(([k, v]) => [k, { estimate: v.estimate, std_error: v.std_error ?? null, t_stat: Number.isFinite(v.std_error) && v.std_error > 0 ? Math.round(v.estimate / v.std_error * 100) / 100 : null }]));
+    return { kind: 'vlab_volatility', source: 'NYU Stern V-Lab', provider: VLAB_MCP, server_version: mcp.version(), ticker: series.ticker ?? base.ticker, asset_name: series.asset_name ?? null, model: series.model ?? base.model,
+      dataset: series.dataset ?? null, analysis_memo: series.analysis_memo ?? null, as_of: series.result_date, unit: 'annualized, decimal (0.20 = 20%)',
+      latest_fitted: fitted.at(-1) ?? null, next_forecasts: rows.filter(r => r.type === 'forecast'), recent: rows.slice(-10),
+      params, persistence: fit.persistence ?? null, half_life_days: fit.half_life ?? null,
+      forecast: { current_vol: forecast.current_vol, horizon_days: forecast.forecast.horizon, vol: forecast.forecast.vol, note: 'cumulative-average term structure over the next N trading days, V-Lab\'s own' },
+      note: series.data_note ?? null, credit, fetched_day: today };
   }
   async function read(args, { asOf = now() } = {}) {
     if (typeof args?.ticker !== 'string' || !args.ticker.trim()) throw new Error('ticker is required, with its exchange suffix (AAPL:US)');
@@ -148,7 +159,7 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
   }
   const tool = {
     name: 'get_volatility',
-    description: 'NYU Stern V-Lab volatility for one asset: the latest annualized volatility (decimal), the last 10 days, the fitted model parameters and V-Lab\'s own forecasts by horizon, as of V-Lab\'s last daily update. Ticker needs its exchange suffix (AAPL:US, SPX:IND). Model defaults to GJR-GARCH. Read from the desk\'s daily cache; credit V-Lab when quoting it.',
+    description: 'NYU Stern V-Lab volatility for one asset, as of its last fit (as_of): the latest fitted annualized volatility (decimal), the one-step forecasts after it, the model parameters with standard errors and t-stats, persistence and half-life, and V-Lab\'s own forecast term structure. Ticker needs its exchange suffix (AAPL:US, SPX:IND). Model defaults to GJR-GARCH; APMEM fits the daily high-low range. Read from the desk\'s daily cache; credit V-Lab when quoting it.',
     inputSchema: { type: 'object', properties: { ticker: { type: 'string', maxLength: 40 }, model: { type: 'string', enum: ['GJR-GARCH', 'GARCH', 'EGARCH', 'ARCH', 'MF2-GARCH', 'APMEM'] }, dataset_memo: { type: 'string', maxLength: 40 } }, required: ['ticker'], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
     handler: args => read(args),

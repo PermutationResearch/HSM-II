@@ -31,8 +31,10 @@ function fakeVlab({ version = '0.13.0', brokenSeries = false } = {}) {
       const m = JSON.parse(body);
       if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { serverInfo: { name: 'vlab', version } } }, 200, { 'mcp-session-id': 's1' });
       if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
-      const { name } = m.params, data = name === 'volatility.get' ? { analysis_memo: 'VOL.AAPL:US-R.GJR-GARCH', data: brokenSeries ? { date: ['2026-11-11'] } : { date: ['2026-11-10', '2026-11-11'], volatility: [0.21, 0.22] }, unit: 'decimal' }
-        : name === 'volatility.params' ? { omega: 0.01, alpha: 0.05, gamma: 0.1, beta: 0.9 } : name === 'volatility.forecast' ? { horizons: [1, 5, 22], volatility: [0.22, 0.23, 0.24] } : { citation: 'V-Lab, NYU Stern' };
+      // Shapes as V-Lab 0.13.0 serves them (captured live 2026-11-12, values made up).
+      const { name } = m.params, data = name === 'volatility.get' ? { ticker: 'AAPL:US', model: 'GJR-GARCH', analysis_memo: 'VOL.AAPL:US-R.GJR-GARCH', result_date: '2026-11-10', data: brokenSeries ? { date: ['2026-11-11'] } : { date: ['2026-11-09', '2026-11-10', '2026-11-11'], volatility: [0.20, 0.21, 0.22], type: ['historical', 'historical', 'forecast'] }, unit: 'decimal' }
+        : name === 'volatility.params' ? { params: { omega: { estimate: 0.04, std_error: 0.01 }, alpha: { estimate: 0.03, std_error: 0.0075 }, gamma: { estimate: 0.06, std_error: 0.02 }, beta: { estimate: 0.94, std_error: 0.005 } }, persistence: 0.998, half_life: 354 }
+        : name === 'volatility.forecast' ? { current_vol: 0.22, forecast: { horizon: [1, 5, 22], vol: [0.22, 0.23, 0.24] } } : { citation: 'V-Lab, NYU Stern' };
       return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(data) }] } });
     }
     return json({ error: 'not found' }, 404);
@@ -85,9 +87,12 @@ test('get_volatility stores the day as an ev_ row, reads it from cache the same 
     const first = await vol.tool.handler({ ticker: 'AAPL:US' });
     assert.match(first.evidence_id, /^ev_[0-9a-f]{16}$/);
     assert.equal(first.cached, false);
-    assert.equal(first.volatility, 0.22);
-    assert.equal(first.as_of, '2026-11-11');
-    assert.deepEqual(first.params, { omega: 0.01, alpha: 0.05, gamma: 0.1, beta: 0.9 });
+    assert.equal(first.as_of, '2026-11-10', 'as of V-Lab\'s last fit, not its forecast dates');
+    assert.deepEqual(first.latest_fitted, { date: '2026-11-10', volatility: 0.21, type: 'historical' });
+    assert.deepEqual(first.next_forecasts, [{ date: '2026-11-11', volatility: 0.22, type: 'forecast' }]);
+    assert.deepEqual(first.params.gamma, { estimate: 0.06, std_error: 0.02, t_stat: 3 });
+    assert.equal(first.half_life_days, 354);
+    assert.deepEqual(first.forecast.vol, [0.22, 0.23, 0.24]);
     assert.equal(first.credit, 'V-Lab, NYU Stern');
     const calls = v.log.filter(p => p === '/mcp').length;
     const again = await vol.tool.handler({ ticker: 'AAPL:US' });
@@ -112,4 +117,15 @@ test('a changed response shape is refused, not read loosely', async () => {
     await assert.rejects(vol.tool.handler({ ticker: 'AAPL:US' }), /volatility\.get response format changed/);
     vol.close();
   } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+// Live, 2026-11-12: the equities group loaded without get_volatility, because the agent offers only tools it permits;
+// new read tools register in READ_TOOLS. The agent now offers it and runs it.
+test('the agent offers get_volatility once the equities group is loaded', async () => {
+  const { runAgentTurn } = await import('../../research/core/local-research-agent.mjs');
+  const seen = [];
+  const tool = { name: 'get_volatility', description: 'V-Lab.', inputSchema: { type: 'object', properties: { ticker: { type: 'string' } }, required: ['ticker'] }, handler: () => ({ kind: 'vlab_volatility', as_of: '2026-11-06' }) };
+  let step = 0;
+  await runAgentTurn({ question: 'What is the V-Lab volatility of AAPL:US?', tools: [tool], emit: () => {}, modelCall: async input => { seen.push(input); return step++ === 0 ? { content: '', tool_calls: [{ function: { name: 'load_tools', arguments: { groups: ['equities'] } } }] } : { content: 'done' }; } });
+  assert.ok(seen.slice(1).some(i => (i.tools || []).some(t => (t.function?.name ?? t.name) === 'get_volatility')), 'offered after the load');
 });
