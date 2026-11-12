@@ -17,6 +17,13 @@ export const SEXTANT_CHAINS = Object.freeze({ robinhood: 4663, ethereum: 1, bsc:
 const CHAIN_NAMES = Object.freeze({ 4663: 'Robinhood Chain', 1: 'Ethereum', 56: 'BNB Chain' });
 const NATIVE_SYMBOL = Object.freeze({ 4663: 'ETH', 1: 'ETH', 56: 'BNB' });
 const ADDRESS = /^0x[0-9a-f]{40}$/i;
+// Well-known tokens off Robinhood Chain (2026-11-11): a chat asked for 50k USDC to ETH on Ethereum, passed the USDC address
+// without decimals and got no quote. These resolve by ticker or address with their decimals; any other token still
+// needs its 0x address and decimals_in.
+const KNOWN = Object.freeze({
+  1: { USDC: ['0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', 6], USDT: ['0xdac17f958d2ee523a2206206994597c13d831ec7', 6], DAI: ['0x6b175474e89094c44da98b954eedeac495271d0f', 18],
+    WETH: ['0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', 18], WBTC: ['0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', 8] },
+  56: { USDT: ['0x55d398326f99059ff775485246999027b3197955', 18], USDC: ['0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d', 18], WBNB: ['0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c', 18] } });
 const DIGITS = /^\d+$/;
 
 export function chainId(chain = 'robinhood') {
@@ -137,7 +144,7 @@ export function createSextant({ fetchImpl = fetch, now = () => Date.now(), baseU
   return { quote, health };
 }
 
-const TOKEN = { type: 'string', maxLength: 64, description: 'A 0x token address, ETH (BNB on BNB Chain) for the native coin, or on Robinhood Chain a stock ticker such as NVDA' };
+const TOKEN = { type: 'string', maxLength: 64, description: 'A 0x token address, ETH (BNB on BNB Chain) for the native coin, on Robinhood Chain a stock ticker such as NVDA, on Ethereum USDC, USDT, DAI, WETH or WBTC, on BNB Chain USDT, USDC or WBNB' };
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
 /** The two research tools. `resolve({symbol})` turns a Robinhood stock ticker into its official token address and
@@ -148,11 +155,15 @@ export function sextantTools(sextant, { resolve = null, meta = null } = {}) {
     if (!text) throw new Error('token_in and token_out are required');
     if (/^(eth|bnb|native)$/i.test(text) || text.toLowerCase() === NATIVE) return { address: NATIVE, symbol: NATIVE_SYMBOL[id], decimals: Number.isInteger(decimals) ? decimals : 18 };
     let address = ADDRESS.test(text) ? text.toLowerCase() : null, symbol = address ? null : text.toUpperCase();
+    const known = KNOWN[id] || {};
+    if (!address && known[symbol]) address = known[symbol][0];
     if (!address) {
-      if (id !== 4663 || !resolve) throw new Error(`${text} is not an address; on ${CHAIN_NAMES[id]} pass the 0x token address`);
+      if (id !== 4663 || !resolve) throw new Error(`${text} is not an address; on ${CHAIN_NAMES[id]} pass the 0x token address${Object.keys(known).length ? ` (or one of ${Object.keys(known).join(', ')})` : ''}`);
       address = String(await resolve({ symbol: text })).toLowerCase();
     }
     let dec = Number.isInteger(decimals) ? decimals : null;
+    const match = Object.entries(known).find(([, [a]]) => a === address);
+    if (match) { symbol = match[0]; dec ??= match[1][1]; }
     if (id === 4663 && meta && (dec === null || !symbol)) { const m = await meta(address).catch(() => null); if (dec === null && Number.isInteger(m?.decimals)) dec = m.decimals; symbol ||= m?.symbol || null; }
     return { address, symbol, decimals: dec };
   }

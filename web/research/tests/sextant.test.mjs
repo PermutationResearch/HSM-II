@@ -50,6 +50,19 @@ test('the tools stay quote-only: wallet-shaped arguments are refused before anyt
   assert.equal(sent.length, 0);
 });
 
+// 2026-11-11: a Claude chat asked for 50k USDC → ETH on Ethereum, passed the USDC address without decimals and failed.
+test('well-known tokens on Ethereum and BNB Chain bring their own decimals, by ticker or by address', async () => {
+  const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  for (const token_in of ['USDC', 'usdc', USDC.toUpperCase().replace('0X', '0x')]) {
+    const { sextant, sent } = solver();
+    const q = await quoteTool(sextant).handler({ chain: 'ethereum', token_in, token_out: 'ETH', amount: '50000' });
+    assert.deepEqual([sent[0].body.tokenIn, sent[0].body.amountIn, q.symbol_in, q.decimals_in], [USDC, '50000000000', 'USDC', 6], token_in);
+  }
+  const { sextant, sent } = solver();
+  await quoteTool(sextant).handler({ chain: 'bsc', token_in: 'BNB', token_out: 'USDT', amount: '2' });
+  assert.deepEqual([sent[0].body.tokenOut, sent[0].body.amountIn], ['0x55d398326f99059ff775485246999027b3197955', '2000000000000000000'], 'BNB Chain USDT by ticker');
+});
+
 test('a ticker off Robinhood Chain asks for an address, and a size needs decimals', async () => {
   const { sextant } = solver();
   await assert.rejects(quoteTool(sextant).handler({ chain: 'ethereum', token_in: 'NVDA', token_out: 'ETH', amount: '1' }), /pass the 0x token address/);

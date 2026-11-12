@@ -1,6 +1,6 @@
 // Local model orchestration. The model can only call the explicitly listed research tools.
 import {handleMcpMessage} from './mcp-rpc.mjs';
-import {SHAPE_BUDGET,shapeForModel,seriesHeavy} from './output-shape.mjs';
+import {SHAPE_BUDGET,shapeForModel,seriesHeavy,zoom} from './output-shape.mjs';
 import {uiStateText} from './ui-state.mjs';
 import {renderPacket} from './handoff.mjs';
 import {selectPlaybook,playbookMessage} from './playbooks.mjs';
@@ -160,6 +160,8 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
   const evidenceVisuals=new Map(),turnEvidence=new Map(),numericReferences=createNumericReferences(),seenLookups=new Set();
   // Model-written visuals may show only figures a tool returned this turn or the person typed.
   const measured=createMeasuredValues();measured.addText(question);guardVisualTools(allowed,measured,{evidence:evidenceStore});
+  // A zoom on a field only the card view had (perp_funding's min) reads that view (2026-11-11).
+  const z=allowed.findIndex(t=>t.name==='zoom_evidence'),zh=allowed[z]?.handler;if(zh&&evidenceStore)allowed[z]={...allowed[z],handler:async a=>{try{return await zh(a)}catch(e){const s=evidenceStore.get(a.evidence_id);try{return {kind:'evidence_zoom',evidence_id:a.evidence_id,tool:s.tool,args:s.args,...zoom(cardEnvelope(s.tool,s.payload),a)}}catch{throw e}}}};
   allowed.push({name:'present_evidence_visual',description:'Render one validated visual suggestion from a research tool result in this turn. Use presentation_hints.evidence_id; omit visual_index to show the first recorded view, or pass one to open another. The original data and assumptions are retained.',inputSchema:{type:'object',properties:{evidence_id:{type:'string',minLength:1,maxLength:100},visual_index:{type:'integer',minimum:0,maximum:99}},required:['evidence_id'],additionalProperties:false},handler:({evidence_id,visual_index=0})=>{const visual=evidenceVisuals.get(evidence_id)?.[visual_index];if(!visual)throw Error('Evidence visual unavailable for this reference');return visual;}});
   allowed.push({name:'inspect_turn_evidence',description:'Read a bounded fragment of an oversized tool result retained in this turn. Use its evidence_id and follow next_offset to continue. Fragments are JSON text, not new observations.',inputSchema:{type:'object',properties:{evidence_id:{type:'string',maxLength:100},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:4000}},required:['evidence_id'],additionalProperties:false},handler:({evidence_id,offset=0,limit=2000})=>{const original=turnEvidence.get(evidence_id);if(original===undefined)throw Error('Evidence reference unavailable in this turn');const characters=Array.from(original),fragment=characters.slice(offset,offset+limit).join(''),end=offset+Array.from(fragment).length;return {evidence_id,offset,fragment,next_offset:end<characters.length?end:null,total_characters:characters.length,note:'Fragment of retained JSON tool result; not a new observation.'};}});
   for(const [i,t] of allowed.entries())if(TOOL_NOTES[t.name])allowed[i]={...t,description:`${t.description} ${TOOL_NOTES[t.name]}`};
