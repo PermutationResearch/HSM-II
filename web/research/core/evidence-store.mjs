@@ -12,7 +12,7 @@ const HANDLE = /^ev_[0-9a-f]{16}$/;
 
 export const evidenceHandle = (tool, args, body) => `ev_${createHash('sha256').update(`${tool}\n${JSON.stringify(args)}\n${body}`).digest('hex').slice(0, 16)}`;
 
-// Chat tool rows by reference (2026-11-10): {name, args, evidence_id} when the store holds that exact result, packed
+// Chat tool rows by reference: {name, args, evidence_id} when the store holds that exact result, packed
 // only if it reads back byte for byte; anything else stays inline (web/research/AGENTS.md).
 export function packToolRow(text, store) {
   if (!store || typeof text !== 'string') return text;

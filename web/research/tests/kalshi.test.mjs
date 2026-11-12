@@ -95,3 +95,14 @@ test('a venue pair compares both books at the same moments and carries both rule
   assert.equal(out.history.length, 1, 'each Kalshi close is paired with the latest Polymarket price within a day before it; older prices are not carried forward');
   await assert.rejects(pair.compare({ polymarket_token_id: 'abc', kalshi_ticker: 'KXFEDDECISION-26DEC-H25' }), /outcome token id/);
 });
+
+// Review, 2026-11-12: the model called compare_prediction_venues first with guessed ids, and the failure gave it no way
+// forward. A pair that cannot be looked up now names the tools that find both ids.
+test('a pair lookup that fails names the tools that find the ids', async () => {
+  const { kalshi } = kalshiFixture();
+  const find = /search_polymarket[\s\S]*search_kalshi[\s\S]*divergence_scan/;
+  const pair = createVenuePair({ kalshi: { ...kalshi, book: async () => { throw new Error('Kalshi has no market KXNOPE'); } }, fetchImpl: async () => json([{ question: 'Q', clobTokenIds: '["123"]', outcomes: '["Yes"]' }]), now: () => NOW,
+    polymarketBook: async () => ({ best_bid: 0.5, best_ask: 0.52, midpoint: 0.51 }), polymarketHistory: async () => ({ rows: [] }) });
+  await assert.rejects(pair.compare({ polymarket_token_id: 'fed-december-cut', kalshi_ticker: 'KXFED' }), find, 'a guessed slug');
+  await assert.rejects(pair.compare({ polymarket_token_id: '123', kalshi_ticker: 'KXNOPE' }), e => /Kalshi has no market KXNOPE/.test(e.message) && find.test(e.message), 'an unknown ticker keeps its own reason too');
+});

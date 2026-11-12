@@ -2,7 +2,7 @@
 // agent or the person paired them. Two venues' contracts on the same question can resolve on different rules, sources
 // or deadlines, so both rule texts travel with the numbers and the gap is a quote difference, not an arbitrage claim.
 // Both prices are dollars per $1 Yes contract; the gap is in percentage points of that dollar.
-const GAMMA = 'https://gamma-api.polymarket.com/markets';
+const GAMMA = 'https://gamma-api.polymarket.com/markets', FIND = ' Find ids with search_polymarket and search_kalshi, or a pair with divergence_scan.';
 import { round } from './lifecycle.mjs';
 const parseList = v => { if (Array.isArray(v)) return v; try { const x = JSON.parse(v); return Array.isArray(x) ? x : []; } catch { return []; } };
 
@@ -18,14 +18,14 @@ export function createVenuePair({ kalshi, polymarketBook, polymarketHistory, fet
   }
 
   async function compare({ polymarket_token_id: token, kalshi_ticker: ticker, days = 90 } = {}) {
-    if (typeof token !== 'string' || !/^[0-9]{1,78}$/.test(token)) throw new Error('polymarket_token_id must be an outcome token id from search_polymarket');
+    if (typeof token !== 'string' || !/^[0-9]{1,78}$/.test(token)) throw new Error(`polymarket_token_id must be a numeric outcome token id.${FIND}`);
     const span = Math.min(Math.max(Number.isInteger(days) ? days : 90, 2), 365);
     const [pmMarket, pmBook, kBook, pmHistory, kHistory] = await Promise.all([
       polymarketMarket(token), polymarketBook({ token_id: token }), kalshi.book({ ticker }),
       // Polymarket's hourly history rejects 3m and 1y; max returns what it keeps (about four weeks), so the pair's history is that long at most.
       polymarketHistory({ token_id: token, interval: span <= 31 ? '1m' : 'max' }).catch(() => null),
       kalshi.history({ ticker, interval: '1d', days: span }).catch(() => null),
-    ]);
+    ]).catch(e => { throw new Error(`${e?.message || e}.${FIND}`); });
     const venue = (name, market, outcome, b, rules, observedAt) => ({ venue: name, market, outcome, bid: b.best_bid ?? null, ask: b.best_ask ?? null, midpoint: b.midpoint ?? null,
       spread: Number.isFinite(b.best_bid) && Number.isFinite(b.best_ask) ? round(b.best_ask - b.best_bid) : null, rules, observed_at: observedAt });
     const pm = venue('Polymarket', pmMarket.question, pmMarket.outcome, pmBook, pmMarket.rules, pmBook.observed_at ?? null);

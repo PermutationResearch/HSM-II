@@ -69,7 +69,7 @@ function degrade(text, refs, allow) {
  * rewritten sentence (or null): once per failing sentence, the first `maxRepairs` only, in parallel. At `deadlineMs`
  * finished repairs are kept and the signal aborts the rest.
  */
-// exempt: sentences kept as written (figures read off a pasted image, 2026-11-11).
+// exempt: sentences kept as written (figures read off a pasted image).
 export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 25_000, maxRepairs = 8, signal = null, exempt = null, now = () => Date.now() }) {
   const started = now(), stats = { sentences: 0, failing: 0, mechanical: 0, repaired: 0, unverified: 0, repair_ms: 0 };
   // A trailing run of bare citations says nothing (2026-11-11): dropped.
