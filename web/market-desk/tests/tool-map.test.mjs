@@ -12,7 +12,7 @@ const SERVER_TOOLS = ['dream_now', 'dream_log', 'policy_report', 'run_policy_rep
   'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'job_status', 'cancel_job',
   'series_label_stats', 'series_score_rule', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'freeze_hypothesis', 'grade_hypothesis', 'list_hypotheses',
   'create_watch', 'list_watches', 'watch_status', 'alert_history', 'stop_watch', 'schedule_run', 'stop_schedule', 'propose_ideas', 'idea_card', 'track_idea', 'decay_check', 'list_ideas', 'close_idea', 'market_pulse',
-  'recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'zoom_evidence', 'handoff_packet', 'packet_job'];
+  'recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'zoom_evidence', 'handoff_packet', 'packet_job', 'present_watch'];
 
 // Tools the MCP shell serves to other clients but the chat model never sees (2026-11-11): the renderer catalog is a
 // CLI and UI reference; in chat the model decides the cut and the engine picks the kind. They have no group.

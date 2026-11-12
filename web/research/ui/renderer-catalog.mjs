@@ -6211,6 +6211,261 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "watch_report",
+   "family": "card",
+   "purpose": "A desk note of items watched side by side: headline score, tiles, then rows with value, change, facts and a marked intraday line.",
+   "renderer": "watchReportCard",
+   "fields": {
+    "required": [
+     "kind",
+     "rows[].series.points",
+     "rows[].series.high",
+     "rows[].series.high.x",
+     "rows[].series.high.y",
+     "rows[].series.low",
+     "rows[].series.low.x",
+     "rows[].series.low.y",
+     "rows[].threshold.y"
+    ],
+    "optional": [
+     "facts",
+     "facts[].figure",
+     "facts[].figure.format",
+     "facts[].figure.source",
+     "facts[].figure.value",
+     "facts[].label",
+     "facts[].text",
+     "footnote",
+     "notes",
+     "notes[].label",
+     "notes[].text",
+     "rows",
+     "rows[].change",
+     "rows[].change.format",
+     "rows[].change.source",
+     "rows[].change.value",
+     "rows[].facts",
+     "rows[].facts[].figure",
+     "rows[].facts[].figure.format",
+     "rows[].facts[].figure.source",
+     "rows[].facts[].figure.value",
+     "rows[].facts[].label",
+     "rows[].label",
+     "rows[].series",
+     "rows[].series.high.raw",
+     "rows[].series.low.raw",
+     "rows[].series.relative",
+     "rows[].status",
+     "rows[].sublabel",
+     "rows[].threshold",
+     "rows[].threshold.label",
+     "rows[].value",
+     "rows[].value.format",
+     "rows[].value.source",
+     "rows[].value.value",
+     "score",
+     "score.detail",
+     "score.format",
+     "score.label",
+     "score.source",
+     "score.value",
+     "subtitle",
+     "tiles",
+     "tiles[].change",
+     "tiles[].change.format",
+     "tiles[].change.source",
+     "tiles[].change.value",
+     "tiles[].label",
+     "tiles[].value",
+     "tiles[].value.format",
+     "tiles[].value.source",
+     "tiles[].value.value",
+     "title"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "watch_report",
+    "title": "Crypto watch",
+    "subtitle": "Hyperliquid perpetuals, hourly closes",
+    "footnote": "Mechanical selections from public data, not recommendations.",
+    "score": {
+     "value": 0.8,
+     "format": "ratio",
+     "source": "harness: hit_rate",
+     "label": "win rate",
+     "detail": "rules that held"
+    },
+    "facts": [
+     {
+      "label": "loss",
+      "text": "ETH never reclaimed its open.",
+      "figure": {
+       "value": 1,
+       "format": "number",
+       "source": "harness: losses"
+      }
+     }
+    ],
+    "notes": [
+     {
+      "label": "Reflection",
+      "text": "A soft Nasdaq tape weighed on the majors."
+     }
+    ],
+    "tiles": [
+     {
+      "label": "Nasdaq",
+      "value": {
+       "value": 25065.88,
+       "format": "number",
+       "source": "get_macro_board: quotes.0.price"
+      },
+      "change": {
+       "value": -0.74,
+       "format": "pct",
+       "source": "get_macro_board: quotes.0.change_pct"
+      }
+     }
+    ],
+    "rows": [
+     {
+      "label": "BTC",
+      "sublabel": "Bitcoin",
+      "status": "hit",
+      "value": {
+       "value": 75491,
+       "format": "usd",
+       "source": "get_hyperliquid_candles: last_close"
+      },
+      "change": {
+       "value": 2.29,
+       "format": "pct",
+       "source": "get_hyperliquid_candles: change_pct"
+      },
+      "facts": [
+       {
+        "label": "Funding",
+        "figure": {
+         "value": -0.03,
+         "format": "pct",
+         "source": "get_funding: current.rate_pct"
+        }
+       }
+      ],
+      "series": {
+       "points": [
+        [
+         1794400200,
+         0
+        ],
+        [
+         1794403800,
+         1.2
+        ],
+        [
+         1794407400,
+         2.9
+        ],
+        [
+         1794411000,
+         -1.4
+        ],
+        [
+         1794414600,
+         0.6
+        ],
+        [
+         1794418200,
+         2.3
+        ]
+       ],
+       "relative": true,
+       "high": {
+        "x": 1794407400,
+        "y": 2.9,
+        "raw": 75940.2
+       },
+       "low": {
+        "x": 1794411000,
+        "y": -1.4,
+        "raw": 72766.8
+       }
+      },
+      "threshold": {
+       "label": "Open",
+       "y": 0
+      }
+     },
+     {
+      "label": "ETH",
+      "sublabel": "Ether",
+      "status": "miss",
+      "value": {
+       "value": 2042,
+       "format": "usd",
+       "source": "get_hyperliquid_candles: last_close"
+      },
+      "change": {
+       "value": -0.39,
+       "format": "pct",
+       "source": "get_hyperliquid_candles: change_pct"
+      },
+      "facts": [],
+      "series": {
+       "points": [
+        [
+         1794400200,
+         0
+        ],
+        [
+         1794403800,
+         -1.8
+        ],
+        [
+         1794407400,
+         -4.6
+        ],
+        [
+         1794411000,
+         0.9
+        ],
+        [
+         1794414600,
+         -2.2
+        ],
+        [
+         1794418200,
+         -0.4
+        ]
+       ],
+       "relative": true,
+       "high": {
+        "x": 1794411000,
+        "y": 0.9,
+        "raw": 2068.45
+       },
+       "low": {
+        "x": 1794407400,
+        "y": -4.6,
+        "raw": 1955.7
+       }
+      },
+      "threshold": null
+     }
+    ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "watch_status",
    "family": "card",
    "purpose": "A watch history: a chart of its samples, how many checks failed and any gaps while the workspace was down.",
