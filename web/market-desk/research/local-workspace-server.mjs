@@ -12,7 +12,6 @@ import {handleMcpMessage} from '../agent-mcp.mjs';
 import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
 import {createMacroBoard} from '../../research/sources/macro-board/macro-board.mjs';
 import {validateScenario} from '../../research/core/scenario-builder.mjs';
-import {createDraftScenarioTool} from './draft-scenario-tool.mjs';
 
 import {codexStreamingModelCall,claudeStreamingModelCall} from '../../research/core/streaming-models.mjs';
 import {createHtmlRenderTool} from '../../research/core/html-render.mjs';
@@ -75,7 +74,6 @@ const withProviders=page=>{page=withApiProviders(page);if(!secondCodex())return 
 const toolTimings=[],chatMemory=createChatMemory({home,modelCall:(input,options={})=>providers.forTurn(process.env.RESEARCH_MEMORY_PROVIDER||process.env.RESEARCH_LOOP_PROVIDER||'codex').call(input,{effort:'low',signal:options.signal}),reopenRun:id=>venueCompare.reopen(id),evidence:desk.evidence}),activeChats=new Set();
 tools.push({name:'research_tool_latency',description:'Show measured research-tool latency in this workspace process, and each data source\'s p95, deadline and skip state; optionally compare to a user-provided threshold in milliseconds.',inputSchema:{type:'object',properties:{threshold_ms:{type:'number',exclusiveMinimum:0}},additionalProperties:false},handler:input=>({...summarizeToolLatency(toolTimings,input.threshold_ms),sources:sourceCalls.stats()})});
 tools.push(createHtmlRenderTool(),createVisualTool(),createWatchTool(),createPdfReportTool());
-tools.push(createDraftScenarioTool());
 const viewScript=readFileSync(new URL('../../research/ui/local-workspace-views.js',import.meta.url));const obelFont=readFileSync(new URL('../../research/ui/fonts/ObelMono-VF.woff2',import.meta.url));
 const chatScript=readFileSync(new URL('../../research/ui/chat-workspace.js',import.meta.url));
 const registryScript=readFileSync(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url));

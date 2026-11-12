@@ -43,9 +43,6 @@ assert.equal(macroEvents.find(e=>e.type==='macro')?.data.quotes[0].price,12,'age
 const poolEvents=[];let poolCalls=0;
 await runAgentTurn({question:'Read a Meteora pool',tools:[{name:'get_meteora_dlmm_pool',description:'Pool',inputSchema:{type:'object',properties:{}},handler:async()=>({kind:'meteora_pool',source:'fixture',pool:{address:'pool'}})}],emit:event=>poolEvents.push(event),modelCall:async()=>++poolCalls===1?{content:'',tool_calls:[{function:{name:'get_meteora_dlmm_pool',arguments:{}}}]}:{content:'Here is the pool.'}});
 assert.equal(poolEvents.find(e=>e.type==='evidence')?.data.pool.address,'pool','agent may call and show the Meteora research tool');
-const scenarioEvents=[];let scenarioCalls=0;
-await runAgentTurn({question:'Plan two outcomes',tools:[{name:'draft_scenario',description:'Draft',inputSchema:{type:'object',properties:{}},handler:async()=>({scenario:{name:'Jobs',budget:50,branches:[]}})}],history:[],emit:event=>scenarioEvents.push(event),modelCall:async()=>++scenarioCalls===1?{role:'assistant',content:'',tool_calls:[{function:{name:'draft_scenario',arguments:{}}}]}:{role:'assistant',content:'Here is the hypothetical plan.'}});
-assert.equal(scenarioEvents.find(e=>e.type==='scenario')?.data.name,'Jobs','agent renders a scenario from tool output in the conversation');
 const visualEvents=[];let visualCalls=0;
 await runAgentTurn({question:'Draw a conceptual comparison',tools:[createHtmlRenderTool()],history:[],emit:event=>visualEvents.push(event),modelCall:async()=>++visualCalls===1?{role:'assistant',content:'',tool_calls:[{function:{name:'html_render',arguments:{title:'Comparison',html:'<svg aria-label="Example"></svg>'}}}]}:{role:'assistant',content:'Here is the illustration.'}});
 assert.equal(visualEvents.find(e=>e.type==='html_render')?.data.title,'Comparison','visual tool reaches the chat as an inline render');

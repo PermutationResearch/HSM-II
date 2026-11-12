@@ -6,7 +6,6 @@ order: 7
 groups:
   - prediction
   - markets
-  - present
 patterns:
   - /\bscenario\b/i
   - /\bwhat if\b/i
@@ -29,7 +28,7 @@ step:
 
 ## Steps
 1. Read the relevant prediction markets (search_polymarket) and the macro board (get_macro_board), once each.
-2. Call draft_scenario. When positions are asked for, give every branch a side, allocation, leverage, target, stop and a one-line rationale with its condition and invalidation.
+2. Write the branches in the answer, one per outcome with its market odds by reference. When positions are asked for, give every branch a side, allocation within the budget, leverage, target, stop and a one-line rationale with its condition and invalidation.
 
 ## Evaluation
 - A figure ships only when a tool result in this run returned it; cite it by reference, and say "single source" when no second read confirms it.
@@ -37,7 +36,7 @@ step:
 - Before presenting a stance, state what would invalidate it; if nothing could, it is not a stance.
 
 ## Answer
-1. Summarise the plan in two or three sentences; the card shows the branches. Say it is hypothetical and places no orders.
+1. Open with the plan in two or three sentences, then the branches as a short list. Say it is hypothetical and places no orders.
 
 ## Completion
 Before answering, check the draft against each line; if one fails, go back to the step that fixes it, never forward to the person.

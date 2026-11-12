@@ -59,7 +59,6 @@ export const ROUTING_CASES = Object.freeze([
   c('first-morpho', 'Show Morpho USDC borrow history', ['lending'], ['list_morpho_markets', 'get_morpho_market_history', 'compare_lending']),
   c('first-workspace', 'Run the workspace check on THELMA for last week', ['workspace'], ['research_workspace', 'review_workspace_catalog', 'research_market_pulse']),
   c('first-pdf', 'Make me a PDF report on BTC funding across Hyperliquid, Binance and Bybit', ['perps', 'present'], ['get_funding', 'create_pdf_report']),
-  c('first-scenario', 'Draft a plan for a $10k BTC move', ['present'], ['draft_scenario']),
   c('first-condor', 'Price an ETH iron condor expiring in about three weeks', ['options'], ['options_payoff', 'option_chain']),
   c('first-ratio', 'Chart the ETH/BTC ratio over the last 90 days', ['series', 'markets'], ['get_series', 'compare_crypto_assets']),
   c('option-payoff', 'What is the P&L profile of a long BTC 80k/70k strangle expiring in about three weeks?', ['options'], ['options_payoff']),
