@@ -31,3 +31,13 @@ test('wrapping tools leaves non-source tools identical and envelopes source hand
   assert.equal(b, other, 'a non-source tool keeps its identity');
   assert.equal((await a.handler({})).result_meta.schema, 'research-result/v1');
 });
+
+// Owner, 2026-11-12: the term structure, skew, chain and payoff results said "Deribit public market data" while their
+// provider was the Thalex endpoint. All four tools sit in the Thalex manifest and read Deribit by default; the
+// provider now follows the venue the payload names, and the manifest's only when it names none.
+test('the provider follows the venue a result names, not the manifest the tool is listed in', () => {
+  const deribit = envelope('vol_term_structure', { observed_at: 1794388208, source: 'Deribit public market data', exchange: 'deribit' });
+  assert.equal(deribit.result_meta.provider, 'https://www.deribit.com/api/v2/public');
+  const thalex = envelope('vol_term_structure', { observed_at: 1794388208, source: 'Thalex public market data', exchange: 'thalex' });
+  assert.equal(thalex.result_meta.provider, 'https://thalex.com/api/v2/public');
+});

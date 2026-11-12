@@ -92,3 +92,11 @@ test('a payoff leg carries its quote and open interest, and the mark is named as
 });
 
 function round(v) { return Math.round(v * 1e4) / 1e4; }
+
+// Owner, 2026-11-12: a Deribit term structure's realized vol is computed on the Thalex index (the Deribit reader has no
+// index history), which only the note said. The result names it beside the figures.
+test('a term structure names the index its realized vol is computed on', async () => {
+  const d = await tools().vol_term_structure({});
+  assert.equal(d.exchange, 'deribit');
+  assert.match(d.realized_vol_source ?? '', /^Thalex BTCUSD index/);
+});

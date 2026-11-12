@@ -222,7 +222,7 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
     const rows = points.map((p, i) => { const prev = points[i - 1]; const fw = prev && p.atm_iv && prev.atm_iv ? (p.atm_iv ** 2 * p.T - prev.atm_iv ** 2 * prev.T) / (p.T - prev.T) : null; const fv = fw !== null && fw > 0 ? Math.sqrt(fw) : null; return { expiry: p.expiry, days: p.days, atm_iv: round(p.atm_iv, 4), forward_vol: round(fv, 4), atm_iv_pct: pct(p.atm_iv), forward_vol_pct: pct(fv), forward: round(p.forward, 2) }; });
     let rv7 = null, rv30 = null;
     try { const hist = await thalex.indexHistory(ul, '1h', t - 31 * 86400, t); const r = hist?.index || []; rv7 = realizedVol(r, 7); rv30 = realizedVol(r, 30); } catch {}
-    return head('vol_term_structure', ul, { index: round(chain[0].index, 2), rows, realized_vol_7d: round(rv7, 4), realized_vol_30d: round(rv30, 4), realized_vol_7d_pct: pct(rv7), realized_vol_30d_pct: pct(rv30), presentation_hints: shown('volatility term structure card with forward vol and realized vol'),
+    return head('vol_term_structure', ul, { index: round(chain[0].index, 2), rows, realized_vol_7d: round(rv7, 4), realized_vol_30d: round(rv30, 4), realized_vol_7d_pct: pct(rv7), realized_vol_30d_pct: pct(rv30), realized_vol_source: `Thalex ${coin(ul)}USD index, hourly closes`, presentation_hints: shown('volatility term structure card with forward vol and realized vol'),
       note: 'ATM IV per listed expiry, interpolated at the forward. Forward vol is the volatility implied between consecutive expiries from total variance; an empty value means total variance fell, which a calendar arbitrage would exploit. Realized vol is close-to-close on hourly index closes (Thalex index).' }, venue);
   };
 

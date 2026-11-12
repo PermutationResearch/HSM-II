@@ -6,6 +6,9 @@ import { SOURCE_MANIFESTS } from '../../research/sources/index.mjs';
 
 export const RESULT_SCHEMA = 'research-result/v1';
 const byTool = new Map(SOURCE_MANIFESTS.flatMap(manifest => manifest.tools.map(tool => [tool.name, manifest])));
+// A tool listed under one source can read another venue (the options tools sit under Thalex and read Deribit by
+// default): the provider follows the venue the payload names, else the manifest's.
+const byId = new Map(SOURCE_MANIFESTS.map(manifest => [manifest.id, manifest]));
 
 export const sourceManifest = tool => byTool.get(tool) ?? null;
 
@@ -17,7 +20,7 @@ export function envelope(tool, payload) {
     ...payload,
     result_meta: {
       schema: RESULT_SCHEMA,
-      provider: manifest.provider,
+      provider: (typeof payload.exchange === 'string' && byId.get(payload.exchange)?.provider) || manifest.provider,
       source: typeof payload.source === 'string' ? payload.source : manifest.title,
       as_of: Number.isFinite(observed) ? new Date(observed * 1000).toISOString() : null,
       coverage: payload.coverage ?? null,
