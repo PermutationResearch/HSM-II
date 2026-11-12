@@ -11,7 +11,7 @@ const STORE = {
   ev_0000000000000003: { tool: 'option_chain', payload: { rows: [{ strike: 99 }] } },
 };
 const read = id => { if (!STORE[id]) throw new Error(`No evidence ${id}`); return STORE[id]; };
-const ref = (n, path, format) => ({ evidence_id: `ev_000000000000000${n}`, path, ...(format ? { format } : {}) });
+const ref = (n, path, format) => `ev_000000000000000${n}:${path}${format ? `|${format}` : ''}`;
 
 test('every figure, tile and row is read from its stored result, with the field it came from', () => {
   const r = resolveWatch({ title: 'Crypto watch', score: { label: 'win rate', value: ref(1, 'change_pct', 'pct') }, tiles: [{ label: 'Nasdaq', value: ref(2, 'quotes.0.price'), change: ref(2, 'quotes.0.change_pct', 'pct') }],
@@ -41,4 +41,9 @@ test('the tool reads the evidence store it is given and returns the card to draw
   assert.equal(tool.name, 'present_watch');
   const card = await tool.handler({ title: 'Watch', rows: [{ label: 'BTC', value: ref(1, 'last_close', 'usd') }] });
   assert.equal(card.rows[0].value.value, 102);
+});
+
+test('a reference that is not ev_<id>:<path>|<format> is refused with the expected shape', () => {
+  assert.throws(() => resolveWatch({ title: 'Watch', rows: [{ label: 'BTC', value: 'ev_0000000000000001 last_close' }] }, read), /is not a reference like ev_0123456789abcdef:rows\.3\.close\|usd/);
+  assert.throws(() => resolveWatch({ title: 'Watch', rows: [{ label: 'BTC', value: 'ev_0000000000000001:last_close|euros' }] }, read), /is not a reference/);
 });

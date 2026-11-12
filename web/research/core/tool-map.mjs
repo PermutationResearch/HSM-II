@@ -91,9 +91,9 @@ const AUTHORED = Object.freeze([
     not: 'Hyperliquid perpetual candles (markets)', key: ['research_pinechart_shadow', 'replay_pinechart_maker', 'research_ironflow_series'], gate: 'replays are modeled, not fills', returns: 'shadow books, replays, series',
     tools: ['list_pinechart_maker_recordings', 'inspect_pinechart_maker_recording', 'replay_pinechart_maker', 'save_pinechart_maker_experiment', 'list_pinechart_maker_experiments', 'get_pinechart_maker_experiment', 'replay_pinechart_maker_experiment', 'compare_pinechart_maker_experiments', 'get_pinechart_shadow_book', 'research_pinechart_shadow_history', 'research_pinechart_shadow', 'review_shadow_rules', 'save_shadow_forest_rule', 'list_ironflow_datasets', 'research_ironflow_series'] },
   { id: 'present', title: 'Cards, visuals and scenarios',
-    ask: 'saving or editing a research card or dashboard, a chart of tool results, a watch report, a PDF report, a hypothetical scenario',
+    ask: 'saving or editing a research card or dashboard, a chart of tool results, a PDF report, a hypothetical scenario',
     not: 'reading data (load the data group too)', key: ['create_card', 'update_card', 'visualize_data'], gate: 'visuals show only figures a tool returned', returns: 'cards, visuals, reports',
-    tools: ['create_card', 'update_card', 'list_cards', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'visualize_data', 'present_watch', 'html_render', 'create_pdf_report', 'draft_scenario', 'present_evidence_visual'] },
+    tools: ['create_card', 'update_card', 'list_cards', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'visualize_data', 'html_render', 'create_pdf_report', 'draft_scenario', 'present_evidence_visual'] },
 ]);
 
 const fromSources = id => SOURCE_MANIFESTS.flatMap(m => m.tools.filter(t => t.group === id).map(t => t.name));
@@ -102,7 +102,7 @@ import { SOURCE_MANIFESTS } from '../sources/index.mjs';
 export const GROUPS = Object.freeze(AUTHORED.map(g => Object.freeze({ ...g, tools: [...new Set([...g.tools, ...fromSources(g.id)])] })));
 
 /** Always loaded: conversation memory, evidence paging and the loader itself. */
-export const CORE_TOOLS = Object.freeze(['research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'inspect_turn_evidence', 'research_tool_latency', 'load_tools', 'zoom_evidence', 'start_async_task', 'check_async_task', 'update_async_task', 'cancel_async_task', 'list_async_tasks']);
+export const CORE_TOOLS = Object.freeze(['present_watch', 'research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'inspect_turn_evidence', 'research_tool_latency', 'load_tools', 'zoom_evidence', 'start_async_task', 'check_async_task', 'update_async_task', 'cancel_async_task', 'list_async_tasks']);
 export const MAX_GROUPS_PER_LOAD = 2;
 /** The map's size budget: 300 characters plus 400 per group (tests and the policy loop both hold it). */
 export const mapBudget = () => 300 + 400 * GROUPS.length;
