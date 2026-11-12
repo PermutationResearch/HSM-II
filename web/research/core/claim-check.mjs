@@ -11,7 +11,7 @@ export const REPAIR_PROMPT = 'Rewrite one sentence of a research answer so every
 
 // Lines stay lines; a sentence ends at . ! or ? then a space and a capital, backtick, bold or link (not after a
 // list number, vs., e.g. or an initial). A removal never leaves an odd **.
-const SENTENCE_END = /(?<!^\s*\d+\.|\b(?:vs|e\.g|i\.e|etc|Inc|St|U\.S|[A-Z])\.)(?<=[.!?])(\s+)(?=[A-Z`*[(])/;
+const SENTENCE_END = /(?<!^\s*(?:\*\*)?\d+\.|\b(?:vs|e\.g|i\.e|etc|Inc|St|U\.S|[A-Z])\.)(?<=[.!?])(\s+)(?=[A-Z`*[(])/;
 const segmentsOf = text => text.split(/(\n+)/).flatMap(part => /^\n+$/.test(part) ? [part] : part.split(SENTENCE_END));
 const isGap = s => !s || /^\s+$/.test(s);
 
@@ -57,7 +57,7 @@ function degrade(text, refs, allow) {
  * rewritten sentence (or null): once per failing sentence, the first `maxRepairs` only, in parallel. At `deadlineMs`
  * finished repairs are kept and the signal aborts the rest.
  */
-export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 12_000, maxRepairs = 8, signal = null, now = () => Date.now() }) {
+export async function checkClaims(draft, { refs, allow = [], repair = null, deadlineMs = 25_000, maxRepairs = 8, signal = null, now = () => Date.now() }) {
   const started = now(), stats = { sentences: 0, failing: 0, mechanical: 0, repaired: 0, unverified: 0, repair_ms: 0 };
   // A trailing run of bare citations says nothing (2026-11-11): dropped.
   draft = String(draft).replace(/([.!?])\s+(?:\{\{value:[a-z]+\}\}[\s,]*(?:and|or|vs\.?)?\s*)+\.?\s*$/, '$1');

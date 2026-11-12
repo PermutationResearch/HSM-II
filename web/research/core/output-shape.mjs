@@ -64,8 +64,7 @@ export function zoom(value, { path = '', offset = 0, limit = 20, budget = 12000 
   return { path, type: typeof here, value: here };
 }
 
-/** Point rows the engine draws: counts and endpoints, never the rows, even under budget (2026-11-11). Points are
- * numbers, pairs or timed rows; named rows (strikes) stay whole. */
+// Rows the engine draws (numbers, pairs, timed rows) are digested even under budget; named rows stay whole (2026-11-11).
 const point = r => typeof r === 'number' || Array.isArray(r) || Object.keys(r || {}).some(k => /^(time|t|ts|date)$/.test(k));
 export const seriesHeavy = (value, depth = 0) => {
   if (depth > 2 || value === null || typeof value !== 'object') return false;

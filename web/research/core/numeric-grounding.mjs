@@ -60,18 +60,18 @@ const YEAR = String.raw`(?:19|20)\d{2}`;
 const NOT_A_FIGURE = [
   /\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g, // ISO dates and timestamps
   /\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?\b/gi, // clock times
-  new RegExp(String.raw`\b(?:0?[1-9]|1[0-2])\/${DAY}\/(?:\d{4}|\d{2})\b`, 'g'), // 11/07/2026
+  new RegExp(String.raw`\b(?:0?[1-9]|1[0-2])(?:\/${DAY}\/(?:\d{4}|\d{2})|-${DAY}(?![.,]\d|\s*%))\b`, 'g'), // 11/07/2026, 11-27
   new RegExp(String.raw`\b${DAY}\/(?:0?[1-9]|1[0-2])\/(?:\d{4}|\d{2})\b`, 'g'), // 07/11/2026
   new RegExp(String.raw`\b${MONTH}\.?\s+${DAY}\b(?![.,]\d|\s*%)(?:,?\s+${YEAR})?`, 'gi'), // Nov 7, 2026
   new RegExp(String.raw`\b${DAY}\s+${MONTH}\b\.?(?:\s+${YEAR})?`, 'gi'), // 7 Nov 2026
   new RegExp(String.raw`\b${MONTH}\.?\s+${YEAR}\b`, 'gi'), // Nov 2026
   new RegExp(String.raw`\b(?:FY\s?|Q[1-4]\s+|year\s+|in\s+|since\s+|during\s+|until\s+|before\s+|by\s+|after\s+|for\s+|of\s+|the\s+)${YEAR}\b(?![.,]\d|\s*%)`, 'gi'), // a year in context
   /\bQ[1-4]\b/gi,
-  /\b24-hour\b/gi,
+  /\b24(?:-hour|h)\b/gi,
 ];
 // Names whose digits are part of the name, not a figure.
-const NAMES = /\b(?:S&P\s?500|[Vv]\d{1,2}(?:\.\d+)?|[A-Za-z][\w.]*(?:-[\w.]+)*-\d{1,2}[A-Z]{3}\d{2,4}\b(?:-[\w.]+)*|ERC-?\d+|GPT-\d+(?:\.\d+)?|10-[KQ]|8-K|Layer\s?[123]|Web[23]|L[123]|H100|A100|x402|1INCH|HIP-4|BTC_USDC_PERP|m15|1m|5m|15m|1h|4h|1d|1w)\b/gi;
-const LIST_MARKER = /^\s*\d+[.)]\s/gm;
+const NAMES = /\b(?:S&P\s?500|[Vv]\d{1,2}(?:\.\d+)?|[A-Za-z][\w.]*(?:-[\w.]+)*-\d{1,2}[A-Z]{3}\d{2,4}\b(?:-[\w.]+)*|ERC-?\d+|GPT-\d+(?:\.\d+)?|10-[KQ]|8-K|Layer\s?[123]|Web[23]|L[123]|H100|A100|x402|1INCH|HIP-4|Black-76|(?:10|25)-?d(?:elta)?|BTC_USDC_PERP|m15|1m|5m|15m|1h|4h|1d|1w)\b/gi;
+const LIST_MARKER = /^\s*(?:\*\*)?\d+[.)](?:\s|$)/gm;
 const URL = /\bhttps?:\/\/\S+/gi;
 
 const stripReferences = text => text.replace(/\{\{value:[a-z]+\}\}/g, ' ');

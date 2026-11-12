@@ -186,3 +186,19 @@ test('a trace keeps each removed sentence and the figures that failed, so a part
     assert.deepEqual(traces.get(t.id).dropped, stats.dropped);
   } finally { traces.close?.(); rmSync(home, { recursive: true, force: true }); }
 });
+
+// Live Claude chat, 2026-11-11: every one of these sentences was removed, though none states a figure the tools lack. A
+// bold list number, 24h, the 25-delta label, a month-day expiry and the Black-76 model are names, not claims. A window
+// ("7-day") or a duration ("took 45 days") still counts: the repair rewrites it.
+test('24h, bold list numbers, 25d, month-day expiries and model names are not figures; a stated duration is', async () => {
+  const { refs, tok } = turn(); let calls = 0;
+  const v = tok('polymarket.events[0].volume_24h');
+  for (const line of ['**3. The book is too thin to arbitrage the discount away.** Volume was ' + v + '.', 'Price is down in 24h, and the low is ' + v + '.',
+    'At this tenor 25d put IV sits above calls.', 'Greeks are Black-76 on the expiry forward.', 'Say the word and I will pull open interest for the 11-27 expiry.']) {
+    const { text } = await checkClaims(line, { refs, repair: async () => { calls++; return null; } });
+    assert.doesNotMatch(text, PARTIAL_ANSWER, line);
+  }
+  assert.equal(calls, 0, 'nothing needed a repair');
+  const { text } = await checkClaims('It took 45 days to recover.', { refs, repair: async () => null });
+  assert.match(text, PARTIAL_ANSWER, 'an invented duration is still caught');
+});
