@@ -167,9 +167,19 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
   const chainFor = (exchange, ul, wanted) => (venueOf(exchange) === 'thalex' ? chainOf(ul, wanted) : deribitChain(ul));
   const head = (kind, underlying, extra, exchange = 'thalex') => ({ kind, source: SOURCES[venueOf(exchange)], exchange: venueOf(exchange), underlying: coin(underlying), observed_at: Math.floor(nowSec()), ...extra });
 
-  const payoff = async ({ underlying = 'BTC', legs = [], exchange } = {}) => {
+  const payoff = async ({ underlying = 'BTC', legs = [], strategy, side = 'long', strike = 'atm', width_pct = 5, expiry, days, exchange } = {}) => {
     const ul = underlyingOf(underlying), venue = venueOf(exchange);
-    if (!Array.isArray(legs) || !legs.length || legs.length > 6) throw new Error('legs: one to six option legs');
+    if (!Array.isArray(legs) || legs.length > 6) throw new Error('legs: at most six option legs');
+    if (!legs.length) {
+      if (!strategy) throw new Error('Provide legs, or a strategy (straddle, strangle, call or put) with strike "atm" and days/expiry.');
+      if (!['straddle', 'strangle', 'call', 'put'].includes(strategy)) throw new Error('strategy: straddle, strangle, call or put');
+      const chain = await chainFor(venue, ul, []), e = pickExpiry(chain, { expiry, days }, 30), atm = e.forward, k = strike === 'atm' || strike == null ? atm : Number(strike);
+      if (!Number.isFinite(k) || k <= 0) throw new Error('strike must be a positive number or "atm"');
+      const leg = (type, at) => ({ type, side, strike: round(at, 2), expiry: e.expiry, quantity: 1 });
+      if (strategy === 'straddle') legs = [leg('call', k), leg('put', k)];
+      else if (strategy === 'strangle') legs = [leg('call', atm * (1 + width_pct / 100)), leg('put', atm * (1 - width_pct / 100))];
+      else legs = [leg(strategy, k)];
+    }
     const list = venue === 'thalex' ? await thalex.instruments() : [];
     const wanted = legs.filter(l => Number.isFinite(l.strike) && l.expiry).map(l => list.find(i => i.underlying === ul && i.type === 'option' && i.expiry_date === l.expiry && i.strike_price === l.strike && i.option_type === l.type)?.instrument_name).filter(Boolean);
     const chain = await chainFor(venue, ul, wanted), resolved = legs.map(l => resolveLeg(chain, l)), spot = chain[0].index;
@@ -302,7 +312,7 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
     strike: { description: 'Strike in USD or "atm"; the nearest listed strike is used', anyOf: [{ type: 'number', minimum: 0 }, { type: 'string', enum: ['atm'] }] }, expiry: EXPIRY, days: DAYS, quantity: { type: 'number', minimum: 0.01, maximum: 1000 } } };
   const read = { readOnlyHint: true, openWorldHint: true };
   return [
-    { name: 'options_payoff', description: 'Payoff and P&L of a BTC or ETH options position on Deribit or Thalex (one to six call or put legs: straddle, strangle, spread, risk reversal, butterfly): P&L at the first expiry and now, break-evens, max profit and loss, probability of profit and the combined greeks, from live marks and IVs. Use it to price a single option too ("price a 95000 call"): one leg gives its mark, greeks and payoff.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, legs: { type: 'array', minItems: 1, maxItems: 6, items: legSchema } }, ['legs']), annotations: read, handler: payoff },
+    { name: 'options_payoff', description: 'Payoff and P&L of a BTC or ETH options position on Deribit or Thalex (one to six call or put legs: straddle, strangle, spread, risk reversal, butterfly): P&L at the first expiry and now, break-evens, max profit and loss, probability of profit and the combined greeks, from live marks and IVs. Use it to price a single option too ("price a 95000 call"): one leg gives its mark, greeks and payoff. A strategy shorthand (straddle/strangle/call/put with strike "atm" and days) avoids building legs.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, strategy: { type: 'string', enum: ['straddle', 'strangle', 'call', 'put'], description: 'Position shorthand when you do not supply legs: straddle (ATM call and put), strangle (call and put around the forward), or one call/put. Use it for "ETH at-the-money straddle in two weeks".' }, side: { type: 'string', enum: ['long', 'short'], description: 'Side for a strategy shorthand (default long)' }, strike: { description: 'Strike for a strategy shorthand, or "atm" (default)', anyOf: [{ type: 'number', minimum: 0 }, { type: 'string', enum: ['atm'] }] }, width_pct: { type: 'number', minimum: 0.1, maximum: 50, description: 'Strangle wing width from the forward, percent (default 5)' }, expiry: EXPIRY, days: DAYS, legs: { type: 'array', minItems: 1, maxItems: 6, items: legSchema } }, []), annotations: read, handler: payoff },
     { name: 'option_chain', description: 'One expiry of the BTC or ETH options chain on Deribit or Thalex: marks, IVs and greeks per strike for calls and puts, the volatility smile, the forward and the ATM IV. month_end_expiries names each month\'s last listed expiry, which is what "end of month" means. To price an option or a position, use options_payoff.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, expiry: EXPIRY, days: DAYS }), annotations: read, handler: chainTool },
     { name: 'vol_skew', description: 'BTC or ETH options volatility skew on Deribit or Thalex: the 25-delta (or another delta) call and put IVs, risk reversal and butterfly at fixed tenors (7 to 180 days) and per listed expiry.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, delta: { type: 'number', minimum: 5, maximum: 45 } }), annotations: read, handler: skew },
     { name: 'vol_term_structure', description: 'BTC or ETH implied volatility term structure on Deribit or Thalex: ATM IV for each listed expiry, the forward volatility between expiries, and 7-day and 30-day realized volatility for comparison.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE }), annotations: read, handler: term },

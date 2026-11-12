@@ -90,3 +90,20 @@ test('expiry month_end resolves to the first listed month\'s last expiry, for th
   assert.equal((await tools().option_chain({ expiry: 'month_end' })).expiry, EXPIRY, 'the chain');
   assert.equal((await tools().options_payoff({ legs: [{ type: 'call', strike: 'atm', expiry: 'month_end' }] })).first_expiry, EXPIRY, 'a payoff leg');
 });
+
+test('a strategy shorthand builds an at-the-money straddle or strangle without legs', async () => {
+  const r = await tools().options_payoff({ underlying: 'BTC', strategy: 'straddle', days: 14, side: 'long' });
+  assert.equal(r.kind, 'options_payoff');
+  assert.deepEqual(r.legs.map(l => l.type).sort(), ['call', 'put']);
+  assert.equal(r.legs[0].strike, r.legs[1].strike, 'both legs share the forward strike');
+  assert.equal(r.legs[0].expiry, r.legs[1].expiry);
+  assert.ok(r.legs.every(l => l.side === 'long'));
+
+  const strangle = await tools().options_payoff({ underlying: 'BTC', strategy: 'strangle', days: 14, width_pct: 5 });
+  assert.equal(strangle.legs.length, 2);
+  assert.ok(strangle.legs.find(l => l.type === 'call').strike > strangle.legs.find(l => l.type === 'put').strike, 'the call sits above the put');
+});
+
+test('a payoff without legs or strategy says what is missing', async () => {
+  await assert.rejects(tools().options_payoff({ underlying: 'BTC' }), /Provide legs, or a strategy/);
+});
