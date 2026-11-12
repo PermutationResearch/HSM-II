@@ -80,7 +80,7 @@ export function quoteRow(body, { chain_id, token_in, token_out, amount_in, decim
   const cert = body?.certificate && typeof body.certificate === 'object' ? body.certificate : null;
   const legs = Array.isArray(body?.route) ? body.route.slice(0, 12).map(leg => ({ share_bps: numOrNull(leg?.shareBps), amount_in: intOrNull(leg?.amountIn), amount_out: intOrNull(leg?.amountOut),
     hops: Array.isArray(leg?.hops) ? leg.hops.slice(0, 6).map(hopOf) : [] })) : [];
-  const units = v => fromUnits(v, decimals_out);
+  const units = v => fromUnits(v, decimals_out), n = v => (v === null ? null : Number(v));
   return { kind: 'swap_quote', source: 'Sextant (local solver)', experimental: true, chain_id, chain: CHAIN_NAMES[chain_id] || String(chain_id),
     token_in, token_out, symbol_in, symbol_out, decimals_in: Number.isInteger(decimals_in) ? decimals_in : null, decimals_out: Number.isInteger(decimals_out) ? decimals_out : null,
     amount_in, amount_in_units: fromUnits(amount_in, decimals_in),
@@ -88,6 +88,9 @@ export function quoteRow(body, { chain_id, token_in, token_out, amount_in, decim
     amount_out_gross: intOrNull(body?.amountOutGross), min_amount_out: intOrNull(body?.minAmountOutNet), min_amount_out_units: units(intOrNull(body?.minAmountOutNet)),
     mid_amount_out: intOrNull(body?.midAmountOut), mid_amount_out_units: units(intOrNull(body?.midAmountOut)),
     effective_price: effectivePrice(amount_in, amount_out, decimals_in, decimals_out),
+    // Number twins of the exact strings, so an answer can cite them: strings get no reference token (2026-11-11).
+    amount_in_tokens: n(fromUnits(amount_in, decimals_in)), amount_out_tokens: n(units(amount_out)), min_amount_out_tokens: n(units(intOrNull(body?.minAmountOutNet))),
+    mid_amount_out_tokens: n(units(intOrNull(body?.midAmountOut))), effective_price_value: n(effectivePrice(amount_in, amount_out, decimals_in, decimals_out)),
     price_impact_bps: numOrNull(body?.priceImpactBps), slippage_bps: numOrNull(body?.slippageBps), fee_bps: numOrNull(body?.feeBps),
     liquidity_source: body?.liquiditySource ?? null, legs,
     certificate: cert ? { status: cert.status ?? null, gap_bps: numOrNull(cert.gapBps), gap_units: units(intOrNull(cert.gapWei)), bound_units: units(intOrNull(cert.boundWei)), scope: cert.scope ?? null, mode: cert.mode ?? null } : null,

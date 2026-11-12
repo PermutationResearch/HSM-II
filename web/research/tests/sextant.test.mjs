@@ -89,3 +89,16 @@ test('a labelled source tool is permitted and labelled from its manifest alone',
   assert.equal(ran, 1, 'the agent ran the tool');
   assert.ok(events.some(e => e.type === 'step' && e.text === label), 'the work log shows the manifest label');
 });
+
+// Live Claude chat, 2026-11-11: the answer said "you receive the quoted ETH output amount (amount_out_units)" with no
+// number. Whole-token amounts were decimal strings, which get no reference token, and the model may not type digits.
+// Number twins sit beside the exact strings the card reads.
+test('whole-token amounts and the price also come as numbers, so the answer can cite them', async () => {
+  const { createNumericReferences } = await import('../core/grounded-numbers.mjs');
+  const { sextant } = solver();
+  const q = await quoteTool(sextant).handler({ token_in: 'NVDA', token_out: 'ETH', amount: '250' });
+  assert.deepEqual([q.amount_in_tokens, q.amount_out_tokens, q.min_amount_out_tokens, q.mid_amount_out_tokens, q.effective_price_value], [250, 12.3456789, 12.28395, 12.396, 0.049382]);
+  assert.equal(q.amount_out_units, '12.3456789', 'the exact string stays for the card');
+  const shown = createNumericReferences().add('get_swap_quote', q);
+  assert.ok(shown.some(r => r.path === 'amount_out_tokens' && r.value === 12.3456789), 'the output amount gets a token the model is shown');
+});
