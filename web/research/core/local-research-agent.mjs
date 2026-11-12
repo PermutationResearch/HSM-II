@@ -150,7 +150,7 @@ const NOTES=[
 ["Use research_memory_zoom to inspect the original messages referenced by id+n.","research_memory_zoom"],
 ["Save a comparison only when the user asks to compare or test.","run_research_comparison"]];
 export const TOOL_NOTES=Object.freeze(NOTES.reduce((by,[text,tools])=>{for(const t of tools.split(' '))by[t]=by[t]?`${by[t]} ${text}`:text;return by},{}));
-export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={},question,authorizationQuestion=question,routingQuestion=question,history=[],memoryContext,memoryLog=[],tools,modelCall,emit,onTool=()=>{},onContextManifest=()=>{},signal,toolMap=true,evidenceStore=null,shown=null,threadId=null,uiState=null,handoff=null,turnNotes='',images=[]}) {
+export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={},question,authorizationQuestion=question,routingQuestion=question,history=[],memoryContext,memoryLog=[],tools,modelCall,emit,onTool=()=>{},onContextManifest=()=>{},signal,toolMap=true,repair=true,evidenceStore=null,shown=null,threadId=null,uiState=null,handoff=null,turnNotes='',images=[]}) {
   const saveRequested=/\b(?:save|freeze|add|keep|track|watch|monitor)\b[\s\S]{0,100}\b(?:signal|rule|lookback|candidate|strategy|catalog(?:ue)?|market|outcome|watch)\b/i.test(authorizationQuestion)||/\b(?:save|freeze|add|keep|track|watch|monitor)\s+(?:this|it|one)\s*[.!?]*$/i.test(authorizationQuestion);
   const lifecycleRequested=/\b(?:retire|restore|reactivate)\b[\s\S]{0,100}\b(?:signal|rule|strategy|candidate)\b/i.test(authorizationQuestion);
   const writes=new Set(['save_research_signal','save_workspace_signal','save_workspace_rule','save_threshold_experiment_rule','save_lookback_experiment_rule','save_shadow_forest_rule','save_polymarket_forest_rule','start_polymarket_watch']);
@@ -225,7 +225,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       if(typeof reply.content!=='string'||!reply.content.trim())throw new Error(finalTurn?'Research stopped after the tool-call limit; try a narrower question':'Codex returned an empty response');
       let answer=reply.content;
       // The person's numbers (this and their last 5 messages) may be restated; others must be references (claim-check.mjs).
-      const allow=numbersInQuestion([question,...memoryLog.filter(r=>r.kind==='user').slice(-5).map(r=>r.text)].join(' ')),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,exempt:images.length?(usedTools?/\b(?:attached|pasted|uploaded|your|the|this|that)\s+(?:image|screenshot|picture|photo|chart)s?\b/i:/[^]/):null,repair:usedTools?(prompt,o)=>modelCall({messages:[{role:'user',content:prompt}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical',signal:o?.signal}).then(r=>typeof r?.content==='string'?r.content:null):null});
+      const allow=numbersInQuestion([question,...memoryLog.filter(r=>r.kind==='user').slice(-5).map(r=>r.text)].join(' ')),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,exempt:images.length?(usedTools?/\b(?:attached|pasted|uploaded|your|the|this|that)\s+(?:image|screenshot|picture|photo|chart)s?\b/i:/[^]/):null,repair:usedTools&&repair?(prompt,o)=>modelCall({messages:[{role:'user',content:prompt}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical',signal:o?.signal}).then(r=>typeof r?.content==='string'?r.content:null):null});
       answer=checked.text;emit({type:'phase',name:'check',ms:checked.stats.check_ms,repair_ms:checked.stats.repair_ms,claims:checked.stats});
       signal?.throwIfAborted();emit({type:'answer',text:answer});return answer;
     }
@@ -276,7 +276,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       const hints=['replay_pinechart_maker','save_pinechart_maker_experiment','get_pinechart_maker_experiment','compare_pinechart_maker_experiments'].includes(name)?(makerVisual?{already_displayed:'Pinechart modeled maker scenarios',note:'The table is already visible. Simulated fills are not observed executions.'}:{available:[],note:'Replay visual unavailable; inspect the original evidence.'}):auditVisual?{...presentationHints(name,payload),already_displayed:'Threshold search coverage'}:presentationHints(name,payload)||(name==='review_polymarket_rules'&&validateVisual(polymarketRuleVisual(payload))?{already_displayed:'Polymarket forward rule monitor',note:'Current state is unavailable when inputs or source health are not current; midpoint changes are not fills or P&L.'}:null);
       if(hints?.available?.length){const visuals=hints.available.map(item=>validateVisual(item?.visual)),evidenceId=randomUUID();if(visuals.some(Boolean)){evidenceVisuals.set(evidenceId,visuals);hints.evidence_id=evidenceId;}}
       const card=cardEnvelope(name,payload);
-      // What the reader sees, from the renderer catalog: a fact on the result, not a rule in the prompt (2026-11-11).
+      // What the reader sees, from the renderer catalog (2026-11-11).
       const facts=shown&&payload&&!payload.error?shown(name,payload):null;
       const base=payload?.kind==='research_run'?modelEnvelope(payload):card?card:hints?{...payload,presentation_hints:hints}:payload??{error:'Tool returned no result'};
       let content=JSON.stringify(facts&&base&&typeof base==='object'&&!Array.isArray(base)?{...base,shown:facts}:base);
@@ -318,7 +318,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
         const available=hints.available.map(({visual,...item})=>({...item,title:visual?.title}));
         content=JSON.stringify({...payload,result:{...payload.result,candidates},presentation_hints:{...hints,available},model_context_truncated:'Candidate fold details and visual data are omitted here; use the referenced visual to inspect recorded fold results.'});
       }
-      // Over budget, or engine-drawn rows: a digest plus the handle; never a request to narrow (2026-11-11).
+      // Over budget or engine-drawn rows: digest + handle (2026-11-11).
       let handle=null;if(evidenceStore&&payload&&!payload.error){try{handle=evidenceStore.put({tool:name,args,payload,threadId})}catch{handle=null}}
       if(handle){let view;try{view=JSON.parse(content)}catch{view=null}
         const modelView=view&&typeof view==='object'&&!Array.isArray(view)?view:payload;

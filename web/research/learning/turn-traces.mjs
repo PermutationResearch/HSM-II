@@ -46,7 +46,7 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
 
   /** Start recording one turn; feed it the turn's events, then end it with the answer or the error. */
   function begin({ threadId = null, question, provider = null, policy = {} }) {
-    const t = { id: randomUUID(), playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [], dropped: [] };
+    const t = { id: randomUUID(), playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [], dropped: [], pendingEvidence: [] };
     db.prepare("INSERT INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy, code) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?, ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy), codeJson);
     return {
       id: t.id,
@@ -54,7 +54,8 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
         if (!e || typeof e !== 'object') return;
         // A call the host could not name (the agent's own) is named by the phase that closes it: a step's model
         // phase, or the check that ran a repair. One that no phase claims (its step threw) stays unnamed.
-        if (e.type === 'model_call') { const { type, ...call } = e; t.calls.push(call); return; }
+        if (e.type === 'evidence_ref' && typeof e.evidence_id === 'string') { t.pendingEvidence.push(e.evidence_id); return; }
+        if (e.type === 'model_call') { const { type, ...call } = e; if (t.pendingEvidence.length) call.evidence_ids = [...new Set(t.pendingEvidence)]; t.pendingEvidence = []; t.calls.push(call); return; }
         if (e.type === 'phase' && (e.name === 'model' || e.name === 'check')) for (const c of t.calls) if (c.kind == null) Object.assign(c, e.name === 'model' ? { kind: 'step', step: e.step ?? null } : { kind: 'repair' });
         if (e.type === 'phase' && e.name === 'check' && Array.isArray(e.claims?.dropped)) t.dropped.push(...e.claims.dropped.slice(0, 20));
         if (e.type === 'phase' && e.name && Number.isFinite(e.ms)) { t.phases[e.name] = (t.phases[e.name] ?? 0) + e.ms; if (Number.isFinite(e.repair_ms) && e.repair_ms > 0) t.phases.repair = (t.phases.repair ?? 0) + e.repair_ms; }

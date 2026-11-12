@@ -164,3 +164,15 @@ test('a record says whether the conversation only grew and whether the tool list
   assert.equal(records[0].tools_sha256, records[1].tools_sha256, 'the same tool list has the same fingerprint');
   assert.notEqual(records[1].tools_sha256, records[2].tools_sha256, 'a changed tool list has a different fingerprint');
 });
+
+test('a call records the evidence handles its tool results carried', t => {
+  const traces = createTurnTraces({ home: store(t) });
+  t.after(() => traces.close?.());
+  const trace = traces.begin({ threadId: 'th', question: 'Frozen?' });
+  trace.observe({ type: 'evidence_ref', evidence_id: 'ev_0123456789abcdef' });
+  trace.observe({ type: 'model_call', kind: 'step', ms: 1, ok: true });
+  trace.observe({ type: 'model_call', kind: 'step', ms: 1, ok: true });
+  trace.end({ answer: 'ok' });
+  assert.deepEqual(traces.get(trace.id).calls[0].evidence_ids, ['ev_0123456789abcdef'], 'the next call names the result it read');
+  assert.equal(traces.get(trace.id).calls[1].evidence_ids, undefined, 'a later call without a new result has none');
+});
