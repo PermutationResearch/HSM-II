@@ -51,6 +51,8 @@ test('a code run\'s calls nest in its row, nothing stays loading, repeats count 
     await page.waitForFunction(() => window.researchUI);
     await page.fill('#question', 'scatter'); await page.press('#question', 'Enter');
     await page.waitForFunction(() => document.querySelector('.code-calls'));
+    // The draft is revealed letter by letter (2026-11-12): wait for its sentence before reading the state during the run.
+    await page.waitForFunction(() => document.querySelector('[aria-label="Draft answer"] p')?.textContent?.endsWith('rising'));
     const during = await page.evaluate(() => ({ draft: document.querySelector('[aria-label="Draft answer"] p')?.textContent ?? null, masked: document.querySelectorAll('[aria-label="Draft answer"] .draft-num').length, calls: document.querySelector('.code-calls').textContent, spinners: document.querySelectorAll('.code-calls .code-call.running .call-icon.running').length, innerRows: [...document.querySelectorAll('.work-row .work-label')].filter(l => l.textContent.startsWith('run_code')).length }));
     assert.equal(during.draft, 'Funding is % per hour and rising', `the draft shows no raw emphasis markers, even a cut-off one (${during.draft})`);
     assert.equal(during.masked, 1, 'and keeps the masked figure');

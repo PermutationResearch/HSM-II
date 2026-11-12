@@ -44,7 +44,7 @@ try{
  await page.getByLabel('Research question').fill('Draw the evidence');await page.getByRole('button',{name:'Send'}).click();
  const draft=page.locator('.answer[data-streaming]');await draft.waitFor({timeout:3000});
  assert.equal(await draft.locator('strong').innerText(),'Bold','the draft renders markdown as it streams');
- assert.deepEqual(await draft.locator('ul li').allInnerTexts(),['one','two'],'a list block streams as a list');
+ await draft.locator('ul li').nth(1).waitFor();assert.deepEqual(await draft.locator('ul li').allInnerTexts(),['one','two'],'a list block streams as a list (revealed letter by letter, 2026-11-12)');
  assert.ok(!(await draft.innerText()).includes('**'),'no raw markers in the draft');
  const frame=page.frameLocator('iframe[title="Evidence chart"]');await frame.getByRole('heading',{name:'Observed result'}).waitFor({timeout:3000});
  await page.waitForFunction(()=>parseFloat(document.querySelector('iframe[title="Evidence chart"]')?.style.height||'999')<200,null,{timeout:3000});

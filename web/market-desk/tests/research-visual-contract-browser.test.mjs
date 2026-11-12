@@ -46,7 +46,7 @@ try{
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',args:['--disk-cache-size=1','--media-cache-size=1']});
   const page=await browser.newPage({viewport:{width:390,height:844}});page.setDefaultTimeout(8000);await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.getByLabel('Research question').fill('Show fixture evidence');await page.getByRole('button',{name:'Send'}).click();
-  await page.getByLabel('Draft answer').waitFor();assert.match(await page.getByLabel('Draft answer').innerText(),/Reading fixture evidence/);await page.getByRole('heading',{name:'Fixture preview'}).waitFor();
+  await page.getByLabel('Draft answer').waitFor();await page.getByLabel('Draft answer').getByText('Reading fixture evidence').waitFor();assert.match(await page.getByLabel('Draft answer').innerText(),/Reading fixture evidence/,'the draft shows the preview once revealed (letter by letter, 2026-11-12)');await page.getByRole('heading',{name:'Fixture preview'}).waitFor();
   await page.getByText('Fixture research complete.').waitFor();assert.equal(await page.getByLabel('Draft answer').count(),0);assert.equal(await page.getByRole('heading',{name:'Fixture preview'}).count(),0);
   assert.equal(await page.getByText(/NVDA rule · Last eligible observation.*NVDA.*stale/).count(),1);assert.equal(await page.getByText(/Endpoint states differ.*NVDA.*Intermediate changes may be missed/).count(),2);assert.match(await page.locator('.kind-data_grid').filter({has:page.getByRole('heading',{name:'Forward signal review'})}).innerText(),/NVDA/);
   assert.equal(await page.getByText(/Latest recorded THELMA pipeline run started at .* and completed/).count(),1);
