@@ -64,7 +64,7 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
         else if (e.type === 'policy' && e.versions) t.policy = { ...e.versions };
         else if (e.type === 'route') for (const g of e.groups ?? []) t.groups.add(g);
         else if (e.type === 'tool_progress' && e.status === 'running' && e.tool) t.tools.push({ name: e.tool, error: false });
-        else if (e.type === 'tool_progress' && ['error', 'failed'].includes(e.status) && e.tool) { const last = t.tools.findLast(x => x.name === e.tool); if (last) last.error = true; else t.tools.push({ name: e.tool, error: true }); }
+        else if (e.type === 'tool_progress' && ['error', 'failed'].includes(e.status) && e.tool) { const last = t.tools.findLast(x => x.name === e.tool) ?? (t.tools.push({ name: e.tool }), t.tools.at(-1)); last.error = true; if (e.error) last.error_text = String(e.error).slice(0, 160); }
         else if (e.type === 'evidence' && e.data && e.name) { if (e.data.error) { const last = t.tools.findLast(x => x.name === e.name); if (last) { last.error = true; last.error_text = String(e.data.error).slice(0, 160); } } t.refs.push(...refsOf(e.name, e.data)); }
       },
       end({ answer = null, error = null, outcome: given = null } = {}) {

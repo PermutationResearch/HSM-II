@@ -251,7 +251,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       if(name==='get_threshold_experiment'&&payload?.product==='polymarket'&&typeof payload?.request?.source?.token_id==='string'&&payload.request.source.token_id===payload.result?.provenance?.token_id){const identity=marketOutcomes.get(payload.request.source.token_id);if(identity)payload={...payload,...identity};}
       let makerVisual=null;if(['replay_pinechart_maker','save_pinechart_maker_experiment','get_pinechart_maker_experiment','compare_pinechart_maker_experiments'].includes(name)&&!payload?.error){try{makerVisual=validateVisual(presentationHints('replay_pinechart_maker',['replay_pinechart_maker','compare_pinechart_maker_experiments'].includes(name)?payload:payload?.result)?.available?.[0]?.visual)}catch{/* Keep the original evidence if it cannot be rendered. */}}
       let auditVisual=null;if(name==='audit_threshold_search'&&!payload?.error){try{auditVisual=validateVisual(presentationHints(name,payload)?.available?.[0]?.visual)}catch{/* Keep the source result when the visual is invalid. */}}
-      onTool(name,args,payload);emit({type:'tool_progress',id:progressId,label,status:payload?.error?'failed':'completed'});
+      onTool(name,args,payload);emit({type:'tool_progress',id:progressId,label,status:payload?.error?'failed':'completed',tool:name,error:payload?.error?String(payload.error).slice(0,300):undefined});
       if(payload?.error)emit({type:'error',text:String(payload.error).slice(0,500)});
       else if(payload?.kind==='research_run'){for(const event of runEvents(payload))emit(event);}
       else if(name==='open_research_workspace')emit({type:'mcp_app',resource_uri:'ui://research/workspace',arguments:args,data:payload});
