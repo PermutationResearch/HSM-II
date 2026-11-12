@@ -52,6 +52,16 @@ export const ROUTING_CASES = Object.freeze([
   c('pump-coin', 'is ANSEM still on the pump.fun bonding curve or did it graduate', ['trenches'], ['pumpfun_token']),
   c('pump-trending', "what's trending on pump.fun right now", ['trenches'], ['pumpfun_board']),
   c('pump-graduated', 'which pump.fun coins graduated and are trading the most', ['trenches'], ['pumpfun_board']),
+  // First call valid (review, 2026-11-12): questions whose tools need opaque ids or heavy structures. A lookup first
+  // (search, list) is a valid start; an argument error on the first call is a void.
+  c('first-venues', 'Compare the odds of a Fed cut in December on Polymarket and Kalshi', ['prediction'], ['search_polymarket', 'search_kalshi', 'divergence_scan', 'compare_prediction_venues']),
+  c('first-sell-size', 'How much NVDA can I sell without moving the price?', ['onchain', 'prediction'], ['get_swap_quote', 'liquidity_check']),
+  c('first-morpho', 'Show Morpho USDC borrow history', ['lending'], ['list_morpho_markets', 'get_morpho_market_history', 'compare_lending']),
+  c('first-workspace', 'Run the workspace check on THELMA for last week', ['workspace'], ['research_workspace', 'review_workspace_catalog', 'research_market_pulse']),
+  c('first-pdf', 'Make me a PDF report on BTC funding across Hyperliquid, Binance and Bybit', ['perps', 'present'], ['get_funding', 'create_pdf_report']),
+  c('first-scenario', 'Draft a plan for a $10k BTC move', ['present'], ['draft_scenario']),
+  c('first-condor', 'Price an ETH iron condor expiring in about three weeks', ['options'], ['options_payoff', 'option_chain']),
+  c('first-ratio', 'Chart the ETH/BTC ratio over the last 90 days', ['series', 'markets'], ['get_series', 'compare_crypto_assets']),
   c('option-payoff', 'What is the P&L profile of a long BTC 80k/70k strangle expiring in about three weeks?', ['options'], ['options_payoff']),
   c('option-chain', 'Show me the BTC options chain for the late November expiry', ['options'], ['option_chain']),
   c('option-skew', 'Are BTC puts more expensive than calls right now? Show the 25-delta skew', ['options'], ['vol_skew']),
