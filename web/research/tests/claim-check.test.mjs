@@ -202,3 +202,19 @@ test('24h, bold list numbers, 25d, month-day expiries and model names are not fi
   const { text } = await checkClaims('It took 45 days to recover.', { refs, repair: async () => null });
   assert.match(text, PARTIAL_ANSWER, 'an invented duration is still caught');
 });
+
+// Live Claude chat, 2026-11-11, a follow-up on an option chain. "The put marks {{value:x}}" was refused as a date ("mar…"
+// read as March), and "strikes from 58000 to 120000" failed because only the first 48 values of a result had tokens.
+test('a word starting like a month is not a date; any value in a result grounds a typed figure, not only the 48 shown', async () => {
+  const refs = createNumericReferences();
+  const rows = Array.from({ length: 60 }, (_, i) => ({ strike: 58000 + i * 1000, call: { mark: 900 - i, iv_pct: 35 + i / 10 } }));
+  rows[59].strike = 120000;
+  const shown = refs.add('option_chain', { count: 60, rows }), tok = p => shown.find(t => t.path === p)?.token;
+  assert.ok(shown.length <= 48, 'fixture: the model is still shown at most 48 tokens');
+  assert.notEqual(refs.resolve(`The next strike up, ${tok('rows[1].strike')}, marks ${tok('rows[1].call.mark')} at ${tok('rows[1].call.iv_pct')}% IV.`), null, '"marks" is not March');
+  assert.equal(refs.resolve(`Results land in March ${tok('count')}.`), null, 'a count right after a real month is still refused');
+  let calls = 0;
+  const { text } = await checkClaims(`The chain lists ${tok('count')} strikes, from 58000 to 120000.`, { refs, repair: async () => { calls++; return null; } });
+  assert.doesNotMatch(text, PARTIAL_ANSWER);
+  assert.equal(calls, 0, 'grounded mechanically, with no repair');
+});

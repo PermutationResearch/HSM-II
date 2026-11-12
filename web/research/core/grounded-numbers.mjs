@@ -2,8 +2,8 @@
 export function createNumericReferences() {
   const values=new Map();let sequence=0;
   const label=n=>{let result='';do{result=String.fromCharCode(97+n%26)+result;n=Math.floor(n/26)-1;}while(n>=0);return result;};
-  // <=48 references per result (20 per array, depth 6, 1000 nodes): price/return/volume keys first, 10 other top-level
-  // scalars, deeper keys by level, bookkeeping (timestamps, ranks, ids) last, so rows or ids never use up the cap.
+  // Every value has a token (20 per array, depth 6, 1000 nodes); 48 are shown: price/volume keys, 10 other top-level
+  // scalars, deeper keys by level, timestamps and ids last.
   const PRIORITY=/(?:price|px|mid|bid|ask|close|open|high|low|return|pct|percent|bps|pnl|total|change|basis|spread|rate|value|net|in_usd|out_usd|volume|notional|open_interest|tvl|apy|apr|size|balance|amount|usd)[^.\[]*$/i;
   const BOOKKEEPING=/(?:_at|_ms|_ts|timestamp|age_seconds|epoch|scanned_[a-z_]+|rank|_id|^id|^at)$/i;
   function add(tool,payload){
@@ -30,14 +30,14 @@ export function createNumericReferences() {
     const topOther=top.filter(c=>!c.key);
     const ranked=[...top.filter(c=>c.key),...topOther.slice(0,10),...deeper.filter(c=>c.key).sort(byLevel),...deeper.filter(c=>!c.key).sort(byLevel),...topOther.slice(10),...candidates.filter(c=>c.bookkeeping).sort(byLevel)];
     const references=[];
-    for(const {value,path,dated} of ranked.slice(0,48)){const token=`{{value:${label(sequence++)}}}`;values.set(token,{value,tool,path,dated});references.push({token,path,value});}
+    for(const {value,path,dated} of ranked){const token=`{{value:${label(sequence++)}}}`;values.set(token,{value,tool,path,dated});if(references.length<48)references.push({token,path,value});}
     return references;
   }
   // Refused: a malformed token, a sign or arithmetic at a token, a unit contradicting its path, a token where a date
   // belongs (after a month unless a day or year field; a dated value after on/for/since/as of, 2026-11-11).
   function misused(text){
     for(const [,token] of text.matchAll(/\b(?:on|for|since|as of)\s+(\{\{value:[a-z]+\}\})/gi))if(values.get(token)?.dated)return true;
-    for(const [,token] of text.matchAll(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:of\s+)?(\{\{value:[a-z]+\}\})/gi))if(!/day|date|year|time|_at$|from|to$|expir/i.test(values.get(token)?.path??''))return true;
+    for(const [,token] of text.matchAll(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\.?\s+(?:of\s+)?(\{\{value:[a-z]+\}\})/gi))if(!/day|date|year|time|_at$|from|to$|expir/i.test(values.get(token)?.path??''))return true;
     if(/\{\{(?!value:[a-z]+\}\})[^{}]*\}\}/.test(text))return true;
     if(/[-+−±]\s*\{\{value:/.test(text))return true;
     if(/\}\}\s*(?:[-+*\/×÷]|minus|plus|times|divided\s+by|less)\s*\{\{value:/i.test(text))return true;
