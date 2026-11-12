@@ -8,8 +8,8 @@ import { researchTools } from '../research-mcp.mjs';
 
 const SERVER_TOOLS = ['dream_now', 'dream_log', 'policy_report', 'run_policy_report', 'asset_memory', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'flow_state', 'flow_screen', 'flow_watch', 'trigger_reputation', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards', 'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'series_label_stats', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'freeze_hypothesis', 'create_watch', 'alert_history', 'list_watches', 'schedule_run', 'propose_ideas', 'market_pulse', 'recall_runs', 'source_health'];
 
-test('seventy-five cases over every group, each naming real tools in the groups it allows', () => {
-  assert.equal(ROUTING_CASES.length, 75);
+test('eighty-five cases over every group, each naming real tools in the groups it allows', () => {
+  assert.equal(ROUTING_CASES.length, 85);
   assert.equal(new Set(ROUTING_CASES.map(c => c.id)).size, ROUTING_CASES.length, 'ids are unique');
   const names = new Set([...researchTools({}, {}).map(t => t.name), ...SERVER_TOOLS]);
   for (const c of ROUTING_CASES) {

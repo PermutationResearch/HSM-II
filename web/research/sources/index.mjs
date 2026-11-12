@@ -166,13 +166,59 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "name": "chain_swaps",
     "group": "onchain",
     "label": "Reading Robinhood Chain swaps"
+   },
+   {
+    "name": "fomo_tape",
+    "group": "trenches",
+    "label": "Reading the fomo.family trader tape"
+   },
+   {
+    "name": "trenches_market",
+    "group": "trenches",
+    "label": "Reading the Robinhood Chain trenches"
+   },
+   {
+    "name": "token_trail",
+    "group": "trenches",
+    "label": "Following who traded the token"
+   },
+   {
+    "name": "top_traders",
+    "group": "trenches",
+    "label": "Ranking the traders"
+   },
+   {
+    "name": "trader_record",
+    "group": "trenches",
+    "label": "Reading the trader's record"
+   },
+   {
+    "name": "closed_trades",
+    "group": "trenches",
+    "label": "Reading closed round trips"
+   },
+   {
+    "name": "large_trades",
+    "group": "trenches",
+    "label": "Reading the large trades"
+   },
+   {
+    "name": "verify_tokens",
+    "group": "trenches",
+    "label": "Verifying the token contract"
+   },
+   {
+    "name": "token_candles",
+    "group": "trenches",
+    "label": "Reading the token's candles"
    }
   ],
   "feeds": [
-   "token_holders",
-   "chain_transfers"
+   "chain_transfers",
+   "rhtrenches.com public tape",
+   "token_holders"
   ],
-  "limits": "needs the local collector running",
+  "limits": "needs the local collector running; trader PnL is observed accounting (matched trades only); fomo.family identity only for the wallets it tracks",
   "terms": ""
  },
  {
@@ -501,6 +547,28 @@ export const SOURCE_MANIFESTS = Object.freeze([
   ],
   "limits": "",
   "terms": ""
+ },
+ {
+  "id": "pumpfun",
+  "title": "pump.fun coins (Dexscreener and GeckoTerminal)",
+  "module": "./pumpfun.mjs",
+  "provider": "https://api.dexscreener.com and https://api.geckoterminal.com/api/v2",
+  "auth": "none",
+  "tools": [
+   {
+    "name": "pumpfun_token",
+    "group": "trenches",
+    "label": "Checking the pump.fun coin"
+   },
+   {
+    "name": "pumpfun_board",
+    "group": "trenches",
+    "label": "Reading the pump.fun board"
+   }
+  ],
+  "feeds": [],
+  "limits": "request-time reads, no live launch stream; no holder lists, trade-by-trade history or bonding-curve percent; GeckoTerminal's free API allows about 30 calls a minute",
+  "terms": "provider figures as Dexscreener and GeckoTerminal report them, not on-chain verification; pump.fun's own API blocks non-browser clients, so it is not used"
  },
  {
   "id": "robinhood-chain",
