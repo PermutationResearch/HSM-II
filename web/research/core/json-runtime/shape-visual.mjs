@@ -8,6 +8,10 @@
 const TIME = /^(time|timestamp|ts|t|at|date|observed_at|decision_at|created_at|end_date|expiry|period|settlement_time|cutoff)$/i;
 const INDEX = /^(days|day|step|horizon|horizon_days|horizon_hours|tenor|strike|threshold|window|lag|fold)$/i;
 const ID = /(^|_)(id|rank|chain_id|address|ticker|token_id|market_id|cusip)$/i;
+// A yes/no column stored as 0/1 (is_stock, has_rules) is a flag, never a measure (2026-11-12: a Trenches market card
+// drew "is_stock" as its chart). The default measure is the most telling one: a price, value or volume by name, else
+// the column with the most distinct values.
+const FLAG = /^(is|has|can|was)_/i, PRIMARY = /(^|_)(price|close|last|value|mark|usd|volume|market_cap|mcap|tvl|change|return|rate|pct|apr|apy)(_|$)/i;
 const MAX_ROWS = 1000, MAX_COLUMNS = 12, MAX_COMPARED = 60, MIN_DISTRIBUTION = 20, BINS = 12;
 
 /** Unix seconds from a number (seconds or milliseconds) or an ISO date string; NaN otherwise. */
@@ -49,7 +53,7 @@ export function shapeColumns(rows) {
     const get = r => (p.length === 1 ? r?.[p[0]] : r?.[p[0]]?.[p[1]]), values = sample.map(get).filter(v => v != null && v !== ''), name = p.at(-1);
     if (!values.length) return { key, get, role: 'empty' };
     if (TIME.test(name) && values.every(v => Number.isFinite(seconds(v)))) return { key, get, role: 'time' };
-    if (values.every(v => typeof v === 'number' && Number.isFinite(v))) return { key, get, role: ID.test(name) ? 'id' : INDEX.test(name) ? 'index' : 'measure' };
+    if (values.every(v => typeof v === 'number' && Number.isFinite(v))) return { key, get, role: ID.test(name) ? 'id' : INDEX.test(name) ? 'index' : FLAG.test(name) || values.every(v => v === 0 || v === 1) ? 'flag' : 'measure', distinct: new Set(values).size };
     return { key, get, role: values.every(v => typeof v === 'string') ? 'label' : 'other' };
   });
 }
@@ -62,7 +66,7 @@ export function shapeColumns(rows) {
 export function shapeOf(rows, { measure, columns } = {}) {
   let cols = shapeColumns(rows);
   if (Array.isArray(columns) && columns.length) { const keep = new Set(columns); cols = cols.filter(c => keep.has(c.key) || ['time', 'index', 'label'].includes(c.role)); }
-  const by = role => cols.filter(c => c.role === role), measures = by('measure'), time = by('time')[0], index = by('index')[0], labels = by('label');
+  const by = role => cols.filter(c => c.role === role), measures = by('measure').sort((a, b) => (PRIMARY.test(b.key) - PRIMARY.test(a.key)) || (b.distinct - a.distinct)), time = by('time')[0], index = by('index')[0], labels = by('label');
   const shown = cols.filter(c => c.role !== 'empty').slice(0, MAX_COLUMNS), describe = { columns: shown.map(c => ({ key: c.key, role: c.role })), measures: measures.map(c => c.key) };
   const table = () => ({ shape: 'table', ...describe, measure: null, visual: { kind: 'data_grid', grid: { columns: shown.map(c => ({ key: c.key, label: c.key.replaceAll('_', ' ') })), records: rows.slice(0, MAX_ROWS).map(r => Object.fromEntries(shown.map(c => [c.key, c.get(r) ?? null]))) } } });
   const pick = measures.find(c => c.key === measure) || measures[0];
@@ -75,7 +79,8 @@ export function shapeOf(rows, { measure, columns } = {}) {
   if (order) return { shape: 'series', ...describe, measure: pick.key, visual: { kind: 'time_series', rows: sorted.slice(-MAX_ROWS).map(r => ({ label: time ? stamp(at(r)) : `${order.key} ${order.get(r)}`, ...(time ? { at: at(r) } : {}), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
   const x = measures.find(c => c.key === 'x'), y = measures.find(c => c.key === 'y');
   if (x && y && (measure == null || measure === 'x/y')) return { shape: 'relationship', ...describe, measure: 'x/y', visual: { kind: 'scatter', rows: rows.slice(0, MAX_ROWS).map((r, i) => ({ label: name(r, i).slice(0, 140), x: x.get(r), y: y.get(r) })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y)) } };
-  if (labels.length && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: rows.map((r, i) => ({ label: name(r, i).slice(0, 140), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
+  // Bars read largest first unless the rows carry their own rank (2026-11-12).
+  if (labels.length && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: rows.map((r, i) => ({ label: name(r, i).slice(0, 140), value: pick.get(r) })).filter(r => Number.isFinite(r.value)).sort((a, b) => (by('id').some(c => /rank/i.test(c.key)) ? 0 : b.value - a.value)) } };
   const values = rows.map(pick.get).filter(Number.isFinite);
   if (values.length >= MIN_DISTRIBUTION) {
     const lo = Math.min(...values), hi = Math.max(...values), w = (hi - lo) / BINS || 1, edge = v => String(Number(v.toPrecision(3)));

@@ -52,7 +52,8 @@ test('every plotted value is in the stored result', async () => {
 
 test('path, measure and the table are the model\'s and person\'s choices; bad ones say what exists', async () => {
   const predicted = await draw({ evidence_id: 'ev_00000000000000a4', path: 'predicted' });
-  assert.deepEqual(predicted.rows.map(r => r.label), ['binance', 'bybit']);
+  assert.deepEqual(predicted.rows.map(r => r.label).sort(), ['binance', 'bybit']);
+  assert.ok(predicted.rows.every((r, i, a) => i === 0 || a[i - 1].value >= r.value), 'unranked bars read largest first (2026-11-12)');
   const premium = await draw({ evidence_id: 'ev_00000000000000a4', measure: 'premium' });
   assert.equal(premium.unit, 'premium');
   await assert.rejects(draw({ evidence_id: 'ev_00000000000000a4', measure: 'basis' }), /basis is not a numeric column at history; columns: rate, premium/);

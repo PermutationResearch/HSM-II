@@ -13,7 +13,7 @@ const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.m
 const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const day=Date.parse('2026-08-01T00:00:00Z')/1000;
 // A ranked panel (THELMA's targets layout): labelled rows with several measures → comparison.
-const ranking={kind:'fixture_ranking',source:'Fixture panel',observed_at:day,targets:['MU','NVDA','AMD','TSM','AVGO'].map((symbol,i)=>({rank:i+1,symbol,bucket:i<2?'core':'satellite',expected_return_pct:[4.2,3.1,2.4,1.9,-0.6][i],company_score:[71,64,58,55,40][i]}))};
+const ranking={kind:'fixture_ranking',source:'Fixture panel',observed_at:day,targets:['MU','NVDA','AMD','TSM','AVGO'].map((symbol,i)=>({rank:i+1,symbol,bucket:i<2?'core':'satellite',is_core:i<2?1:0,expected_return_pct:[4.2,3.1,2.4,1.9,-0.6][i],company_score:[71,64,58,55,40][i]}))};
 // A threshold study (Pinechart's research comparison layout): an ordered index with nested train/holdout measures → series.
 const study={kind:'fixture_study',product:'pinechart',result:{rows:[0.1,0.2,0.3,0.4].map((threshold,i)=>({threshold,train:{mean:[-1.2,0.4,1.1,0.8][i],samples:[40,31,22,14][i]},holdout:{mean:[-0.9,0.2,0.6,0.1][i],samples:[12,9,7,5][i]}}))},errors:[{source:'replay',error:'one market missing'}],has_more:true};
 // A dated metric series (Coin Metrics' layout): time plus a nested values object → series, with OHLC elsewhere absent.
@@ -40,8 +40,11 @@ try {
   const shapes=await views.evaluateAll(n=>n.map(v=>v.dataset.shape));
   assert.deepEqual(shapes,['comparison','series','series'],'the shape comes from the rows: labelled measures, an ordered index, a time column');
   const cardText=i=>views.nth(i).innerText();
-  assert.match(await cardText(0),/expected return pct/,'the comparison draws the first measure and names it');
-  assert.doesNotMatch(await views.nth(0).locator('select').innerText(),/\brank\b/,'a rank column is an id, not a measure');
+  assert.match(await cardText(0),/Expected return %/,'the comparison draws the telling measure and names it readably');
+  const chips0=await views.nth(0).locator('.shape-chips').innerText();
+  assert.doesNotMatch(chips0,/\brank\b/i,'a rank column is an id, not a measure');
+  assert.doesNotMatch(chips0,/is core/i,'a 0/1 column is a flag, not a measure (2026-11-12: is_stock was drawn)');
+  assert.equal(await views.nth(0).locator('select').count(),0,'measures are chips, not a native select');
   assert.match(await cardText(1),/threshold 0\.1/,'the study is ordered by its threshold index');
   assert.match(await cardText(1),/1 source error · more rows exist than shown/,'the result\'s own gaps show as a status line');
   assert.match(await cardText(0),/5 rows from targets · evidence ev_rank01/,'the footer names the rows and the evidence id');
@@ -50,13 +53,15 @@ try {
   const kinds=await views.evaluateAll(n=>n.map(v=>v.querySelector('.shape-stage')?.firstElementChild?.className||''));
   assert.equal(new Set(kinds.slice(0,2)).size,1,`both products render through the same component: ${kinds}`);
   // The person picks the measure, then the table; the model is never asked.
-  await views.nth(1).locator('select').selectOption('holdout.mean');
-  assert.match(await cardText(1),/holdout\.mean/);
-  await views.nth(1).locator('select').selectOption('__table');
+  await views.nth(1).locator('.shape-chip[data-measure="holdout.mean"]').click();
+  assert.match(await cardText(1),/Holdout mean/);
+  assert.equal(await views.nth(1).locator('.shape-chip[data-measure="holdout.mean"]').getAttribute('aria-pressed'),'true');
+  await views.nth(1).locator('.shape-chip[data-measure="__table"]').click();
   assert.equal(await views.nth(1).getAttribute('data-shape'),'table');
   assert.match(await cardText(1),/holdout\.samples/,'the table shows every column');
-  await views.nth(2).locator('select').selectOption('values.TxCnt');
-  assert.match(await cardText(2),/values\.TxCnt/);
+  await views.nth(2).locator('.shape-chip[data-measure="values.TxCnt"]').click();
+  assert.match(await cardText(2),/Values TxCnt/);
+  assert.equal(await views.nth(2).getAttribute('data-trend'),'down','a series is tinted by its change (TxCnt falls)');
   assert.deepEqual(errors,[],'no page errors');
   console.log('shape views: ok');
 } finally { await browser?.close(); server.close(); }
