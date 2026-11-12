@@ -1,0 +1,115 @@
+// V-Lab volatility through its MCP (owner, 2026-11-12): the server signs in once and refreshes by itself, the client is
+// pinned to one server version and fails loudly on another or on a changed response, and get_volatility reads the
+// day's cached ev_ row, calling V-Lab only on a miss. A fake V-Lab serves OAuth and MCP; no network.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { createVlabAuth, createVlabMcp, createVolatility } from '../research/vlab.mjs';
+import { createEvidenceStore } from '../../research/core/evidence-store.mjs';
+
+const REDIRECT = 'http://127.0.0.1:4318/vlab/callback';
+function fakeVlab({ version = '0.13.0', brokenSeries = false } = {}) {
+  const log = [], json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+  let challenge = null, issued = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url), body = init.body ? String(init.body) : '';
+    log.push(u.pathname);
+    if (u.pathname === '/register') return json({ client_id: 'client-1' });
+    if (u.pathname === '/token') {
+      const f = new URLSearchParams(body);
+      if (f.get('grant_type') === 'authorization_code') {
+        assert.equal(createHash('sha256').update(f.get('code_verifier')).digest('base64url'), challenge, 'PKCE verifier matches the challenge');
+        return json({ access_token: `at-${++issued}`, refresh_token: 'rt-1', expires_in: 3600 });
+      }
+      assert.equal(f.get('refresh_token'), 'rt-1');
+      return json({ access_token: `at-${++issued}`, expires_in: 3600 });
+    }
+    if (u.pathname === '/mcp') {
+      const m = JSON.parse(body);
+      if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { serverInfo: { name: 'vlab', version } } }, 200, { 'mcp-session-id': 's1' });
+      if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      const { name } = m.params, data = name === 'volatility.get' ? { analysis_memo: 'VOL.AAPL:US-R.GJR-GARCH', data: brokenSeries ? { date: ['2026-11-11'] } : { date: ['2026-11-10', '2026-11-11'], volatility: [0.21, 0.22] }, unit: 'decimal' }
+        : name === 'volatility.params' ? { omega: 0.01, alpha: 0.05, gamma: 0.1, beta: 0.9 } : name === 'volatility.forecast' ? { horizons: [1, 5, 22], volatility: [0.22, 0.23, 0.24] } : { citation: 'V-Lab, NYU Stern' };
+      return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(data) }] } });
+    }
+    return json({ error: 'not found' }, 404);
+  };
+  return { fetchImpl, log, setChallenge: c => { challenge = c; } };
+}
+async function signedIn(home, v, clock) {
+  const auth = createVlabAuth({ home, redirectUri: REDIRECT, fetchImpl: v.fetchImpl, now: () => clock.t });
+  const url = new URL(await auth.signInUrl());
+  v.setChallenge(url.searchParams.get('code_challenge'));
+  await auth.callback({ state: url.searchParams.get('state'), code: 'code-1' });
+  return auth;
+}
+
+test('sign-in registers once, uses PKCE and a single-use state, stores tokens privately, and refreshes', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-auth-')), v = fakeVlab(), clock = { t: Date.parse('2026-11-12T12:00:00Z') };
+  try {
+    const auth = createVlabAuth({ home, redirectUri: REDIRECT, fetchImpl: v.fetchImpl, now: () => clock.t });
+    const url = new URL(await auth.signInUrl());
+    assert.equal(url.origin + url.pathname, 'https://vlab.stern.nyu.edu/authorize');
+    assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(url.searchParams.get('redirect_uri'), REDIRECT, 'the callback carries no workspace secret');
+    await assert.rejects(auth.callback({ state: 'forged', code: 'x' }), /unknown or expired/);
+    v.setChallenge(url.searchParams.get('code_challenge'));
+    await auth.callback({ state: url.searchParams.get('state'), code: 'code-1' });
+    await assert.rejects(auth.callback({ state: url.searchParams.get('state'), code: 'code-1' }), /unknown or expired/, 'a state is single use');
+    assert.equal(statSync(join(home, 'vlab-auth.json')).mode & 0o777, 0o600);
+    assert.equal(await auth.token(), 'at-1');
+    clock.t += 3600_000;
+    assert.equal(await auth.token(), 'at-2', 'an expiring token refreshes by itself');
+    await auth.signInUrl();
+    assert.equal(v.log.filter(p => p === '/register').length, 1, 'the client registers once');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a server outside the pinned version is refused loudly', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-pin-')), v = fakeVlab({ version: '0.14.0' }), clock = { t: Date.now() };
+  try {
+    const mcp = createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl });
+    await assert.rejects(mcp.call('volatility.get', { ticker: 'AAPL:US' }), /version 0\.14\.0; this desk is pinned to 0\.13\.x/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('get_volatility stores the day as an ev_ row, reads it from cache the same day, and never reads ahead', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-cache-')), v = fakeVlab(), clock = { t: Date.parse('2026-11-12T13:00:00Z') };
+  const evidence = createEvidenceStore({ home });
+  try {
+    const mcp = createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl });
+    const vol = createVolatility({ mcp, evidence, home, now: () => clock.t, tracked: [{ ticker: 'AAPL:US' }] });
+    const first = await vol.tool.handler({ ticker: 'AAPL:US' });
+    assert.match(first.evidence_id, /^ev_[0-9a-f]{16}$/);
+    assert.equal(first.cached, false);
+    assert.equal(first.volatility, 0.22);
+    assert.equal(first.as_of, '2026-11-11');
+    assert.deepEqual(first.params, { omega: 0.01, alpha: 0.05, gamma: 0.1, beta: 0.9 });
+    assert.equal(first.credit, 'V-Lab, NYU Stern');
+    const calls = v.log.filter(p => p === '/mcp').length;
+    const again = await vol.tool.handler({ ticker: 'AAPL:US' });
+    assert.equal(again.cached, true);
+    assert.equal(again.evidence_id, first.evidence_id);
+    assert.equal(v.log.filter(p => p === '/mcp').length, calls, 'a cached read makes no V-Lab call');
+    clock.t += 86_400_000;
+    const replay = await vol.read({ ticker: 'AAPL:US' }, { asOf: Date.parse('2026-11-12T20:00:00Z') - 3 * 86_400_000 }).catch(e => e);
+    assert.match(String(replay.message), /No V-Lab row for AAPL:US on or before 2026-11-09/, 'a replay before the first row does not read ahead');
+    const daily = await vol.daily();
+    assert.equal(daily.results[0].cached, false, 'a new day fetches again');
+    vol.close();
+  } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a changed response shape is refused, not read loosely', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-shape-')), v = fakeVlab({ brokenSeries: true }), clock = { t: Date.now() };
+  const evidence = createEvidenceStore({ home });
+  try {
+    const mcp = createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl });
+    const vol = createVolatility({ mcp, evidence, home, now: () => clock.t });
+    await assert.rejects(vol.tool.handler({ ticker: 'AAPL:US' }), /volatility\.get response format changed/);
+    vol.close();
+  } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});

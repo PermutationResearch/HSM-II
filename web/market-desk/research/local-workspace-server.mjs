@@ -20,7 +20,7 @@ import {createWatchTool} from '../../research/core/json-runtime/watch-report.mjs
 import {presentationHints} from '../../research/core/presentation-hints.mjs';
 import {polymarketRuleVisual} from '../../research/core/polymarket-rule-visual.mjs';
 import {summarizeToolLatency} from '../../research/latency/tool-latency.mjs';import {createSourceCalls} from '../../research/latency/source-calls.mjs';import {meterModelCall} from '../../research/latency/model-calls.mjs';
-import {createTurnBudget,turnBudgetMs,budgetNotice} from '../../research/latency/turn-budget.mjs';import {turnRemainder} from '../../research/learning/venue-coverage.mjs';import {SOURCE_MANIFESTS} from '../../research/sources/index.mjs';
+import {createTurnBudget,turnBudgetMs,budgetNotice} from '../../research/latency/turn-budget.mjs';import {turnRemainder} from '../../research/learning/venue-coverage.mjs';import {createVlabAuth,createVlabMcp,createVolatility} from './vlab.mjs';import {SOURCE_MANIFESTS} from '../../research/sources/index.mjs';
 import {comparisonPdf,illustrativeComparison} from '../../research/core/comparison-pdf.mjs';
 import {createPdfReportTool,renderPdfReport} from '../../research/core/pdf-report.mjs';
 import {extractPdfText} from './pdf-extract.mjs';
@@ -74,6 +74,9 @@ const withProviders=page=>{page=withApiProviders(page);if(!secondCodex())return 
 const toolTimings=[],chatMemory=createChatMemory({home,modelCall:(input,options={})=>providers.forTurn(process.env.RESEARCH_MEMORY_PROVIDER||process.env.RESEARCH_LOOP_PROVIDER||'codex').call(input,{effort:'low',signal:options.signal}),reopenRun:id=>venueCompare.reopen(id),evidence:desk.evidence}),activeChats=new Set(),running=new Map(),RESTARTING=Error('The research server is restarting; ask again in a moment.');
 tools.push({name:'research_tool_latency',description:'Show measured research-tool latency in this workspace process, and each data source\'s p95, deadline and skip state; optionally compare to a user-provided threshold in milliseconds.',inputSchema:{type:'object',properties:{threshold_ms:{type:'number',exclusiveMinimum:0}},additionalProperties:false},handler:input=>({...summarizeToolLatency(toolTimings,input.threshold_ms),sources:sourceCalls.stats()})});
 tools.push(createHtmlRenderTool(),createVisualTool(),createWatchTool(),createPdfReportTool());
+// V-Lab volatility (vlab.mjs): one cached tool for the model; the server signs in, pulls tracked names daily and alone talks to V-Lab.
+const vlabAuth=createVlabAuth({home,redirectUri:`http://127.0.0.1:${Number(process.env.RESEARCH_WORKSPACE_PORT)||4318}/vlab/callback`}),vlabMcp=createVlabMcp({auth:vlabAuth}),vlab=createVolatility({mcp:vlabMcp,evidence:desk.evidence,home,tracked:String(process.env.RESEARCH_VLAB_TRACKED||'').split(',').map(s=>s.trim()).filter(Boolean).map(ticker=>({ticker}))});
+tools.push(vlab.tool);if(vlabAuth.status().signed_in)vlab.startDaily({hourUtc:Number(process.env.RESEARCH_VLAB_HOUR_UTC)||12});
 const viewScript=readFileSync(new URL('../../research/ui/local-workspace-views.js',import.meta.url));const obelFont=readFileSync(new URL('../../research/ui/fonts/ObelMono-VF.woff2',import.meta.url));
 const chatScript=readFileSync(new URL('../../research/ui/chat-workspace.js',import.meta.url));
 const registryScript=readFileSync(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url));
@@ -86,7 +89,11 @@ const appServer={tools:appTools,resources:appResources,serverInfo:{name:'local-r
 const server=createServer(async(req,res)=>{
   const origin=`http://127.0.0.1:${server.address().port}`;
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
+  // V-Lab's OAuth redirect: outside the secret root, matched only by a pending sign-in's single-use state (vlab.mjs).
+  if(req.method==='GET'&&req.headers.host===`127.0.0.1:${server.address().port}`&&req.url?.startsWith('/vlab/callback?')){const q=new URL(req.url,origin).searchParams;try{await vlabAuth.callback({state:q.get('state'),code:q.get('code'),error:q.get('error')});vlab.startDaily({hourUtc:Number(process.env.RESEARCH_VLAB_HOUR_UTC)||12});res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8'}).end('V-Lab is signed in on this desk. You can close this tab.')}catch(e){res.writeHead(400,{'Content-Type':'text/plain; charset=utf-8'}).end(String(e.message).slice(0,300))}return;}
   if(req.headers.host!==`127.0.0.1:${server.address().port}`||!req.url?.startsWith(root+'/')){res.writeHead(404).end();return;}
+  if(req.method==='GET'&&req.url===root+'/vlab/sign-in'){try{res.writeHead(302,{Location:await vlabAuth.signInUrl()}).end()}catch(e){res.writeHead(502,{'Content-Type':'text/plain; charset=utf-8'}).end(String(e.message).slice(0,300))}return;}
+  if(req.method==='GET'&&req.url===root+'/vlab/status'){res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({...vlabAuth.status(),server_version:vlabMcp.version(),last_daily:vlab.lastDaily()}));return;}
   if(req.method==='GET'&&req.url===root+'/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; frame-src 'self' blob:; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"}).end(withProviders(html));return;}
   // Obel Mono (OFL, web/research/ui/fonts/OFL.txt) for tool calls and code; same origin, so the page's CSP allows it.
   if(req.method==='GET'&&req.url===root+'/fonts/ObelMono-VF.woff2'){res.writeHead(200,{'Content-Type':'font/woff2','Cache-Control':'max-age=86400'}).end(obelFont);return;}
