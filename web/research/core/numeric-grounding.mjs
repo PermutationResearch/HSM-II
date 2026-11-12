@@ -17,7 +17,7 @@ const TENS = 'twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety';
 const NUMBER_WORD = `(?:${SMALL}|${TEENS}|${TENS}|hundred|thousand|million|billion|trillion|dozen)`;
 const SPELLED = [
   // "forty percent", "two hundred dollars", "twenty-five bps", "twelve points"
-  new RegExp(String.raw`\b${NUMBER_WORD}(?:[\s-]+(?:and\s+)?${NUMBER_WORD})*[\s-]+${UNITS}\b`, 'i'),
+  new RegExp(String.raw`\b${NUMBER_WORD}(?:[\s-]+(?:and\s+)?${NUMBER_WORD})*[\s-]+${UNITS}(?![\w-])`, 'i'),
   // any number word of eleven or more stands for a figure on its own: "closed at ninety-seven"
   new RegExp(String.raw`\b(?:${TEENS}|${TENS})(?:[\s-]+(?:${SMALL}))?\b`, 'i'),
   // "a million", "several thousand", "thousands of", "dozens", "scores of"

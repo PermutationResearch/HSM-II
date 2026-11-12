@@ -218,3 +218,14 @@ test('a word starting like a month is not a date; any value in a result grounds 
   assert.doesNotMatch(text, PARTIAL_ANSWER);
   assert.equal(calls, 0, 'grounded mechanically, with no repair');
 });
+
+// Live Claude swap answer, 2026-11-11: a bulleted leg ("- {{value:h}} bps …") was refused as a minus sign before a
+// reference, and "the two USDT-hop legs" counted as two USDT. A real sign and "two dollars" still count.
+test('a list bullet is not a minus sign and a token name with a hyphen is not a unit', async () => {
+  const refs = createNumericReferences(), r = refs.add('get_swap_quote', { legs: [{ share_bps: 8847, hops: [{ fee_bps: 5 }] }] }), tok = p => r.find(x => x.path === p).token;
+  assert.notEqual(refs.resolve(`- ${tok('legs[0].share_bps')} bps of the size at ${tok('legs[0].hops[0].fee_bps')} bps fee`), null, 'a bullet');
+  assert.equal(refs.resolve(`The gap is - ${tok('legs[0].share_bps')} bps.`), null, 'a sign before a token is still refused');
+  const { hasNumericClaim } = await import('../core/numeric-grounding.mjs');
+  assert.equal(hasNumericClaim('The two USDT-hop legs beat the main pool.'), false);
+  assert.equal(hasNumericClaim('It costs two dollars.'), true);
+});
