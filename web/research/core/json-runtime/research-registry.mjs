@@ -8,6 +8,7 @@ import {shadcnComponents} from '@json-render/shadcn';
 import {JsonRenderDevtools,useJsonRenderDevtools} from '@json-render/devtools-react';
 import {z} from 'zod';
 import {ResearchVisual} from './research-visual.mjs';
+import {VisualCardWithTools} from './research-visual-tools.mjs';
 import {TextMorph} from 'torph';
 import {Reveal} from 'skullet';
 import skulletStyles from 'skullet/styles.css';
@@ -30,7 +31,7 @@ function Comparison({props}){
  useEffect(()=>{if(!panel.current)return;const target=panel.current;target.replaceChildren(window.renderLegacyResearchComparison({id:props.id,created_at:props.created_at,question:props.question,product:props.product,request:props.request,snapshot:props.snapshot,result:{schema:props.result_schema,check:props.check,note:props.note,alternatives:props.alternatives,portfolio:props.portfolio}}));return()=>target.replaceChildren()},[props]);
  return h('div',{className:'jr-comparison',ref:panel});
 }
-export const {registry}=defineRegistry(catalog,{components:{ResearchComparison:Comparison,ResearchLayout:({children})=>h('section',{className:'research-composition'},children),ResearchSuggestions:({props})=>h('div',{className:'research-followups'},...props.items.map((item,i)=>h(shadcnComponents.Button,{key:i,props:{label:item,variant:'outline',disabled:false},emit:()=>window.dispatchEvent(new CustomEvent('research-followup',{detail:item}))}))),ResearchFinding:({props})=>h('p',{className:'research-finding'},props.text),ResearchMetrics:({props})=>h('dl',{className:'research-metrics'},...props.items.map((m,i)=>h('div',{key:i},h('dt',null,m.label),h('dd',null,m.value),m.detail?h('small',null,m.detail):null))),VisualCard:ResearchVisual,Button:shadcnComponents.Button}});
+export const {registry}=defineRegistry(catalog,{components:{ResearchComparison:Comparison,ResearchLayout:({children})=>h('section',{className:'research-composition'},children),ResearchSuggestions:({props})=>h('div',{className:'research-followups'},...props.items.map((item,i)=>h(shadcnComponents.Button,{key:i,props:{label:item,variant:'outline',disabled:false},emit:()=>window.dispatchEvent(new CustomEvent('research-followup',{detail:item}))}))),ResearchFinding:({props})=>h('p',{className:'research-finding'},props.text),ResearchMetrics:({props})=>h('dl',{className:'research-metrics'},...props.items.map((m,i)=>h('div',{key:i},h('dt',null,m.label),h('dd',null,m.value),m.detail?h('small',null,m.detail):null))),VisualCard:VisualCardWithTools,Button:shadcnComponents.Button}});
 function ProviderEvents({events}){const seen=useRef(new WeakSet());useEffect(()=>{const handle=useJsonRenderDevtools();if(!handle)return;for(const event of events||[]){if(!seen.current.has(event)){seen.current.add(event);handle.recordEvent({kind:'stream-text',at:event.at,text:event.text})}}},[events]);return null}
 const roots=new WeakMap();
 window.renderResearchRegistry=(target,snapshot,options={})=>{

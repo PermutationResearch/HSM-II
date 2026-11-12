@@ -58,6 +58,11 @@ try{
   // Vertical bars fade along their length: up from the zero line for gains, down from it for losses.
   await page.evaluate(()=>{const target=document.createElement('div');target.id='bars';document.querySelector('#messages').append(target);const rows=[['$0 AI',12.1],['$5 AI',7.1],['$20 AI',-7.9],['$50 AI',-37.9]];const elements={root:{type:'VisualCard',props:{kind:'bar',title:'Monthly contribution',source:'Fixture',unit:'USD',orientation:'vertical'},children:[]}};rows.forEach(([label,value],i)=>{elements[`b${i}`]={type:'VisualRow',props:{label,value}};elements.root.children.push(`b${i}`)});window.renderResearchRegistry(target,{root:'root',elements})});
   await page.locator('#bars .catalog-bar-fill').nth(3).waitFor();
+  await page.locator('#bars').getByRole('button',{name:'Source'}).click();
+  const svgSource=await page.locator('#bars pre').innerText();
+  assert.match(svgSource,/^<svg xmlns/,'the Source view is a standalone SVG');
+  assert.match(svgSource,/Monthly contribution/,'the SVG names the chart');
+  assert.equal(await page.locator('#bars').getByRole('button',{name:'Copy'}).count(),1,'Copy is offered beside Source');
   const fills=await page.locator('#bars .catalog-bar-fill').evaluateAll(nodes=>nodes.map(n=>({negative:n.classList.contains('negative'),image:getComputedStyle(n).backgroundImage})));
   assert.equal(fills.length,4,'four vertical bars');
   for(const f of fills)assert.match(f.image,f.negative?/^linear-gradient\((180deg, )?rgb/:/^linear-gradient\(0deg/,`${f.negative?'a loss fades downward':'a gain fades upward'} (${f.image.slice(0,40)})`);
