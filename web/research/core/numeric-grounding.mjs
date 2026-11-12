@@ -1,9 +1,6 @@
-// Numbers the research chat shows must come from a tool, not the model. Two pure checks:
-// 1. hasNumericClaim(text): does an answer state a number the model typed? Measured numbers travel as {{value:x}}
-//    references (grounded-numbers.mjs). Digits in any script, fractions, superscripts and spelled quantities
-//    (English, French, Spanish, Chinese) count; dates, clock times, list markers, URLs and names ("S&P 500") do not.
-// 2. createMeasuredValues() + guardVisualTools(...): every number a model-written visual shows matches a value a tool
-//    returned this turn or the person typed; each bypass found on 2026-11-07 has a test.
+// Shown numbers come from a tool, not the model. hasNumericClaim: does an answer type a number? (digits in any
+// script, fractions, spelled quantities in 4 languages; not dates, times, list markers, URLs, names like "S&P 500").
+// guardVisualTools: a visual's figures match values returned this turn or typed by the person.
 
 // --- spelled-out quantities ----------------------------------------------------
 
@@ -76,7 +73,7 @@ const URL = /\bhttps?:\/\/\S+/gi;
 const stripReferences = text => text.replace(/\{\{value:[a-z]+\}\}/g, ' ');
 // A code-formatted identifier (`KXFEDDECISION-26DEC-H25`) is a name; `76%` in code formatting is still a figure.
 const CODE_IDENTIFIER = /`(?:[A-Za-z][A-Za-z0-9_.:\/-]*|(?=[^`]*[A-Za-z])[A-Za-z0-9_.:\/-]{12,})`/g;
-// The person's own numbers (2026-11-11): compare by value (comma/space thousands, comma decimals), require a measuring
+// The person's own numbers: compare by value (comma/space thousands, comma decimals), require a measuring
 // unit match, and allow a currency to be kept, dropped or "$" on a bare number; NFKC first.
 const NUM = String.raw`([$€£¥])?(\d{1,3}(?:[, ]\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)`;
 const UNIT_AFTER = String.raw`(?:\s?(%|percent|pct|bps?|pp|x|k|m|bn|b|usd|dollars?|cents?|¢)(?![a-z]))?`;
@@ -373,13 +370,14 @@ const RULE = ' Every figure shown must be copied from a research tool result in 
  * unmeasured figures. `measured` is read when each call runs, so tool results
  * added later in the turn count.
  */
-export function guardVisualTools(tools, measured, { evidence } = {}) {
+export function guardVisualTools(tools, measured, { evidence, refs } = {}) {
   for (const [index, tool] of tools.entries()) {
     if (!GROUNDED_VISUAL_TOOLS.includes(tool?.name)) continue;
     tools[index] = {
       ...tool,
       description: tool.description + RULE,
       handler: args => {
+        if (refs) { const T = /\{\{value:[a-z]+\}\}/g, s = JSON.stringify(args).replace(T, t => JSON.stringify(String(refs.value(t) ?? t)).slice(1, -1)), left = s.match(T); if (left) throw Error(`This visual was refused: ${left[0]} was not issued in this turn.`); args = JSON.parse(s); }
         if (args?.evidence_id && evidence) try { measured.add(evidence.get(args.evidence_id).payload); } catch {} // tests/visual-evidence-grounding
         const problem = visualProblem(tool.name, args, measured);
         if (problem) throw new Error(problem);
