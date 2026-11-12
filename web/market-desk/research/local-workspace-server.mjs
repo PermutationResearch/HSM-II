@@ -266,7 +266,7 @@ const server=createServer(async(req,res)=>{
     // A question naming several venues that read fewer ends incomplete with a typed remainder (2026-11-12): held handles
     // and the call that reads each missing venue, journaled so a follow-up resumes it. The trace scores it the same way.
     for(const r of turnReads)r.evidence_id??=null;for(const [tool,ids] of Object.entries(refsByTool))for(const r of turnReads.filter(x=>x.tool===tool))r.evidence_id??=ids.shift()??null;
-    const remainder=turnRemainder({question:question.trim(),reads:turnReads,reason:budget.spent()?'time_budget':'not_read'});if(remainder){emit({type:'incomplete',remainder});memory.append([{kind:'tool',text:JSON.stringify({name:'turn_remainder',args:{},payload:remainder})}])}
+    const remainder=turnRemainder({question:question.trim(),reads:turnReads,reason:budget.spent()?'time_budget':'not_read',schemas:Object.fromEntries(tools.map(t=>[t.name,t.inputSchema]))});if(remainder){emit({type:'incomplete',remainder});memory.append([{kind:'tool',text:JSON.stringify({name:'turn_remainder',args:{},payload:remainder})}])}
     const outcome=trace.end({answer});
     learning.afterTurn({threadId:thread_id,traceId:trace.id,question:question.trim(),calls:turnCalls,outcome,answer,handles:turnHandles,modelCall:(input,options={})=>route.call(input,{effort:'low',signal:options.signal})});
     // Threshold handoff: past the context threshold the conversation continues in a fresh one from a packet.

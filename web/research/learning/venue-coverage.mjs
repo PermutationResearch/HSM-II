@@ -26,9 +26,10 @@ const asOf = payload => payload?.result_meta?.as_of ?? (Number.isFinite(payload?
 /**
  * The remainder of a turn whose question names two or more venues and read fewer: what is held (evidence id, venue,
  * as of) and, for each missing venue, the call that would read it (the held call with its venue argument swapped, at
- * the held time), or null when every named venue was read. reads: [{ tool, args, payload, evidence_id }].
+ * the held time, when its schema accepts that venue), or null when every named venue was read.
+ * reads: [{ tool, args, payload, evidence_id }]; schemas: { toolName: inputSchema }.
  */
-export function turnRemainder({ question, reads = [], reason = 'not_read' }) {
+export function turnRemainder({ question, reads = [], reason = 'not_read', schemas = {} }) {
   const asked = venuesIn(question);
   if (asked.length < 2) return null;
   const held = reads.filter(r => !r?.payload?.error).map(r => ({ ...r, venue: venueOf(r.tool, r.args, r.payload) })).filter(r => r.venue && asked.includes(r.venue));
@@ -41,7 +42,9 @@ export function turnRemainder({ question, reads = [], reason = 'not_read' }) {
     held: held.map(h => ({ evidence_id: h.evidence_id ?? null, venue: h.venue, tool: h.tool, as_of: asOf(h.payload) })),
     missing: missing.map(venue => {
       if (!template) return { venue, tool: null, args: {}, as_of: null };
-      const key = VENUE_ARGS.find(k => typeof template.args[k] === 'string');
+      const key = VENUE_ARGS.find(k => typeof template.args[k] === 'string'), allowed = schemas[template.tool]?.properties?.[key]?.enum;
+      // Only a call the tool accepts is a resume handle (2026-11-12: get_funding reads Hyperliquid and Backpack only).
+      if (Array.isArray(allowed) && !allowed.includes(venue)) return { venue, tool: null, args: {}, as_of: null, note: `no tool in this workspace reads ${venue} for ${template.tool}` };
       return { venue, tool: template.tool, args: { ...template.args, [key]: venue }, as_of: asOf(template.payload) };
     }),
     reason,

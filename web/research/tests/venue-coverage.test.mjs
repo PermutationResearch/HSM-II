@@ -56,3 +56,14 @@ test('the time-budget note does not ask for a limitations paragraph', async () =
   assert.doesNotMatch(BUDGET_NOTE, /say so plainly/i);
   assert.match(BUDGET_NOTE, /Do not write about what was left unchecked/);
 });
+
+// Live, 2026-11-12: the remainder offered get_funding(venue: bybit) as the resume call, but get_funding reads only
+// Hyperliquid and Backpack. A swapped call is offered only when the tool's schema accepts that venue; otherwise the
+// missing venue says no tool here reads it, and there is nothing to resume.
+test('a resume call is offered only when the tool accepts the missing venue', () => {
+  const schemas = { get_funding: { type: 'object', properties: { venue: { type: 'string', enum: ['hyperliquid', 'backpack'] }, symbol: { type: 'string' } } } };
+  const r = turnRemainder({ question, reads: [hyperliquid], schemas });
+  assert.deepEqual(r.missing, [{ venue: 'bybit', tool: null, args: {}, as_of: null, note: 'no tool in this workspace reads bybit for get_funding' }]);
+  const open = { get_funding: { type: 'object', properties: { venue: { type: 'string' } } } };
+  assert.equal(turnRemainder({ question, reads: [hyperliquid], schemas: open }).missing[0].tool, 'get_funding', 'a free-form venue argument may be swapped');
+});
