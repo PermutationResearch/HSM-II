@@ -12,3 +12,14 @@ test('a 0/1 column is a flag and the default measure is the price', () => {
   assert.equal(s.measure, 'price_usd');
 });
 
+
+test('a *_ts or *_at column is a time, not a measure', () => {
+  const rows = [{ symbol: 'A', last_ts: 1794470000, first_buy_at: 1794400000, usd_out: 10 }, { symbol: 'B', last_ts: 1794471000, first_buy_at: 1794401000, usd_out: 20 }];
+  const s = shapeOf(rows);
+  assert.ok(!s.measures.includes('last_ts') && !s.measures.includes('first_buy_at'), `measures: ${s.measures}`);
+});
+
+test('a stamp column does not become the axis: a market list stays a comparison', () => {
+  const rows = [{ symbol: 'A', last_ts: 1794470000, usd_out: 10 }, { symbol: 'B', last_ts: 1794471000, usd_out: 20 }];
+  assert.equal(shapeOf(rows).shape, 'comparison');
+});

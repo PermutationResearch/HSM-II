@@ -6,6 +6,9 @@
 // from an evidence handle on the server, and the client (through research-registry, window.researchShape) draws a
 // result that has no card of its own. Pure: no DOM, no Node built-ins.
 const TIME = /^(time|timestamp|ts|t|at|date|observed_at|decision_at|created_at|end_date|expiry|period|settlement_time|cutoff)$/i;
+// Another *_ts, *_time, *_at or *_date column is a stamp: neither a measure nor the axis (2026-11-12: last_ts was offered
+// as a measure chip; drawing rows along it would turn a market list into a line).
+const STAMP = /(^|_)(time|timestamp|ts|at|date)$/i;
 const INDEX = /^(days|day|step|horizon|horizon_days|horizon_hours|tenor|strike|threshold|window|lag|fold)$/i;
 const ID = /(^|_)(id|rank|chain_id|address|ticker|token_id|market_id|cusip)$/i;
 // A yes/no column stored as 0/1 (is_stock, has_rules) is a flag, never a measure (2026-11-12: a Trenches market card
@@ -53,7 +56,7 @@ export function shapeColumns(rows) {
     const get = r => (p.length === 1 ? r?.[p[0]] : r?.[p[0]]?.[p[1]]), values = sample.map(get).filter(v => v != null && v !== ''), name = p.at(-1);
     if (!values.length) return { key, get, role: 'empty' };
     if (TIME.test(name) && values.every(v => Number.isFinite(seconds(v)))) return { key, get, role: 'time' };
-    if (values.every(v => typeof v === 'number' && Number.isFinite(v))) return { key, get, role: ID.test(name) ? 'id' : INDEX.test(name) ? 'index' : FLAG.test(name) || values.every(v => v === 0 || v === 1) ? 'flag' : 'measure', distinct: new Set(values).size };
+    if (values.every(v => typeof v === 'number' && Number.isFinite(v))) return { key, get, role: ID.test(name) ? 'id' : STAMP.test(name) ? 'other' : INDEX.test(name) ? 'index' : FLAG.test(name) || values.every(v => v === 0 || v === 1) ? 'flag' : 'measure', distinct: new Set(values).size };
     return { key, get, role: values.every(v => typeof v === 'string') ? 'label' : 'other' };
   });
 }
