@@ -6,25 +6,27 @@
 import { atPath } from '../output-shape.mjs';
 import { hasNumericClaim } from '../numeric-grounding.mjs';
 
-const HANDLE = { type: 'string', pattern: '^ev_[0-9a-f]{16}$' };
+const HANDLE = { type: 'string' };
 // pct: the value is in percent; ratio: a fraction shown as percent (a hit rate of 0.8 reads 80%).
 const FORMATS = ['usd', 'pct', 'ratio', 'number', 'bps', 'price'];
 // A reference is one string, evidence id, colon, path, and an optional |format: "ev_0123456789abcdef:rows.3.close|usd".
-const REF = { type: 'string', pattern: `^ev_[0-9a-f]{16}:[^|]{1,200}(\\|(${FORMATS.join('|')}))?$` };
+// The schema the model reads stays lean (2026-11-12: it rides in every prompt as a core tool). Nested rules are not
+// enforced by validateArguments anyway; parseRef and words() check every reference and text field when the card resolves.
+const REF = { type: 'string' };
 const parseRef = ref => { if (ref == null) return null; const m = /^(ev_[0-9a-f]{16}):([^|]{1,200})(?:\|([a-z]+))?$/.exec(String(ref)); if (!m || (m[3] && !FORMATS.includes(m[3]))) throw new Error(`"${String(ref).slice(0, 60)}" is not a reference like ev_0123456789abcdef:rows.3.close|usd`); return { evidence_id: m[1], path: m[2], format: m[3] }; };
-const TEXT = max => ({ type: 'string', minLength: 1, maxLength: max });
-const SERIES = { type: 'object', properties: { evidence_id: HANDLE, path: { type: 'string', maxLength: 200 }, x: { type: 'string', maxLength: 60 }, y: { type: 'string', maxLength: 60 }, relative: { type: 'boolean' } }, required: ['evidence_id'], additionalProperties: false };
+const TEXT = max => ({ type: 'string', maxLength: max });
+const SERIES = { type: 'object', properties: { evidence_id: HANDLE, path: { type: 'string', maxLength: 200 }, x: { type: 'string', maxLength: 60 }, y: { type: 'string', maxLength: 60 }, relative: { type: 'boolean' } }, required: ['evidence_id'] };
 const ROW = { type: 'object', properties: { label: TEXT(40), sublabel: TEXT(80), status: { type: 'string', enum: ['hit', 'miss', 'up', 'down', 'watch'] }, value: REF, change: REF,
-  facts: { type: 'array', maxItems: 4, items: { type: 'object', properties: { label: TEXT(40), value: REF, text: TEXT(80) }, required: ['label'], additionalProperties: false } },
-  series: SERIES, threshold: { type: 'object', properties: { value: REF, label: TEXT(40) }, required: ['value'], additionalProperties: false } }, required: ['label'], additionalProperties: false };
+  facts: { type: 'array', maxItems: 4, items: { type: 'object', properties: { label: TEXT(40), value: REF, text: TEXT(80) }, required: ['label'] } },
+  series: SERIES, threshold: { type: 'object', properties: { value: REF, label: TEXT(40) }, required: ['value'] } }, required: ['label'] };
 const TIME_KEYS = ['time', 't', 'ts', 'timestamp', 'date', 'at', 'open_time'], VALUE_KEYS = ['close', 'value', 'price', 'mark', 'rate', 'y', 'c'];
 
 export const WATCH_SCHEMA = { type: 'object', properties: {
   title: TEXT(120), subtitle: TEXT(200),
-  score: { type: 'object', properties: { value: REF, label: TEXT(40), detail: TEXT(80) }, required: ['value', 'label'], additionalProperties: false },
-  facts: { type: 'array', maxItems: 3, items: { type: 'object', properties: { label: TEXT(40), value: REF, text: TEXT(120) }, required: ['label'], additionalProperties: false } },
-  notes: { type: 'array', maxItems: 3, items: { type: 'object', properties: { label: TEXT(40), text: TEXT(300) }, required: ['label', 'text'], additionalProperties: false } },
-  tiles: { type: 'array', maxItems: 6, items: { type: 'object', properties: { label: TEXT(40), value: REF, change: REF }, required: ['label', 'value'], additionalProperties: false } },
+  score: { type: 'object', properties: { value: REF, label: TEXT(40), detail: TEXT(80) }, required: ['value', 'label'] },
+  facts: { type: 'array', maxItems: 3, items: { type: 'object', properties: { label: TEXT(40), value: REF, text: TEXT(120) }, required: ['label'] } },
+  notes: { type: 'array', maxItems: 3, items: { type: 'object', properties: { label: TEXT(40), text: TEXT(300) }, required: ['label', 'text'] } },
+  tiles: { type: 'array', maxItems: 6, items: { type: 'object', properties: { label: TEXT(40), value: REF, change: REF }, required: ['label', 'value'] } },
   rows: { type: 'array', minItems: 1, maxItems: 12, items: ROW }, footnote: TEXT(400) }, required: ['title', 'rows'], additionalProperties: false };
 
 /** A tool result's number at a path, with where it came from; throws naming the reference that does not hold one. */
