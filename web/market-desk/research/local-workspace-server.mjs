@@ -20,7 +20,7 @@ import {createWatchTool} from '../../research/core/json-runtime/watch-report.mjs
 import {presentationHints} from '../../research/core/presentation-hints.mjs';
 import {polymarketRuleVisual} from '../../research/core/polymarket-rule-visual.mjs';
 import {summarizeToolLatency} from '../../research/latency/tool-latency.mjs';import {createSourceCalls} from '../../research/latency/source-calls.mjs';import {meterModelCall} from '../../research/latency/model-calls.mjs';
-import {createTurnBudget,turnBudgetMs,budgetNotice} from '../../research/latency/turn-budget.mjs';import {turnRemainder} from '../../research/learning/venue-coverage.mjs';import {createVlabAuth,createVlabMcp,createVolatility} from './vlab.mjs';import {SOURCE_MANIFESTS} from '../../research/sources/index.mjs';
+import {createTurnBudget,turnBudgetMs,budgetNotice} from '../../research/latency/turn-budget.mjs';import {turnRemainder} from '../../research/learning/venue-coverage.mjs';import {createVlabAuth,createVlabMcp,createVolatility,stockUniverse} from './vlab.mjs';import {SOURCE_MANIFESTS} from '../../research/sources/index.mjs';
 import {comparisonPdf,illustrativeComparison} from '../../research/core/comparison-pdf.mjs';
 import {createPdfReportTool,renderPdfReport} from '../../research/core/pdf-report.mjs';
 import {extractPdfText} from './pdf-extract.mjs';
@@ -75,7 +75,7 @@ const toolTimings=[],chatMemory=createChatMemory({home,modelCall:(input,options=
 tools.push({name:'research_tool_latency',description:'Show measured research-tool latency in this workspace process, and each data source\'s p95, deadline and skip state; optionally compare to a user-provided threshold in milliseconds.',inputSchema:{type:'object',properties:{threshold_ms:{type:'number',exclusiveMinimum:0}},additionalProperties:false},handler:input=>({...summarizeToolLatency(toolTimings,input.threshold_ms),sources:sourceCalls.stats()})});
 tools.push(createHtmlRenderTool(),createVisualTool(),createWatchTool(),createPdfReportTool());
 // V-Lab volatility (vlab.mjs): one cached tool for the model; the server signs in, pulls tracked names daily and alone talks to V-Lab.
-const vlabAuth=createVlabAuth({home,redirectUri:`http://127.0.0.1:${Number(process.env.RESEARCH_WORKSPACE_PORT)||4318}/vlab/callback`}),vlabMcp=createVlabMcp({auth:vlabAuth}),vlab=createVolatility({mcp:vlabMcp,evidence:desk.evidence,home,tracked:String(process.env.RESEARCH_VLAB_TRACKED||'').split(',').map(s=>s.trim()).filter(Boolean).map(ticker=>({ticker}))});
+const vlabAuth=createVlabAuth({home,redirectUri:`http://127.0.0.1:${Number(process.env.RESEARCH_WORKSPACE_PORT)||4318}/vlab/callback`}),vlabMcp=createVlabMcp({auth:vlabAuth}),vlab=createVolatility({mcp:vlabMcp,evidence:desk.evidence,home,tracked:String(process.env.RESEARCH_VLAB_TRACKED||'').split(',').map(s=>s.trim()).filter(Boolean).map(ticker=>({ticker})),universe:()=>stockUniverse()});
 tools.push(vlab.tool);if(vlabAuth.status().signed_in)vlab.startDaily({hourUtc:Number(process.env.RESEARCH_VLAB_HOUR_UTC)||12});
 const viewScript=readFileSync(new URL('../../research/ui/local-workspace-views.js',import.meta.url));const obelFont=readFileSync(new URL('../../research/ui/fonts/ObelMono-VF.woff2',import.meta.url));
 const chatScript=readFileSync(new URL('../../research/ui/chat-workspace.js',import.meta.url));

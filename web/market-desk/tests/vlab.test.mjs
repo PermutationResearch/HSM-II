@@ -32,6 +32,8 @@ function fakeVlab({ version = '0.13.0', brokenSeries = false } = {}) {
       if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { serverInfo: { name: 'vlab', version } } }, 200, { 'mcp-session-id': 's1' });
       if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
       // Shapes as V-Lab 0.13.0 serves them (captured live 2026-11-12, values made up).
+      if (m.params.name === 'search.assets') { const t = m.params.arguments.ticker; log.push(`search:${t}`); const results = { AAPL: [{ ticker: 'AAPL:US', asset_class: 'Equities', analyses: { 'Volatility Analysis': { model: ['GJR-GARCH', 'APMEM'] } } }], SEZL: [{ ticker: 'SEZL:US', asset_class: 'Equities', analyses: { 'Volatility Analysis': { model: ['GJR-GARCH'] } } }], ANT: [{ ticker: 'ANT:CN', asset_class: 'Equities' }] }[t] ?? []; return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ results }) }] } }); }
+      if (m.params.name?.startsWith('volatility.')) log.push(`${m.params.name}:${m.params.arguments.ticker}:${m.params.arguments.model ?? ''}`);
       const { name } = m.params, data = name === 'volatility.get' ? { ticker: 'AAPL:US', model: 'GJR-GARCH', analysis_memo: 'VOL.AAPL:US-R.GJR-GARCH', result_date: '2026-11-10', data: brokenSeries ? { date: ['2026-11-11'] } : { date: ['2026-11-09', '2026-11-10', '2026-11-11'], volatility: [0.20, 0.21, 0.22], type: ['historical', 'historical', 'forecast'] }, unit: 'decimal' }
         : name === 'volatility.params' ? { params: { omega: { estimate: 0.04, std_error: 0.01 }, alpha: { estimate: 0.03, std_error: 0.0075 }, gamma: { estimate: 0.06, std_error: 0.02 }, beta: { estimate: 0.94, std_error: 0.005 } }, persistence: 0.998, half_life: 354 }
         : name === 'volatility.forecast' ? { current_vol: 0.22, forecast: { horizon: [1, 5, 22], vol: [0.22, 0.23, 0.24] } } : { citation: 'V-Lab, NYU Stern' };
@@ -103,7 +105,7 @@ test('get_volatility stores the day as an ev_ row, reads it from cache the same 
     const replay = await vol.read({ ticker: 'AAPL:US' }, { asOf: Date.parse('2026-11-12T20:00:00Z') - 3 * 86_400_000 }).catch(e => e);
     assert.match(String(replay.message), /No V-Lab row for AAPL:US on or before 2026-11-09/, 'a replay before the first row does not read ahead');
     const daily = await vol.daily();
-    assert.equal(daily.results[0].cached, false, 'a new day fetches again');
+    assert.equal(daily.fetched, 1, 'a new day fetches again');
     vol.close();
   } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
 });
@@ -128,4 +130,23 @@ test('the agent offers get_volatility once the equities group is loaded', async 
   let step = 0;
   await runAgentTurn({ question: 'What is the V-Lab volatility of AAPL:US?', tools: [tool], emit: () => {}, modelCall: async input => { seen.push(input); return step++ === 0 ? { content: '', tool_calls: [{ function: { name: 'load_tools', arguments: { groups: ['equities'] } } }] } : { content: 'done' }; } });
   assert.ok(seen.slice(1).some(i => (i.tools || []).some(t => (t.function?.name ?? t.name) === 'get_volatility')), 'offered after the load');
+});
+
+// Owner, 2026-11-12: track THELMA's targets and Hyperliquid's stock perps together. Each symbol is matched once to its
+// V-Lab listing (SYM:US) and kept a week; GJR-GARCH runs for each match and APMEM where V-Lab fits it; one name a second.
+test('the daily pull resolves the universe to V-Lab, adds APMEM where fitted, paces, and skips names V-Lab lacks', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-universe-')), v = fakeVlab(), clock = { t: Date.parse('2026-11-12T13:00:00Z') }, evidence = createEvidenceStore({ home }), slept = [];
+  try {
+    const mcp = createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl });
+    const vol = createVolatility({ mcp, evidence, home, now: () => clock.t, universe: async () => ({ symbols: ['AAPL', 'SEZL', 'ANT'], errors: [] }), sleep: async ms => { slept.push(ms); }, gapMs: 1000 });
+    const r = await vol.daily();
+    assert.deepEqual({ universe: r.universe, unmatched: r.unmatched, rows: r.rows, fetched: r.fetched, errors: r.error_count }, { universe: 3, unmatched: 1, rows: 3, fetched: 3, errors: 0 }, 'ANT has no :US listing; AAPL gets GJR-GARCH and APMEM, SEZL GJR-GARCH');
+    assert.ok(v.log.includes('volatility.get:AAPL:US:APMEM') && v.log.includes('volatility.get:SEZL:US:GJR-GARCH') && !v.log.some(l => l.includes('SEZL:US:APMEM')));
+    assert.ok(slept.length >= 6 && slept.every(ms => ms === 1000), 'one second between V-Lab lookups and fetches');
+    const searches = v.log.filter(l => l.startsWith('search:')).length;
+    clock.t += 86_400_000;
+    await vol.daily();
+    assert.equal(v.log.filter(l => l.startsWith('search:')).length, searches, 'the V-Lab match is kept for a week');
+    vol.close();
+  } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
 });

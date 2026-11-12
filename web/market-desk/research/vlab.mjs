@@ -112,6 +112,20 @@ export function createVlabMcp({ auth, fetchImpl = fetch, url = VLAB_MCP, pinned 
 }
 
 const day = ms => new Date(ms).toISOString().slice(0, 10);
+
+// The tracked universe (owner, 2026-11-12: "both lists"): THELMA's model targets plus Hyperliquid's xyz stock perps,
+// rebuilt each day so new names join and dropped ones leave. Commodities, FX and indices on xyz are left out: V-Lab
+// would match a stock of the same ticker (xyz:GOLD is gold; GOLD:US is Barrick).
+const NON_EQUITY = new Set(['GOLD', 'SILVER', 'CL', 'COPPER', 'NATGAS', 'PLATINUM', 'PALLADIUM', 'BRENTOIL', 'HO', 'JPY', 'EUR', 'GBP', 'XYZ100', 'SP500', 'JP225', 'KR200', 'NIFTY', 'DRAM', 'PURRDAT']);
+export async function stockUniverse({ fetchImpl = fetch } = {}) {
+  const symbols = new Set(), errors = [];
+  try { const t = await (await fetchImpl('https://www.thelmafinance.com/data/model-targets.json', { signal: AbortSignal.timeout(20000) })).json(); for (const r of t?.model_targets?.rows ?? []) if (typeof r?.symbol === 'string') symbols.add(r.symbol.toUpperCase()); } catch (e) { errors.push(`thelma: ${e.message}`); }
+  try {
+    const m = await (await fetchImpl('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'meta', dex: 'xyz' }), signal: AbortSignal.timeout(20000) })).json();
+    for (const a of m?.universe ?? []) { const sym = String(a?.name ?? '').replace(/^xyz:/i, '').toUpperCase(); if (sym && !a.isDelisted && !NON_EQUITY.has(sym)) symbols.add(sym); }
+  } catch (e) { errors.push(`hyperliquid: ${e.message}`); }
+  return { symbols: [...symbols], errors };
+}
 const shape = (name, ok) => { if (!ok) throw new Error(`V-Lab ${name} response format changed; refusing to read it`); };
 
 /**
@@ -119,10 +133,10 @@ const shape = (name, ok) => { if (!ok) throw new Error(`V-Lab ${name} response f
  * indexes them by name and day. A read takes the newest row on or before the asked day, so a replay never sees later
  * volatility.
  */
-export function createVolatility({ mcp, evidence, home, now = () => Date.now(), tracked = [] }) {
+export function createVolatility({ mcp, evidence, home, now = () => Date.now(), tracked = [], universe = null, sleep = ms => new Promise(r => setTimeout(r, ms)), gapMs = 1000 }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(home, 'vlab.sqlite'));
-  db.exec('CREATE TABLE IF NOT EXISTS vlab_rows (key TEXT NOT NULL, day TEXT NOT NULL, evidence_id TEXT NOT NULL, PRIMARY KEY (key, day))');
+  db.exec('CREATE TABLE IF NOT EXISTS vlab_rows (key TEXT NOT NULL, day TEXT NOT NULL, evidence_id TEXT NOT NULL, PRIMARY KEY (key, day)); CREATE TABLE IF NOT EXISTS vlab_map (symbol TEXT PRIMARY KEY, vlab_ticker TEXT, models TEXT NOT NULL, checked_day TEXT NOT NULL)');
   let credit = null;
   const keyOf = ({ ticker, model = 'GJR-GARCH', dataset_memo = null }) => [String(ticker).toUpperCase(), model, dataset_memo ?? ''].join('|');
 
@@ -164,17 +178,44 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
     annotations: { readOnlyHint: true, openWorldHint: true },
     handler: args => read(args),
   };
-  let lastDaily = null;
+  let lastDaily = null, running = false;
+  /** A symbol's V-Lab listing (SYM:US, an equity, ETF or receipt) and its volatility models; looked up once a week. */
+  async function resolve(symbol) {
+    const row = db.prepare('SELECT vlab_ticker, models, checked_day FROM vlab_map WHERE symbol=?').get(symbol);
+    if (row && (Date.parse(day(now())) - Date.parse(row.checked_day)) < 7 * 86_400_000) return row.vlab_ticker ? { ticker: row.vlab_ticker, models: JSON.parse(row.models) } : null;
+    const r = await mcp.call('search.assets', { ticker: symbol, include_analyses: true, application_filter: 'Volatility Analysis', limit: 5 });
+    const hit = (r?.results ?? []).find(x => x?.ticker === `${symbol}:US` && ['Equities', 'ETFs', 'Depositary Receipts'].includes(x.asset_class));
+    const models = [...new Set(hit?.analyses?.['Volatility Analysis']?.model ?? [])];
+    db.prepare('INSERT OR REPLACE INTO vlab_map (symbol, vlab_ticker, models, checked_day) VALUES (?, ?, ?, ?)').run(symbol, hit?.ticker ?? null, JSON.stringify(models), day(now()));
+    return hit ? { ticker: hit.ticker, models } : null;
+  }
+  /** One pass: the day's universe resolved to V-Lab, GJR-GARCH for each and APMEM where V-Lab fits it, one name a second. */
   async function daily() {
-    const out = [];
-    for (const t of tracked) { try { const r = await read(t); out.push({ ticker: t.ticker, model: t.model ?? 'GJR-GARCH', evidence_id: r.evidence_id, cached: r.cached }); } catch (e) { out.push({ ticker: t.ticker, error: String(e.message).slice(0, 200) }); } }
-    lastDaily = { day: day(now()), at: new Date(now()).toISOString(), results: out };
-    return lastDaily;
+    if (running) return lastDaily;
+    running = true;
+    const started = now(), jobs = [...tracked], errors = [];
+    try {
+      let unmatched = 0, symbols = [];
+      if (universe) { const u = await universe(); symbols = u.symbols ?? []; errors.push(...(u.errors ?? [])); }
+      for (const symbol of symbols) {
+        try { const hit = await resolve(symbol); await sleep(gapMs); if (!hit) { unmatched++; continue; } jobs.push({ ticker: hit.ticker }); if (hit.models.includes('APMEM')) jobs.push({ ticker: hit.ticker, model: 'APMEM' }); }
+        catch (e) { errors.push(`${symbol}: ${String(e.message).slice(0, 160)}`); }
+      }
+      let fetched = 0, cached = 0;
+      for (const job of jobs) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try { const r = await read(job); if (r.cached) cached++; else { fetched++; await sleep(gapMs); } break; }
+          catch (e) { if (attempt === 0 && /HTTP 429/.test(e.message)) { await sleep(60_000); continue; } errors.push(`${job.ticker} ${job.model ?? 'GJR-GARCH'}: ${String(e.message).slice(0, 160)}`); break; }
+        }
+      }
+      lastDaily = { day: day(now()), started_at: new Date(started).toISOString(), finished_at: new Date(now()).toISOString(), universe: symbols.length, unmatched, rows: jobs.length, fetched, cached, errors: errors.slice(0, 50), error_count: errors.length };
+      return lastDaily;
+    } finally { running = false; }
   }
   return {
     read, tool, daily, lastDaily: () => lastDaily,
     /** Check every hour; after hourUtc, run the day's pull once. */
-    startDaily({ hourUtc = 12, everyMs = 3_600_000 } = {}) { const tick = () => { if (!tracked.length) return; const d = new Date(now()); if (d.getUTCHours() >= hourUtc && lastDaily?.day !== day(now())) daily().catch(() => {}); }; const timer = setInterval(tick, everyMs); timer.unref?.(); tick(); return () => clearInterval(timer); },
+    startDaily({ hourUtc = 12, everyMs = 3_600_000 } = {}) { const tick = () => { if (!tracked.length && !universe) return; const d = new Date(now()); if (d.getUTCHours() >= hourUtc && lastDaily?.day !== day(now())) daily().catch(() => {}); }; const timer = setInterval(tick, everyMs); timer.unref?.(); tick(); return () => clearInterval(timer); },
     close: () => db.close(),
   };
 }
