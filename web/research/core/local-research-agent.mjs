@@ -255,6 +255,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       if(['get_polymarket_price_history','get_polymarket_book'].includes(name)&&['polymarket_history','polymarket_book'].includes(payload?.kind)&&payload.token_id===args?.token_id){const identity=marketOutcomes.get(payload.token_id);if(identity)payload={...payload,...identity};}
       if(name==='research_polymarket_history'&&(payload?.provenance?.token_id??payload?.source?.token_id)===args?.token_id){const identity=marketOutcomes.get(args.token_id);if(identity)payload={...payload,...identity};}
       if(name==='get_threshold_experiment'&&payload?.product==='polymarket'&&typeof payload?.request?.source?.token_id==='string'&&payload.request.source.token_id===payload.result?.provenance?.token_id){const identity=marketOutcomes.get(payload.request.source.token_id);if(identity)payload={...payload,...identity};}
+      let handle=null;if(evidenceStore&&payload&&!payload.error){try{handle=evidenceStore.put({tool:name,args,payload,threadId});if(!handle)throw new Error('Evidence was not retained');}catch{payload={error:'The tool result could not be retained as evidence; the tool may have completed its action. Check storage before trying again.'};}}
       let makerVisual=null;if(['replay_pinechart_maker','save_pinechart_maker_experiment','get_pinechart_maker_experiment','compare_pinechart_maker_experiments'].includes(name)&&!payload?.error){try{makerVisual=validateVisual(presentationHints('replay_pinechart_maker',['replay_pinechart_maker','compare_pinechart_maker_experiments'].includes(name)?payload:payload?.result)?.available?.[0]?.visual)}catch{/* Keep the original evidence if it cannot be rendered. */}}
       let auditVisual=null;if(name==='audit_threshold_search'&&!payload?.error){try{auditVisual=validateVisual(presentationHints(name,payload)?.available?.[0]?.visual)}catch{/* Keep the source result when the visual is invalid. */}}
       onTool(name,args,payload);emit({type:'tool_progress',id:progressId,label,status:payload?.error?'failed':'completed',tool:name,error:payload?.error?String(payload.error).slice(0,300):undefined});
@@ -324,7 +325,6 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
         content=JSON.stringify({...payload,result:{...payload.result,candidates},presentation_hints:{...hints,available},model_context_truncated:'Candidate fold details and visual data are omitted here; use the referenced visual to inspect recorded fold results.'});
       }
       // Over budget or engine-drawn rows: digest + handle (2026-11-11).
-      let handle=null;if(evidenceStore&&payload&&!payload.error){try{handle=evidenceStore.put({tool:name,args,payload,threadId})}catch{handle=null}}
       if(handle){let view;try{view=JSON.parse(content)}catch{view=null}
         const modelView=view&&typeof view==='object'&&!Array.isArray(view)?view:payload;
         if(content.length>SHAPE_BUDGET||seriesHeavy(modelView))content=JSON.stringify(shapeForModel(modelView,{tool:name,evidenceId:handle}));

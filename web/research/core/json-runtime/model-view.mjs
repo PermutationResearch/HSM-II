@@ -2,7 +2,7 @@ import {shapeForModel,SHAPE_BUDGET,seriesHeavy} from './output-shape.mjs';
 import {compactTable} from './compact-table.mjs';
 export function redactSecrets(v,secrets=[]) {return typeof v==='string'?secrets.reduce((s,x)=>x.length>=8?s.replaceAll(x,'[REDACTED]'):s,v):Array.isArray(v)?v.map(x=>redactSecrets(x,secrets)):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[redactSecrets(k,secrets),redactSecrets(x,secrets)])):v;}
 const seriesField=/^(rows|points|history|candles|series)$/i;
-const seriesPoint=x=>typeof x==='number'||Array.isArray(x)||Boolean(x&&typeof x==='object'&&Object.keys(x).some(k=>/^(time|t|ts|date|close_time)$/.test(k)));
+const seriesPoint=x=>typeof x==='number'||Array.isArray(x)||Boolean(x&&typeof x==='object'&&Object.keys(x).some(k=>/^(time|t|ts|date|timestamp|close_time)$/.test(k)));
 function summarizeSeries(value,key='',state={changed:false},depth=0){if(depth>6)return value;if(Array.isArray(value)){if(value.length&&seriesField.test(key)&&seriesPoint(value[0])){state.changed=true;return {count:value.length,omitted:true};}return value.map(v=>summarizeSeries(v,'',state,depth+1));}if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,summarizeSeries(v,k,state,depth+1)]));return value;}
 export function modelToolView({payload,content,tool,evidenceId,budget=SHAPE_BUDGET,compact=false,secrets=[]}) {
  if(!Number.isInteger(budget)||budget<512||budget>24000)throw new Error('max_output_bytes must be between 512 and 24000');
