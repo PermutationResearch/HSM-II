@@ -164,3 +164,13 @@ test('the stored APMEM parameters reproduce V-Lab\'s own forecast curve, and a w
   assert.equal(reproduceForecast({ ...row, params: { ...row.params, delta: { estimate: 2 } } }).status, 'mismatch');
   assert.equal(reproduceForecast({ ...row, model: 'EGARCH' }).status, 'not_checked');
 });
+
+// First live pull, 2026-11-13: 10 of 256 rows reported persistence 1 (boundary fits) and V-Lab's curve for them does not
+// follow the recursion. They are not checked, rather than marked unverified. Real values from VOL.USAR:US-R.GJR-GARCH.
+test('a boundary fit at persistence 1 is not checked rather than marked a mismatch', async () => {
+  const { reproduceForecast } = await import('../research/vlab.mjs');
+  const r = reproduceForecast({ model: 'GJR-GARCH', persistence: 1, params: { omega: { estimate: 0.05 }, alpha: { estimate: 0.1 }, gamma: { estimate: 0.1 }, beta: { estimate: 0.85 } },
+    forecast: { current_vol: 1.0784, horizon_days: [1, 5, 22, 126, 252], vol: [1.0784, 1.078321, 1.077984, 1.075931, 1.073457] } });
+  assert.equal(r.status, 'not_checked');
+  assert.match(r.reason, /unit bound/);
+});

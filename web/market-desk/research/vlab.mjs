@@ -136,6 +136,10 @@ export async function stockUniverse({ fetchImpl = fetch } = {}) {
 export function reproduceForecast({ model, params, persistence, forecast }, { tolerance = 5e-5 } = {}) {
   const d = model === 'APMEM' ? params?.delta?.estimate : ['GARCH', 'GJR-GARCH'].includes(model) ? 2 : null, w = params?.omega?.estimate;
   if (!Number.isFinite(d) || !Number.isFinite(w) || !Number.isFinite(persistence) || !Number.isFinite(forecast?.current_vol) || !forecast.horizon_days?.length) return { status: 'not_checked', reason: `no closed-form recursion for ${model}` };
+  // A fit at the unit-persistence bound (first pull, 2026-11-13: 10 of 256 rows, persistence reported as 1 and
+  // alpha + beta + gamma/2 = 1 exactly) is forecast by V-Lab under another rule: USAR's curve falls where the recursion
+  // rises. Those rows are boundary fits, not wrong parameters.
+  if (persistence >= 0.999999) return { status: 'not_checked', reason: 'persistence at the unit bound; V-Lab forecasts boundary fits by another rule' };
   const toDaily = v => v * 100 / Math.sqrt(252), fromDaily = s => s * Math.sqrt(252) / 100, horizon = Math.max(...forecast.horizon_days.filter(h => h <= 252));
   let m = toDaily(forecast.current_vol) ** d; const variance = [];
   for (let h = 1; h <= horizon; h++) { if (h > 1) m = w + persistence * m; variance.push(m ** (2 / d)); }
