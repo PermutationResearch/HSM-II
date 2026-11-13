@@ -1147,6 +1147,89 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "factor_breakdown",
+   "family": "card",
+   "purpose": "A return split into factor contributions and an asset-specific part: one small chart per factor, with rho and TE vs Fama-French.",
+   "renderer": "factorGridCard",
+   "fields": {
+    "required": [
+     "kind",
+     "as_of",
+     "total_return_pct",
+     "asset_specific_pct",
+     "factors[].exposure",
+     "factors[].contribution_pct",
+     "factors[].reference_check.te_annual_pct"
+    ],
+    "optional": [
+     "chart",
+     "chart.cumulative_pct",
+     "chart.cumulative_pct.market",
+     "chart.dates",
+     "days",
+     "factors",
+     "factors[].name",
+     "factors[].proxy",
+     "factors[].reference_check",
+     "factors[].reference_check.rho",
+     "factors[].reference_check.status",
+     "method",
+     "symbol",
+     "variance_share",
+     "variance_share.factors"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-on-accent"
+   ],
+   "example": {
+    "kind": "factor_breakdown",
+    "symbol": "NVDA",
+    "as_of": "2026-11-12",
+    "days": 3,
+    "total_return_pct": -2.5,
+    "asset_specific_pct": -1,
+    "variance_share": {
+     "factors": 0.6
+    },
+    "factors": [
+     {
+      "name": "market",
+      "proxy": "SPY",
+      "exposure": 1.1,
+      "contribution_pct": -1.5,
+      "reference_check": {
+       "rho": 0.99,
+       "te_annual_pct": 1.6,
+       "status": "pass"
+      }
+     }
+    ],
+    "chart": {
+     "dates": [
+      "2026-11-10",
+      "2026-11-11",
+      "2026-11-12"
+     ],
+     "cumulative_pct": {
+      "market": [
+       -0.4,
+       -0.9,
+       -1.4
+      ]
+     }
+    },
+    "method": "Illustrative breakdown."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "flow_screen",
    "family": "card",
    "purpose": "Recent taker-flow trigger crossings across screened Binance pairs, each with that trigger's graded record.",
