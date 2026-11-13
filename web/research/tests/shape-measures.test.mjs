@@ -23,3 +23,10 @@ test('a stamp column does not become the axis: a market list stays a comparison'
   const rows = [{ symbol: 'A', last_ts: 1794470000, usd_out: 10 }, { symbol: 'B', last_ts: 1794471000, usd_out: 20 }];
   assert.equal(shapeOf(rows).shape, 'comparison');
 });
+
+test('a column that never changes is not charted; with nothing else, the rows are a table', () => {
+  const dividends = ['2025-06-11', '2025-09-11', '2025-12-11', '2026-03-11'].map(date => ({ date, amount: 0.01 }));
+  const s = shapeOf(dividends);
+  assert.deepEqual(s.measures, []);
+  assert.equal(s.shape, 'table');
+});

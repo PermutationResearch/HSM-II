@@ -11,6 +11,8 @@ const TIME = /^(time|timestamp|ts|t|at|date|observed_at|decision_at|created_at|e
 const STAMP = /(^|_)(time|timestamp|ts|at|date)$/i;
 const INDEX = /^(days|day|step|horizon|horizon_days|horizon_hours|tenor|strike|threshold|window|lag|fold)$/i;
 const ID = /(^|_)(id|rank|chain_id|address|ticker|token_id|market_id|cusip)$/i;
+// A column that never changes (2026-11-13: NVDA's dividends drew a flat "0.01 amount" line) is not a measure: with
+// nothing else to chart, the rows show as a table.
 // A yes/no column stored as 0/1 (is_stock, has_rules) is a flag, never a measure (2026-11-12: a Trenches market card
 // drew "is_stock" as its chart). The default measure is the most telling one: a price, value or volume by name, else
 // the column with the most distinct values.
@@ -56,7 +58,7 @@ export function shapeColumns(rows) {
     const get = r => (p.length === 1 ? r?.[p[0]] : r?.[p[0]]?.[p[1]]), values = sample.map(get).filter(v => v != null && v !== ''), name = p.at(-1);
     if (!values.length) return { key, get, role: 'empty' };
     if (TIME.test(name) && values.every(v => Number.isFinite(seconds(v)))) return { key, get, role: 'time' };
-    if (values.every(v => typeof v === 'number' && Number.isFinite(v))) return { key, get, role: ID.test(name) ? 'id' : STAMP.test(name) ? 'other' : INDEX.test(name) ? 'index' : FLAG.test(name) || values.every(v => v === 0 || v === 1) ? 'flag' : 'measure', distinct: new Set(values).size };
+    if (values.every(v => typeof v === 'number' && Number.isFinite(v))) return { key, get, role: ID.test(name) ? 'id' : STAMP.test(name) ? 'other' : INDEX.test(name) ? 'index' : FLAG.test(name) || values.every(v => v === 0 || v === 1) ? 'flag' : new Set(values).size < 2 ? 'constant' : 'measure', distinct: new Set(values).size };
     return { key, get, role: values.every(v => typeof v === 'string') ? 'label' : 'other' };
   });
 }
