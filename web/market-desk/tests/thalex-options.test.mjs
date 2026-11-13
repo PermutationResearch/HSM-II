@@ -109,7 +109,7 @@ test('a payoff without legs or strategy says what is missing', async () => {
 });
 
 test('volatility explorer coordinates selected expiry and preserves component provenance', async () => {
-  const result=await tools().volatility_explorer({underlying:'BTC',exchange:'thalex',expiry:EXPIRY2,delta:25});
+  const result=await tools().volatility_explorer({underlying:'BTC',exchange:'thalex',expiry:EXPIRY2,delta:25,include_iv_history:false});
   assert.equal(result.kind,'volatility_explorer');
   assert.equal(result.expiry,EXPIRY2);
   assert.deepEqual(result.expiries,[EXPIRY,EXPIRY2]);
@@ -125,7 +125,7 @@ test('volatility explorer coordinates selected expiry and preserves component pr
 test('volatility explorer reports partial failures without fabricating unavailable components', async () => {
   const m=market();let calls=0;const snapshot=m.optionsSnapshot;
   m.optionsSnapshot=async (...args)=>{if(++calls===1)throw Error('sample feed unavailable');return snapshot(...args)};
-  const result=await tools(m).volatility_explorer({underlying:'BTC',exchange:'thalex'});
+  const result=await tools(m).volatility_explorer({underlying:'BTC',exchange:'thalex',include_iv_history:false});
   assert.equal(result.components.chain,null);
   assert.equal(result.components.skew.kind,'vol_skew');
   assert.equal(result.components.term.kind,'vol_term_structure');
@@ -136,4 +136,52 @@ test('volatility explorer reports partial failures without fabricating unavailab
 test('volatility explorer refuses a result when every component fails', async () => {
   const m=market();m.optionsSnapshot=async()=>{throw Error('feed unavailable')};
   await assert.rejects(tools(m).volatility_explorer({underlying:'BTC',exchange:'thalex'}),/no volatility components/i);
+});
+
+test('volatility explorer includes a clearly attributed selected-contract IV history with contiguous rolling bands', async () => {
+  const m=market(), original=m.instruments;
+  m.instruments=async()=>[...await original(),{instrument_name:'BTC-15MAR27-100000-C',underlying:'BTCUSD',type:'option',option_type:'call',expiry_date:EXPIRY2,strike_price:100000},{instrument_name:'BTC-15MAR27-110000-C',underlying:'BTCUSD',type:'option',option_type:'call',expiry_date:EXPIRY2,strike_price:110000}];
+  let input;
+  const historyAnalysis=async a=>(input=a,{kind:'options_historical_metrics',source:'Thalex option marks, option IV and index history',instruments:a.instruments,resolution:a.resolution,window_bars:a.window_bars,band_sigma:a.band_sigma,aligned_bars:24,missing_requested_intervals:3,rows:[{time:a.to-3600,mean_iv_pct:40,iv_upper_band_pct:45,iv_lower_band_pct:35}],note:'Rolling windows reset across gaps.'});
+  const explorer=thalexTools(m,{now:()=>NOW,historyAnalysis}).find(t=>t.name==='volatility_explorer').handler;
+  const result=await explorer({underlying:'BTC',exchange:'thalex',expiry:EXPIRY2});
+  assert.deepEqual(input.instruments,['BTC-15MAR27-100000-C']);
+  assert.equal(input.resolution,'1h');assert.equal(input.window_bars,12);assert.equal(input.band_sigma,1);
+  assert.equal(input.to,Math.floor(NOW/3600000)*3600);assert.equal(input.to-input.from,7*86400);
+  assert.equal(result.components.iv_history.instruments[0],input.instruments[0]);
+  assert.equal(result.components.iv_history.missing_requested_intervals,3);
+  assert.match(result.components.iv_history.selection_note,/not a constant.maturity/i);
+  assert.equal(result.components.iv_history.reference_exchange,'thalex');
+});
+
+test('volatility explorer reports missing Thalex historical contracts as a partial failure and permits opting out', async () => {
+  const handler=thalexTools(market(),{now:()=>NOW}).find(t=>t.name==='volatility_explorer').handler;
+  const partial=await handler({underlying:'BTC',exchange:'thalex',expiry:EXPIRY2});
+  assert.equal(partial.components.iv_history,null);assert.ok(partial.errors.some(e=>e.component==='iv_history'));
+  const fast=await handler({underlying:'BTC',exchange:'thalex',expiry:EXPIRY2,include_iv_history:false});
+  assert.equal(fast.components.iv_history,null);assert.ok(!fast.errors.some(e=>e.component==='iv_history'));
+});
+
+test('Deribit explorer identifies the separate Thalex contract used for historical IV', async () => {
+  const {deribitMarket,EXPIRY_A,CODE_A}=await import('./deribit-fixture.mjs');
+  const m=market(), original=m.instruments, contract=`BTC-${CODE_A.padStart(7,'0')}-100000-C`;
+  m.instruments=async()=>[...await original(),{instrument_name:contract,underlying:'BTCUSD',type:'option',option_type:'call',expiry_date:EXPIRY_A,strike_price:100000}];
+  const historyAnalysis=async a=>({kind:'options_historical_metrics',source:'Thalex option marks, option IV and index history',instruments:a.instruments,rows:[{time:a.to-3600,mean_iv_pct:40,iv_upper_band_pct:45,iv_lower_band_pct:35}],missing_requested_intervals:0});
+  const r=await thalexTools(m,{now:()=>NOW,deribit:deribitMarket(),historyAnalysis}).find(t=>t.name==='volatility_explorer').handler({underlying:'BTC',exchange:'deribit',expiry:EXPIRY_A});
+  assert.equal(r.components.iv_history.reference_exchange,'deribit');
+  assert.equal(r.components.iv_history.instruments[0],contract);
+  assert.match(r.components.iv_history.selection_note,/not Deribit history/);
+  assert.equal(r.components.chain.exchange,'deribit');
+});
+
+test('volatility explorer keeps usable current views when rolling bands lack a full contiguous window', async () => {
+  const m=market(), original=m.instruments;
+  m.instruments=async()=>[...await original(),{instrument_name:'BTC-15MAR27-100000-C',underlying:'BTCUSD',type:'option',option_type:'call',expiry_date:EXPIRY2,strike_price:100000}];
+  const historyAnalysis=async a=>({kind:'options_historical_metrics',source:'Thalex option marks, option IV and index history',instruments:a.instruments,rows:[{time:a.to-3600,mean_iv_pct:40,iv_upper_band_pct:null,iv_lower_band_pct:null}],missing_requested_intervals:166});
+  const handler=thalexTools(m,{now:()=>NOW,historyAnalysis}).find(t=>t.name==='volatility_explorer').handler;
+  const r=await handler({underlying:'BTC',expiry:EXPIRY2,history_window_hours:24});
+  assert.ok(r.components.chain);assert.ok(r.components.skew);assert.ok(r.components.term);
+  assert.equal(r.components.iv_history.missing_requested_intervals,166);
+  assert.match(r.errors.find(e=>e.component==='iv_history').message,/24-hour/);
+  await assert.rejects(handler({history_window_hours:1}),/rolling window/);
 });

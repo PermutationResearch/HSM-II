@@ -2,13 +2,13 @@ import {thalexParityTools} from './thalex-parity.mjs';
 const stepFor=r=>r==='1h'?3600:r==='1d'?86400:0;
 // The endpoint may return only its newest page. Walk back by the API's documented bar-start cursor.
 export async function historyPages(fetchPage,field,name,resolution,from,to){
- let end=to,type,all=new Map();
+ let end=to,type,all=new Map();const interval=({'5m':300,'1h':3600,'1d':86400})[resolution];
  for(let page=0;page<64;page++){
   const data=await fetchPage(name,resolution,from,end);if(!data||data.no_data)break;
   if(field==='mark'){if(type&&data.instrument_type&&type!==data.instrument_type)throw Error('Inconsistent historical instrument type.');type=data.instrument_type||type;}
   const rows=data[field];if(!Array.isArray(rows))throw Error('Historical page has no data rows.');
   const valid=rows.filter(r=>Array.isArray(r)&&Number.isFinite(r[0])&&r[0]>=from&&r[0]<=end);if(!valid.length)break;
-  for(const r of valid)all.set(r[0],r);const first=Math.min(...valid.map(r=>r[0]));if(first<=from)break;if(first-1>=end)throw Error('Historical pagination did not advance.');end=first-1;
+  for(const r of valid)all.set(r[0],r);const first=Math.min(...valid.map(r=>r[0]));if(first<=from||(interval&&first-interval<from))break;if(first-1>=end)throw Error('Historical pagination did not advance.');end=first-1;
   if(page===63)throw Error('Historical pagination limit reached; narrow the period.');
  }
  return {instrument_type:type,[field]:[...all.values()].sort((a,b)=>a[0]-b[0])};

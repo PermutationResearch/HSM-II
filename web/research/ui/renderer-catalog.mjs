@@ -6729,7 +6729,9 @@ export const RENDERER_CATALOG = {
      "underlying",
      "components.chain.expiry",
      "components.chain.days",
-     "components.skew.delta"
+     "components.skew.delta",
+     "components.iv_history.window_bars",
+     "components.iv_history.band_sigma"
     ],
     "optional": [
      "components",
@@ -6743,6 +6745,19 @@ export const RENDERER_CATALOG = {
      "components.chain.rows",
      "components.chain.source",
      "components.chain.underlying",
+     "components.iv_history",
+     "components.iv_history.instruments",
+     "components.iv_history.missing_requested_intervals",
+     "components.iv_history.note",
+     "components.iv_history.requested_from",
+     "components.iv_history.resolution",
+     "components.iv_history.rows",
+     "components.iv_history.rows[].iv_lower_band_pct",
+     "components.iv_history.rows[].iv_upper_band_pct",
+     "components.iv_history.rows[].mean_iv_pct",
+     "components.iv_history.rows[].time",
+     "components.iv_history.selection_note",
+     "components.iv_history.source",
      "components.skew",
      "components.skew.exchange",
      "components.skew.note",
@@ -6769,7 +6784,8 @@ export const RENDERER_CATALOG = {
     "--vt-down",
     "--vt-fg",
     "--vt-grid",
-    "--vt-muted"
+    "--vt-muted",
+    "--vt-series3"
    ],
    "example": {
     "kind": "volatility_explorer",
@@ -6801,6 +6817,36 @@ export const RENDERER_CATALOG = {
       "rows": [],
       "source": "Illustrative term",
       "observed_at": 1798761600
+     },
+     "iv_history": {
+      "source": "Illustrative history",
+      "instruments": [
+       "BTC-25DEC26-68000-C"
+      ],
+      "resolution": "1h",
+      "window_bars": 2,
+      "band_sigma": 1,
+      "missing_requested_intervals": 0,
+      "rows": [
+       {
+        "time": 1798761600,
+        "mean_iv_pct": 40,
+        "iv_upper_band_pct": null,
+        "iv_lower_band_pct": null
+       },
+       {
+        "time": 1798765200,
+        "mean_iv_pct": 42,
+        "iv_upper_band_pct": 43,
+        "iv_lower_band_pct": 39
+       },
+       {
+        "time": 1798768800,
+        "mean_iv_pct": 41,
+        "iv_upper_band_pct": 43,
+        "iv_lower_band_pct": 40
+       }
+      ]
      }
     },
     "errors": [],

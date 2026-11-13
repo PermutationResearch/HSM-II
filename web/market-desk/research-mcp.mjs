@@ -21,6 +21,7 @@ import { createKrakenSpot } from '../research/sources/kraken/kraken.mjs';
 import { krakenSpotTools } from './research/kraken-spot-tools.mjs';
 import { coinbaseSpotVolatilityTools } from './research/coinbase-spot-volatility.mjs';
 import { thalexTools } from './research/thalex-options.mjs';
+import { toranikoResearchTools } from './research/toraniko-research.mjs';
 import { thalexHistoryTools } from './research/thalex-history.mjs';
 import { thalexHedgeTools } from './research/thalex-hedge.mjs';
 import { thalexScenarioTools } from './research/thalex-scenarios.mjs';
@@ -584,6 +585,7 @@ export function researchTools(jobs, datasetPaths = {}, {kraken=createKrakenSpot(
     {name:'get_polymarket_price_history',description:'Read up to 1000 historical Polymarket prices for an exact outcome token ID returned by search_polymarket. Hourly fidelity; observed provider history, not fills or guaranteed historical availability.',inputSchema:object({token_id:{type:'string',pattern:'^[0-9]{1,78}$'},interval:{type:'string',enum:['1d','1w','1m','3m','1y','max']}},['token_id']),handler:async args=>{const history=await marketData.polymarketHistory(args);return {...history,source_content_sha256:polymarketHistoryContentHash(history)};}},
     {name:'get_macro_board',description:'Read current Hyperliquid perpetual mids or marks and previous-day changes for selected macro instruments. These are not cash-market quotes.',inputSchema:object(),handler:()=>macroBoard()},
     ...flowTools(),
+    ...toranikoResearchTools(),
     ...thalexTools(thalex,{deribit}),
     ...thalexInteractiveTools(),
     ...thalexHistoryTools(thalex),
