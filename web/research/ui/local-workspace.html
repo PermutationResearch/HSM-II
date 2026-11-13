@@ -899,9 +899,9 @@
 .timeline .shape-chips .shape-chip,.shape-chip{flex:none;font:inherit;font-size:12px;font-weight:600;padding:6px 12px;border:1px solid var(--visual-border,#45434a)!important;border-radius:999px!important;background:transparent;color:var(--visual-muted,#a6a2ac);cursor:pointer;white-space:nowrap}
 .shape-chip:hover{color:var(--visual-fg,#edecef)}.shape-chip:focus-visible{outline:2px solid var(--visual-accent,#b69ae5);outline-offset:2px}
 .timeline .shape-chips .shape-chip[aria-pressed=true],.shape-chip[aria-pressed=true]{background:var(--visual-fg,#edecef);border-color:transparent!important;color:var(--visual-bg,#101012)}
-.timeline .shape-view .segmented{border:0;background:transparent;padding:0;gap:2px;margin:4px 0}
-.timeline .shape-view .segmented .segment{border:0!important;border-radius:999px!important;background:transparent;padding:3px 10px;font-size:11px;font-weight:600;min-height:0;color:var(--visual-muted,#a6a2ac)}
-.timeline .shape-view .segmented .segment[aria-pressed=true]{color:var(--visual-fg,#edecef);background:rgba(127,127,127,.18)}
+.timeline :is(.shape-view,.factor-cell) .segmented{border:0;background:transparent;padding:0;gap:2px;margin:4px 0}
+.timeline :is(.shape-view,.factor-cell) .segmented .segment{border:0!important;border-radius:999px!important;background:transparent;padding:3px 10px;font-size:11px;font-weight:600;min-height:0;color:var(--visual-muted,#a6a2ac)}
+.timeline :is(.shape-view,.factor-cell) .segmented .segment[aria-pressed=true]{color:var(--visual-fg,#edecef);background:rgba(127,127,127,.18)}
 /* Incomplete turn receipt (2026-11-12): held and missing reads, and one Resume action. */
 .remainder-card{margin:10px 0;padding:10px 12px;border:1px solid var(--visual-border,#45434a);border-left:3px solid #ff5000;border-radius:8px;font-size:12px}
 .remainder-title{margin:0 0 6px;font-weight:600;color:var(--visual-fg,#edecef)}.remainder-list{margin:0 0 8px;padding:0;list-style:none;display:grid;gap:3px;color:var(--visual-muted,#a6a2ac);font-variant-numeric:tabular-nums}
