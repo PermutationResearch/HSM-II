@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { backupResearch, verifyResearchBackup, researchFiles } from '../research/research-backup.mjs';
+import { createEvidenceStore } from '../../research/core/evidence-store.mjs';
 import { createResearchJobs } from '../research-jobs.mjs';
 
 function deskHome(t) {
@@ -93,3 +94,5 @@ test('the monitor backs up once a day, proves the restore, and records it', asyn
   await runScheduledReview(jobs, { home }, { now: day + 90000, ...quiet });
   assert.equal(recorded.find(r => r.product === 'research_backup').status, 'ok', 'again after a day');
 });
+
+test('backup and restore retain spilled evidence and session taint',async t=>{const home=deskHome(t),store=createEvidenceStore({home,maxBytes:8});const payload={rows:['é'.repeat(40)]},id=store.put({tool:'feed',payload,threadId:'thread'});store.close();const {dir}=backupResearch({home,now:tick,minFreeBytes:0});const result=await verifyResearchBackup({dir,readBack:restored=>{const reopened=createEvidenceStore({home:restored});try{assert.deepEqual(reopened.get(id).payload,payload);assert.equal(reopened.isThreadTainted('thread'),true);return {ok:true}}finally{reopened.close()}}});assert.equal(result.status,'restored')});

@@ -50,11 +50,11 @@ export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, h
   const tools = () => [...host(), ...desk.tools()];
 
   /** One research turn. Pass modelCall({messages, tools}) or provider ('anthropic', 'openai', 'ollama'). */
-  async function ask(question, { modelCall, provider, emit = () => {}, history = [], signal } = {}) {
+  async function ask(question, { modelCall, provider, emit = () => {}, history = [], signal, streamRules = [] } = {}) {
     const call = modelCall ?? providers.calls[provider];
     if (!call) throw new Error('ask needs a modelCall or a provider: anthropic, openai or ollama');
     const events = [];
-    const answer = await runAgentTurn({ question, history, tools: [...host(), ...desk.tools({ emit: e => { events.push(e); emit(e); }, question, judge: createRecallJudge((input, options) => call(input, { ...options, signal })) })], evidenceStore: desk.evidence, modelCall: (input, options) => call(input, { ...options, signal }), emit: e => { events.push(e); emit(e); }, signal });
+    const answer = await runAgentTurn({ question, history, streamRules, tools: [...host(), ...desk.tools({ emit: e => { events.push(e); emit(e); }, question, judge: createRecallJudge((input, options) => call(input, { ...options, signal })) })], evidenceStore: desk.evidence, modelCall: (input, options) => call(input, { ...options, signal: options.signal ?? signal }), emit: e => { events.push(e); emit(e); }, signal });
     return { answer, events };
   }
   return { home, tools, ask, desk, providers, start: () => desk.start(), close: () => desk.close() };

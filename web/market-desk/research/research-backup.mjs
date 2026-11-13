@@ -20,7 +20,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -70,12 +70,16 @@ export function backupResearch({ home, now = () => Date.now(), keep = 7, minFree
   mkdirSync(join(dir, 'research-chats'), { recursive: true, mode: 0o700 });
   const files = [];
   try {
-    for (const [relative, kind] of researchFiles(home)) {
+    const pending=researchFiles(home), known=new Set(pending.map(([relative])=>relative));
+    for (const [relative, kind] of pending) {
       const source = join(home, relative), target = join(dir, relative);
+      if(freeBytes(home)<minFreeBytes+statSync(source).size+8*1024**2)throw new Error('Not enough free space to complete the research backup');
+      mkdirSync(dirname(target),{recursive:true,mode:0o700});
       if (kind === 'sqlite') {
         const db = new DatabaseSync(source, { readOnly: true });
         try { db.exec(`VACUUM INTO ${quote(target)}`); } finally { db.close(); }
         if (!integrityOk(target)) throw new Error(`${relative} failed integrity_check after backup`);
+        if(relative==='evidence.sqlite'){const snapshot=new DatabaseSync(target,{readOnly:true});try{if(snapshot.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence_spills'").get())for(const {id} of snapshot.prepare('SELECT id FROM evidence_spills').all()){if(!/^ev_[0-9a-f]{16}$/.test(id))throw new Error('Invalid evidence spill id in snapshot');const blob=join('evidence-blobs',`${id}.json`);if(!known.has(blob)){known.add(blob);pending.push([blob,'blob']);}}}finally{snapshot.close();}}
       } else copyFileSync(source, target);
       chmodSync(target, 0o600);
       files.push({ path: relative, kind, bytes: statSync(target).size, sha256: sha256File(target), ...(kind === 'sqlite' ? { rows: tableCounts(target) } : {}) });
@@ -113,7 +117,7 @@ export async function verifyResearchBackup({ dir, readBack = defaultReadBack }) 
   const restored = mkdtempSync(join(tmpdir(), 'research-restore-'));
   try {
     mkdirSync(join(restored, 'research-chats'), { recursive: true });
-    for (const file of manifest.files) copyFileSync(join(dir, file.path), join(restored, file.path));
+    for (const file of manifest.files) {mkdirSync(dirname(join(restored,file.path)),{recursive:true,mode:0o700});copyFileSync(join(dir, file.path), join(restored, file.path));}
     const read = await readBack(restored);
     return { status: 'restored', dir, files: manifest.files.length, read_back: read };
   } catch (error) {

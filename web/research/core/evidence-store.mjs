@@ -2,9 +2,9 @@
 // (ev_ + 16 hex of its SHA-256) in <home>/evidence.sqlite, so a digest shown to the model can be zoomed later, a
 // run_code receipt points at the exact inner result, and a handoff packet carries handles instead of prose. Rows are
 // immutable; identical results share one row.
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { digest, zoom } from './output-shape.mjs';
 
@@ -35,25 +35,48 @@ export function unpackToolRow(text, store) {
 
 export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8_000_000 }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  const path = join(home, 'evidence.sqlite'), db = new DatabaseSync(path);
+  const path = join(home, 'evidence.sqlite'), db = new DatabaseSync(path), blobDir = join(home, 'evidence-blobs');
   chmodSync(path, 0o600);
   db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, tool TEXT NOT NULL, args TEXT NOT NULL, body TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, thread_id TEXT);
+    CREATE TABLE IF NOT EXISTS evidence_spills (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS evidence_tainted_threads (thread_id TEXT PRIMARY KEY);
     CREATE TRIGGER IF NOT EXISTS evidence_frozen BEFORE UPDATE ON evidence BEGIN SELECT RAISE(ABORT, 'evidence is immutable'); END;`);
+  const markTainted = db.prepare('INSERT OR IGNORE INTO evidence_tainted_threads(thread_id) VALUES (?)');
+  const spillInsert = db.prepare('INSERT OR IGNORE INTO evidence_spills(id) VALUES (?)');
+  const spillExists = db.prepare('SELECT 1 FROM evidence_spills WHERE id=?');
   const insert = db.prepare('INSERT OR IGNORE INTO evidence (id, tool, args, body, bytes, created_at, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?)');
 
   /** Keep one result; returns its handle (the same handle for the same tool, arguments and result). */
   function put({ tool, args = {}, payload, threadId = null }) {
     const body = JSON.stringify(payload ?? null);
-    if (body.length > maxBytes) return null;
+    const bytes = Buffer.byteLength(body, 'utf8');
     const id = evidenceHandle(tool, args, body);
-    insert.run(id, String(tool), JSON.stringify(args ?? {}), body, body.length, now(), threadId);
+    let stored = body;
+    if (bytes > maxBytes) {
+      const fs = statfsSync(home);
+      if (fs.bavail * fs.bsize - bytes < 3 * 1024 ** 3) throw new Error('Not enough free disk space to retain evidence');
+      mkdirSync(blobDir, { recursive: true, mode: 0o700 });
+      const file = join(blobDir, `${id}.json`);
+      if (existsSync(file)) { if (readFileSync(file, 'utf8') !== body) throw new Error('Evidence spill does not match its handle'); }
+      else { const temporary=join(blobDir, `.${id}.${randomUUID()}.tmp`); try { writeFileSync(temporary, body, { flag:'wx',mode:0o600 }); renameSync(temporary,file); } finally { try { unlinkSync(temporary); } catch (error) { if(error.code!=='ENOENT') throw error; } } }
+      stored = JSON.stringify({ evidence_blob: id });
+    }
+    db.exec('BEGIN IMMEDIATE');try {
+      insert.run(id, String(tool), JSON.stringify(args ?? {}), stored, bytes, now(), threadId);
+      if (bytes > maxBytes) spillInsert.run(id);
+      if (threadId) markTainted.run(threadId);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     return id;
   }
   function get(id) {
     if (!HANDLE.test(String(id))) throw new Error('evidence_id looks like ev_ followed by 16 hex characters');
     const row = db.prepare('SELECT * FROM evidence WHERE id=?').get(id);
     if (!row) throw new Error(`No evidence ${id} on this desk`);
-    return { id: row.id, tool: row.tool, args: JSON.parse(row.args), payload: JSON.parse(row.body), bytes: row.bytes, created_at: Math.floor(row.created_at / 1000), thread_id: row.thread_id };
+    const body = JSON.parse(row.body);
+    let payload=body;
+    if (spillExists.get(id)) { const stored=readFileSync(join(blobDir, `${id}.json`), 'utf8'); if(evidenceHandle(row.tool,JSON.parse(row.args),stored)!==id)throw new Error('Evidence spill integrity check failed'); payload=JSON.parse(stored); }
+    return { id: row.id, tool: row.tool, args: JSON.parse(row.args), payload, untrusted_source: true, bytes: row.bytes, created_at: Math.floor(row.created_at / 1000), thread_id: row.thread_id };
   }
   /** A short description of a handle for packets and receipts. */
   function describe(id) { const e = get(id); return { id, tool: e.tool, args: e.args, kind: e.payload?.kind ?? e.payload?.schema ?? null, bytes: e.bytes, created_at: e.created_at }; }
@@ -65,5 +88,5 @@ export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8
   const list = ({ threadId, limit = 40 } = {}) => db.prepare('SELECT id, tool, args, bytes, created_at FROM evidence WHERE thread_id IS ? ORDER BY created_at DESC LIMIT ?').all(threadId ?? null, Math.min(Math.max(limit, 1), 200))
     .map(r => ({ id: r.id, tool: r.tool, args: JSON.parse(r.args), bytes: r.bytes, created_at: Math.floor(r.created_at / 1000) }));
   const has = id => HANDLE.test(String(id)) && !!db.prepare('SELECT 1 FROM evidence WHERE id=?').get(id);
-  return { put, get, has, describe, list, digestOf: id => digest(get(id).payload), tools, close: () => db.close() };
+  return { put, get, has, describe, list, isThreadTainted: id => !!id && !!db.prepare('SELECT 1 FROM evidence_tainted_threads WHERE thread_id=?').get(id), digestOf: id => digest(get(id).payload), tools, close: () => db.close() };
 }
