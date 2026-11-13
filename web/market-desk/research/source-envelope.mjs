@@ -20,7 +20,7 @@ export function envelope(tool, payload) {
     ...payload,
     result_meta: {
       schema: RESULT_SCHEMA,
-      provider: (typeof payload.exchange === 'string' && byId.get(payload.exchange)?.provider) || manifest.provider,
+      provider: (typeof payload.provider === 'string' && payload.provider.startsWith('https://') && payload.provider) || (typeof payload.exchange === 'string' && byId.get(payload.exchange)?.provider) || manifest.provider,
       source: typeof payload.source === 'string' ? payload.source : manifest.title,
       as_of: Number.isFinite(observed) ? new Date(observed * 1000).toISOString() : null,
       coverage: payload.coverage ?? null,

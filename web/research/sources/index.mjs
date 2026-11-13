@@ -81,6 +81,17 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "terms": "Bitview publishes no terms of service; the Bitcoin Research Kit is MIT. Not Glassnode data"
  },
  {
+  "id": "cex-funding",
+  "title": "Bybit and Binance perpetual funding history",
+  "module": "./cex-funding.mjs",
+  "provider": "https://api.bybit.com/v5/market and https://fapi.binance.com/fapi/v1",
+  "auth": "none",
+  "tools": [],
+  "feeds": [],
+  "limits": "Bybit 200 rows a request, Binance 1000; both pay every 8 hours on BTC and ETH (some contracts 4 h or 1 h)",
+  "terms": "public market data"
+ },
+ {
   "id": "coinbase",
   "title": "Coinbase Exchange",
   "module": "./coinbase.mjs",
