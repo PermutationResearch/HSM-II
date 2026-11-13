@@ -330,6 +330,12 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
         if(content.length>SHAPE_BUDGET||seriesHeavy(modelView))content=JSON.stringify(shapeForModel(modelView,{tool:name,evidenceId:handle}));
         else if(view&&typeof view==='object'&&!Array.isArray(view))content=JSON.stringify({...view,evidence_id:handle});
         emit({type:'evidence_ref',name,evidence_id:handle});}
+      const inlineControls={vol_term_structure:'Change market for underlying and exchange',options_payoff:'Edit strategy and reprice the position',thalex_strategy_simulation:'Edit the position and simulation assumptions',option_chain:'Change expiry or market',vol_skew:'Adjust skew inputs',futures_basis:'Change market',thalex_funding:'Change funding inputs',options_open_interest:'Change expiry',thalex_delta_hedge_replay:'Adjust hedge inputs',thalex_rolling_backtest:'Adjust backtest inputs',thalex_auto_rolling_backtest:'Adjust backtest inputs',thalex_carry_history:'Adjust carry inputs'};
+      if(handle && inlineControls[name] && payload?.kind && !payload.error) {
+        const view=JSON.parse(content);
+        view.interactive_controls=`The displayed card has controls to ${inlineControls[name]}. Running them recalculates the result and stores new evidence. Use these controls rather than generating a duplicate selector.`;
+        content=JSON.stringify(view);
+      }
       const rawEvidence=JSON.stringify(payload??{error:'Tool returned no result'});
       if(!handle&&rawEvidence.length>24000){
         const evidenceId=randomUUID();turnEvidence.set(evidenceId,rawEvidence);

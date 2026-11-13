@@ -58,6 +58,7 @@ export function shapeColumns(rows) {
   return [...paths].map(([key, p]) => {
     const get = r => (p.length === 1 ? r?.[p[0]] : r?.[p[0]]?.[p[1]]), values = sample.map(get).filter(v => v != null && v !== ''), name = p.at(-1);
     if (!values.length) return { key, get, role: 'empty' };
+    if (/^expiry$/i.test(name) && values.every(v => Number.isFinite(seconds(v)))) return { key, get, role: 'expiry' };
     if (TIME.test(name) && values.every(v => Number.isFinite(seconds(v)))) return { key, get, role: 'time' };
     if (values.every(v => typeof v === 'number' && Number.isFinite(v))) return { key, get, role: ID.test(name) ? 'id' : STAMP.test(name) ? 'other' : INDEX.test(name) ? 'index' : FLAG.test(name) || values.every(v => v === 0 || v === 1) ? 'flag' : new Set(values).size < 2 ? 'constant' : 'measure', distinct: new Set(values).size };
     return { key, get, role: values.every(v => typeof v === 'string') ? 'label' : 'other' };
@@ -84,6 +85,8 @@ export function shapeOf(rows, { measure, columns } = {}) {
     if(groups.size>=2&&labels.size>=2&&pairs.size===rows.length) return {shape:'heatmap',...describe,measures:describe.measures.length?describe.measures:[cell.key],measure:cell.key,visual:{kind:'heatmap',rows:rows.map(r=>({group:group.get(r),label:label.get(r),value:cell.get(r)}))}};
   }
   if (measure === '__table' || !pick) return table();
+  const expiry = by('expiry')[0];
+  if (expiry && !time && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: [...rows].sort((a,b) => seconds(expiry.get(a))-seconds(expiry.get(b))).map(r => ({label: String(expiry.get(r)).slice(0, 10), value: pick.get(r)})).filter(r => Number.isFinite(r.value)) } };
   const order = time || index, at = r => (time ? seconds(time.get(r)) : order.get(r));
   const sorted = order ? [...rows].sort((a, b) => at(a) - at(b)) : rows, name = (r, i) => labels.slice(0, 2).map(c => c.get(r)).filter(Boolean).join(' · ') || String(i + 1);
   const ohlc = ['open', 'high', 'low', 'close'].map(k => measures.find(c => c.key === k));

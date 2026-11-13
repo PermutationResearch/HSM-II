@@ -6205,6 +6205,96 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "thalex_strategy_simulation",
+   "family": "card",
+   "purpose": "Hypothetical option strategy outcomes and sampled reference-forward paths.",
+   "renderer": "simulationCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "assumptions",
+     "assumptions.annual_drift_pct",
+     "assumptions.annual_volatility_pct",
+     "assumptions.paths",
+     "assumptions.total_cost_usd",
+     "exchange",
+     "note",
+     "pnl_usd",
+     "pnl_usd.mean",
+     "pnl_usd.median",
+     "pnl_usd.p05",
+     "pnl_usd.p95",
+     "pnl_usd.probability_profit",
+     "sample_paths",
+     "sample_paths[].pnl_usd",
+     "sample_paths[].points",
+     "sample_paths[].points[].price_usd",
+     "sample_paths[].points[].time",
+     "source",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "thalex_strategy_simulation",
+    "underlying": "BTC",
+    "source": "Illustrative simulation",
+    "assumptions": {
+     "annual_drift_pct": 0,
+     "annual_volatility_pct": 40,
+     "paths": 1000,
+     "total_cost_usd": 0
+    },
+    "pnl_usd": {
+     "mean": 100,
+     "median": 50,
+     "p05": -500,
+     "p95": 800,
+     "probability_profit": 0.5
+    },
+    "sample_paths": [
+     {
+      "pnl_usd": 100,
+      "points": [
+       {
+        "time": 1798761600,
+        "price_usd": 68000
+       },
+       {
+        "time": 1799366400,
+        "price_usd": 70000
+       }
+      ]
+     },
+     {
+      "pnl_usd": -100,
+      "points": [
+       {
+        "time": 1798761600,
+        "price_usd": 68000
+       },
+       {
+        "time": 1799366400,
+        "price_usd": 66000
+       }
+      ]
+     }
+    ],
+    "note": "Illustrative simulation, not a forecast or fill."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "thelma_panel",
    "family": "card",
    "purpose": "THELMA model targets per stock: expected return, verdicts and company, sector and evidence scores.",

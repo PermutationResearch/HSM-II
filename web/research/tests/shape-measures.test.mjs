@@ -30,3 +30,12 @@ test('a column that never changes is not charted; with nothing else, the rows ar
   assert.deepEqual(s.measures, []);
   assert.equal(s.shape, 'table');
 });
+
+test('expiry snapshots compare contracts rather than implying a historical time series', () => {
+  const rows = [{expiry:'2026-11-14',days:1,atm_iv_pct:25.49}, {expiry:'2026-12-14',days:31,atm_iv_pct:38.34}];
+  const result = shapeOf(rows, {measure:'atm_iv_pct'});
+  assert.equal(result.shape, 'comparison');
+  assert.equal(result.visual.kind, 'bar');
+  assert.deepEqual(result.visual.rows.map(row => row.label), ['2026-11-14','2026-12-14']);
+  assert.ok(!result.columns.some(column => column.role === 'time'));
+});
