@@ -1439,6 +1439,120 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "fundamentals_snapshot",
+   "family": "card",
+   "purpose": "A company's point-in-time financials: flows by quarter and fiscal year, balance sheet with dates, dividends and splits.",
+   "renderer": "fundamentalsCard",
+   "fields": {
+    "required": [
+     "kind",
+     "as_of",
+     "corporate_actions.dividends_ttm",
+     "corporate_actions.splits[].date",
+     "corporate_actions.splits[].ratio"
+    ],
+    "optional": [
+     "company",
+     "corporate_actions",
+     "corporate_actions.dividend_count_ttm",
+     "corporate_actions.splits",
+     "fields",
+     "fields.assets",
+     "fields.cash",
+     "fields.eps_diluted",
+     "fields.eps_diluted.fiscal_year",
+     "fields.eps_diluted.fiscal_year.unit",
+     "fields.eps_diluted.fiscal_year.value",
+     "fields.eps_diluted.quarter",
+     "fields.eps_diluted.quarter.unit",
+     "fields.eps_diluted.quarter.value",
+     "fields.equity",
+     "fields.equity.period_end",
+     "fields.equity.unit",
+     "fields.equity.value",
+     "fields.liabilities",
+     "fields.long_term_debt",
+     "fields.net_income",
+     "fields.operating_cash_flow",
+     "fields.revenue",
+     "fields.revenue.fiscal_year",
+     "fields.revenue.fiscal_year.period_end",
+     "fields.revenue.fiscal_year.unit",
+     "fields.revenue.fiscal_year.value",
+     "fields.revenue.quarter",
+     "fields.revenue.quarter.period_end",
+     "fields.revenue.quarter.unit",
+     "fields.revenue.quarter.value",
+     "fields.shares_outstanding",
+     "fields.shares_outstanding.period_end",
+     "fields.shares_outstanding.unit",
+     "fields.shares_outstanding.value",
+     "latest_filing_used",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "fundamentals_snapshot",
+    "company": "NVIDIA CORP",
+    "as_of": "2026-06-01",
+    "latest_filing_used": "2026-05-20",
+    "fields": {
+     "revenue": {
+      "quarter": {
+       "value": 81615000000,
+       "unit": "USD",
+       "period_end": "2026-04-26"
+      },
+      "fiscal_year": {
+       "value": 215938000000,
+       "unit": "USD",
+       "period_end": "2026-01-25"
+      }
+     },
+     "eps_diluted": {
+      "quarter": {
+       "value": 2.39,
+       "unit": "USD/shares"
+      },
+      "fiscal_year": {
+       "value": 4.9,
+       "unit": "USD/shares"
+      }
+     },
+     "equity": {
+      "value": 195474000000,
+      "unit": "USD",
+      "period_end": "2026-04-26"
+     },
+     "shares_outstanding": {
+      "value": 24200000000,
+      "unit": "shares",
+      "period_end": "2026-05-15"
+     }
+    },
+    "corporate_actions": {
+     "dividends_ttm": 0.04,
+     "dividend_count_ttm": 4,
+     "splits": [
+      {
+       "date": "2024-06-10",
+       "ratio": "10:1"
+      }
+     ]
+    },
+    "source": "Illustrative snapshot."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "futures_basis",
    "family": "card",
    "purpose": "A futures basis curve: each dated future's premium to the index, annualized, beside the perpetual.",
