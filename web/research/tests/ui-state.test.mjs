@@ -65,3 +65,10 @@ test('illustrations retain their hypothetical inputs and describe their calculat
   assert.match(uiStateText(state),/not a forecast/);assert.match(uiStateText(state),/sqrt\(trading days\/252\)/);
   assert.equal(checkUiState({items:[{kind:'metric_pools',scenario:{kind:'pool_yield',pool:'X',principal:-1,days:30}}]}).items[0].scenario,null);
 });
+
+test('carry selection survives validation as an evidence-backed time interval', () => {
+  const item={kind:'thalex_carry_history',evidence_id:'ev_0123456789abcdef',scenario:{kind:'carry_interval',from:7200,to:14400}};
+  assert.deepEqual(checkUiState({items:[item]}).items[0].scenario,item.scenario);
+  assert.match(uiStateText({items:[item]}),/carry_interval/);
+  assert.equal(checkUiState({items:[{...item,scenario:{kind:'carry_interval',from:14400,to:7200}}]}).items[0].scenario,null);
+});

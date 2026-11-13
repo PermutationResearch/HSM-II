@@ -239,6 +239,28 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
       note: 'ATM IV per listed expiry, interpolated at the forward. Forward vol is the volatility implied between consecutive expiries from total variance; an empty value means total variance fell, which a calendar arbitrage would exploit. Realized vol is close-to-close on hourly index closes (Thalex index).' }, venue);
   };
 
+  // Compose existing analyses without treating their independent market reads as a single atomic snapshot.
+  const volatilityExplorer = async ({ underlying = 'BTC', exchange, expiry, delta = 25 } = {}) => {
+    const ul=underlyingOf(underlying);
+    if(exchange!==undefined&&!['thalex','deribit'].includes(exchange))throw Error('exchange must be deribit or thalex');
+    if(!Number.isFinite(delta)||delta<5||delta>45)throw Error('delta must be between 5 and 45');
+    const venue=venueOf(exchange), names=['chain','skew','term'];
+    const settled=await Promise.allSettled([
+      chainTool({underlying:coin(ul),exchange:venue,expiry}),
+      skew({underlying:coin(ul),exchange:venue,delta}),
+      term({underlying:coin(ul),exchange:venue}),
+    ]);
+    const components={},errors=[];
+    for(const [i,item] of settled.entries()){
+      components[names[i]]=item.status==='fulfilled'?item.value:null;
+      if(item.status==='rejected')errors.push({component:names[i],message:String(item.reason?.message||item.reason||'Data unavailable').slice(0,160)});
+    }
+    if(errors.length===names.length)throw Error(`No volatility components available: ${errors.map(e=>`${e.component}: ${e.message}`).join('; ')}`);
+    const expiries=components.chain?.expiries||components.term?.rows?.map(row=>row.expiry)||components.skew?.expiries?.map(row=>row.expiry)||[];
+    return {kind:'volatility_explorer',underlying:coin(ul),exchange:venue,expiry:components.chain?.expiry??null,expiries,components,errors,
+      note:'Smile, skew and term structure are separate source reads, not an atomic market snapshot; each component names its source and observation time. Realized volatility uses Thalex index closes even when option IV is from Deribit. Missing components are not filled.'};
+  };
+
   const basis = async ({ underlying = 'BTC' } = {}) => {
     const ul = underlyingOf(underlying), t = nowSec(), list = await thalex.instruments();
     const futures = list.filter(i => i.underlying === ul && i.type === 'future' && i.expiration_timestamp > t).sort((a, b) => a.expiration_timestamp - b.expiration_timestamp);
@@ -328,6 +350,7 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
     { name: 'options_payoff', description: 'Payoff and P&L of a BTC or ETH options position on Deribit or Thalex (one to six call or put legs: straddle, strangle, spread, risk reversal, butterfly): P&L at the first expiry and now, break-evens, max profit and loss, probability of profit and the combined greeks, from live marks and IVs. Use it to price a single option too ("price a 95000 call"): one leg gives its mark, greeks and payoff. A strategy shorthand (straddle/strangle/call/put with strike "atm" and days) avoids building legs.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, strategy: { type: 'string', enum: ['straddle', 'strangle', 'call', 'put'], description: 'Position shorthand when you do not supply legs: straddle (ATM call and put), strangle (call and put around the forward), or one call/put. Use it for "ETH at-the-money straddle in two weeks".' }, side: { type: 'string', enum: ['long', 'short'], description: 'Side for a strategy shorthand (default long)' }, strike: { description: 'Strike for a strategy shorthand, or "atm" (default)', anyOf: [{ type: 'number', minimum: 0 }, { type: 'string', enum: ['atm'] }] }, width_pct: { type: 'number', minimum: 0.1, maximum: 50, description: 'Strangle wing width from the forward, percent (default 5)' }, expiry: EXPIRY, days: DAYS, legs: { type: 'array', minItems: 1, maxItems: 6, items: legSchema } }, []), annotations: read, handler: payoff },
     { name: 'option_chain', description: 'One expiry of the BTC or ETH options chain on Deribit or Thalex: marks, IVs and greeks per strike for calls and puts, the volatility smile, the forward and the ATM IV. month_end_expiries names each month\'s last listed expiry, which is what "end of month" means. To price an option or a position, use options_payoff.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, expiry: EXPIRY, days: DAYS }), annotations: read, handler: chainTool },
     { name: 'vol_skew', description: 'BTC or ETH options volatility skew on Deribit or Thalex: the 25-delta (or another delta) call and put IVs, risk reversal and butterfly at fixed tenors (7 to 180 days) and per listed expiry.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, delta: { type: 'number', minimum: 5, maximum: 45 } }), annotations: read, handler: skew },
+    { name: 'volatility_explorer', description: 'Explore BTC or ETH option-chain smile, volatility skew and term structure together for a selected exchange and expiry. Each panel is a separate market read with its own provenance; partial failures are reported. Realized volatility uses Thalex index closes.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, expiry: EXPIRY, delta: { type: 'number', minimum: 5, maximum: 45 } }), annotations: read, handler: volatilityExplorer },
     { name: 'vol_term_structure', description: 'BTC or ETH implied volatility term structure on Deribit or Thalex: ATM IV for each listed expiry, the forward volatility between expiries, and 7-day and 30-day realized volatility for comparison.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE }), annotations: read, handler: term },
     { name: 'futures_basis', description: 'BTC or ETH futures basis curve on Thalex: each dated future\'s premium to the index, in USD, percent and annualized, beside the perpetual\'s premium and its last-24-hour funding annualized.', inputSchema: object({ underlying: UNDERLYING }), annotations: read, handler: basis },
     { name: 'options_open_interest', description: 'BTC or ETH options open interest on Deribit: by strike for one expiry (calls and puts, with max pain and put/call ratios) or by expiry across the board; where positioning sits.', inputSchema: object({ underlying: UNDERLYING, expiry: EXPIRY, days: DAYS }), annotations: read, handler: openInterest },

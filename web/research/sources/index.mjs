@@ -705,6 +705,11 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "label": "Reading the volatility term structure"
    },
    {
+    "name": "volatility_explorer",
+    "group": "options",
+    "label": "Comparing volatility views"
+   },
+   {
     "name": "futures_basis",
     "group": "options",
     "label": "Reading the Thalex futures basis"

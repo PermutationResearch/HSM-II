@@ -6719,6 +6719,96 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "volatility_explorer",
+   "family": "card",
+   "purpose": "Coordinated options smile, skew and term structure with per-view source times.",
+   "renderer": "volatilityExplorerCard",
+   "fields": {
+    "required": [
+     "kind",
+     "underlying",
+     "components.chain.expiry",
+     "components.chain.days",
+     "components.skew.delta"
+    ],
+    "optional": [
+     "components",
+     "components.chain",
+     "components.chain.atm_iv",
+     "components.chain.exchange",
+     "components.chain.forward",
+     "components.chain.index",
+     "components.chain.note",
+     "components.chain.observed_at",
+     "components.chain.rows",
+     "components.chain.source",
+     "components.chain.underlying",
+     "components.skew",
+     "components.skew.exchange",
+     "components.skew.note",
+     "components.skew.observed_at",
+     "components.skew.source",
+     "components.skew.tenors",
+     "components.skew.underlying",
+     "components.term",
+     "components.term.exchange",
+     "components.term.note",
+     "components.term.observed_at",
+     "components.term.realized_vol_30d",
+     "components.term.realized_vol_7d",
+     "components.term.rows",
+     "components.term.source",
+     "components.term.underlying",
+     "errors",
+     "note"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "volatility_explorer",
+    "underlying": "BTC",
+    "components": {
+     "chain": {
+      "underlying": "BTC",
+      "exchange": "thalex",
+      "expiry": "2026-12-25",
+      "days": 30,
+      "forward": 68000,
+      "index": 67900,
+      "atm_iv": 0.4,
+      "rows": [],
+      "source": "Illustrative chain",
+      "observed_at": 1798761600
+     },
+     "skew": {
+      "underlying": "BTC",
+      "exchange": "thalex",
+      "delta": 25,
+      "tenors": [],
+      "source": "Illustrative skew",
+      "observed_at": 1798761600
+     },
+     "term": {
+      "underlying": "BTC",
+      "exchange": "thalex",
+      "rows": [],
+      "source": "Illustrative term",
+      "observed_at": 1798761600
+     }
+    },
+    "errors": [],
+    "note": "Separate illustrative reads."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "watch",
    "family": "card",
    "purpose": "A watch just created: its first reading, its condition and how often it is rechecked.",

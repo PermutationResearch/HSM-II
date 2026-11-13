@@ -1,6 +1,6 @@
 // Only explicitly selected, read-only research tools may be rerun from a result card.
 export const WORKBENCH_TOOLS=Object.freeze([
- 'options_payoff','option_chain','vol_skew','vol_term_structure','futures_basis','thalex_funding',
+ 'options_payoff','option_chain','volatility_explorer','vol_skew','vol_term_structure','futures_basis','thalex_funding',
  'thalex_historical_pnl','thalex_delta_hedge_replay','thalex_subjective_valuation','thalex_option_risk_grid',
  'thalex_strategy_simulation','thalex_rolling_backtest','thalex_delta_follower_replay','thalex_option_pnl_attribution',
  'thalex_combo_pnl_attribution','thalex_option_grid','thalex_stop_comparison','thalex_carry_history','thalex_volatility_history',

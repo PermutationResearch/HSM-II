@@ -107,3 +107,33 @@ test('a strategy shorthand builds an at-the-money straddle or strangle without l
 test('a payoff without legs or strategy says what is missing', async () => {
   await assert.rejects(tools().options_payoff({ underlying: 'BTC' }), /Provide legs, or a strategy/);
 });
+
+test('volatility explorer coordinates selected expiry and preserves component provenance', async () => {
+  const result=await tools().volatility_explorer({underlying:'BTC',exchange:'thalex',expiry:EXPIRY2,delta:25});
+  assert.equal(result.kind,'volatility_explorer');
+  assert.equal(result.expiry,EXPIRY2);
+  assert.deepEqual(result.expiries,[EXPIRY,EXPIRY2]);
+  assert.deepEqual(result.errors,[]);
+  for(const [name,kind] of [['chain','option_chain'],['skew','vol_skew'],['term','vol_term_structure']]) {
+    assert.equal(result.components[name].kind,kind);
+    assert.equal(result.components[name].source,'Thalex public market data');
+    assert.equal(result.components[name].observed_at,NOW/1000);
+  }
+  assert.match(result.note,/separate/i);
+});
+
+test('volatility explorer reports partial failures without fabricating unavailable components', async () => {
+  const m=market();let calls=0;const snapshot=m.optionsSnapshot;
+  m.optionsSnapshot=async (...args)=>{if(++calls===1)throw Error('sample feed unavailable');return snapshot(...args)};
+  const result=await tools(m).volatility_explorer({underlying:'BTC',exchange:'thalex'});
+  assert.equal(result.components.chain,null);
+  assert.equal(result.components.skew.kind,'vol_skew');
+  assert.equal(result.components.term.kind,'vol_term_structure');
+  assert.deepEqual(result.errors,[{component:'chain',message:'sample feed unavailable'}]);
+  assert.deepEqual(result.expiries,[EXPIRY,EXPIRY2]);
+});
+
+test('volatility explorer refuses a result when every component fails', async () => {
+  const m=market();m.optionsSnapshot=async()=>{throw Error('feed unavailable')};
+  await assert.rejects(tools(m).volatility_explorer({underlying:'BTC',exchange:'thalex'}),/no volatility components/i);
+});
