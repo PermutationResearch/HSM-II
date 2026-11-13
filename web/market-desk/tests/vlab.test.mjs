@@ -11,7 +11,7 @@ import { createVlabAuth, createVlabMcp, createVolatility } from '../research/vla
 import { createEvidenceStore } from '../../research/core/evidence-store.mjs';
 
 const REDIRECT = 'http://127.0.0.1:4318/vlab/callback';
-function fakeVlab({ version = '0.13.0', brokenSeries = false } = {}) {
+function fakeVlab({ version = '0.13.0', brokenSeries = false, series = null } = {}) {
   const log = [], json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
   let challenge = null, issued = 0;
   const fetchImpl = async (url, init = {}) => {
@@ -34,9 +34,9 @@ function fakeVlab({ version = '0.13.0', brokenSeries = false } = {}) {
       // Shapes as V-Lab 0.13.0 serves them (captured live 2026-11-12, values made up).
       if (m.params.name === 'search.assets') { const t = m.params.arguments.ticker; log.push(`search:${t}`); const results = { AAPL: [{ ticker: 'AAPL:US', asset_class: 'Equities', analyses: { 'Volatility Analysis': { model: ['GJR-GARCH', 'APMEM'] } } }], SEZL: [{ ticker: 'SEZL:US', asset_class: 'Equities', analyses: { 'Volatility Analysis': { model: ['GJR-GARCH'] } } }], ANT: [{ ticker: 'ANT:CN', asset_class: 'Equities' }] }[t] ?? []; return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ results }) }] } }); }
       if (m.params.name?.startsWith('volatility.')) log.push(`${m.params.name}:${m.params.arguments.ticker}:${m.params.arguments.model ?? ''}`);
-      const { name } = m.params, data = name === 'volatility.get' ? { ticker: 'AAPL:US', model: 'GJR-GARCH', analysis_memo: 'VOL.AAPL:US-R.GJR-GARCH', result_date: '2026-11-10', data: brokenSeries ? { date: ['2026-11-11'] } : { date: ['2026-11-09', '2026-11-10', '2026-11-11'], volatility: [0.20, 0.21, 0.22], type: ['historical', 'historical', 'forecast'] }, unit: 'decimal' }
+      const { name } = m.params, data = name === 'volatility.get' ? { ticker: 'AAPL:US', model: 'GJR-GARCH', analysis_memo: 'VOL.AAPL:US-R.GJR-GARCH', result_date: series?.result_date ?? '2026-11-10', data: brokenSeries ? { date: ['2026-11-11'] } : series?.data ?? { date: ['2026-11-09', '2026-11-10', '2026-11-11'], volatility: [0.20, 0.21, 0.22], type: ['historical', 'historical', 'forecast'] }, unit: 'decimal' }
         : name === 'volatility.params' ? { params: { omega: { estimate: 0.04, std_error: 0.01 }, alpha: { estimate: 0.03, std_error: 0.0075 }, gamma: { estimate: 0.06, std_error: 0.02 }, beta: { estimate: 0.94, std_error: 0.005 } }, persistence: 0.998, half_life: 354 }
-        : name === 'volatility.forecast' ? { current_vol: 0.22, forecast: { horizon: [1, 5, 22], vol: [0.22, 0.23, 0.24] } } : { citation: 'V-Lab, NYU Stern' };
+        : name === 'volatility.forecast' ? series?.forecast ?? { current_vol: 0.22, forecast: { horizon: [1, 5, 22], vol: [0.22, 0.23, 0.24] } } : { citation: 'V-Lab, NYU Stern' };
       return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(data) }] } });
     }
     return json({ error: 'not found' }, 404);
@@ -89,7 +89,8 @@ test('get_volatility stores the day as an ev_ row, reads it from cache the same 
     const first = await vol.tool.handler({ ticker: 'AAPL:US' });
     assert.match(first.evidence_id, /^ev_[0-9a-f]{16}$/);
     assert.equal(first.cached, false);
-    assert.equal(first.as_of, '2026-11-10', 'as of V-Lab\'s last fit, not its forecast dates');
+    assert.equal(first.as_of, '2026-11-11', 'as of V-Lab\'s newest daily value');
+    assert.equal(first.params_as_of, '2026-11-10', 'the last refit');
     assert.deepEqual(first.latest_fitted, { date: '2026-11-10', volatility: 0.21, type: 'historical' });
     assert.deepEqual(first.next_forecasts, [{ date: '2026-11-11', volatility: 0.22, type: 'forecast' }]);
     assert.deepEqual(first.params.gamma, { estimate: 0.06, std_error: 0.02, t_stat: 3 });
@@ -184,10 +185,32 @@ test('a plain symbol picks the best model and answers in plain terms', async () 
     const vol = createVolatility({ mcp, evidence, home, now: () => clock.t, price: async s => (s === 'AAPL' ? 200 : null) });
     const r = await vol.tool.handler({ symbol: 'aapl' });
     assert.ok(v.log.includes('volatility.get:AAPL:US:APMEM'), 'APMEM is chosen where V-Lab fits it');
-    assert.equal(r.volatility_pct, 21);
+    assert.equal(r.volatility_pct, 22, 'the newest daily value');
     assert.deepEqual(r.expected_move_pct, { day: 1.39, week: 3.24, month: 7.09 }, 'forecast vol x sqrt(h/252), in percent');
     assert.deepEqual(r.expected_move_usd, { day: 2.78, week: 6.48, month: 14.18 });
     assert.equal((await vol.context('AAPL')).expected_move_month_pct, 7.09);
+    vol.close();
+  } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+// 2026-11-12: V-Lab refits parameters about weekly (result_date) and filters volatility forward every day with them. The
+// points after result_date (typed 'forecast') are those daily values, and volatility.forecast's current_vol is the
+// newest. "Volatility now" read from the refit day was a median 8.5% off current_vol across the first 256 live rows.
+// Real values from VOL.GOOG:US-HL.APMEM (refit 2026-11-06, pulled 2026-11-12); the earlier history is filler.
+test('volatility now, its percentile and as_of come from the newest daily value, not the refit day', async () => {
+  const hist = Array.from({ length: 70 }, (_, i) => new Date(Date.parse('2026-08-01T00:00:00Z') + i * 86_400_000).toISOString().slice(0, 10));
+  const series = { result_date: '2026-11-06', data: { date: [...hist, '2026-11-06', '2026-11-09', '2026-11-10', '2026-11-11'], volatility: [...hist.map(() => 0.40), 0.4372, 0.4199, 0.3921, 0.3562], type: [...hist.map(() => 'historical'), 'historical', 'forecast', 'forecast', 'forecast'] },
+    forecast: { current_vol: 0.3562, forecast: { horizon: [1, 5, 22], vol: [0.3562, 0.34, 0.31] } } };
+  const home = mkdtempSync(join(tmpdir(), 'vlab-newest-')), v = fakeVlab({ series }), clock = { t: Date.parse('2026-11-12T13:00:00Z') }, evidence = createEvidenceStore({ home });
+  try {
+    const mcp = createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl });
+    const vol = createVolatility({ mcp, evidence, home, now: () => clock.t });
+    const r = await vol.tool.handler({ ticker: 'GOOG:US' });
+    assert.equal(r.volatility_pct, 35.62, 'the newest daily value, which is current_vol, not the refit day\'s 43.72');
+    assert.equal(r.volatility_pct, r.forecast_pct.day, 'volatility now and the one-day forecast are the same number');
+    assert.equal(r.percentile_1y, 1, 'the lowest point of its year, not the highest');
+    assert.equal(r.as_of, '2026-11-11', 'dated by its newest value');
+    assert.equal(r.params_as_of, '2026-11-06', 'the refit date stays on the row');
     vol.close();
   } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
 });

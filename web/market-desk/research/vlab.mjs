@@ -163,7 +163,9 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
   const keyOf = ({ ticker, model = 'GJR-GARCH', dataset_memo = null }) => [String(ticker).toUpperCase(), model, dataset_memo ?? ''].join('|');
 
   // Shapes as served by 0.13.0 (checked live 2026-11-12): volatility.get {result_date, data:{date[], volatility[], type[]}}
-  // where dates after result_date are one-step forecasts; volatility.params {params:{name:{estimate, std_error}},
+  // where result_date is the last refit (about weekly) and the points after it, typed 'forecast', are V-Lab's daily values
+  // filtered forward with that refit's parameters (current_vol is the newest; checked on 256 live rows 2026-11-12, every
+  // step backs out a non-negative shock term); volatility.params {params:{name:{estimate, std_error}},
   // persistence, half_life}; volatility.forecast {current_vol, forecast:{horizon[], vol[]}}. V-Lab keeps no parameter
   // history, so these rows are the only record of what the fit was on a given day.
   async function fetchRow(args, today) {
@@ -178,14 +180,15 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
     const params = Object.fromEntries(Object.entries(fit.params).map(([k, v]) => [k, { estimate: v.estimate, std_error: v.std_error ?? null, t_stat: Number.isFinite(v.std_error) && v.std_error > 0 ? Math.round(v.estimate / v.std_error * 100) / 100 : null }]));
     // Plain answers (owner, 2026-11-12: "people won't write V-Lab APMEM"): volatility now in percent, where it sits in its
     // own past year, V-Lab's forecast by horizon, and the expected move over a day, a week and a month, sigma_h*sqrt(h/252)
-    // with sigma_h V-Lab's cumulative-average forecast for that horizon.
-    const latest = fitted.at(-1)?.volatility, year = fitted.slice(-252).map(r => r.volatility), pct = v => (Number.isFinite(v) ? Math.round(v * 10000) / 100 : null);
+    // with sigma_h V-Lab's cumulative-average forecast for that horizon. "Now" is the newest daily value, never the refit
+    // day's: that one was a median 8.5% off current_vol on the first live pull.
+    const newest = rows.at(-1), latest = newest?.volatility, year = rows.slice(-252).map(r => r.volatility), pct = v => (Number.isFinite(v) ? Math.round(v * 10000) / 100 : null);
     const at = h => forecast.forecast.vol[forecast.forecast.horizon.indexOf(h)], move = h => (Number.isFinite(at(h)) ? Math.round(at(h) * Math.sqrt(h / 252) * 10000) / 100 : null);
     const plain = { volatility_pct: pct(latest), percentile_1y: Number.isFinite(latest) && year.length >= 60 ? Math.round(year.filter(v => v <= latest).length / year.length * 100) : null,
       forecast_pct: { day: pct(at(1)), week: pct(at(5)), month: pct(at(22)), six_months: pct(at(126)), year: pct(at(252)) },
       expected_move_pct: { day: move(1), week: move(5), month: move(22) } };
     const row = { kind: 'vlab_volatility', ...plain, source: 'NYU Stern V-Lab', provider: VLAB_MCP, server_version: mcp.version(), ticker: series.ticker ?? base.ticker, asset_name: series.asset_name ?? null, model: series.model ?? base.model,
-      dataset: series.dataset ?? null, analysis_memo: series.analysis_memo ?? null, as_of: series.result_date, unit: 'annualized, decimal (0.20 = 20%)',
+      dataset: series.dataset ?? null, analysis_memo: series.analysis_memo ?? null, as_of: newest?.date ?? series.result_date, params_as_of: series.result_date, unit: 'annualized, decimal (0.20 = 20%)',
       latest_fitted: fitted.at(-1) ?? null, next_forecasts: rows.filter(r => r.type === 'forecast'), recent: rows.filter(r => r.type !== 'forecast').slice(-10),
       params, persistence: fit.persistence ?? null, half_life_days: fit.half_life ?? null,
       forecast: { current_vol: forecast.current_vol, horizon_days: forecast.forecast.horizon, vol: forecast.forecast.vol, note: 'cumulative-average term structure over the next N trading days, V-Lab\'s own' },
@@ -230,7 +233,7 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
   }
   const tool = {
     name: 'get_volatility',
-    description: 'How volatile a stock, ETF or index is now and is expected to be: annualized volatility in percent, where it sits in its own past year (percentile), the forecast for the next day, week, month, six months and year, and the expected move over a day, a week and a month in percent and dollars. Use for "how volatile/risky is X", "is X riskier than usual", "how big a move should I expect". Plain symbols work (NVDA, SPX). Models from NYU Stern V-Lab, chosen automatically; credit V-Lab and state as_of (its last fit).',
+    description: 'How volatile a stock, ETF or index is now and is expected to be: annualized volatility in percent, where it sits in its own past year (percentile), the forecast for the next day, week, month, six months and year, and the expected move over a day, a week and a month in percent and dollars. Use for "how volatile/risky is X", "is X riskier than usual", "how big a move should I expect". Plain symbols work (NVDA, SPX). Models from NYU Stern V-Lab, chosen automatically; credit V-Lab and state as_of (the date of its newest daily value; the model itself is refit about weekly, params_as_of).',
     inputSchema: { type: 'object', properties: { symbol: { type: 'string', maxLength: 40 }, model: { type: 'string', enum: ['GJR-GARCH', 'GARCH', 'EGARCH', 'APMEM'] } }, required: ['symbol'], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
     handler: args => lookup(args),
