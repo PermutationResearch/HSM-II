@@ -276,7 +276,7 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
     }
     const rows = chain.map(e => { const c = sum(e.options, oi, 'call'), p = sum(e.options, oi, 'put'), mp = maxPain(e.options); return { expiry: e.expiry, days: round(e.T * 365.25, 2), call_oi: round(c, 2), put_oi: round(p, 2), put_call_oi: ratio(p, c), notional_usd: round((c + p) * e.index, 0), max_pain: mp?.strike ?? null }; });
     const all = chain.flatMap(e => e.options), callOi = sum(all, oi, 'call'), putOi = sum(all, oi, 'put');
-    return head('options_open_interest', ul, { mode: 'all', index: round(index, 2), rows, call_oi: round(callOi, 2), put_oi: round(putOi, 2), put_call_oi: ratio(putOi, callOi), put_call_volume: ratio(sum(all, vol, 'put'), sum(all, vol, 'call')), notional_usd: round((callOi + putOi) * index, 0), presentation_hints: shown('open interest by expiry table with max pain per expiry'),
+    return head('options_open_interest', ul, { mode: 'all', index: round(index, 2), rows, expiries: chain.map(e => e.expiry), call_oi: round(callOi, 2), put_oi: round(putOi, 2), put_call_oi: ratio(putOi, callOi), put_call_volume: ratio(sum(all, vol, 'put'), sum(all, vol, 'call')), notional_usd: round((callOi + putOi) * index, 0), presentation_hints: shown('open interest by expiry table with max pain per expiry'),
       note: 'Open interest and 24-hour volume in contracts of one coin across all listed expiries. Max pain per expiry is the strike that pays holders the least at settlement; it describes positioning, not a forecast.' }, 'deribit');
   };
 

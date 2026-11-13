@@ -39,3 +39,15 @@ test('expiry snapshots compare contracts rather than implying a historical time 
   assert.deepEqual(result.visual.rows.map(row => row.label), ['2026-11-14','2026-12-14']);
   assert.ok(!result.columns.some(column => column.role === 'time'));
 });
+
+test('distinct token snapshots compare symbols instead of charting creation dates as price history', () => {
+  const rows=[{symbol:'AAA',mint:'mint-a',created_at:'2026-11-10T00:00:00Z',volume_24h_usd:100},{symbol:'AAA',mint:'mint-b',created_at:'2026-11-11T00:00:00Z',volume_24h_usd:200}];
+  const view=shapeOf(rows,{measure:'volume_24h_usd'});
+  assert.equal(view.shape,'comparison');
+  assert.deepEqual(view.visual.rows.map(r=>r.label),['AAA · mint-a','AAA · mint-b']);
+});
+
+test('a single token history may use created_at as its time axis', () => {
+  const rows=[{symbol:'AAA',created_at:'2026-11-10T00:00:00Z',price_usd:1},{symbol:'AAA',created_at:'2026-11-11T00:00:00Z',price_usd:2}];
+  assert.equal(shapeOf(rows).shape,'series');
+});

@@ -28,6 +28,7 @@ test('max pain is the strike that pays holders the least; put/call open interest
 test('without an expiry the open interest is listed per expiry, each with its max pain', async () => {
   const r = await tools().options_open_interest({});
   assert.equal(r.mode, 'all');
+  assert.deepEqual(r.expiries, r.rows.map(row => row.expiry), 'expiry selector lists the live board dates');
   assert.deepEqual(r.rows.map(x => [x.expiry, x.call_oi, x.put_oi, x.max_pain]), [[EXPIRY_A, 200, 170, 100000], [r.rows[1].expiry, 20, 10, 100000]]);
   assert.equal(r.put_call_oi, round(180 / 220));
 });

@@ -59,6 +59,8 @@ export function shapeColumns(rows) {
     const get = r => (p.length === 1 ? r?.[p[0]] : r?.[p[0]]?.[p[1]]), values = sample.map(get).filter(v => v != null && v !== ''), name = p.at(-1);
     if (!values.length) return { key, get, role: 'empty' };
     if (/^expiry$/i.test(name) && values.every(v => Number.isFinite(seconds(v)))) return { key, get, role: 'expiry' };
+    // A creation timestamp on distinct tokens describes each token, not a shared price history.
+    if (/^created_at$/i.test(name) && sample.length > 1 && ['mint','symbol'].some(id => sample.every(r => typeof r[id] === 'string' && r[id]) && new Set(sample.map(r => r[id])).size === sample.length)) return { key, get, role: 'other' };
     if (TIME.test(name) && values.every(v => Number.isFinite(seconds(v)))) return { key, get, role: 'time' };
     if (values.every(v => typeof v === 'number' && Number.isFinite(v))) return { key, get, role: ID.test(name) ? 'id' : STAMP.test(name) ? 'other' : INDEX.test(name) ? 'index' : FLAG.test(name) || values.every(v => v === 0 || v === 1) ? 'flag' : new Set(values).size < 2 ? 'constant' : 'measure', distinct: new Set(values).size };
     return { key, get, role: values.every(v => typeof v === 'string') ? 'label' : 'other' };
