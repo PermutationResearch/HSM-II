@@ -7,7 +7,7 @@ import { researchTools } from '../research-mcp.mjs';
 import { runAgentTurn } from '../../research/core/local-research-agent.mjs';
 
 // Tools the workspace server and the agent add beside researchTools().
-const SERVER_TOOLS = ['factor_breakdown', 'get_volatility', 'dream_now', 'dream_log', 'policy_report', 'run_policy_report', 'asset_memory', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'flow_state', 'flow_screen', 'flow_watch', 'trigger_reputation', 'research_tool_latency', 'html_render', 'visualize_data', 'create_pdf_report', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards',
+const SERVER_TOOLS = ['get_fundamentals', 'factor_breakdown', 'get_volatility', 'dream_now', 'dream_log', 'policy_report', 'run_policy_report', 'asset_memory', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'flow_state', 'flow_screen', 'flow_watch', 'trigger_reputation', 'research_tool_latency', 'html_render', 'visualize_data', 'create_pdf_report', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards',
   'research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'present_evidence_visual', 'inspect_turn_evidence',
   'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'job_status', 'cancel_job',
   'series_label_stats', 'series_score_rule', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'freeze_hypothesis', 'grade_hypothesis', 'list_hypotheses',
