@@ -174,3 +174,20 @@ test('a boundary fit at persistence 1 is not checked rather than marked a mismat
   assert.equal(r.status, 'not_checked');
   assert.match(r.reason, /unit bound/);
 });
+
+// Owner, 2026-11-12: "people won't write What is Apple's V-Lab APMEM volatility". A plain symbol works, the model is
+// chosen (APMEM where V-Lab fits it), and the answer is plain: volatility in percent and the expected move in % and $.
+test('a plain symbol picks the best model and answers in plain terms', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-plain-')), v = fakeVlab(), clock = { t: Date.parse('2026-11-12T13:00:00Z') }, evidence = createEvidenceStore({ home });
+  try {
+    const mcp = createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl });
+    const vol = createVolatility({ mcp, evidence, home, now: () => clock.t, price: async s => (s === 'AAPL' ? 200 : null) });
+    const r = await vol.tool.handler({ symbol: 'aapl' });
+    assert.ok(v.log.includes('volatility.get:AAPL:US:APMEM'), 'APMEM is chosen where V-Lab fits it');
+    assert.equal(r.volatility_pct, 21);
+    assert.deepEqual(r.expected_move_pct, { day: 1.39, week: 3.24, month: 7.09 }, 'forecast vol x sqrt(h/252), in percent');
+    assert.deepEqual(r.expected_move_usd, { day: 2.78, week: 6.48, month: 14.18 });
+    assert.equal((await vol.context('AAPL')).expected_move_month_pct, 7.09);
+    vol.close();
+  } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});

@@ -89,7 +89,7 @@ export async function frenchFactors({ fetchImpl = fetch } = {}) {
 }
 
 /** The factor_breakdown tool; data readers are injectable for tests. */
-export function createFactorBreakdown({ yahoo = createYahooChart(), french = frenchFactors, now = () => Date.now() } = {}) {
+export function createFactorBreakdown({ yahoo = createYahooChart(), french = frenchFactors, now = () => Date.now(), volatility = null } = {}) {
   let ffCache = null;
   const ff = async () => { if (!ffCache || now() - ffCache.at > 86_400_000) ffCache = { at: now(), data: await french() }; return ffCache.data; };
   const series = async (symbol, days) => dailyReturns((await yahoo.chart({ symbol, days })).rows);
@@ -120,12 +120,14 @@ export function createFactorBreakdown({ yahoo = createYahooChart(), french = fre
         }
       } catch (e) { checks = { error: `Fama-French reference unavailable: ${String(e.message).slice(0, 160)}` }; }
     }
+    // The stock's forward risk beside its past attribution (2026-11-12): V-Lab's volatility, percentile and expected month move.
+    const volatility_context = !crypto && volatility ? await volatility(raw).catch(() => null) : null;
     const rows = b.factors.map(r => ({ ...r, reference_check: checks[r.name] ? { rho: checks[r.name].rho ?? null, te_annual_pct: checks[r.name].te ?? null, status: checks[r.name].status, window: checks[r.name].from ? `${checks[r.name].from} to ${checks[r.name].to}` : null } : null }));
     return {
       kind: 'factor_breakdown', source: crypto ? 'Yahoo Finance daily closes (crypto)' : 'Yahoo Finance daily adjusted closes; reference Fama-French daily factors (Ken French data library)',
       symbol: raw, asset_class: crypto ? 'crypto' : 'equity', window_days: window, as_of: b.to, from: b.from, days: b.days, observed_at: Math.floor(now() / 1000),
       total_return_pct: b.total_return_pct, factors: rows, asset_specific_pct: b.asset_specific_pct, variance_share: b.variance_share,
-      unverified_factors: rows.filter(r => r.reference_check?.status === 'fail').map(r => r.name), ...(checks.error ? { reference_note: checks.error } : {}),
+      unverified_factors: rows.filter(r => r.reference_check?.status === 'fail').map(r => r.name), ...(volatility_context ? { volatility_context } : {}), ...(checks.error ? { reference_note: checks.error } : {}),
       chart: { dates: b.dates, cumulative_pct: Object.fromEntries(b.factors.map((r, k) => [r.name, b.cumulative[k]])) },
       method: 'OLS of daily returns on factor-proxy returns with an intercept. Contribution = exposure x summed factor return; asset-specific = total minus factor contributions (intercept plus residual). Contributions and attribution are derived algebra on r = Bf + e (Paleologo).',
       presentation_hints: { already_displayed: 'factor grid: one small chart per factor with its reference rho and TE', note: 'The grid is on screen; state exposures and contributions, not the series.' },

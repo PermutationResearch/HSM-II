@@ -59,6 +59,12 @@ export const ROUTING_CASES = Object.freeze([
   c('first-morpho', 'Show Morpho USDC borrow history', ['lending'], ['list_morpho_markets', 'get_morpho_market_history', 'compare_lending']),
   c('first-workspace', 'Run the workspace check on THELMA for last week', ['workspace'], ['research_workspace', 'review_workspace_catalog', 'research_market_pulse']),
   c('first-pdf', 'Make me a PDF report on BTC funding across Hyperliquid, Binance and Bybit', ['perps', 'present'], ['get_funding', 'create_pdf_report']),
+  // Plain questions (owner, 2026-11-12: "people won't write V-Lab APMEM"): the tool is found from everyday words.
+  c('plain-vol-now', 'How volatile is NVDA right now?', ['equities'], ['get_volatility']),
+  c('plain-vol-usual', 'Is Tesla riskier than usual these days?', ['equities'], ['get_volatility']),
+  c('plain-move', 'How big a move should I expect in Apple over the next month?', ['equities'], ['get_volatility']),
+  c('plain-factor', "How much of AMD's drop this quarter is just the market?", ['series'], ['factor_breakdown']),
+  c('plain-fundamentals', "What was Microsoft's revenue last quarter?", ['equities'], ['get_fundamentals']),
   c('first-condor', 'Price an ETH iron condor expiring in about three weeks', ['options'], ['options_payoff', 'option_chain']),
   c('first-ratio', 'Chart the ETH/BTC ratio over the last 90 days', ['series', 'markets'], ['get_series', 'compare_crypto_assets']),
   c('option-payoff', 'What is the P&L profile of a long BTC 80k/70k strangle expiring in about three weeks?', ['options'], ['options_payoff']),

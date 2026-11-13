@@ -47,7 +47,7 @@ const AUTHORED = Object.freeze([
     not: 'Robinhood Chain transfers, holders or raw swaps (onchain)', key: ['fomo_tape', 'trenches_market', 'pumpfun_token'], gate: 'PnL is matched trades only', returns: 'tokens, traders, trails, pump.fun coins',
     tools: [] },
   { id: 'equities', title: 'Equities',
-    ask: 'earnings dates, point-in-time fundamentals and dividends, THELMA targets (expected return, scores, verdict), V-Lab volatility',
+    ask: 'earnings dates, point-in-time fundamentals, dividends, THELMA targets (expected return, verdict), how volatile, expected move',
     not: 'stock price history (series, kind equity)', key: ['earnings_calendar', 'get_thelma_panel'], gate: 'THELMA panels state their age', returns: 'earnings and target rows',
     tools: ['get_volatility', 'get_fundamentals'] },
   { id: 'prediction', title: 'Prediction-market prices',

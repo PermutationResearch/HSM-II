@@ -155,7 +155,7 @@ const shape = (name, ok) => { if (!ok) throw new Error(`V-Lab ${name} response f
  * indexes them by name and day. A read takes the newest row on or before the asked day, so a replay never sees later
  * volatility.
  */
-export function createVolatility({ mcp, evidence, home, now = () => Date.now(), tracked = [], universe = null, sleep = ms => new Promise(r => setTimeout(r, ms)), gapMs = 1000 }) {
+export function createVolatility({ mcp, evidence, home, now = () => Date.now(), tracked = [], universe = null, sleep = ms => new Promise(r => setTimeout(r, ms)), gapMs = 1000, price = null }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(home, 'vlab.sqlite'));
   db.exec('CREATE TABLE IF NOT EXISTS vlab_rows (key TEXT NOT NULL, day TEXT NOT NULL, evidence_id TEXT NOT NULL, PRIMARY KEY (key, day)); CREATE TABLE IF NOT EXISTS vlab_map (symbol TEXT PRIMARY KEY, vlab_ticker TEXT, models TEXT NOT NULL, checked_day TEXT NOT NULL)');
@@ -168,7 +168,7 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
   // history, so these rows are the only record of what the fit was on a given day.
   async function fetchRow(args, today) {
     const base = { ticker: args.ticker, model: args.model ?? 'GJR-GARCH', ...(args.dataset_memo ? { dataset_memo: args.dataset_memo } : {}) };
-    const [series, fit, forecast] = [await mcp.call('volatility.get', { ...base, limit: 30 }), await mcp.call('volatility.params', base), await mcp.call('volatility.forecast', base)];
+    const [series, fit, forecast] = [await mcp.call('volatility.get', { ...base, limit: 260 }), await mcp.call('volatility.params', base), await mcp.call('volatility.forecast', base)];
     const d = series?.data, list = k => Array.isArray(d?.[k]) && d[k].length === d?.date?.length;
     shape('volatility.get', typeof series?.result_date === 'string' && list('date') && list('volatility') && list('type') && d.date.length > 0);
     shape('volatility.params', fit?.params && typeof fit.params === 'object' && Object.values(fit.params).every(v => Number.isFinite(v?.estimate)));
@@ -176,9 +176,17 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
     if (credit == null) { try { const info = await mcp.call('server.info', {}); credit = typeof info?.citation === 'string' ? info.citation : 'NYU Stern V-Lab (vlab.stern.nyu.edu)'; } catch { credit = 'NYU Stern V-Lab (vlab.stern.nyu.edu)'; } }
     const rows = d.date.map((date, i) => ({ date, volatility: d.volatility[i], type: d.type[i] })), fitted = rows.filter(r => r.type !== 'forecast');
     const params = Object.fromEntries(Object.entries(fit.params).map(([k, v]) => [k, { estimate: v.estimate, std_error: v.std_error ?? null, t_stat: Number.isFinite(v.std_error) && v.std_error > 0 ? Math.round(v.estimate / v.std_error * 100) / 100 : null }]));
-    const row = { kind: 'vlab_volatility', source: 'NYU Stern V-Lab', provider: VLAB_MCP, server_version: mcp.version(), ticker: series.ticker ?? base.ticker, asset_name: series.asset_name ?? null, model: series.model ?? base.model,
+    // Plain answers (owner, 2026-11-12: "people won't write V-Lab APMEM"): volatility now in percent, where it sits in its
+    // own past year, V-Lab's forecast by horizon, and the expected move over a day, a week and a month, sigma_h*sqrt(h/252)
+    // with sigma_h V-Lab's cumulative-average forecast for that horizon.
+    const latest = fitted.at(-1)?.volatility, year = fitted.slice(-252).map(r => r.volatility), pct = v => (Number.isFinite(v) ? Math.round(v * 10000) / 100 : null);
+    const at = h => forecast.forecast.vol[forecast.forecast.horizon.indexOf(h)], move = h => (Number.isFinite(at(h)) ? Math.round(at(h) * Math.sqrt(h / 252) * 10000) / 100 : null);
+    const plain = { volatility_pct: pct(latest), percentile_1y: Number.isFinite(latest) && year.length >= 60 ? Math.round(year.filter(v => v <= latest).length / year.length * 100) : null,
+      forecast_pct: { day: pct(at(1)), week: pct(at(5)), month: pct(at(22)), six_months: pct(at(126)), year: pct(at(252)) },
+      expected_move_pct: { day: move(1), week: move(5), month: move(22) } };
+    const row = { kind: 'vlab_volatility', ...plain, source: 'NYU Stern V-Lab', provider: VLAB_MCP, server_version: mcp.version(), ticker: series.ticker ?? base.ticker, asset_name: series.asset_name ?? null, model: series.model ?? base.model,
       dataset: series.dataset ?? null, analysis_memo: series.analysis_memo ?? null, as_of: series.result_date, unit: 'annualized, decimal (0.20 = 20%)',
-      latest_fitted: fitted.at(-1) ?? null, next_forecasts: rows.filter(r => r.type === 'forecast'), recent: rows.slice(-10),
+      latest_fitted: fitted.at(-1) ?? null, next_forecasts: rows.filter(r => r.type === 'forecast'), recent: rows.filter(r => r.type !== 'forecast').slice(-10),
       params, persistence: fit.persistence ?? null, half_life_days: fit.half_life ?? null,
       forecast: { current_vol: forecast.current_vol, horizon_days: forecast.forecast.horizon, vol: forecast.forecast.vol, note: 'cumulative-average term structure over the next N trading days, V-Lab\'s own' },
       note: series.data_note ?? null, credit, fetched_day: today };
@@ -196,12 +204,36 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
     db.prepare('INSERT OR REPLACE INTO vlab_rows (key, day, evidence_id) VALUES (?, ?, ?)').run(key, today, id);
     return { ...payload, evidence_id: id, cached: false };
   }
+  /** A plain symbol (NVDA, SPX) to its V-Lab listing: SYM:US first, else the first listing of that symbol with volatility analyses. */
+  async function listing(symbol) {
+    const s = String(symbol).trim().toUpperCase();
+    if (s.includes(':')) return { ticker: s, models: [] };
+    const us = await resolve(s);
+    if (us) return us;
+    const r = await mcp.call('search.assets', { ticker: s, include_analyses: true, application_filter: 'Volatility Analysis', limit: 5 });
+    const hit = (r?.results ?? []).find(x => String(x?.ticker ?? '').startsWith(`${s}:`) && x.analyses?.['Volatility Analysis']);
+    if (!hit) throw new Error(`V-Lab has no volatility analysis for ${s}`);
+    return { ticker: hit.ticker, models: [...new Set(hit.analyses['Volatility Analysis'].model ?? [])] };
+  }
+  /** The plain read: the best model V-Lab fits for the name (APMEM, from the daily range, else GJR-GARCH), and dollar moves at the latest price. */
+  async function lookup({ symbol, ticker, model } = {}) {
+    const name = symbol ?? ticker;
+    if (typeof name !== 'string' || !name.trim()) throw new Error('symbol is required (NVDA, SPX)');
+    const hit = await listing(name), chosen = model ?? (hit.models.includes('APMEM') ? 'APMEM' : 'GJR-GARCH'), row = await read({ ticker: hit.ticker, model: chosen });
+    let last = null; try { last = price && hit.ticker.endsWith(':US') ? await price(hit.ticker.split(':')[0]) : null; } catch { last = null; }
+    const usd = Number.isFinite(last) ? Object.fromEntries(Object.entries(row.expected_move_pct ?? {}).map(([k, v]) => [k, Number.isFinite(v) ? Math.round(last * v) / 100 : null])) : null;
+    return { ...row, ...(usd ? { last_price: last, expected_move_usd: usd } : {}) };
+  }
+  /** Compact volatility context for other tools' calculations (factor breakdown); null when V-Lab cannot answer. */
+  async function context(symbol) {
+    try { const r = await lookup({ symbol }); return { volatility_pct: r.volatility_pct, percentile_1y: r.percentile_1y, expected_move_month_pct: r.expected_move_pct?.month ?? null, model: r.model, as_of: r.as_of, evidence_id: r.evidence_id, source: 'NYU Stern V-Lab' }; } catch { return null; }
+  }
   const tool = {
     name: 'get_volatility',
-    description: 'NYU Stern V-Lab volatility for one asset, as of its last fit (as_of): the latest fitted annualized volatility (decimal), the one-step forecasts after it, the model parameters with standard errors and t-stats, persistence and half-life, and V-Lab\'s own forecast term structure. Ticker needs its exchange suffix (AAPL:US, SPX:IND). Model defaults to GJR-GARCH; APMEM fits the daily high-low range. Read from the desk\'s daily cache; credit V-Lab when quoting it.',
-    inputSchema: { type: 'object', properties: { ticker: { type: 'string', maxLength: 40 }, model: { type: 'string', enum: ['GJR-GARCH', 'GARCH', 'EGARCH', 'ARCH', 'MF2-GARCH', 'APMEM'] }, dataset_memo: { type: 'string', maxLength: 40 } }, required: ['ticker'], additionalProperties: false },
+    description: 'How volatile a stock, ETF or index is now and is expected to be: annualized volatility in percent, where it sits in its own past year (percentile), the forecast for the next day, week, month, six months and year, and the expected move over a day, a week and a month in percent and dollars. Use for "how volatile/risky is X", "is X riskier than usual", "how big a move should I expect". Plain symbols work (NVDA, SPX). Models from NYU Stern V-Lab, chosen automatically; credit V-Lab and state as_of (its last fit).',
+    inputSchema: { type: 'object', properties: { symbol: { type: 'string', maxLength: 40 }, model: { type: 'string', enum: ['GJR-GARCH', 'GARCH', 'EGARCH', 'APMEM'] } }, required: ['symbol'], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
-    handler: args => read(args),
+    handler: args => lookup(args),
   };
   let lastDaily = null, running = false;
   /** A symbol's V-Lab listing (SYM:US, an equity, ETF or receipt) and its volatility models; looked up once a week. */
@@ -238,7 +270,7 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
     } finally { running = false; }
   }
   return {
-    read, tool, daily, lastDaily: () => lastDaily,
+    read, lookup, context, tool, daily, lastDaily: () => lastDaily,
     /** Check every hour; after hourUtc, run the day's pull once. */
     startDaily({ hourUtc = 12, everyMs = 3_600_000 } = {}) { const tick = () => { if (!tracked.length && !universe) return; const d = new Date(now()); if (d.getUTCHours() >= hourUtc && lastDaily?.day !== day(now())) daily().catch(() => {}); }; const timer = setInterval(tick, everyMs); timer.unref?.(); tick(); return () => clearInterval(timer); },
     close: () => db.close(),
