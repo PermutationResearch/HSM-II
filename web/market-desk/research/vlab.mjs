@@ -189,7 +189,7 @@ export function createVolatility({ mcp, evidence, home, now = () => Date.now(), 
       expected_move_pct: { day: move(1), week: move(5), month: move(22) } };
     const row = { kind: 'vlab_volatility', ...plain, source: 'NYU Stern V-Lab', provider: VLAB_MCP, server_version: mcp.version(), ticker: series.ticker ?? base.ticker, asset_name: series.asset_name ?? null, model: series.model ?? base.model,
       dataset: series.dataset ?? null, analysis_memo: series.analysis_memo ?? null, as_of: newest?.date ?? series.result_date, params_as_of: series.result_date, unit: 'annualized, decimal (0.20 = 20%)',
-      latest_fitted: fitted.at(-1) ?? null, next_forecasts: rows.filter(r => r.type === 'forecast'), recent: rows.filter(r => r.type !== 'forecast').slice(-10),
+      latest_fitted: fitted.at(-1) ?? null, next_forecasts: rows.filter(r => r.type === 'forecast'), recent: rows.slice(-10).map(r => ({ ...r, type: r.type === 'forecast' ? 'daily_since_refit' : 'fitted' })),
       params, persistence: fit.persistence ?? null, half_life_days: fit.half_life ?? null,
       forecast: { current_vol: forecast.current_vol, horizon_days: forecast.forecast.horizon, vol: forecast.forecast.vol, note: 'cumulative-average term structure over the next N trading days, V-Lab\'s own' },
       note: series.data_note ?? null, credit, fetched_day: today };

@@ -93,6 +93,7 @@ test('get_volatility stores the day as an ev_ row, reads it from cache the same 
     assert.equal(first.params_as_of, '2026-11-10', 'the last refit');
     assert.deepEqual(first.latest_fitted, { date: '2026-11-10', volatility: 0.21, type: 'historical' });
     assert.deepEqual(first.next_forecasts, [{ date: '2026-11-11', volatility: 0.22, type: 'forecast' }]);
+    assert.deepEqual(first.recent.at(-1), { date: '2026-11-11', volatility: 0.22, type: 'daily_since_refit' }, 'recent history ends at now, not at the refit day (2026-11-13 review)');
     assert.deepEqual(first.params.gamma, { estimate: 0.06, std_error: 0.02, t_stat: 3 });
     assert.equal(first.half_life_days, 354);
     assert.deepEqual(first.forecast.vol, [0.22, 0.23, 0.24]);
