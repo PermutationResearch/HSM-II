@@ -979,7 +979,6 @@ export const RENDERER_CATALOG = {
    "fields": {
     "required": [
      "kind",
-     "underlying",
      "rows[].time",
      "high",
      "low",
@@ -993,7 +992,8 @@ export const RENDERER_CATALOG = {
      "note",
      "rows",
      "rows[].close",
-     "source"
+     "source",
+     "underlying"
     ]
    },
    "tokens": [
@@ -2417,12 +2417,12 @@ export const RENDERER_CATALOG = {
    "fields": {
     "required": [
      "kind",
-     "outcome",
      "rows[].time"
     ],
     "optional": [
      "interval",
      "note",
+     "outcome",
      "rows",
      "rows[].price",
      "source"
@@ -3069,13 +3069,13 @@ export const RENDERER_CATALOG = {
     "required": [
      "kind",
      "collateral",
-     "loan",
      "current.flags",
      "rows[].time"
     ],
     "optional": [
      "current",
      "current.rate_meaningful",
+     "loan",
      "note",
      "rows",
      "rows[].borrow_apy",
@@ -3603,7 +3603,7 @@ export const RENDERER_CATALOG = {
   {
    "kind": "options_open_interest",
    "family": "card",
-   "purpose": "Options open interest by strike for one expiry (calls up, puts down) with max pain and put/call ratios, or by expiry across the board.",
+   "purpose": "Options open interest by strike for one expiry with an intrinsic payout curve, max pain and put/call ratios, or by expiry across the board.",
    "renderer": "optionsOpenInterestCard",
    "fields": {
     "required": [
@@ -4416,7 +4416,6 @@ export const RENDERER_CATALOG = {
    "fields": {
     "required": [
      "kind",
-     "symbol",
      "summary.change_pct",
      "summary.points",
      "summary.first",
@@ -4435,6 +4434,7 @@ export const RENDERER_CATALOG = {
      "summary",
      "summary.first.time",
      "summary.last.time",
+     "symbol",
      "venue"
     ]
    },
@@ -5226,7 +5226,6 @@ export const RENDERER_CATALOG = {
     "required": [
      "kind",
      "symbol",
-     "text",
      "hold",
      "fee_bps",
      "trades"
@@ -5243,6 +5242,7 @@ export const RENDERER_CATALOG = {
      "note",
      "side",
      "source",
+     "text",
      "total_return_pct",
      "win_rate"
     ]
@@ -5894,6 +5894,143 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "thalex_carry_history",
+   "family": "card",
+   "purpose": "Historical contract basis, index reference, modeled funding and carry with data coverage.",
+   "renderer": "carryHistoryCard",
+   "fields": {
+    "required": [
+     "kind",
+     "resolution"
+    ],
+    "optional": [
+     "instrument",
+     "missing_requested_intervals",
+     "note",
+     "rows",
+     "rows[].basis_pct",
+     "rows[].funding_pnl_usd",
+     "rows[].index_usd",
+     "rows[].long_mark_and_funding_pnl_usd",
+     "rows[].mark_usd",
+     "rows[].time",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-on-accent",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "thalex_carry_history",
+    "instrument": "BTC-PERPETUAL",
+    "source": "Illustrative carry",
+    "resolution": "1h",
+    "missing_requested_intervals": 0,
+    "rows": [
+     {
+      "time": 1798761600,
+      "mark_usd": 100100,
+      "index_usd": 100000,
+      "basis_pct": 0.1,
+      "long_mark_and_funding_pnl_usd": 0,
+      "funding_pnl_usd": 0
+     },
+     {
+      "time": 1798765200,
+      "mark_usd": 100250,
+      "index_usd": 100100,
+      "basis_pct": 0.15,
+      "long_mark_and_funding_pnl_usd": 148,
+      "funding_pnl_usd": -2
+     }
+    ],
+    "note": "Illustrative historical marks, not fills."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "thalex_delta_hedge_replay",
+   "family": "card",
+   "purpose": "Modeled option delta, perpetual hedge, cumulative P&L, costs and hedge changes from aligned historical bars.",
+   "renderer": "hedgeReplayCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "aligned_bars",
+     "assumptions",
+     "assumptions.cost_bps",
+     "assumptions.period_hours",
+     "hedge_trades",
+     "instrument",
+     "note",
+     "rows",
+     "rows[].cost_usd",
+     "rows[].hedge_units",
+     "rows[].option_delta",
+     "rows[].perpetual_mark",
+     "rows[].time",
+     "rows[].total_pnl_usd",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "thalex_delta_hedge_replay",
+    "instrument": "BTC-01JAN27-100000-C",
+    "source": "Illustrative replay",
+    "aligned_bars": 3,
+    "hedge_trades": 2,
+    "assumptions": {
+     "period_hours": 1,
+     "cost_bps": 3
+    },
+    "rows": [
+     {
+      "time": 1798761600,
+      "option_delta": 0.5,
+      "hedge_units": -0.5,
+      "total_pnl_usd": -1,
+      "cost_usd": 1,
+      "perpetual_mark": 100000
+     },
+     {
+      "time": 1798765200,
+      "option_delta": 0.6,
+      "hedge_units": -0.5,
+      "total_pnl_usd": 5,
+      "cost_usd": 1,
+      "perpetual_mark": 101000
+     },
+     {
+      "time": 1798768800,
+      "option_delta": 0.7,
+      "hedge_units": -0.7,
+      "total_pnl_usd": 8,
+      "cost_usd": 3,
+      "perpetual_mark": 102000
+     }
+    ],
+    "note": "Illustrative modeled values, not fills."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "thalex_funding",
    "family": "card",
    "purpose": "Perpetual funding history annualized, with the carry a long paid over the window.",
@@ -5975,6 +6112,95 @@ export const RENDERER_CATALOG = {
     "mean_annualized_pct": 13.149,
     "latest_annualized_pct": 8.765,
     "note": "Funding per interval as a share of the index, positive when longs pay shorts; cumulative is what a long paid over the window as a percent of notional (a short received it). Annualized multiplies by intervals per year without compounding."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "thalex_interactive_app",
+   "family": "card",
+   "purpose": "Open an isolated, interactive Thalex-hosted application inside research chat.",
+   "renderer": "thalexInteractiveCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "app"
+    ]
+   },
+   "tokens": [],
+   "example": {
+    "kind": "thalex_interactive_app",
+    "app": "backtest"
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "thalex_rolling_backtest",
+   "family": "card",
+   "purpose": "Modeled option roll cycles, cumulative P&L and individual cycle costs.",
+   "renderer": "rollingBacktestCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "cycles",
+     "cycles[].cumulative_pnl_usd",
+     "cycles[].funding_pnl_usd",
+     "cycles[].hedge_cost_usd",
+     "cycles[].hedge_price_pnl_usd",
+     "cycles[].instrument",
+     "cycles[].net_pnl_usd",
+     "cycles[].option_cost_usd",
+     "cycles[].option_pnl_usd",
+     "cycles[].to",
+     "note",
+     "source",
+     "total_pnl_usd",
+     "underlying"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-on-accent",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "thalex_rolling_backtest",
+    "underlying": "BTC",
+    "source": "Illustrative backtest",
+    "total_pnl_usd": 50,
+    "cycles": [
+     {
+      "instrument": "BTC-01JAN27-100000-C",
+      "to": 1798761600,
+      "option_pnl_usd": 100,
+      "hedge_price_pnl_usd": -40,
+      "funding_pnl_usd": 0,
+      "hedge_cost_usd": 5,
+      "option_cost_usd": 5,
+      "net_pnl_usd": 50,
+      "cumulative_pnl_usd": 50
+     },
+     {
+      "instrument": "BTC-01FEB27-100000-C",
+      "to": 1801440000,
+      "option_pnl_usd": 50,
+      "hedge_price_pnl_usd": -40,
+      "funding_pnl_usd": 0,
+      "hedge_cost_usd": 5,
+      "option_cost_usd": 5,
+      "net_pnl_usd": 0,
+      "cumulative_pnl_usd": 50
+     }
+    ],
+    "note": "Illustrative modeled marks, not fills."
    },
    "example_from": "renderer-docs"
   },

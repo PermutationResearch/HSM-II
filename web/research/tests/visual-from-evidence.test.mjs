@@ -1,11 +1,11 @@
 // visualize_data draws an evidence handle's rows in the shape they have (owner, 2026-11-10). The model names the
-// handle, optionally the path, measure and columns; it never picks a kind or re-types rows. Fixtures keep the field
+// handle, optionally a kind, path, measure and columns; it never re-types rows. Fixtures keep the field
 // layouts of real stored results (price series, a THELMA-style ranking, a Pinechart-style threshold study, funding
 // history) with made-up values.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createVisualTool, validateVisual } from '../core/json-runtime/visual-catalog.mjs';
-import { shapeOf, shapeRecords } from '../core/json-runtime/shape-visual.mjs';
+import { shapeOf, shapeRecords, shapeGaps, evidenceVisual } from '../core/json-runtime/shape-visual.mjs';
 
 const day = Date.parse('2026-08-01T00:00:00Z') / 1000;
 const stored = {
@@ -18,9 +18,9 @@ const evidence = { get: id => { if (!stored[id]) throw new Error(`No evidence ${
 const tool = createVisualTool({ evidence }), draw = args => tool.handler(args);
 const numbersIn = v => (typeof v === 'number' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(numbersIn) : []);
 
-test('the model gives a handle, not a kind or rows', () => {
+test('the model selects a visual while data stays in evidence', () => {
   const props = tool.inputSchema.properties;
-  assert.equal(props.kind, undefined, 'no kind to pick');
+  assert.ok(props.kind.enum.includes('heatmap'), 'compatible visual kinds are available');
   assert.equal(props.rows, undefined, 'no rows to re-type');
   assert.deepEqual(tool.inputSchema.required, ['evidence_id']);
 });
@@ -69,4 +69,35 @@ test('the largest record list is found without a path, and many bare values make
   const s = shapeOf(many);
   assert.equal(s.shape, 'distribution');
   assert.equal(s.visual.rows.reduce((t, b) => t + b.value, 0), 40, 'every value lands in a bin');
+});
+
+
+test('each gallery visual reads compatible fields from retained evidence', async () => {
+  const rows=[{label:'A',group:'G1',time:day,x:1,y:1,z:2,value:2,before:4,after:5,open:2,high:5,low:1,close:3},{label:'B',group:'G2',time:day+86400,x:2,y:1,z:3,value:3,before:5,after:7,open:3,high:6,low:2,close:4},{label:'C',group:'G1',time:day+172800,x:1,y:2,z:4,value:4,before:6,after:8,open:4,high:7,low:3,close:5},{label:'D',group:'G2',time:day+259200,x:2,y:2,z:5,value:5,before:7,after:9,open:5,high:8,low:4,close:6}];
+  const grouped=[{label:'first',group:'A',time:day,value:2},{label:'first',group:'B',time:day,value:3},{label:'second',group:'A',time:day+86400,value:4},{label:'second',group:'B',time:day+86400,value:5}];
+  const inputs={users:200,active_pct:20,ram_gb:8,disk_gb:50,price:39,host_cost:302,host_ram:200,storage_per_gb:.035,fixed_cost:750};
+  const store={get:()=>({tool:'fixture',payload:{source:'Recorded fixture',rows,inputs}})}, chart=createVisualTool({evidence:store});
+  for(const kind of ['bar','histogram','treemap','table','cost_simulator','time_series','area','candlestick','scatter','waterfall','heatmap','donut','radar','waffle','sankey','data_grid','scatter_3d','surface_3d']){
+    const v=await chart.handler({evidence_id:'ev_00000000000000a1',kind,measure:kind==='candlestick'?undefined:'value'});
+    assert.equal(v.kind,kind,kind);assert.ok(validateVisual(v),kind);assert.match(v.source,/Recorded fixture/);
+  }
+  const stacked=createVisualTool({evidence:{get:()=>({tool:'fixture',payload:{rows:grouped}})}});
+  assert.equal((await stacked.handler({evidence_id:'ev_00000000000000a1',kind:'stacked_area',measure:'value'})).kind,'stacked_area');
+});
+
+test('incompatible visual requests fail instead of inventing values', async () => {
+  await assert.rejects(draw({evidence_id:'ev_00000000000000a2',kind:'sankey'}),/Cannot draw sankey/);
+  await assert.rejects(draw({evidence_id:'ev_00000000000000a2',kind:'surface_3d'}),/Cannot draw surface_3d/);
+  await assert.rejects(draw({evidence_id:'ev_00000000000000a2',kind:'cost_simulator'}),/recorded inputs/);
+});
+
+test('histogram bin counts keep observation units while ranges keep percentages', () => {
+ const rows=Array.from({length:24},(_,i)=>({basis_pct:i/10})), shaped=shapeOf(rows);
+ assert.equal(shaped.visual.kind,'histogram');assert.equal(shaped.visual.unit,'observations');assert.match(shaped.visual.rows[0].label,/%$/);
+ assert.equal(shaped.visual.rows.reduce((n,r)=>n+r.value,0),24);const rendered=evidenceVisual({evidence_id:'test',tool:'carry',payload:{rows},kind:'histogram'});assert.equal(rendered.unit,'observations');assert.match(rendered.rows[0].label,/%$/);
+});
+
+test('missing carry intervals are visible in chart coverage',()=>{
+  assert.deepEqual(shapeGaps({missing_intervals:[{instrument:'BTC-A',count:2},{instrument:'BTC-B',count:1}]}),['3 requested intervals missing']);
+  assert.deepEqual(shapeGaps({missing_requested_intervals:1}),['1 requested interval missing']);
 });

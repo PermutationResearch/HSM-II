@@ -17,7 +17,27 @@ import { createMorpho } from '../research/sources/morpho/morpho.mjs';
 import { createKalshiRanking } from '../research/sources/top-markets/top-markets.mjs';
 import { sourceTools } from '../research/core/source-tools.mjs';
 import { createThalex } from '../research/sources/thalex/thalex.mjs';
+import { createKrakenSpot } from '../research/sources/kraken/kraken.mjs';
+import { krakenSpotTools } from './research/kraken-spot-tools.mjs';
+import { coinbaseSpotVolatilityTools } from './research/coinbase-spot-volatility.mjs';
 import { thalexTools } from './research/thalex-options.mjs';
+import { thalexHistoryTools } from './research/thalex-history.mjs';
+import { thalexHedgeTools } from './research/thalex-hedge.mjs';
+import { thalexScenarioTools } from './research/thalex-scenarios.mjs';
+import { thalexSimulationTools } from './research/thalex-simulate.mjs';
+import { thalexRollingTools } from './research/thalex-roll.mjs';
+import { thalexFollowerTools } from './research/thalex-follower.mjs';
+import { thalexAttributionTools } from './research/thalex-attribution.mjs';
+import { thalexParityTools } from './research/thalex-parity.mjs';
+import { thalexVolHistoryTools } from './research/thalex-vol-history.mjs';
+import { thalexPortfolioTools } from './research/thalex-portfolio.mjs';
+import { thalexAutoBacktestTools } from './research/thalex-auto-backtest.mjs';
+import { thalexSubjectiveTools } from './research/thalex-subjective.mjs';
+import { thalexSweepTools } from './research/thalex-sweep.mjs';
+import { thalexCarryGridTools } from './research/thalex-carry-grid.mjs';
+import { optionsExposureTools } from './research/options-exposure.mjs';
+import { thalexInteractiveTools } from './research/thalex-interactive.mjs';
+import { optionsHistoryAnalysisTools } from './research/options-history-analysis.mjs';
 import { createBitview } from '../research/sources/bitview/bitview.mjs';
 import { createDeribit } from '../research/sources/deribit/deribit.mjs';
 import { createGreeksLiveRfq } from '../research/sources/greeks-live-rfq/greeks-live-rfq.mjs';
@@ -97,7 +117,7 @@ export function researchResources() { return [{uri:WORKSPACE_URI,name:'Research 
 const LABELLED_READS=new Set(SOURCE_MANIFESTS.flatMap(m=>m.tools.filter(t=>t.label).map(t=>t.name)));
 export const markReads=list=>list.map(t=>LABELLED_READS.has(t.name)&&!t.annotations?.readOnlyHint?{...t,annotations:{...t.annotations,readOnlyHint:true}}:t);
 const THELMA_LOCAL=process.env.THELMA_LOCAL_DATA||join(homedir(),'alloiq-replica','public','data');
-export function researchTools(jobs, datasetPaths = {}, {thalex=createThalex(),deribit=createDeribit(),greeksLive=createGreeksLiveRfq(),metric=createMetric(),bitview=createBitview(),marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma({localDir:THELMA_LOCAL}),flowTools=()=>[]} = {}) {
+export function researchTools(jobs, datasetPaths = {}, {kraken=createKrakenSpot(),thalex=createThalex(),deribit=createDeribit(),greeksLive=createGreeksLiveRfq(),metric=createMetric(),bitview=createBitview(),marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma({localDir:THELMA_LOCAL}),flowTools=()=>[]} = {}) {
   const replayCryptoPortfolio=async({id,initial_cash_usd,fee_bps})=>{
     const experiment=jobs.getThresholdExperiment(id);if(!experiment||experiment.product!=='free_crypto')throw Error('A saved free-crypto threshold experiment is required');
     const snapshot=jobs.getThresholdExperimentSnapshot(id);if(!snapshot)throw Error('Threshold snapshot unavailable');
@@ -565,6 +585,25 @@ export function researchTools(jobs, datasetPaths = {}, {thalex=createThalex(),de
     {name:'get_macro_board',description:'Read current Hyperliquid perpetual mids or marks and previous-day changes for selected macro instruments. These are not cash-market quotes.',inputSchema:object(),handler:()=>macroBoard()},
     ...flowTools(),
     ...thalexTools(thalex,{deribit}),
+    ...thalexInteractiveTools(),
+    ...thalexHistoryTools(thalex),
+    ...thalexHedgeTools(thalex),
+    ...thalexScenarioTools(thalex),
+    ...thalexSimulationTools(thalex),
+    ...thalexRollingTools(thalex),
+    ...thalexFollowerTools(thalex),
+    ...thalexAttributionTools(thalex),
+    ...thalexParityTools(thalex),
+    ...thalexVolHistoryTools(),
+    ...thalexPortfolioTools(thalex),
+    ...thalexAutoBacktestTools(thalex),
+    ...thalexSubjectiveTools(thalex),
+    ...thalexSweepTools(thalex),
+    ...thalexCarryGridTools(thalex),
+    ...optionsExposureTools({thalex,deribit}),
+    ...krakenSpotTools(kraken),
+    ...coinbaseSpotVolatilityTools(coinbase),
+    ...optionsHistoryAnalysisTools(thalex),
     ...greeksLiveTools(greeksLive),
     ...hip3Tools(hyperliquidPerps),
     ...metricTools(metric),

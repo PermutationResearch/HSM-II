@@ -13,18 +13,19 @@ const chat=await readFile(new URL('../../research/ui/chat-workspace.js',import.m
 const registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');
 const day=Date.parse('2026-08-01T00:00:00Z')/1000;
 // A ranked panel (THELMA's targets layout): labelled rows with several measures → comparison.
-const ranking={kind:'fixture_ranking',source:'Fixture panel',observed_at:day,targets:['MU','NVDA','AMD','TSM','AVGO'].map((symbol,i)=>({rank:i+1,symbol,bucket:i<2?'core':'satellite',is_core:i<2?1:0,expected_return_pct:[4.2,3.1,2.4,1.9,-0.6][i],company_score:[71,64,58,55,40][i]}))};
+const ranking={kind:'fixture_ranking',source:'Fixture panel',observed_at:day,other:{rows:[{symbol:'ONE',value:1},{symbol:'TWO',value:2}]},targets:['MU','NVDA','AMD','TSM','AVGO'].map((symbol,i)=>({rank:i+1,symbol,bucket:i<2?'core':'satellite',is_core:i<2?1:0,expected_return_pct:[4.2,3.1,2.4,1.9,-0.6][i],company_score:[71,64,58,55,40][i]}))};
 // A threshold study (Pinechart's research comparison layout): an ordered index with nested train/holdout measures → series.
 const study={kind:'fixture_study',product:'pinechart',result:{rows:[0.1,0.2,0.3,0.4].map((threshold,i)=>({threshold,train:{mean:[-1.2,0.4,1.1,0.8][i],samples:[40,31,22,14][i]},holdout:{mean:[-0.9,0.2,0.6,0.1][i],samples:[12,9,7,5][i]}}))},errors:[{source:'replay',error:'one market missing'}],has_more:true};
 // A dated metric series (Coin Metrics' layout): time plus a nested values object → series, with OHLC elsewhere absent.
 const metrics={kind:'fixture_metrics',source:'Fixture metrics',observed_at:day+30*86400,rows:Array.from({length:30},(_,i)=>({time:new Date((day+i*86400)*1000).toISOString(),values:{AdrActCnt:800000+i*1000,TxCnt:400000-i*500}}))};
+let lastRequest;
 const events=[{type:'evidence',name:'fixture_panel',data:ranking},{type:'evidence_ref',name:'fixture_panel',evidence_id:'ev_rank01'},{type:'evidence',name:'fixture_study',data:study},{type:'evidence_ref',name:'fixture_study',evidence_id:'ev_study01'},{type:'evidence',name:'fixture_metrics',data:metrics},{type:'answer',text:'Three results.'}];
 const server=createServer(async(req,res)=>{
   if(req.url==='/chat.js'){res.setHeader('content-type','text/javascript');return res.end(chat)}
   if(req.url==='/research-registry.js'){res.setHeader('content-type','text/javascript');return res.end(registry)}
   if(req.url==='/mcp-app-host.js'){res.setHeader('content-type','text/javascript');return res.end('')}
   if(req.url==='/threads'){res.setHeader('content-type','application/json');return res.end('{"threads":[],"errors":[]}')}
-  if(req.url==='/ask'){for await(const c of req);res.writeHead(200,{'content-type':'application/x-ndjson'});for(const e of events)res.write(JSON.stringify(e)+'\n');return res.end()}
+  if(req.url==='/ask'){let body='';for await(const c of req)body+=c;lastRequest=JSON.parse(body);res.writeHead(200,{'content-type':'application/x-ndjson'});for(const e of events)res.write(JSON.stringify(e)+'\n');return res.end()}
   res.writeHead(200,{'content-type':'text/html'});res.end(html);
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -44,7 +45,7 @@ try {
   const chips0=await views.nth(0).locator('.shape-chips').innerText();
   assert.doesNotMatch(chips0,/\brank\b/i,'a rank column is an id, not a measure');
   assert.doesNotMatch(chips0,/is core/i,'a 0/1 column is a flag, not a measure (2026-11-12: is_stock was drawn)');
-  assert.equal(await views.nth(0).locator('select').count(),0,'measures are chips, not a native select');
+  assert.equal(await views.nth(0).locator('.shape-chips select').count(),0,'measures remain chips');
   assert.match(await cardText(1),/threshold 0\.1/,'the study is ordered by its threshold index');
   assert.match(await cardText(1),/1 source error · more rows exist than shown/,'the result\'s own gaps show as a status line');
   assert.match(await cardText(0),/5 rows from targets · evidence ev_rank01/,'the footer names the rows and the evidence id');
@@ -61,6 +62,25 @@ try {
   assert.match(await cardText(1),/holdout\.samples/,'the table shows every column');
   await views.nth(2).locator('.shape-chip[data-measure="values.TxCnt"]').click();
   assert.match(await cardText(2),/Values TxCnt/);
+  await views.nth(2).locator('.series-workbench summary').click();
+  await views.nth(2).getByLabel('Series study').selectOption('bands');
+  await views.nth(2).getByLabel('Rolling window').selectOption('10');
+  await views.nth(2).getByLabel('Study from date').fill('2026-08-05');await views.nth(2).getByLabel('Study to date').fill('2026-08-20');
+  assert.match(await views.nth(2).innerText(),/16 observations/);
+  assert.match(await views.nth(2).innerText(),/10-observation mean ± 2 population standard deviations/);
+  assert.equal(await views.nth(2).locator('.study-svg path').count(),3,'recorded values and both bands share a chart');
+  await views.nth(0).getByLabel('Data to explore').selectOption('other.rows');
+  assert.match(await cardText(0),/2 rows from other\.rows · evidence ev_rank01/,'switching datasets updates attribution');
+  await views.nth(0).getByLabel('Data to explore').selectOption('targets');
+  await views.nth(0).getByLabel('Filter research rows').fill('NVDA');
+  assert.match(await cardText(0),/1 of 5 rows/,'filter reflects actual matching records');
+  await views.nth(0).locator('.shape-chip[data-measure="company_score"]').click();
+  await page.getByLabel('Research question').fill('Explain the selected view');await page.getByRole('button',{name:'Send'}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.answer').length>=2);
+  const selected=lastRequest.ui_state.items.find(x=>x.title?.includes('Fixture panel')||x.tool==='fixture_panel');
+  assert.equal(selected.view.path,'targets');assert.equal(selected.view.query,'NVDA');assert.equal(selected.view.measure,'company_score');assert.equal(selected.view.visible_rows,1);
+  const metricsView=lastRequest.ui_state.items.find(x=>x.tool==='fixture_metrics');
+  assert.deepEqual(metricsView.view.study,{mode:'bands',window:10,range:'all',from:'2026-08-05',to:'2026-08-20'});
   assert.deepEqual(errors,[],'no page errors');
   console.log('shape views: ok');
 } finally { await browser?.close(); server.close(); }

@@ -25,6 +25,7 @@ export function seconds(v) {
   if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) { const t = Date.parse(v); return Number.isFinite(t) ? t / 1000 : NaN; }
   return NaN;
 }
+export const displayUnit = unit => /(?:^|_)(?:pct|percent)$/i.test(String(unit || '')) ? '%' : String(unit || '');
 const stamp = s => new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ').replace(/ 00:00$/, '');
 const isRecords = v => Array.isArray(v) && v.length >= 2 && v.slice(0, 5).every(r => r && typeof r === 'object' && !Array.isArray(r));
 
@@ -75,6 +76,13 @@ export function shapeOf(rows, { measure, columns } = {}) {
   const shown = cols.filter(c => c.role !== 'empty').slice(0, MAX_COLUMNS), describe = { columns: shown.map(c => ({ key: c.key, role: c.role })), measures: measures.map(c => c.key) };
   const table = () => ({ shape: 'table', ...describe, measure: null, visual: { kind: 'data_grid', grid: { columns: shown.map(c => ({ key: c.key, label: c.key.replaceAll('_', ' ') })), records: rows.slice(0, MAX_ROWS).map(r => Object.fromEntries(shown.map(c => [c.key, c.get(r) ?? null]))) } } });
   const pick = measures.find(c => c.key === measure) || measures[0];
+  // Explicit group/label cells form a two-dimensional grid; missing pairs remain empty rather than becoming zero.
+  const group=cols.find(c=>c.key==='group'&&c.role==='label'),label=cols.find(c=>c.key==='label'&&c.role==='label');
+  const cell=pick||cols.find(c=>['measure','constant','flag'].includes(c.role));
+  if ((measure == null || measure === cell?.key) && !by('time').length && !by('index').length && group && label && cell && rows.length<=100 && rows.every(r=>typeof group.get(r)==='string'&&typeof label.get(r)==='string'&&Number.isFinite(cell.get(r)))) {
+    const groups=new Set(rows.map(group.get)),labels=new Set(rows.map(label.get)),pairs=new Set(rows.map(r=>JSON.stringify([group.get(r),label.get(r)])));
+    if(groups.size>=2&&labels.size>=2&&pairs.size===rows.length) return {shape:'heatmap',...describe,measures:describe.measures.length?describe.measures:[cell.key],measure:cell.key,visual:{kind:'heatmap',rows:rows.map(r=>({group:group.get(r),label:label.get(r),value:cell.get(r)}))}};
+  }
   if (measure === '__table' || !pick) return table();
   const order = time || index, at = r => (time ? seconds(time.get(r)) : order.get(r));
   const sorted = order ? [...rows].sort((a, b) => at(a) - at(b)) : rows, name = (r, i) => labels.slice(0, 2).map(c => c.get(r)).filter(Boolean).join(' · ') || String(i + 1);
@@ -88,9 +96,10 @@ export function shapeOf(rows, { measure, columns } = {}) {
   const values = rows.map(pick.get).filter(Number.isFinite);
   if (values.length >= MIN_DISTRIBUTION) {
     const lo = Math.min(...values), hi = Math.max(...values), w = (hi - lo) / BINS || 1, edge = v => String(Number(v.toPrecision(3)));
-    const bins = Array.from({ length: BINS }, (_, i) => ({ label: `${edge(lo + i * w)}–${edge(lo + (i + 1) * w)}`, value: 0 }));
+    const suffix=displayUnit(pick.key)==='%'?'%':'';
+    const bins = Array.from({ length: BINS }, (_, i) => ({ label: `${edge(lo + i * w)}–${edge(lo + (i + 1) * w)}${suffix}`, value: 0 }));
     for (const v of values) bins[Math.min(BINS - 1, Math.floor((v - lo) / w))].value++;
-    return { shape: 'distribution', ...describe, measure: pick.key, visual: { kind: 'histogram', rows: bins } };
+    return { shape: 'distribution', ...describe, measure: pick.key, visual: { kind: 'histogram', unit: 'observations', rows: bins } };
   }
   return table();
 }
@@ -101,17 +110,56 @@ export function shapeGaps(payload, found) {
   if (count(d.errors)) gaps.push(`${count(d.errors)} source error${count(d.errors) === 1 ? '' : 's'}`);
   if (count(d.partial)) gaps.push(`partial: ${count(d.partial)} left out`);
   if (d.has_more === true || d.more === true) gaps.push('more rows exist than shown');
+  const missing=Number.isFinite(d.missing_requested_intervals)?d.missing_requested_intervals:Array.isArray(d.missing_intervals)?d.missing_intervals.reduce((n,x)=>n+(Number.isFinite(x?.count)?x.count:0),0):0;
+  if (missing>0) gaps.push(`${missing} requested interval${missing===1?'':'s'} missing`);
   const why = (d.coverage || d.check?.coverage)?.exclusion_reasons;
   if (why) for (const [k, v] of Object.entries(why)) if (Number(v) > 0) gaps.push(`${v} ${k.replaceAll('_', ' ')}`);
   if (found && Number.isFinite(d.total) && d.total > found.rows.length) gaps.push(`${found.rows.length} of ${d.total} shown`);
   return gaps;
 }
 
+// Explicit visual requests still read every field from the retained rows. Reject incompatible shapes instead of
+// silently drawing a misleading chart; callers can fall back to the shape-selected view.
+function requestedVisual(rows, kind, measure, columns) {
+  const limit = ['time_series','area','stacked_area','candlestick','table','data_grid','histogram'].includes(kind) ? 1000 : 100;
+  if (rows.length > limit) throw new Error(`Cannot draw ${kind}: ${rows.length} rows exceed the ${limit} row limit; select a suitable evidence path`);
+  const cols = shapeColumns(rows), find = name => cols.find(c => c.key === name), chosen = Array.isArray(columns) ? columns.map(find).filter(Boolean) : [];
+  const numeric = cols.filter(c => ['measure','index','constant','flag'].includes(c.role));
+  const byName = (...names) => names.map(find).find(Boolean);
+  const label = chosen.find(c => c.role === 'label') || byName('label','name','symbol','category','target','destination') || cols.find(c => c.role === 'label');
+  const group = chosen.filter(c => c.role === 'label')[1] || byName('group','source','from','category');
+  const val = find(measure) || chosen.find(c => numeric.includes(c)) || numeric.find(c => c.role === 'measure');
+  const x = find('x') || chosen.filter(c => numeric.includes(c))[0], y = find('y') || chosen.filter(c => numeric.includes(c))[1], z = find('z') || chosen.filter(c => numeric.includes(c))[2];
+  const fail = () => { throw new Error(`Cannot draw ${kind}: evidence lacks the required compatible columns or values`); };
+  const n = (c,r) => c && Number.isFinite(c.get(r)) ? c.get(r) : undefined;
+  const name = (r,i) => String(label?.get(r) ?? i+1).slice(0,140);
+  const valueKinds = ['bar','treemap','donut','radar','waffle','waterfall','heatmap','sankey','time_series','area','stacked_area'];
+  if (valueKinds.includes(kind)) {
+    if (!val || (['heatmap','sankey','stacked_area'].includes(kind) && (!group || !label || group.key === label.key))) fail();
+    let data = rows.map((r,i) => ({label:name(r,i),value:n(val,r),...(group ? {group:String(group.get(r) ?? '').slice(0,100)} : {})}));
+    if (data.some(r => r.value === undefined) || (['treemap','donut','radar','waffle','sankey','stacked_area'].includes(kind) && (data.some(r=>r.value<0) || !data.some(r=>r.value>0)))) fail();
+    const time=cols.find(c=>c.role==='time'), index=cols.find(c=>c.role==='index'), order=time||index;
+    if (['time_series','area','stacked_area'].includes(kind)) { if (!order) fail(); data=rows.map((r,i)=>({...data[i],label:time?stamp(seconds(time.get(r))):String(index.get(r)),_order:time?seconds(time.get(r)):index.get(r),...(time?{at:seconds(time.get(r))}:{})})).sort((a,b)=>a._order-b._order).map(({_order,...r})=>r); }
+    return {kind,rows:data.slice(0, ['time_series','area','stacked_area'].includes(kind)?1000:100)};
+  }
+  if (kind === 'table') { const before=byName('before'),after=byName('after'); if(!before||!after) fail(); return {kind,rows:rows.slice(0,1000).map((r,i)=>({label:name(r,i),before:n(before,r),after:n(after,r)}))}; }
+  if (['scatter','scatter_3d','surface_3d'].includes(kind)) {if(!x||!y||(kind!=='scatter'&&!z)) fail(); return {kind,rows:rows.slice(0,100).map((r,i)=>({label:name(r,i),x:n(x,r),y:n(y,r),...(kind!=='scatter'?{z:n(z,r)}:{})}))};}
+  if (kind === 'data_grid') return shapeOf(rows,{measure:'__table',columns}).visual;
+  if (kind === 'histogram') {if(!val) fail(); const vals=rows.map(r=>n(val,r)); if(vals.some(v=>v===undefined)||vals.length<2) fail(); const lo=Math.min(...vals),hi=Math.max(...vals),w=(hi-lo)/BINS||1, bins=Array.from({length:BINS},(_,i)=>({label:`${Number((lo+i*w).toPrecision(3))}–${Number((lo+(i+1)*w).toPrecision(3))}${displayUnit(val.key)==='%'?'%':''}`,value:0})); for(const v of vals) bins[Math.min(BINS-1,Math.floor((v-lo)/w))].value++; return {kind,rows:bins}; }
+  if (kind === 'candlestick') {const shaped=shapeOf(rows,{measure:'candles',columns}); if(shaped.visual.kind!=='candlestick') fail();return shaped.visual;}
+  throw new Error(`Unsupported visual type: ${kind}`);
+}
+
 /**
  * A json-render visual for an evidence handle: the rows at path (or the largest record list), drawn in the shape they
  * have. title and summary are the model's words; everything plotted comes from the stored result.
  */
-export function evidenceVisual({ evidence_id, tool, payload, path, measure, columns, title, summary, suggestions }) {
+export function evidenceVisual({ evidence_id, tool, payload, path, measure, columns, title, summary, suggestions, kind }) {
+  if (kind === 'cost_simulator') {
+    const inputs = payload?.inputs;
+    if (!inputs || typeof inputs !== 'object') throw new Error('Cost simulator requires recorded inputs');
+    return {kind, inputs, title: String(title || 'Cost simulator').slice(0,120), source: `${payload?.source || tool} · evidence ${evidence_id}`.slice(0,500), unit: String(payload?.unit || '').slice(0,40), evidence_id};
+  }
   const found = path ? { path, rows: recordsAt(payload, path) } : shapeRecords(payload);
   if (!found?.rows) throw new Error(path ? `No list of records at ${path} in ${evidence_id}; omit path to use the largest one` : `${evidence_id} holds no list of records to draw`);
   const s = shapeOf(found.rows, { measure, columns });
@@ -119,13 +167,13 @@ export function evidenceVisual({ evidence_id, tool, payload, path, measure, colu
   const observed = seconds(payload?.observed_at ?? payload?.as_of ?? payload?.evaluated_at);
   const gaps = shapeGaps(payload, found);
   return {
-    ...s.visual,
+    ...(kind ? requestedVisual(found.rows, kind, measure, columns) : s.visual),
     title: String(title || `${tool} · ${s.measure && !['candles', 'x/y'].includes(s.measure) ? s.measure : found.path}`).slice(0, 120),
     source: `${payload?.source || tool} · ${found.rows.length} rows at ${found.path} · evidence ${evidence_id}`.slice(0, 500),
     ...(summary ? { summary: String(summary).slice(0, 600) } : {}),
     ...(Array.isArray(suggestions) && suggestions.length ? { suggestions: suggestions.slice(0, 3) } : {}),
     ...(Number.isFinite(observed) ? { observed_at: `${stamp(observed)} UTC` } : {}),
-    unit: s.measure && !['candles', 'x/y'].includes(s.measure) ? s.measure.slice(0, 40) : '',
+    unit: (kind === 'histogram' || (!kind && s.visual.kind === 'histogram')) ? 'observations' : s.measure && !['candles', 'x/y'].includes(s.measure) ? displayUnit(s.measure.slice(0, 40)) : '',
     ...(gaps.length ? { assumptions: gaps.join(' · ').slice(0, 500) } : {}),
     shape: s.shape, measures: s.measures, evidence_id, path: found.path,
   };

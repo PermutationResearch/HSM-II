@@ -6,9 +6,26 @@
   "provider": "https://www.deribit.com/api/v2/public",
   "auth": "none",
   "tools": [
-    { "name": "options_open_interest", "group": "options", "label": "Reading options open interest and max pain on Deribit" },
-    { "name": "options_block_trades", "group": "options", "label": "Reading Deribit options block trades" },
-    { "name": "dvol_history", "group": "options", "label": "Reading the Deribit DVOL index" }
+    {
+      "name": "options_open_interest",
+      "group": "options",
+      "label": "Reading options open interest and max pain on Deribit"
+    },
+    {
+      "name": "options_block_trades",
+      "group": "options",
+      "label": "Reading Deribit options block trades"
+    },
+    {
+      "name": "dvol_history",
+      "group": "options",
+      "label": "Reading the Deribit DVOL index"
+    },
+    {
+      "name": "option_chain_exposure",
+      "group": "options",
+      "label": "Analyzing option exposure and volatility"
+    }
   ],
   "feeds": [],
   "limits": "public endpoints are credit-limited per IP (about 20 requests a second); the trade tape pages 1000 trades a request, up to 72 hours",

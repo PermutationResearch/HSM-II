@@ -32,7 +32,15 @@ test('features at a bar never change when later bars change', () => {
 test('label stats split by time and count only complete outcomes', () => {
   const s = labelStats(planted(300), { horizon: 5 });
   assert.equal(s.all.n, 295);
-  assert.equal(s.train.n + s.holdout.n, 295);
+  assert.equal(s.train.n + s.holdout.n, 290, 'five training outcomes cross the holdout boundary');
+});
+
+test('holdout prices cannot change training labels or rule selection', () => {
+  const rows = planted(300), cut = 210, changed = rows.map((r, i) => i < cut ? r : { ...r, close: r.close * 0.1 });
+  const rule = [{ feature: 'ret_1', op: '>', value: -100 }];
+  assert.deepEqual(labelStats(rows).train, labelStats(changed).train);
+  assert.deepEqual(scoreRule(rows, { rule }).train, scoreRule(changed, { rule }).train);
+  assert.deepEqual(ruleSearch(rows).rules.map(r => r.rule), ruleSearch(changed).rules.map(r => r.rule));
 });
 
 test('scoring the planted rule shows lift on holdout; the search finds a ret_5 rule and says how many it tried', () => {
@@ -70,6 +78,43 @@ test('correlation matches by day and shows B leading A', () => {
   const best = c.lead_lag.reduce((x, y) => (y.corr > x.corr ? y : x));
   assert.equal(best.lag, 2, 'A repeats B two days later');
   assert.ok(best.corr > 0.95);
+});
+
+test('intraday correlation uses one final observation per UTC day', () => {
+  const rows = Array.from({ length: 72 }, (_, i) => ({ time: i * 3600, close: 100 + i }));
+  assert.equal(correlation(rows, rows).shared_points, 3);
+});
+
+test('a stale series cannot grade observations that predate the freeze', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'hyp-stale-')), db = new DatabaseSync(join(home, 'h.sqlite'));
+  t.after(() => { db.close(); rmSync(home, { recursive: true, force: true }); });
+  let rows = planted(150), clock = 200 * D * 1000;
+  const research = createSeriesResearch({ db, now: () => clock, load: async () => ({ series_id: 'test', rows }) });
+  const h = await research.freeze({ statement: 'A sufficiently long hypothesis', rule: [{ feature: 'ret_1', op: '>', value: -100 }], horizon: 1, min_samples: 5 });
+  rows = planted(190);
+  const grade = await research.grade({ id: h.id });
+  assert.equal(grade.out_of_sample.bars, 0);
+  assert.equal(grade.status, 'pending');
+});
+
+test('a degenerate base rate does not produce a negative hypothesis verdict', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'hyp-base-')), db = new DatabaseSync(join(home, 'h.sqlite'));
+  t.after(() => { db.close(); rmSync(home, { recursive: true, force: true }); });
+  let rows = Array.from({ length: 150 }, (_, i) => ({ time: i * D, close: 100 + i })), clock = 150 * D * 1000;
+  const research = createSeriesResearch({ db, now: () => clock, load: async () => ({ series_id: 'test', rows }) });
+  const h = await research.freeze({ statement: 'A sufficiently long hypothesis', rule: [{ feature: 'ret_1', op: '>', value: -100 }], horizon: 1, min_samples: 5 });
+  rows = Array.from({ length: 170 }, (_, i) => ({ time: i * D, close: 100 + i })); clock = 170 * D * 1000;
+  assert.equal((await research.grade({ id: h.id })).status, 'inconclusive');
+});
+
+test('an unfinished outcome candle is not graded', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'hyp-open-')), db = new DatabaseSync(join(home, 'h.sqlite'));
+  t.after(() => { db.close(); rmSync(home, { recursive: true, force: true }); });
+  let rows = planted(150), clock = 150 * D * 1000;
+  const research = createSeriesResearch({ db, now: () => clock, load: async () => ({ series_id: 'test', interval: '1d', rows }) });
+  const h = await research.freeze({ statement: 'A sufficiently long hypothesis', rule: [{ feature: 'ret_1', op: '>', value: -100 }], horizon: 1, min_samples: 5 });
+  rows = planted(155); clock = 154.5 * D * 1000;
+  assert.equal((await research.grade({ id: h.id })).out_of_sample.bars, 2);
 });
 
 test('a frozen hypothesis is graded only on bars after its freeze, and stays pending until it has enough fires', async t => {
