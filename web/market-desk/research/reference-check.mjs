@@ -7,6 +7,12 @@
 /** Thresholds per series, set ahead of time. realized_vol: measured 2026-11-12 at rho 0.994, TE 0.36 vol points. */
 export const REFERENCE_THRESHOLDS = Object.freeze({
   realized_vol: Object.freeze({ min_rho: 0.95, max_te: 2, min_overlap: 48, unit: 'vol points' }),
+  // Factor proxies vs Fama-French (set 2026-11-12 before measuring): the market ETF should track Mkt-RF closely; ETF
+  // style spreads track the academic long-short factors only loosely. TE in annualized percent.
+  factor_market: Object.freeze({ min_rho: 0.95, max_te: 4, min_overlap: 120, unit: 'annualized %' }),
+  factor_size: Object.freeze({ min_rho: 0.6, max_te: 12, min_overlap: 120, unit: 'annualized %' }),
+  factor_value: Object.freeze({ min_rho: 0.6, max_te: 12, min_overlap: 120, unit: 'annualized %' }),
+  factor_momentum: Object.freeze({ min_rho: 0.6, max_te: 12, min_overlap: 120, unit: 'annualized %' }),
 });
 
 const round = (v, d) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
