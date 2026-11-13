@@ -60,6 +60,7 @@ export const ROUTING_CASES = Object.freeze([
   c('first-workspace', 'Run the workspace check on THELMA for last week', ['workspace'], ['research_workspace', 'review_workspace_catalog', 'research_market_pulse']),
   c('first-pdf', 'Make me a PDF report on BTC funding across Hyperliquid, Binance and Bybit', ['perps', 'present'], ['get_funding', 'create_pdf_report']),
   // Plain questions (owner, 2026-11-12: "people won't write V-Lab APMEM"): the tool is found from everyday words.
+  c('plain-capabilities', 'whats this capable of doing ?', [], ['desk_capabilities']),
   c('plain-vol-now', 'How volatile is NVDA right now?', ['equities'], ['get_volatility']),
   c('plain-vol-usual', 'Is Tesla riskier than usual these days?', ['equities'], ['get_volatility']),
   c('plain-move', 'How big a move should I expect in Apple over the next month?', ['equities'], ['get_volatility']),
@@ -149,7 +150,7 @@ export async function routeOnce({ question, tools, modelCall, signal, policy }) 
 /** Score routing results: group and tool accuracy, and the confusion pairs behind the misses. */
 export function scoreRouting(cases, results) {
   const rows = cases.map((k, i) => {
-    const r = results[i] || {}, groupOk = (r.groups || []).some(g => k.groups.includes(g)) || (r.tool ? k.groups.includes(groupOf(r.tool)) : false);
+    const r = results[i] || {}, groupOk = !k.groups.length ? !(r.groups || []).length : (r.groups || []).some(g => k.groups.includes(g)) || (r.tool ? k.groups.includes(groupOf(r.tool)) : false); // no groups expected (a core tool): none should load
     return { id: k.id, question: k.question, expected_tools: k.tools, expected_groups: k.groups, chosen_tool: r.tool ?? null, loaded_groups: r.groups ?? [], group_ok: groupOk, tool_ok: k.tools.includes(r.tool), peak_context_chars: r.peak_context_chars ?? null, tokens: r.tokens ?? null, error: r.error ?? null };
   });
   const confusion = new Map();

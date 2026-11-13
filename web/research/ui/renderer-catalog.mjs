@@ -813,6 +813,50 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "desk_capabilities",
+   "family": "card",
+   "purpose": "What the desk can do: each area with what it covers and one-click example questions.",
+   "renderer": "capabilitiesCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "also",
+     "areas",
+     "areas[].area",
+     "areas[].covers",
+     "areas[].examples",
+     "limits"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "desk_capabilities",
+    "areas": [
+     {
+      "area": "Equities",
+      "covers": "earnings dates, fundamentals, how volatile, expected move",
+      "examples": [
+       "How volatile is NVDA right now?"
+      ]
+     }
+    ],
+    "also": [
+     "Saved experiments"
+    ],
+    "limits": "Research only."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "desk_state",
    "family": "card",
    "purpose": "What the desk holds: series, jobs, watches, alerts, ideas, pins and dashboards, plus the latest alert.",

@@ -3,18 +3,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ROUTING_CASES, routeOnce, scoreRouting } from '../../research/eval/routing-eval.mjs';
-import { GROUPS, groupOf } from '../../research/core/tool-map.mjs';
+import { GROUPS, groupOf, CORE_TOOLS } from '../../research/core/tool-map.mjs';
 import { researchTools } from '../research-mcp.mjs';
 
-const SERVER_TOOLS = ['get_fundamentals', 'factor_breakdown', 'get_volatility', 'dream_now', 'dream_log', 'policy_report', 'run_policy_report', 'asset_memory', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'flow_state', 'flow_screen', 'flow_watch', 'trigger_reputation', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards', 'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'series_label_stats', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'freeze_hypothesis', 'create_watch', 'alert_history', 'list_watches', 'schedule_run', 'propose_ideas', 'market_pulse', 'recall_runs', 'source_health', 'create_pdf_report', 'present_watch', 'html_render', 'visualize_data'];
+const SERVER_TOOLS = ['desk_capabilities', 'get_fundamentals', 'factor_breakdown', 'get_volatility', 'dream_now', 'dream_log', 'policy_report', 'run_policy_report', 'asset_memory', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'flow_state', 'flow_screen', 'flow_watch', 'trigger_reputation', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards', 'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'series_label_stats', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'freeze_hypothesis', 'create_watch', 'alert_history', 'list_watches', 'schedule_run', 'propose_ideas', 'market_pulse', 'recall_runs', 'source_health', 'create_pdf_report', 'present_watch', 'html_render', 'visualize_data'];
 
-test('ninety-seven cases over every group, each naming real tools in the groups it allows', () => {
-  assert.equal(ROUTING_CASES.length, 97);
+test('ninety-eight cases over every group, each naming real tools in the groups it allows', () => {
+  assert.equal(ROUTING_CASES.length, 98);
   assert.equal(new Set(ROUTING_CASES.map(c => c.id)).size, ROUTING_CASES.length, 'ids are unique');
   const names = new Set([...researchTools({}, {}).map(t => t.name), ...SERVER_TOOLS]);
   for (const c of ROUTING_CASES) {
     for (const g of c.groups) assert.ok(GROUPS.some(x => x.id === g), `${c.id}: no group ${g}`);
-    for (const t of c.tools) { assert.ok(names.has(t), `${c.id}: no tool ${t}`); assert.ok(c.groups.includes(groupOf(t)), `${c.id}: ${t} is in ${groupOf(t)}, not in ${c.groups}`); }
+    for (const t of c.tools) { assert.ok(names.has(t), `${c.id}: no tool ${t}`); assert.ok(c.groups.includes(groupOf(t)) || (!c.groups.length && CORE_TOOLS.includes(t)), `${c.id}: ${t} is in ${groupOf(t)}, not in ${c.groups}`); }
   }
   const covered = new Set(ROUTING_CASES.flatMap(c => c.groups));
   assert.deepEqual(GROUPS.map(g => g.id).filter(g => !covered.has(g) && !['experiments', 'hip4', 'studies'].includes(g)), [], 'every user-facing group has a case');
