@@ -158,6 +158,8 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
   const allowed=tools.filter(t=>permitted.has(t.name)&&(t.name!=='set_workspace_signal_retired'||lifecycleRequested)&&(!writes.has(t.name)||saveRequested||(['save_shadow_forest_rule','save_polymarket_forest_rule'].includes(t.name)&&shadowPathSaveRequested))&&(!['save_forest_experiment','save_threshold_experiment','save_relationship_experiment','save_lookback_experiment','save_label_experiment','save_label_forest','save_pinechart_maker_experiment'].includes(t.name)||experimentSaveRequested));
   const evidenceVisuals=new Map(),turnEvidence=new Map(),numericReferences=createNumericReferences(),seenLookups=new Set();
   // Model-written visuals may show only figures a tool returned this turn or the person typed.
+  // Numbers inside result labels (titles, questions, outcome names: "4.4%") are names when quoted (2026-11-13).
+  const turnLabels=[],LABEL=/^(title|question|label|name|outcome|groupItemTitle|subtitle|event|market)$/,labels=(v,d=0,k='')=>{if(d>5||turnLabels.length>400)return;if(typeof v==='string'){if(LABEL.test(k)&&v.length<=160)turnLabels.push(v);return}if(v&&typeof v==='object')for(const [kk,x] of Array.isArray(v)?v.slice(0,200).map(x=>[k,x]):Object.entries(v))labels(x,d+1,kk)};
   const measured=createMeasuredValues();measured.addText(question);guardVisualTools(allowed,measured,{evidence:evidenceStore,refs:numericReferences});
   // Zoom falls back to the card view the model saw.
   const z=allowed.findIndex(t=>t.name==='zoom_evidence'),zh=allowed[z]?.handler;if(zh&&evidenceStore)allowed[z]={...allowed[z],handler:async a=>{try{return await zh(a)}catch(e){const s=evidenceStore.get(a.evidence_id);try{return {kind:'evidence_zoom',evidence_id:a.evidence_id,tool:s.tool,args:s.args,...zoom(cardEnvelope(s.tool,s.payload),a)}}catch{throw e}}}};
@@ -224,7 +226,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       if(typeof reply.content!=='string'||!reply.content.trim())throw new Error(finalTurn?'Research stopped after the tool-call limit; try a narrower question':'Codex returned an empty response');
       let answer=reply.content;
       // The person's numbers (this and their last 5 messages) may be restated; others must be references (claim-check.mjs).
-      const allow=numbersInQuestion([question,...memoryLog.filter(r=>r.kind==='user').slice(-5).map(r=>r.text)].join(' ')),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,exempt:images.length?(usedTools?/\b(?:attached|pasted|uploaded|your|the|this|that)\s+(?:image|screenshot|picture|photo|chart)s?\b/i:/[^]/):null,repair:usedTools&&repair?(prompt,o)=>modelCall({messages:[{role:'user',content:prompt}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical',signal:o?.signal}).then(r=>typeof r?.content==='string'?r.content:null):null});
+      const allow=numbersInQuestion([question,...memoryLog.filter(r=>r.kind==='user').slice(-5).map(r=>r.text),...turnLabels].join(' ')),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,exempt:images.length?(usedTools?/\b(?:attached|pasted|uploaded|your|the|this|that)\s+(?:image|screenshot|picture|photo|chart)s?\b/i:/[^]/):null,repair:usedTools&&repair?(prompt,o)=>modelCall({messages:[{role:'user',content:prompt}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical',signal:o?.signal}).then(r=>typeof r?.content==='string'?r.content:null):null});
       answer=checked.text;emit({type:'phase',name:'check',ms:checked.stats.check_ms,repair_ms:checked.stats.repair_ms,claims:checked.stats});
       signal?.throwIfAborted();emit({type:'answer',text:answer});return answer;
     }
@@ -335,7 +337,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
         content=JSON.stringify(envelope);
       }
       if(!payload?.error&&!GROUNDED_VISUAL_TOOLS.includes(name))measured.add(payload);
-      if(!payload?.error&&numericSources.has(name)){const references=numericReferences.add(name,payload?.kind==='research_run'?{figures:payload.figures,polymarket:payload.polymarket}:card||payload);if(references.length){let envelope;try{envelope=JSON.parse(content)}catch{}if(envelope&&typeof envelope==='object'&&!Array.isArray(envelope)){envelope.numeric_references=references;const extended=JSON.stringify(envelope);if(extended.length<=24000)content=extended;}}}
+      if(!payload?.error&&numericSources.has(name)){labels(payload);const references=numericReferences.add(name,payload?.kind==='research_run'?{figures:payload.figures,polymarket:payload.polymarket}:card||payload);if(references.length){let envelope;try{envelope=JSON.parse(content)}catch{}if(envelope&&typeof envelope==='object'&&!Array.isArray(envelope)){envelope.numeric_references=references;const extended=JSON.stringify(envelope);if(extended.length<=24000)content=extended;}}}
       toolMessages[order]={role:'tool',tool_name:name,content:content.length>24000?JSON.stringify({error:'Tool result too large; narrow the request'}):content};
     }
     messages.push(...toolMessages.filter(Boolean));
