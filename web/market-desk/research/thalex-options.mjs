@@ -1,3 +1,4 @@
+import { referenceCheck } from './reference-check.mjs';
 // Thalex options analytics for the research chat (2026-11-09, phase 1 of the thalextech.github.io visuals): an
 // option position's payoff, one expiry's chain with its smile, volatility skew and term structure, the futures basis
 // curve and perpetual funding carry. Reimplemented from the textbook math, not from thalextech's (unlicensed) code.
@@ -78,6 +79,13 @@ export function realizedVol(rows, days) {
   if (closes.length < 24) return null;
   let s = 0; for (let i = 1; i < closes.length; i++) s += Math.log(closes[i] / closes[i - 1]) ** 2;
   return Math.sqrt(s / (closes.length - 1) * 24 * 365.25);
+}
+
+/** The same estimator as a rolling series: one value per hourly close, in vol points, at timestamps in milliseconds. */
+export function rollingRealizedVol(rows, days) {
+  const n = Math.round(days * 24), out = [];
+  for (let end = n; end < rows.length; end++) { const v = realizedVol(rows.slice(end - n, end + 1), days); if (v != null) out.push([rows[end][0] * 1000, v * 100]); }
+  return out;
 }
 
 function resolveLeg(chain, leg) {
@@ -220,9 +228,14 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null } =
     const ul = underlyingOf(underlying), venue = venueOf(exchange), chain = await chainFor(venue, ul), t = Math.floor(nowSec());
     const points = chain.map(e => ({ expiry: e.expiry, T: e.T, days: round(e.T * 365.25, 2), atm_iv: atmIv(e), forward: e.forward }));
     const rows = points.map((p, i) => { const prev = points[i - 1]; const fw = prev && p.atm_iv && prev.atm_iv ? (p.atm_iv ** 2 * p.T - prev.atm_iv ** 2 * prev.T) / (p.T - prev.T) : null; const fv = fw !== null && fw > 0 ? Math.sqrt(fw) : null; return { expiry: p.expiry, days: p.days, atm_iv: round(p.atm_iv, 4), forward_vol: round(fv, 4), atm_iv_pct: pct(p.atm_iv), forward_vol_pct: pct(fv), forward: round(p.forward, 2) }; });
-    let rv7 = null, rv30 = null;
-    try { const hist = await thalex.indexHistory(ul, '1h', t - 31 * 86400, t); const r = hist?.index || []; rv7 = realizedVol(r, 7); rv30 = realizedVol(r, 30); } catch {}
-    return head('vol_term_structure', ul, { index: round(chain[0].index, 2), rows, realized_vol_7d: round(rv7, 4), realized_vol_30d: round(rv30, 4), realized_vol_7d_pct: pct(rv7), realized_vol_30d_pct: pct(rv30), realized_vol_source: `Thalex ${coin(ul)}USD index, hourly closes`, presentation_hints: shown('volatility term structure card with forward vol and realized vol'),
+    let rv7 = null, rv30 = null, check = null;
+    try {
+      const hist = await thalex.indexHistory(ul, '1h', t - 31 * 86400, t); const r = hist?.index || []; rv7 = realizedVol(r, 7); rv30 = realizedVol(r, 30);
+      // Reference check (reference-check.mjs): the same estimator over 15 days, hour by hour, against Deribit's own
+      // historical volatility (a 15-day window on 365 days, measured 2026-11-12). It checks the index data and the math.
+      if (deribit) { const hv = await deribit.get('get_historical_volatility', { currency: coin(ul) }); check = referenceCheck({ series: 'realized_vol', ours: rollingRealizedVol(r, 15), reference: Array.isArray(hv) ? hv : [], referenceSource: 'Deribit historical volatility (15-day window, hourly)' }); }
+    } catch (e) { check ??= { series: 'realized_vol', status: 'not_checked', reason: String(e.message).slice(0, 160) }; }
+    return head('vol_term_structure', ul, { index: round(chain[0].index, 2), rows, realized_vol_7d: round(rv7, 4), realized_vol_30d: round(rv30, 4), realized_vol_7d_pct: pct(rv7), realized_vol_30d_pct: pct(rv30), realized_vol_source: `Thalex ${coin(ul)}USD index, hourly closes`, ...(check ? { realized_vol_reference_check: check, ...(check.status === 'fail' ? { realized_vol_verified: false } : {}) } : {}), presentation_hints: shown('volatility term structure card with forward vol and realized vol'),
       note: 'ATM IV per listed expiry, interpolated at the forward. Forward vol is the volatility implied between consecutive expiries from total variance; an empty value means total variance fell, which a calendar arbitrage would exploit. Realized vol is close-to-close on hourly index closes (Thalex index).' }, venue);
   };
 
