@@ -59,8 +59,7 @@ try {
   const errors = []; page.on('pageerror', error => { errors.push(error.message); console.error('browser error:', error.message); });
   page.on('console', message => { if (message.type() === 'error') console.error('browser console:', message.text().slice(0,500)); });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  const pane = page.getByRole('complementary', { name: 'Research evidence' });
-  assert.equal(await pane.isVisible(), true, 'the evidence desk is present before a turn');
+  assert.equal(await page.getByRole('complementary', { name: 'Research evidence' }).count(), 0, 'no evidence side panel');
   await page.getByRole('button', { name: 'Desk: 1 alert', exact: true }).waitFor();
   const ask = async question => {
     await page.getByLabel('Research question', { exact: true }).fill(question);
@@ -68,58 +67,34 @@ try {
     await page.waitForFunction(() => !document.querySelector('#send').hidden);
   };
   await ask('Read the first BTC snapshot');
-  assert.equal(await pane.locator('.desk-record').count(), 2, 'the pane contains each result once');
-  assert.equal(await page.locator('#messages .evidence-card').count(), 0, 'the transcript links to the original mounted evidence');
-  await page.waitForFunction(() => document.querySelector('.desk-evidence-content input[aria-label="Filter data grid"]'));
-  await pane.getByLabel('Filter data grid').fill('ETH');
-  assert.equal(await pane.locator('tbody tr').count(), 1, 'the moved registry retains its interactive filter');
-  await pane.getByLabel('Selected evidence').selectOption({ label: 'Q1 · BTC snapshot 1' });
-  await pane.getByRole('button', { name: 'Pin', exact: true }).click();
+  const messages = page.locator('#messages');
+  await messages.getByText('100 BTC', { exact: true }).waitFor();
+  assert.equal(await messages.locator('.evidence-card').count(), 2, 'results are mounted in the conversation once');
+  assert.equal(await messages.getByText('100 BTC', { exact: true }).isVisible(), true, 'collapsed activity does not hide the result');
+  await messages.getByLabel('Filter data grid').fill('ETH');
+  assert.equal(await messages.locator('tbody tr').count(), 1, 'inline registry retains its interactive filter');
   await ask('Read the second BTC snapshot');
-  assert.equal(await pane.getByLabel('Selected evidence').inputValue(), '0:2', 'a new turn does not replace pinned evidence');
-  await pane.getByRole('tab', { name: 'Sources', exact: true }).click();
-  await pane.getByText('ev_1111111111111111', { exact: true }).waitFor();
+  await messages.getByText('200 BTC', { exact: true }).waitFor();
+  assert.equal(await messages.locator('.evidence-card').count(), 3);
   assert.equal(requests[1].ui_state.items[0].evidence_id, 'ev_1111111111111111', 'the model still receives evidence handles');
-
-  // Identical tool and field in two turns must reveal the source of the clicked answer.
   await page.locator('.answer .cited').last().click();
-  assert.equal(await pane.getByLabel('Selected evidence').inputValue(), '1:2');
-  await pane.getByRole('tab', { name: 'Method', exact: true }).click();
-  await pane.getByText('Snapshot 2 is one-sided open interest, not a position recommendation.', { exact: true }).waitFor();
+  assert.equal(await messages.getByText('200 BTC', { exact: true }).isVisible(), true, 'citation reveals its own turn source');
+  assert.equal(await messages.locator('.evidence-card.cited-source').last().innerText().then(text => text.includes('200 BTC')), true, 'the second citation highlights the second turn');
   await page.locator('.answer .cited').first().click();
-  assert.equal(await pane.getByLabel('Selected evidence').inputValue(), '0:2');
+  assert.equal(await messages.locator('.evidence-card.cited-source').first().innerText().then(text => text.includes('100 BTC')), true, 'the first citation highlights the first turn');
   await page.getByRole('button', { name: 'Switch to light theme' }).click();
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
-
   await page.reload();
   await page.getByRole('button', { name: 'Read the first BTC snapshot', exact: true }).click();
-  await pane.getByLabel('Selected evidence').selectOption({ label: 'Q1 · BTC snapshot 1' });
-  assert.equal(await pane.getByRole('button', { name: 'Unpin', exact: true }).getAttribute('aria-pressed'), 'true', 'pin selection survives replay');
-  assert.equal(await pane.locator('.desk-record').count(), 3, 'journal replay retains all evidence without duplicates');
-  await pane.getByRole('tab', { name: 'Sources', exact: true }).focus();
-  await page.keyboard.press('ArrowRight');
-  assert.equal(await pane.getByRole('tab', { name: 'Method', exact: true }).getAttribute('aria-selected'), 'true');
-
+  await messages.getByText('200 BTC', { exact: true }).waitFor();
+  assert.equal(await messages.locator('.evidence-card').count(), 3, 'journal replay retains inline evidence without duplicates');
   for (const width of [1000, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
-    if (width <= 900) {
-      await page.getByRole('button', { name: 'Evidence · 3', exact: true }).click();
-      assert.equal(await pane.isVisible(), true, 'mobile evidence remains available');
-    }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `no horizontal overflow at ${width}px`);
-    if (width <= 900) {
-      await page.getByRole('button', { name: 'Conversation', exact: true }).click();
-      assert.equal(await page.getByLabel('Research question', { exact: true }).isVisible(), true);
-      assert.equal(await page.getByRole('button', { name: 'Desk: 1 alert', exact: true }).isVisible(), true, 'watch alerts remain visible on mobile');
-    }
+    assert.equal(await page.getByLabel('Research question', { exact: true }).isVisible(), true);
   }
-  await page.setViewportSize({ width: 1440, height: 980 });
-  if (process.env.RESEARCH_DESK_SCREENSHOT) await page.screenshot({ path: process.env.RESEARCH_DESK_SCREENSHOT });
-  await page.getByRole('button', { name: /New chat/ }).click();
-  assert.equal(await pane.locator('.desk-record').count(), 0, 'new conversations clear previous evidence');
-  assert.equal(await pane.getByRole('button', { name: 'Pin', exact: true }).isDisabled(), true);
   assert.deepEqual(errors, []);
-  console.log('research desk: interactive mounts, pinned evidence, turn-scoped citations, journal replay, themes, keyboard and mobile passed');
+  console.log('research chat: inline interactive results, citations, journal replay and mobile passed');
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

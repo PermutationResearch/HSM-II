@@ -1113,78 +1113,30 @@
 @media(prefers-reduced-motion:reduce){.desk-layout *{scroll-behavior:auto!important}.desk-layout .cited-source{animation:none}}
 </style>
 <script id="research-desk-controller">
-/* This page owns the desk shell; the standalone renderer API never depends on it. */
+/* Keep evidence in the conversation so its interactive controls stay mounted. */
 (()=>{
-  const make=(tag,text,className)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;};
   const app=document.querySelector('.app'),main=app.querySelector('main.main'),header=main.querySelector('.top');
-  const layout=make('div',undefined,'desk-layout'),conversation=make('section',undefined,'desk-conversation');
-  conversation.setAttribute('aria-label','Research conversation');conversation.append(main.querySelector('#scroll'),main.querySelector('.composer-wrap'));layout.append(conversation);main.append(layout);
-  const panel=make('aside',undefined,'desk-evidence');panel.id='desk-evidence';panel.setAttribute('aria-label','Research evidence');
-  const heading=make('div',undefined,'desk-evidence-head'),count=make('span','0 results','desk-count'),pin=make('button','Pin','desk-pin');
-  pin.type='button';pin.disabled=true;pin.setAttribute('aria-pressed','false');heading.append(make('h2','Evidence'),count,pin);panel.append(heading);
-  const tabs=make('div',undefined,'desk-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Evidence views');
-  const panels=new Map(),buttons=new Map();
-  for(const [id,label] of [['results','Results'],['sources','Sources'],['method','Method']]){
-    const button=make('button',label);button.type='button';button.id=`desk-tab-${id}`;button.setAttribute('role','tab');button.setAttribute('aria-controls',`desk-panel-${id}`);button.setAttribute('aria-selected',String(id==='results'));button.tabIndex=id==='results'?0:-1;
-    const body=make('div',undefined,'desk-panel');body.id=`desk-panel-${id}`;body.setAttribute('role','tabpanel');body.setAttribute('aria-labelledby',button.id);body.hidden=id!=='results';tabs.append(button);buttons.set(id,button);panels.set(id,body);
-  }
-  const picker=make('div',undefined,'desk-evidence-picker'),select=make('select'),pickerLabel=make('label','Selected evidence');select.id='desk-evidence-select';pickerLabel.htmlFor=select.id;picker.append(pickerLabel,select);picker.hidden=true;
-  panel.append(tabs,picker,...panels.values());const status=make('div','Evidence remains linked to its original question.','desk-status');status.setAttribute('role','status');panel.append(status);layout.append(panel);
-  const mobile=make('nav',undefined,'desk-view-switch');mobile.setAttribute('aria-label','Research desk views');
-  const chatView=make('button','Conversation'),evidenceView=make('button','Evidence · 0');for(const button of [chatView,evidenceView]){button.type='button';mobile.append(button);}main.insertBefore(mobile,layout);
-  const toggle=make('button','Evidence','desk-control');toggle.type='button';toggle.setAttribute('aria-controls',panel.id);header.append(toggle);
-  let records=[],selected=null,chat=null,tab='results',panelVisible=true;
-  const empty=()=>{const node=make('div',undefined,'desk-empty');node.append(make('h3','Your evidence, kept in view'),make('p','Charts, comparisons, and source results appear here as research runs. Open a result from the conversation to return to it.'));return node;};
-  function mobileView(evidence){app.classList.toggle('desk-show-evidence',evidence);chatView.setAttribute('aria-pressed',String(!evidence));evidenceView.setAttribute('aria-pressed',String(evidence));}
-  chatView.onclick=()=>mobileView(false);evidenceView.onclick=()=>mobileView(true);mobileView(false);
-  toggle.onclick=()=>{panelVisible=!panelVisible;app.classList.toggle('desk-evidence-hidden',!panelVisible);toggle.setAttribute('aria-pressed',String(panelVisible));};toggle.setAttribute('aria-pressed','true');
-  function showTab(id){tab=id;for(const [key,body] of panels){body.hidden=key!==id;buttons.get(key).setAttribute('aria-selected',String(key===id));buttons.get(key).tabIndex=key===id?0:-1;}}
-  for(const [id,button] of buttons)button.onclick=()=>showTab(id);
-  tabs.onkeydown=event=>{const ids=[...buttons.keys()],i=ids.findIndex(id=>buttons.get(id)===event.target);if(i<0)return;let next;if(event.key==='ArrowRight')next=(i+1)%ids.length;else if(event.key==='ArrowLeft')next=(i+ids.length-1)%ids.length;else if(event.key==='Home')next=0;else if(event.key==='End')next=ids.length-1;else return;event.preventDefault();showTab(ids[next]);buttons.get(ids[next]).focus();};
-  function field(list,label,value){if(value===null||value===undefined||value==='')return;const row=make('div');row.append(make('dt',label),make('dd',String(value)));list.append(row);}
-  function metadata(){
-    const sources=panels.get('sources'),method=panels.get('method');sources.replaceChildren();method.replaceChildren();if(!selected){sources.append(empty());method.append(empty());return;}
-    const event=selected.event,data=event.data||event.spec?.elements?.[event.spec?.root]?.props||{},origin=make('p',selected.turn.question,'desk-context'),facts=make('dl',undefined,'desk-source-list');sources.append(origin,facts);
-    field(facts,'Tool',event.name||event.type.replaceAll('_',' '));field(facts,'Evidence handle',event.evidence_id||'Not supplied');
-    field(facts,'Source',typeof data.source==='string'?data.source:data.source?.provider||data.venue||data.provider);
-    const observed=data.observed_at??data.snapshot?.observed_at;if(Number.isFinite(observed))field(facts,'Observed',new Date(observed*1000).toLocaleString());else field(facts,'Observed','No source timestamp supplied');
-    const urls=[data.source_url,...(Array.isArray(data.citations)?data.citations.map(item=>item.source_url):[])];
-    for(const raw of new Set(urls.filter(value=>typeof value==='string'))){let url;try{url=new URL(raw);if(!['http:','https:'].includes(url.protocol))continue;}catch{continue;}const row=make('div'),dd=make('dd'),link=make('a',url.hostname);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';dd.append(link);row.append(make('dt','Source link'),dd);facts.append(row);}
-    method.append(make('p',selected.turn.question,'desk-context'));let notes=0;
-    for(const key of ['note','assumptions'])if(typeof data[key]==='string'&&data[key].trim()){method.append(make('p',data[key],'desk-method-note'));notes++;}
-    for(const key of ['request','settings','costs','provenance','engine'])if(data[key]!==undefined){const detail=make('details',undefined,'desk-method-detail');detail.append(make('summary',key[0].toUpperCase()+key.slice(1)),make('pre',JSON.stringify(data[key],null,2)));method.append(detail);notes++;}
-    if(!notes)method.append(make('p','This result did not include a separate method or assumptions. Any notes returned by the source remain with the result.','desk-method-note'));
-  }
-  const isPinned=record=>chat?.desk_pin?.turn===record.turnIndex&&chat?.desk_pin?.event===record.eventIndex;
-  function choose(record,{reveal=false}={}){
-    if(!record)return;selected=record;select.value=record.key;for(const item of records)item.wrapper.dataset.selected=String(item===record);pin.disabled=false;pin.setAttribute('aria-pressed',String(isPinned(record)));pin.textContent=isPinned(record)?'Unpin':'Pin';metadata();
-    if(reveal){panelVisible=true;app.classList.remove('desk-evidence-hidden');toggle.setAttribute('aria-pressed','true');mobileView(true);showTab('results');record.wrapper.scrollIntoView({block:'start',behavior:'instant'});}
-  }
-  select.onchange=()=>choose(records.find(record=>record.key===select.value),{reveal:true});
-  pin.onclick=()=>{if(!chat||!selected)return;if(isPinned(selected))delete chat.desk_pin;else chat.desk_pin={turn:selected.turnIndex,event:selected.eventIndex};choose(selected);status.textContent=chat.desk_pin?'Pinned evidence stays selected as new results arrive.':'Following new research results.';document.dispatchEvent(new Event('research-desk-save'));};
-  function title(){const label=header.querySelector('strong');label.textContent=chat?.title||'Research';label.title=chat?.title||'Research';}
+  const layout=document.createElement('div'),conversation=document.createElement('section');
+  layout.className='desk-layout';conversation.className='desk-conversation';conversation.setAttribute('aria-label','Research conversation');
+  conversation.append(main.querySelector('#scroll'),main.querySelector('.composer-wrap'));layout.append(conversation);main.append(layout);app.classList.add('desk-evidence-hidden');
+  const title=chat=>{const label=header.querySelector('strong');label.textContent=chat?.title||'Research';label.title=chat?.title||'Research';};
   window.researchDesk={
-    reset(next){chat=next;records=[];selected=null;select.replaceChildren();picker.hidden=true;panels.get('results').replaceChildren(empty());metadata();count.textContent='0 results';evidenceView.textContent='Evidence · 0';pin.disabled=true;pin.textContent='Pin';pin.setAttribute('aria-pressed','false');status.textContent='Evidence remains linked to its original question.';showTab('results');mobileView(false);title();},
-    begin(feed,turn,next){chat=next;feed._deskTurn=turn;mobileView(false);title();},
-    place(feed,node,event){
-      const turn=feed._deskTurn;if(!turn||!event||!node.classList.contains('evidence-card'))return;
-      const existing=records.find(record=>record.node===node);if(existing){existing.event=event;if(selected===existing)metadata();return;}
-      const turnIndex=chat.turns.indexOf(turn),eventIndex=turn.events.indexOf(event),key=`${turnIndex}:${eventIndex}`;
-      const label=event.data?.card?.title||event.data?.title||event.spec?.elements?.[event.spec?.root]?.props?.title||event.data?.name||event.name?.replaceAll('_',' ')||event.type.replaceAll('_',' ');
-      const link=make('button',undefined,'desk-evidence-link');link.type='button';link.append(make('span',label),make('small','View evidence ↗'));
-      const wrapper=make('section',undefined,'desk-record'),caption=make('div',undefined,'desk-record-label'),content=make('div',undefined,'desk-evidence-content');caption.append(make('span',`Q${turnIndex+1}`),make('strong',turn.question));caption.title=turn.question;wrapper.append(caption,content);node.before(link);content.append(node);
-      const record={key,node,wrapper,turn,turnIndex,event,eventIndex,link};records.push(record);link.onclick=()=>choose(record,{reveal:true});
-      const results=panels.get('results');results.querySelector('.desk-empty')?.remove();results.append(wrapper);select.append(new Option(`Q${turnIndex+1} · ${label}`,key));picker.hidden=false;
-      count.textContent=`${records.length} result${records.length===1?'':'s'}`;evidenceView.textContent=`Evidence · ${records.length}`;
-      if(isPinned(record)||!chat.desk_pin)choose(record);else if(!selected)choose(record);
-      if(selected===record&&!results.hidden)results.scrollTop+=wrapper.getBoundingClientRect().top-results.getBoundingClientRect().top-20;
+    reset(chat){title(chat);},
+    begin(feed,turn,chat){feed._deskTurn=turn;title(chat);},
+    place(feed,node){
+      if(!node.classList.contains('evidence-card'))return;
+      // Results arrive inside an activity row. Move the original node, never a clone,
+      // before activity is collapsed; controls and citations keep their references.
+      const row=node.closest('.work-row');if(!row)return;
+      let anchor=row;while(anchor.nextElementSibling?._inlineSourceRow===row)anchor=anchor.nextElementSibling;
+      node._inlineSourceRow=row;anchor.after(node);
     },
-    reveal(node){const record=records.find(item=>item.node===node||item.node.contains(node));if(record)choose(record,{reveal:true});},
-    refresh(){if(selected)metadata();},
+    reveal(node){node.scrollIntoView({block:'center',behavior:'smooth'});},
+    refresh(){},
     finish(feed){
       const rows=[...feed.children].filter(node=>node.classList.contains('work-row'));if(!rows.length)return;
       feed.querySelector('.tool-count')?.remove();let group=null;
-      for(const row of rows){if(!group||row.previousElementSibling!==group){group=make('details',undefined,'desk-activity-group');group.append(make('summary','Research activity'));row.before(group);}row.open=false;group.append(row);const n=group.querySelectorAll('.work-row').length;group.querySelector('summary').textContent=`${n} tool call${n===1?'':'s'} · details`;}
+      for(const row of rows){if(!group||row.previousElementSibling!==group){group=document.createElement('details');group.className='desk-activity-group';const summary=document.createElement('summary');summary.textContent='Research activity';group.append(summary);row.before(group);}row.open=false;group.append(row);const n=group.querySelectorAll('.work-row').length;group.querySelector('summary').textContent=`${n} tool call${n===1?'':'s'} · details`;}
     }
   };
   window.researchDesk.reset(null);
