@@ -14,7 +14,7 @@ test('comparison controls send selected providers and display independent result
     if (req.url === '/ask') {
       let body = ''; for await (const chunk of req) body += chunk; sent = JSON.parse(body);
       if (sent.require_verified) return res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Every selected provider must support verified confidential transport' }));
-      const payload = { kind: 'model_comparison', results: [{ id: 'codex', status: 'answered', answer: 'First perspective' }, { id: 'claude', status: 'answered', answer: 'Second perspective' }], synthesis: { status: 'answered', provider: 'codex', answer: 'Shared uncertainty' }, inspection: { status: 'not_requested' }, reputation: { status: 'available', subject: 'tool:example:search:v1', score: -20, confidence: 0.3, evidenceStatus: 'thin_file', modelVersion: 'v1' }, note: 'Unverified model opinions.' };
+      const payload = { kind: 'model_comparison', results: [{ id: 'codex', status: 'answered', answer: 'First perspective', attestation: { status: 'verified', scope: 'workload', transport: 'encrypted-to-attested-workload', releaseDigest: 'sha256:example', verifiedAt: '2026-11-14T00:00:00Z' } }, { id: 'claude', status: 'answered', answer: 'Second perspective', attestation: { status: 'verified', scope: 'router', transport: 'encrypted-to-attested-workload' } }], synthesis: { status: 'answered', provider: 'codex', answer: 'Shared uncertainty' }, inspection: { status: 'not_requested' }, reputation: { status: 'available', subject: 'tool:example:search:v1', score: -20, confidence: 0.3, evidenceStatus: 'thin_file', modelVersion: 'v1' }, note: 'Unverified model opinions.' };
       return res.end([JSON.stringify({ type: 'evidence', name: 'compare_models', data: payload }), JSON.stringify({ type: 'answer', text: 'Comparison complete.' }), JSON.stringify({ type: 'done' })].join('\n') + '\n');
     }
     if (req.url === '/') return res.writeHead(200, { 'content-type': 'text/html' }).end(html);
@@ -40,6 +40,10 @@ test('comparison controls send selected providers and display independent result
   assert.equal(await page.getByText('Second perspective').count(), 1);
   assert.equal(await page.getByText('Shared uncertainty').count(), 1);
   assert.equal(await page.getByText('Unverified model opinions.').count(), 1);
+  assert.equal(await page.getByText('Verified workload transport', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Release: sha256:example', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Verified at: 2026-11-14T00:00:00Z', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Verified router transport', { exact: true }).count(), 0, 'mismatched receipts must not appear verified');
   assert.equal(await page.getByText(/evidence thin_file/).count(), 1);
   await page.getByLabel('Research tools', { exact: true }).click();
   await page.getByLabel('Require verified hardware transport').check();
