@@ -136,3 +136,23 @@ test('a frozen hypothesis is graded only on bars after its freeze, and stays pen
   await assert.rejects(research.freeze({ statement: 'too short', rule: [{ feature: 'ret_5', op: '<=', value: -3 }] }), /10–500 characters/);
   await assert.rejects(research.freeze({ statement: 'A long enough statement here', rule: [{ feature: 'nope', op: '<=', value: 1 }] }), /feature must be one of/);
 });
+
+test('daily correlation observations are timestamped after the UTC day completes', () => {
+  const rows = Array.from({ length: 72 }, (_, i) => ({ time: i * 3600, close: 100 + i }));
+  const result = correlation(rows, rows, { window: 2 });
+  assert.equal(result.rolling.length, 1);
+  assert.equal(result.rolling[0].time, 3 * D);
+});
+
+test('hypothesis grading excludes signal and outcome bars not yet available', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'hyp-available-')), db = new DatabaseSync(join(home, 'h.sqlite'));
+  t.after(() => { db.close(); rmSync(home, { recursive: true, force: true }); });
+  let rows = planted(150), clock = 150 * D * 1000;
+  const research = createSeriesResearch({ db, now: () => clock, load: async () => ({ series_id: 'test', interval: '1d', rows }) });
+  const h = await research.freeze({ statement: 'A sufficiently long hypothesis', rule: [{ feature: 'ret_1', op: '>', value: -100 }], horizon: 1, min_samples: 5 });
+  rows = planted(155); clock = 156 * D * 1000;
+  const baseline = (await research.grade({ id: h.id })).out_of_sample.bars;
+  rows[152].available_at = 157 * D;
+  const delayed = (await research.grade({ id: h.id })).out_of_sample.bars;
+  assert.equal(delayed, baseline - 2, 'the delayed bar is excluded as both outcome and signal');
+});

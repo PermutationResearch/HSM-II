@@ -115,7 +115,7 @@ export function correlation(a, b, { window = 30 } = {}) {
     for (const r of rows) { const key = day(r.time), old = days.get(key); if (!old || r.time > old.time) days.set(key, r); }
     return days;
   }, daysB = daily(b), shared = [...daily(a).entries()].filter(([d]) => daysB.has(d)).sort(([x], [y]) => x - y)
-    .map(([d, r]) => ({ time: Math.max(r.time, daysB.get(d).time), a: r.close, b: daysB.get(d).close }));
+    .map(([d, r]) => ({ time: (d + 1) * 86400, a: r.close, b: daysB.get(d).close }));
   const ra = shared.slice(1).map((r, i) => Math.log(r.a / shared[i].a)), rb = shared.slice(1).map((r, i) => Math.log(r.b / shared[i].b));
   const corr = (x, y) => { const mx = mean(x), my = mean(y); let sxy = 0, sxx = 0, syy = 0; for (let i = 0; i < x.length; i += 1) { sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) ** 2; syy += (y[i] - my) ** 2; } return sxx && syy ? sxy / Math.sqrt(sxx * syy) : null; };
   const rolling = [];

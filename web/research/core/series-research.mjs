@@ -27,7 +27,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const [sa, sb] = await Promise.all([load({ days, ...a }), load({ days, ...b })]);
     const r = correlation(sa.rows, sb.rows, { window: Math.min(Math.max(window, 10), 250) });
     if (r.shared_points < 40) throw new Error(`only ${r.shared_points} shared days between ${sa.series_id} and ${sb.series_id}`);
-    return { kind: 'correlation_study', a: head(sa), b: head(sb), observed_at: Math.floor(now() / 1000), ...r, note: 'Daily log returns matched by UTC day using the last available observation of each series per day; the latest day can be incomplete and market close times may differ. A 24/7 series and a business-day series share only business days. Lag k pairs A with B k shared days earlier, so a high positive-lag value means B moved first. Correlation is not causation and shifts over time (see the rolling line).' };
+    return { kind: 'correlation_study', a: head(sa), b: head(sb), observed_at: Math.floor(now() / 1000), ...r, note: 'Daily log returns use the last recorded observation from each input per UTC day, matched by day; the plotted time is the end of that day. A 24/7 series and a business-day series share only business days. This is an end-of-day comparison, not an intraday or executable alignment. Lag k pairs A with B k shared days earlier, so a high positive-lag value means B moved first. Correlation is not causation and shifts over time (see the rolling line).' };
   }
 
   async function freeze({ statement, rule, horizon = 5, threshold_pct = 0, direction = 'up', min_samples = 20, ...spec } = {}) {
@@ -46,7 +46,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const spec = JSON.parse(h.spec), s = await load(spec.series_id ? { series_id: spec.series_id } : { asset: spec.asset, kind: spec.kind, interval: spec.interval, source: spec.source ?? undefined, days: 1825 });
     const intervalSeconds = { '1h': 3600, '4h': 14400, '1d': 86400, '1wk': 604800 }[s.interval ?? spec.interval];
     if (!intervalSeconds) throw new Error('Cannot grade without a known bar interval');
-    const f = features(s.rows), fwd = forward(s.rows, spec.horizon), after = s.rows.map((r, i) => i).filter(i => s.rows[i].time > Math.max(h.data_end, h.frozen_at / 1000) && Number.isFinite(fwd[i]) && s.rows[i + spec.horizon].time + intervalSeconds <= now() / 1000);
+    const gradeTime = now() / 1000, f = features(s.rows), fwd = forward(s.rows, spec.horizon), after = s.rows.map((r, i) => i).filter(i => { const signal = s.rows[i], outcome = s.rows[i + spec.horizon]; return signal.time > Math.max(h.data_end, h.frozen_at / 1000) && outcome && Number.isFinite(fwd[i]) && outcome.time + intervalSeconds <= gradeTime && (!Number.isFinite(signal.available_at) || signal.available_at <= gradeTime) && (!Number.isFinite(outcome.available_at) || outcome.available_at <= gradeTime); });
     const ok = x => (spec.direction === 'down' ? x < -spec.threshold_pct : x > spec.threshold_pct);
     const fired = after.filter(i => fires(f[i], spec.rule)), base = after.length ? after.filter(i => ok(fwd[i])).length / after.length : null, hits = fired.filter(i => ok(fwd[i])).length;
     const rate = fired.length ? hits / fired.length : null, z = fired.length && base > 0 && base < 1 ? (rate - base) / Math.sqrt(base * (1 - base) / fired.length) : null;
@@ -54,7 +54,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const result = { kind: 'hypothesis_grade', id: h.id, statement: h.statement, series_id: s.series_id, rule: describeRule(spec.rule), frozen_at: Math.floor(h.frozen_at / 1000), data_end: h.data_end, graded_at: Math.floor(now() / 1000),
       out_of_sample: { bars: after.length, fires: fired.length, hit_rate: round(rate), base_rate: round(base), lift: rate !== null && base ? round(rate / base, 3) : null, z: round(z, 2), mean_pct: round(fired.length ? fired.reduce((n, i) => n + fwd[i], 0) / fired.length : null, 3) },
       in_sample: JSON.parse(h.in_sample), status, min_samples: spec.min_samples,
-      note: `Only bars after the freeze and data_end with a complete ${spec.horizon}-bar outcome count; each outcome is delayed by one full bar interval. Bar timestamps are used because provider availability times are unavailable. Supported means the out-of-sample hit rate beats the base rate with z above 1.64 (one-sided 5%) on at least ${spec.min_samples} fires; overlapping outcomes overstate that confidence.` };
+      note: `Only bars after the freeze and data_end with a complete ${spec.horizon}-bar outcome count; each outcome is delayed by one full bar interval. Where provider availability times are recorded they must be no later than grading; missing publication and revision times cannot establish point-in-time availability. Supported means the out-of-sample hit rate beats the base rate with z above 1.64 (one-sided 5%) on at least ${spec.min_samples} fires; overlapping outcomes overstate that confidence.` };
     db.prepare('UPDATE hypotheses SET last_grade=?, graded_at=? WHERE id=?').run(JSON.stringify({ status, out_of_sample: result.out_of_sample }), now(), h.id);
     return result;
   }
