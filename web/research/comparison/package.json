@@ -1,0 +1,9 @@
+{
+  "name": "@research/model-comparison",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./model-comparison.mjs",
+    "./sentinel": "./sentinel-inspection.mjs"
+  }
+}

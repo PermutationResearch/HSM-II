@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createModelComparisonService } from '../research/model-comparison-service.mjs';
+import { createHearthResearchServer } from '../research/hearth-mcp-server.mjs';
+import { handleMcpMessage } from '../agent-mcp.mjs';
+
+test('compares selected providers, grounds figures, inspects context and synthesizes their opinions', async () => {
+  const seen = [], inspected = [];
+  const call = id => async input => { seen.push({ id, input }); return { content: seen.filter(row => row.id === id).length > 1 ? 'Both describe uncertainty.' : `The price is 999 dollars. Perspective from ${id}.` }; };
+  const compare = createModelComparisonService({ calls: { alpha: call('alpha'), beta: call('beta') }, inspector: async text => { inspected.push(text); return { status: 'inspected', suspicious: true }; } });
+  const result = await compare({ question: 'What is the outlook?', context: 'Source text', providers: ['alpha', 'beta'], inspect: true });
+  assert.deepEqual(inspected, ['Source text']);
+  assert.equal(result.inspection.suspicious, true);
+  assert.equal(result.results.length, 2);
+  assert.ok(result.results.every(item => !item.answer.includes('999')));
+  assert.equal(result.synthesis.status, 'answered');
+  assert.equal(result.synthesis.provider, 'alpha');
+  assert.equal(seen.length, 5, 'each unverified figure gets a repair call before synthesis');
+  assert.ok(seen.every(item => item.input.tools.length === 0));
+});
+
+test('keeps a successful perspective when another provider fails', async () => {
+  const compare = createModelComparisonService({ calls: { a: async () => ({ content: 'A view.' }), b: async () => { throw Error('offline'); } } });
+  const result = await compare({ question: 'Explain', providers: ['a', 'b'], inspect: true });
+  assert.equal(result.results[0].status, 'answered');
+  assert.equal(result.results[1].status, 'error');
+  assert.equal(result.synthesis.status, 'unavailable');
+  assert.equal(result.inspection.status, 'unavailable');
+});
+
+test('repairs an ordinary sentence flagged by the numeric guard instead of discarding it', async () => {
+  const call = async ({ messages }) => {
+    if (messages[0].content.startsWith('Rewrite one sentence')) return { content: 'An advantage is local access.' };
+    if (messages[0].role === 'system' && messages[0].content.startsWith('Compare the supplied')) return { content: 'Both mention local access.' };
+    return { content: 'One advantage is local access.' };
+  };
+  const compare = createModelComparisonService({ calls: { a: call, b: call } });
+  const result = await compare({ question: 'Explain advantages', providers: ['a', 'b'] });
+  assert.ok(result.results.every(item => /^(?:One|An) advantage is local access\.$/.test(item.answer)));
+});
+
+test('Hearth exposes the same explicitly configured comparison service', async () => {
+  const calls = { a: async () => ({ content: 'A view.' }), b: async () => ({ content: 'Another view.' }) };
+  const server = createHearthResearchServer({ venueCompare: {}, modelComparison: createModelComparisonService({ calls }) });
+  const tool = server.tools.find(item => item.name === 'compare_model_perspectives');
+  assert.ok(tool);
+  const result = await tool.handler({ question: 'Explain', providers: ['a', 'b'] });
+  assert.deepEqual(result.results.map(item => item.id), ['a', 'b']);
+  assert.equal(result.synthesis.status, 'answered');
+  const reply = await handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'compare_model_perspectives', arguments: { question: 'Explain', providers: ['a', 'b'] } } }, server);
+  assert.equal(reply.result.isError, false);
+  assert.equal(reply.result.structuredContent.synthesis.status, 'answered');
+});
