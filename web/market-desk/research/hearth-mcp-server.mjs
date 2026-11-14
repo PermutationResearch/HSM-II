@@ -170,7 +170,7 @@ export function createHearthResearchServer({ venueCompare, modelComparison = nul
       name: 'compare_model_perspectives',
       title: 'Compare model perspectives',
       description: 'Send the supplied question and optional context to the explicitly selected model providers. No research sources are fetched; results are unverified opinions. Optional Sentinel inspection sends the supplied context to the configured Sentinel service.',
-      inputSchema: { type: 'object', properties: { question: { type: 'string', minLength: 1, maxLength: 2000 }, context: { type: 'string', maxLength: 15000 }, providers: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'string' } }, inspect: { type: 'boolean' }, reputationSubject: { type: 'string', maxLength: 200 } }, required: ['question', 'providers'], additionalProperties: false },
+      inputSchema: { type: 'object', properties: { question: { type: 'string', minLength: 1, maxLength: 2000 }, context: { type: 'string', maxLength: 15000 }, providers: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'string' } }, inspect: { type: 'boolean' }, reputationSubject: { type: 'string', maxLength: 200 }, requireVerified: { type: 'boolean', description: 'Refuse routes without verified confidential transport; Sentinel and local storage are separate trust boundaries.' } }, required: ['question', 'providers'], additionalProperties: false },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       handler: async args => { const { context, ...result } = await modelComparison({ ...args, signal: requestSignal.getStore() }); return result; },
     }] : [])],
