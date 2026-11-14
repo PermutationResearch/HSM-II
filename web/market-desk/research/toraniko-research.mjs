@@ -10,7 +10,7 @@ const finite=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
 const isoDate=v=>{if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;const t=Date.parse(`${v}T00:00:00Z`);return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===v};
 const symbolRe=/^[A-Z0-9][A-Z0-9.\-^=]{0,19}$/;
 
-export function toranikoResearchTools({root=process.env.TORANIKO_RISK_DIR||join(homedir(),'alloiq-replica','data','risk_model')}={}){
+export function toranikoResearchTools({root=process.env.TORANIKO_RISK_DIR||join(homedir(),'alloiq-replica','data','risk_model'),replayPath=process.env.TORANIKO_REPLAY_PATH||join(homedir(),'.market-desk','toraniko-short-replay.json')}={}){
   const cache=new Map();
   function load(path,parse,label){
     let stat;try{stat=statSync(path)}catch(e){if(e.code==='ENOENT')throw Error(`${label} is unavailable; no data was fabricated.`);throw e}
@@ -41,5 +41,13 @@ export function toranikoResearchTools({root=process.env.TORANIKO_RISK_DIR||join(
     const latest=[...byDate.values()].sort((a,b)=>a.date.localeCompare(b.date)),missing=latest.filter(r=>!Number.isFinite(r[field]?.[matched])),ordered=latest.filter(r=>Number.isFinite(r[field]?.[matched])),shown=ordered.slice(-limit).map(r=>({date:r.date,value_pct:r[field][matched],recorded_at:r.recorded_at,sample_size:Number.isFinite(r.sample_size)?r.sample_size:null}));
     return {kind:'toraniko_factor_history',source:'Local THELMA/Toraniko recorded factor history',factor:isSector?`sector:${matched}`:matched,horizon:'1m',unit:'%',from:a.from??null,to:a.to??null,rows:shown,total_matching:ordered.length,truncated:ordered.length>shown.length,revisions_omitted:Math.max(0,selected.length-invalidRecordedAt-latest.length),invalid_recorded_at:invalidRecordedAt,missing_factor_dates:missing.length,missing_factor_date_examples:missing.slice(0,10).map(r=>r.date),note:'Recorded cross-sectional 21-trading-day factor-return estimates, not daily returns or the separate historical replay. Rows are only dates observed in this local history; gaps are not filled. Latest recorded revision per date is used; dates where that latest revision has a missing factor are omitted and counted, without restoring earlier estimates. A revision may have been recorded later, so this is not point-in-time backtest evidence.'};
   }};
-  return [snapshotTool,historyTool];
+  const replayTool={name:'toraniko_replay',description:'Read the locally reconstructed short Toraniko stock replay. Select factors or one stock, dates and bounded rows. This retrospective equal-weight fit uses later sector labels and a five-day momentum score, not historical market caps or point-in-time classifications.',annotations:read,inputSchema:text('object',{symbol:{type:'string',maxLength:20},from:{type:'string',pattern:'^\\d{4}-\\d{2}-\\d{2}$'},to:{type:'string',pattern:'^\\d{4}-\\d{2}-\\d{2}$'},limit:{type:'integer',minimum:1,maximum:100}}),handler:async(a={})=>{
+    const d=load(replayPath,JSON.parse,'Toraniko short replay');if(d?.schema!=='toraniko-short-replay-v1'||!Array.isArray(d.factors)||!Array.isArray(d.stocks))throw Error('Toraniko replay has an unsupported schema.');
+    if(a.symbol!==undefined&&(typeof a.symbol!=='string'||!symbolRe.test(a.symbol.trim().toUpperCase())))throw Error('Provide a valid stock symbol.');
+    if((a.from!==undefined&&!isoDate(a.from))||(a.to!==undefined&&!isoDate(a.to))||(a.from&&a.to&&a.from>a.to))throw Error('Provide valid ordered dates in YYYY-MM-DD format.');
+    const limit=a.limit??50;if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('Limit must be between 1 and 100.');
+    const symbol=a.symbol?.trim().toUpperCase()||null,selected=(symbol?d.stocks.filter(r=>r.symbol===symbol):d.factors).filter(r=>(!a.from||r.date>=a.from)&&(!a.to||r.date<=a.to));
+    return {kind:'toraniko_replay',source:d.source,price_from:d.price_from,price_to:d.price_to,sector_snapshot_as_of:d.sector_snapshot_as_of,price_sessions:d.price_sessions,model_sessions:d.model_sessions,stock_rows:d.stock_rows,symbol,rows:selected.slice(-limit),total_matching:selected.length,truncated:selected.length>limit,note:d.assumptions};
+  }};
+  return [snapshotTool,historyTool,replayTool];
 }

@@ -11,7 +11,7 @@ export const WORKBENCH_TOOLS=Object.freeze([
  'get_backpack_depth','get_trades','get_funding','get_open_interest','get_hyperliquid_candles',
  'flow_state','flow_screen','trigger_reputation','fomo_tape','trenches_market','token_trail','top_traders',
  'trader_record','closed_trades','large_trades','verify_tokens','token_candles','pumpfun_token','pumpfun_board',
- 'toraniko_snapshot','toraniko_factor_history','get_series','factor_breakdown','get_fundamentals','get_volatility','series_label_stats','series_score_rule',
+ 'toraniko_snapshot','toraniko_factor_history','toraniko_replay','get_series','factor_breakdown','get_fundamentals','get_volatility','series_label_stats','series_score_rule',
  'series_rule_search','series_backtest','series_regimes','correlation_study','search_polymarket','get_polymarket_book',
  'get_polymarket_price_history','top_prediction_markets','search_kalshi','get_kalshi_book','get_kalshi_history',
  'study_polymarket_threshold','sweep_polymarket_thresholds','get_free_crypto_metrics','get_free_chain_tvl',
