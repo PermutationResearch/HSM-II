@@ -123,6 +123,15 @@ export function shapeGaps(payload, found) {
   return gaps;
 }
 
+/** Two explicitly identified, complete measures over the same recorded times. */
+export function pairedTimeSeries(rows, first, second) {
+  const cols=shapeColumns(rows), time=cols.find(c=>c.role==='time'), a=cols.find(c=>c.key===first), b=cols.find(c=>c.key===second);
+  if(!time||!a||!b||a.key===b.key||rows.length<2||rows.some(r=>!Number.isFinite(seconds(time.get(r)))||!Number.isFinite(a.get(r))||!Number.isFinite(b.get(r))))return null;
+  const points=rows.map(r=>({at:seconds(time.get(r)),label:stamp(seconds(time.get(r))),value:a.get(r),after:b.get(r)})).sort((x,y)=>x.at-y.at);
+  if(points.some((r,i)=>i>0&&r.at===points[i-1].at))return null;
+  return {kind:'time_series',series_names:[first.replaceAll('_',' '),second.replaceAll('_',' ')],rows:points};
+}
+
 // Explicit visual requests still read every field from the retained rows. Reject incompatible shapes instead of
 // silently drawing a misleading chart; callers can fall back to the shape-selected view.
 function requestedVisual(rows, kind, measure, columns) {
@@ -144,10 +153,11 @@ function requestedVisual(rows, kind, measure, columns) {
     let data = rows.map((r,i) => ({label:name(r,i),value:n(val,r),...(group ? {group:String(group.get(r) ?? '').slice(0,100)} : {})}));
     if (data.some(r => r.value === undefined) || (['treemap','donut','radar','waffle','sankey','stacked_area'].includes(kind) && (data.some(r=>r.value<0) || !data.some(r=>r.value>0)))) fail();
     const time=cols.find(c=>c.role==='time'), index=cols.find(c=>c.role==='index'), order=time||index;
+    if(kind==='time_series'&&chosen.filter(c=>numeric.includes(c)).length===2){const pair=chosen.filter(c=>numeric.includes(c));const visual=pairedTimeSeries(rows,pair[0].key,pair[1].key);if(!visual)fail();return visual}
     if (['time_series','area','stacked_area'].includes(kind)) { if (!order) fail(); data=rows.map((r,i)=>({...data[i],label:time?stamp(seconds(time.get(r))):String(index.get(r)),_order:time?seconds(time.get(r)):index.get(r),...(time?{at:seconds(time.get(r))}:{})})).sort((a,b)=>a._order-b._order).map(({_order,...r})=>r); }
     return {kind,rows:data.slice(0, ['time_series','area','stacked_area'].includes(kind)?1000:100)};
   }
-  if (kind === 'table') { const before=byName('before'),after=byName('after'); if(!before||!after) fail(); return {kind,rows:rows.slice(0,1000).map((r,i)=>({label:name(r,i),before:n(before,r),after:n(after,r)}))}; }
+  if (kind === 'table') { const before=byName('before'),after=byName('after'); if(!before||!after) return shapeOf(rows,{measure:'__table',columns}).visual; return {kind,rows:rows.slice(0,1000).map((r,i)=>({label:name(r,i),before:n(before,r),after:n(after,r)}))}; }
   if (['scatter','scatter_3d','surface_3d'].includes(kind)) {if(!x||!y||(kind!=='scatter'&&!z)) fail(); return {kind,rows:rows.slice(0,100).map((r,i)=>({label:name(r,i),x:n(x,r),y:n(y,r),...(kind!=='scatter'?{z:n(z,r)}:{})}))};}
   if (kind === 'data_grid') return shapeOf(rows,{measure:'__table',columns}).visual;
   if (kind === 'histogram') {if(!val) fail(); const vals=rows.map(r=>n(val,r)); if(vals.some(v=>v===undefined)||vals.length<2) fail(); const lo=Math.min(...vals),hi=Math.max(...vals),w=(hi-lo)/BINS||1, bins=Array.from({length:BINS},(_,i)=>({label:`${Number((lo+i*w).toPrecision(3))}–${Number((lo+(i+1)*w).toPrecision(3))}${displayUnit(val.key)==='%'?'%':''}`,value:0})); for(const v of vals) bins[Math.min(BINS-1,Math.floor((v-lo)/w))].value++; return {kind,rows:bins}; }
@@ -168,11 +178,15 @@ export function evidenceVisual({ evidence_id, tool, payload, path, measure, colu
   const found = path ? { path, rows: recordsAt(payload, path) } : shapeRecords(payload);
   if (!found?.rows) throw new Error(path ? `No list of records at ${path} in ${evidence_id}; omit path to use the largest one` : `${evidence_id} holds no list of records to draw`);
   const s = shapeOf(found.rows, { measure, columns });
+  const replayComparison=payload?.kind==='toraniko_replay'&&payload.symbol&&!measure&&(!columns||columns.length===0)&&(!kind||kind==='time_series');
+  const replayPair=replayComparison?pairedTimeSeries(found.rows,'return_pct','fitted_return_pct'):null;
+  if(replayComparison&&!replayPair)throw new Error('Cannot compare actual and fitted returns: complete values at distinct recorded dates are required');
+  if(replayPair)replayPair.series_names=['Actual','Model fit'];
   if (measure && measure !== '__table' && s.measure !== measure && !['candles', 'x/y'].includes(measure)) throw new Error(`${measure} is not a numeric column at ${found.path}; columns: ${s.measures.join(', ') || 'none'}`);
   const observed = seconds(payload?.observed_at ?? payload?.as_of ?? payload?.evaluated_at);
   const gaps = shapeGaps(payload, found);
   return {
-    ...(kind ? requestedVisual(found.rows, kind, measure, columns) : s.visual),
+    ...(replayPair || (kind ? requestedVisual(found.rows, kind, measure, columns) : s.visual)),
     title: String(title || `${tool} · ${s.measure && !['candles', 'x/y'].includes(s.measure) ? s.measure : found.path}`).slice(0, 120),
     source: `${payload?.source || tool} · ${found.rows.length} rows at ${found.path} · evidence ${evidence_id}`.slice(0, 500),
     ...(summary ? { summary: String(summary).slice(0, 600) } : {}),

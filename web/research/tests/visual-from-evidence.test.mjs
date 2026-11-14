@@ -101,3 +101,22 @@ test('missing carry intervals are visible in chart coverage',()=>{
   assert.deepEqual(shapeGaps({missing_intervals:[{instrument:'BTC-A',count:2},{instrument:'BTC-B',count:1}]}),['3 requested intervals missing']);
   assert.deepEqual(shapeGaps({missing_requested_intervals:1}),['1 requested interval missing']);
 });
+
+test('stock replay table and paired returns use the recorded columns', async()=>{
+ const rows=[{date:'2026-06-10',symbol:'AAPL',return_pct:1.25,fitted_return_pct:-.75,residual_pct:2},{date:'2026-06-11',symbol:'AAPL',return_pct:-2,fitted_return_pct:.5,residual_pct:-2.5}];
+ const replay=createVisualTool({evidence:{get:()=>({tool:'toraniko_replay',payload:{kind:'toraniko_replay',symbol:'AAPL',source:'Recorded replay',rows}})}});
+ const table=await replay.handler({evidence_id:'ev_00000000000000a1',kind:'table',columns:['date','return_pct','fitted_return_pct','residual_pct']});
+ assert.equal(table.kind,'data_grid');assert.deepEqual(table.grid.records.map(r=>r.return_pct),[1.25,-2]);assert.ok(validateVisual(table));
+ const pair=await replay.handler({evidence_id:'ev_00000000000000a1',kind:'time_series'});
+ assert.deepEqual(pair.series_names,['Actual','Model fit']);assert.deepEqual(pair.rows.map(r=>[r.value,r.after]),[[1.25,-.75],[-2,.5]]);assert.ok(validateVisual(pair));
+ const explicit=await replay.handler({evidence_id:'ev_00000000000000a1',kind:'time_series',columns:['date','return_pct','fitted_return_pct']});
+ assert.deepEqual(explicit.rows.map(r=>[r.value,r.after]),[[1.25,-.75],[-2,.5]]);
+});
+
+test('paired series reject missing values and duplicate timestamps rather than inventing a line',async()=>{
+ const rows=[{date:'2026-06-10',return_pct:1,fitted_return_pct:2},{date:'2026-06-11',return_pct:3,fitted_return_pct:null}];
+ const replay=createVisualTool({evidence:{get:()=>({tool:'toraniko_replay',payload:{kind:'toraniko_replay',symbol:'AAPL',rows}})}});
+ await assert.rejects(replay.handler({evidence_id:'ev_00000000000000a1',kind:'time_series'}),/complete values/);
+ rows[1].fitted_return_pct=4;rows[1].date=rows[0].date;
+ await assert.rejects(replay.handler({evidence_id:'ev_00000000000000a1',kind:'time_series'}),/distinct recorded dates/);
+});

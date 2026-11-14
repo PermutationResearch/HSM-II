@@ -15,7 +15,7 @@ import {TextMorph} from 'torph';
 import {Reveal} from 'skullet';
 import skulletStyles from 'skullet/styles.css';
 import {SOURCE_LOGOS,SOURCE_ALIASES} from './source-logos.mjs';
-import {shapeOf,shapeRecords,shapeGaps,shapeColumns,seconds} from './shape-visual.mjs';
+import {shapeOf,shapeRecords,shapeGaps,shapeColumns,seconds,pairedTimeSeries} from './shape-visual.mjs';
 const h=React.createElement;
 export const catalog=defineCatalog(schema,{components:{
  ResearchComparison:{props:z.object({question:z.string(),product:z.string(),id:z.string().optional(),created_at:z.number().optional(),request:z.record(z.string(),z.unknown()),check:z.record(z.string(),z.unknown()),note:z.string(),result_schema:z.string().optional(),portfolio:z.unknown().optional(),snapshot:z.unknown().optional(),alternatives:z.array(z.unknown())}),description:'Saved comparison with recorded rules, evidence and assumptions'},
@@ -57,6 +57,6 @@ if(typeof document!=='undefined'&&!document.getElementById('skullet-styles')){co
 if(typeof window!=='undefined')window.researchMotion={TextMorph,Reveal};
 if(typeof window!=='undefined')window.researchLogos={logos:SOURCE_LOGOS,aliases:SOURCE_ALIASES};
 // One shape module for both sides (2026-11-10): the chat draws a result with no card of its own from these.
-if(typeof window!=='undefined')window.researchShape={shapeOf,shapeRecords,shapeGaps,shapeColumns,seconds,seriesStudy,compareEquity,poolYieldProjection,optionInterestPayout,forecastMove};
+if(typeof window!=='undefined')window.researchShape={shapeOf,shapeRecords,shapeGaps,shapeColumns,seconds,pairedTimeSeries,seriesStudy,compareEquity,poolYieldProjection,optionInterestPayout,forecastMove};
 
 if(typeof window!=='undefined')window.researchWorkbenchTools=WORKBENCH_TOOLS;
