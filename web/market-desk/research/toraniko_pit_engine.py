@@ -34,13 +34,14 @@ def _latest(events, cutoff, effective_limit, key):
     return ordered[-1]
 
 
-def study(*, sessions, bars, references, decision_at, result_as_of, costs_bps, basket_size=1):
+def study(*, sessions, bars, references, universes, decision_at, result_as_of, costs_bps, basket_size=1):
     """Compute one post-close contrarian residual signal and next-close paper return.
 
     sessions: scheduled UTC close timestamps, including six prior and two later closes.
-    bars: {symbol, close_at, known_at, close, action_free}; revisions retain known_at.
-    references: {symbol, effective_at, known_at, member, sector, market_cap}; a revision
-      contains the full reference state, with a shared timestamp supported by its source.
+    bars: {security_id, symbol, close_at, known_at, close, action_free}; revisions retain known_at.
+    references: {security_id, symbol, effective_at, known_at, member, sector, market_cap}.
+    universes: separately sourced complete snapshots {source, effective_at, known_at,
+      members: [{security_id, symbol}]}; the caller must substantiate completeness and timing.
     result_as_of: vintage cutoff for the entry and exit close prices. action_free=True
       certifies no split/dividend or other corporate action affecting each priced bar.
     The signal uses only observations known by decision_at; entry is the next close,
@@ -72,6 +73,8 @@ def study(*, sessions, bars, references, decision_at, result_as_of, costs_bps, b
         e['_known'] = _time(e.get('known_at'), 'bar known_at')
         if e['_known'] < e['_effective']:
             raise ValueError('A completed bar cannot be known before its close')
+        if not isinstance(e.get('security_id'), str) or not e['security_id'].strip():
+            raise ValueError('Every bar needs a stable security_id')
         if not isinstance(e.get('symbol'), str) or not e['symbol']:
             raise ValueError('Every bar needs a symbol')
         if isinstance(e.get('close'), bool) or not isinstance(e.get('close'), (int, float)) or not math.isfinite(e['close']) or e['close'] <= 0:
@@ -84,31 +87,55 @@ def study(*, sessions, bars, references, decision_at, result_as_of, costs_bps, b
         e = dict(item)
         e['_effective'] = _time(e.get('effective_at'), 'reference effective_at')
         e['_known'] = _time(e.get('known_at'), 'reference known_at')
+        if not isinstance(e.get('security_id'), str) or not e['security_id'].strip():
+            raise ValueError('Every reference needs a stable security_id')
         if not isinstance(e.get('symbol'), str) or not e['symbol'] or not isinstance(e.get('member'), bool):
             raise ValueError('Every reference needs a symbol and explicit membership state')
         if e['member'] and (not isinstance(e.get('sector'), str) or not e['sector'] or isinstance(e.get('market_cap'), bool) or not isinstance(e.get('market_cap'), (int, float)) or not math.isfinite(e['market_cap']) or e['market_cap'] <= 0):
             raise ValueError('Every member needs a sector and positive finite market cap')
         ref.append(e)
 
-    def get_bar(symbol, close, cutoff):
-        found = _latest(indexed, cutoff, close, lambda e: e['symbol'] == symbol and e['_effective'] == close)
+    snapshots = []
+    for item in universes:
+        e = dict(item)
+        e['_effective'] = _time(e.get('effective_at'), 'universe effective_at')
+        e['_known'] = _time(e.get('known_at'), 'universe known_at')
+        if not isinstance(e.get('source'), str) or not e['source'].strip():
+            raise ValueError('Every universe snapshot needs a source')
+        if not isinstance(e.get('members'), list) or not e['members']:
+            raise ValueError('Every universe snapshot needs a complete nonempty members list')
+        members = e['members']
+        if any(not isinstance(m, dict) or not isinstance(m.get('security_id'), str) or not m['security_id'].strip()
+               or not isinstance(m.get('symbol'), str) or not m['symbol'].strip() for m in members):
+            raise ValueError('Every universe member needs a stable security_id and symbol')
+        if len({m['security_id'] for m in members}) != len(members) or len({m['symbol'] for m in members}) != len(members):
+            raise ValueError('Duplicate security_id or symbol in universe snapshot')
+        snapshots.append(e)
+
+    def get_bar(security_id, close, cutoff):
+        found = _latest(indexed, cutoff, close, lambda e: e['security_id'] == security_id and e['_effective'] == close)
         if not found:
-            raise ValueError(f'Missing known bar for {symbol} at {close.isoformat()}')
+            raise ValueError(f'Missing known bar for {security_id} at {close.isoformat()}')
         if not found['action_free']:
-            raise ValueError(f'Corporate action or untradeable bar for {symbol} at {close.isoformat()}')
+            raise ValueError(f'Corporate action or untradeable bar for {security_id} at {close.isoformat()}')
         return found['close']
 
     # A reference published after the return interval starts may not describe an exposure
     # available beforehand. The factor fit itself is observed after the signal close.
     exposure_cutoff = times[i - 1]
-    symbols = sorted({e['symbol'] for e in ref})
+    universe = _latest(snapshots, exposure_cutoff, exposure_cutoff, lambda e: True)
+    if not universe:
+        raise ValueError('No universe snapshot known by the exposure cutoff')
     records = []
-    for symbol in symbols:
-        state = _latest(ref, exposure_cutoff, exposure_cutoff, lambda e: e['symbol'] == symbol)
-        if not state or not state['member']:
-            continue
-        history = [get_bar(symbol, t, decision) for t in times[i - 6:i + 1]]
-        records.append({'symbol': symbol, 'sector': state['sector'], 'market_cap': state['market_cap'],
+    for member in sorted(universe['members'], key=lambda m: m['security_id']):
+        security_id, symbol = member['security_id'], member['symbol']
+        state = _latest(ref, exposure_cutoff, exposure_cutoff, lambda e: e['security_id'] == security_id)
+        if not state:
+            raise ValueError(f'Missing known reference for universe member {security_id}')
+        if not state['member'] or state['symbol'] != symbol:
+            raise ValueError(f'Inconsistent reference for universe member {security_id}')
+        history = [get_bar(security_id, t, decision) for t in times[i - 6:i + 1]]
+        records.append({'security_id': security_id, 'symbol': symbol, 'sector': state['sector'], 'market_cap': state['market_cap'],
                         'asset_returns': 100 * (history[-1] / history[-2] - 1),
                         'momentum': history[-2] / history[0] - 1})
     sectors = sorted({r['sector'] for r in records})
@@ -130,19 +157,21 @@ def study(*, sessions, bars, references, decision_at, result_as_of, costs_bps, b
     if any(not math.isfinite(v) for _, v in ranked):
         raise ValueError('Non-finite residual')
     legs = [(symbol, 1) for symbol, _ in ranked[:basket_size]] + [(symbol, -1) for symbol, _ in ranked[-basket_size:]]
+    identities = {row['symbol']: row['security_id'] for row in records}
     rows = []
     for symbol, direction in legs:
-        entry_close = get_bar(symbol, entry, result_cutoff)
-        exit_close = get_bar(symbol, exit_, result_cutoff)
+        entry_close = get_bar(identities[symbol], entry, result_cutoff)
+        exit_close = get_bar(identities[symbol], exit_, result_cutoff)
         gross = direction * (exit_close / entry_close - 1)
-        rows.append({'symbol': symbol, 'side': 'long' if direction == 1 else 'short', 'entry_close': entry_close,
+        rows.append({'security_id': identities[symbol], 'symbol': symbol, 'side': 'long' if direction == 1 else 'short', 'entry_close': entry_close,
                      'exit_close': exit_close, 'gross_return': gross})
     # Equal long and short dollar weights; cost is charged on entry and exit gross notional.
     gross_return = sum(row['gross_return'] for row in rows) / len(rows)
     round_trip_cost = 2 * costs_bps / 10_000
     return {'kind': 'toraniko_pit_paper_study', 'decision_at': decision_at,
             'signal_close': sessions[i], 'entry_close': sessions[i + 1], 'exit_close': sessions[i + 2],
-            'result_as_of': result_as_of, 'residuals': [{'symbol': s, 'residual_pct': r} for s, r in ranked],
+            'result_as_of': result_as_of, 'universe_source': universe['source'], 'universe_known_at': universe['known_at'],
+            'residuals': [{'security_id': identities[s], 'symbol': s, 'residual_pct': r} for s, r in ranked],
             'positions': rows, 'gross_return': gross_return, 'round_trip_cost': round_trip_cost,
             'net_return': gross_return - round_trip_cost, 'backtest_ready': False,
-            'note': 'Illustrative single-cycle close-price proxy with explicit costs; no spread, borrow, financing, taxes or validated input vintage. Not an execution or deployable strategy.'}
+            'note': 'Illustrative single-cycle close-price proxy with explicit costs; no spread, borrow, financing, taxes, independently verified universe completeness or validated input vintage. Not an execution or deployable strategy.'}

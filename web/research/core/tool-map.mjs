@@ -49,7 +49,7 @@ const AUTHORED = Object.freeze([
   { id: 'equities', title: 'Equities',
     ask: 'earnings, fundamentals, dividends, THELMA targets, volatility, Toraniko factors and residuals',
     not: 'stock prices (series)', key: ['earnings_calendar', 'get_thelma_panel'], gate: 'state snapshot age', returns: 'equity research',
-    tools: ['get_volatility', 'get_fundamentals', 'toraniko_snapshot', 'toraniko_factor_history', 'toraniko_replay', 'toraniko_stock_history_candidate'] },
+    tools: ['get_volatility', 'get_fundamentals', 'toraniko_snapshot', 'toraniko_factor_history', 'toraniko_replay', 'toraniko_stock_history_candidate', 'toraniko_archived_price_vintages'] },
   { id: 'prediction', title: 'Prediction-market prices',
     ask: 'odds, books and history on Polymarket or Kalshi, the most traded, what resolves soon, cross-venue gaps, how much size a book absorbs, one paired market',
     not: 'saved watches or threshold studies (polymarket_studies)', key: ['search_polymarket', 'search_kalshi', 'top_prediction_markets'], gate: 'pair venues only after reading both rules', returns: 'market cards, books, history',

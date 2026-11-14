@@ -18,18 +18,22 @@ def stamp(t):
 def fixture():
     base = datetime(2020, 1, 1, 21, tzinfo=timezone.utc)
     sessions = [stamp(base + timedelta(days=n)) for n in range(9)]
-    bars, references = [], []
+    bars, references, members = [], [], []
     for n in range(10):
         symbol = f'S{n:02}'
-        references.append({'symbol': symbol, 'effective_at': stamp(base - timedelta(days=2)),
+        security_id = f'PERM-{n:02}'
+        members.append({'security_id': security_id, 'symbol': symbol})
+        references.append({'security_id': security_id, 'symbol': symbol, 'effective_at': stamp(base - timedelta(days=2)),
                            'known_at': stamp(base - timedelta(days=1)), 'member': True,
                            'sector': 'A' if n < 5 else 'B', 'market_cap': 100 + n})
         for day, close_at in enumerate(sessions):
             close = 100 + n + day * (1 + n * .17) + ((n * 7 + day * 3) % 11) * .11
-            bars.append({'symbol': symbol, 'close_at': close_at,
+            bars.append({'security_id': security_id, 'symbol': symbol, 'close_at': close_at,
                          'known_at': stamp(base + timedelta(days=day, minutes=1)),
                          'close': close, 'action_free': True})
-    return {'sessions': sessions, 'bars': bars, 'references': references,
+    universes = [{'source': 'synthetic fixture', 'effective_at': stamp(base - timedelta(days=2)),
+                  'known_at': stamp(base - timedelta(days=1)), 'members': members}]
+    return {'sessions': sessions, 'bars': bars, 'references': references, 'universes': universes,
             'decision_at': stamp(base + timedelta(days=6, minutes=2)),
             'result_as_of': stamp(base + timedelta(days=8, minutes=2)), 'costs_bps': 5}
 
@@ -65,6 +69,39 @@ class PitStudyTest(unittest.TestCase):
         inputs['bars'][0]['action_free'] = False
         with self.assertRaisesRegex(ValueError, 'Corporate action'):
             engine.study(**inputs)
+
+    def test_universe_requires_complete_reference_coverage(self):
+        inputs = fixture()
+        inputs['references'] = inputs['references'][1:]
+        with self.assertRaisesRegex(ValueError, 'Missing known reference for universe member PERM-00'):
+            engine.study(**inputs)
+        inputs = fixture()
+        inputs['references'][0]['member'] = False
+        with self.assertRaisesRegex(ValueError, 'Inconsistent reference for universe member PERM-00'):
+            engine.study(**inputs)
+
+    def test_universe_requires_unique_stable_identities_and_known_snapshot(self):
+        inputs = fixture()
+        inputs['universes'][0]['members'].append(dict(inputs['universes'][0]['members'][0]))
+        with self.assertRaisesRegex(ValueError, 'Duplicate security_id or symbol'):
+            engine.study(**inputs)
+        inputs = fixture()
+        inputs['universes'][0]['known_at'] = inputs['decision_at']
+        with self.assertRaisesRegex(ValueError, 'No universe snapshot known'):
+            engine.study(**inputs)
+        inputs = fixture()
+        del inputs['universes'][0]['members'][0]['security_id']
+        with self.assertRaisesRegex(ValueError, 'stable security_id'):
+            engine.study(**inputs)
+
+    def test_future_universe_revisions_do_not_change_earlier_signal(self):
+        inputs = fixture()
+        expected = engine.study(**inputs)
+        later = copy.deepcopy(inputs['universes'][0])
+        later['known_at'] = inputs['decision_at']
+        later['members'] = later['members'][1:]
+        inputs['universes'].append(later)
+        self.assertEqual(expected['residuals'], engine.study(**inputs)['residuals'])
 
     def test_decision_at_close_cannot_fill_at_that_same_close(self):
         inputs = fixture()
