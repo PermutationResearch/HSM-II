@@ -139,7 +139,7 @@ function polymarketSource(fetchImpl, now, query, signal) {
     request: { query, limit: 3 },
     run: async () => {
       const recorder = recordingFetch(fetchImpl, signal);
-      const card = await createMarketData({ fetchImpl: recorder.fetch, now }).searchPolymarket({ query, limit: 3 });
+      const card = await createMarketData({ fetchImpl: recorder.fetch, now, optimizedFallback: false }).searchPolymarket({ query, limit: 3 });
       const raw = recorder.records.at(-1), body = JSON.parse(raw.text);
       const markets = (Array.isArray(body.events) ? body.events : []).flatMap(event => (Array.isArray(event.markets) ? event.markets : []))
         .filter(market => market.closed === false).slice(0, MAX_POLYMARKET_MARKETS)
