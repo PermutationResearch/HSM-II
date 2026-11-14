@@ -225,7 +225,9 @@ const server=createServer(async(req,res)=>{
     if(req.url===root+'/features'){if(!['trenches','pinechart','thelma','ironflow_hip4'].includes(body.product))throw Error('Unknown product');const tool=tools.find(t=>t.name==='research_workspace');const result=await tool.handler({product:body.product,action:'features',request_json:JSON.stringify({source:body.source||{}})});res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
     if(req.url===root+'/card-render'){const result=await researchCards.render(body.card_id).catch(error=>({error:String(error.message||error).slice(0,300)}));res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result));return;}
     if(req.url===root+'/quick'){const options={unemployment:['search_polymarket',{query:'unemployment',limit:3}],btc:['get_backpack_depth',{symbol:'BTC_USDC'}],signals:['workspace_monitor_status',{}]},entry=Object.hasOwn(options,body.action)?options[body.action]:null;if(!entry)throw Error('Unknown quick lookup');const tool=tools.find(t=>t.name===entry[0]),data=await tool.handler(entry[1]);res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({name:entry[0],data}));return;}
-    let {question,history=[],thread_id,provider='codex',attachment,ui_state,images=[],stream_rules=[],compare_provider,inspect_context}=body;
+    let {question,history=[],thread_id,provider='codex',attachment,ui_state,images=[],stream_rules=[],compare_provider,inspect_context,require_verified}=body;
+    if(require_verified!==undefined&&typeof require_verified!=='boolean')throw Error('Invalid hardware verification setting');
+    if(require_verified===true&&!compare_provider)throw Error('Hardware verification requires a comparison with configured confidential models');
     // Pasted images (2026-11-11): up to four PNG, JPEG, WebP or GIF, base64, each under about 5 MB; an image may come
     // without words. The model sees them on every step of this turn; memory keeps only that they were attached.
     if(!Array.isArray(images)||images.length>4||images.some(i=>!i||!/^image\/(png|jpeg|webp|gif)$/.test(i.media_type)||typeof i.data!=='string'||!i.data||i.data.length>7000000||!/^[A-Za-z0-9+/]+=*$/.test(i.data)))throw Error('Attach up to four PNG, JPEG, WebP or GIF images of up to about 5 MB each');
@@ -240,7 +242,7 @@ const server=createServer(async(req,res)=>{
     if(compare_provider){
       try{
         if(images.length||wake)throw Error('Model comparison supports text and PDF attachments');
-        const payload=await compareModelsForDesk({question,context:attachment?.text||'',providers:[provider,compare_provider],inspect:inspect_context===true,reputationSubject:body.reputation_subject??'',signal:controller.signal});
+        const payload=await compareModelsForDesk({question,context:attachment?.text||'',providers:[provider,compare_provider],inspect:inspect_context===true,reputationSubject:body.reputation_subject??'',requireVerified:require_verified===true,signal:controller.signal});
         const args={providers:[provider,compare_provider]},evidence_id=desk.evidence.put({tool:'compare_models',args,payload,threadId:thread_id});if(!evidence_id)throw Error('Comparison could not be saved');
         memory.append([{kind:'user',text:question.trim()},{kind:'tool',text:JSON.stringify({name:'compare_models',args,payload,evidence_id})},{kind:'talk',text:'Model comparison complete. Responses are unverified.'}]);
         res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8'});res.write(JSON.stringify({type:'evidence',name:'compare_models',data:payload,evidence_id})+'\n');res.write(JSON.stringify({type:'answer',text:'Model comparison complete. Responses are unverified.'})+'\n');res.end(JSON.stringify({type:'done'})+'\n');

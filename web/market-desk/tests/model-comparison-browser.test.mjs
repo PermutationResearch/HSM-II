@@ -13,6 +13,7 @@ test('comparison controls send selected providers and display independent result
     if (req.url === '/threads') return res.end('{"threads":[],"errors":[]}');
     if (req.url === '/ask') {
       let body = ''; for await (const chunk of req) body += chunk; sent = JSON.parse(body);
+      if (sent.require_verified) return res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Every selected provider must support verified confidential transport' }));
       const payload = { kind: 'model_comparison', results: [{ id: 'codex', status: 'answered', answer: 'First perspective' }, { id: 'claude', status: 'answered', answer: 'Second perspective' }], synthesis: { status: 'answered', provider: 'codex', answer: 'Shared uncertainty' }, inspection: { status: 'not_requested' }, reputation: { status: 'available', subject: 'tool:example:search:v1', score: -20, confidence: 0.3, evidenceStatus: 'thin_file', modelVersion: 'v1' }, note: 'Unverified model opinions.' };
       return res.end([JSON.stringify({ type: 'evidence', name: 'compare_models', data: payload }), JSON.stringify({ type: 'answer', text: 'Comparison complete.' }), JSON.stringify({ type: 'done' })].join('\n') + '\n');
     }
@@ -34,9 +35,17 @@ test('comparison controls send selected providers and display independent result
   await page.getByText('First perspective').waitFor();
   assert.equal(sent.provider, 'codex');
   assert.equal(sent.compare_provider, 'claude');
+  assert.equal(sent.require_verified, false);
   assert.equal(sent.reputation_subject, 'tool:example:search:v1');
   assert.equal(await page.getByText('Second perspective').count(), 1);
   assert.equal(await page.getByText('Shared uncertainty').count(), 1);
   assert.equal(await page.getByText('Unverified model opinions.').count(), 1);
   assert.equal(await page.getByText(/evidence thin_file/).count(), 1);
+  await page.getByLabel('Research tools', { exact: true }).click();
+  await page.getByLabel('Require verified hardware transport').check();
+  assert.equal(await page.getByText(/Requests are refused unless both routes are configured/).count(), 1);
+  await page.getByLabel('Research question').fill('A second synthetic question');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await page.getByText(/Every selected provider must support verified confidential transport/).waitFor();
+  assert.equal(sent.require_verified, true);
 });
