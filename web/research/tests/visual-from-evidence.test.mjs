@@ -120,3 +120,24 @@ test('paired series reject missing values and duplicate timestamps rather than i
  rows[1].fitted_return_pct=4;rows[1].date=rows[0].date;
  await assert.rejects(replay.handler({evidence_id:'ev_00000000000000a1',kind:'time_series'}),/distinct recorded dates/);
 });
+
+test('mixed-security dated prices remain a table instead of a false single series', async () => {
+  const rows = [
+    { symbol: 'AAPL', date: '2017-01-03', close: 116.15, recorded_at: '2017-01-04T12:00:00Z' },
+    { symbol: 'MSFT', date: '2017-01-03', close: 62.58, recorded_at: '2017-01-04T12:00:00Z' },
+    { symbol: 'AAPL', date: '2017-01-04', close: 116.02, recorded_at: '2017-01-05T12:00:00Z' },
+    { symbol: 'MSFT', date: '2017-01-04', close: 62.30, recorded_at: '2017-01-05T12:00:00Z' },
+  ];
+  const chart = createVisualTool({ evidence: { get: () => ({ tool: 'archived_prices', payload: { rows } }) } });
+  const table = await chart.handler({ evidence_id: 'ev_00000000000000a1' });
+  assert.equal(table.kind, 'data_grid');
+  assert.deepEqual(table.grid.records.map(r => [r.symbol, r.close]), rows.map(r => [r.symbol, r.close]));
+  assert.equal((await chart.handler({ evidence_id: 'ev_00000000000000a1', measure: 'close' })).kind, 'data_grid');
+  await assert.rejects(chart.handler({ evidence_id: 'ev_00000000000000a1', kind: 'time_series' }), /multiple securities/);
+  await assert.rejects(chart.handler({ evidence_id: 'ev_00000000000000a1', kind: 'area' }), /multiple securities/);
+  const nonoverlap = rows.map((r, i) => ({ ...r, date: `2017-01-0${i + 3}` }));
+  assert.equal(shapeOf(nonoverlap).visual.kind, 'data_grid', 'different securities never become one line even when dates differ');
+  assert.equal(shapeOf(nonoverlap.map(({symbol,...r})=>({...r,ticker:symbol}))).visual.kind, 'data_grid');
+  const single = createVisualTool({ evidence: { get: () => ({ tool: 'archived_prices', payload: { rows: rows.filter(r => r.symbol === 'AAPL') } }) } });
+  assert.equal((await single.handler({ evidence_id: 'ev_00000000000000a1' })).kind, 'time_series');
+});

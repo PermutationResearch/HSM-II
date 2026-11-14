@@ -28,6 +28,8 @@ export function seconds(v) {
 export const displayUnit = unit => /(?:^|_)(?:pct|percent)$/i.test(String(unit || '')) ? '%' : String(unit || '');
 const stamp = s => new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ').replace(/ 00:00$/, '');
 const isRecords = v => Array.isArray(v) && v.length >= 2 && v.slice(0, 5).every(r => r && typeof r === 'object' && !Array.isArray(r));
+// A single line cannot represent multiple securities, even if their timestamps do not overlap.
+const mixedSecurities = rows => ['symbol', 'ticker', 'instrument', 'instrument_id', 'security_id'].some(key => new Set(rows.map(r => r?.[key]).filter(v => v != null && v !== '')).size > 1);
 
 /** The largest array of records in a payload (to depth 3), with its dotted path. */
 export function shapeRecords(payload) {
@@ -86,7 +88,7 @@ export function shapeOf(rows, { measure, columns } = {}) {
     const groups=new Set(rows.map(group.get)),labels=new Set(rows.map(label.get)),pairs=new Set(rows.map(r=>JSON.stringify([group.get(r),label.get(r)])));
     if(groups.size>=2&&labels.size>=2&&pairs.size===rows.length) return {shape:'heatmap',...describe,measures:describe.measures.length?describe.measures:[cell.key],measure:cell.key,visual:{kind:'heatmap',rows:rows.map(r=>({group:group.get(r),label:label.get(r),value:cell.get(r)}))}};
   }
-  if (measure === '__table' || !pick) return table();
+  if (measure === '__table' || !pick || ((time || index) && mixedSecurities(rows))) return table();
   const expiry = by('expiry')[0];
   if (expiry && !time && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: [...rows].sort((a,b) => seconds(expiry.get(a))-seconds(expiry.get(b))).map(r => ({label: String(expiry.get(r)).slice(0, 10), value: pick.get(r)})).filter(r => Number.isFinite(r.value)) } };
   const order = time || index, at = r => (time ? seconds(time.get(r)) : order.get(r));
@@ -126,7 +128,7 @@ export function shapeGaps(payload, found) {
 /** Two explicitly identified, complete measures over the same recorded times. */
 export function pairedTimeSeries(rows, first, second) {
   const cols=shapeColumns(rows), time=cols.find(c=>c.role==='time'), a=cols.find(c=>c.key===first), b=cols.find(c=>c.key===second);
-  if(!time||!a||!b||a.key===b.key||rows.length<2||rows.some(r=>!Number.isFinite(seconds(time.get(r)))||!Number.isFinite(a.get(r))||!Number.isFinite(b.get(r))))return null;
+  if(!time||!a||!b||mixedSecurities(rows)||a.key===b.key||rows.length<2||rows.some(r=>!Number.isFinite(seconds(time.get(r)))||!Number.isFinite(a.get(r))||!Number.isFinite(b.get(r))))return null;
   const points=rows.map(r=>({at:seconds(time.get(r)),label:stamp(seconds(time.get(r))),value:a.get(r),after:b.get(r)})).sort((x,y)=>x.at-y.at);
   if(points.some((r,i)=>i>0&&r.at===points[i-1].at))return null;
   return {kind:'time_series',series_names:[first.replaceAll('_',' '),second.replaceAll('_',' ')],rows:points};
@@ -137,6 +139,7 @@ export function pairedTimeSeries(rows, first, second) {
 function requestedVisual(rows, kind, measure, columns) {
   const limit = ['time_series','area','stacked_area','candlestick','table','data_grid','histogram'].includes(kind) ? 1000 : 100;
   if (rows.length > limit) throw new Error(`Cannot draw ${kind}: ${rows.length} rows exceed the ${limit} row limit; select a suitable evidence path`);
+  if (['time_series', 'area', 'candlestick'].includes(kind) && mixedSecurities(rows)) throw new Error(`Cannot draw ${kind}: multiple securities require separate series; use a table or filter to one security`);
   const cols = shapeColumns(rows), find = name => cols.find(c => c.key === name), chosen = Array.isArray(columns) ? columns.map(find).filter(Boolean) : [];
   const numeric = cols.filter(c => ['measure','index','constant','flag'].includes(c.role));
   const byName = (...names) => names.map(find).find(Boolean);
@@ -182,7 +185,7 @@ export function evidenceVisual({ evidence_id, tool, payload, path, measure, colu
   const replayPair=replayComparison?pairedTimeSeries(found.rows,'return_pct','fitted_return_pct'):null;
   if(replayComparison&&!replayPair)throw new Error('Cannot compare actual and fitted returns: complete values at distinct recorded dates are required');
   if(replayPair)replayPair.series_names=['Actual','Model fit'];
-  if (measure && measure !== '__table' && s.measure !== measure && !['candles', 'x/y'].includes(measure)) throw new Error(`${measure} is not a numeric column at ${found.path}; columns: ${s.measures.join(', ') || 'none'}`);
+  if (measure && measure !== '__table' && s.measure !== measure && !(s.shape === 'table' && s.measures.includes(measure)) && !['candles', 'x/y'].includes(measure)) throw new Error(`${measure} is not a numeric column at ${found.path}; columns: ${s.measures.join(', ') || 'none'}`);
   const observed = seconds(payload?.observed_at ?? payload?.as_of ?? payload?.evaluated_at);
   const gaps = shapeGaps(payload, found);
   return {

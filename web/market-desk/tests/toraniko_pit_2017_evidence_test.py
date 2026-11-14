@@ -59,6 +59,28 @@ class AuditTest(unittest.TestCase):
             self.assertEqual(result['sample'][0]['status'], 'ambiguous_same_day_share_values')
             self.assertIsNone(result['sample'][0]['shares_fact'])
 
+    def test_sec_acceptance_is_matched_by_accession_and_not_assumed_publication(self):
+        parsed, metadata = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            facts = {'cik': 1, 'facts': {'dei': {'EntityCommonStockSharesOutstanding': {'units': {'shares': [
+                {'end': '2016-12-01', 'filed': '2016-12-15', 'accn': 'old', 'val': 100},
+            ]}}}}}
+            Path(tmp, '0000000001.json').write_text(json.dumps(facts))
+            indexes = {'cik': '1', 'filings': {'recent': {'accessionNumber': ['old'], 'filingDate': ['2016-12-15'],
+                       'acceptanceDateTime': ['2016-12-15T21:00:00.000Z']}, 'files': []}}
+            Path(tmp, 'CIK0000000001.json').write_text(json.dumps(indexes))
+            result = module.audit(parsed_revision=parsed, revision_metadata=metadata, facts_dir=tmp, submissions_dir=tmp,
+                                  decision_at='2017-01-13T13:00:00Z', sample_size=2)
+            self.assertEqual(result['sample'][0]['acceptance_status'], 'accepted_before_decision')
+            self.assertEqual(result['sample'][0]['acceptance_at'], '2016-12-15T21:00:00.000Z')
+            self.assertIn('not proof', result['note'])
+            self.assertFalse(result['backtest_ready'])
+            indexes['filings']['recent']['accessionNumber'] = ['different']
+            Path(tmp, 'CIK0000000001.json').write_text(json.dumps(indexes))
+            result = module.audit(parsed_revision=parsed, revision_metadata=metadata, facts_dir=tmp, submissions_dir=tmp,
+                                  decision_at='2017-01-13T13:00:00Z', sample_size=2)
+            self.assertEqual(result['sample'][0]['acceptance_status'], 'accession_not_found')
+
     def test_revision_after_decision_or_mismatched_metadata_is_rejected(self):
         parsed, metadata = fixture()
         with tempfile.TemporaryDirectory() as tmp:

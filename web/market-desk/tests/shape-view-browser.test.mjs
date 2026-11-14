@@ -35,6 +35,11 @@ try {
   const page=await browser.newPage({viewport:{width:1280,height:900}});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  const multiSecurity = await page.evaluate(() => window.researchShape.shapeOf([
+    {symbol:'AAPL',date:'2017-01-03',close:116.15}, {symbol:'MSFT',date:'2017-01-03',close:62.58},
+    {symbol:'AAPL',date:'2017-01-04',close:116.02}, {symbol:'MSFT',date:'2017-01-04',close:62.30}
+  ]).visual.kind);
+  assert.equal(multiSecurity,'data_grid','the shipped browser registry never joins different symbols into one price line');
   await page.getByLabel('Research question').fill('Show the three fixture results');await page.getByRole('button',{name:'Send'}).click();
   await page.locator('.answer').last().getByText('Three results').waitFor();
   const views=page.locator('.shape-view');await views.nth(2).waitFor();
