@@ -373,11 +373,14 @@ export function modelEnvelope(payload) {
 }
 
 // Pure. Ordered events the existing client already draws, then the save state.
-export function runEvents(payload, verification = null) {
+export function runEvents(payload, verification = null, question = null) {
   const events = [];
   if (payload.render?.book) events.push({ type: 'book', data: payload.render.book });
-  if (payload.render?.macro) events.push({ type: 'macro', data: payload.render.macro });
-  if (payload.render?.market) events.push({ type: 'market', data: payload.render.market });
+  // Preserve snapshots in the receipt; show broad context only when requested.
+  const asksMacro = question == null || /\b(?:macro|commodit(?:y|ies)|gold|treasur(?:y|ies)|broad(?:er)? markets?)\b/i.test(question);
+  const asksPrediction = question == null || /\b(?:polymarket|prediction markets?|betting odds|event odds)\b/i.test(question);
+  if (asksMacro && payload.render?.macro) events.push({ type: 'macro', data: payload.render.macro });
+  if (asksPrediction && payload.render?.market) events.push({ type: 'market', data: payload.render.market });
   const visual = payload.render?.visual ? validateVisual(payload.render.visual) : null;
   if (visual) {
     const patches = [], snapshots = [...visualSpecStream(visual, patch => patches.push(patch))];
@@ -424,9 +427,7 @@ export function createVenueCompare({ home, fetchImpl = fetch, now = () => Date.n
       }
       const calculation = calculateVenueCompare(snapshots);
       const render = buildRender({ snapshots, calculation });
-      // The commit is synchronous, so nothing runs between this check and the save. Today no
-      // await separates the batch from here (the batch race already rejects on Stop), so no
-      // test can reach this line; it guards against an await being added later.
+      // Guard the synchronous commit if an await is added after the batch.
       signal?.throwIfAborted();
       const receipt = store.commit(runId, { calculation, render, renderVersion: RENDER_VERSION });
       return payloadFrom({ runId, snapshots, calculation, render, receipt });
@@ -453,12 +454,12 @@ export function createVenueCompare({ home, fetchImpl = fetch, now = () => Date.n
     const { run, snapshots, calculation, receipt } = stored;
     if (run.status !== 'committed') {
       const payload = { run_id: runId, committed: false, receipt_id: null, comparable: false, reasons: [run.failure ?? 'This run was not saved'], citations: citationsFrom(snapshots) };
-      return { run, snapshots, calculation: null, receipt: null, reproduced: false, mismatches: [], events: runEvents(payload, { reproduced: false, status: run.status }) };
+      return { run, snapshots, calculation: null, receipt: null, reproduced: false, mismatches: [], events: runEvents(payload, { reproduced: false, status: run.status }, run.question) };
     }
     const { recomputed, render, mismatches } = verifyStored(stored);
     const reproduced = mismatches.length === 0;
     const payload = payloadFrom({ runId, snapshots, calculation: recomputed ?? calculation.output, render: reproduced ? render : null, receipt });
-    return { run, snapshots, calculation: calculation.output, receipt, reproduced, mismatches, events: runEvents(payload, { reproduced, mismatches, status: run.status }) };
+    return { run, snapshots, calculation: calculation.output, receipt, reproduced, mismatches, events: runEvents(payload, { reproduced, mismatches, status: run.status }, run.question) };
   }
 
   return { tool, reopen, close: store.close };

@@ -20,6 +20,7 @@ const events=[
   ev('solana_token',{kind:'solana_token',mint:'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',supply:6861485697.5,decimals:6,mint_authority:null,freeze_authority:null,largest_accounts:null,top10_share:null,largest_error:'the public Solana RPC rate-limited getTokenLargestAccounts',market:{pairs:[{base:'JUP',quote:'SOL',dex:'orca',price_usd:0.2393,liquidity_usd:651850,volume_24h:838779}],total_pairs:30},note:'Provider figures.'}),
   ev('earnings_calendar',{kind:'earnings_calendar',from:'2026-11-09',to:'2026-11-12',total:987,reports:[{date:'2026-11-09',symbol:'KKR',name:'KKR & Co. Inc.',time:'before open',eps_forecast:1.41,last_year_eps:1.18}],note:'Nasdaq dates.'}),
   ev('get_thelma_panel',{kind:'thelma_panel',symbol:'NVDA',as_of:'2026-09-28',age_days:41,targets:[{symbol:'NVDA',bucket:'Semis & AI Hardware',expected_return_pct:5.64,verdict:'study',sizing_verdict:'No Trade',company_score:75.61,sector_score:36.99,evidence_score:100,constraints:['valuation_support_weak','flow_headwind']}],note:'41 days old.'}),
+  ev('get_thelma_panel',{kind:'thelma_panel',as_of:'2026-11-13',age_days:1,universe:64,source:'THELMA',targets:[{symbol:'AAPL',expected_return_pct:21.41},{symbol:'GME',expected_return_pct:-8.47}],note:'Model estimates, not measured returns.'}),
   ev('series_label_stats',{kind:'series_label_stats',symbol:'BTC-USD',rows:1500,from:T-1500*D,to:T,horizon:5,threshold_pct:0,direction:'up',all:stat(1495,0.5184,0.602),train:stat(1050,0.55,0.9),holdout:stat(445,0.4494,-0.34),note:'Base rate.'}),
   ev('series_rule_search',{kind:'series_rule_search',symbol:'BTC-USD',horizon:5,trials:106,base:{holdout:{hit_rate:0.4494}},rules:[{text:'dist_ma_50 <= -7.115 and drawdown_60 <= -17.482',train:{lift:1.48},holdout:{lift:1.025,n:102}},{text:'ret_5 <= -5.204 and dist_ma_20 <= -4.97',train:{lift:1.467},holdout:{lift:0.933,n:31}}],note:'106 rules tried.'}),
   ev('series_backtest',{kind:'series_backtest',symbol:'BTC-USD',text:'rsi_14 <= 30',side:'long',hold:10,fee_bps:10,trades:34,win_rate:0.5294,total_return_pct:2.91,cagr_pct:0.7,max_drawdown_pct:-30.95,exposure:0.23,buy_hold_return_pct:292.39,buy_hold_cagr_pct:39.4,curve:[{time:T-1500*D,equity:1},{time:T-700*D,equity:0.8},{time:T,equity:1.029}],recent_trades:[],note:'Paper only.'}),
@@ -54,6 +55,11 @@ try{
     const sol=byTitle(/Solana token JUPyiw/);
     assert.match(await sol.innerText(),/mint authority renounced · freeze authority none[\s\S]*Holder concentration unavailable: the public Solana RPC rate-limited/);
     assert.match(await byTitle('Earnings 2026-11-09 to 2026-11-12').innerText(),/987 reports, largest 1 shown[\s\S]*11-09\s+KKR · KKR & Co\. Inc\./);
+    const ranking=byTitle('THELMA model targets');
+    assert.match(await ranking.innerText(),/2 of 2 returned targets · 64 covered stocks/);
+    assert.equal(await ranking.getByRole('heading',{name:'THELMA · expected returns'}).count(),1);
+    assert.match(await ranking.innerText(),/21\.41%/);
+    assert.match(await ranking.innerText(),/-8\.47%/);
     const thelma=byTitle('THELMA · NVDA');
     assert.match(await thelma.locator('.quality-warnings').innerText(),/As of 2026-09-28 · 41 days old/);
     assert.match(await thelma.innerText(),/Constraints: valuation support weak, flow headwind/);

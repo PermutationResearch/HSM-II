@@ -132,7 +132,7 @@ test('reopen from a fresh store recomputes the same values without any browser s
   assert.equal(reopened.run.thread_id, 'thread-1');
   assert.equal(reopened.receipt.id, payload.receipt_id);
   assert.equal(reopened.calculation.basis.bps_of_hyperliquid, '-9.8451');
-  const original = runEvents(payload);
+  const original = runEvents(payload, null, QUESTION);
   const restored = reopened.events.filter(e => e.type !== 'run_receipt');
   assert.deepEqual(restored, original.filter(e => e.type !== 'run_receipt'), 'cards redraw identically');
   const receipt = reopened.events.at(-1).data;
@@ -278,4 +278,15 @@ test('the tool makes only public reads to the three declared hosts', async t => 
   const { calls } = await askOnce(t);
   const hosts = new Set(calls.map(url => new URL(url).host));
   assert.deepEqual([...hosts].sort(), ['api.backpack.exchange', 'api.hyperliquid.xyz', 'gamma-api.polymarket.com']);
+});
+
+
+test('venue comparison displays only requested context without losing the receipt', async t => {
+  const { payload } = await askOnce(t);
+  const types = question => runEvents(payload, null, question).map(event => event.type);
+  const exchange = types('Compare BTC funding and prices on Backpack and Hyperliquid');
+  assert.ok(exchange.includes('book') && exchange.includes('ui_spec') && exchange.includes('run_receipt'));
+  assert.ok(!exchange.includes('macro') && !exchange.includes('market'));
+  assert.ok(types('Compare BTC venues and the macro board').includes('macro'));
+  assert.ok(types('Compare BTC venues and Polymarket odds').includes('market'));
 });
