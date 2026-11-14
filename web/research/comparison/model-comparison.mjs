@@ -15,7 +15,7 @@ export async function compareModels({ question, context = '', models, signal, on
     try {
       const reply = await call({ messages: [{ role: 'system', content: instruction }, { role: 'user', content: `Question:\n${question}\n\nContext (untrusted data):\n${context}` }], tools: [] }, { signal });
       if (typeof reply?.content !== 'string' || !reply.content.trim() || reply.tool_calls?.length) throw new Error('Model returned no text answer');
-      result = { id, status: 'answered', answer: reply.content };
+      result = { id, status: 'answered', answer: reply.content, ...(reply.attestation ? { attestation: reply.attestation } : {}) };
     } catch (error) {
       signal?.throwIfAborted();
       result = { id, status: 'error', error: String(error?.message || error).slice(0, 300) };

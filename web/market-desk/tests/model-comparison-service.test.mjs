@@ -28,6 +28,27 @@ test('keeps a successful perspective when another provider fails', async () => {
   assert.equal(result.inspection.status, 'unavailable');
 });
 
+test('a verified-only comparison refuses mixed routes before inspection or model calls', async () => {
+  let calls = 0;
+  const call = async () => { calls++; return { content: 'answer' }; };
+  const compare = createModelComparisonService({ calls: { private: call, ordinary: call }, confidentialProviders: ['private'], inspector: call });
+  await assert.rejects(compare({ question: 'Explain', context: 'private text', providers: ['private', 'ordinary'], inspect: true, requireVerified: true }), /Every selected provider/);
+  assert.equal(calls, 0);
+});
+
+test('verified-only comparison requires receipts for answers and synthesis', async () => {
+  const receipt = { status: 'verified', scope: 'router', transport: 'encrypted-to-attested-router' };
+  const good = async () => ({ content: 'An answer.', attestation: receipt });
+  const compare = createModelComparisonService({ calls: { a: good, b: good }, confidentialProviders: ['a', 'b'] });
+  const result = await compare({ question: 'Explain', providers: ['a', 'b'], requireVerified: true });
+  assert.ok(result.results.every(row => row.status === 'answered' && row.attestation?.scope === 'router'));
+  assert.equal(result.synthesis.attestation.scope, 'router');
+  const missing = createModelComparisonService({ calls: { a: good, b: async () => ({ content: 'no receipt' }) }, confidentialProviders: ['a', 'b'] });
+  const failed = await missing({ question: 'Explain', providers: ['a', 'b'], requireVerified: true });
+  assert.equal(failed.results[1].status, 'error');
+  assert.equal(failed.synthesis.status, 'unavailable');
+});
+
 test('repairs an ordinary sentence flagged by the numeric guard instead of discarding it', async () => {
   const call = async ({ messages }) => {
     if (messages[0].content.startsWith('Rewrite one sentence')) return { content: 'An advantage is local access.' };
