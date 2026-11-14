@@ -39,7 +39,9 @@ export function venueMarketsFromResponses(records, query) {
   for (const record of records) {
     const url = new URL(record.url);
     if (url.pathname !== '/markets' || record.status !== 200) continue;
-    const slug = url.searchParams.get('slug'), body = JSON.parse(record.text);
+    const slug = url.searchParams.get('slug');
+    let body;
+    try { body = JSON.parse(record.text); } catch { continue; }
     const match = Array.isArray(body) ? body.find(market => market.slug === slug) : null;
     if (match) details.set(slug, match);
   }

@@ -302,3 +302,15 @@ test('oversized Polymarket venue comparison retains every bounded response and r
   venues.close();const reopened=createVenueCompare({home,fetchImpl:()=>{throw Error('replay must not fetch')}});t.after(()=>reopened.close());
   const again=reopened.reopen(payload.run_id);assert.equal(again.reproduced,true,again.mismatches.join());assert.equal(again.calculation.polymarket.markets[0].outcomes[0].price,'0.4550');
 });
+
+test('a malformed optional Polymarket detail does not prevent a bounded search snapshot from reopening', async t => {
+  const optimized = { events: [{ closed: false, markets: [{ slug: 'game-1', question: 'Outcome?', closed: false, outcomes: ['Yes', 'No'], outcomePrices: ['0.4', '0.6'] }] }] };
+  const { venues, payload } = await askOnce(t, { polymarket: url => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/markets') return new Response('not json');
+    if (parsed.searchParams.get('optimized')) return json(optimized);
+    return json({ padding: 'x'.repeat(2_000_100) });
+  } });
+  assert.equal(payload.polymarket[0].outcomes[0].price_decimal, '0.4');
+  assert.equal(venues.reopen(payload.run_id).reproduced, true);
+});
