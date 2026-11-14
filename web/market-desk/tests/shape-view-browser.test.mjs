@@ -86,6 +86,11 @@ try {
   assert.equal(selected.view.path,'targets');assert.equal(selected.view.query,'NVDA');assert.equal(selected.view.measure,'company_score');assert.equal(selected.view.visible_rows,1);
   const metricsView=lastRequest.ui_state.items.find(x=>x.tool==='fixture_metrics');
   assert.deepEqual(metricsView.view.study,{mode:'bands',window:10,range:'all',from:'2026-08-05',to:'2026-08-20'});
+  await page.getByLabel('Research question').fill('Compare company scores');await page.getByRole('button',{name:'Send'}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.answer').length>=3);
+  const selectedRanking=page.locator('.shape-view').nth(6);
+  assert.match(await selectedRanking.innerText(),/Company score/,'the question selects the matching recorded measure');
+  assert.equal(await selectedRanking.locator('.shape-chip[data-measure="company_score"]').getAttribute('aria-pressed'),'true');
   assert.deepEqual(errors,[],'no page errors');
   console.log('shape views: ok');
 } finally { await browser?.close(); server.close(); }

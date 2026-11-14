@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createVisualTool, validateVisual } from '../core/json-runtime/visual-catalog.mjs';
-import { shapeOf, shapeRecords, shapeGaps, evidenceVisual } from '../core/json-runtime/shape-visual.mjs';
+import { shapeOf, shapeRecords, shapeGaps, evidenceVisual, suggestMeasure } from '../core/json-runtime/shape-visual.mjs';
 
 const day = Date.parse('2026-08-01T00:00:00Z') / 1000;
 const stored = {
@@ -140,4 +140,28 @@ test('mixed-security dated prices remain a table instead of a false single serie
   assert.equal(shapeOf(nonoverlap.map(({symbol,...r})=>({...r,ticker:symbol}))).visual.kind, 'data_grid');
   const single = createVisualTool({ evidence: { get: () => ({ tool: 'archived_prices', payload: { rows: rows.filter(r => r.symbol === 'AAPL') } }) } });
   assert.equal((await single.handler({ evidence_id: 'ev_00000000000000a1' })).kind, 'time_series');
+});
+
+test('cross-source series with ambiguous or missing points stays a table', async () => {
+  const repeated=[{time:day,venue:'A',rate:1},{time:day,venue:'B',rate:2},{time:day+3600,venue:'A',rate:3}];
+  assert.equal(shapeOf(repeated).visual.kind,'data_grid');
+  const duplicate=[{time:day,rate:1},{time:day,rate:2},{time:day+3600,rate:3}];
+  assert.equal(shapeOf(duplicate).visual.kind,'data_grid');
+  const missing=[{time:day,rate:1},{time:day+3600,rate:null},{time:day+7200,rate:3}];
+  assert.equal(shapeOf(missing).visual.kind,'data_grid');
+  const candles=[{time:day,open:1,high:4,low:0,close:3},{time:day+3600,open:2,high:5,low:1,close:null},{time:day+7200,open:3,high:6,low:2,close:5}];
+  assert.equal(shapeOf(candles).visual.kind,'data_grid','incomplete candles do not disappear from a chart');
+  const visual=rows=>evidenceVisual({evidence_id:'ev_test',tool:'funding',payload:{rows},kind:'time_series'});
+  assert.throws(()=>visual(duplicate),/distinct/);
+  assert.throws(()=>visual(missing),/complete/);
+  assert.equal(shapeOf([{time:day,rate:1},{time:day+3600,rate:3}]).visual.kind,'time_series');
+});
+
+
+test('question-specific measure selection only picks an unambiguous recorded column', () => {
+  const rows=[{symbol:'A',price:10,volume:100,expected_return_pct:5},{symbol:'B',price:12,volume:500,expected_return_pct:-2}];
+  assert.equal(suggestMeasure(rows,'Compare expected returns for the stocks'), 'expected_return_pct');
+  assert.equal(suggestMeasure(rows,'Which has the highest volume?'), 'volume');
+  assert.equal(suggestMeasure(rows,'Compare prices and volume'), null);
+  assert.equal(suggestMeasure(rows,'What are the latest results?'), null);
 });

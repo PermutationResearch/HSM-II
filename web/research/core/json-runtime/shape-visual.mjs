@@ -30,6 +30,8 @@ const stamp = s => new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' 
 const isRecords = v => Array.isArray(v) && v.length >= 2 && v.slice(0, 5).every(r => r && typeof r === 'object' && !Array.isArray(r));
 // A single line cannot represent multiple securities, even if their timestamps do not overlap.
 const mixedSecurities = rows => ['symbol', 'ticker', 'instrument', 'instrument_id', 'security_id'].some(key => new Set(rows.map(r => r?.[key]).filter(v => v != null && v !== '')).size > 1);
+const mixedVenues = rows => ['venue', 'exchange', 'market_id', 'pair'].some(key => new Set(rows.map(r => r?.[key]).filter(v => typeof v === 'string' && v)).size > 1);
+const distinctAxis = (rows, col, isTime) => { const values=rows.map(row=>isTime?seconds(col.get(row)):col.get(row)); return values.every(Number.isFinite) && new Set(values).size === values.length; };
 
 /** The largest array of records in a payload (to depth 3), with its dotted path. */
 export function shapeRecords(payload) {
@@ -69,6 +71,15 @@ export function shapeColumns(rows) {
   });
 }
 
+// Match a complete column name in the question only when one recorded measure wins.
+export function suggestMeasure(rows, question) {
+  const normalize = value => String(value || '').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().replace(/[^a-z0-9]+/g,' ').replace(/\b(?:pct|percent|usd|usdc)\b/g,' ').replace(/\b([a-z]{4,})s\b/g,'$1').replace(/\s+/g,' ').trim();
+  const text=` ${normalize(question)} `;
+  const matches=shapeColumns(rows).filter(c=>c.role==='measure').map(c=>({key:c.key,phrase:normalize(c.key)})).filter(c=>c.phrase.length>=3 && text.includes(` ${c.phrase} `)).map(c=>({...c,score:c.phrase.split(' ').length}));
+  const max=Math.max(0,...matches.map(c=>c.score)),best=matches.filter(c=>c.score===max);
+  return best.length===1?best[0].key:null;
+}
+
 /**
  * The shape the rows already have and its visual. measure picks the drawn column (default: the first measure);
  * '__table' asks for the table. Returns { shape, columns, measures, measure, visual } where visual is
@@ -92,10 +103,13 @@ export function shapeOf(rows, { measure, columns } = {}) {
   const expiry = by('expiry')[0];
   if (expiry && !time && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: [...rows].sort((a,b) => seconds(expiry.get(a))-seconds(expiry.get(b))).map(r => ({label: String(expiry.get(r)).slice(0, 10), value: pick.get(r)})).filter(r => Number.isFinite(r.value)) } };
   const order = time || index, at = r => (time ? seconds(time.get(r)) : order.get(r));
+  if (order && (mixedVenues(rows) || !distinctAxis(rows,order,Boolean(time)))) return table();
   const sorted = order ? [...rows].sort((a, b) => at(a) - at(b)) : rows, name = (r, i) => labels.slice(0, 2).map(c => c.get(r)).filter(Boolean).join(' · ') || String(i + 1);
   const ohlc = ['open', 'high', 'low', 'close'].map(k => measures.find(c => c.key === k));
+  if (time && ohlc.every(Boolean) && (measure == null || measure === 'candles') && rows.some(r=>ohlc.some(c=>!Number.isFinite(c.get(r))))) return table();
   if (time && ohlc.every(Boolean) && (measure == null || measure === 'candles'))
     return { shape: 'candles', ...describe, measure: 'candles', visual: { kind: 'candlestick', rows: sorted.slice(-MAX_ROWS).map(r => ({ label: stamp(at(r)), at: at(r), open: ohlc[0].get(r), high: ohlc[1].get(r), low: ohlc[2].get(r), close: ohlc[3].get(r) })).filter(r => [r.open, r.high, r.low, r.close].every(Number.isFinite)) } };
+  if (order && rows.some(r=>!Number.isFinite(pick.get(r)))) return table();
   if (order) return { shape: 'series', ...describe, measure: pick.key, visual: { kind: 'time_series', rows: sorted.slice(-MAX_ROWS).map(r => ({ label: time ? stamp(at(r)) : `${order.key} ${order.get(r)}`, ...(time ? { at: at(r) } : {}), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
   const x = measures.find(c => c.key === 'x'), y = measures.find(c => c.key === 'y');
   if (x && y && (measure == null || measure === 'x/y')) return { shape: 'relationship', ...describe, measure: 'x/y', visual: { kind: 'scatter', rows: rows.slice(0, MAX_ROWS).map((r, i) => ({ label: name(r, i).slice(0, 140), x: x.get(r), y: y.get(r) })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y)) } };
@@ -140,6 +154,7 @@ function requestedVisual(rows, kind, measure, columns) {
   const limit = ['time_series','area','stacked_area','candlestick','table','data_grid','histogram'].includes(kind) ? 1000 : 100;
   if (rows.length > limit) throw new Error(`Cannot draw ${kind}: ${rows.length} rows exceed the ${limit} row limit; select a suitable evidence path`);
   if (['time_series', 'area', 'candlestick'].includes(kind) && mixedSecurities(rows)) throw new Error(`Cannot draw ${kind}: multiple securities require separate series; use a table or filter to one security`);
+  if (['time_series','area','candlestick'].includes(kind) && mixedVenues(rows)) throw new Error(`Cannot draw ${kind}: multiple venues or markets require separate series`);
   const cols = shapeColumns(rows), find = name => cols.find(c => c.key === name), chosen = Array.isArray(columns) ? columns.map(find).filter(Boolean) : [];
   const numeric = cols.filter(c => ['measure','index','constant','flag'].includes(c.role));
   const byName = (...names) => names.map(find).find(Boolean);
@@ -154,10 +169,11 @@ function requestedVisual(rows, kind, measure, columns) {
   if (valueKinds.includes(kind)) {
     if (!val || (['heatmap','sankey','stacked_area'].includes(kind) && (!group || !label || group.key === label.key))) fail();
     let data = rows.map((r,i) => ({label:name(r,i),value:n(val,r),...(group ? {group:String(group.get(r) ?? '').slice(0,100)} : {})}));
-    if (data.some(r => r.value === undefined) || (['treemap','donut','radar','waffle','sankey','stacked_area'].includes(kind) && (data.some(r=>r.value<0) || !data.some(r=>r.value>0)))) fail();
+    if (data.some(r => r.value === undefined)) throw new Error(`Cannot draw ${kind}: complete numeric values are required`);
+    if ( (['treemap','donut','radar','waffle','sankey','stacked_area'].includes(kind) && (data.some(r=>r.value<0) || !data.some(r=>r.value>0)))) fail();
     const time=cols.find(c=>c.role==='time'), index=cols.find(c=>c.role==='index'), order=time||index;
     if(kind==='time_series'&&chosen.filter(c=>numeric.includes(c)).length===2){const pair=chosen.filter(c=>numeric.includes(c));const visual=pairedTimeSeries(rows,pair[0].key,pair[1].key);if(!visual)fail();return visual}
-    if (['time_series','area','stacked_area'].includes(kind)) { if (!order) fail(); data=rows.map((r,i)=>({...data[i],label:time?stamp(seconds(time.get(r))):String(index.get(r)),_order:time?seconds(time.get(r)):index.get(r),...(time?{at:seconds(time.get(r))}:{})})).sort((a,b)=>a._order-b._order).map(({_order,...r})=>r); }
+    if (['time_series','area','stacked_area'].includes(kind)) { if (!order) fail(); if(kind!=='stacked_area'&&!distinctAxis(rows,order,Boolean(time))) throw new Error(`Cannot draw ${kind}: distinct axis values are required`); data=rows.map((r,i)=>({...data[i],label:time?stamp(seconds(time.get(r))):String(index.get(r)),_order:time?seconds(time.get(r)):index.get(r),...(time?{at:seconds(time.get(r))}:{})})).sort((a,b)=>a._order-b._order).map(({_order,...r})=>r); }
     return {kind,rows:data.slice(0, ['time_series','area','stacked_area'].includes(kind)?1000:100)};
   }
   if (kind === 'table') { const before=byName('before'),after=byName('after'); if(!before||!after) return shapeOf(rows,{measure:'__table',columns}).visual; return {kind,rows:rows.slice(0,1000).map((r,i)=>({label:name(r,i),before:n(before,r),after:n(after,r)}))}; }
