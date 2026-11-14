@@ -1,5 +1,11 @@
 # Optional confidential router adapter
 
+This adapter is a third-party verification prototype, not the user's own
+hardware-backed inference service. It is not wired into the deployed product.
+The user's desired self-hosted path needs a compatible owned or rented
+confidential-computing host, an independently verified workload measurement,
+and a transport bound to that verification before it can be enabled.
+
 `tinfoil.mjs` is an optional Node adapter. It uses the official `tinfoil@1.4.0`
 SDK to verify the Tinfoil router and encrypt request bodies to its attested
 key. Install that exact optional peer in the host before using it; ordinary
