@@ -44,7 +44,7 @@ function providers(overrides = {}) {
       if (JSON.parse(options.body).dex === 'xyz') return json([{ universe: [] }, []]);
       return overrides.hyperliquid ? overrides.hyperliquid() : json(hyperliquidBody);
     }
-    if (text.includes('polymarket')) return overrides.polymarket ? overrides.polymarket() : json(polymarketBody);
+    if (text.includes('polymarket')) return overrides.polymarket ? overrides.polymarket(text) : json(polymarketBody);
     throw new Error(`Unexpected request: ${text}`);
   };
   return { fetchImpl, calls };
@@ -289,4 +289,16 @@ test('venue comparison displays only requested context without losing the receip
   assert.ok(!exchange.includes('macro') && !exchange.includes('market'));
   assert.ok(types('Compare BTC venues and the macro board').includes('macro'));
   assert.ok(types('Compare BTC venues and Polymarket odds').includes('market'));
+});
+
+
+test('oversized Polymarket venue comparison retains every bounded response and reopens offline', async t => {
+  const optimized={events:[{title:'Sports',slug:'sports',closed:false,markets:[{slug:'game-1',question:'Outcome?',closed:false,outcomes:['Yes','No'],outcomePrices:['0.4550','0.5450']}]}]};
+  const detail={slug:'game-1',question:'Outcome?',closed:false,outcomes:'["Yes","No"]',outcomePrices:'["0.4550","0.5450"]',clobTokenIds:'["11","22"]',description:'Resolution rules'};
+  const {home,venues,payload}=await askOnce(t,{polymarket:url=>{const u=new URL(url);if(u.pathname==='/markets')return json([detail]);if(u.searchParams.get('optimized'))return json(optimized);return json({padding:'x'.repeat(2_000_100)})}});
+  assert.equal(payload.committed,true);assert.equal(payload.polymarket[0].outcomes[0].price_decimal,'0.4550');
+  const store=openRunStore({home});const saved=store.readRun(payload.run_id);store.close();
+  assert.equal(saved.snapshots.polymarket.coverage.response_count,2);assert.equal(saved.snapshots.polymarket.fields.provider_responses.length,2);
+  venues.close();const reopened=createVenueCompare({home,fetchImpl:()=>{throw Error('replay must not fetch')}});t.after(()=>reopened.close());
+  const again=reopened.reopen(payload.run_id);assert.equal(again.reproduced,true,again.mismatches.join());assert.equal(again.calculation.polymarket.markets[0].outcomes[0].price,'0.4550');
 });

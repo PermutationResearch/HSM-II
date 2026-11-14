@@ -9,6 +9,7 @@ import { compare, isDecimal } from './decimal.mjs';
 import { canonicalJson, createSnapshot, sha256, snapshotIntact } from './evidence-snapshot.mjs';
 import { calculateVenueCompare, calculateVenueCompareV1, CALC_ID, CALC_VERSION, POLICY, providerTimeMs } from './venue-compare-calc.mjs';
 import { openRunStore } from './research-run-store.mjs';
+import { recordingFetch as createRecordingFetch, packVenueResponses, venueResponsesDigest, venueResponseIntegrity, venueMarketsFromResponses } from './json-runtime/venue-response-evidence.mjs';
 
 const BACKPACK_SYMBOL = 'BTC_USDC_PERP';
 const HYPERLIQUID_COIN = 'BTC';
@@ -20,33 +21,7 @@ const CARD_RULES_CHARACTERS = 600;
 // Every calculation version a saved receipt may name; old ones stay so their runs reproduce.
 const calculations = new Map([[`${CALC_ID}@1`, calculateVenueCompareV1], [`${CALC_ID}@${CALC_VERSION}`, calculateVenueCompare]]);
 
-// Keeps the exact provider bytes while the existing market-data code parses them for its card.
-function recordingFetch(fetchImpl, signal) {
-  const records = [];
-  const fetchAndRecord = async (url, options = {}) => {
-    const signals = [options.signal, signal].filter(Boolean);
-    const response = await fetchImpl(url, signals.length ? { ...options, signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals) } : options);
-    const reader = response.body?.getReader();
-    const chunks = [];
-    let size = 0;
-    if (reader) {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > LIMITS.max_response_bytes) {
-          await reader.cancel();
-          throw new Error('Provider response exceeded the size limit');
-        }
-        chunks.push(value);
-      }
-    }
-    const bytes = Buffer.concat(chunks);
-    records.push({ url: String(url), request_body: options.body ?? null, status: response.status, text: bytes.toString('utf8'), bytes: bytes.length });
-    return new Response(bytes, { status: response.status, headers: response.headers });
-  };
-  return { fetch: fetchAndRecord, records };
-}
+const recordingFetch = (fetchImpl, signal, options = {}) => createRecordingFetch(fetchImpl, signal, { ...options, maxResponseBytes: LIMITS.max_response_bytes });
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -138,19 +113,20 @@ function polymarketSource(fetchImpl, now, query, signal) {
     units: { price: 'USDC per outcome share, 0 to 1, indicative' },
     request: { query, limit: 3 },
     run: async () => {
-      const recorder = recordingFetch(fetchImpl, signal);
-      const card = await createMarketData({ fetchImpl: recorder.fetch, now, optimizedFallback: false }).searchPolymarket({ query, limit: 3 });
-      const raw = recorder.records.at(-1), body = JSON.parse(raw.text);
-      const markets = (Array.isArray(body.events) ? body.events : []).flatMap(event => (Array.isArray(event.markets) ? event.markets : []))
+      const recorder = recordingFetch(fetchImpl, signal, {maxTotalBytes:LIMITS.max_response_bytes});
+      const card = await createMarketData({ fetchImpl: recorder.fetch, now }).searchPolymarket({ query, limit: 3 });
+      const multi=recorder.records.some(r=>new URL(r.url).searchParams.get('optimized')==='true'),raw = recorder.records.at(-1), body = multi?null:JSON.parse(raw.text);
+      const markets = multi?venueMarketsFromResponses(recorder.records,query):(Array.isArray(body.events) ? body.events : []).flatMap(event => (Array.isArray(event.markets) ? event.markets : []))
         .filter(market => market.closed === false).slice(0, MAX_POLYMARKET_MARKETS)
         .map(market => {
           const labels = parseList(market.outcomes), prices = parseList(market.outcomePrices);
           return { question: String(market.question ?? 'Market').slice(0, 300), outcomes: labels.slice(0, 10).map((label, i) => ({ label: String(label).slice(0, 100), price: prices[i] ?? null })) };
         });
+      const responses=multi?packVenueResponses(recorder.records):null;
       return createSnapshot({
-        source_id: 'polymarket-gamma-public-search', source_url: raw.url, request: { query, limit: 3 }, observed_at_ms: now(),
-        units: { price: 'USDC per outcome share, 0 to 1, indicative' }, fields: { query, markets }, card: { ...compactPolymarketCard(card), query },
-        coverage: { time_basis: 'local_receipt', markets_kept: markets.length }, raw_sha256: sha256(raw.text), raw_bytes: raw.bytes, truncated: true,
+        source_id: 'polymarket-gamma-public-search', source_url: multi?recorder.records[0].url:raw.url, request: { query, limit: 3 }, observed_at_ms: now(),
+        units: { price: 'USDC per outcome share, 0 to 1, indicative' }, fields: { query, markets, ...(multi?{provider_responses:responses}:{}) }, card: { ...compactPolymarketCard(card), query },
+        coverage: { time_basis: 'local_receipt', markets_kept: markets.length, ...(multi?{response_count:responses.length,raw_digest_method:'response-manifest/v1'}: {}) }, raw_sha256: multi?venueResponsesDigest(responses):sha256(raw.text), raw_bytes: multi?responses.reduce((n,r)=>n+r.bytes,0):raw.bytes, truncated: true,
       });
     },
   };
@@ -394,6 +370,7 @@ function verifyStored(stored) {
   const mismatches = [];
   for (const [role, snapshot] of Object.entries(stored.snapshots)) {
     if (!snapshotIntact(snapshot)) mismatches.push(`snapshot:${role}`);
+    if(role==='polymarket'&&!venueResponseIntegrity(snapshot))mismatches.push('snapshot:polymarket-provider-responses');
   }
   const { calculation, receipt } = stored;
   const calculate = calculations.get(`${calculation.calc_id}@${calculation.calc_version}`);
