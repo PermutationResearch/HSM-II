@@ -16,7 +16,12 @@ export function createModelComparisonService({ calls, available = () => true, in
     if (requireVerified && providers.some(id => !confidential.has(id))) throw Error('Every selected provider must support verified confidential transport');
     const call = async (provider, input, options) => {
       const reply = await calls[provider](input, options);
-      if (requireVerified && (reply?.attestation?.status !== 'verified' || reply.attestation.scope !== 'router' || reply.attestation.transport !== 'encrypted-to-attested-router')) throw Error('Provider did not return a verified confidential transport receipt');
+      const evidence = reply?.attestation;
+      const bound = evidence?.status === 'verified' && (
+        (evidence.scope === 'router' && evidence.transport === 'encrypted-to-attested-router')
+        || (evidence.scope === 'workload' && evidence.transport === 'encrypted-to-attested-workload')
+      );
+      if (requireVerified && !bound) throw Error('Provider did not return a verified confidential transport receipt');
       return reply;
     };
     let inspection = { status: 'not_requested' };
@@ -54,7 +59,7 @@ export function createModelComparisonService({ calls, available = () => true, in
       } catch (error) { signal?.throwIfAborted(); synthesis = { status: 'unavailable', reason: String(error.message || error).slice(0, 200) }; }
     }
     const note = requireVerified
-      ? 'Requests use encrypted transport to a verified router. Local chat storage and optional Sentinel inspection are outside the enclave; the receipt is not a per-request model attestation. Model opinions remain unverified.'
+      ? 'Requests use attestation-bound encrypted transport. Each receipt identifies its verification scope. Local chat storage and optional Sentinel inspection are outside the enclave; model opinions remain unverified.'
       : 'Model opinions and synthesis are unverified. No research sources were fetched for this comparison; unverified figures are removed.';
     return { kind: 'model_comparison', question, context, results: comparison.results, synthesis, inspection, reputation, note };
   };

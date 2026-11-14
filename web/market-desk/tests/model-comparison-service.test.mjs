@@ -43,10 +43,17 @@ test('verified-only comparison requires receipts for answers and synthesis', asy
   const result = await compare({ question: 'Explain', providers: ['a', 'b'], requireVerified: true });
   assert.ok(result.results.every(row => row.status === 'answered' && row.attestation?.scope === 'router'));
   assert.equal(result.synthesis.attestation.scope, 'router');
+  const workload = { status: 'verified', scope: 'workload', transport: 'encrypted-to-attested-workload' };
+  const own = async () => ({ content: 'An answer.', attestation: workload });
+  const owned = createModelComparisonService({ calls: { a: own, b: own }, confidentialProviders: ['a', 'b'] });
+  assert.equal((await owned({ question: 'Explain', providers: ['a', 'b'], requireVerified: true })).synthesis.attestation.scope, 'workload');
   const missing = createModelComparisonService({ calls: { a: good, b: async () => ({ content: 'no receipt' }) }, confidentialProviders: ['a', 'b'] });
   const failed = await missing({ question: 'Explain', providers: ['a', 'b'], requireVerified: true });
   assert.equal(failed.results[1].status, 'error');
   assert.equal(failed.synthesis.status, 'unavailable');
+  const mismatch = async () => ({ content: 'answer', attestation: { ...workload, transport: 'encrypted-to-attested-router' } });
+  const mismatched = createModelComparisonService({ calls: { a: good, b: mismatch }, confidentialProviders: ['a', 'b'] });
+  assert.equal((await mismatched({ question: 'Explain', providers: ['a', 'b'], requireVerified: true })).results[1].status, 'error');
 });
 
 test('repairs an ordinary sentence flagged by the numeric guard instead of discarding it', async () => {

@@ -27,9 +27,12 @@ inspection sends selected context to the configured Sentinel service.
 
 The comparison service accepts `requireVerified: true` only for routes its
 trusted host registers in `confidentialProviders`. It rejects a mixed route
-before invoking any model or inspector and requires a router receipt for each
-answer and synthesis. Hosts must expose this mode deliberately; merely adding
-the adapter does not change the deployed UI or Hearth's accounting routes.
+before invoking any model or inspector and requires an attested-transport
+receipt for each answer and synthesis. Only register host-owned wrappers that
+independently verify evidence and bind the actual request transport; never
+register a provider merely because its response contains an `attestation`
+field. Merely adding the adapter does not change the deployed UI or Hearth's
+accounting routes.
 
 The SDK's verification details and current limitations are described in the
 [Tinfoil verification documentation](https://docs.tinfoil.sh/verification/verification-in-tinfoil).
