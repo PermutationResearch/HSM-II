@@ -10,7 +10,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ROUTING_CASES, runRoutingEval } from '../../../research/eval/routing-eval.mjs';
+import { ROUTING_CASES, runRoutingEval, scoreRouting } from '../../../research/eval/routing-eval.mjs';
 import { answeredScore, caseSetSha256, compareArms, summarizeRuns } from '../../../research/learning/eval-report.mjs';
 
 if (process.argv[2] === '--compare') {
@@ -58,7 +58,7 @@ try {
   for (let run = 1; run <= repeat; run++) {
   if (repeat > 1) console.log(`\nrun ${run} of ${repeat}`);
   const started = Date.now();
-  const report = await runRoutingEval({ cases, tools, modelCall, concurrency: CONCURRENCY, onCase: (k, r) => console.log(`${r.error ? 'VOID' : k.tools.includes(r.tool) ? 'ok  ' : 'MISS'} ${k.id.padEnd(16)} → ${r.tool ?? '(no tool)'}${r.error ? ` (${r.error.slice(0, 80)})` : ''}`) });
+  const report = await runRoutingEval({ cases, tools, modelCall, concurrency: CONCURRENCY, onCase: (k, r) => { const row = scoreRouting([k], [r]).rows[0]; console.log(`${r.error ? 'VOID' : row.tool_ok ? 'ok  ' : 'MISS'} ${k.id.padEnd(16)} → ${r.tool ?? '(no tool)'}${row.forbidden_called.length ? ` (forbidden: ${row.forbidden_called.join(', ')})` : ''}${r.error ? ` (${r.error.slice(0, 80)})` : ''}`); } });
   report.wall_ms = Date.now() - started;
   runs.push(report);
   const scored = answeredScore(report);

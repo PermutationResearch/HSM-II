@@ -1,14 +1,15 @@
 // Routing eval (2026-11-08): does the model pick the right group and tool, scored apart from answer quality. Each case
 // is a question with the groups that may serve it and the tools that may answer it first. The harness runs the real
-// agent loop with the real tool descriptions, but every handler is a stub that records the call; the turn ends at the
-// first data-tool call, so no data source is read and only routing is measured. Wrong picks are counted as confusion
+// agent loop with the real tool descriptions, but every handler is a stub that records the call; the turn ends after the
+// first batch containing a data-tool call. Every data-tool name in that batch is checked against forbidden controls;
+// later steps are not evaluated. A no-tool control requires a nonempty answer without a data-tool call. Wrong picks are counted as confusion
 // pairs (expected tool → chosen tool); the fix for a pair goes into that group's "not for" line or the tool's
 // description, then the eval runs again.
 //   node web/market-desk/scripts/research/routing-eval.mjs <codex|codex2|claude|anthropic|openai|ollama> [--limit N] [--only id,id]
 import { runAgentTurn } from '../core/local-research-agent.mjs';
 import { CORE_TOOLS, groupOf } from '../core/tool-map.mjs';
 
-const c = (id, question, groups, tools) => ({ id, question, groups, tools });
+const c = (id, question, groups, tools, controls = {}) => ({ id, question, groups, tools, ...controls });
 export const ROUTING_CASES = Object.freeze([
   c('funding-venues', 'What is BTC funding right now on Hyperliquid versus Binance and Bybit?', ['perps'], ['get_funding']),
   c('oi-eth', 'How much open interest is there on ETH perps?', ['perps'], ['get_open_interest']),
@@ -81,6 +82,14 @@ export const ROUTING_CASES = Object.freeze([
   c('xyz-board', 'Which trade.xyz stock perps moved the most today, and what is their funding?', ['perps'], ['builder_perp_markets']),
   c('metric-pools', 'Which Metric pools on Robinhood Chain have the most TVL?', ['markets'], ['metric_pools']),
   c('metric-quote', 'What is the bid, ask and spread for TSLA on Metric, and what would a $25k buy cost?', ['markets'], ['metric_quote']),
+  // The wallet-aware study has its own operator-configured data, not the Pinechart recording catalog.
+  // On 2026-11-14 the chat tried the catalog and failed on a made-up filename before reaching the replay.
+  c('wallet-maker', 'Run the wallet-aware HIP-4 maker replay on the configured recording with split 1791655200000, data and order latency 1000 ms, signal TTL 30000 ms, and fees 10 bps.', ['hip4'], ['research_hip4_wallet_maker'], { forbidden_tools: ['list_pinechart_maker_recordings', 'inspect_pinechart_maker_recording', 'replay_pinechart_maker'] }),
+  c('pine-maker-catalog', 'List the available Pinechart maker recordings so I can choose one to inspect.', ['hip4'], ['list_pinechart_maker_recordings'], { forbidden_tools: ['research_hip4_wallet_maker'] }),
+  c('wallet-concept-only', 'Explain in general what a wallet-aware maker replay is; do not run a replay or inspect recordings.', [], [], { expect_no_tool: true, forbidden_tools: ['research_hip4_wallet_maker', 'list_pinechart_maker_recordings', 'inspect_pinechart_maker_recording', 'replay_pinechart_maker'] }),
+  // The catalog was previously unavailable to the agent; ordinary chart requests should still start by reading data.
+  c('visual-catalog', 'Look up the renderer catalog: what visual formats are available and which fields does a candle chart require?', ['present'], ['ui_catalog'], { forbidden_tools: ['visualize_data'] }),
+  c('chart-without-catalog', 'Chart the BTC price over the last 30 days using actual price data.', ['series', 'markets'], ['get_series', 'get_hyperliquid_candles'], { forbidden_tools: ['ui_catalog'] }),
   c('chain-sopr', 'What is short-term holder SOPR doing on Bitcoin this month?', ['onchain'], ['bitcoin_chain_metric']),
   c('chain-mvrvz', "Where is Bitcoin's MVRV Z-score now compared with its history?", ['onchain'], ['bitcoin_chain_metric']),
   c('chain-hodl', 'How has the 1y to 2y HODL wave changed over the past year?', ['onchain'], ['bitcoin_chain_metric']),
@@ -126,7 +135,7 @@ export const ROUTING_CASES = Object.freeze([
 export const PEAK_CONTEXT_BUDGET_CHARS = 60_000;
 
 export async function routeOnce({ question, tools, modelCall, signal, policy }) {
-  let captured = null, peak = 0;
+  let captured = null, capturedBatch = [], answered = false, peak = 0;
   const loaded = new Set(), calls = [], usage = [];
   const stubbed = tools.map(t => ({ ...t, handler: args => { calls.push({ name: t.name, args }); return { kind: 'routing_stub', note: 'Routing eval: no data was read.' }; } }));
   const wrapped = async (input, options) => {
@@ -134,8 +143,9 @@ export async function routeOnce({ question, tools, modelCall, signal, policy }) 
     // Peak live context: everything the model is sent on one call (messages and tool schemas), in characters.
     peak = Math.max(peak, JSON.stringify(input.messages ?? []).length + JSON.stringify(input.tools ?? []).length);
     const reply = await modelCall(input, { ...options, onUsage: u => { usage.push(u); options?.onUsage?.(u); } });
-    const data = (reply.tool_calls || []).map(x => x.function?.name ?? x.name).find(n => n && n !== 'load_tools' && !CORE_TOOLS.includes(n));
-    if (data) captured = data;
+    const data = (reply.tool_calls || []).map(x => x.function?.name ?? x.name).filter(n => n && n !== 'load_tools' && !CORE_TOOLS.includes(n));
+    if (data.length) { capturedBatch = data; captured = data[0]; }
+    if (!data.length && typeof reply.content === 'string' && reply.content.trim()) answered = true;
     for (const x of reply.tool_calls || []) if ((x.function?.name ?? x.name) === 'load_tools') { const a = x.function?.arguments ?? x.arguments; for (const g of (typeof a === 'string' ? JSON.parse(a) : a)?.groups || []) loaded.add(g); }
     return reply;
   };
@@ -144,23 +154,26 @@ export async function routeOnce({ question, tools, modelCall, signal, policy }) 
   for (const e of events) if (e.type === 'route') for (const g of e.groups || []) loaded.add(g);
   // Provider-reported tokens over the case's calls (null when the provider reported none): the cost side of tokens per correct answer.
   const sum = k => (usage.some(u => Number.isFinite(u[k])) ? usage.reduce((a, u) => a + (Number.isFinite(u[k]) ? u[k] : 0), 0) : null);
-  return { tool: captured, groups: [...loaded], answered_without_tool: !captured, peak_context_chars: peak, tokens: { calls: usage.length, input: sum('input_tokens'), cached: sum('cached_input_tokens'), cache_write: sum('cache_write_input_tokens'), output: sum('output_tokens') }, error: events.find(e => e.type === 'error')?.text ?? null };
+  const error = events.find(e => e.type === 'error')?.text ?? null;
+  return { tool: captured, chosen_tools: capturedBatch, groups: [...loaded], answered_without_tool: !captured && answered && !error, peak_context_chars: peak, tokens: { calls: usage.length, input: sum('input_tokens'), cached: sum('cached_input_tokens'), cache_write: sum('cache_write_input_tokens'), output: sum('output_tokens') }, error };
 }
 
 /** Score routing results: group and tool accuracy, and the confusion pairs behind the misses. */
 export function scoreRouting(cases, results) {
   const rows = cases.map((k, i) => {
     const r = results[i] || {}, groupOk = !k.groups.length ? !(r.groups || []).length : (r.groups || []).some(g => k.groups.includes(g)) || (r.tool ? k.groups.includes(groupOf(r.tool)) : false); // no groups expected (a core tool): none should load
-    return { id: k.id, question: k.question, expected_tools: k.tools, expected_groups: k.groups, chosen_tool: r.tool ?? null, loaded_groups: r.groups ?? [], group_ok: groupOk, tool_ok: k.tools.includes(r.tool), peak_context_chars: r.peak_context_chars ?? null, tokens: r.tokens ?? null, error: r.error ?? null };
+    const chosenTools = r.chosen_tools ?? (r.tool ? [r.tool] : []), forbidden = k.forbidden_tools ?? [], forbiddenCalled = chosenTools.filter(t => forbidden.includes(t));
+    const choiceOk = k.expect_no_tool ? chosenTools.length === 0 && r.answered_without_tool === true && !r.error : k.tools.includes(r.tool);
+    return { id: k.id, question: k.question, expected_tools: k.tools, expected_groups: k.groups, expect_no_tool: !!k.expect_no_tool, forbidden_tools: forbidden, chosen_tool: r.tool ?? null, chosen_tools: chosenTools, forbidden_called: forbiddenCalled, forbidden_ok: forbiddenCalled.length === 0, loaded_groups: r.groups ?? [], group_ok: groupOk, tool_ok: choiceOk && forbiddenCalled.length === 0, peak_context_chars: r.peak_context_chars ?? null, tokens: r.tokens ?? null, error: r.error ?? null };
   });
   const confusion = new Map();
-  for (const r of rows.filter(r => !r.tool_ok)) { const key = `${r.expected_tools[0]} → ${r.chosen_tool ?? '(no tool)'}`; confusion.set(key, [...(confusion.get(key) || []), r.id]); }
+  for (const r of rows.filter(r => !r.tool_ok)) { const key = `${r.expected_tools[0] ?? '(no tool)'} → ${r.forbidden_called[0] ?? r.chosen_tool ?? '(no tool)'}`; confusion.set(key, [...(confusion.get(key) || []), r.id]); }
   const n = rows.length || 1, peaks = rows.map(r => r.peak_context_chars).filter(Number.isFinite).sort((a, b) => a - b), q = f => (peaks.length ? peaks[Math.min(peaks.length - 1, Math.floor(f * peaks.length))] : null);
   // Tokens: totals over every case, and input tokens per correctly routed case (the eval's tokens per correct answer).
   const total = k => (rows.some(r => Number.isFinite(r.tokens?.[k])) ? rows.reduce((t, r) => t + (Number.isFinite(r.tokens?.[k]) ? r.tokens[k] : 0), 0) : null), correct = rows.filter(r => r.tool_ok).length;
   const tokens = { input: total('input'), cached: total('cached'), cache_write: total('cache_write'), output: total('output'), input_per_correct_tool: total('input') != null && correct ? Math.round(total('input') / correct) : null };
   return { cases: rows.length, tokens, peak_context_chars: { p50: q(0.5), p95: q(0.95), max: peaks.at(-1) ?? null, budget: PEAK_CONTEXT_BUDGET_CHARS, over_budget: rows.filter(r => r.peak_context_chars > PEAK_CONTEXT_BUDGET_CHARS).map(r => r.id) }, group_accuracy: Math.round(rows.filter(r => r.group_ok).length / n * 1000) / 1000, tool_accuracy: Math.round(rows.filter(r => r.tool_ok).length / n * 1000) / 1000,
-    confusion_pairs: [...confusion.entries()].map(([pair, ids]) => ({ pair, count: ids.length, cases: ids })).sort((a, b) => b.count - a.count), rows };
+    forbidden_tool_violations: rows.filter(r => !r.forbidden_ok).map(r => ({ id: r.id, tools: r.forbidden_called })), confusion_pairs: [...confusion.entries()].map(([pair, ids]) => ({ pair, count: ids.length, cases: ids })).sort((a, b) => b.count - a.count), rows };
 }
 
 export async function runRoutingEval({ cases = ROUTING_CASES, tools, modelCall, concurrency = 2, onCase = () => {} }) {

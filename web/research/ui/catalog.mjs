@@ -39,7 +39,7 @@ export function showRenderer(kind) {
     const near = c.renderers.map(r => r.kind).filter(k => words(kind).some(w => k.includes(w) || w.includes(k))).slice(0, 8);
     throw new Error(`No renderer for kind ${JSON.stringify(kind)}.${near.length ? ` Close: ${near.join(', ')}.` : ''} List kinds with list (CLI) or ui_catalog without arguments.`);
   }
-  return { kind: 'renderer_catalog', schema: c.schema, entry, fields_note: c.fields_note, token_roles: c.token_roles };
+  return { kind: 'renderer_catalog', schema: c.schema, entry, example_notice: 'Examples illustrate format only; they are not market evidence.', fields_note: c.fields_note, token_roles: c.token_roles };
 }
 
 /** The read-only research tool. Without arguments: kind names by family. With family or query: kinds and purposes.
@@ -47,7 +47,7 @@ export function showRenderer(kind) {
 export function createUiCatalogTool() {
   return {
     name: 'ui_catalog',
-    description: 'Look up how the research chat draws a payload kind before composing a card, visual or dashboard: its purpose, the payload fields it reads (required and optional), one example payload and its --vt-* theme tokens. Without arguments it lists the kinds; pass family or query to see purposes, or kind for one renderer. Returns no market data.',
+    description: 'Look up available client visual formats, or one format’s fields and example. Examples illustrate format, not market evidence. Pass query or family to list formats, or kind for details.',
     inputSchema: {
       type: 'object',
       properties: {

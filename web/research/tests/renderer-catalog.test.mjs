@@ -85,10 +85,10 @@ test('the CLI runs as a program', () => {
   assert.ok(shown.entry.fields.required.includes('grid.columns'));
 });
 
-test('the ui_catalog tool returns the same data as the CLI but is not a model tool', () => {
+test('the ui_catalog tool returns the same data as the CLI and is available on demand', () => {
   const tool = createUiCatalogTool();
   assert.equal(tool.annotations.readOnlyHint, true);
-  assert.equal(groupOf('ui_catalog'), null, 'the model decides the cut; the renderer picks the kind, so no catalog tool rides in a group');
+  assert.equal(groupOf('ui_catalog'), 'present', 'the catalog is discovered by loading the visuals group');
   const names = tool.handler({});
   assert.deepEqual([...names.kinds.card, ...names.kinds.visual].sort(), [...byKind.keys()].sort());
   assert.deepEqual(tool.handler({ kind: 'kalshi' }), showRenderer('kalshi'));

@@ -1,0 +1,1070 @@
+{
+  "version": 1,
+  "scope": "standalone research MCP tools/list; excludes workspace-only and per-turn tools",
+  "encoding": "UTF-8 JSON",
+  "tool_count": 212,
+  "bytes": 153429,
+  "sha256": "367e733caf072e6b65931bd81553be826bdd26a83fdc68fe8dc5e6587fc9e3ec",
+  "tools": [
+    {
+      "name": "research_hip4_wallet_maker",
+      "bytes": 1013,
+      "sha256": "fdaeadbb70c3bc65895f7f226f74e6ae2853f6bd37f9c808d7cadf28736486e3"
+    },
+    {
+      "name": "list_pinechart_maker_recordings",
+      "bytes": 400,
+      "sha256": "d9dbb9be7657e538dafcc246df8c67712eee715bad9e94453cbc6406e588f385"
+    },
+    {
+      "name": "inspect_pinechart_maker_recording",
+      "bytes": 443,
+      "sha256": "b36c74d9201e933f544cfdd8253155fd242de382277d93e8aceb62dff4a20aab"
+    },
+    {
+      "name": "replay_pinechart_maker",
+      "bytes": 828,
+      "sha256": "c28268c8a20b00e3c00fe12920572ca468b9cf966eada4962973f6df2603d1b1"
+    },
+    {
+      "name": "save_pinechart_maker_experiment",
+      "bytes": 799,
+      "sha256": "a5b393142e95735192cf07a2913d6c4cc907fa7c60ddc5d2f90320eefffc5566"
+    },
+    {
+      "name": "list_pinechart_maker_experiments",
+      "bytes": 301,
+      "sha256": "462d78c53c9f5aa52a64ab08ebf10b7a0d29656613d0fedb22fd0cca14649b4a"
+    },
+    {
+      "name": "get_pinechart_maker_experiment",
+      "bytes": 378,
+      "sha256": "76cf0f3adceac937179aa97fae0e6a4bbb49de6eb1135433520b8bdcc27c2a19"
+    },
+    {
+      "name": "replay_pinechart_maker_experiment",
+      "bytes": 475,
+      "sha256": "1fa5d2ee78273df0aa0c9928fd6fcae311d791b3bc805d8d562f82c78941dbbf"
+    },
+    {
+      "name": "compare_pinechart_maker_experiments",
+      "bytes": 585,
+      "sha256": "7ae38454ac69baa6b438e436861e672b32170ff1c512a2ff0d5b1d2ca7c34aef"
+    },
+    {
+      "name": "get_pinechart_shadow_book",
+      "bytes": 413,
+      "sha256": "2218d5d2e83bcc089a765c6baef216b943502968e13d86f12eddf94cc74e3cde"
+    },
+    {
+      "name": "research_pinechart_shadow_history",
+      "bytes": 1892,
+      "sha256": "7a07d0d47ebf8d9cc81c67867f63635190764748bc983bb00c82d1144055c42e"
+    },
+    {
+      "name": "research_pinechart_shadow",
+      "bytes": 1545,
+      "sha256": "51bcb0faeb2409afd1fe30de7b2b8a104aee51ede0cf634eb9768af5b026a8e0"
+    },
+    {
+      "name": "open_research_workspace",
+      "bytes": 479,
+      "sha256": "c28f1efb837e01489f8450182649cf6658f4b57fbede6f1471b1c697d1f82dbe"
+    },
+    {
+      "name": "run_research_comparison",
+      "bytes": 1475,
+      "sha256": "b1c908efb292e27c66da5930e4bf1597340e9860468139d07313ace6d424289e"
+    },
+    {
+      "name": "discover_polymarket_watch",
+      "bytes": 623,
+      "sha256": "4774e48e4741c20e51c5c3f49c01653d0f62db99fd631ad7adda2dbd065c6249"
+    },
+    {
+      "name": "research_polymarket_watch",
+      "bytes": 1717,
+      "sha256": "523ba03110328f8bdc02652f12438acde214b3e2dfdf2518b436948e64481362"
+    },
+    {
+      "name": "research_polymarket_history",
+      "bytes": 2124,
+      "sha256": "e4b1f006a2ec2835e6d156ff9882f863891f52d6153deb50e17d28ec6ca54c25"
+    },
+    {
+      "name": "save_forest_experiment",
+      "bytes": 864,
+      "sha256": "0906abc19fcdbc50887100a6aa8f2077f8d76a274d0da5e976b738f25aef2eee"
+    },
+    {
+      "name": "save_label_experiment",
+      "bytes": 838,
+      "sha256": "38f53ffde983445aff857c34fb9730e04aa2c14e18b2b78f57ebc30700d257f2"
+    },
+    {
+      "name": "list_label_experiments",
+      "bytes": 278,
+      "sha256": "2e784a1ff71e4c3fb1bff8ced295924046b571da37a5a593943e93d9f46d722c"
+    },
+    {
+      "name": "get_label_experiment",
+      "bytes": 333,
+      "sha256": "32875ceac67b1f57f28de59e5959aa8f456695d6fcfab46c2b8c9493918eca40"
+    },
+    {
+      "name": "replay_label_experiment",
+      "bytes": 411,
+      "sha256": "3ff4b84342c5a86f518063639dcb1ec0943041c4ed41e37fb5d67c58c8eeb797"
+    },
+    {
+      "name": "save_label_forest",
+      "bytes": 980,
+      "sha256": "faa37e5f8c1cb0011fd7b89e26017bd907ea3f540f282a6c03e39ca295849859"
+    },
+    {
+      "name": "save_relationship_experiment",
+      "bytes": 981,
+      "sha256": "1a736c1a41d6c2cbb57f70b9533a5478b48f32d88aa24d0570863b6d1baea047"
+    },
+    {
+      "name": "save_lookback_experiment",
+      "bytes": 969,
+      "sha256": "36cc1194111a3c746a2d88bfd953047105f8362cd325135faa12905e313f1aeb"
+    },
+    {
+      "name": "list_lookback_experiments",
+      "bytes": 284,
+      "sha256": "2bb978f28c77521e792b3dd588837ee18b762b6e37661861d67bab7d1ee579ad"
+    },
+    {
+      "name": "get_lookback_experiment",
+      "bytes": 335,
+      "sha256": "4ac9ac9191ddc6d2466801ee95cb767d94afb505332f098ab032e58ead830a13"
+    },
+    {
+      "name": "replay_lookback_experiment",
+      "bytes": 367,
+      "sha256": "07c341b02876193827630fc784aec156204cd3b255b12bce1beadca4847ffd3e"
+    },
+    {
+      "name": "save_lookback_experiment_rule",
+      "bytes": 659,
+      "sha256": "194d7da15690b8b0277413a705a2099cefe4a44e3c268bae376b18a56f6b7e86"
+    },
+    {
+      "name": "list_relationship_experiments",
+      "bytes": 292,
+      "sha256": "d500b6439eedd55fd202bff792e4ca72966bd23faa0be334715a695a399a286c"
+    },
+    {
+      "name": "get_relationship_experiment",
+      "bytes": 347,
+      "sha256": "0037f2586d7f90d3572a946338c4001a28d46c5d1e8b323459a0d501c262ed91"
+    },
+    {
+      "name": "list_relationship_observations",
+      "bytes": 632,
+      "sha256": "4e10df2c1091d3756d91135d23d20f857a5848d0de47bec70f827b391ca3a30f"
+    },
+    {
+      "name": "inspect_relationship_observation",
+      "bytes": 605,
+      "sha256": "d51d8c033014d25ce1f37efce79ffcdaa33b055d55cd314bc9cbaa1082a5b8af"
+    },
+    {
+      "name": "replay_relationship_experiment",
+      "bytes": 369,
+      "sha256": "0d259ad9c79bc0803012b3dbeb796e7d84b00f5fdef042646516241bcdf177ea"
+    },
+    {
+      "name": "list_forest_experiments",
+      "bytes": 293,
+      "sha256": "0b03bf54c440934df4dae385f2e98f0b170695b70fa414291319faae297b431f"
+    },
+    {
+      "name": "save_threshold_experiment",
+      "bytes": 1007,
+      "sha256": "b2c9fe50367eb024665f64969cd926f7c764e710dcdc8cbe880687f5fd5a23cf"
+    },
+    {
+      "name": "list_threshold_experiments",
+      "bytes": 297,
+      "sha256": "e1c163aa23214271b21caccc5061fa8bdb91b9606747504a89fee51c700954ba"
+    },
+    {
+      "name": "get_threshold_experiment",
+      "bytes": 362,
+      "sha256": "0928126fb6bf4933c6833c5afb80920dbf43578611448db7957dfab5c23ba623"
+    },
+    {
+      "name": "compare_threshold_experiment",
+      "bytes": 590,
+      "sha256": "4220aa8106c0530e9472e0524189d656489af201ec6090a183a36904ffe27457"
+    },
+    {
+      "name": "replay_crypto_threshold_portfolio",
+      "bytes": 823,
+      "sha256": "01dc8dbbf6b05573aa62dfb68da22969fbcc27cc00e273709c1d1f0d2224acac"
+    },
+    {
+      "name": "analyze_crypto_portfolio_risk",
+      "bytes": 699,
+      "sha256": "e2c305dc60e610880f8a293bbc4bf808740e7291df749a80b7efe30d3e45ae12"
+    },
+    {
+      "name": "compare_crypto_portfolio_costs",
+      "bytes": 787,
+      "sha256": "c25b4507a8999188fdf8e8b14002d34b8a6461f12f0eab3e6d39b8aaa4d0e9b5"
+    },
+    {
+      "name": "audit_threshold_search",
+      "bytes": 547,
+      "sha256": "b97e8d6b40ea1cd47e7e3e98a3c36a343e2758930eff5f75635da0f6db877f4b"
+    },
+    {
+      "name": "inspect_threshold_trial",
+      "bytes": 553,
+      "sha256": "a005f6ead2916df6bf347ed5bc77bc6a208bdf0d3fb66ee8892c00c81e5c00d7"
+    },
+    {
+      "name": "get_threshold_fold_evidence",
+      "bytes": 488,
+      "sha256": "5e9eb8859c4f9f8caa58d06ef4ee077143953dc25dfadc3b83f73d7494157dad"
+    },
+    {
+      "name": "list_threshold_fold_observations",
+      "bytes": 681,
+      "sha256": "23795a2e3c27c388ddc989d93c215761b31dddbfec36d685a50a9d2ce09fb23c"
+    },
+    {
+      "name": "inspect_threshold_observation",
+      "bytes": 518,
+      "sha256": "c35973356b59bc2f9359197b1e4c1a24691d60e0406438b2ca05e7227d26302a"
+    },
+    {
+      "name": "replay_threshold_experiment",
+      "bytes": 374,
+      "sha256": "49dbe3fecf7e84e671af16adceaf01a1d9c8a49c08af2f4e58d3c63be02e7d95"
+    },
+    {
+      "name": "save_threshold_experiment_rule",
+      "bytes": 647,
+      "sha256": "5ac5dc1bafaf4e7cc3064e6355b39110d38385c23470f305e7cdf7f28f2a083a"
+    },
+    {
+      "name": "review_polymarket_rules",
+      "bytes": 413,
+      "sha256": "aeeb4e26e36b5960713d1539fe9e48dc5498597b43779f7da2c5349aec5842af"
+    },
+    {
+      "name": "save_polymarket_forest_rule",
+      "bytes": 634,
+      "sha256": "28ab8e06117b4473c612371ffab99c06def1416b2197515001c37df22df429ad"
+    },
+    {
+      "name": "save_shadow_forest_rule",
+      "bytes": 676,
+      "sha256": "a66dce421a97671903c10d47671e17464961a4f9d198722618a0651568947b15"
+    },
+    {
+      "name": "review_shadow_rules",
+      "bytes": 410,
+      "sha256": "b621dd4ae017f4e3d90afbd6bb2d0552c1a08a3fef33cdde1826e1442baece6b"
+    },
+    {
+      "name": "get_forest_heuristics",
+      "bytes": 658,
+      "sha256": "9ca71634ea7729e7e6a2f8aba51fbce4a91941e0b3f3de74932d1f9e45bc2f2d"
+    },
+    {
+      "name": "score_forest_path",
+      "bytes": 585,
+      "sha256": "41aad0747a2e7ad2a8c6d7b15b62ffe5030a13daa4bc54987884eb8ad048395c"
+    },
+    {
+      "name": "compare_forest_experiments",
+      "bytes": 605,
+      "sha256": "81ba86a7ba69fe4d9be70d8cb031137bb3144a823ee2bb169d2739264847e0f7"
+    },
+    {
+      "name": "derive_forest_experiment",
+      "bytes": 677,
+      "sha256": "61561532cf61875092fb55f9174a42eab1cd874ab46fa31ed0f18a38ae6c3c58"
+    },
+    {
+      "name": "get_forest_experiment",
+      "bytes": 356,
+      "sha256": "c2171fac27fc40bf772c95cc2f82c953a03a2c4aebf3446630dea23c44a7722a"
+    },
+    {
+      "name": "replay_forest_experiment",
+      "bytes": 416,
+      "sha256": "98d2a484037f5d0371e5b03bed288b470e83d6d47f09a08eb9011c5c4c60db61"
+    },
+    {
+      "name": "list_research_comparisons",
+      "bytes": 311,
+      "sha256": "5566722f4e32709e08c7bbe9587068e395a3de21e0da549824c70ad8c09d6622"
+    },
+    {
+      "name": "get_research_comparison",
+      "bytes": 398,
+      "sha256": "da285ee1dbc6a5a3145f3d96d935a6e15c777e191f23b5a4329a5fef413b87dd"
+    },
+    {
+      "name": "inspect_comparison_observations",
+      "bytes": 943,
+      "sha256": "0e1dd1f2c71432f52c43117973392547e39fe855ac1f266975d738bdab794668"
+    },
+    {
+      "name": "replay_research_comparison",
+      "bytes": 482,
+      "sha256": "8f1c11537353351867b9746767f88617b0353d61e4f881a5e7d20ea991f5c8a6"
+    },
+    {
+      "name": "create_research_hypothesis",
+      "bytes": 485,
+      "sha256": "e105c0ac7ea2475e56d1c0c542a90db034787df0fcdaf1d4c9d2f7ff8b219ba6"
+    },
+    {
+      "name": "list_research_hypotheses",
+      "bytes": 278,
+      "sha256": "afb7a52a63eea041e97d7c7d41bfb7cddd4c2a09b36f55434dfff017ccf01f96"
+    },
+    {
+      "name": "get_research_hypothesis",
+      "bytes": 399,
+      "sha256": "157b131af4431770f8747b211dffea90ed74f2989225b37078487b795d178ee2"
+    },
+    {
+      "name": "link_research_evidence",
+      "bytes": 531,
+      "sha256": "61443450cf5ccc622d9a01148116ca81ee87b62209173887df0a28921688d7be"
+    },
+    {
+      "name": "alphalab_reference_capabilities",
+      "bytes": 398,
+      "sha256": "2d112b3ba4ee088df07f9752461b362b83f3e2e192ce50b389558d9e1e3600a4"
+    },
+    {
+      "name": "alphalab_reference_metrics",
+      "bytes": 623,
+      "sha256": "5325443ff0edf0c59c0aaac5e134a917743f8cfcb37c83bc13c8d69bebdbe664"
+    },
+    {
+      "name": "alphalab_reference_catalog",
+      "bytes": 545,
+      "sha256": "31e594ad125da2e954a2d9f9b0134b8c56d67fc33ee4d9e0d1503a180743d3b1"
+    },
+    {
+      "name": "start_polymarket_watch",
+      "bytes": 698,
+      "sha256": "cfa601aba6a76bc729fd1b096b7e92bb49474471991e6e287a4c36aac60148cf"
+    },
+    {
+      "name": "list_polymarket_watches",
+      "bytes": 403,
+      "sha256": "f7f2176bb7d62f3a26055e7db19e518bb1354a820c59c3d4b60bb370dfaa033f"
+    },
+    {
+      "name": "list_polymarket_watch_samples",
+      "bytes": 506,
+      "sha256": "c6a3954e16d65e63e5ef48a20aca076654cf7108de35003f8533a570505a1182"
+    },
+    {
+      "name": "review_polymarket_watch",
+      "bytes": 601,
+      "sha256": "e7aeab3eb758c0c8e0a1f378d2807e2f1206979e07b573706ff2e28aea79e75b"
+    },
+    {
+      "name": "list_polymarket_watch_outcomes",
+      "bytes": 863,
+      "sha256": "ccea8457ec19a55954eb19d40074e7949d6d14e1a518939723531ea49269dfba"
+    },
+    {
+      "name": "retire_polymarket_watch",
+      "bytes": 378,
+      "sha256": "b6e51ae609de4a2cc8428a055b1d4538355bcca9d8313b909907b518ac94509f"
+    },
+    {
+      "name": "get_polymarket_book",
+      "bytes": 433,
+      "sha256": "9c630b00a0a6dc0820b6487106b4c440fe1c814459e638cb2d7af0be3a7779c1"
+    },
+    {
+      "name": "search_polymarket",
+      "bytes": 632,
+      "sha256": "fbe58adaf68d5f2d2e44472fa2337baf838ee3ea2d8822483c1bd1250c6f83f0"
+    },
+    {
+      "name": "save_polymarket_threshold_study",
+      "bytes": 983,
+      "sha256": "33ff3d114c3e74ffdca87d808db087d4de965d321f2719a52e4e3ebfc0e0890c"
+    },
+    {
+      "name": "replay_polymarket_threshold_study",
+      "bytes": 465,
+      "sha256": "a7cd81676960d33ac6395fcedf9998b9a36a5e133614bb1e6030d17c0f5cd0b3"
+    },
+    {
+      "name": "resweep_polymarket_study",
+      "bytes": 728,
+      "sha256": "317ea19b93ec9adfe0723f0560b5dafa39f279dd1b6a4df7f5bc13851c8208db"
+    },
+    {
+      "name": "save_polymarket_threshold_sweep",
+      "bytes": 1037,
+      "sha256": "513b92cce793c4cbb6377ba803b692fbeec287c54237aa6851de2f84345101cb"
+    },
+    {
+      "name": "sweep_polymarket_thresholds",
+      "bytes": 1039,
+      "sha256": "3207df5fdb5f357737fd8971f7bacaee73988ddba9996ae47015e05d67db4eef"
+    },
+    {
+      "name": "study_polymarket_threshold",
+      "bytes": 827,
+      "sha256": "26d39c39fa134fc2ab207fd9ef45c59a995b696c935a18193971daae3b3a2b78"
+    },
+    {
+      "name": "get_polymarket_price_history",
+      "bytes": 514,
+      "sha256": "941a6b2cc06d7425d78add1e8522ea85d55ff04bcb20475d03fb53a6bf2da722"
+    },
+    {
+      "name": "get_macro_board",
+      "bytes": 309,
+      "sha256": "88232d518c5395372a3e500eaae6fe36cee8abac89b0fd99fbacfd70ec9d0e2d"
+    },
+    {
+      "name": "toraniko_snapshot",
+      "bytes": 877,
+      "sha256": "32abe2ab758f7b94720f22044bb501cbd932eb93d407012a339e2b8cfad66ce8"
+    },
+    {
+      "name": "toraniko_factor_history",
+      "bytes": 831,
+      "sha256": "2f69bdf82e3616a9bbdc2f2ce9163369aed7bbf289068c9605de9090bc2a1f01"
+    },
+    {
+      "name": "toraniko_replay",
+      "bytes": 669,
+      "sha256": "4977bb57a75655ac18e26f81042e4381938308c884df626b25d257c7f11fcae8"
+    },
+    {
+      "name": "toraniko_stock_history_candidate",
+      "bytes": 701,
+      "sha256": "664e090858dbafe4a9a98dd9fb9711bc41353807b7149081ae430831ec122fe3"
+    },
+    {
+      "name": "toraniko_archived_price_vintages",
+      "bytes": 933,
+      "sha256": "275f4abf3bff76399118e130d723d8406068031e4f022c8e38d0eab6d8986bd2"
+    },
+    {
+      "name": "options_payoff",
+      "bytes": 2745,
+      "sha256": "53818736a0858c74ac1eef850d3a3fd94b98dcbbb496782e4dc950db1e12ff78"
+    },
+    {
+      "name": "option_chain",
+      "bytes": 1074,
+      "sha256": "899c91d9680534aea0165866aa7f3b4fde54ce91473796a13a2e58368144404c"
+    },
+    {
+      "name": "vol_skew",
+      "bytes": 637,
+      "sha256": "84b389f818920b7d760f23b6452d4f93e3fcbab5b6296aa79589adb2aaf730cf"
+    },
+    {
+      "name": "volatility_explorer",
+      "bytes": 1606,
+      "sha256": "0ebc18bfad86f4918fb18532c39d573e47faa7217dfdca421442bd4716c6a182"
+    },
+    {
+      "name": "vol_term_structure",
+      "bytes": 602,
+      "sha256": "483c05d70698503ffbb467a04d3ba70d6508ce050228fa531949cc4222a4a937"
+    },
+    {
+      "name": "futures_basis",
+      "bytes": 468,
+      "sha256": "84df1fce313a90a20a3f343b70c0802ec6a1a1776162a3d6955cce8f7ec19dfc"
+    },
+    {
+      "name": "options_open_interest",
+      "bytes": 821,
+      "sha256": "66957edea01465222876a90625aaae204d01ab46eed3973f980dd9625eab78ed"
+    },
+    {
+      "name": "options_block_trades",
+      "bytes": 696,
+      "sha256": "6970e38ebaca612c08052f37668472451cdd6e827647c4809e08586e086fc86d"
+    },
+    {
+      "name": "dvol_history",
+      "bytes": 456,
+      "sha256": "d5c906629d9cfb16f5f990ba8bb9e501f196ddc1a851459a593056fc92dee536"
+    },
+    {
+      "name": "thalex_funding",
+      "bytes": 480,
+      "sha256": "b158b603b2277271291b9fc518b7d8b5510fce2b8d5bb35a35791cd463d48817"
+    },
+    {
+      "name": "open_thalex_app",
+      "bytes": 1137,
+      "sha256": "03b666b68b3377858bf3f4dff378e0e511577d1ca54e33569f51a8e6a3bb8c6f"
+    },
+    {
+      "name": "thalex_historical_pnl",
+      "bytes": 1000,
+      "sha256": "8091eab084df7a2457cfc0f66418ebfa630f0ad51d2d82e1d77cb21b9e41e834"
+    },
+    {
+      "name": "thalex_delta_hedge_replay",
+      "bytes": 1497,
+      "sha256": "eb417d9b8fe273eaa4ce1448512cd28ed676b7d02825d22b1397e7fcb776982f"
+    },
+    {
+      "name": "thalex_subjective_valuation",
+      "bytes": 734,
+      "sha256": "d2e7efb0808d39055d25ea7935197a8e05bb768a4bba3c66af0225e848720d1e"
+    },
+    {
+      "name": "thalex_option_risk_grid",
+      "bytes": 745,
+      "sha256": "56aa5fe9797124d121d545c4ea16e61afff9e944d3c9de48ed907e778920a3ed"
+    },
+    {
+      "name": "thalex_strategy_simulation",
+      "bytes": 1285,
+      "sha256": "99a388d7237d16d9286c7cad8a75b65fa83b035506a23e7a8f4235d87e3c19ee"
+    },
+    {
+      "name": "thalex_rolling_backtest",
+      "bytes": 1325,
+      "sha256": "d682385a2e8adbec5003560afc7856e2e1d079a5aca17deb1847061777c97701"
+    },
+    {
+      "name": "thalex_delta_follower_replay",
+      "bytes": 1277,
+      "sha256": "6294a37c5a946adc480761f47599c7db5c75baf758d4acb478be65f48502f9ee"
+    },
+    {
+      "name": "thalex_option_pnl_attribution",
+      "bytes": 777,
+      "sha256": "8b47016d4b1b53a1d1bbf5085099f4434a96212feb7c31165fa7b7d1c380d6c6"
+    },
+    {
+      "name": "thalex_combo_pnl_attribution",
+      "bytes": 795,
+      "sha256": "559eb6bb62851dbc83e4ae138136daac33dc89679821cefa77eb65f4865f6b7f"
+    },
+    {
+      "name": "thalex_option_grid",
+      "bytes": 585,
+      "sha256": "f1c3b07d2573e13b5198caf68f8081cd4c698edf337c0f4a80f2313924ed761b"
+    },
+    {
+      "name": "thalex_stop_comparison",
+      "bytes": 1239,
+      "sha256": "2b9fc5642ecc7c62abed49e2ec60ec6b8ede35a5dd93410dc0d77270062aa522"
+    },
+    {
+      "name": "thalex_carry_history",
+      "bytes": 639,
+      "sha256": "3fb57f772459be2531daa6f51370e754e87facae4f4a66b2e61c4f8aca070b6f"
+    },
+    {
+      "name": "thalex_volatility_history",
+      "bytes": 837,
+      "sha256": "41ca9f240252442c069770f016bd3ce12c59cdc908d9de1c2a25eed15e81aaf8"
+    },
+    {
+      "name": "thalex_combo_greeks",
+      "bytes": 832,
+      "sha256": "27a4fe243629c1898ffbc4fe0c8ceee3ae00d302fbfeffd466dc17734c0e54ea"
+    },
+    {
+      "name": "thalex_option_delta_follower",
+      "bytes": 1066,
+      "sha256": "181996c0cb366f57bbb2012ff395deeacf3e0705d55847cb5dcb1c749531880e"
+    },
+    {
+      "name": "thalex_auto_rolling_backtest",
+      "bytes": 1590,
+      "sha256": "f14988b80ecef7fb7e1c27980f33d5d8a7889c7c605456f087647adf4979dbf5"
+    },
+    {
+      "name": "thalex_subjective_vrp",
+      "bytes": 716,
+      "sha256": "8a46bdd6152e8a822d592b8f33b8ea6a74b9286bc6f9681d8acf7466564da054"
+    },
+    {
+      "name": "thalex_backtest_parameter_sweep",
+      "bytes": 2235,
+      "sha256": "83ad9a628e69ebd08242be7dd32b130dda014bdd2081053067da018cd111c879"
+    },
+    {
+      "name": "thalex_carry_heatmap",
+      "bytes": 938,
+      "sha256": "2e48c31988a4657e2bbbd37835f8b4013d33705cdeb5588381b1cc45897b5a39"
+    },
+    {
+      "name": "option_chain_exposure",
+      "bytes": 1146,
+      "sha256": "eb79a08738d61dc58ebf54a4b4c88472602856e19ba4f7dd5c89fcd3d7a33cd8"
+    },
+    {
+      "name": "kraken_spot_volatility",
+      "bytes": 673,
+      "sha256": "fa4b4e98017a21f4b5dca19f47c06fc690d5bb4563f260a1b42f9cb29add329d"
+    },
+    {
+      "name": "coinbase_realized_jump_variation",
+      "bytes": 586,
+      "sha256": "12d11188ec142223d3a855161b9ac5765e2fe36afb6ccb4bb912304365c3bb92"
+    },
+    {
+      "name": "coinbase_spot_volatility",
+      "bytes": 559,
+      "sha256": "3892ddab39eadd320a0e40f58ac348810cd11e89fcc5138356797deda0377e91"
+    },
+    {
+      "name": "options_historical_metrics",
+      "bytes": 1329,
+      "sha256": "fe167a06177d1db927cba981ec4c4f0b18133476cdd7e2a8f1f6064e7f48a6ef"
+    },
+    {
+      "name": "greeks_live_rfq",
+      "bytes": 597,
+      "sha256": "3dab7425c41720891e9d01a4ede0f9e5ce9908abbc44e50a377a711002dc5013"
+    },
+    {
+      "name": "builder_perp_markets",
+      "bytes": 981,
+      "sha256": "1ef65e76318df1b050a5354f0ca0a898f4e492fe19706c00b9484b1e265f75eb"
+    },
+    {
+      "name": "perp_funding_board",
+      "bytes": 489,
+      "sha256": "2e9480f56a103344a7d58ae3322c66ac02d213951a928c91fa3117ee6d0f8609"
+    },
+    {
+      "name": "metric_pools",
+      "bytes": 1001,
+      "sha256": "51c2548b8688988e5399cb00aa93004a0ad392c68ba69d183d8402c6ebe51861"
+    },
+    {
+      "name": "metric_quote",
+      "bytes": 724,
+      "sha256": "eead583b319926c4320dbf99e5d389675265207a032971a4a533286e1120166b"
+    },
+    {
+      "name": "bitcoin_chain_metric",
+      "bytes": 996,
+      "sha256": "b04061821df791ba087a1a9249e2f3d19e648256a3289074c55d6b6d5eef2ffd"
+    },
+    {
+      "name": "search_bitcoin_chain_metrics",
+      "bytes": 497,
+      "sha256": "8d4a95eba8d05720f65281d2f5d1951b8a5a1ac9fd05123b6cc3a5c28af446f8"
+    },
+    {
+      "name": "top_prediction_markets",
+      "bytes": 652,
+      "sha256": "23878699aa4aaf93eb1ebd736c0207250e1b4e6672e8f26138b8602b8bf65a58"
+    },
+    {
+      "name": "search_kalshi",
+      "bytes": 645,
+      "sha256": "5b51e8291590984eeb24d0fc26a99f3bdf3cd9216865e2fb40ea58459e53d385"
+    },
+    {
+      "name": "get_kalshi_book",
+      "bytes": 472,
+      "sha256": "35bde064c71c123a079b865298aa98a692ec8c8be535ad513746ba003b0f730e"
+    },
+    {
+      "name": "get_kalshi_history",
+      "bytes": 495,
+      "sha256": "579fbd26a2a4d88fe940c60064ef8c66fd238ee4b8ca77a2ef9161bfb1048083"
+    },
+    {
+      "name": "compare_prediction_venues",
+      "bytes": 736,
+      "sha256": "6384bbe07174f396cec817332f70ce1b0920406449a48e310c134e183d68e304"
+    },
+    {
+      "name": "get_hyperliquid_candles",
+      "bytes": 644,
+      "sha256": "368234b5bb6536d79b08340a75eb70a3ce6a3cbe8c21bf13a8f1f584360d0f4e"
+    },
+    {
+      "name": "list_morpho_markets",
+      "bytes": 945,
+      "sha256": "036844b5bfa9c1e544c0795c6197ae742d0ad9808551c604146ab53813755b1e"
+    },
+    {
+      "name": "get_morpho_market_history",
+      "bytes": 635,
+      "sha256": "27d69f48227ee9ab8d58f9400b7e2eee7e54b17ee0199701435ed99c2fe56e8a"
+    },
+    {
+      "name": "get_trades",
+      "bytes": 652,
+      "sha256": "1a7e52c9e8be39b4e531d34221bb5f3fe7ae73c15aecfa0fe1dad6eb0f1850a7"
+    },
+    {
+      "name": "get_funding",
+      "bytes": 775,
+      "sha256": "fab01f0976effc9835e728ad54e3378d1a71a82522763b39f863e132547a9e79"
+    },
+    {
+      "name": "get_open_interest",
+      "bytes": 495,
+      "sha256": "cedc88374512e87feb6ddf466bf00f449bd382f631ab61a3238ab36e76f1ea2a"
+    },
+    {
+      "name": "get_liquidations",
+      "bytes": 564,
+      "sha256": "d9e918df418ac77a443e7c72e734f20e28408d06656bb9528bbac154bcc0cea1"
+    },
+    {
+      "name": "watch_feed",
+      "bytes": 746,
+      "sha256": "bee187a87df623805373ab6fe2d2754f2259a84a6070696b7ef04f92960699db"
+    },
+    {
+      "name": "compare_lending",
+      "bytes": 853,
+      "sha256": "37823d92e80464f12a6b9447ee41e0aea59e362c7b85b6aeae12cdfc68672edf"
+    },
+    {
+      "name": "basis_check",
+      "bytes": 408,
+      "sha256": "f210850e47c952e9dac1fffcee22a4c5924fbcdbf112d88e2eda7bcc7a08c767"
+    },
+    {
+      "name": "true_cost",
+      "bytes": 736,
+      "sha256": "9d5cffb5316316cf89d79f6629a3f094169034f7abc5d2a0a783debb0e30b4a2"
+    },
+    {
+      "name": "resolution_calendar",
+      "bytes": 535,
+      "sha256": "85ef85c63bcfec180a18ba24a7f610bdb8f9bb4f7efd66534ab5d3a42b802aa9"
+    },
+    {
+      "name": "divergence_scan",
+      "bytes": 640,
+      "sha256": "f2000835e1550e54cce9954228268e2d5ec19e72f034aa9e5dbc741116db6d16"
+    },
+    {
+      "name": "liquidity_check",
+      "bytes": 671,
+      "sha256": "c2af3a6143337ad012d29b575b7d2b4c4cc423336996295026601d037a748a70"
+    },
+    {
+      "name": "study_kalshi_calibration",
+      "bytes": 679,
+      "sha256": "d357ed2272a9c4cd505397635d43a74c2e86bc2f4b0c2fcb242000e0b5960c94"
+    },
+    {
+      "name": "protocol_state",
+      "bytes": 408,
+      "sha256": "d6548440e0c50133b02ba8d0f5ab58b84ed036a12d24d47cc2fa1551e14f210f"
+    },
+    {
+      "name": "chain_transfers",
+      "bytes": 755,
+      "sha256": "94b507bf9a7795381f7ecc1773975eb69bdecad66e6fca7a3be3ad1ced2dcf9b"
+    },
+    {
+      "name": "token_holders",
+      "bytes": 755,
+      "sha256": "141e0ced7fafe3428d004d89dfb0ae666020b2a26bdba9d297612a5acb5c8d8c"
+    },
+    {
+      "name": "onchain_metrics",
+      "bytes": 535,
+      "sha256": "703f72ae25a1197884a17e9f64888bef7e5fe9331c4cf35d98c71470816f8c46"
+    },
+    {
+      "name": "solana_token",
+      "bytes": 496,
+      "sha256": "051fefc30355a7393318b47d221cdd74e7d67219f397768ad18fbdce0acd9710"
+    },
+    {
+      "name": "earnings_calendar",
+      "bytes": 646,
+      "sha256": "01dbad0312bf04c6623492f24335b49cc23d7a123459d1da974ac6b54d6da965"
+    },
+    {
+      "name": "get_thelma_panel",
+      "bytes": 558,
+      "sha256": "594bafb8295de964679d796d4d1e8dbbb67cb7543888c3e88c019a49cce39df9"
+    },
+    {
+      "name": "fomo_tape",
+      "bytes": 783,
+      "sha256": "60190ef02e46d9247cadecff72e6d2d734a98a5a41e613b1f2b1d143c87a1e78"
+    },
+    {
+      "name": "chain_swaps",
+      "bytes": 649,
+      "sha256": "c9d5ed3cddae528cdb2d890acb02cc92004f34c663fcf4057a989959987c336b"
+    },
+    {
+      "name": "trenches_market",
+      "bytes": 560,
+      "sha256": "7817f42e1fccfccec49752f8956acc32f9419c0ebc820043081b563c0d2596f4"
+    },
+    {
+      "name": "token_trail",
+      "bytes": 517,
+      "sha256": "571bacbe3abcdd96d7b3f9307a6949dc1dcf05c17ede6feb9239af34ff2e2ecc"
+    },
+    {
+      "name": "top_traders",
+      "bytes": 577,
+      "sha256": "61c696e78dd3dfad9cc63feaeb70ffda2768d38be38a535e9193c5c00153e271"
+    },
+    {
+      "name": "trader_record",
+      "bytes": 528,
+      "sha256": "65c45a745fb41752195059c91ebc5e05394e164f677e63f10fe2dc4499592991"
+    },
+    {
+      "name": "closed_trades",
+      "bytes": 514,
+      "sha256": "989c0b329e493555bce06d71259c63e27ed9288872efad337f39a7e86630f16d"
+    },
+    {
+      "name": "large_trades",
+      "bytes": 462,
+      "sha256": "ab90712fee36179fc44984e6a3c3e8373bf7bcbdfdd043e4809c0c7ed8a3ff47"
+    },
+    {
+      "name": "verify_tokens",
+      "bytes": 474,
+      "sha256": "a978aa76e7a1494708971e241569a6920a1265106d0733430ce418461bb3ea6d"
+    },
+    {
+      "name": "token_candles",
+      "bytes": 616,
+      "sha256": "3d002a002b18ece51095fd4f81e64b6c98471f1608d9e92811efb7e012edd093"
+    },
+    {
+      "name": "pumpfun_token",
+      "bytes": 610,
+      "sha256": "3c3b24bd24a2387336d2e4466bee54c1f22917ab8ef16627cc2dabf747f8bad6"
+    },
+    {
+      "name": "pumpfun_board",
+      "bytes": 611,
+      "sha256": "fd0180cfc6bc61bc990a0841b904c53f8909c4b1b706cae9bc790b54555f1b7e"
+    },
+    {
+      "name": "get_swap_quote",
+      "bytes": 1700,
+      "sha256": "ee7c00bb1f1ef6b2d55047c3b41b64a401a2e4e4c51fe37c809764f5b4d930f1"
+    },
+    {
+      "name": "get_sextant_health",
+      "bytes": 411,
+      "sha256": "c789e72e988b05bc36471a31629d01c731aa7d2a7eb54599ca5835a18a2f60b9"
+    },
+    {
+      "name": "get_backpack_depth",
+      "bytes": 454,
+      "sha256": "2ecc2b71159ff80f0de72200f99e1c7193bfadda9c3d1d9d7db829843ca3d1ce"
+    },
+    {
+      "name": "get_meteora_dlmm_pool",
+      "bytes": 471,
+      "sha256": "b4e794ff58103ad8d5ff72b4122888beeb780abb6f62d5a50cd1b504809a988e"
+    },
+    {
+      "name": "compare_crypto_assets",
+      "bytes": 644,
+      "sha256": "e137fc4218b12429336f3958f431e58dbf20c6717e804a81fdec7c161e9cab97"
+    },
+    {
+      "name": "describe_free_crypto_metrics",
+      "bytes": 544,
+      "sha256": "49e186cd36644a2649b8126a8aaabddf6311731aeb928433cefa6fa61914b1ee"
+    },
+    {
+      "name": "list_free_crypto_metrics",
+      "bytes": 637,
+      "sha256": "feeb60b88ca244e0038f822201314be912b9a1d7bdafffe79ab068d99913fa41"
+    },
+    {
+      "name": "get_free_crypto_metrics",
+      "bytes": 663,
+      "sha256": "a41e7f456827a0b2c1cc1b794b98ab0b12feb1e012a4c5bc9350d850f66939bf"
+    },
+    {
+      "name": "research_free_crypto",
+      "bytes": 2872,
+      "sha256": "be55ad0472fa54795c04d647ae8524e77ef1e04c252ec8d4e0c83169c76d632a"
+    },
+    {
+      "name": "get_free_chain_tvl",
+      "bytes": 433,
+      "sha256": "9d643ee39d9d490a29d742381718414e217bd3381bb5ba086c99001e6758c716"
+    },
+    {
+      "name": "list_ironflow_datasets",
+      "bytes": 447,
+      "sha256": "3033dc80ee7749365b3f102db18379fda65c27f714d3a89a72a4823925440464"
+    },
+    {
+      "name": "research_ironflow_series",
+      "bytes": 1041,
+      "sha256": "1a11891aecc3a1d5a5455309e2999d55776eea80e87a6b9b6eaf04c024515e0a"
+    },
+    {
+      "name": "ui_catalog",
+      "bytes": 769,
+      "sha256": "6f82706106b25d6e9af95c320498e67a677c2e1b0d98713b7fe75e0f34587643"
+    },
+    {
+      "name": "list_research_sources",
+      "bytes": 377,
+      "sha256": "8dc7088b4d351edfbdfd3fe6c5262b05254b1f803c61075528266f310e5a3934"
+    },
+    {
+      "name": "get_daily_crypto_forecast",
+      "bytes": 532,
+      "sha256": "b6fcb3e5981364a269dfe54aae04671f8cf686d0d685601ab8a0e3a75f3859a5"
+    },
+    {
+      "name": "list_data_catalog",
+      "bytes": 941,
+      "sha256": "d2e2a06192612246da4ed2e418c706efe22e9fde346df9c485340a6e1c4d0716"
+    },
+    {
+      "name": "check_data",
+      "bytes": 820,
+      "sha256": "50bbfbf30f80d613f316610c2b7f329529fa9bb7a4d0a117ad972cb96dfb8b58"
+    },
+    {
+      "name": "search_connector_catalog",
+      "bytes": 551,
+      "sha256": "eb2617790ede6f192be1519dc04ac90b0ac2ed1ede0c65dcf92474758c7ae8e8"
+    },
+    {
+      "name": "optimize_research",
+      "bytes": 746,
+      "sha256": "5b5a0d74abb583c390487a09d195209b7996d7cd0f20c8501bd8820edea62392"
+    },
+    {
+      "name": "score_custom_research_rule",
+      "bytes": 915,
+      "sha256": "814581ad5d34db19ea2793861f0051654681d691cfaba6bb013b397155c13343"
+    },
+    {
+      "name": "run_research_sensitivity",
+      "bytes": 880,
+      "sha256": "c6f1dd1aad5fb97ad71a463f5beb1d099145ef5fb3cb5f7d728d07a4faa2238c"
+    },
+    {
+      "name": "get_research_job",
+      "bytes": 336,
+      "sha256": "ec3dabde02b2541f5f52cd2c0c5fd5fd70216cd491bacfde0d132882ef14fcf0"
+    },
+    {
+      "name": "get_research_label_stats",
+      "bytes": 386,
+      "sha256": "25879779065b3cc2e0bfb5dabb4c32af06a959780c682216a7124595289ac4d1"
+    },
+    {
+      "name": "save_research_signal",
+      "bytes": 455,
+      "sha256": "1091f9605519d400483bbe8fb2da5e38e9545a1119bc23c6001f02f4efb2605f"
+    },
+    {
+      "name": "list_research_catalog",
+      "bytes": 347,
+      "sha256": "f16c333698237f52b3bf7f905ad0ce460e06458f62ce124cfbcd54c5b0734121"
+    },
+    {
+      "name": "set_research_signal_retired",
+      "bytes": 402,
+      "sha256": "8dbbf9b1140fae370f046f0d3fdb5788203e667b9966077d139431236c2ee09d"
+    },
+    {
+      "name": "review_research_catalog",
+      "bytes": 402,
+      "sha256": "6bdd116bb9f95cfeab0b21446582e29dde0de022ff903e3a5da56771b7def7d1"
+    },
+    {
+      "name": "workspace_monitor_status",
+      "bytes": 369,
+      "sha256": "2d47c2760b305b7c39ee6055b31e9ec19c6f3e58aa066c10a6f3f182284ccc61"
+    },
+    {
+      "name": "research_market_pulse",
+      "bytes": 953,
+      "sha256": "6fe45ca013885e139619df3c2c15f21c70a57792ba1af1b15ccaeb6aa8c1ae4c"
+    },
+    {
+      "name": "research_workspace",
+      "bytes": 2542,
+      "sha256": "2a528037cbbbe74744f855435b5fbacae2f387209b981e620caa20c012014dc8"
+    },
+    {
+      "name": "list_research_observations",
+      "bytes": 873,
+      "sha256": "f353d4de46aa3cbed8d72747f0c8fa87baf4cf3bbd46aa1f723d044798c11f8b"
+    },
+    {
+      "name": "inspect_research_observation",
+      "bytes": 769,
+      "sha256": "95e864c51c9165e32d316494b7c549d0e09c6c28a372d431ab1a312f27e67f2e"
+    },
+    {
+      "name": "save_workspace_signal",
+      "bytes": 568,
+      "sha256": "f0bacd8ab0cbebbcf4a49a82d86a244e2d79c9634ea6775ebb7688c215a9d3de"
+    },
+    {
+      "name": "save_workspace_rule",
+      "bytes": 774,
+      "sha256": "d0cadbca85c94850374141fc1d100acf9ac14fd66f8256ece26797fd887124de"
+    },
+    {
+      "name": "preview_workspace_refreeze",
+      "bytes": 569,
+      "sha256": "f9ca77078ef8b5aaf5857d28be364477579dd7e9cf95ba271422a8de7078c366"
+    },
+    {
+      "name": "refreeze_workspace_signal",
+      "bytes": 839,
+      "sha256": "945678ee3de7803d07a8f02195eff004ec0bc131911e0aae126223e4b493b091"
+    },
+    {
+      "name": "get_workspace_signal",
+      "bytes": 571,
+      "sha256": "12aa82acc823c502fc07dbfebcca7a6b1f3af1da64691ae335697b6651c4f1f1"
+    },
+    {
+      "name": "list_workspace_signals",
+      "bytes": 727,
+      "sha256": "148587fc8b9ab15b71515498b336b411abd7f16ee6dca01f07fd86921ded01d3"
+    },
+    {
+      "name": "set_workspace_signal_retired",
+      "bytes": 593,
+      "sha256": "6e1e3bfd8bfd3f18db9e93772b04e19f35824d7dd82515777ae72bfe13bc5a9e"
+    },
+    {
+      "name": "review_workspace_catalog",
+      "bytes": 499,
+      "sha256": "3a74b0f8cc9ae78fcb3d860d2a80207487484ae7348142a4e36c5182282e8a25"
+    }
+  ]
+}

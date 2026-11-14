@@ -44,3 +44,10 @@ test('the case-set hash changes when a case accepts another tool', () => {
   assert.notEqual(caseSetSha256(k), caseSetSha256([{ ...k[0], tools: ['t', 'u'] }]));
   assert.equal(caseSetSha256(k), caseSetSha256([{ tools: ['t'], groups: ['g'], question: 'q', id: 'a' }]), 'key order does not matter');
 });
+
+test('the case-set hash includes negative-control behavior', () => {
+  const k = [{ id: 'a', question: 'q', groups: ['g'], tools: ['t'] }];
+  assert.notEqual(caseSetSha256(k), caseSetSha256([{ ...k[0], forbidden_tools: ['u'] }]));
+  assert.notEqual(caseSetSha256(k), caseSetSha256([{ ...k[0], expect_no_tool: true }]));
+  assert.equal(caseSetSha256(k), caseSetSha256([{ ...k[0], forbidden_tools: [], expect_no_tool: false }]));
+});

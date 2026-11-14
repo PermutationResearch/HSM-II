@@ -167,6 +167,12 @@ if [ -n "$(git diff --name-only "$base" HEAD -- web/research web/market-desk/res
   fi
 fi
 
+# Track the standalone research MCP schema even when only its host wiring changed.
+if [ -n "$(git diff --name-only "$base" HEAD -- web/research web/market-desk/research web/market-desk/research-mcp.mjs web/market-desk/tests/schema-budget.test.mjs)" ]; then
+  step "[research] MCP schema byte baseline"
+  node --test web/market-desk/tests/schema-budget.test.mjs || status=1
+fi
+
 # The test suite of every services/* package the branch touched.
 touched_services=
 for service_dir in services/*/; do

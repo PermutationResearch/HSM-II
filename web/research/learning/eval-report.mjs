@@ -9,7 +9,7 @@ const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('
 const round = x => Math.round(x * 1000) / 1000;
 
 /** A hash of the case set, so a figure names the questions it was scored on. */
-export const caseSetSha256 = cases => sha(cases.map(k => ({ id: k.id, question: k.question, groups: [...k.groups], tools: [...k.tools] })));
+export const caseSetSha256 = cases => sha(cases.map(k => ({ id: k.id, question: k.question, groups: [...k.groups], tools: [...k.tools], expect_no_tool: !!k.expect_no_tool, forbidden_tools: [...(k.forbidden_tools || [])] })));
 
 /** One run's score over the rows that routed: void rows (an error) are listed, not counted as wrong. */
 export function answeredScore(report) {

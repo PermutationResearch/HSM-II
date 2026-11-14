@@ -14,12 +14,8 @@ const SERVER_TOOLS = ['desk_capabilities', 'get_fundamentals', 'factor_breakdown
   'create_watch', 'list_watches', 'watch_status', 'alert_history', 'stop_watch', 'schedule_run', 'stop_schedule', 'propose_ideas', 'idea_card', 'track_idea', 'decay_check', 'list_ideas', 'close_idea', 'market_pulse',
   'recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'zoom_evidence', 'handoff_packet', 'packet_job', 'present_watch'];
 
-// Tools the MCP shell serves to other clients but the chat model never sees (2026-11-11): the renderer catalog is a
-// CLI and UI reference; in chat the model decides the cut and the engine picks the kind. They have no group.
-const MCP_ONLY = ['ui_catalog'];
-
 test('every tool sits in exactly one group (or the core), the registry names no missing tool, and the map stays small', () => {
-  const names = [...researchTools({}, {}).map(t => t.name), ...SERVER_TOOLS].filter(n => !MCP_ONLY.includes(n));
+  const names = [...researchTools({}, {}).map(t => t.name), ...SERVER_TOOLS];
   const homes = n => GROUPS.filter(g => g.tools.includes(n)).length + (CORE_TOOLS.includes(n) ? 1 : 0);
   assert.deepEqual(names.filter(n => homes(n) !== 1), [], 'tools without exactly one home');
   assert.deepEqual(GROUPS.flatMap(g => g.tools).filter(n => !names.includes(n)), [], 'registry entries that are not tools');
@@ -33,18 +29,24 @@ test('every tool sits in exactly one group (or the core), the registry names no 
   for (const g of GROUPS) assert.match(text, new RegExp(`^${g.id} \\(\\d+\\) — `, 'm'));
 });
 
-test('an MCP-only tool is served by the MCP shell, sits in no group and is never offered to the chat model', async () => {
-  const served = researchTools({}, {}).map(t => t.name), offered = [];
-  for (const n of MCP_ONLY) {
-    assert.ok(served.includes(n), `fixture: the MCP shell serves ${n}`);
-    assert.equal(groupOf(n), null, `${n} has no chat group`);
-  }
-  const mcpOnly = MCP_ONLY.map(name => ({ name, description: `${name}.`, inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: () => ({}) }));
-  const macro = { name: 'get_macro_board', description: 'Macro.', inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: () => ({}) };
-  const script = [{ content: '', tool_calls: [{ function: { name: 'load_tools', arguments: { groups: ['present'], why: 'w' } } }] }];
-  await runAgentTurn({ question: 'Which renderers can draw this?', tools: [macro, ...mcpOnly], emit: () => {}, modelCall: async ({ tools }) => { offered.push(...tools.map(t => t.function.name)); return script.shift() ?? { content: 'Done.' }; } });
-  assert.ok(offered.length, 'fixture: the model was called');
-  assert.deepEqual(MCP_ONLY.filter(n => offered.includes(n)), [], 'no MCP-only tool reaches the chat model');
+test('visual catalog loads on demand and dispatches a single renderer lookup', async () => {
+  const catalog=researchTools({}, {}).find(t=>t.name==='ui_catalog');
+  assert.ok(catalog,'the workspace provides the actual renderer catalog');
+  assert.equal(groupOf(catalog.name),'present');
+  let step=0,ran=false;
+  const original=catalog.handler;catalog.handler=args=>{ran=true;return original(args)};
+  const events=[];
+  await runAgentTurn({question:'Which renderer draws a time series?',tools:[catalog],repair:false,emit:e=>events.push(e),modelCall:async({messages,tools})=>{
+    const names=tools.map(t=>t.function.name);
+    assert.ok(!messages.filter(m=>m.role==='system').some(m=>m.content.includes('"example_from"')),'renderer entries stay out of the system prompt');
+    if(step++===0){assert.ok(!names.includes('ui_catalog'),'catalog schema is absent before the group loads');return {tool_calls:[{function:{name:'load_tools',arguments:{groups:['present'],why:'look up a visual format'}}}]};}
+    if(!ran){assert.ok(names.includes('ui_catalog'));return {tool_calls:[{function:{name:'ui_catalog',arguments:{kind:'time_series'}}}]};}
+    return {content:'The time series renderer draws this.'};
+  }});
+  assert.equal(ran,true);
+  const lookup=events.find(e=>e.type==='evidence'&&e.name==='ui_catalog');
+  assert.equal(lookup?.data?.entry?.kind,'time_series');
+  assert.match(lookup.data.example_notice,/not market evidence/);
 });
 
 const ran = [];
