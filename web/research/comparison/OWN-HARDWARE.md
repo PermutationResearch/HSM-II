@@ -4,6 +4,11 @@ This is a contract for the requested self-hosted route, not an implementation
 or a claim that the current Hearth VM is confidential hardware. A normal VM,
 TLS certificate, signed JSON response or unverified quote is insufficient.
 
+`scripts/attestation_host_readiness.py` is a read-only, standard-library probe
+for guest device visibility. Its result is always `not_verified`: seeing a
+device is not proof that attestation, GPU protection or inference works. Run it
+inside the intended guest, not only on the physical host.
+
 1. Run the inference gateway and the model workload inside a supported
    confidential VM. If inference uses a GPU, verify the GPU's confidential
    mode and evidence as well as the CPU evidence. Record the exact image,
