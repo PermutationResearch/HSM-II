@@ -3061,6 +3061,82 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "model_comparison",
+   "family": "card",
+   "purpose": "Independent model perspectives, synthesis and optional Sentinel assessments.",
+   "renderer": "modelComparisonCard",
+   "fields": {
+    "required": [
+     "kind",
+     "reputation.subject",
+     "reputation.score",
+     "reputation.evidenceStatus",
+     "reputation.confidence",
+     "reputation.modelVersion"
+    ],
+    "optional": [
+     "inspection",
+     "inspection.degraded",
+     "inspection.status",
+     "inspection.suspicious",
+     "note",
+     "reputation",
+     "reputation.status",
+     "results",
+     "results[].answer",
+     "results[].id",
+     "results[].status",
+     "synthesis",
+     "synthesis.answer",
+     "synthesis.provider",
+     "synthesis.status"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "model_comparison",
+    "note": "Illustrative comparison; verify important claims.",
+    "inspection": {
+     "status": "inspected",
+     "suspicious": false,
+     "degraded": false
+    },
+    "reputation": {
+     "status": "available",
+     "subject": "tool:example",
+     "score": 10,
+     "evidenceStatus": "limited",
+     "confidence": 0.5,
+     "modelVersion": "example"
+    },
+    "results": [
+     {
+      "id": "model-a",
+      "status": "answered",
+      "answer": "One perspective."
+     },
+     {
+      "id": "model-b",
+      "status": "answered",
+      "answer": "Another perspective."
+     }
+    ],
+    "synthesis": {
+     "provider": "model-a",
+     "status": "answered",
+     "answer": "Both identify a trade-off."
+    }
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "morpho_history",
    "family": "card",
    "purpose": "Borrow and supply APY history of one Morpho market on a line chart.",
