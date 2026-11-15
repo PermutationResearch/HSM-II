@@ -181,7 +181,7 @@ async function defaultReadBack(home) {
     try { summary.comparisons = jobs.listComparisons().length; summary.monitor_products = jobs.monitorStatus().length; } finally { await jobs.close?.(); }
   }
   if (existsSync(join(home, 'research-chats'))) {
-    const { createChatMemory } = await import('./chat-memory.mjs');
+    const { createChatMemory } = await import(process.env.RESEARCH_BACKUP_CHAT_MEMORY||'./chat-memory.mjs');
     const memory = createChatMemory({ home, modelCall: async () => ({ content: '' }), reopenRun: () => ({ events: [] }) });
     try { const listed=memory.list({activeIds:new Set()});if(listed.errors.length)throw Error(`${listed.errors.length} restored chats could not be read`);summary.chats=listed.threads.length; } finally { memory.close?.(); }
   }
