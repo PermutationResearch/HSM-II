@@ -39,6 +39,24 @@ test('guest gateway confines inference to allowed models and requires its creden
     await assert.rejects(createOwnedSnpCall({ ...options, origin: `https://127.0.0.1:${actual.address().port}`, apiKey: credential })(input), /HTTP 503/);
     assert.equal(received.length, 1, 'a host without SNP hardware must not receive an inference request');
   }
+  // Exercise the actual stdin/stdout Hearth bridge; the verifier is a test
+  // fixture, so this checks composition and does not establish hardware trust.
+  failQuote = false;
+  const verifier = join(dir, 'verifier');
+  const verifierReply = measurement => `#!/bin/sh\ncat >/dev/null\nprintf '%s' '${JSON.stringify({ status: 'verified', scope: 'amd-sev-snp-cpu', measurement })}'\n`;
+  writeFileSync(verifier, verifierReply(policy.measurement), { mode: 0o700 });
+  const bridge = fileURLToPath(new URL('../comparison/owned-snp-hearth.mjs', import.meta.url));
+  const runBridge = () => new Promise(resolve => {
+    const child = spawn(process.execPath, [bridge], { stdio: ['pipe', 'pipe', 'pipe'] }); let stdout = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.once('exit', code => resolve({ code, stdout }));
+    child.stdin.end(JSON.stringify({ config: { ...options, ca: readFileSync(certPath, 'utf8'), apiKey: credential, verifierPath: verifier }, system: 'synthetic system', prompt: 'synthetic éclair 漢'  }));
+  });
+  const bridged = await runBridge(); assert.equal(bridged.code, 0); assert.equal(JSON.parse(bridged.stdout).attestation.scope, 'cpu');
+  assert.equal(received.length, 2); assert.equal(received[1].max_tokens, 128); assert.equal(received[1].messages[1].content, 'synthetic éclair 漢');
+  writeFileSync(verifier, verifierReply('cd'.repeat(48)), { mode: 0o700 });
+  const rejected = await runBridge(); assert.equal(rejected.code, 1); assert.equal(rejected.stdout, '');
+  assert.equal(received.length, 2, 'a policy mismatch must not reach inference');
 });
 
 test('gateway refuses a remote inference backend and missing authorization scope', () => {

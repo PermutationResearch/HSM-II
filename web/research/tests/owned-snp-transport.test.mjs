@@ -18,11 +18,11 @@ function certificate(dir, name) {
 
 test('owned transport verifies before sending and pins the TLS key', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'owned-snp-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const a = certificate(dir, 'a'), b = certificate(dir, 'b'); let sent = 0, rotate = false, rejectEvidence = false, challenge;
+  const a = certificate(dir, 'a'), b = certificate(dir, 'b'); let sent = 0, rotate = false, rejectEvidence = false, incomplete = false, challenge;
   const server = createServer(a, (req, res) => {
     let data = ''; req.on('data', chunk => { data += chunk; }); req.on('end', () => {
       if (req.url === '/v1/attestation') { assert.equal(req.headers.authorization, undefined); challenge = JSON.parse(data).nonce; if (rotate) server.setSecureContext(b); res.end(JSON.stringify({ attestation: 'c3ludGhldGlj' })); return; }
-      sent++; assert.equal(req.headers.authorization, 'Bearer synthetic-key'); assert.equal(JSON.parse(data).model, 'local-model'); assert.equal(JSON.parse(data).max_tokens, 128); res.end(JSON.stringify({ choices: [{ message: { content: 'synthetic answer' } }] }));
+      sent++; assert.equal(req.headers.authorization, 'Bearer synthetic-key'); assert.equal(JSON.parse(data).model, 'local-model'); assert.equal(JSON.parse(data).max_tokens, 128); res.end(JSON.stringify({ choices: [{ message: { content: 'synthetic answer' }, finish_reason: incomplete ? 'length' : 'stop' }] }));
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -37,8 +37,9 @@ test('owned transport verifies before sending and pins the TLS key', async t => 
     const actual = createOwnedSnpCall({ origin: `https://127.0.0.1:${server.address().port}`, ca: [a.cert, b.cert], apiKey: 'synthetic-key', model: 'local-model', policy, maxOutputTokens: 128, verifierPath: process.env.OWN_SNP_VERIFIER });
     await assert.rejects(actual(input), /verification failed/); assert.equal(sent, 1, 'the real verifier must reject synthetic evidence before dispatch');
   }
-  rejectEvidence = true; await assert.rejects(call(input), /verification failed/); assert.equal(sent, 1);
-  rejectEvidence = false; rotate = true; await assert.rejects(call(input), /Attested TLS key changed/); assert.equal(sent, 1, 'a changed TLS key must not receive the prompt');
+  incomplete = true; await assert.rejects(call(input), /no complete text answer/); assert.equal(sent, 2); incomplete = false;
+  rejectEvidence = true; await assert.rejects(call(input), /verification failed/); assert.equal(sent, 2);
+  rejectEvidence = false; rotate = true; await assert.rejects(call(input), /Attested TLS key changed/); assert.equal(sent, 2, 'a changed TLS key must not receive the prompt');
 });
 
 test('owned transport requires an explicit secure host and policy', () => {

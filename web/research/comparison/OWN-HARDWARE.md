@@ -121,3 +121,11 @@ collateral, the full inference path, appropriate GPU evidence when needed, and
 Hearth approval and accounting have all been qualified. Current tests include
 synthetic TLS and a signed report using test-only AMD roots; they are not real
 hardware evidence.
+
+`owned-snp-hearth.mjs` is the single-call bridge for Hearth's optional
+comparison-only route. Hearth supplies its frozen operator policy and credentials
+on stdin after approval and reservation, and records measured usage on its own
+ledger. Keep the bridge and its adjacent transport module operator-controlled;
+never accept a bridge path or policy from a model, user prompt or HTTP request.
+The bridge still reports only CPU scope and must not be registered as a verified
+workload. See Hearth's `docs/operations/model-comparison.md` for configuration.

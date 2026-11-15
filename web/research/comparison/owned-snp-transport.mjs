@@ -67,8 +67,9 @@ export function createOwnedSnpCall({ origin, ca, apiKey, model, policy, maxOutpu
     if (result?.status !== 'verified' || result.scope !== 'amd-sev-snp-cpu' || result.measurement !== policy.measurement) throw Error('AMD attestation verification failed');
     const messages = input.messages.map(({ role, content }) => ({ role, content }));
     const answer = await post(url, '/v1/chat/completions', { model, messages, max_tokens: maxOutputTokens, stream: false }, { ca, expectedKey: attested.key, authorization: `Bearer ${apiKey}`, signal });
-    const content = answer.body?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || !content.trim() || answer.body.choices[0].message.tool_calls?.length) throw Error('Owned inference returned no text answer');
+    const choice = answer.body?.choices?.[0];
+    const content = choice?.message?.content;
+    if (typeof content !== 'string' || !content.trim() || choice.message.tool_calls?.length || (choice.finish_reason && choice.finish_reason !== 'stop')) throw Error('Owned inference returned no complete text answer');
     return { role: 'assistant', content, tool_calls: [], usage: answer.body.usage ?? null, attestation: { status: 'verified', scope: 'cpu', transport: 'encrypted-to-attested-cpu', verifiedAt: new Date().toISOString(), note: 'AMD CPU launch measurement and TLS key were checked. GPU, model weights and the answer are not verified.' } };
   };
 }
