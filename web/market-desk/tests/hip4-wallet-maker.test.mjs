@@ -44,3 +44,9 @@ test('two same-side wallet signals cancel a quote after order latency', () => {
   const r2=replayWalletMaker(later,{start:1000,end:2000,settlement:1,signalWallets:['w'],dataLatencyMs:0,orderLatencyMs:100,signalTtlMs:500,feeBps:0,confirmations:2,cancelOnSignal:true});
   assert.equal(r2.baseline.fills,1);assert.equal(r2.wallet_aware.fills,0);
 });
+
+test('persistent queues preserve priority at an unchanged price across book updates', () => {
+  const events=[{type:'book',at:1000,bid:.4,ask:.6,bidSize:10,askSize:10},{type:'trade',at:1100,side:'buy',price:.6,size:7,wallet:'x'},{type:'book',at:1200,bid:.4,ask:.6,bidSize:3,askSize:3},{type:'trade',at:1300,side:'buy',price:.6,size:5,wallet:'x'}];
+  const r=replayWalletMaker(events,{start:1000,end:2000,settlement:1,signalWallets:[],dataLatencyMs:0,orderLatencyMs:0,signalTtlMs:1000,feeBps:0,queueAheadFraction:1,queueMode:'persistent'});
+  assert.equal(r.baseline.fills,1);assert.ok(Math.abs(r.baseline.settled_pnl+.8)<1e-9);
+});

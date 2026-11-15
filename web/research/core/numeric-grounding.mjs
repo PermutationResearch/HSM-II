@@ -1,6 +1,4 @@
-// Shown numbers come from a tool, not the model. hasNumericClaim: does an answer type a number? (digits in any
-// script, fractions, spelled quantities in 4 languages; not dates, times, list markers, URLs, names like "S&P 500").
-// guardVisualTools: a visual's figures match values returned this turn or typed by the person.
+// Check answer claims and visual figures against this turn's evidence.
 
 // --- spelled-out quantities ----------------------------------------------------
 
@@ -156,7 +154,7 @@ const DECIMAL_STRING = /^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/;
 /** The numbers this turn's research tools returned, and the person typed. */
 export function createMeasuredValues() {
   const values = [];
-  let sorted = null;
+  let sorted = null, queueHalf = false;
   const push = value => {
     if (values.length >= MAX_MEASURED || !Number.isFinite(value)) return;
     values.push(value);
@@ -172,6 +170,7 @@ export function createMeasuredValues() {
         else if (/^[a-z][a-z_]*_\d+$/i.test(value)) push(+value.split('_').pop());
         else if (value.length <= 4000) for (const n of numeralsIn(value)) push(n.value * n.scale);
       } else if (value && typeof value === 'object' && depth < 16) {
+        if(value.queue_ahead_fraction===0.5)queueHalf=true;
         for (const item of Array.isArray(value) ? value : Object.values(value)) stack.push([item, depth + 1]);
       }
     }
@@ -185,12 +184,7 @@ export function createMeasuredValues() {
     while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < target - tolerance) lo = mid + 1; else hi = mid; }
     return lo < sorted.length && sorted[lo] <= target + tolerance;
   }
-  /**
-   * Was `shown` (with `decimals` places, times `scale`) measured? A figure
-   * without an explicit sign may show a loss as a positive amount; one with a
-   * minus sign must match a negative value. A "%" figure may show a measured
-   * fraction (45.5% for 0.455); nothing else is rescaled.
-   */
+  // Unsigned amounts can describe a loss; percentages can represent measured fractions.
   function has(shown, decimals = 0, scale = 1, percent = false, signed = shown < 0) {
     const tolerance = 0.5 * 10 ** -decimals * scale * (1 + 1e-9) + Math.abs(shown * scale) * 1e-12;
     const target = shown * scale;
@@ -203,7 +197,7 @@ export function createMeasuredValues() {
     const tolerance = Math.abs(target) * fraction;
     return near(target, tolerance) || near(-target, tolerance);
   }
-  return { add, addText, has, within, get size() { return values.length; } };
+  return { add, addText, has, within, get queueHalf() { return queueHalf; }, get size() { return values.length; } };
 }
 
 const decimalsOf = value => {
@@ -355,7 +349,7 @@ export function visualProblem(name, args, measured) {
   } else return null;
   const problems = [];
   if (refusals.length) problems.push(`it contains ${[...new Set(refusals)].join(', ')}`);
-  if (read.words.some(spelledQuantity)) problems.push('it spells out a number in words, which cannot be checked against tool results');
+  if (read.words.some(word => spelledQuantity(name==='visualize_data' && measured.queueHalf ? word.replace(/\bhalf the displayed queue ahead\b/gi, 'the measured partial queue scenario') : word))) problems.push('it spells out a number in words, which cannot be checked against tool results');
   const missing = unmeasured(read.figures, measured);
   if (missing.length) problems.push(`it shows numbers no research tool returned in this turn: ${missing.join(', ')}`);
   if (!problems.length) return null;

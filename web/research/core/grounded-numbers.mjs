@@ -39,7 +39,8 @@ export function createNumericReferences() {
     for(const [,token] of text.matchAll(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\.?\s+(?:of\s+)?(\{\{value:[a-z]+\}\})/gi))if(!/day|date|year|time|_at$|from|to$|expir/i.test(values.get(token)?.path??''))return true;
     if(/\{\{(?!value:[a-z]+\}\})[^{}]*\}\}/.test(text))return true;
     if(/(?<!^[ \t]*)[-+−±]\s*\{\{value:|^[ \t]*[-+−±]\{\{value:/m.test(text))return true;
-    if(/\}\}\s*(?:[-+*\/×÷]|minus|plus|times|divided\s+by|less)\s*\{\{value:/i.test(text))return true;
+    const arithmetic=text.replace(/^\s*\|.*\|\s*$/gm,line=>line.replace(/(\{\{value:[a-z]+\}\})\s+\/\s+(?=\{\{value:[a-z]+\}\})/g,'$1 and '));
+    if(/\}\}\s*(?:[-+*\/×÷]|minus|plus|times|divided\s+by|less)\s*\{\{value:/i.test(arithmetic))return true;
     for(const [,token,unit] of text.matchAll(/(\{\{value:[a-z]+\}\})\s*(%|percent|per\s*cent|pct|bps|basis\s+points?)/gi)){
       const path=values.get(token)?.path??'';
       const saysPercent=/%|percent|per\s*cent|pct/i.test(unit),pathBps=/bps|basis/i.test(path),pathPercent=/pct|percent/i.test(path);

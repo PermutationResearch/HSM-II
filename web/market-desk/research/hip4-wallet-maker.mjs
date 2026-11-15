@@ -10,8 +10,8 @@ export function trainWalletSignals(events,{split,horizonMs=60000,minSamples=5,av
   const wallets=[...stats].filter(([,v])=>v.n>=minSamples&&v.sum>0).map(([id])=>id);
   return {wallets,samples:[...stats.values()].reduce((n,v)=>n+v.n,0),qualified:wallets.length,split,horizon_ms:horizonMs,min_samples:minSamples};
 }
-export function replayWalletMaker(events, {start,end,settlement,signalWallets,dataLatencyMs,orderLatencyMs,signalTtlMs,feeBps,fillFraction=1,queueAheadFraction=0,confirmations=1,cancelOnSignal=false}={}) {
-  if (!Array.isArray(events) || !Number.isFinite(start) || !Number.isFinite(end) || start>=end || !Number.isFinite(settlement) || settlement<0 || settlement>1 || !Array.isArray(signalWallets) || ![dataLatencyMs,orderLatencyMs,signalTtlMs,feeBps,fillFraction,queueAheadFraction].every(Number.isFinite) || dataLatencyMs<0 || orderLatencyMs<0 || signalTtlMs<=0 || feeBps<0 || fillFraction<0 || fillFraction>1 || queueAheadFraction<0 || queueAheadFraction>1 || !Number.isInteger(confirmations) || confirmations<1 || confirmations>10 || typeof cancelOnSignal!=='boolean') throw Error('Invalid replay inputs');
+export function replayWalletMaker(events, {start,end,settlement,signalWallets,dataLatencyMs,orderLatencyMs,signalTtlMs,feeBps,fillFraction=1,queueAheadFraction=0,confirmations=1,cancelOnSignal=false,queueMode='reset'}={}) {
+  if (!Array.isArray(events) || !Number.isFinite(start) || !Number.isFinite(end) || start>=end || !Number.isFinite(settlement) || settlement<0 || settlement>1 || !Array.isArray(signalWallets) || ![dataLatencyMs,orderLatencyMs,signalTtlMs,feeBps,fillFraction,queueAheadFraction].every(Number.isFinite) || dataLatencyMs<0 || orderLatencyMs<0 || signalTtlMs<=0 || feeBps<0 || fillFraction<0 || fillFraction>1 || queueAheadFraction<0 || queueAheadFraction>1 || !Number.isInteger(confirmations) || confirmations<1 || confirmations>10 || typeof cancelOnSignal!=='boolean'||!['reset','persistent'].includes(queueMode)) throw Error('Invalid replay inputs');
   const wallets=new Set(signalWallets), timeline=[];
   for(const e of events){
     if(!Number.isFinite(e.at))throw Error('Every event needs a timestamp');
@@ -34,18 +34,19 @@ export function replayWalletMaker(events, {start,end,settlement,signalWallets,da
     if(item.kind==='signal'){signal={side:e.side,at:item.at,count:signal&&signal.side===e.side&&item.at-signal.at<=signalTtlMs?signal.count+1:1};if(cancelOnSignal&&signal.count>=confirmations){const side=signal.side==='buy'?'ask':'bid';pendingCancels.set(e,{side,quote:wallet[side]});}continue;}
     if(item.kind==='cancel'){const pending=pendingCancels.get(e);pendingCancels.delete(e);if(pending?.quote&&wallet[pending.side]===pending.quote){wallet[pending.side]=null;wallet.withheld++;}continue;}
     if(item.kind==='quote'){
-      for(const m of models){m.bid=m.ask=null;if(!actual||item.at-actual.at>15000||item.at-e.at>15000)continue;
-        if(e.bid<actual.ask && m.cash>=e.bid && m.yes<100)m.bid={price:e.bid,size:Math.min(20,100-m.yes),placed:item.at,book_at:e.at,ahead:queueAheadFraction*(e.bidSize||0)};
-        if(e.ask>actual.bid && m.yes>0)m.ask={price:e.ask,size:Math.min(20,m.yes),placed:item.at,book_at:e.at,ahead:queueAheadFraction*(e.askSize||0)};
+      for(const m of models){const oldBid=m.bid,oldAsk=m.ask;m.bid=m.ask=null;if(!actual||item.at-actual.at>15000||item.at-e.at>15000)continue;
+        const quote=(old,price,size,depth)=>{if(queueMode==='persistent'&&old&&old.price===price&&item.at-old.book_at<=15000){old.book_at=e.at;old.size=Math.min(old.size,size);return old;}return {price,size,placed:item.at,book_at:e.at,ahead:queueAheadFraction*(depth||0)};};
+        if(e.bid<actual.ask && m.cash>=e.bid && m.yes<100)m.bid=quote(oldBid,e.bid,Math.min(20,100-m.yes),e.bidSize);
+        if(e.ask>actual.bid && m.yes>0)m.ask=quote(oldAsk,e.ask,Math.min(20,m.yes),e.askSize);
         if(m.aware && signal && signal.count>=confirmations && item.at-signal.at<=signalTtlMs){if(signal.side==='buy'&&m.ask){m.ask=null;m.withheld++;}if(signal.side==='sell'&&m.bid){m.bid=null;m.withheld++;}}
       }continue;
     }
-    if(item.kind==='trade')for(const m of models){const side=e.side==='buy'?'ask':'bid',q=m[side];if(!q||item.at<=q.placed||item.at-q.book_at>15000||!actual||item.at-actual.at>15000||(side==='ask'?e.price<=q.price:e.price>=q.price))continue;
+    if(item.kind==='trade')for(const m of models){const side=e.side==='buy'?'ask':'bid',q=m[side];if(!q||item.at<=q.placed||item.at-q.book_at>15000||!actual||item.at-actual.at>15000||(side==='ask'?(queueMode==='persistent'?e.price<q.price:e.price<=q.price):(queueMode==='persistent'?e.price>q.price:e.price>=q.price)))continue;
       const remaining=Math.max(0,e.size-q.ahead);q.ahead=Math.max(0,q.ahead-e.size);
       const size=Math.min(q.size,Math.floor(remaining*fillFraction),side==='bid'?Math.floor(m.cash/(q.price*(1+feeBps/10000))):m.yes);if(size<1)continue;
       const cost=size*q.price,fee=cost*feeBps/10000;m.cash+=(side==='ask'?cost:-cost)-fee;m.yes+=side==='ask'?-size:size;m.fees+=fee;m.fills++;m.bid=m.ask=null;
     }
   }
   const result=m=>({fills:m.fills,fees:m.fees,withheld_quotes:m.withheld,settled_pnl:m.cash+m.yes*settlement+m.no*(1-settlement)-1000});
-  return {schema:'hip4-wallet-maker/v1',baseline:result(baseline),wallet_aware:result(wallet),assumptions:{start,end,data_latency_ms:dataLatencyMs,order_latency_ms:orderLatencyMs,signal_ttl_ms:signalTtlMs,fee_bps:feeBps,fill_fraction:fillFraction,queue_ahead_fraction:queueAheadFraction,confirmations,cancel_on_signal:cancelOnSignal,cohort_size:wallets.size,starting_cash:1000,initial_pairs:20,quote_size:20,max_yes_shares:100,quote_mode:'recorded touch',max_book_age_ms:15000,expiry_blackout_ms:0},note:'Modeled paper outcomes, not observed fills. Trade must pass the quote; queue priority and cancellations are not reconstructed. There is no loss stop or expiry blackout. Signal wallets must be selected before start using only earlier available data. Exchange timestamps do not establish local receipt time; timing is an explicit scenario.'};
+  return {schema:'hip4-wallet-maker/v1',baseline:result(baseline),wallet_aware:result(wallet),assumptions:{start,end,data_latency_ms:dataLatencyMs,order_latency_ms:orderLatencyMs,signal_ttl_ms:signalTtlMs,fee_bps:feeBps,fill_fraction:fillFraction,queue_ahead_fraction:queueAheadFraction,queue_mode:queueMode,confirmations,cancel_on_signal:cancelOnSignal,cohort_size:wallets.size,starting_cash:1000,initial_pairs:20,quote_size:20,max_yes_shares:100,quote_mode:'recorded touch',max_book_age_ms:15000,expiry_blackout_ms:0},note:'Modeled paper outcomes, not observed fills. Queue priority and cancellations are not reconstructed. There is no loss stop or expiry blackout. Signal wallets must be selected before start using only earlier available data. Exchange timestamps do not establish local receipt time; timing is an explicit scenario.'};
 }

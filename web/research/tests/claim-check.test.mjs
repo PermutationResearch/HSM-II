@@ -12,6 +12,13 @@ const turn = () => {
   return { refs, tok };
 };
 
+test('a table cell can show two independently cited counts separated by a slash', async () => {
+  const refs=createNumericReferences(),[a,b]=refs.add('replay',{fills:7,withheld_quotes:121}).map(x=>x.token);
+  const {text}=await checkClaims(`| Policy | Fills / withheld |\n|---|---|\n| Wallet | ${a} / ${b} |`,{refs});
+  assert.match(text,/7 \(replay: fills\) \/ 121 \(replay: withheld_quotes\)/);
+  assert.equal(refs.resolve(`A ratio is ${a} / ${b}.`),null,'a slash outside a table remains guarded');
+});
+
 test('a verified draft resolves as it is, with no repair call', async () => {
   const { refs, tok } = turn(); let calls = 0;
   const { text, stats } = await checkClaims(`The top market traded ${tok('polymarket.events[0].volume_24h')} today. It leads clearly.`, { refs, repair: async () => { calls++; return null; } });

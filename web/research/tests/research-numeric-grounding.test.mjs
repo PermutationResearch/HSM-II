@@ -73,6 +73,15 @@ test('visualize_data and PDF reports: rows, metrics and text are checked; illust
   assert.equal(visualProblem('create_pdf_report', { ...report, illustrative: true }, measured), null);
 });
 
+test('a visual may name the measured half-queue scenario but not an unsupported half', () => {
+  const measured=createMeasuredValues();measured.add({queue_ahead_fraction:0.5});
+  const args={evidence_id:'ev_example',title:'Maker outcomes',summary:'Confirmed performs better with half the displayed queue ahead.'};
+  assert.equal(visualProblem('visualize_data',args,measured),null);
+  assert.match(visualProblem('visualize_data',args,createMeasuredValues()),/spells out a number/);
+  const unrelated=createMeasuredValues();unrelated.add({price:.5});assert.match(visualProblem('visualize_data',args,unrelated),/spells out a number/);
+  assert.match(visualProblem('visualize_data',{...args,summary:'Half of the orders cancelled.'},measured),/spells out a number/);
+});
+
 // --- whole turns ---------------------------------------------------------------
 
 const depthTool = {
