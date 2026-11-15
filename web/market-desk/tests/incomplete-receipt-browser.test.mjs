@@ -27,10 +27,11 @@ try{
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.getByLabel('Research question').fill(remainder.question);await page.getByRole('button',{name:'Send'}).click();
   const card=page.locator('.remainder-card');await card.waitFor();
-  assert.match(await card.innerText(),/Incomplete · Bybit not read/);
-  assert.match(await card.innerText(),/Held · Hyperliquid · ev_00000000000000a1/);
+  assert.match(await card.innerText(),/Comparison needs more data[\s\S]*Still needed: Bybit/);
+  await card.getByText('Coverage details',{exact:true}).click();
+  assert.match(await card.innerText(),/Available · Hyperliquid · ev_00000000000000a1/);
   assert.match(await card.innerText(),/Missing · Bybit · get_funding\(symbol: BTC, venue: bybit\)/);
-  await card.getByRole('button',{name:'Resume'}).click();
+  await card.getByRole('button',{name:'Fetch missing data'}).click();
   for(let i=0;i<40&&asked.length<2;i++)await page.waitForTimeout(50);
   assert.equal(asked.length,2,'Resume sends a follow-up');
   assert.match(asked[1],/^Resume: read Bybit and compare with ev_00000000000000a1 for: Do the Hyperliquid premium/);

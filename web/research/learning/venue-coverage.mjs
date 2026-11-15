@@ -29,10 +29,20 @@ const asOf = payload => payload?.result_meta?.as_of ?? (Number.isFinite(payload?
  * the held time, when its schema accepts that venue), or null when every named venue was read.
  * reads: [{ tool, args, payload, evidence_id }]; schemas: { toolName: inputSchema }.
  */
-export function turnRemainder({ question, reads = [], reason = 'not_read', schemas = {} }) {
+export function turnRemainder({ question, reads = [], reason = 'not_read', schemas = {}, evidence = null }) {
   const asked = venuesIn(question);
   if (asked.length < 2) return null;
-  const held = reads.filter(r => !r?.payload?.error).map(r => ({ ...r, venue: venueOf(r.tool, r.args, r.payload) })).filter(r => r.venue && asked.includes(r.venue));
+  const nested = [];
+  for (const read of reads) if (read.tool === 'run_code' && read.payload?.kind === 'code_run') {
+    for (const receipt of read.payload.receipts || []) {
+      if (!receipt.ok || !receipt.evidence_id || !evidence) continue;
+      try {
+        const stored = evidence.get(receipt.evidence_id);
+        if (stored.tool === receipt.tool && JSON.stringify(stored.args) === JSON.stringify(receipt.args)) nested.push({tool:stored.tool,args:stored.args,payload:stored.payload,evidence_id:stored.id});
+      } catch { /* Unavailable receipts cannot establish a native venue read. */ }
+    }
+  }
+  const held = [...reads,...nested].filter(r => !r?.payload?.error).map(r => ({ ...r, venue: venueOf(r.tool, r.args, r.payload) })).filter(r => r.venue && asked.includes(r.venue));
   const missing = asked.filter(v => !held.some(h => h.venue === v));
   if (!missing.length) return null;
   const template = held.find(h => VENUE_ARGS.some(k => typeof h.args?.[k] === 'string'));

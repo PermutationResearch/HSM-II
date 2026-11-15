@@ -28,7 +28,8 @@ export function refsOf(name, payload) {
 // the one passed in or, when the home has one, opened here.
 export function createTurnTraces({ home, now = () => Date.now(), code = null, evidence = null }) {
   let evidenceStore = evidence;
-  const rowText = text => { if (!evidenceStore && existsSync(join(home, 'evidence.sqlite'))) evidenceStore = createEvidenceStore({ home, now }); return unpackToolRow(text, evidenceStore); };
+  const store = () => { if (!evidenceStore && existsSync(join(home, 'evidence.sqlite'))) evidenceStore = createEvidenceStore({ home, now }); return evidenceStore; };
+  const rowText = text => unpackToolRow(text, store());
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'traces.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -72,7 +73,7 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
       },
       end({ answer = null, error = null, outcome: given = null } = {}) {
         // One venue's series is not a pass for a question naming several: incomplete outranks answered and partial.
-        const remainder = given || error || UNVERIFIED.test(String(answer ?? '')) ? null : turnRemainder({ question: t.question, reads: t.reads });
+        const remainder = given || error || UNVERIFIED.test(String(answer ?? '')) ? null : turnRemainder({ question: t.question, reads: t.reads, evidence: store() });
         const outcome = given ?? (error ? 'error' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : remainder ? 'incomplete' : PARTIAL.test(String(answer ?? '')) ? 'partial' : 'answered');
         db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=?, phases=?, calls=?, dropped=?, remainder=? WHERE id=?')
           .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, JSON.stringify(Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, Math.round(v)]))), JSON.stringify(t.calls), t.dropped.length ? JSON.stringify(t.dropped) : null, remainder ? JSON.stringify(remainder) : null, t.id);

@@ -44,3 +44,11 @@ test('all three studies reopen from the server with exact evidence, edited posit
  visible=chatMemory.list().threads[0].turns[0].events.filter(e=>e.name==='options_payoff'&&!e.superseded_by);assert.equal(visible.length,1,'identical reruns never supersede themselves');
 
 });
+
+test('reopening rechecks old missing-venue notices against retained code-call receipts',async t=>{
+ const home=mkdtempSync(join(tmpdir(),'coverage-reopen-'));t.after(()=>rmSync(home,{recursive:true,force:true}));const evidence=createEvidenceStore({home}),chatMemory=createChatMemory({home,modelCall,evidence});t.after(()=>{chatMemory.close();evidence.close()});
+ const receipts=['hyperliquid','bybit','binance'].map(venue=>{const args={venue,symbol:'BTC'};return {ok:true,tool:'get_funding',args,evidence_id:evidence.put({tool:'get_funding',args,payload:{kind:'perp_funding',venue}})}});
+ const payload={kind:'code_run',ok:true,receipts},args={code:'return await tools.get_funding(...)'};evidence.put({tool:'run_code',args,payload});
+ const memory=chatMemory.open(thread);memory.append([{kind:'user',text:'Compare Hyperliquid, Bybit and Binance funding'},{kind:'tool',text:JSON.stringify({name:'run_code',args,payload})},{kind:'talk',text:'Native histories retained.'},{kind:'tool',text:JSON.stringify({name:'turn_remainder',args:{},payload:{status:'incomplete',held:[],missing:receipts.map((_,i)=>({venue:['hyperliquid','bybit','binance'][i]}))}})}]);
+ assert.equal(chatMemory.list().threads[0].turns[0].events.some(e=>e.name==='turn_remainder'),false,'the historical log stays intact but a disproven notice is not rendered');
+});

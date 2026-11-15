@@ -67,3 +67,16 @@ test('a resume call is offered only when the tool accepts the missing venue', ()
   const open = { get_funding: { type: 'object', properties: { venue: { type: 'string' } } } };
   assert.equal(turnRemainder({ question, reads: [hyperliquid], schemas: open }).missing[0].tool, 'get_funding', 'a free-form venue argument may be swapped');
 });
+
+test('retained native reads inside analysis code establish venue coverage, predicted rows do not',async()=>{
+ const {createEvidenceStore}=await import('../core/evidence-store.mjs');const home=mkdtempSync(join(tmpdir(),'nested-venue-')),evidence=createEvidenceStore({home});
+ try{
+  const receipts=['hyperliquid','bybit','binance'].map(venue=>{const args={venue,symbol:'BTC'},payload={kind:'perp_funding',venue,observed_at:1794470000};return {ok:true,tool:'get_funding',args,evidence_id:evidence.put({tool:'get_funding',args,payload})}});
+  const reads=[{tool:'run_code',args:{},payload:{kind:'code_run',ok:true,receipts}}],question='Compare funding on Hyperliquid, Bybit and Binance';
+  assert.equal(turnRemainder({question,reads,evidence}),null);
+  assert.equal(turnRemainder({question,reads}).missing.length,3,'unresolved receipts are not claimed as verified reads');
+  const partial=[{...reads[0],payload:{...reads[0].payload,receipts:[receipts[0]],result:{predicted:[{venue:'bybit'},{venue:'binance'}]}}}];
+  assert.deepEqual(turnRemainder({question,reads:partial,evidence}).missing.map(x=>x.venue),['bybit','binance']);
+  const traces=createTurnTraces({home,evidence});try{const trace=traces.begin({question});trace.observe({type:'evidence',name:'run_code',data:reads[0].payload});assert.equal(trace.end({answer:'Native venue histories were read.'}),'answered')}finally{traces.close()}
+ }finally{evidence.close();rmSync(home,{recursive:true,force:true})}
+});
