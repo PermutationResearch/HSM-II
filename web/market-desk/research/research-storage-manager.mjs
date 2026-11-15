@@ -9,7 +9,7 @@ import {alertStorage} from './research-storage-alerts.mjs';
 import {durableWrite,syncPath} from '../../research/core/durable-file.mjs';
 import {capLog} from './monitor-alerts.mjs';
 export async function runStorageMaintenance({home,jobs,force=false,now=()=>Date.now(),inspect=inspectBackupDestination,sync=syncOffdeviceBackup,artifacts=retainArtifacts,notify}){
- const at=Math.floor(now()/1000),record=(product,status,report)=>{jobs?.recordMonitor(product,status,report,null,at);if(!process.env.NODE_TEST_CONTEXT||notify)alertStorage(home,{product,status,verifiedAt:status==='ok'||status==='recent'?at:null},notify);return {status,...report}};
+ const at=Math.floor(now()/1000),record=(product,status,report)=>{jobs?.recordMonitor(product,status,report,null,at);if(!process.env.NODE_TEST_CONTEXT||notify)alertStorage(home,{product,status,verifiedAt:status==='ok'||status==='recent'?(Number.isFinite(Date.parse(report?.verified_at))?Math.floor(Date.parse(report.verified_at)/1000):at):null},notify);return {status,...report}};
  let policy;try{policy=JSON.parse(readFileSync(join(home,'research-storage-policy.json'),'utf8'))}catch{return {status:'not_configured'}}
  if(!policy.offdevice)return {status:'not_configured'};
  try{inspect(policy.offdevice)}catch{return record('research_offdevice_backup','unavailable',{})}
@@ -21,7 +21,7 @@ export async function runStorageMaintenance({home,jobs,force=false,now=()=>Date.
   if(!['ok','recent'].includes(result.status))return record('research_offdevice_backup',result.status,{copies});
  }
  if(!copies.length)return record('research_offdevice_backup','source_not_verified',{});
- record('research_offdevice_backup','ok',{copies});
+ record('research_offdevice_backup','ok',{copies,verified_at:copies.at(-1).verified_at});
  // The external vault holds the full 7-daily / 4-weekly policy. Keep two recent local days for fast recovery.
  const local=readdirSync(root).filter(n=>/^research-\d{8}T\d{6}Z$/.test(n)).map(name=>{let m;try{m=JSON.parse(readFileSync(join(root,name,'manifest.json'),'utf8'))}catch{}return {name,at:Date.parse(m?.created_at)||0,verified:verifiedInventory(join(root,name))}}),localPlan=backupRetention(local,{daily:2,weekly:0});
  for(const name of localPlan.prune)rmSync(join(root,name),{recursive:true,force:true});syncPath(root);
