@@ -50,3 +50,24 @@ test('persistent queues preserve priority at an unchanged price across book upda
   const r=replayWalletMaker(events,{start:1000,end:2000,settlement:1,signalWallets:[],dataLatencyMs:0,orderLatencyMs:0,signalTtlMs:1000,feeBps:0,queueAheadFraction:1,queueMode:'persistent'});
   assert.equal(r.baseline.fills,1);assert.ok(Math.abs(r.baseline.settled_pnl+.8)<1e-9);
 });
+
+test('L4 queues follow orders already ahead and do not count later same-price orders ahead', () => {
+  const events=[{type:'book',at:1000,bid:.4,ask:.6,bidSize:10,askSize:10},{type:'trade',at:1200,side:'buy',price:.6,size:5,wallet:'x'},{type:'trade',at:1400,side:'buy',price:.6,size:4,wallet:'x'},{type:'trade',at:2100,side:'buy',price:.7,size:20,wallet:'x'}];
+  const l4Intervals=[{start:1000,end:2000,orders:[{oid:1,side:'B',price:.4,size:10},{oid:2,side:'A',price:.6,size:10}],diffs:[{at:1250,oid:2,diff_type:'update',side:'A',price:.6,new_size:3},{at:1300,oid:3,diff_type:'new',side:'A',price:.6,new_size:100}]}];
+  const args={start:1000,end:3000,settlement:1,signalWallets:[],dataLatencyMs:0,orderLatencyMs:0,signalTtlMs:1000,feeBps:0,queueMode:'l4',l4Intervals};
+  const r=replayWalletMaker(events,args);assert.equal(r.baseline.fills,1);assert.ok(Math.abs(r.baseline.settled_pnl+.4)<1e-9);
+});
+
+test('same-timestamp L4 removals cannot anticipate a trade', () => {
+  const events=[{type:'book',at:1000,bid:.4,ask:.6,bidSize:10,askSize:10},{type:'trade',at:1200,side:'buy',price:.6,size:10,wallet:'x'},{type:'trade',at:1300,side:'buy',price:.6,size:1,wallet:'x'}];
+  const l4Intervals=[{start:1000,end:2000,orders:[{oid:1,side:'B',price:.4,size:10},{oid:2,side:'A',price:.6,size:10}],diffs:[{at:1200,oid:2,diff_type:'remove'}]}];
+  const r=replayWalletMaker(events,{start:1000,end:2000,settlement:1,signalWallets:[],dataLatencyMs:0,orderLatencyMs:0,signalTtlMs:1000,feeBps:0,queueMode:'l4',l4Intervals});
+  assert.equal(r.baseline.fills,1);assert.ok(Math.abs(r.baseline.settled_pnl+.4)<1e-9);
+});
+
+test('L4 maker orders cannot rest through the actual opposite book at arrival', () => {
+  const events=[{type:'book',at:1000,bid:.4,ask:.6,bidSize:10,askSize:10},{type:'trade',at:1200,side:'sell',price:.35,size:1,wallet:'x'}];
+  const l4Intervals=[{start:1000,end:2000,orders:[{oid:1,side:'B',price:.4,size:10},{oid:2,side:'A',price:.6,size:10}],diffs:[{at:1010,oid:1,diff_type:'remove'},{at:1011,oid:3,diff_type:'new',side:'B',price:.3,new_size:10},{at:1012,oid:4,diff_type:'new',side:'A',price:.39,new_size:10}]}];
+  const r=replayWalletMaker(events,{start:1000,end:2000,settlement:1,signalWallets:[],dataLatencyMs:0,orderLatencyMs:100,signalTtlMs:1000,feeBps:0,queueMode:'l4',l4Intervals});
+  assert.equal(r.baseline.fills,0);
+});
