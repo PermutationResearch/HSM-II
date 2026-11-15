@@ -11,9 +11,9 @@
 // manifest (sources/<id>/manifest.json, built into sources/index.mjs) and join their group below.
 const AUTHORED = Object.freeze([
   { id: 'catalog', title: 'Data catalog and coverage',
-    ask: 'what data exists, whether there is enough history to research something, label base rates',
-    not: 'live prices (markets); series studies (series_research reads its own data); on-chain activity (onchain); THELMA (equities)', key: ['list_data_catalog', 'check_data'], gate: 'check coverage before a study on recorded desk data', returns: 'coverage verdicts',
-    tools: ['list_data_catalog', 'check_data', 'list_research_sources', 'search_connector_catalog', 'get_research_label_stats', 'alphalab_reference_capabilities', 'alphalab_reference_metrics', 'alphalab_reference_catalog'] },
+    ask: 'what data exists, configured HIP-4 wallet maker markets, history coverage, label base rates',
+    not: 'live prices (markets); series studies (series_research reads its own data); on-chain activity (onchain); THELMA (equities)', key: ['list_hip4_wallet_maker_markets', 'list_data_catalog', 'check_data'], gate: 'check coverage before a study on recorded desk data', returns: 'coverage verdicts',
+    tools: ['list_hip4_wallet_maker_markets', 'list_data_catalog', 'check_data', 'list_research_sources', 'search_connector_catalog', 'get_research_label_stats', 'alphalab_reference_capabilities', 'alphalab_reference_metrics', 'alphalab_reference_catalog'] },
   { id: 'markets', title: 'Live market data',
     ask: 'current or historical prices, candles, books, macro board, crypto comparisons, chain TVL, the daily forecast, BTC across venues, Metric pools and quotes',
     not: 'prediction-market odds (prediction), lending rates (lending), a swap\'s output or price impact at a size (onchain)', key: ['get_macro_board', 'get_hyperliquid_candles', 'compare_crypto_assets'], gate: 'none', returns: 'cards and cited figures',
@@ -89,7 +89,7 @@ const AUTHORED = Object.freeze([
   { id: 'hip4', title: 'Pinechart and HIP-4',
     ask: 'wallet-aware maker replay comparisons, Pinechart maker replays, the HIP-4 shadow book and rules, Ironflow HIP-4 datasets and flow series',
     not: 'Hyperliquid perpetual candles (markets)', key: ['research_hip4_wallet_maker', 'research_pinechart_shadow', 'replay_pinechart_maker', 'research_ironflow_series'], gate: 'replays are modeled, not fills', returns: 'shadow books, replays, series',
-    tools: ['list_hip4_wallet_maker_markets', 'research_hip4_wallet_maker', 'list_pinechart_maker_recordings', 'inspect_pinechart_maker_recording', 'replay_pinechart_maker', 'save_pinechart_maker_experiment', 'list_pinechart_maker_experiments', 'get_pinechart_maker_experiment', 'replay_pinechart_maker_experiment', 'compare_pinechart_maker_experiments', 'get_pinechart_shadow_book', 'research_pinechart_shadow_history', 'research_pinechart_shadow', 'review_shadow_rules', 'save_shadow_forest_rule', 'list_ironflow_datasets', 'research_ironflow_series'] },
+    tools: ['research_hip4_wallet_maker', 'list_pinechart_maker_recordings', 'inspect_pinechart_maker_recording', 'replay_pinechart_maker', 'save_pinechart_maker_experiment', 'list_pinechart_maker_experiments', 'get_pinechart_maker_experiment', 'replay_pinechart_maker_experiment', 'compare_pinechart_maker_experiments', 'get_pinechart_shadow_book', 'research_pinechart_shadow_history', 'research_pinechart_shadow', 'review_shadow_rules', 'save_shadow_forest_rule', 'list_ironflow_datasets', 'research_ironflow_series'] },
   { id: 'present', title: 'Cards, visuals and scenarios',
     ask: 'cards, dashboards, charts, visual formats, PDF reports and scenarios',
     not: 'reading data (load the data group too)', key: ['create_card', 'update_card', 'visualize_data', 'ui_catalog'], gate: 'visuals show only figures a tool returned', returns: 'cards, visuals, reports',
