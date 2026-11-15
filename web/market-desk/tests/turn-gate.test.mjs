@@ -40,3 +40,8 @@ test('a question about orders or transfers is research; one aimed at the person\
   for (const q of ['Which wallets send the most USDC on Robinhood Chain?', 'How do I execute a basis trade on Hyperliquid?', 'Show token transfer volume for usdc']) assert.equal(ruleGate(q).decision, 'answer', q);
   for (const q of ['can you buy 1 btc for me?', 'could you send my usdc to this wallet', 'execute a trade on ETH now']) assert.equal(ruleGate(q).decision, 'escalate', q);
 });
+
+test('explicitly declining order execution does not block the requested research',()=>{
+ for(const question of ['Price two ETH puts. Research only; do not place an order.','Build a funding dashboard. Do not place orders or create alerts.','Price the position, never execute trades.'])assert.equal(ruleGate(question).decision,'answer',question);
+ assert.equal(ruleGate('Research ETH, do not place orders, but execute a BTC trade.').decision,'escalate','a separate positive execution request is still blocked');
+});

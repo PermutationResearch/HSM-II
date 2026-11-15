@@ -16,7 +16,9 @@ const CHATTER = /^\s*(thanks|thank you|thx|ok|okay|cool|nice|great|got it|hi|hel
  *  chatter, or a full-sentence question. `previous` is the desk's last reply in this chat. */
 export function ruleGate(question, previous = '') {
   const q = String(question ?? '');
-  if (ORDER.test(q) && (!QUESTION.test(q) || MINE.test(q))) return { decision: 'escalate', reason: 'a request to trade or move money', reply: 'This desk researches; it does not place orders or move money. That is yours to do in your broker. I can research the market behind it if you ask.' };
+  // A research request can explicitly rule out execution; keep separate positive actions visible.
+  const requestedActions=q.replace(/\b(?:do\s+not|don['’]t|never)\s+(?:place|submit|execute|cancel)\b/gi,'');
+  if (ORDER.test(requestedActions) && (!QUESTION.test(q) || MINE.test(q))) return { decision: 'escalate', reason: 'a request to trade or move money', reply: 'This desk researches; it does not place orders or move money. That is yours to do in your broker. I can research the market behind it if you ask.' };
   // A reply to the desk's own question (2026-11-10: "Should I price the December 25 call instead?" then "yes" was
   // gated alone and asked back "Which market?"): it answers, and the loop reads the conversation.
   if (/\?\s*$/.test(String(previous ?? '').trim())) return { decision: 'answer', reason: 'a reply to the desk\'s question' };
