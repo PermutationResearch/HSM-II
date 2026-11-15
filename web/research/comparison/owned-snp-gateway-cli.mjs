@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { createOwnedSnpGateway } from './owned-snp-gateway.mjs';
 
 function required(name) {
@@ -8,6 +9,7 @@ function required(name) {
 }
 
 function checkPrivateFile(path) {
+  if (!isAbsolute(path)) throw Error('Private key and credential files require absolute paths');
   if ((statSync(path).mode & 0o077) !== 0) throw Error('Private key and credential files must not be accessible to group or others');
 }
 

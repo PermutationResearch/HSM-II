@@ -63,4 +63,7 @@ test('gateway CLI starts with private credential files and rejects exposed crede
   chmodSync(secret, 0o644);
   const refused = spawnSync(process.execPath, [cli], { env, encoding: 'utf8', timeout: 2000 });
   assert.equal(refused.status, 1); assert.match(refused.stderr, /must not be accessible/);
+  chmodSync(secret, 0o600);
+  const relative = spawnSync(process.execPath, [cli], { cwd: dir, env: { ...env, OWN_SNP_CREDENTIAL_FILE: 'credential' }, encoding: 'utf8', timeout: 2000 });
+  assert.equal(relative.status, 1); assert.match(relative.stderr, /absolute paths/);
 });
