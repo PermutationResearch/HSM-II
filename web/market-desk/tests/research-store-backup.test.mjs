@@ -70,14 +70,15 @@ test('a backup is skipped when the disk is low, and only its own folders are pru
   assert.equal(backupResearch({ home, now: tick, freeBytes: () => 1024, minFreeBytes: 3 * 1024 ** 3 }).status, 'skipped_low_disk');
   mkdirSync(join(home, 'research-backups', 'snapshot-2026-11-06-audit-repair'), { recursive: true });
   const made = [];
-  for (let i = 0; i < 4; i++) made.push(backupResearch({ home, now: () => (clock += 60_000), keep: 2, minFreeBytes: 0 }).dir);
+  for (let i = 0; i < 4; i++) made.push(backupResearch({ home, now: () => (clock += 86400_000), keep: 2, weekly:0, minFreeBytes: 0 }).dir);
+  for(const dir of made)assert.equal((await verifyResearchBackup({dir})).status,'restored');
   const left = readdirSync(join(home, 'research-backups')).sort();
   assert.equal(left.filter(n => n.startsWith('research-')).length, 4,'creating backups alone never prunes before restore');
   const {dailyResearchBackup}=await import(BACKUP_MODULE);
-  await dailyResearchBackup({recordMonitor(){}},{home},Math.floor((clock+120000)/1000),{maxAgeSeconds:0,backup:options=>backupResearch({...options,keep:2,minFreeBytes:0})});
+  await dailyResearchBackup({recordMonitor(){}},{home},Math.floor((clock+120000)/1000),{maxAgeSeconds:0,backup:options=>backupResearch({...options,keep:2,weekly:0,minFreeBytes:0})});
   assert.equal(readdirSync(join(home,'research-backups')).filter(n=>n.startsWith('research-')).length,2);
   assert.ok(left.includes('snapshot-2026-11-06-audit-repair'), 'a folder this code did not name is never pruned');
-  assert.ok(!existsSync(made[0]) && existsSync(made[3]));
+  assert.ok(!existsSync(made[0]));assert.equal(readdirSync(join(home,'research-backups')).filter(n=>n.startsWith('research-')).length,2);
 });
 
 test('the monitor backs up once a day, proves the restore, and records it', async t => {
@@ -139,3 +140,6 @@ test('restore follows run_code receipt references and rejects a missing inner so
 test('the stronger verifier rechecks cached backups made by the earlier verification scope',async t=>{const home=deskHome(t),made=backupResearch({home,now:tick,minFreeBytes:0});writeFileSync(join(made.dir,'restore-verified.json'),JSON.stringify({manifest_sha256:createHash('sha256').update(readFileSync(join(made.dir,'manifest.json'))).digest('hex'),verified_at:new Date().toISOString()}));let checked=0;const {dailyResearchBackup}=await import(BACKUP_MODULE);const result=await dailyResearchBackup({recordMonitor(){}},{home},Math.floor(clock/1000)+20,{backup:()=>{throw Error('must reuse snapshot')},verify:async options=>{checked++;return verifyResearchBackup(options)}});assert.equal(result.status,'ok');assert.equal(checked,1);assert.equal(JSON.parse(readFileSync(join(made.dir,'restore-verified.json'),'utf8')).verification_scope,'rehydrated-chat-and-nested-evidence/v1')});
 
 test('restore also checks source handles in legacy inline run_code tool rows',async t=>{const home=deskHome(t),payload={kind:'code_run',ok:true,receipts:[{ok:true,tool:'get_funding',args:{},evidence_id:'ev_0000000000000000'}]},db=new DatabaseSync(join(home,'research-chats','0b9e7a8c-4f3e-4d2a-9c1b-2e5f6a7b8c9d.sqlite'));db.prepare("INSERT INTO messages VALUES(2,'tool',?)").run(JSON.stringify({name:'run_code',args:{},payload}));db.close();const made=backupResearch({home,now:tick,minFreeBytes:0}),result=await verifyResearchBackup({dir:made.dir});assert.equal(result.status,'failed');assert.match(result.problems.join(),/receipt.*missing evidence/)});
+
+// A previous success cannot hide corruption found by a later restore drill.
+test('a failed recheck removes the earlier successful restore proof',async()=>{const home=mkdtempSync(join(tmpdir(),'backup-proof-'));try{writeFileSync(join(home,'thelma-outcomes.json'),'{}');const made=backupResearch({home,minFreeBytes:0});assert.equal((await verifyResearchBackup({dir:made.dir})).status,'restored');assert.ok(existsSync(join(made.dir,'restore-verified.json')));writeFileSync(join(made.dir,'thelma-outcomes.json'),'[]');assert.equal((await verifyResearchBackup({dir:made.dir})).status,'failed');assert.equal(existsSync(join(made.dir,'restore-verified.json')),false)}finally{rmSync(home,{recursive:true,force:true})}});

@@ -7,7 +7,7 @@
 // a live database, WAL included) and checked with integrity_check; research
 // datasets (JSON) are copied as files. A manifest records each file's SHA-256,
 // size and per-table row counts. It is skipped when the disk is low, and keeps
-// the newest `keep` folders only after a successful restore, pruning only folders this module named.
+// `keep` daily and four older weekly snapshots after a successful restore. Only named snapshots are pruned.
 //
 // verify: re-hashes every file, re-runs integrity_check, compares row counts,
 // then restores into a throwaway home and reads it back through the desk's own
@@ -18,13 +18,16 @@
 // live stores: VACUUM INTO only reads them.
 
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import {chatFiles,checkBackupReferences} from './research-backup-references.mjs';
 import {createEvidenceStore} from '../../research/core/evidence-store.mjs';
+import {durableWrite,syncPath} from '../../research/core/durable-file.mjs';
+import {backupRetention} from './research-backup-retention.mjs';
+import {alertStorage} from './research-storage-alerts.mjs';
 
 export const BACKUP_DIR = 'research-backups';
 export const FOLDER_NAME = /^research-\d{8}T\d{6}Z$/;
@@ -57,7 +60,7 @@ function integrityOk(path) {
 export function researchFiles(home) {
   const files = readdirSync(home).filter(name=>name.endsWith('.sqlite')&&name!=='evidence.sqlite').sort().map(name=>[name,'sqlite']);
   files.push(...chatFiles(home).map(path=>[path,'sqlite']));
-  for(const path of ['research-chats/thread-meta.json','desk-state.json'])if(existsSync(join(home,path)))files.push([path,'json']);
+  for(const path of ['research-chats/thread-meta.json','desk-state.json','research-storage-policy.json','research-artifact-archives.json','research-storage-alerts.json'])if(existsSync(join(home,path)))files.push([path,'json']);
   for (const name of readdirSync(home).filter(n => DATASETS.test(n)).sort()) files.push([name, 'json']);
   // A tool commits evidence before writing a reference in a dependent store. Snapshot evidence last so a live
   // commit during this backup cannot put a newer chat/task reference ahead of its copied evidence.
@@ -65,7 +68,8 @@ export function researchFiles(home) {
   return files;
 }
 
-export function backupResearch({ home, now = () => Date.now(), keep = 7, minFreeBytes = MIN_FREE_BYTES, freeBytes = dir => { const s = statfsSync(dir); return s.bavail * s.bsize; } }) {
+export function backupResearch({ home, now = () => Date.now(), keep = 7, weekly = 4, minFreeBytes = MIN_FREE_BYTES, freeBytes = dir => { const s = statfsSync(dir); return s.bavail * s.bsize; } }) {
+  if(!Number.isInteger(weekly)||weekly<0)throw Error('weekly must be nonnegative');
   if(!Number.isInteger(keep)||keep<1)throw Error('keep must retain at least one backup');
   const root = join(home, BACKUP_DIR);
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -88,7 +92,7 @@ export function backupResearch({ home, now = () => Date.now(), keep = 7, minFree
         if (!integrityOk(target)) throw new Error(`${relative} failed integrity_check after backup`);
         if(relative==='evidence.sqlite'){const snapshot=new DatabaseSync(target,{readOnly:true});try{if(snapshot.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence_spills'").get())for(const {id} of snapshot.prepare('SELECT id FROM evidence_spills').all()){if(!/^ev_[0-9a-f]{16}$/.test(id))throw new Error('Invalid evidence spill id in snapshot');const blob=join('evidence-blobs',`${id}.json`);if(!known.has(blob)){known.add(blob);pending.push([blob,'blob']);}}}finally{snapshot.close();}}
       } else copyFileSync(source, target);
-      chmodSync(target, 0o600);
+      chmodSync(target, 0o600);syncPath(target);syncPath(dirname(target));
       files.push({ path: relative, kind, bytes: statSync(target).size, sha256: sha256File(target), ...(kind === 'sqlite' ? { rows: tableCounts(target) } : {}) });
     }
   } catch (error) {
@@ -96,8 +100,8 @@ export function backupResearch({ home, now = () => Date.now(), keep = 7, minFree
     throw error;
   }
   const manifest = { schema: MANIFEST_SCHEMA, inventory_scope:INVENTORY_SCOPE, consistency:'per-store SQLite snapshots; evidence captured after dependent stores; references verified on restore', created_at: new Date(now()).toISOString(), home, files };
-  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest, null, 1) + '\n', { mode: 0o600 });
-  return { status: 'ok', dir, files: files.length, bytes: files.reduce((sum, f) => sum + f.bytes, 0), pruned:[], keep };
+  durableWrite(join(dir,'manifest.json'),JSON.stringify(manifest,null,1)+'\n');syncPath(root);
+  return { status: 'ok', dir, files: files.length, bytes: files.reduce((sum, f) => sum + f.bytes, 0), pruned:[], keep, weekly };
 }
 
 /**
@@ -105,6 +109,8 @@ export function backupResearch({ home, now = () => Date.now(), keep = 7, minFree
  * through application code and returns a summary; it defaults to the desk's.
  */
 export async function verifyResearchBackup({ dir, readBack = defaultReadBack }) {
+  // A failed recheck must invalidate the earlier successful proof.
+  rmSync(join(dir,'restore-verified.json'),{force:true});
   const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   if (manifest.schema !== MANIFEST_SCHEMA) throw new Error(`unknown manifest schema ${manifest.schema}`);
   const problems = [];
@@ -125,6 +131,7 @@ export async function verifyResearchBackup({ dir, readBack = defaultReadBack }) 
     const references=checkBackupReferences(restored);
     if(references.problems.length)return {status:'failed',dir,problems:references.problems};
     const read = await readBack(restored);
+    durableWrite(join(dir,'restore-verified.json'),JSON.stringify({verification_scope:VERIFICATION_SCOPE,manifest_sha256:sha256File(join(dir,'manifest.json')),verified_at:new Date().toISOString()},null,1)+'\n');
     return { status: 'restored', dir, files: manifest.files.length, references, read_back: read };
   } catch (error) {
     return { status: 'failed', dir, problems: [`read back: ${error.message}`] };
@@ -133,16 +140,19 @@ export async function verifyResearchBackup({ dir, readBack = defaultReadBack }) 
   }
 }
 
-// Only an application-verified backup may authorize the existing keep-count retention. Creating a folder alone
+// Only an application-verified backup may authorize calendar retention. Creating a folder alone
 // never prunes a good older copy. The live home is not modified by verification.
 function finishVerifiedBackup(home,made,verified){
  if(verified.status!=='restored')return [];
- const manifest=join(made.dir,'manifest.json');writeFileSync(join(made.dir,'restore-verified.json'),JSON.stringify({verification_scope:VERIFICATION_SCOPE,manifest_sha256:sha256File(manifest),verified_at:new Date().toISOString()},null,1)+'\n',{mode:0o600});
- const root=join(home,BACKUP_DIR),folders=readdirSync(root).filter(name=>FOLDER_NAME.test(name)).sort(),pruned=folders.slice(0,Math.max(0,folders.length-(made.keep??7)));
- for(const name of pruned)rmSync(join(root,name),{recursive:true,force:true});return pruned;
+ const root=join(home,BACKUP_DIR),backups=readdirSync(root).filter(name=>FOLDER_NAME.test(name)).map(name=>({name,at:latestBackupTime(name),verified:verifiedInventory(join(root,name))}));
+ const plan=backupRetention(backups,{daily:made.keep??7,weekly:made.weekly??4});
+ durableWrite(join(home,'research-backup-retention.json'),JSON.stringify({...plan,planned_at:new Date().toISOString()},null,1)+'\n');
+ for(const name of plan.prune)rmSync(join(root,name),{recursive:true,force:true});syncPath(root);return plan.prune;
 }
 function currentInventory(dir){try{return JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8')).inventory_scope===INVENTORY_SCOPE}catch{return false}}
-function verifiedInventory(dir){try{const proof=JSON.parse(readFileSync(join(dir,'restore-verified.json'),'utf8'));return currentInventory(dir)&&proof.verification_scope===VERIFICATION_SCOPE&&proof.manifest_sha256===sha256File(join(dir,'manifest.json'))}catch{return false}}
+export function verifiedInventory(dir){try{const proof=JSON.parse(readFileSync(join(dir,'restore-verified.json'),'utf8'));return currentInventory(dir)&&proof.verification_scope===VERIFICATION_SCOPE&&proof.manifest_sha256===sha256File(join(dir,'manifest.json'))}catch{return false}}
+
+function latestBackupTime(name){const s=name.slice('research-'.length);return Date.UTC(+s.slice(0,4),+s.slice(4,6)-1,+s.slice(6,8),+s.slice(9,11),+s.slice(11,13),+s.slice(13,15))}
 
 /** The newest backup folder this module made, with its time in seconds, or null. */
 export function latestBackup(home) {
@@ -150,8 +160,7 @@ export function latestBackup(home) {
   if (!existsSync(root)) return null;
   const name = readdirSync(root).filter(n => FOLDER_NAME.test(n)).sort().at(-1);
   if (!name) return null;
-  const s = name.slice('research-'.length);
-  const at = Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(9, 11), +s.slice(11, 13), +s.slice(13, 15)) / 1000;
+  const at = latestBackupTime(name)/1000;
   return { dir: join(root, name), at };
 }
 
@@ -160,8 +169,8 @@ export function latestBackup(home) {
  * up and prove the restore, then record product 'research_backup'. Cheap
  * otherwise (one directory listing).
  */
-export async function dailyResearchBackup(jobs, paths, now = Math.floor(Date.now() / 1000), { maxAgeSeconds = 86400, backup = backupResearch, verify = verifyResearchBackup } = {}) {
-  const record = (status, report, error = null) => { jobs.recordMonitor('research_backup', status, report, error, now); return { status }; };
+async function runDailyResearchBackup(jobs, paths, now = Math.floor(Date.now() / 1000), { maxAgeSeconds = 86400, backup = backupResearch, verify = verifyResearchBackup } = {}) {
+  const record = (status, report, error = null) => { jobs.recordMonitor('research_backup', status, report, error, now);if(paths.home&&!process.env.NODE_TEST_CONTEXT)alertStorage(paths.home,{product:'research_backup',status,verifiedAt:latestBackup(paths.home)?.at});return { status }; };
   if (!paths.home) return record('not_configured', null, 'Desk home is not configured');
   const latest = latestBackup(paths.home);
   if (latest && now - latest.at < maxAgeSeconds && verifiedInventory(latest.dir)) return record('recent', { dir: latest.dir, age_seconds: Math.round(now - latest.at) });
@@ -174,6 +183,8 @@ export async function dailyResearchBackup(jobs, paths, now = Math.floor(Date.now
   made.pruned=finishVerifiedBackup(paths.home,made,verified);
   return record(verified.status === 'restored' ? 'ok' : 'restore_failed', { ...made, verified });
 }
+
+export async function dailyResearchBackup(jobs,paths,now=Math.floor(Date.now()/1000),options={}){try{return await runDailyResearchBackup(jobs,paths,now,options)}catch(error){jobs.recordMonitor('research_backup','error',null,String(error.message).slice(0,500),now);if(paths.home&&!process.env.NODE_TEST_CONTEXT)alertStorage(paths.home,{product:'research_backup',status:'error'});return {status:'error'}}}
 
 async function defaultReadBack(home) {
   const summary = {};
@@ -202,7 +213,7 @@ async function main() {
   const [command, folder] = process.argv.slice(2);
   const home = deskHome();
   if (command === 'backup') {const made=backupResearch({home});if(made.status==='ok'){const verified=await verifyResearchBackup({dir:made.dir});made.verified=verified;made.pruned=finishVerifiedBackup(home,made,verified);if(verified.status!=='restored')process.exitCode=1}console.log(JSON.stringify(made,null,1));}
-  else if (command === 'verify' && folder) console.log(JSON.stringify(await verifyResearchBackup({ dir: folder }), null, 1));
+  else if (command === 'verify' && folder) {const result=await verifyResearchBackup({dir:folder});console.log(JSON.stringify(result,null,1));if(result.status!=='restored')process.exitCode=1;}
   else { console.error('usage: research-backup.mjs backup | verify <folder>'); process.exitCode = 2; }
 }
 

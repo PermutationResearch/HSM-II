@@ -1,12 +1,10 @@
-// Evidence store (2026-11-08): every tool result the research agent receives is kept by a content handle
-// (ev_ + 16 hex of its SHA-256) in <home>/evidence.sqlite, so a digest shown to the model can be zoomed later, a
-// run_code receipt points at the exact inner result, and a handoff packet carries handles instead of prose. Rows are
-// immutable; identical results share one row.
-import { chmodSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statfsSync } from 'node:fs';
+// Immutable evidence handles retain complete results for chats, receipts and handoffs.
+import { chmodSync, mkdirSync, readFileSync, existsSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { digest, zoom } from './output-shape.mjs';
+import {durableWrite,syncPath} from './durable-file.mjs';
 
 const HANDLE = /^ev_[0-9a-f]{16}$/;
 
@@ -37,7 +35,7 @@ export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'evidence.sqlite'), db = new DatabaseSync(path), blobDir = join(home, 'evidence-blobs');
   chmodSync(path, 0o600);
-  db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, tool TEXT NOT NULL, args TEXT NOT NULL, body TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, thread_id TEXT);
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, tool TEXT NOT NULL, args TEXT NOT NULL, body TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, thread_id TEXT);
     CREATE TABLE IF NOT EXISTS evidence_spills (id TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS evidence_tainted_threads (thread_id TEXT PRIMARY KEY);
     CREATE TRIGGER IF NOT EXISTS evidence_frozen BEFORE UPDATE ON evidence BEGIN SELECT RAISE(ABORT, 'evidence is immutable'); END;`);
@@ -55,10 +53,10 @@ export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8
     if (bytes > maxBytes) {
       const fs = statfsSync(home);
       if (fs.bavail * fs.bsize - bytes < 3 * 1024 ** 3) throw new Error('Not enough free disk space to retain evidence');
-      mkdirSync(blobDir, { recursive: true, mode: 0o700 });
+      mkdirSync(blobDir, { recursive: true, mode: 0o700 });syncPath(home);
       const file = join(blobDir, `${id}.json`);
-      if (existsSync(file)) { if (readFileSync(file, 'utf8') !== body) throw new Error('Evidence spill does not match its handle'); }
-      else { const temporary=join(blobDir, `.${id}.${randomUUID()}.tmp`); try { writeFileSync(temporary, body, { flag:'wx',mode:0o600 }); renameSync(temporary,file); } finally { try { unlinkSync(temporary); } catch (error) { if(error.code!=='ENOENT') throw error; } } }
+      if (existsSync(file)) { if (readFileSync(file, 'utf8') !== body) throw new Error('Evidence spill does not match its handle');syncPath(file);syncPath(blobDir); }
+      else durableWrite(file,body);
       stored = JSON.stringify({ evidence_blob: id });
     }
     db.exec('BEGIN IMMEDIATE');try {
