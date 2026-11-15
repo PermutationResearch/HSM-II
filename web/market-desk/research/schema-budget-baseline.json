@@ -2,14 +2,19 @@
   "version": 1,
   "scope": "standalone research MCP tools/list; excludes workspace-only and per-turn tools",
   "encoding": "UTF-8 JSON",
-  "tool_count": 212,
-  "bytes": 153429,
-  "sha256": "367e733caf072e6b65931bd81553be826bdd26a83fdc68fe8dc5e6587fc9e3ec",
+  "tool_count": 213,
+  "bytes": 153914,
+  "sha256": "d75ca0f49bcbd85828e6ee43ab0c8ad8f1975d703518a15e48b4f13c753fbc46",
   "tools": [
     {
+      "name": "list_hip4_wallet_maker_markets",
+      "bytes": 435,
+      "sha256": "16d29e5d48908c514cdba71890ac6dd747ae88d69b7d0321a6577a93232e0ccf"
+    },
+    {
       "name": "research_hip4_wallet_maker",
-      "bytes": 1013,
-      "sha256": "fdaeadbb70c3bc65895f7f226f74e6ae2853f6bd37f9c808d7cadf28736486e3"
+      "bytes": 1062,
+      "sha256": "005267c5942fd2773b9277cae1bc2db77f5e72d0110e92b9251da1fb1f36f377"
     },
     {
       "name": "list_pinechart_maker_recordings",
