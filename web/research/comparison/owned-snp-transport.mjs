@@ -64,7 +64,8 @@ export function createOwnedSnpCall({ origin, ca, apiKey, model, policy, verifier
     if (typeof attested.body?.attestation !== 'string' || attested.body.attestation.length > 1400000) throw Error('Missing AMD attestation');
     const result = await verifyEvidence(verifierPath, { attestation: attested.body.attestation, nonce, tls_key_sha256: attested.key.toString('hex'), measurement: policy.measurement, minimum_tcb: policy.minimum_tcb, minimum_launch_tcb: policy.minimum_launch_tcb }, signal);
     if (result?.status !== 'verified' || result.scope !== 'amd-sev-snp-cpu' || result.measurement !== policy.measurement) throw Error('AMD attestation verification failed');
-    const answer = await post(url, '/v1/chat/completions', { model, messages: input.messages, stream: false }, { ca, expectedKey: attested.key, authorization: `Bearer ${apiKey}`, signal });
+    const messages = input.messages.map(({ role, content }) => ({ role, content }));
+    const answer = await post(url, '/v1/chat/completions', { model, messages, stream: false }, { ca, expectedKey: attested.key, authorization: `Bearer ${apiKey}`, signal });
     const content = answer.body?.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim() || answer.body.choices[0].message.tool_calls?.length) throw Error('Owned inference returned no text answer');
     return { role: 'assistant', content, tool_calls: [], usage: answer.body.usage ?? null, attestation: { status: 'verified', scope: 'cpu', transport: 'encrypted-to-attested-cpu', verifiedAt: new Date().toISOString(), note: 'AMD CPU launch measurement and TLS key were checked. GPU, model weights and the answer are not verified.' } };

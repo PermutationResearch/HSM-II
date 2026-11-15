@@ -72,6 +72,29 @@ the challenge. A future measured gateway must invoke it with the same locally
 protected certificate and key it uses for TLS, expose the attestation endpoint,
 and restrict access to inference. This quote collector alone is not that gateway.
 
+`owned-snp-gateway.mjs` provides an embeddable prototype gateway. Trusted host
+code supplies absolute certificate, key and quote-binary paths, a bearer
+credential of at least 32 bytes, an explicit allowed-model list, and an HTTP
+inference origin on `127.0.0.1`. The gateway accepts only nonce requests and
+authorized, non-streaming text completions; it forwards no bearer credential to
+the loopback model. It must run inside the measured guest with the TLS private
+key confined there. This has been tested with synthetic TLS, quote and model
+fixtures; it is not a deployed or hardware-qualified inference service.
+The optional `owned-snp-gateway-cli.mjs` starts it using these trusted local
+environment settings:
+
+- `OWN_SNP_TLS_CERT_FILE`, `OWN_SNP_TLS_KEY_FILE`, and `OWN_SNP_QUOTE_BINARY`:
+  absolute paths inside the guest.
+- `OWN_SNP_CREDENTIAL_FILE`: an absolute path to the bearer credential. Both
+  this file and the TLS private key must be inaccessible to group and others.
+- `OWN_SNP_ALLOWED_MODELS`: comma-separated allowed model names.
+- `OWN_SNP_INFERENCE_ORIGIN`: the model's HTTP origin on `127.0.0.1`.
+- `OWN_SNP_BIND_HOST` and `OWN_SNP_PORT`: optional listener settings, defaulting
+  to `127.0.0.1` and `8443`. Set an explicit guest interface for remote access.
+
+These settings do not constitute an owner-approved launch measurement or prove
+that the private key and inference process are confined inside a measured guest.
+
 The transport's verifier injection is for trusted host composition and tests
 only. Its receipt is CPU-scoped, so the comparison service's verified-workload
 gate does not accept it. No production adapter is registered. Do not
