@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {readdirSync,readFileSync,lstatSync,readlinkSync,mkdirSync,createReadStream,existsSync,rmSync,symlinkSync} from 'node:fs';
 import {join,resolve,relative,basename,dirname} from 'node:path';
 import {homedir} from 'node:os';
+import {open} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {durableWrite,syncPath} from '../../research/core/durable-file.mjs';
 import {planResearchCleanup} from './research-cleanup-plan.mjs';
@@ -40,7 +41,9 @@ export async function archiveArtifact({home,source,archiveRoot,references=()=>ar
   mkdirSync(tree,{recursive:true,mode:0o700});copy(path,tree);
   const copied=await inventory(tree),after=await inventory(path);
   if(digest(copied)!==identity||digest(after)!==identity)throw Error('Artifact changed or copy verification failed; local source preserved');
-  for(const e of copied.filter(e=>e.type==='file'))syncPath(join(tree,e.path));
+  // Bound open handles and await every file flush before publishing the archive.
+  const files=copied.filter(e=>e.type==='file');
+  for(let i=0;i<files.length;i+=16)await Promise.all(files.slice(i,i+16).map(async e=>{const file=await open(join(tree,e.path),'r');try{await file.sync()}finally{await file.close()}}));
   for(const e of copied.filter(e=>e.type==='dir').sort((a,b)=>b.path.length-a.path.length))syncPath(join(tree,e.path));
   durableWrite(join(partial,'manifest.json'),JSON.stringify({schema:'research-artifact-archive/v1',source:path,identity,entries:before,verified_at:new Date().toISOString()},null,1)+'\n');
   const {renameSync}=await import('node:fs');renameSync(partial,target);syncPath(archiveRoot);
