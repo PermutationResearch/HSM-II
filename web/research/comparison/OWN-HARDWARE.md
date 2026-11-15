@@ -65,6 +65,13 @@ with the same public-key hash. An ordinary trusted TLS certificate and hostname
 are also required. The verifier, server URL, credential, measurement, and TCB
 floors are host configuration, never model output or HTTP request arguments.
 
+The optional `owned-snp/cmd/quote` program obtains the report from an SNP guest.
+It accepts only a nonce as JSON on standard input and derives the key hash from
+the locally configured `--cert` path; the caller cannot supply a key hash in
+the challenge. A future measured gateway must invoke it with the same locally
+protected certificate and key it uses for TLS, expose the attestation endpoint,
+and restrict access to inference. This quote collector alone is not that gateway.
+
 The transport's verifier injection is for trusted host composition and tests
 only. Its receipt is CPU-scoped, so the comparison service's verified-workload
 gate does not accept it. No production adapter is registered. Do not
