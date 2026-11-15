@@ -23,12 +23,14 @@ export function artifactReferences(home){
  return found;
 }
 async function inventory(root){
- const entries=[];async function visit(path){const stat=lstatSync(path),name=relative(root,path);
+ const entries=[];function visit(path){const stat=lstatSync(path),name=relative(root,path);
   if(stat.isSymbolicLink()){entries.push({path:name,type:'link',target:readlinkSync(path),mode:stat.mode&0o777});return}
-  if(stat.isDirectory()){entries.push({path:name,type:'dir',mode:stat.mode&0o777});for(const child of readdirSync(path).sort())await visit(join(path,child));return}
+  if(stat.isDirectory()){entries.push({path:name,type:'dir',mode:stat.mode&0o777});for(const child of readdirSync(path).sort())visit(join(path,child));return}
   if(!stat.isFile())throw Error('Special file in artifact tree; preserved for review');
-  const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk);entries.push({path:name,type:'file',mode:stat.mode&0o777,bytes:stat.size,sha256:hash.digest('hex')});
- }await visit(root);return entries;
+  entries.push({path:name,type:'file',mode:stat.mode&0o777,bytes:stat.size});
+ }visit(root);const files=entries.filter(e=>e.type==='file');
+ for(let i=0;i<files.length;i+=16)await Promise.all(files.slice(i,i+16).map(async e=>{const hash=createHash('sha256');for await(const chunk of createReadStream(join(root,e.path)))hash.update(chunk);e.sha256=hash.digest('hex')}));
+ return entries;
 }
 export async function archiveArtifact({home,source,archiveRoot,references=()=>artifactReferences(home),copy=(from,to)=>execFileSync('/usr/bin/rsync',['-aH','--',from+'/',to+'/'],{timeout:30*60000,maxBuffer:1024**2})}){
  const root=resolve(home),path=resolve(source),allowed=[join(root,'releases'),join(root,'integration-candidates')];
