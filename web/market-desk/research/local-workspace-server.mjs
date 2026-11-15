@@ -1,3 +1,4 @@
+import {createWorkspaceEvents} from './workspace-events.mjs';
 import {createDurableWorkbench} from './durable-workbench.mjs';
 import {createInteractiveWorkbench} from './interactive-workbench.mjs';
 import {openPolymarketHistory,openPolymarketBook,hoverLine,kalshiHoverLine} from './polymarket-history-action.mjs';
@@ -93,6 +94,7 @@ let metricToolNames=null;const metrics=createResearchMetrics({root,toolNames:()=
 const appTools=tools.filter(t=>['open_research_workspace','get_research_comparison'].includes(t.name));
 const appServer={tools:appTools,resources:appResources,serverInfo:{name:'local-research-workspace',version:'2'}};
 const interactiveWorkbench=createDurableWorkbench({run:createInteractiveWorkbench({tools:()=>[...tools,...desk.tools()],evidence:desk.evidence}),chatMemory,evidence:desk.evidence,activeIds:activeChats});
+const workspaceEvents=createWorkspaceEvents({home,deskState:()=>desk.memory.deskState(),cards:()=>researchCards.list({})});
 const server=createServer(async(req,res)=>{
   const origin=`http://127.0.0.1:${server.address().port}`;
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
@@ -112,6 +114,7 @@ const server=createServer(async(req,res)=>{
   if(req.method==='GET'&&req.url===root+'/pdf.worker.mjs'){let body;try{body=readFileSync(new URL('../../company-console/node_modules/pdfjs-dist/build/pdf.worker.mjs',import.meta.url));}catch{res.writeHead(503,{'Content-Type':'text/plain; charset=utf-8'}).end('PDF preview unavailable: pdf.js is not installed');return;}res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}).end(body);return;}
   if(req.method==='GET'&&req.url===root+'/chat.js'){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}).end(chatScript);return;}
   // The desk header (watches, alerts, jobs, ideas) and the ⌘K launcher read the desk extensions directly.
+  if(req.method==='GET'&&req.url===root+'/workspace-events'){if(req.headers.origin&&req.headers.origin!==origin){res.writeHead(403).end();return}workspaceEvents.connect(req,res);return;}
   if(req.method==='GET'&&req.url===root+'/desk-state'){res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(desk.memory.deskState()));return;}
   if(req.method==='GET'&&req.url.startsWith(root+'/launcher?')){const q=new URL(req.url,'http://local').searchParams.get('q')||'';res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(desk.launcher.search({query:q.slice(0,80),limit:12})));return;}
   if(req.method==='GET'&&req.url===root+'/threads'){res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(chatMemory.list({activeIds:activeChats})));return;}
@@ -310,4 +313,4 @@ metrics.instrument(server);const metricsPort=process.env.RESEARCH_METRICS_PORT;l
 if(metricsPort){const n=Number(metricsPort);if(!Number.isInteger(n)||n<1||n>65535)throw Error('RESEARCH_METRICS_PORT must be a port number');metricsServer=await metrics.listen({port:n});console.log(`Research metrics: http://127.0.0.1:${n}/metrics`);}
 // Stop (2026-11-12): a restart mid-answer closed the chat memory under the running turn ("Memory is closed"). New work is
 // refused, running answers end with a reason the reader can act on, and the stores close once they settle (5 s at most).
-async function stop(){server.close();for(const c of running.keys())c.abort(RESTARTING);await Promise.race([Promise.allSettled(running.values()),new Promise(r=>setTimeout(r,5000))]);metricsServer?.close();metrics.close();chatMemory.close();venueCompare.close();await jobs.close();}process.once('SIGTERM',stop);process.once('SIGINT',stop);
+async function stop(){workspaceEvents.close();server.close();for(const c of running.keys())c.abort(RESTARTING);await Promise.race([Promise.allSettled(running.values()),new Promise(r=>setTimeout(r,5000))]);metricsServer?.close();metrics.close();chatMemory.close();venueCompare.close();await jobs.close();}process.once('SIGTERM',stop);process.once('SIGINT',stop);

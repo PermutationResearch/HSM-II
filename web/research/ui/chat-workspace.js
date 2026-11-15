@@ -1172,7 +1172,7 @@ function genericCard(x,turn){if(x.name==='toraniko_factor_history')return torani
 // Research cards (2026-11-08): a saved card is a spec the server draws from its source, so the client only paints it.
 // One element per card id: a newer appearance of the same card (an edit, a move, an undo) replaces the older one with a
 // one-line pointer. A card drawn more than 30 s ago (a reopened conversation) re-reads its source unless it is frozen;
-// an interval card re-reads on its own clock while it is on screen. A dead card shows what failed and the age of its
+// interval cards share one refresh clock for external sources without events. A dead card shows what failed and the age of its
 // last good read, never figures.
 const researchCards=new Map();
 function ageText(s){if(!Number.isFinite(s))return null;s=Math.max(0,s);return s<90?`${Math.round(s)} s old`:s<5400?`${Math.round(s/60)} min old`:s<172800?`${Math.round(s/3600)} h old`:`${Math.round(s/86400)} d old`}
@@ -1189,10 +1189,10 @@ function researchCardMeta(d){const c=d.card||{},meta=el('div',null,'research-car
 async function refreshResearchCard(wrap){const id=wrap.dataset.cardId;if(!id||wrap._loading||!wrap.isConnected)return;wrap._loading=true;wrap.dataset.status='refreshing';
  try{const response=await fetch(new URL('card-render',location.href),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({card_id:id})}),result=await response.json();if(result?.kind==='research_card')paintResearchCard(wrap,result);else wrap.dataset.status='dead'}
  catch{wrap.dataset.status='dead'}finally{wrap._loading=false}}
-function paintResearchCard(wrap,d){const c=d.card||{};wrap.dataset.status=c.status||'';wrap.replaceChildren(researchCardBody(d),researchCardMeta(d));clearInterval(wrap._timer);wrap._timer=null;
- if(c.refresh?.policy==='interval'&&c.status!=='removed'){const ms=Math.max(5,Number(c.refresh.minutes)||5)*60000;wrap._timer=setInterval(()=>{if(!wrap.isConnected){clearInterval(wrap._timer);return}refreshResearchCard(wrap)},ms)}}
+function paintResearchCard(wrap,d){const c=d.card||{};wrap.dataset.status=c.status||'';wrap.replaceChildren(researchCardBody(d),researchCardMeta(d));wrap._frozen=c.refresh?.policy==='frozen';
+ wrap._refreshMs=c.refresh?.policy==='interval'&&c.status!=='removed'?Math.max(5,Number(c.refresh.minutes)||5)*60000:Infinity;wrap._refreshAt=Date.now()+wrap._refreshMs}
 function researchCard(d){const c=d.card||{},wrap=el('section',null,'research-card');wrap.dataset.cardId=c.id||'';
- const older=researchCards.get(c.id);if(older?.isConnected&&older!==wrap){const pointer=el('p',`${older.querySelector('.research-card-title,h3')?.textContent||c.title} · updated below (v${c.version})`,'research-card-pointer');clearInterval(older._timer);older.replaceWith(pointer)}
+ const older=researchCards.get(c.id);if(older?.isConnected&&older!==wrap){const pointer=el('p',`${older.querySelector('.research-card-title,h3')?.textContent||c.title} · updated below (v${c.version})`,'research-card-pointer');older.replaceWith(pointer)}
  researchCards.set(c.id,wrap);paintResearchCard(wrap,d);
  const drawnAgo=Date.now()/1000-(Number(c.rendered_at)||0);if(drawnAgo>30&&c.refresh?.policy!=='frozen'&&c.status!=='removed')queueMicrotask(()=>refreshResearchCard(wrap));
  return wrap}
@@ -1481,7 +1481,17 @@ function openLauncher(){if(launcherBox){closeLauncher();return}const box=el('div
  input.addEventListener('keydown',e=>{if(e.key==='ArrowDown'){index=Math.min(index+1,results.length-1);draw();e.preventDefault()}else if(e.key==='ArrowUp'){index=Math.max(index-1,0);draw();e.preventDefault()}else if(e.key==='Enter'){choose(results[index]);e.preventDefault()}else if(e.key==='Escape'){closeLauncher()}});
  box.addEventListener('mousedown',e=>{if(e.target===box)closeLauncher()});input.focus()}
 document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.altKey&&e.key.toLowerCase()==='k'){e.preventDefault();openLauncher()}});
-refreshDeskState();setInterval(refreshDeskState,60_000);
+// Saved card versions and header counts arrive as invalidations. Reconnect refetches current state so a page
+// catches changes missed while disconnected; frozen evidence remains untouched. External card APIs still need
+// a clock, shared by all connected interval cards. The collectors' recording clocks are independent of this UI.
+setInterval(()=>{for(const [id,wrap] of researchCards){if(!wrap.isConnected){researchCards.delete(id);continue}if(wrap._refreshAt<=Date.now()){wrap._refreshAt=Date.now()+wrap._refreshMs;refreshResearchCard(wrap)}}},15_000);
+let workspaceEvents=null,workspaceConnected=false;
+function connectWorkspaceEvents(){if(workspaceEvents||typeof EventSource==='undefined')return;const stream=new EventSource(new URL('workspace-events',location.href));workspaceEvents=stream;
+ stream.addEventListener('open',()=>{refreshDeskState();if(workspaceConnected){for(const wrap of researchCards.values())if(wrap.isConnected&&!wrap._frozen)refreshResearchCard(wrap)}workspaceConnected=true});
+ stream.addEventListener('desk-changed',refreshDeskState);
+ stream.addEventListener('cards-changed',event=>{let ids;try{ids=JSON.parse(event.data).card_ids}catch{return}if(!Array.isArray(ids))return;for(const id of ids){const wrap=researchCards.get(id);if(wrap?.isConnected&&!wrap._frozen)refreshResearchCard(wrap)}})}
+addEventListener('pagehide',()=>{workspaceEvents?.close();workspaceEvents=null});addEventListener('pageshow',connectWorkspaceEvents);
+refreshDeskState();connectWorkspaceEvents();
 // research-ui (2026-11-08): every self-contained renderer by payload kind, and the mount API a host page uses to draw a
 // research payload without this chat: researchUI.render(payload) returns an element, mount(target, payload) replaces
 // the target's content, register(kind, fn) adds a renderer. Renderers depend only on the shared helpers and styles.
