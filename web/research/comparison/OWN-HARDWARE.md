@@ -77,7 +77,10 @@ code supplies absolute certificate, key and quote-binary paths, a bearer
 credential of at least 32 bytes, an explicit allowed-model list, and an HTTP
 inference origin on `127.0.0.1`. The gateway accepts only nonce requests and
 authorized, non-streaming text completions; it forwards no bearer credential to
-the loopback model. It must run inside the measured guest with the TLS private
+the loopback model. The client and gateway each require a configured positive
+output-token limit. The gateway rejects a missing or larger request limit and
+forwards the limit to the backend. The backend must be qualified to honor it
+and report usage; this check alone is not Hearth accounting. It must run inside the measured guest with the TLS private
 key confined there. This has been tested with synthetic TLS, quote and model
 fixtures; it is not a deployed or hardware-qualified inference service.
 The optional `owned-snp-gateway-cli.mjs` starts it using these trusted local
@@ -90,6 +93,7 @@ environment settings:
   generate the credential using a cryptographically secure random source.
 - `OWN_SNP_ALLOWED_MODELS`: comma-separated allowed model names.
 - `OWN_SNP_INFERENCE_ORIGIN`: the model's HTTP origin on `127.0.0.1`.
+- `OWN_SNP_MAX_OUTPUT_TOKENS`: the gateway's maximum output tokens per call.
 - `OWN_SNP_BIND_HOST` and `OWN_SNP_PORT`: optional listener settings, defaulting
   to `127.0.0.1` and `8443`. Set an explicit guest interface for remote access.
 
@@ -104,7 +108,9 @@ node web/research/comparison/owned-snp-gateway-cli.mjs
 
 The client host builds the verifier from the same module with
 `go build -o "$OWN_SNP_VERIFIER_BINARY" .` and passes that absolute path as
-`verifierPath` to `createOwnedSnpCall`. This shell variable is a build target,
+`verifierPath` and a positive `maxOutputTokens` to `createOwnedSnpCall`. The
+client limit must not exceed the gateway limit; Hearth must bind this limit to
+the approved route and reserve against it before enabling the adapter. This shell variable is a build target,
 not an automatically loaded client setting.
 
 The transport's verifier injection is for trusted host composition and tests

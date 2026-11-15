@@ -22,17 +22,18 @@ test('guest gateway confines inference to allowed models and requires its creden
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { upstream.closeAllConnections(); upstream.close(resolve); }));
   const issueQuote = async (_binary, certificate, nonce) => { assert.equal(certificate, certPath); assert.match(nonce, /^[a-f0-9]{64}$/); if (failQuote) throw Error('synthetic unavailable'); return { attestation: Buffer.from('synthetic quote').toString('base64') }; };
-  const gateway = createOwnedSnpGateway({ certPath, keyPath, quoteBinary: '/trusted/quote', apiKey: credential, allowedModels: ['local-model'], inferenceOrigin: `http://127.0.0.1:${upstream.address().port}`, issueQuote });
+  const gateway = createOwnedSnpGateway({ certPath, keyPath, quoteBinary: '/trusted/quote', apiKey: credential, allowedModels: ['local-model'], maxOutputTokens: 128, inferenceOrigin: `http://127.0.0.1:${upstream.address().port}`, issueQuote });
   await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { gateway.closeAllConnections(); gateway.close(resolve); }));
-  const options = { origin: `https://127.0.0.1:${gateway.address().port}`, ca: readFileSync(certPath), model: 'local-model', policy, verifierPath: '/trusted/verifier', verifyEvidence: async () => ({ status: 'verified', scope: 'amd-sev-snp-cpu', measurement: policy.measurement }) };
+  const options = { origin: `https://127.0.0.1:${gateway.address().port}`, ca: readFileSync(certPath), model: 'local-model', policy, maxOutputTokens: 128, verifierPath: '/trusted/verifier', verifyEvidence: async () => ({ status: 'verified', scope: 'amd-sev-snp-cpu', measurement: policy.measurement }) };
   const result = await createOwnedSnpCall({ ...options, apiKey: credential })(input);
-  assert.equal(result.content, 'synthetic answer'); assert.deepEqual(received, [{ model: 'local-model', messages: [{ role: 'user', content: 'synthetic private prompt' }], stream: false }]);
+  assert.equal(result.content, 'synthetic answer'); assert.deepEqual(received, [{ model: 'local-model', messages: [{ role: 'user', content: 'synthetic private prompt' }], max_tokens: 128, stream: false }]);
   await assert.rejects(createOwnedSnpCall({ ...options, apiKey: 'wrong-credential' })(input), /HTTP 401/); assert.equal(received.length, 1);
   await assert.rejects(createOwnedSnpCall({ ...options, apiKey: credential, model: 'other-model' })(input), /HTTP 400/); assert.equal(received.length, 1);
+  await assert.rejects(createOwnedSnpCall({ ...options, apiKey: credential, maxOutputTokens: 129 })(input), /HTTP 400/); assert.equal(received.length, 1);
   failQuote = true; await assert.rejects(createOwnedSnpCall({ ...options, apiKey: credential })(input), /HTTP 503/); assert.equal(received.length, 1);
   if (process.env.OWN_SNP_QUOTE) {
-    const actual = createOwnedSnpGateway({ certPath, keyPath, quoteBinary: process.env.OWN_SNP_QUOTE, apiKey: credential, allowedModels: ['local-model'], inferenceOrigin: `http://127.0.0.1:${upstream.address().port}` });
+    const actual = createOwnedSnpGateway({ certPath, keyPath, quoteBinary: process.env.OWN_SNP_QUOTE, apiKey: credential, allowedModels: ['local-model'], maxOutputTokens: 128, inferenceOrigin: `http://127.0.0.1:${upstream.address().port}` });
     await new Promise(resolve => actual.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise(resolve => { actual.closeAllConnections(); actual.close(resolve); }));
     await assert.rejects(createOwnedSnpCall({ ...options, origin: `https://127.0.0.1:${actual.address().port}`, apiKey: credential })(input), /HTTP 503/);
@@ -41,8 +42,9 @@ test('guest gateway confines inference to allowed models and requires its creden
 });
 
 test('gateway refuses a remote inference backend and missing authorization scope', () => {
-  const base = { certPath: '/local/cert', keyPath: '/local/key', quoteBinary: '/local/quote', apiKey: credential, allowedModels: ['model'], inferenceOrigin: 'http://127.0.0.1:1234' };
+  const base = { certPath: '/local/cert', keyPath: '/local/key', quoteBinary: '/local/quote', apiKey: credential, allowedModels: ['model'], maxOutputTokens: 128, inferenceOrigin: 'http://127.0.0.1:1234' };
   assert.throws(() => createOwnedSnpGateway({ ...base, inferenceOrigin: 'http://example.test' }), /loopback/);
+  assert.throws(() => createOwnedSnpGateway({ ...base, maxOutputTokens: 0 }), /output token bound/);
   assert.throws(() => createOwnedSnpGateway({ ...base, allowedModels: [] }), /allowed models/);
   assert.throws(() => createOwnedSnpGateway({ ...base, apiKey: 'short' }), /credential/);
 });
@@ -53,7 +55,7 @@ test('gateway CLI starts with private credential files and rejects exposed crede
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=guest'], { stdio: 'ignore' });
   writeFileSync(secret, credential, { mode: 0o600 }); chmodSync(key, 0o600);
   const cli = fileURLToPath(new URL('../comparison/owned-snp-gateway-cli.mjs', import.meta.url));
-  const env = { PATH: process.env.PATH, OWN_SNP_TLS_KEY_FILE: key, OWN_SNP_TLS_CERT_FILE: cert, OWN_SNP_CREDENTIAL_FILE: secret, OWN_SNP_PORT: '0', OWN_SNP_QUOTE_BINARY: '/trusted/quote', OWN_SNP_ALLOWED_MODELS: 'local-model', OWN_SNP_INFERENCE_ORIGIN: 'http://127.0.0.1:1234' };
+  const env = { PATH: process.env.PATH, OWN_SNP_TLS_KEY_FILE: key, OWN_SNP_TLS_CERT_FILE: cert, OWN_SNP_CREDENTIAL_FILE: secret, OWN_SNP_PORT: '0', OWN_SNP_QUOTE_BINARY: '/trusted/quote', OWN_SNP_ALLOWED_MODELS: 'local-model', OWN_SNP_MAX_OUTPUT_TOKENS: '128', OWN_SNP_INFERENCE_ORIGIN: 'http://127.0.0.1:1234' };
   const child = spawn(process.execPath, [cli], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));

@@ -52,10 +52,11 @@ function runVerifier(binary, payload, signal) {
 }
 
 /** Host configuration and verifier are trusted code, never request data. */
-export function createOwnedSnpCall({ origin, ca, apiKey, model, policy, verifierPath, verifyEvidence = runVerifier }) {
+export function createOwnedSnpCall({ origin, ca, apiKey, model, policy, maxOutputTokens, verifierPath, verifyEvidence = runVerifier }) {
   const url = new URL(origin);
   if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw Error('Owned inference needs a trusted HTTPS origin');
   if (typeof verifierPath !== 'string' || !isAbsolute(verifierPath) || typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey) || !/^[\w.-]{1,100}$/.test(model || '') || !/^[a-f\d]{96}$/i.test(policy?.measurement || '') || typeof policy?.minimum_tcb !== 'string' || !/^[1-9]\d{0,19}$/.test(policy.minimum_tcb) || typeof policy?.minimum_launch_tcb !== 'string' || !/^[1-9]\d{0,19}$/.test(policy.minimum_launch_tcb)) throw Error('Owned inference needs a verifier, credential, model, measurement and explicit TCB policy');
+  if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1) throw Error('Owned inference needs a positive output token bound');
   return async (input, { signal } = {}) => {
     if (!Array.isArray(input?.messages) || !input.messages.length || input.tools?.length || input.messages.some(m => !['system', 'user', 'assistant'].includes(m?.role) || typeof m.content !== 'string')) throw Error('Owned inference accepts text messages without tools');
     signal = signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000);
@@ -65,7 +66,7 @@ export function createOwnedSnpCall({ origin, ca, apiKey, model, policy, verifier
     const result = await verifyEvidence(verifierPath, { attestation: attested.body.attestation, nonce, tls_key_sha256: attested.key.toString('hex'), measurement: policy.measurement, minimum_tcb: policy.minimum_tcb, minimum_launch_tcb: policy.minimum_launch_tcb }, signal);
     if (result?.status !== 'verified' || result.scope !== 'amd-sev-snp-cpu' || result.measurement !== policy.measurement) throw Error('AMD attestation verification failed');
     const messages = input.messages.map(({ role, content }) => ({ role, content }));
-    const answer = await post(url, '/v1/chat/completions', { model, messages, stream: false }, { ca, expectedKey: attested.key, authorization: `Bearer ${apiKey}`, signal });
+    const answer = await post(url, '/v1/chat/completions', { model, messages, max_tokens: maxOutputTokens, stream: false }, { ca, expectedKey: attested.key, authorization: `Bearer ${apiKey}`, signal });
     const content = answer.body?.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim() || answer.body.choices[0].message.tool_calls?.length) throw Error('Owned inference returned no text answer');
     return { role: 'assistant', content, tool_calls: [], usage: answer.body.usage ?? null, attestation: { status: 'verified', scope: 'cpu', transport: 'encrypted-to-attested-cpu', verifiedAt: new Date().toISOString(), note: 'AMD CPU launch measurement and TLS key were checked. GPU, model weights and the answer are not verified.' } };

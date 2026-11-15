@@ -22,7 +22,7 @@ test('owned transport verifies before sending and pins the TLS key', async t => 
   const server = createServer(a, (req, res) => {
     let data = ''; req.on('data', chunk => { data += chunk; }); req.on('end', () => {
       if (req.url === '/v1/attestation') { assert.equal(req.headers.authorization, undefined); challenge = JSON.parse(data).nonce; if (rotate) server.setSecureContext(b); res.end(JSON.stringify({ attestation: 'c3ludGhldGlj' })); return; }
-      sent++; assert.equal(req.headers.authorization, 'Bearer synthetic-key'); assert.equal(JSON.parse(data).model, 'local-model'); res.end(JSON.stringify({ choices: [{ message: { content: 'synthetic answer' } }] }));
+      sent++; assert.equal(req.headers.authorization, 'Bearer synthetic-key'); assert.equal(JSON.parse(data).model, 'local-model'); assert.equal(JSON.parse(data).max_tokens, 128); res.end(JSON.stringify({ choices: [{ message: { content: 'synthetic answer' } }] }));
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -31,10 +31,10 @@ test('owned transport verifies before sending and pins the TLS key', async t => 
     assert.equal(req.nonce, challenge); assert.match(req.tls_key_sha256, /^[a-f0-9]{64}$/); assert.equal(req.minimum_tcb, policy.minimum_tcb);
     return rejectEvidence ? { status: 'unverified' } : { status: 'verified', scope: 'amd-sev-snp-cpu', measurement: policy.measurement };
   };
-  const call = createOwnedSnpCall({ origin: `https://127.0.0.1:${server.address().port}`, ca: [a.cert, b.cert], apiKey: 'synthetic-key', model: 'local-model', policy, verifierPath: '/trusted/verifier', verifyEvidence });
+  const call = createOwnedSnpCall({ origin: `https://127.0.0.1:${server.address().port}`, ca: [a.cert, b.cert], apiKey: 'synthetic-key', model: 'local-model', policy, maxOutputTokens: 128, verifierPath: '/trusted/verifier', verifyEvidence });
   const result = await call(input); assert.equal(result.content, 'synthetic answer'); assert.equal(result.attestation.scope, 'cpu'); assert.equal(sent, 1);
   if (process.env.OWN_SNP_VERIFIER) {
-    const actual = createOwnedSnpCall({ origin: `https://127.0.0.1:${server.address().port}`, ca: [a.cert, b.cert], apiKey: 'synthetic-key', model: 'local-model', policy, verifierPath: process.env.OWN_SNP_VERIFIER });
+    const actual = createOwnedSnpCall({ origin: `https://127.0.0.1:${server.address().port}`, ca: [a.cert, b.cert], apiKey: 'synthetic-key', model: 'local-model', policy, maxOutputTokens: 128, verifierPath: process.env.OWN_SNP_VERIFIER });
     await assert.rejects(actual(input), /verification failed/); assert.equal(sent, 1, 'the real verifier must reject synthetic evidence before dispatch');
   }
   rejectEvidence = true; await assert.rejects(call(input), /verification failed/); assert.equal(sent, 1);
@@ -42,7 +42,8 @@ test('owned transport verifies before sending and pins the TLS key', async t => 
 });
 
 test('owned transport requires an explicit secure host and policy', () => {
-  const opts = { origin: 'https://example.test', apiKey: 'synthetic-key', model: 'm', verifierPath: '/trusted/verifier', policy };
+  const opts = { origin: 'https://example.test', apiKey: 'synthetic-key', model: 'm', maxOutputTokens: 128, verifierPath: '/trusted/verifier', policy };
+  assert.throws(() => createOwnedSnpCall({ ...opts, maxOutputTokens: 0 }), /output token bound/);
   assert.throws(() => createOwnedSnpCall({ ...opts, origin: 'http://example.test' }), /HTTPS/);
   assert.throws(() => createOwnedSnpCall({ ...opts, policy: { ...policy, minimum_tcb: 42 } }), /TCB policy/);
   assert.throws(() => createOwnedSnpCall({ ...opts, policy: { ...policy, measurement: '' } }), /TCB policy/);

@@ -42,10 +42,11 @@ function inference(origin, body, signal) {
 }
 
 /** Host-provided paths, credential and seams must never come from HTTP input. */
-export function createOwnedSnpGateway({ certPath, keyPath, quoteBinary, apiKey, allowedModels, inferenceOrigin, issueQuote = quote }) {
+export function createOwnedSnpGateway({ certPath, keyPath, quoteBinary, apiKey, allowedModels, inferenceOrigin, maxOutputTokens, issueQuote = quote }) {
   const upstream = new URL(inferenceOrigin);
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1' || upstream.username || upstream.password || upstream.pathname !== '/' || upstream.search || upstream.hash) throw Error('Inference must use an explicit loopback HTTP origin');
   if (![certPath, keyPath, quoteBinary].every(p => typeof p === 'string' && isAbsolute(p)) || typeof apiKey !== 'string' || Buffer.byteLength(apiKey) < 32 || /[\r\n]/.test(apiKey) || !Array.isArray(allowedModels) || !allowedModels.length || allowedModels.some(model => typeof model !== 'string' || !/^[\w.-]{1,100}$/.test(model)) || typeof issueQuote !== 'function') throw Error('Gateway needs local TLS and quote paths, a credential, and allowed models');
+  if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1) throw Error('Gateway needs a positive output token bound');
   const expected = Buffer.from(`Bearer ${apiKey}`);
   const models = new Set(allowedModels);
   return createServer({ cert: readFileSync(certPath), key: readFileSync(keyPath), minVersion: 'TLSv1.3' }, async (req, res) => {
@@ -63,10 +64,10 @@ export function createOwnedSnpGateway({ certPath, keyPath, quoteBinary, apiKey, 
       const supplied = Buffer.from(req.headers.authorization || '');
       if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) { req.resume(); return send(401, { error: 'Unauthorized' }); }
       const body = await readJSON(req, MAX_BODY);
-      if (!body || typeof body.model !== 'string' || !models.has(body.model) || body.stream !== false || !Array.isArray(body.messages) || !body.messages.length || body.messages.some(m => !['system', 'user', 'assistant'].includes(m?.role) || typeof m.content !== 'string')) return send(400, { error: 'Invalid inference request' });
+      if (!body || typeof body.model !== 'string' || !models.has(body.model) || !Number.isSafeInteger(body.max_tokens) || body.max_tokens < 1 || body.max_tokens > maxOutputTokens || body.stream !== false || !Array.isArray(body.messages) || !body.messages.length || body.messages.some(m => !['system', 'user', 'assistant'].includes(m?.role) || typeof m.content !== 'string')) return send(400, { error: 'Invalid inference request' });
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]);
       const messages = body.messages.map(({ role, content }) => ({ role, content }));
-      return send(200, await inference(upstream, { model: body.model, messages, stream: false }, signal));
+      return send(200, await inference(upstream, { model: body.model, messages, max_tokens: body.max_tokens, stream: false }, signal));
     } catch { return send(503, { error: 'Guest service unavailable' }); }
   });
 }

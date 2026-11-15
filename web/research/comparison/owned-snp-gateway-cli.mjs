@@ -26,6 +26,7 @@ try {
     quoteBinary: required('OWN_SNP_QUOTE_BINARY'), apiKey,
     allowedModels: required('OWN_SNP_ALLOWED_MODELS').split(',').map(s => s.trim()).filter(Boolean),
     inferenceOrigin: required('OWN_SNP_INFERENCE_ORIGIN'),
+    maxOutputTokens: Number(required('OWN_SNP_MAX_OUTPUT_TOKENS')),
   });
   gateway.on('error', () => { process.stderr.write('Guest gateway could not start\n'); process.exitCode = 1; });
   gateway.listen(port, process.env.OWN_SNP_BIND_HOST || '127.0.0.1', () => process.stdout.write(`Guest gateway listening on port ${gateway.address().port}\n`));
