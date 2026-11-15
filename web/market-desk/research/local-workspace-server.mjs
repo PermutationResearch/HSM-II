@@ -1,3 +1,4 @@
+import {createDurableWorkbench} from './durable-workbench.mjs';
 import {createInteractiveWorkbench} from './interactive-workbench.mjs';
 import {openPolymarketHistory,openPolymarketBook,hoverLine,kalshiHoverLine} from './polymarket-history-action.mjs';
 // Private, local-only research workspace. Never attach to the public MCP server.
@@ -91,7 +92,7 @@ const appResources=researchResources();
 let metricToolNames=null;const metrics=createResearchMetrics({root,toolNames:()=>metricToolNames??=[...tools,...desk.tools(),...researchCards.tools({}),...learning.tools()].map(t=>t.name).concat(['research_memory_zoom','research_memory_recover','research_memory_read_message','research_memory_threads','research_context_files'])});
 const appTools=tools.filter(t=>['open_research_workspace','get_research_comparison'].includes(t.name));
 const appServer={tools:appTools,resources:appResources,serverInfo:{name:'local-research-workspace',version:'2'}};
-const interactiveWorkbench=createInteractiveWorkbench({tools:()=>[...tools,...desk.tools()],evidence:desk.evidence});
+const interactiveWorkbench=createDurableWorkbench({run:createInteractiveWorkbench({tools:()=>[...tools,...desk.tools()],evidence:desk.evidence}),chatMemory,evidence:desk.evidence,activeIds:activeChats});
 const server=createServer(async(req,res)=>{
   const origin=`http://127.0.0.1:${server.address().port}`;
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');

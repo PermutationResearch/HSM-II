@@ -1,10 +1,7 @@
-// Cross-venue comparisons (2026-11-08), built on readers passed in (no source imports): one asset's lending rates on
-// Aave and Morpho, a perpetual's mark against spot on Coinbase and Binance, and the modeled round-trip cost of a perp
-// position (fees, book walk and funding). Every figure is a snapshot; each venue fails on its own and says so.
+// Cross-venue snapshots and modeled costs, using injected source readers.
 import { round } from './lifecycle.mjs';
 const failure = (venue, r) => ({ venue, error: String(r.reason?.message || r.reason).slice(0, 160) });
-// Hyperliquid's base-tier perp fees from its fee schedule as known when this was written (0.045% taker, 0.015% maker;
-// not re-checked live). Volume tiers, staking and referral discounts lower them; pass taker_fee_bps for your own.
+// Last-known base fees, not live; callers can supply their actual taker tier.
 export const HYPERLIQUID_BASE_FEES = Object.freeze({ taker_bps: 4.5, maker_bps: 1.5 });
 
 export function createMarketCompare({ aave, morpho, hyperliquidPerps, coinbase, binance, now = () => Date.now() }) {
@@ -39,19 +36,21 @@ export function createMarketCompare({ aave, morpho, hyperliquidPerps, coinbase, 
     if (!['long', 'short'].includes(side)) throw new Error('side must be long or short');
     const [book, fund] = await Promise.all([hyperliquidPerps.book({ coin: c }), hyperliquidPerps.funding({ coin: c, days: 7 })]);
     if (!Number.isFinite(book.mid)) throw new Error(`Hyperliquid shows no two-sided book for ${c}`);
-    // Walk the side a market order would take, in USD notional.
     const walk = levels => { let left = size, coins = 0, spent = 0; for (const l of levels) { if (left <= 0) break; const usd = Math.min(left, l.price * l.size); coins += usd / l.price; spent += usd; left -= usd; } return { filled_usd: round(spent, 2), unfilled_usd: round(left, 2), average_price: coins ? spent / coins : null }; };
     const entry = walk(side === 'long' ? book.asks : book.bids), exit = walk(side === 'long' ? book.bids : book.asks);
     const impact = w => (Number.isFinite(w.average_price) ? Math.abs(w.average_price / book.mid - 1) * 1e4 : null);
     const entryBps = impact(entry), exitBps = impact(exit), feeUsd = size * taker_fee_bps / 1e4 * 2;
-    const rate = fund.mean_hourly ?? fund.current?.rate ?? 0, fundingUsd = size * rate * hours * (side === 'long' ? 1 : -1);
-    const bookUsd = entryBps !== null && exitBps !== null ? size * (entryBps + exitBps) / 1e4 : null, total = bookUsd !== null ? feeUsd + bookUsd + fundingUsd : null;
+    const usesMean = Number.isFinite(fund.mean_hourly), rate = usesMean ? fund.mean_hourly : Number.isFinite(fund.current?.rate) ? fund.current.rate : null;
+    const fundingUsd = rate === null ? null : size * rate * hours * (side === 'long' ? 1 : -1);
+    const complete = entry.unfilled_usd === 0 && exit.unfilled_usd === 0 && entryBps !== null && exitBps !== null;
+    const bookUsd = complete ? size * (entryBps + exitBps) / 1e4 : null, total = bookUsd !== null && fundingUsd !== null ? feeUsd + bookUsd + fundingUsd : null;
+    const incomplete = [!complete && 'The visible book cannot fill this size both ways', rate === null && 'Funding observations are unavailable'].filter(Boolean);
     return { kind: 'true_cost', source: 'Hyperliquid book and funding', venue: 'hyperliquid', coin: c, side, notional_usd: size, hold_hours: hours, observed_at: Math.floor(now() / 1000), mid: round(book.mid, 6),
       fees: { taker_fee_bps, usd: round(feeUsd, 2), basis: taker_fee_bps === HYPERLIQUID_BASE_FEES.taker_bps ? 'Hyperliquid base tier as last known (not read live), entry and exit' : 'fee you supplied, entry and exit' },
-      book: { entry_bps: round(entryBps, 2), exit_bps: round(exitBps, 2), usd: round(bookUsd, 2), entry_unfilled_usd: entry.unfilled_usd, exit_unfilled_usd: exit.unfilled_usd },
-      funding: { hourly_rate_used: rate, basis: fund.mean_hourly !== null ? `mean of the last ${fund.history.length} hourly payments` : 'current rate', usd: round(fundingUsd, 2) },
-      total_usd: round(total, 2), total_bps: total !== null ? round(total / size * 1e4, 2) : null,
-      note: 'Modeled, not quoted: both legs walk today\'s visible top-20 book as market orders (exit assumes the same book), funding assumes the recent mean holds, and fees use the stated tier. Negative funding cost is income. A book that cannot fill the size leaves unfilled USD and no total.' };
+      book: { complete, entry_bps: round(entryBps, 2), exit_bps: round(exitBps, 2), usd: round(bookUsd, 2), entry_unfilled_usd: entry.unfilled_usd, exit_unfilled_usd: exit.unfilled_usd },
+      funding: { hourly_rate_used: rate, basis: usesMean ? `mean of the last ${fund.history?.length ?? 0} hourly payments` : rate === null ? 'unavailable' : 'current rate', usd: round(fundingUsd, 2) },
+      incomplete_reasons: incomplete, total_usd: round(total, 2), total_bps: total !== null ? round(total / size * 1e4, 2) : null,
+      note: 'Modeled, not quoted: both legs walk today\'s visible top-20 book as market orders (exit assumes the same book), funding assumes the recent mean holds, and fees use the stated tier. Negative funding cost is income. Missing funding or a book that cannot fill the size leaves no total.' };
   }
 
   return { compareLending, basisCheck, trueCost };

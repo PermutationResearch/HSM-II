@@ -39,3 +39,35 @@ test('the tool checks each equity proxy against Fama-French and refuses to break
   assert.equal(r.chart.dates.length, r.days);
   await assert.rejects(tool.handler({ symbol: 'SPY' }), /itself the market factor proxy/);
 });
+
+const studyPrices = () => {
+  const returns = { SPY: rets(1), IWM: rets(2), IWD: rets(4), IWF: rets(5), MTUM: rets(6) };
+  returns.NVDA = returns.SPY.map((v, i) => 1.2 * v + 0.003 * noise(7, i));
+  return Object.fromEntries(Object.entries(returns).map(([symbol, values]) => [symbol, priceRows(values)]));
+};
+const missingReference = async () => { throw new Error('reference fixture unavailable'); };
+
+test('factor studies exclude returns spanning different price intervals', async () => {
+  const prices = studyPrices(), missingAsset = N - 5, missingProxy = N - 9;
+  const yahoo = { chart: async ({ symbol }) => ({ rows: prices[symbol].filter((_, i) => !(symbol === 'NVDA' && i === missingAsset) && !(symbol === 'IWD' && i === missingProxy)) }) };
+  const result = await createFactorBreakdown({ yahoo, french: missingReference, now: () => (day0 + (N + 1) * 86400) * 1000 }).handler({ symbol: 'NVDA', window_days: 120 });
+  for (const index of [missingAsset, missingAsset + 1, missingProxy, missingProxy + 1]) {
+    const date = new Date((day0 + index * 86400) * 1000).toISOString().slice(0, 10);
+    assert.ok(!result.chart.dates.includes(date), `a missing session or a return spanning it must not enter the regression: ${date}`);
+  }
+  assert.equal(result.coverage.calendar_source, 'SPY');
+  assert.equal(result.coverage.excluded_interval_returns_by_symbol.NVDA, 1);
+  assert.equal(result.coverage.excluded_interval_returns_by_symbol.IWD, 1);
+  assert.equal(result.coverage.shared_return_days, result.days);
+});
+
+test('an equity study identifies unavailable checks and the units and limits of its figures', async () => {
+  const prices = studyPrices(), yahoo = { chart: async ({ symbol }) => ({ rows: prices[symbol] }) };
+  const result = await createFactorBreakdown({ yahoo, french: missingReference, volatility: async () => null, now: () => (day0 + (N + 1) * 86400) * 1000 }).handler({ symbol: 'NVDA' });
+  assert.deepEqual(result.unchecked_factors, ['market', 'size', 'value', 'momentum']);
+  assert.match(result.reference_note, /reference fixture unavailable/);
+  assert.match(result.volatility_note, /unavailable/i);
+  assert.match(result.units.total_return_pct, /arithmetic sum.*not compounded/i);
+  assert.ok(result.limits.some(note => /not causal/i.test(note)));
+  assert.ok(result.factors.every(f => f.reference_check.status === 'not_checked'));
+});

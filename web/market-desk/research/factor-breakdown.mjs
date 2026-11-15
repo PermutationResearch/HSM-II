@@ -29,9 +29,15 @@ const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 *
 const dayOf = t => new Date(t * 1000).toISOString().slice(0, 10);
 
 /** Daily simple returns keyed by date, from dividend-adjusted closes (close when no adjusted value). */
-export function dailyReturns(rows) {
-  const out = new Map(), px = rows.map(r => [dayOf(r.time), r.adj_close ?? r.close]).filter(([, p]) => Number.isFinite(p) && p > 0);
-  for (let i = 1; i < px.length; i++) out.set(px[i][0], px[i][1] / px[i - 1][1] - 1);
+export function dailyReturns(rows, calendar = null) {
+  const out = new Map(), px = rows.map(r => [dayOf(r.time), r.adj_close ?? r.close]).filter(([, p]) => Number.isFinite(p) && p > 0).sort(([a], [b]) => a.localeCompare(b));
+  const previous = calendar && new Map(calendar.slice(1).map((date, i) => [date, calendar[i]]));
+  for (let i = 1; i < px.length; i++) {
+    // A missing session must not turn two days' asset return into one day's
+    // factor observation. Weekend and holiday intervals still match exactly.
+    if (previous && previous.get(px[i][0]) !== px[i - 1][0]) continue;
+    out.set(px[i][0], px[i][1] / px[i - 1][1] - 1);
+  }
   return out;
 }
 const spread = (long, short) => { const out = new Map(); for (const [d, v] of long) { const s = short ? short.get(d) : 0; if (Number.isFinite(s)) out.set(d, v - s); } return out; };
@@ -62,6 +68,7 @@ function invert(m) {
 /** The pure breakdown: asset returns and named factor returns (Maps by date) over their shared dates. */
 export function factorBreakdown({ asset, factors }) {
   const dates = [...asset.keys()].filter(d => factors.every(f => Number.isFinite(f.returns.get(d)))).sort();
+  if (!dates.length) throw new Error('No aligned daily return intervals; repair the price coverage or choose another window');
   const y = dates.map(d => asset.get(d)), X = dates.map(d => factors.map(f => f.returns.get(d)));
   const fit = ols(y, X), total = y.reduce((s, v) => s + v, 0);
   const rows = factors.map((f, k) => { const sum = X.reduce((s, r) => s + r[k], 0), b = fit.b[k + 1]; return { name: f.name, proxy: f.proxy, exposure: round(b, 3), t_stat: round(b / fit.se[k + 1], 2), factor_return_pct: round(sum * 100, 2), contribution_pct: round(b * sum * 100, 2) }; });
@@ -92,19 +99,22 @@ export async function frenchFactors({ fetchImpl = fetch } = {}) {
 export function createFactorBreakdown({ yahoo = createYahooChart(), french = frenchFactors, now = () => Date.now(), volatility = null } = {}) {
   let ffCache = null;
   const ff = async () => { if (!ffCache || now() - ffCache.at > 86_400_000) ffCache = { at: now(), data: await french() }; return ffCache.data; };
-  const series = async (symbol, days) => dailyReturns((await yahoo.chart({ symbol, days })).rows);
   async function handler({ symbol, window_days = 90, asset_class } = {}) {
     if (typeof symbol !== 'string' || !symbol.trim()) throw new Error('symbol is required (NVDA, BTC)');
     const raw = symbol.trim().toUpperCase().replace(/-USD$/, ''), crypto = asset_class ? asset_class === 'crypto' : CRYPTO.has(raw);
     const window = Math.min(Math.max(Number.isInteger(window_days) ? window_days : 90, 30), 365), specs = crypto ? CRYPTO_FACTORS : EQUITY_FACTORS;
-    const fetchDays = crypto ? window + 10 : Math.max(window + 10, 560), cache = new Map(), get = s => (cache.has(s) ? cache.get(s) : (cache.set(s, series(s, fetchDays)), cache.get(s)));
+    const fetchDays = crypto ? window + 10 : Math.max(window + 10, 560), assetSymbol = crypto ? `${raw}-USD` : raw;
+    const symbols = [...new Set([assetSymbol, ...specs.flatMap(f => [...[f.long].flat(), ...(f.short ? [f.short] : [])])])];
+    const charts = new Map(await Promise.all(symbols.map(async symbol => [symbol, await yahoo.chart({ symbol, days: fetchDays })])));
+    const calendarSource = specs[0].long, calendar = [...new Set(charts.get(calendarSource).rows.filter(r => Number.isFinite(r.adj_close ?? r.close) && (r.adj_close ?? r.close) > 0).map(r => dayOf(r.time)))].sort();
+    const cache = new Map(symbols.map(symbol => [symbol, dailyReturns(charts.get(symbol).rows, calendar)])), get = symbol => cache.get(symbol);
     const factors = await Promise.all(specs.map(async f => {
       const long = Array.isArray(f.long) ? basket(await Promise.all(f.long.map(get))) : await get(f.long);
       return { ...f, proxy: [Array.isArray(f.long) ? f.long.join('+') : f.long, f.short].filter(Boolean).join(' minus '), all: spread(long, f.short ? await get(f.short) : null) };
     }));
     const self = factors.find(f => [f.long].flat().includes(crypto ? `${raw}-USD` : raw) && !f.short);
     if (self) throw new Error(`${raw} is itself the ${self.name} factor proxy, so its breakdown would be all ${self.name}; break down another asset against it`);
-    const assetAll = await get(crypto ? `${raw}-USD` : raw), cutoff = new Date(now() - window * 86_400_000).toISOString().slice(0, 10);
+    const assetAll = get(assetSymbol), cutoff = new Date(now() - window * 86_400_000).toISOString().slice(0, 10);
     const inWindow = m => new Map([...m].filter(([d]) => d >= cutoff));
     const b = factorBreakdown({ asset: inWindow(assetAll), factors: factors.map(f => ({ name: f.name, proxy: f.proxy, returns: inWindow(f.all) })) });
     // Reference check per equity proxy against its Fama-French factor, over their last shared 252 days.
@@ -122,12 +132,29 @@ export function createFactorBreakdown({ yahoo = createYahooChart(), french = fre
     }
     // The stock's forward risk beside its past attribution (2026-11-12): V-Lab's volatility, percentile and expected month move.
     const volatility_context = !crypto && volatility ? await volatility(raw).catch(() => null) : null;
-    const rows = b.factors.map(r => ({ ...r, reference_check: checks[r.name] ? { rho: checks[r.name].rho ?? null, te_annual_pct: checks[r.name].te ?? null, status: checks[r.name].status, window: checks[r.name].from ? `${checks[r.name].from} to ${checks[r.name].to}` : null } : null }));
+    const rows = b.factors.map(r => {
+      const check = checks[r.name];
+      return { ...r, reference_check: crypto ? null : {
+        rho: check?.rho ?? null, te_annual_pct: check?.te ?? null,
+        status: check?.status ?? 'not_checked', n: check?.n ?? 0,
+        reason: check?.reason ?? (check ? null : checks.error ?? 'No matching Fama-French reference series'),
+        source: check?.reference ?? 'Ken French data library', thresholds: check?.thresholds ?? null,
+        window: check?.from ? `${check.from} to ${check.to}` : null,
+      } };
+    });
+    const excluded = Object.fromEntries(symbols.map(symbol => [symbol, [...dailyReturns(charts.get(symbol).rows).keys()].filter(date => date >= cutoff && !get(symbol).has(date)).length]));
+    const coverage = { calendar_source: calendarSource, shared_return_days: b.days, excluded_interval_returns_by_symbol: excluded,
+      note: 'Each retained return spans the same consecutive observed market-proxy sessions. This checks interval alignment, not completeness of the exchange calendar.' };
     return {
       kind: 'factor_breakdown', source: crypto ? 'Yahoo Finance daily closes (crypto)' : 'Yahoo Finance daily adjusted closes; reference Fama-French daily factors (Ken French data library)',
       symbol: raw, asset_class: crypto ? 'crypto' : 'equity', window_days: window, as_of: b.to, from: b.from, days: b.days, observed_at: Math.floor(now() / 1000),
       total_return_pct: b.total_return_pct, factors: rows, asset_specific_pct: b.asset_specific_pct, variance_share: b.variance_share,
-      unverified_factors: rows.filter(r => r.reference_check?.status === 'fail').map(r => r.name), ...(volatility_context ? { volatility_context } : {}), ...(checks.error ? { reference_note: checks.error } : {}),
+      unverified_factors: rows.filter(r => r.reference_check?.status === 'fail').map(r => r.name),
+      unchecked_factors: crypto ? [] : rows.filter(r => r.reference_check?.status === 'not_checked').map(r => r.name),
+      ...(volatility_context ? { volatility_context } : !crypto ? { volatility_note: 'V-Lab volatility context unavailable; no current volatility or expected move was established by this study.' } : {}),
+      ...(checks.error ? { reference_note: checks.error } : {}), coverage,
+      units: { total_return_pct: 'percent: arithmetic sum of aligned daily simple returns, not compounded holding-period return', contribution_pct: 'percentage points of the arithmetic return sum', exposure: 'dimensionless OLS coefficient', variance_share: 'fraction', te_annual_pct: 'annualized percentage points' },
+      limits: ['Factor attribution is a historical regression association, not causal attribution or a forecast.', 'Prices use dividend-adjusted closes where available, otherwise split-adjusted closes.', ...(!crypto ? ['Fama-French checks cover a historical shared window and do not validate current predictive accuracy.'] : [])],
       chart: { dates: b.dates, cumulative_pct: Object.fromEntries(b.factors.map((r, k) => [r.name, b.cumulative[k]])) },
       method: 'OLS of daily returns on factor-proxy returns with an intercept. Contribution = exposure x summed factor return; asset-specific = total minus factor contributions (intercept plus residual). Contributions and attribution are derived algebra on r = Bf + e (Paleologo).',
       presentation_hints: { already_displayed: 'factor grid: one small chart per factor with its reference rho and TE', note: 'The grid is on screen; state exposures and contributions, not the series.' },
@@ -135,7 +162,7 @@ export function createFactorBreakdown({ yahoo = createYahooChart(), french = fre
   }
   return {
     name: 'factor_breakdown',
-    description: 'Split an asset\'s return over a window into factor contributions and an asset-specific part, by regression on factor proxies: equities on market (SPY), size (IWM-SPY), value (IWD-IWF) and momentum (MTUM-SPY); crypto on market (BTC) and alts (ETH+SOL vs BTC). Returns each factor\'s exposure, t-stat and contribution, the asset-specific part, the variance share, and each equity proxy\'s rho and tracking error against its Fama-French factor.',
+    description: "Explain how much of a stock or crypto move, rise or drop was the market versus the asset itself: a historical factor attribution, not just a price chart. Use for 'How much of AMD’s drop was just the market?', 'what drove NVDA’s move?', 'market vs stock-specific return', exposures, or size/value/momentum contributions. Regresses daily returns over the requested window: equities against market (SPY), size (IWM-SPY), value (IWD-IWF), momentum (MTUM-SPY); crypto against BTC and an alt basket. Returns exposures, t-stats, summed-return contributions, the asset-specific part, variance shares, coverage and independent Fama-French proxy checks. For a price or candle chart alone use get_series; this tool answers attribution.",
     inputSchema: { type: 'object', properties: { symbol: { type: 'string', maxLength: 20 }, window_days: { type: 'integer', minimum: 30, maximum: 365 }, asset_class: { type: 'string', enum: ['equity', 'crypto'] } }, required: ['symbol'], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true }, handler,
   };

@@ -188,6 +188,8 @@ test('a plain symbol picks the best model and answers in plain terms', async () 
     assert.ok(v.log.includes('volatility.get:AAPL:US:APMEM'), 'APMEM is chosen where V-Lab fits it');
     assert.equal(r.volatility_pct, 22, 'the newest daily value');
     assert.deepEqual(r.expected_move_pct, { day: 1.39, week: 3.24, month: 7.09 }, 'forecast vol x sqrt(h/252), in percent');
+    assert.equal(r.forecast.month_horizon_days, 22, 'a published 22-day point keeps its horizon');
+    assert.equal(r.expected_move_horizons.month, 22);
     assert.deepEqual(r.expected_move_usd, { day: 2.78, week: 6.48, month: 14.18 });
     assert.equal((await vol.context('AAPL')).expected_move_month_pct, 7.09);
     vol.close();
@@ -214,4 +216,82 @@ test('volatility now, its percentile and as_of come from the newest daily value,
     assert.equal(r.params_as_of, '2026-11-06', 'the refit date stays on the row');
     vol.close();
   } finally { evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('compact volatility context preserves failed forecast checks, dates and units', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-context-')), v = fakeVlab(), clock = { t: Date.parse('2026-11-12T13:00:00Z') }, evidence = createEvidenceStore({ home });
+  let vol;
+  try {
+    const mcp = createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl });
+    vol = createVolatility({ mcp, evidence, home, now: () => clock.t });
+    const row = await vol.tool.handler({ symbol: 'AAPL' }), context = await vol.context('AAPL');
+    assert.equal(row.reproduction.status, 'mismatch', 'the fixture deliberately does not reproduce');
+    assert.equal(context.verified, false, 'a failed forecast check must remain visible to a factor study');
+    assert.deepEqual(context.reproduction, row.reproduction);
+    assert.equal(context.params_as_of, row.params_as_of);
+    assert.equal(context.fetched_day, '2026-11-12');
+    assert.equal(context.unit, row.unit);
+    assert.match(context.units.volatility_pct, /annualized percent/i);
+    assert.match(context.units.expected_move_month_pct, /22 trading days/i);
+    assert.match(context.assumption, /252 trading days/i);
+  } finally { vol?.close(); evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('an unsigned-in desk returns an explicit unavailable volatility result with a recovery action', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-unavailable-')), v = fakeVlab(), evidence = createEvidenceStore({ home });
+  let vol;
+  try {
+    const auth = createVlabAuth({ home, redirectUri: REDIRECT, fetchImpl: v.fetchImpl });
+    vol = createVolatility({ mcp: createVlabMcp({ auth, fetchImpl: v.fetchImpl }), evidence, home });
+    const result = await vol.tool.handler({ symbol: 'AAPL' });
+    assert.equal(result.status, 'unavailable');
+    assert.equal(result.as_of, null, 'no current observation was established');
+    assert.equal(result.volatility_pct, null, 'absence cannot become an estimated volatility');
+    assert.equal(result.expected_move_pct, null);
+    assert.match(result.reason, /not signed in/i);
+    assert.match(result.next_step, /sign in/i);
+    const context = await vol.context('AAPL');
+    assert.equal(context.status, 'unavailable', 'factor studies retain the failed dependency and recovery action');
+    assert.equal(v.log.length, 0, 'no provider request is attempted without credentials');
+  } finally { vol?.close(); evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a published 21-day month stays 21 days in the expected move and compact context', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'vlab-month21-')), v = fakeVlab({ series: { forecast: { current_vol: 0.22, forecast: { horizon: [1, 5, 21], vol: [0.22, 0.23, 0.24] } } } }), clock = { t: Date.parse('2026-11-12T13:00:00Z') }, evidence = createEvidenceStore({ home });
+  let vol;
+  try {
+    vol = createVolatility({ mcp: createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl }), evidence, home, now: () => clock.t });
+    const result = await vol.tool.handler({ symbol: 'AAPL' });
+    assert.equal(result.forecast_pct.month, 24);
+    assert.equal(result.expected_move_pct.month, 6.93, 'use the published 21-day forecast and its own horizon');
+    assert.equal(result.forecast.month_horizon_days, 21);
+    assert.equal(result.expected_move_horizons.month, 21);
+    assert.ok(!result.forecast.horizon_days.includes(22), 'no unprovided 22-day forecast is manufactured');
+    const context = await vol.context('AAPL');
+    assert.equal(context.expected_move_month_days, 21);
+    assert.equal(context.expected_move_month_pct, 6.93);
+    assert.match(context.units.expected_move_month_pct, /21 trading days/);
+  } finally { vol?.close(); evidence.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('legacy cached monthly summaries normalize from the published curve without rewriting evidence', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const home = mkdtempSync(join(tmpdir(), 'vlab-month-cache-')), v = fakeVlab({ series: { forecast: { current_vol: 0.22, forecast: { horizon: [1, 5, 21], vol: [0.22, 0.23, 0.24] } } } }), clock = { t: Date.parse('2026-11-12T13:00:00Z') }, evidence = createEvidenceStore({ home });
+  let vol;
+  try {
+    vol = createVolatility({ mcp: createVlabMcp({ auth: await signedIn(home, v, clock), fetchImpl: v.fetchImpl }), evidence, home, now: () => clock.t });
+    const legacy = structuredClone(await vol.tool.handler({ symbol: 'AAPL' }));
+    delete legacy.evidence_id; delete legacy.cached; delete legacy.expected_move_horizons; delete legacy.forecast.month_horizon_days;
+    legacy.forecast_pct.month = null; legacy.expected_move_pct.month = null;
+    const oldId = evidence.put({ tool: 'get_volatility', args: { ticker: 'AAPL:US', model: 'APMEM', day: '2026-11-12' }, payload: legacy });
+    const index = new DatabaseSync(join(home, 'vlab.sqlite'));
+    try { index.prepare('UPDATE vlab_rows SET evidence_id=?').run(oldId); } finally { index.close(); }
+    const oldBytes = JSON.stringify(evidence.get(oldId).payload), calls = v.log.length;
+    const restored = await vol.tool.handler({ symbol: 'AAPL' });
+    assert.equal(restored.cached, true);
+    assert.equal(restored.expected_move_pct.month, 6.93);
+    assert.equal(restored.expected_move_horizons.month, 21);
+    assert.equal(v.log.length, calls, 'normalizing retained inputs must not refetch the provider');
+    assert.equal(JSON.stringify(evidence.get(oldId).payload), oldBytes, 'immutable legacy evidence remains byte-for-byte unchanged');
+  } finally { vol?.close(); evidence.close(); rmSync(home, { recursive: true, force: true }); }
 });

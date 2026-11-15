@@ -1203,24 +1203,35 @@ export const RENDERER_CATALOG = {
      "asset_specific_pct",
      "factors[].exposure",
      "factors[].contribution_pct",
-     "factors[].reference_check.te_annual_pct"
+     "factors[].reference_check.te_annual_pct",
+     "factors[].reference_check.status"
     ],
     "optional": [
      "chart",
      "chart.cumulative_pct",
      "chart.cumulative_pct.market",
      "chart.dates",
+     "coverage",
      "days",
      "factors",
      "factors[].name",
      "factors[].proxy",
      "factors[].reference_check",
+     "factors[].reference_check.n",
+     "factors[].reference_check.reason",
      "factors[].reference_check.rho",
-     "factors[].reference_check.status",
+     "factors[].reference_check.source",
+     "factors[].reference_check.window",
+     "limits",
      "method",
+     "reference_note",
+     "source",
      "symbol",
+     "units",
      "variance_share",
-     "variance_share.factors"
+     "variance_share.factors",
+     "volatility_context",
+     "volatility_note"
     ]
    },
    "tokens": [
@@ -3084,10 +3095,12 @@ export const RENDERER_CATALOG = {
      "reputation.status",
      "results",
      "results[].answer",
+     "results[].attestation",
      "results[].id",
      "results[].status",
      "synthesis",
      "synthesis.answer",
+     "synthesis.attestation",
      "synthesis.provider",
      "synthesis.status"
     ]
@@ -3796,6 +3809,8 @@ export const RENDERER_CATALOG = {
      "note",
      "probability_of_profit",
      "profit_unbounded",
+     "risk_limits_basis",
+     "source",
      "underlying"
     ]
    },
@@ -3997,12 +4012,16 @@ export const RENDERER_CATALOG = {
      "predicted[].interval_hours"
     ],
     "optional": [
+     "coverage",
      "current",
      "current.time",
      "history",
      "history[].rate",
+     "interval_basis",
+     "interval_hours",
      "mean_annualized",
      "note",
+     "observed_at",
      "predicted",
      "predicted[].annualized",
      "predicted[].rate",
@@ -6549,17 +6568,17 @@ export const RENDERER_CATALOG = {
      "coin",
      "side",
      "hold_hours",
-     "total_bps",
-     "fees",
-     "fees.usd",
-     "book",
-     "funding"
+     "total_bps"
     ],
     "optional": [
+     "book",
      "book.entry_bps",
      "book.exit_bps",
      "book.usd",
+     "fees",
      "fees.taker_fee_bps",
+     "fees.usd",
+     "funding",
      "funding.basis",
      "funding.usd",
      "note",
@@ -6678,6 +6697,69 @@ export const RENDERER_CATALOG = {
       "kalshi": 0.77
      }
     ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "vlab_volatility",
+   "family": "card",
+   "purpose": "Equity volatility with forecast horizon, source dates, parameter reproduction status and an explicit unavailable/sign-in state.",
+   "renderer": "equityVolatilityCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "as_of",
+     "assumption",
+     "expected_move_horizons",
+     "expected_move_horizons.month",
+     "expected_move_pct",
+     "expected_move_pct.day",
+     "expected_move_pct.month",
+     "fetched_day",
+     "model",
+     "params_as_of",
+     "reproduction",
+     "reproduction.reason",
+     "source",
+     "status",
+     "ticker",
+     "verification_scope",
+     "verified",
+     "volatility_pct"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "vlab_volatility",
+    "ticker": "NVDA:US",
+    "source": "NYU Stern V-Lab",
+    "model": "APMEM",
+    "as_of": "2026-11-12",
+    "params_as_of": "2026-11-10",
+    "fetched_day": "2026-11-12",
+    "volatility_pct": 35,
+    "expected_move_pct": {
+     "day": 2.2,
+     "month": 10.34
+    },
+    "expected_move_horizons": {
+     "month": 22
+    },
+    "verified": false,
+    "reproduction": {
+     "reason": "Forecast differs from fitted parameters"
+    },
+    "verification_scope": "Parameter reproduction only, not predictive accuracy.",
+    "assumption": "Expected move uses annual volatility times sqrt(trading days/252)."
    },
    "example_from": "renderer-docs"
   },

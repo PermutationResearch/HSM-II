@@ -110,6 +110,28 @@ function pnlAt(legs, S, elapsed, spot) {
   return total;
 }
 
+// Same-expiry intrinsic P&L is piecewise linear for nonnegative underlying prices.
+// Its finite extrema occur at zero or a strike; only the right tail can be unbounded.
+function contractualLimits(legs) {
+  const prices = [...new Set([0, ...legs.map(l => l.strike)])].sort((a, b) => a - b);
+  const pnl = S => legs.reduce((sum, l) => sum + l.sign * l.qty * ((l.type === 'call' ? Math.max(S - l.strike, 0) : Math.max(l.strike - S, 0)) - l.mark), 0);
+  const points = prices.map(S => [S, pnl(S)]), values = points.map(p => p[1]);
+  const slope = legs.filter(l => l.type === 'call').reduce((sum, l) => sum + l.sign * l.qty, 0), roots = [];
+  for (let i = 0; i < points.length; i++) {
+    const [x, y] = points[i];
+    if (y === 0) roots.push(x);
+    if (i && points[i - 1][1] * y < 0) {
+      const [previousX, previousY] = points[i - 1];
+      roots.push(previousX - previousY * (x - previousX) / (y - previousY));
+    }
+  }
+  const [lastX, lastY] = points.at(-1), tailRoot = slope ? lastX - lastY / slope : null;
+  if (tailRoot > lastX) roots.push(tailRoot);
+  return { risk_limits_basis: 'contractual_at_expiry', max_profit: slope > 0 ? null : round(Math.max(...values), 2),
+    max_loss: slope < 0 ? null : round(Math.min(...values), 2), profit_unbounded: slope > 0, loss_unbounded: slope < 0,
+    breakevens: [...new Set(roots.map(value => round(value, 2)))].sort((a, b) => a - b) };
+}
+
 export function payoffAnalysis(legs, spot) {
   const first = Math.min(...legs.map(l => l.T)), ivRef = legs.reduce((a, l) => a + l.iv, 0) / legs.length, sd = ivRef * Math.sqrt(first);
   const lo = spot * Math.exp(-3 * sd), hi = spot * Math.exp(3 * sd), n = 81, grid = Array.from({ length: n }, (_, i) => lo + (hi - lo) * i / (n - 1));
@@ -129,7 +151,8 @@ export function payoffAnalysis(legs, spot) {
   for (const l of legs) { const g = black(l.type, l.forward, l.strike, l.T, l.iv); for (const k of Object.keys(greeks)) greeks[k] += l.sign * l.qty * g[k]; }
   return { curves: { at_expiry: atExpiry, now, halfway: half }, breakevens, max_profit: round(maxP, 2), max_loss: round(minP, 2),
     profit_unbounded: ys.at(-1) === maxP && ys.at(-1) > ys.at(-2) || ys[0] === maxP && ys[0] > ys[1], loss_unbounded: ys.at(-1) === minP && ys.at(-1) < ys.at(-2) || ys[0] === minP && ys[0] < ys[1],
-    probability_of_profit: round(Math.min(1, Math.max(0, pop)), 4), range: [round(lo, 2), round(hi, 2)], greeks: Object.fromEntries(Object.entries(greeks).map(([k, v]) => [k, round(v, 6)])) };
+    probability_of_profit: round(Math.min(1, Math.max(0, pop)), 4), range: [round(lo, 2), round(hi, 2)], greeks: Object.fromEntries(Object.entries(greeks).map(([k, v]) => [k, round(v, 6)])),
+    ...(legs.every(l => l.T === first) ? contractualLimits(legs) : { risk_limits_basis: 'sampled_first_expiry' }) };
 }
 
 /** Max pain: the settlement price, among listed strikes, at which the expiry's options pay their holders the least. */
@@ -176,15 +199,16 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null, hi
   const chainFor = (exchange, ul, wanted) => (venueOf(exchange) === 'thalex' ? chainOf(ul, wanted) : deribitChain(ul));
   const head = (kind, underlying, extra, exchange = 'thalex') => ({ kind, source: SOURCES[venueOf(exchange)], exchange: venueOf(exchange), underlying: coin(underlying), observed_at: Math.floor(nowSec()), ...extra });
 
-  const payoff = async ({ underlying = 'BTC', legs = [], strategy, side = 'long', strike = 'atm', width_pct = 5, expiry, days, exchange } = {}) => {
+  const payoff = async ({ underlying = 'BTC', legs = [], strategy, quantity = 1, side = 'long', strike = 'atm', width_pct = 5, expiry, days, exchange } = {}) => {
     const ul = underlyingOf(underlying), venue = venueOf(exchange);
     if (!Array.isArray(legs) || legs.length > 6) throw new Error('legs: at most six option legs');
     if (!legs.length) {
+      if (!Number.isFinite(quantity) || quantity < 0.01 || quantity > 1000) throw new Error('quantity must be between 0.01 and 1000');
       if (!strategy) throw new Error('Provide legs, or a strategy (straddle, strangle, call or put) with strike "atm" and days/expiry.');
       if (!['straddle', 'strangle', 'call', 'put'].includes(strategy)) throw new Error('strategy: straddle, strangle, call or put');
       const chain = await chainFor(venue, ul, []), e = pickExpiry(chain, { expiry, days }, 30), atm = e.forward, k = strike === 'atm' || strike == null ? atm : Number(strike);
       if (!Number.isFinite(k) || k <= 0) throw new Error('strike must be a positive number or "atm"');
-      const leg = (type, at) => ({ type, side, strike: round(at, 2), expiry: e.expiry, quantity: 1 });
+      const leg = (type, at) => ({ type, side, strike: round(at, 2), expiry: e.expiry, quantity });
       if (strategy === 'straddle') legs = [leg('call', k), leg('put', k)];
       else if (strategy === 'strangle') legs = [leg('call', atm * (1 + width_pct / 100)), leg('put', atm * (1 - width_pct / 100))];
       else legs = [leg(strategy, k)];
@@ -193,12 +217,12 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null, hi
     const wanted = legs.filter(l => Number.isFinite(l.strike) && l.expiry).map(l => list.find(i => i.underlying === ul && i.type === 'option' && i.expiry_date === l.expiry && i.strike_price === l.strike && i.option_type === l.type)?.instrument_name).filter(Boolean);
     const chain = await chainFor(venue, ul, wanted), resolved = legs.map(l => resolveLeg(chain, l)), spot = chain[0].index;
     const a = payoffAnalysis(resolved, spot), net = resolved.reduce((s, l) => s + l.sign * l.qty * l.mark, 0);
-    return head('options_payoff', ul, { index: round(spot, 2), quote_kind: 'mark', first_expiry: resolved.reduce((a2, l) => (l.T < a2.T ? l : a2)).expiry,
+    return head('options_payoff', ul, { index: round(spot, 2), quote_kind: 'mark', units: { premium: 'USD', pnl: 'USD', strike: 'USD', quantity: coin(ul) }, first_expiry: resolved.reduce((a2, l) => (l.T < a2.T ? l : a2)).expiry,
       // Bid, ask and open interest where the venue reports them (2026-11-11): the mark alone cannot say whether a
       // position is executable or how deep it is. Null is a missing reading, never zero.
       legs: resolved.map(l => ({ instrument: l.name, type: l.type, strike: l.strike, ...(l.requested_strike ? { requested_strike: l.requested_strike } : {}), expiry: l.expiry, side: l.side, quantity: l.qty, mark: round(l.mark, 2), bid: round(l.bid, 2), ask: round(l.ask, 2), open_interest: l.open_interest ?? null, volume: l.volume ?? null, iv: round(l.iv, 4), iv_pct: pct(l.iv), delta: round(black(l.type, l.forward, l.strike, l.T, l.iv).delta, 4) })),
       net_premium: round(net, 2), net_label: net >= 0 ? 'debit' : 'credit', ...a, probability_of_profit_pct: pct(a.probability_of_profit), presentation_hints: shown('options payoff card: P&L curves, break-evens, limits, greeks and legs'),
-      note: `P&L in USD per the quantities shown, from ${VENUE[venue]} marks; curves price each leg with Black-76 at its own IV held fixed, so they show time decay, not a volatility change. The range covers three standard deviations to the first expiry; profit and loss beyond it are flagged unbounded when the curve keeps rising or falling. Probability of profit is lognormal at the average leg IV, not a forecast.` }, venue);
+      note: `P&L in USD per the quantities shown, from ${VENUE[venue]} marks; curves price each leg with Black-76 at its own IV held fixed, so they show time decay, not a volatility change. The chart covers three standard deviations to the first expiry. ${a.risk_limits_basis === 'contractual_at_expiry' ? 'Risk limits and break-evens use contractual intrinsic payoffs over all nonnegative underlying prices, independently of the chart range.' : 'Mixed-expiry limits and break-evens are sampled first-expiry estimates within the chart range, not contractual bounds.'} Marks are not an executable quote; fees and slippage are excluded. Probability of profit is lognormal at the average leg IV, not a forecast.` }, venue);
   };
 
   const chainTool = async ({ underlying = 'BTC', expiry, days, exchange } = {}) => {
@@ -364,7 +388,7 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null, hi
     strike: { description: 'Strike in USD or "atm"; the nearest listed strike is used', anyOf: [{ type: 'number', minimum: 0 }, { type: 'string', enum: ['atm'] }] }, expiry: EXPIRY, days: DAYS, quantity: { type: 'number', minimum: 0.01, maximum: 1000 } } };
   const read = { readOnlyHint: true, openWorldHint: true };
   return [
-    { name: 'options_payoff', description: 'Payoff and P&L of a BTC or ETH options position on Deribit or Thalex (one to six call or put legs: straddle, strangle, spread, risk reversal, butterfly): P&L at the first expiry and now, break-evens, max profit and loss, probability of profit and the combined greeks, from live marks and IVs. Use it to price a single option too ("price a 95000 call"): one leg gives its mark, greeks and payoff. A strategy shorthand (straddle/strangle/call/put with strike "atm" and days) avoids building legs.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, strategy: { type: 'string', enum: ['straddle', 'strangle', 'call', 'put'], description: 'Position shorthand when you do not supply legs: straddle (ATM call and put), strangle (call and put around the forward), or one call/put. Use it for "ETH at-the-money straddle in two weeks".' }, side: { type: 'string', enum: ['long', 'short'], description: 'Side for a strategy shorthand (default long)' }, strike: { description: 'Strike for a strategy shorthand, or "atm" (default)', anyOf: [{ type: 'number', minimum: 0 }, { type: 'string', enum: ['atm'] }] }, width_pct: { type: 'number', minimum: 0.1, maximum: 50, description: 'Strangle wing width from the forward, percent (default 5)' }, expiry: EXPIRY, days: DAYS, legs: { type: 'array', minItems: 1, maxItems: 6, items: legSchema } }, []), annotations: read, handler: payoff },
+    { name: 'options_payoff', description: 'Payoff and P&L of a BTC or ETH options position on Deribit or Thalex (one to six call or put legs: straddle, strangle, spread, risk reversal, butterfly): P&L at the first expiry and now, break-evens, max profit and loss, probability of profit and the combined greeks, from live marks and IVs. Use it to price a single option too ("price a 95000 call"): one leg gives its mark, greeks and payoff. A strategy shorthand (straddle/strangle/call/put with strike "atm" and days) avoids building legs.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, quantity: { type: 'number', minimum: 0.01, maximum: 1000, description: 'Underlying units per leg for a strategy shorthand (default 1); explicit legs use their own quantities' }, strategy: { type: 'string', enum: ['straddle', 'strangle', 'call', 'put'], description: 'Position shorthand when you do not supply legs: straddle (ATM call and put), strangle (call and put around the forward), or one call/put. Use it for "ETH at-the-money straddle in two weeks".' }, side: { type: 'string', enum: ['long', 'short'], description: 'Side for a strategy shorthand (default long)' }, strike: { description: 'Strike for a strategy shorthand, or "atm" (default)', anyOf: [{ type: 'number', minimum: 0 }, { type: 'string', enum: ['atm'] }] }, width_pct: { type: 'number', minimum: 0.1, maximum: 50, description: 'Strangle wing width from the forward, percent (default 5)' }, expiry: EXPIRY, days: DAYS, legs: { type: 'array', minItems: 1, maxItems: 6, items: legSchema } }, []), annotations: read, handler: payoff },
     { name: 'option_chain', description: 'One expiry of the BTC or ETH options chain on Deribit or Thalex: marks, IVs and greeks per strike for calls and puts, the volatility smile, the forward and the ATM IV. month_end_expiries names each month\'s last listed expiry, which is what "end of month" means. To price an option or a position, use options_payoff.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, expiry: EXPIRY, days: DAYS }), annotations: read, handler: chainTool },
     { name: 'vol_skew', description: 'BTC or ETH options volatility skew on Deribit or Thalex: the 25-delta (or another delta) call and put IVs, risk reversal and butterfly at fixed tenors (7 to 180 days) and per listed expiry.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, delta: { type: 'number', minimum: 5, maximum: 45 } }), annotations: read, handler: skew },
     { name: 'volatility_explorer', description: 'Use first for BTC or ETH volatility questions combining expiry structure, skew, smile or realized volatility, even if no visual is requested. Opens one coordinated explorer for a selected exchange and expiry. Each panel is a separate market read with its own provenance; partial failures are reported. Realized volatility uses Thalex index closes; historical IV bands use one explicitly identified Thalex call and are not a constant-maturity series or Deribit history.', inputSchema: object({ underlying: UNDERLYING, exchange: EXCHANGE, expiry: EXPIRY, delta: { type: 'number', minimum: 5, maximum: 45 }, include_iv_history:{type:'boolean',default:true,description:'Include selected-contract Thalex hourly IV bands (default true); false skips the history fetch.'},history_days:{type:'integer',minimum:1,maximum:30,default:7,description:'Historical lookback in days (default 7).'},history_window_hours:{type:'integer',minimum:2,maximum:288,default:12,description:'Rolling hourly observations for IV bands (default 12).'} }), annotations: read, handler: volatilityExplorer },

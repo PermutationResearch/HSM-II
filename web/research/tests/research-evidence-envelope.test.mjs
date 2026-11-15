@@ -14,3 +14,10 @@ test('oversized evidence remains visible and can be retrieved in bounded chunks'
  assert.equal(calls[0].evidence_id,handle);assert.equal(calls[0].fragment.length,100);assert.equal(calls[0].next_offset,100);
  assert.equal(calls[0].fragment,JSON.stringify(payload).slice(0,100));
 });
+
+test('funding synthesis retains source, realized units, interval and incomplete coverage',async()=>{
+ const coverage={requested_from:100,requested_to:10000,first_payment:3600,last_payment:7200,payments:2,partial:true,missing_intervals:1};
+ const payload={kind:'perp_funding',venue:'hyperliquid',symbol:'BTC',source:'Native venue',unit:'decimal per payment',rate_type:'realized',interval_hours:1,interval_basis:'hourly schedule',coverage,history:[{time:3600,rate:0.0001},{time:7200,rate:0.0002}]};let step=0,seen;
+ await runAgentTurn({question:'Compare realized funding',emit:()=>{},toolMap:false,tools:[{name:'get_funding',inputSchema:{type:'object'},handler:async()=>payload}],modelCall:async({messages})=>{if(!step++)return {tool_calls:[{function:{name:'get_funding',arguments:{}}}]};seen=JSON.parse(messages.at(-1).content);return {content:'Recorded coverage is incomplete.'}}});
+ assert.deepEqual(seen.coverage,coverage);assert.equal(seen.interval_hours,1);assert.equal(seen.unit,'decimal per payment');assert.equal(seen.rate_type,'realized');assert.equal(seen.source,'Native venue');assert.equal(seen.history,undefined,'the summary keeps coverage without duplicating the full history');
+});
