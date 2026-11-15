@@ -91,6 +91,16 @@ func exactHex(s string, n int) ([]byte, error) {
 }
 
 func check(ctx context.Context, r request) error {
+	opts := verify.DefaultOptions()
+	opts.CheckRevocations = true
+	opts.DisableCertFetching = true // the quote must include its certificate chain
+	opts.Getter = crlGetter{}
+	return checkWithOptions(ctx, r, opts)
+}
+
+// Options are injectable only inside this package so tests can use synthetic
+// AMD roots. The command always uses the fixed production options above.
+func checkWithOptions(ctx context.Context, r request, opts *verify.Options) error {
 	if len(r.Attestation) == 0 || len(r.Attestation) > 1024*1024 {
 		return errors.New("invalid attestation size")
 	}
@@ -117,10 +127,6 @@ func check(ctx context.Context, r request) error {
 	if err := proto.Unmarshal(r.Attestation, &att); err != nil {
 		return fmt.Errorf("invalid attestation: %w", err)
 	}
-	opts := verify.DefaultOptions()
-	opts.CheckRevocations = true
-	opts.DisableCertFetching = true // the quote must include its certificate chain
-	opts.Getter = crlGetter{}
 	if err := verify.SnpAttestationContext(ctx, &att, opts); err != nil {
 		return fmt.Errorf("signature, chain or revocation: %w", err)
 	}

@@ -6,13 +6,91 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
+	"encoding/hex"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-sev-guest/abi"
+	"github.com/google/go-sev-guest/client"
+	"github.com/google/go-sev-guest/kds"
+	fake "github.com/google/go-sev-guest/testing"
+	"github.com/google/go-sev-guest/verify"
+	"github.com/google/go-sev-guest/verify/trust"
+	"google.golang.org/protobuf/proto"
 )
+
+type fixedCRL []byte
+
+func (f fixedCRL) Get(string) ([]byte, error) { return f, nil }
+
+func TestSignedSyntheticReportBindsChallengeKeyAndMeasurement(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	r := request{Nonce: strings.Repeat("ab", 32), TLSKeySHA256: strings.Repeat("cd", 32), Measurement: strings.Repeat("ef", 48), MinimumTCB: 1, MinimumLaunchTCB: 1}
+	nonce, _ := hex.DecodeString(r.Nonce)
+	key, _ := hex.DecodeString(r.TLSKeySHA256)
+	measurement, _ := hex.DecodeString(r.Measurement)
+	h := sha512.New()
+	h.Write([]byte("owned-snp-tls-v1\x00"))
+	h.Write(nonce)
+	h.Write(key)
+	var reportData [64]byte
+	copy(reportData[:], h.Sum(nil))
+	raw := fake.TestRawReport(reportData)
+	binary.LittleEndian.PutUint64(raw[0x08:0x10], abi.SnpPolicyToBytes(abi.SnpPolicy{}))
+	copy(raw[0x90:0xc0], measurement)
+	for _, offset := range []int{0x38, 0x180, 0x1e0, 0x1f0} {
+		binary.LittleEndian.PutUint64(raw[offset:offset+8], 1)
+	}
+	builder := &fake.AmdSignerBuilder{Keys: fake.DefaultAmdKeys(), ProductName: "Milan-B1", CSPID: "synthetic", ArkCreationTime: now, AskCreationTime: now, AsvkCreationTime: now, VcekCreationTime: now, VlekCreationTime: now, TCB: 1,
+		VcekCustom: fake.CertOverride{Extensions: fake.CustomExtensions(kds.DecomposeTCBVersion(1), make([]byte, 64), "synthetic", "Milan-B1")}}
+	signer, err := builder.TestOnlyCertChain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	qp, err := fake.TcQuoteProvider([]fake.TestCase{{Input: reportData, Output: raw}}, &fake.DeviceOptions{Now: now, Signer: signer, Product: abi.DefaultSevProduct()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := client.GetQuoteProto(qp, reportData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Attestation, err = proto.Marshal(att)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crl, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, signer.Ark, signer.Keys.Ark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &verify.Options{CheckRevocations: true, DisableCertFetching: true, Getter: fixedCRL(crl), Now: now, Product: abi.DefaultSevProduct(), TrustedRoots: map[string][]*trust.AMDRootCerts{"Milan": {{ProductLine: "Milan", ProductCerts: &trust.ProductCerts{Ark: signer.Ark, Ask: signer.Ask}}}}}
+	if err := checkWithOptions(context.Background(), r, opts); err != nil {
+		t.Fatalf("valid synthetic report rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*request)
+	}{
+		{"challenge", func(v *request) { v.Nonce = strings.Repeat("aa", 32) }},
+		{"TLS key", func(v *request) { v.TLSKeySHA256 = strings.Repeat("cc", 32) }},
+		{"measurement", func(v *request) { v.Measurement = strings.Repeat("ee", 48) }},
+		{"TCB", func(v *request) { v.MinimumTCB = 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := r
+			tc.change(&changed)
+			if err := checkWithOptions(context.Background(), changed, opts); err == nil {
+				t.Fatal("mismatched synthetic report accepted")
+			}
+		})
+	}
+}
 
 func TestUntrustedEvidenceAndIncompletePolicyFailClosed(t *testing.T) {
 	validShape := request{Attestation: []byte{0x0a, 0x00}, Nonce: strings.Repeat("ab", 32), TLSKeySHA256: strings.Repeat("cd", 32), Measurement: strings.Repeat("ef", 48), MinimumTCB: 1, MinimumLaunchTCB: 1}

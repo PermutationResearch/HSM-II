@@ -71,4 +71,5 @@ gate does not accept it. No production adapter is registered. Do not
 enable it until a positive real-hardware quote, guest key confinement, fresh
 collateral, the full inference path, appropriate GPU evidence when needed, and
 Hearth approval and accounting have all been qualified. Current tests include
-synthetic TLS and negative verifier cases; they are not real hardware evidence.
+synthetic TLS and a signed report using test-only AMD roots; they are not real
+hardware evidence.
