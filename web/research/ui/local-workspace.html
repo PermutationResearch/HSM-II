@@ -1068,9 +1068,15 @@
 .desk-evidence-link span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.desk-evidence-link small{font-size:10px;color:var(--desk-muted);flex:none}
 .desk-evidence-link:hover{background:var(--desk-inset)}
 .desk-layout .composer-wrap{padding:12px clamp(18px,3vw,42px) 14px;border-top:1px solid var(--desk-line);background:var(--desk-bg)}
-.desk-layout .composer{max-width:680px;margin:0 auto}.desk-layout .form{border:1px solid var(--desk-line);background:var(--desk-panel);border-radius:10px;padding:8px 9px;align-items:flex-end}
-.desk-layout #question{font:13px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--desk-fg);padding:5px;min-height:31px}
-.desk-layout .form #send{border-radius:6px;background:var(--desk-fg);color:var(--desk-bg);width:30px;height:30px;padding:7px}
+.desk-layout .composer{max-width:680px;margin:0 auto}.desk-layout .form{border:1px solid var(--desk-line);background:var(--desk-panel);border-radius:18px;padding:8px;gap:6px;min-height:56px;align-items:flex-end}
+.desk-layout .form:focus-within{border-color:color-mix(in srgb,var(--desk-accent) 60%,var(--desk-line));box-shadow:0 0 0 1px color-mix(in srgb,var(--desk-accent) 20%,transparent)}
+.desk-layout #question{font:14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--desk-fg);padding:7px 4px;min-height:36px;margin:0;border-radius:0;box-shadow:none}
+.desk-layout #question::placeholder{color:var(--desk-muted);opacity:.85}
+.desk-layout .form #attach-pdf,.desk-layout .form #send{width:36px;height:36px;min-width:36px;padding:9px;border-radius:11px;align-self:flex-end}
+.desk-layout .form #attach-pdf{color:var(--desk-muted);background:transparent}
+.desk-layout .form #attach-pdf:hover{color:var(--desk-fg);background:var(--desk-inset)}
+.desk-layout .form #send{background:var(--desk-fg);color:var(--desk-bg)}
+.desk-layout .form #send:disabled{opacity:1;background:color-mix(in srgb,var(--desk-fg) 12%,transparent);color:color-mix(in srgb,var(--desk-fg) 40%,var(--desk-panel))}
 .desk-layout .form #stop-research{background:var(--desk-inset);color:var(--desk-fg);border:1px solid var(--desk-line);border-radius:5px;font-size:11px}
 .desk-layout .suggestions{gap:6px}.desk-layout .suggestions button{background:transparent;border-color:var(--desk-line);color:var(--desk-muted);border-radius:5px;padding:6px 9px;font-size:11px}
 .desk-layout .hint{font-size:10px;color:var(--desk-muted);line-height:1.5;margin-top:7px}
@@ -1106,11 +1112,13 @@
 .desk-status{font-size:10px;line-height:1.5;color:var(--desk-muted);padding:7px 18px;border-top:1px solid var(--desk-line);min-height:30px}
 .desk-view-switch{display:none}.desk-evidence-hidden .desk-layout{grid-template-columns:minmax(0,1fr)}.desk-evidence-hidden .desk-evidence{display:none}
 .desk-layout button:focus-visible,.desk-layout select:focus-visible,.desk-layout textarea:focus-visible{outline:2px solid var(--desk-accent);outline-offset:3px}
+/* The composer owns the focus boundary; the writing area stays one continuous surface. */
+.desk-layout #question:focus-visible{outline:none}
 @media(min-width:1101px){.app{--sidebar-width:232px}.app .sidebar{width:min(var(--sidebar-width),26vw)}}
 @media(max-width:1100px) and (min-width:701px){.app .sidebar{max-width:220px}.desk-layout{grid-template-columns:minmax(0,1fr) minmax(300px,45%)}.desk-layout .chat{padding:24px 18px}.desk-layout .composer-wrap{padding:12px 18px}.top{gap:7px}.top>strong{max-width:28%}}
 @media(max-width:850px){.desk-layout{grid-template-columns:minmax(0,1fr)}.desk-evidence{display:none}.desk-view-switch{display:flex;gap:4px;align-items:center;padding:7px 16px;border-bottom:1px solid var(--desk-line);background:var(--desk-bg)}.desk-view-switch button{font:inherit;font-size:11px;line-height:1.5;color:var(--desk-muted);border:0;border-radius:4px;background:transparent;padding:6px 10px;cursor:pointer}.desk-view-switch button[aria-pressed=true]{background:var(--desk-inset);color:var(--desk-fg)}.desk-show-evidence .desk-conversation{display:none}.desk-show-evidence .desk-evidence{display:flex;border-left:0}.desk-evidence-hidden.desk-show-evidence .desk-evidence{display:flex}.top .desk-control{display:none}.desk-status{padding-bottom:max(9px,env(safe-area-inset-bottom))}.desk-layout .chat{max-width:740px}}
 @media(max-width:700px){.app .top{padding:0 14px;gap:7px}.top>strong{max-width:42%}.top .workspace-menu>summary{font-size:11px}.top #provider-trigger{font-size:11px}.desk-layout .chat{padding:24px 18px}.desk-layout .composer-wrap{padding:10px 14px max(12px,env(safe-area-inset-bottom))}.desk-layout #question{font-size:16px}.desk-layout .answer{font-size:14px}.desk-panel{padding:20px 16px}.desk-view-switch{padding-left:8px}.desk-evidence-head{padding:0 16px}.desk-layout .welcome.terminal-line{justify-content:flex-start;white-space:normal}.desk-layout .terminal-typed{white-space:normal}.desk-layout .welcome{padding-top:12vh}.desk-layout .hint{font-size:10px}.top .theme-toggle{font-size:15px}.desk-evidence-picker{padding:12px 16px}}
-@media(pointer:coarse){.desk-view-switch button,.desk-tabs button,.desk-pin,.desk-control,.desk-evidence-link{min-height:44px}.desk-layout .form #send{width:38px;height:38px}.desk-layout .suggestions button{min-height:38px}}
+@media(pointer:coarse){.desk-view-switch button,.desk-tabs button,.desk-pin,.desk-control,.desk-evidence-link{min-height:44px}.desk-layout .form #attach-pdf,.desk-layout .form #send{width:44px;height:44px;min-width:44px;padding:12px}.desk-layout .suggestions button{min-height:38px}}
 @media(prefers-reduced-motion:reduce){.desk-layout *{scroll-behavior:auto!important}.desk-layout .cited-source{animation:none}}
 </style>
 <script id="research-desk-controller">
