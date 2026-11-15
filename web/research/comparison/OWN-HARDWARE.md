@@ -29,9 +29,10 @@ inside the intended guest, not only on the physical host.
    sends the selected text to the configured Sentinel service, which is a
    separate trust boundary. `requireVerified` in the comparison service is a
    host-controlled gate; no confidential provider is currently registered.
-5. Hearth must bind the approved route and attestation policy to the exact
-   approved comparison, keep all calls inside its reservation and accounting
-   path, and refuse a missing or changed verification policy. Do not route a
+5. Hearth's optional comparison route binds the route and attestation policy
+   to the approved comparison and uses its reservation and accounting path.
+   It refuses a missing or changed policy; the live route is not configured.
+   Do not route a
    Hearth comparison directly through the Research MCP service to bypass that
    path.
 
@@ -52,7 +53,8 @@ TCB minimums. Debug and migration are disallowed, and VMPL must be zero. AMD's
 CRL mechanism and configured TCB minimums do not by themselves provide an
 independent guarantee that the model weights, GPU, or output are verified.
 
-`owned-snp-transport.mjs` is an **unregistered prototype**, not a live route.
+`owned-snp-transport.mjs` is a CPU-scoped prototype used by Hearth's optional
+comparison route. The live Hearth installation leaves that route unconfigured.
 It sends a 32-byte random nonce to `/v1/attestation` on a trusted HTTPS origin.
 The guest must return an `attestation` field containing a base64 protobuf
 `sevsnp.Attestation`, including the AMD certificate chain. The signed report
@@ -109,16 +111,18 @@ node web/research/comparison/owned-snp-gateway-cli.mjs
 The client host builds the verifier from the same module with
 `go build -o "$OWN_SNP_VERIFIER_BINARY" .` and passes that absolute path as
 `verifierPath` and a positive `maxOutputTokens` to `createOwnedSnpCall`. The
-client limit must not exceed the gateway limit; Hearth must bind this limit to
-the approved route and reserve against it before enabling the adapter. This shell variable is a build target,
+client limit must not exceed the gateway limit. Hearth binds its limit to the
+approved route and reserves against it. This shell variable is a build target,
 not an automatically loaded client setting.
 
 The transport's verifier injection is for trusted host composition and tests
 only. Its receipt is CPU-scoped, so the comparison service's verified-workload
-gate does not accept it. No production adapter is registered. Do not
+gate does not accept it, and no verified-workload adapter is registered. Do not
 enable it until a positive real-hardware quote, guest key confinement, fresh
 collateral, the full inference path, appropriate GPU evidence when needed, and
-Hearth approval and accounting have all been qualified. Current tests include
+Hearth approval and accounting have all been qualified together on the actual
+hardware. Hearth's approval and accounting integration has been exercised with
+synthetic hardware evidence. Current tests include
 synthetic TLS and a signed report using test-only AMD roots; they are not real
 hardware evidence.
 
