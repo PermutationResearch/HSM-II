@@ -2,8 +2,7 @@
 export function createNumericReferences() {
   const values=new Map();let sequence=0;
   const label=n=>{let result='';do{result=String.fromCharCode(97+n%26)+result;n=Math.floor(n/26)-1;}while(n>=0);return result;};
-  // Every value has a token (20 per array, depth 6, 1000 nodes); 48 are shown: price/volume keys, 10 other top-level
-  // scalars, deeper keys, then timestamps and ids.
+  // Bound traversal; prioritize prices and other key figures in the 48 references shown.
   const PRIORITY=/(?:price|px|mid|bid|ask|close|open|high|low|return|pct|percent|bps|pnl|total|change|basis|spread|rate|value|net|in_usd|out_usd|volume|notional|open_interest|tvl|apy|apr|size|balance|amount|usd)[^.\[]*$/i;
   const BOOKKEEPING=/(?:_at|_ms|_ts|timestamp|age_seconds|epoch|scanned_[a-z_]+|rank|_id|^id|^at)$/i;
   function add(tool,payload){
@@ -14,6 +13,7 @@ export function createNumericReferences() {
       for(let i=0;i<queue.length&&visited<1000;i++,visited++){
         const [value,path,depth,dated]=queue[i];
         if(depth>6)continue;
+        if(tool==='list_hip4_wallet_maker_markets'&&/^markets\[\d+\]\.coin$/.test(path)&&typeof value==='string'&&/^#[0-9]+$/.test(value)){candidates.push({value,path,level,order:order++});continue;}
         if(typeof value==='number'&&Number.isFinite(value)&&path){const field=path.slice(path.lastIndexOf('.')+1).replace(/\[\d+\]$/,'');candidates.push({value,path,level,order:order++,key:PRIORITY.test(path)&&!BOOKKEEPING.test(field),bookkeeping:BOOKKEEPING.test(field),dated});continue;}
         const id=/^[a-z][a-z_]*_(\d+)$/i.exec(value);if(id&&path)candidates.push({value:+id[1],path,level,order:order++});
         if(!value||typeof value!=='object')continue;
@@ -33,8 +33,7 @@ export function createNumericReferences() {
     for(const {value,path,dated} of ranked){const token=`{{value:${label(sequence++)}}}`;values.set(token,{value,tool,path,dated});if(references.length<48)references.push({token,path,value});}
     return references;
   }
-  // Refused: a malformed token, a sign (a bullet is none) or arithmetic at a token, a unit contradicting its path, a
-  // token in a date slot (after a month unless a date field; a dated value after on/for/since/as of).
+  // Reject malformed tokens and invalid arithmetic, units, signs, or date context.
   function misused(text){
     for(const [,token] of text.matchAll(/\b(?:on|for|since|as of)\s+(\{\{value:[a-z]+\}\})/gi))if(values.get(token)?.dated)return true;
     for(const [,token] of text.matchAll(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\.?\s+(?:of\s+)?(\{\{value:[a-z]+\}\})/gi))if(!/day|date|year|time|_at$|from|to$|expir/i.test(values.get(token)?.path??''))return true;
