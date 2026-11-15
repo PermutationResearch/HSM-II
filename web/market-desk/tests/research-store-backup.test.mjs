@@ -2,11 +2,12 @@
 // through the desk's own code. Temp homes only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { backupResearch, verifyResearchBackup, researchFiles } from '../research/research-backup.mjs';
+const BACKUP_MODULE=process.env.RESEARCH_BACKUP_MODULE||new URL('../research/research-backup.mjs',import.meta.url).href;
+const {backupResearch,verifyResearchBackup,researchFiles}=await import(BACKUP_MODULE);
 import { createEvidenceStore } from '../../research/core/evidence-store.mjs';
 import { createResearchJobs } from '../research-jobs.mjs';
 
@@ -21,7 +22,7 @@ function deskHome(t) {
   harness.close();
   mkdirSync(join(home, 'research-chats'));
   const chat = new DatabaseSync(join(home, 'research-chats', '0b9e7a8c-4f3e-4d2a-9c1b-2e5f6a7b8c9d.sqlite'));
-  chat.exec('CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT); INSERT INTO notes(text) VALUES (\'hello\')');
+  chat.exec("CREATE TABLE messages(i INTEGER PRIMARY KEY,kind TEXT,text TEXT); INSERT INTO messages VALUES(0,'user','Saved research'),(1,'talk','Recorded answer')");
   chat.close();
   writeFileSync(join(home, 'ironflow-hip4-research-dataset.json'), '{"rows":[]}');
   writeFileSync(join(home, 'hearth-mcp.token'), 'secret-token-that-must-not-be-copied-0123456789');
@@ -70,14 +71,17 @@ test('a backup is skipped when the disk is low, and only its own folders are pru
   const made = [];
   for (let i = 0; i < 4; i++) made.push(backupResearch({ home, now: () => (clock += 60_000), keep: 2, minFreeBytes: 0 }).dir);
   const left = readdirSync(join(home, 'research-backups')).sort();
-  assert.equal(left.filter(n => n.startsWith('research-')).length, 2);
+  assert.equal(left.filter(n => n.startsWith('research-')).length, 4,'creating backups alone never prunes before restore');
+  const {dailyResearchBackup}=await import(BACKUP_MODULE);
+  await dailyResearchBackup({recordMonitor(){}},{home},Math.floor((clock+120000)/1000),{maxAgeSeconds:0,backup:options=>backupResearch({...options,keep:2,minFreeBytes:0})});
+  assert.equal(readdirSync(join(home,'research-backups')).filter(n=>n.startsWith('research-')).length,2);
   assert.ok(left.includes('snapshot-2026-11-06-audit-repair'), 'a folder this code did not name is never pruned');
   assert.ok(!existsSync(made[0]) && existsSync(made[3]));
 });
 
 test('the monitor backs up once a day, proves the restore, and records it', async t => {
   const home = deskHome(t);
-  const { runScheduledReview } = await import('../research/workspace-monitor.mjs');
+  const { runScheduledReview } = await import(process.env.RESEARCH_MONITOR_MODULE||new URL('../research/workspace-monitor.mjs',import.meta.url).href);
   const recorded = [];
   const jobs = { recordMonitor: (product, status, report, error) => recorded.push({ product, status, report, error }), monitorStatus: () => [] };
   const quiet = { collectThelma: async () => ({ status: 'skipped' }), reviewProducts: async () => ({ products: [] }), collectBooks: async () => ({ status: 'skipped' }), reviewRules: async () => ({ status: 'skipped' }), reviewShadow: async () => ({ status: 'skipped' }) };
@@ -96,3 +100,28 @@ test('the monitor backs up once a day, proves the restore, and records it', asyn
 });
 
 test('backup and restore retain spilled evidence and session taint',async t=>{const home=deskHome(t),store=createEvidenceStore({home,maxBytes:8});const payload={rows:['é'.repeat(40)]},id=store.put({tool:'feed',payload,threadId:'thread'});store.close();const {dir}=backupResearch({home,now:tick,minFreeBytes:0});const result=await verifyResearchBackup({dir,readBack:restored=>{const reopened=createEvidenceStore({home:restored});try{assert.deepEqual(reopened.get(id).payload,payload);assert.equal(reopened.isThreadTainted('thread'),true);return {ok:true}}finally{reopened.close()}}});assert.equal(result.status,'restored')});
+
+test('backup inventory includes all desk SQLite stores, chat metadata and trash without copying tokens',async t=>{
+ const home=deskHome(t);for(const name of ['jobs','async-tasks','watches','pins','ideas','research-cards','handoffs','episodes']){const db=new DatabaseSync(join(home,`${name}.sqlite`));db.exec('CREATE TABLE state(value TEXT); INSERT INTO state VALUES(\'retained\')');db.close()}
+ writeFileSync(join(home,'research-chats','thread-meta.json'),'{"title":"Saved title"}');mkdirSync(join(home,'research-chats','trash'));const trash=new DatabaseSync(join(home,'research-chats','trash','deleted-123.sqlite'));trash.exec('CREATE TABLE messages(i INTEGER,kind TEXT,text TEXT);');trash.close();
+ const paths=researchFiles(home).map(([path])=>path);for(const name of ['jobs','async-tasks','watches','pins','ideas','research-cards','handoffs','episodes'])assert.ok(paths.includes(`${name}.sqlite`),name);assert.ok(paths.includes('research-chats/thread-meta.json'));assert.ok(paths.includes('research-chats/trash/deleted-123.sqlite'));assert.ok(!paths.includes('hearth-mcp.token'));
+ const made=backupResearch({home,now:tick,minFreeBytes:0});const verified=await verifyResearchBackup({dir:made.dir,readBack:restored=>{assert.equal(JSON.parse(readFileSync(join(restored,'research-chats','thread-meta.json'),'utf8')).title,'Saved title');const pins=new DatabaseSync(join(restored,'pins.sqlite'),{readOnly:true});try{assert.equal(pins.prepare('SELECT value FROM state').get().value,'retained')}finally{pins.close()}return {ok:true}}});assert.equal(verified.status,'restored',JSON.stringify(verified.problems));
+});
+
+test('dependent snapshots and evidence remain consistent when a source commits during a backup',async t=>{
+ const home=deskHome(t),evidence=createEvidenceStore({home}),thread='0b9e7a8c-4f3e-4d2a-9c1b-2e5f6a7b8c9d',path=join(home,'research-chats',thread+'.sqlite'),chat=new DatabaseSync(path);let wrote=false;
+ const at=(clock+=1000),stamp=new Date(at).toISOString().replace(/[-:]/g,'').replace(/\.\d+Z$/,'Z'),target=join(home,'research-backups','research-'+stamp);
+ const made=backupResearch({home,now:()=>at,minFreeBytes:0,freeBytes:()=>{if(!wrote&&existsSync(join(target,'evidence.sqlite'))&&!existsSync(join(target,'research-chats',thread+'.sqlite'))){wrote=true;const args={asset:'ETH'},payload={price:100};const id=evidence.put({tool:'source',args,payload,threadId:thread});chat.prepare("INSERT INTO messages VALUES(2,'tool',?)").run(JSON.stringify({name:'source',args,evidence_id:id}))}return 1e12}});chat.close();evidence.close();
+ const result=await verifyResearchBackup({dir:made.dir});assert.equal(result.status,'restored',JSON.stringify(result.problems));
+});
+
+test('restore rejects a dangling chat evidence reference even when all file hashes and SQLite integrity pass',async t=>{
+ const home=deskHome(t),chat=new DatabaseSync(join(home,'research-chats','0b9e7a8c-4f3e-4d2a-9c1b-2e5f6a7b8c9d.sqlite'));chat.prepare("INSERT INTO messages VALUES(2,'tool',?)").run(JSON.stringify({name:'source',args:{},evidence_id:'ev_0000000000000000'}));chat.close();
+ const made=backupResearch({home,now:tick,minFreeBytes:0});const result=await verifyResearchBackup({dir:made.dir,readBack:()=>({ok:true})});assert.equal(result.status,'failed');assert.match(result.problems.join(),/missing evidence/);
+});
+
+test('a failed restore preserves all older backup folders',async t=>{
+ const home=deskHome(t),old=backupResearch({home,now:tick,minFreeBytes:0}),{dailyResearchBackup}=await import(BACKUP_MODULE);await dailyResearchBackup({recordMonitor(){}},{home},Math.floor((clock+120000)/1000),{maxAgeSeconds:0,backup:options=>backupResearch({...options,keep:1,minFreeBytes:0}),verify:async()=>({status:'failed',problems:['fixture failure']})});assert.equal(existsSync(old.dir),true);assert.equal(readdirSync(join(home,'research-backups')).length,2);
+});
+
+test('an interrupted verification retries the existing snapshot without creating more backup copies',async t=>{const home=deskHome(t),made=backupResearch({home,now:tick,minFreeBytes:0}),{dailyResearchBackup}=await import(BACKUP_MODULE);let copies=0;const result=await dailyResearchBackup({recordMonitor(){}},{home},Math.floor(clock/1000)+20,{backup:()=>{copies++;throw Error('must reuse snapshot')},verify:async({dir})=>{assert.equal(dir,made.dir);return {status:'failed',problems:['fixture failure']}}});assert.equal(result.status,'restore_failed');assert.equal(copies,0);assert.equal(readdirSync(join(home,'research-backups')).length,1)});
