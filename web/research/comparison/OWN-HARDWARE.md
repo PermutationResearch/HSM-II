@@ -86,7 +86,8 @@ environment settings:
 - `OWN_SNP_TLS_CERT_FILE`, `OWN_SNP_TLS_KEY_FILE`, and `OWN_SNP_QUOTE_BINARY`:
   absolute paths inside the guest.
 - `OWN_SNP_CREDENTIAL_FILE`: an absolute path to the bearer credential. Both
-  this file and the TLS private key must be inaccessible to group and others.
+  this file and the TLS private key must be inaccessible to group and others;
+  generate the credential using a cryptographically secure random source.
 - `OWN_SNP_ALLOWED_MODELS`: comma-separated allowed model names.
 - `OWN_SNP_INFERENCE_ORIGIN`: the model's HTTP origin on `127.0.0.1`.
 - `OWN_SNP_BIND_HOST` and `OWN_SNP_PORT`: optional listener settings, defaulting
@@ -94,6 +95,17 @@ environment settings:
 
 These settings do not constitute an owner-approved launch measurement or prove
 that the private key and inference process are confined inside a measured guest.
+After setting them inside the guest, build the collector and start the gateway:
+
+```sh
+(cd web/research/comparison/owned-snp && go build -o "$OWN_SNP_QUOTE_BINARY" ./cmd/quote)
+node web/research/comparison/owned-snp-gateway-cli.mjs
+```
+
+The client host builds the verifier from the same module with
+`go build -o "$OWN_SNP_VERIFIER_BINARY" .` and passes that absolute path as
+`verifierPath` to `createOwnedSnpCall`. This shell variable is a build target,
+not an automatically loaded client setting.
 
 The transport's verifier injection is for trusted host composition and tests
 only. Its receipt is CPU-scoped, so the comparison service's verified-workload
