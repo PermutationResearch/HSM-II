@@ -28,7 +28,7 @@ test('maker tool binds wallet joins to classified shard hashes',async t=>{
   await assert.rejects(tool.handler(args),/contains a disconnect/);
 });
 
-test('maker study reports L4 order-queue results without exposing order identities',async t=>{
+test('a single-side L4 reconstruction cannot establish the merged HIP-4 book or queue',async t=>{
   const home=await mkdtemp(join(tmpdir(),'hip4-l4-tool-'));t.after(()=>rm(home,{recursive:true,force:true}));
   const shard=join(home,'shard'),reader=join(home,'reader.mjs'),recording=join(home,'recording.jsonl'),market={id:1,coin:'#10',expiry:20000};
   await writeFile(shard,'fixture');const hash=createHash('sha256').update('fixture').digest('hex');
@@ -41,7 +41,7 @@ test('maker study reports L4 order-queue results without exposing order identiti
   await writeFile(join(home,'l4-orderdata-1-2000.json.gz'),gzipSync(JSON.stringify(data)));
   const tool=researchTools({}, {hip4WalletMakerRecording:recording,hip4WalletMakerShards:[shard],hip4WalletReader:reader,hip4WalletL4Directory:home}).find(x=>x.name==='research_hip4_wallet_maker');
   const result=await tool.handler({split:5000,dataLatencyMs:0,orderLatencyMs:0,signalTtlMs:1000,feeBps:0,sensitivity:true,backfill:true});
-  assert.equal(result.sensitivity.l4_order_queue.status,'modeled');assert.equal(result.sensitivity.l4_order_queue.baseline.fills,1);assert.equal(JSON.stringify(result).includes('9876543210'),false);
+  assert.equal(result.sensitivity.l4_order_queue.status,'unavailable');assert.equal('baseline' in result.sensitivity.l4_order_queue,false);assert.equal(result.coverage.reconstructed_books,0);assert.equal(result.coverage.single_side_l4_intervals,1);assert.equal(JSON.stringify(result).includes('9876543210'),false);
   await rm(join(home,'l4-orderdata-1-2000.json.gz'));const noL4=await tool.handler({split:5000,dataLatencyMs:0,orderLatencyMs:0,signalTtlMs:1000,feeBps:0,sensitivity:true,backfill:true});
   assert.equal(noL4.sensitivity.l4_order_queue.status,'unavailable');assert.equal('baseline' in noL4.sensitivity.l4_order_queue,false);
 });
