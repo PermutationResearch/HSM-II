@@ -32,36 +32,35 @@ async function inventory(root){
  for(let i=0;i<files.length;i+=16)await Promise.all(files.slice(i,i+16).map(async e=>{e.sha256=await fileHash(join(root,e.path))}));
  return entries;
 }
-export async function archiveArtifact({home,source,archiveRoot,references=()=>artifactReferences(home),copy=(from,to)=>execFileSync('/usr/bin/rsync',['-aH','--',from+'/',to+'/'],{timeout:30*60000,maxBuffer:1024**2})}){
+export async function archiveArtifact({home,source,archiveRoot,references=()=>artifactReferences(home),pack=(from,to)=>execFileSync('/usr/bin/tar',['-cf',to,'-C',from,'.'],{env:{...process.env,COPYFILE_DISABLE:'1'},timeout:30*60000,maxBuffer:1024**2})}){
  const root=resolve(home),path=resolve(source),allowed=[join(root,'releases'),join(root,'integration-candidates')];
  if(!allowed.includes(dirname(path))||lstatSync(path).isSymbolicLink()||references().has(path))return {status:'protected',source:path};
  const before=await inventory(path);
  if(before.some(e=>/\.sqlite(?:-(?:wal|shm|journal))?$/.test(e.path)||e.path.split('/').some(n=>['research-chats','evidence-blobs'].includes(n))))return {status:'contains_research_data',source:path};
- const identity=digest(before),name=basename(path)+'-'+identity.slice(0,12),target=join(archiveRoot,name),partial=join(archiveRoot,'.partial-'+name),tree=join(partial,'tree');
+ const identity=digest(before),name=basename(path)+'-'+identity.slice(0,12)+'-pack',target=join(archiveRoot,name),partial=join(archiveRoot,'.partial-'+name);
  mkdirSync(archiveRoot,{recursive:true,mode:0o700});
  if(!existsSync(target)){
-  mkdirSync(tree,{recursive:true,mode:0o700});copy(path,tree);
-  const copied=await inventory(tree),after=await inventory(path);
-  if(digest(copied)!==identity||digest(after)!==identity)throw Error('Artifact changed or copy verification failed; local source preserved');
-  // A single durable pack is authoritative; tree/ is a byte-checked browseable copy.
+  mkdirSync(partial,{recursive:true,mode:0o700});
+  // One portable pack is replayed locally before publication or local removal.
   // Replaying the pack on the Mac avoids thousands of flush barriers in the USB disk image.
   const needed=before.reduce((n,e)=>n+(e.bytes||0),0),free=statfsSync(tmpdir());
   if(free.bavail*free.bsize<needed+3*1024**3)throw Error('Not enough temporary space to verify the archive; source preserved');
   const packed=join(partial,'source.tar'),temporary=mkdtempSync(join(tmpdir(),'research-build-restore-')),restored=join(temporary,'tree');
   try{
-   execFileSync('/usr/bin/tar',['-cf',packed,'-C',path,'.'],{env:{...process.env,COPYFILE_DISABLE:'1'},timeout:30*60000,maxBuffer:1024**2});
+   pack(path,packed);
    mkdirSync(restored,{mode:0o700});execFileSync('/usr/bin/tar',['-xpf',packed,'-C',restored],{env:{...process.env,COPYFILE_DISABLE:'1'},timeout:30*60000,maxBuffer:1024**2});
    chmodSync(restored,before.find(e=>e.path==='').mode);
    if(digest(await inventory(restored))!==identity||digest(await inventory(path))!==identity)throw Error('Archive replay differs; local source preserved');
    syncPath(packed);
   }finally{rmSync(temporary,{recursive:true,force:true})}
-  durableWrite(join(partial,'manifest.json'),JSON.stringify({schema:'research-artifact-archive/v2',source:path,identity,durable_archive:'source.tar',archive_sha256:await fileHash(packed),entries:before,verified_at:new Date().toISOString()},null,1)+'\n');
+  durableWrite(join(partial,'manifest.json'),JSON.stringify({schema:'research-artifact-archive/v3',source:path,identity,durable_archive:'source.tar',archive_sha256:await fileHash(packed),entries:before,verified_at:new Date().toISOString()},null,1)+'\n');
+  durableWrite(join(partial,'RESTORE.txt'),'This cold build is preserved in source.tar. Verify its SHA-256 against manifest.json, then restore into an empty folder with: tar -xpf source.tar -C /absolute/empty-folder\nThe manifest records every original path, file hash, mode and symlink.\n');
   const {renameSync}=await import('node:fs');renameSync(partial,target);syncPath(archiveRoot);
- }else if(digest(await inventory(join(target,'tree')))!==identity)throw Error('Existing archive does not match; source preserved');
+ }else{const proof=JSON.parse(readFileSync(join(target,'manifest.json'),'utf8'));if(proof.identity!==identity||proof.archive_sha256!==await fileHash(join(target,'source.tar')))throw Error('Existing archive does not match; source preserved')} 
  if(references().has(path))return {status:'became_active',source:path,archive:target};
  const indexPath=join(home,'research-artifact-archives.json');let index={archives:[]};try{index=JSON.parse(readFileSync(indexPath,'utf8'))}catch{}
  index.archives.push({source:path,archive:target,identity,verified_at:new Date().toISOString()});durableWrite(indexPath,JSON.stringify(index,null,1)+'\n');
- rmSync(path,{recursive:true,force:false});symlinkSync(join(target,'tree'),path,'dir');syncPath(dirname(path));
+ rmSync(path,{recursive:true,force:false});symlinkSync(target,path,'dir');syncPath(dirname(path));
  return {status:'archived',source:path,archive:target,files:before.filter(e=>e.type==='file').length};
 }
 export async function retainArtifacts({home,archiveRoot,force=false,now=()=>Date.now(),references=()=>artifactReferences(home)}){
