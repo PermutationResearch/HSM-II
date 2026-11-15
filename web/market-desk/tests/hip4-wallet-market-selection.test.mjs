@@ -22,3 +22,10 @@ test('chat selects only configured markets and verifies the recording contract',
  await assert.rejects(replay.handler({...args,market:'#11'}),/not in the configured/);
  await writeFile(catalog,JSON.stringify({schema:'hip4-wallet-maker-catalog/v1',markets:[{...entry,coin:'#11'}]}));await assert.rejects(replay.handler({...args,market:'#11'}),/does not match/);
 });
+
+test('the research agent can invoke the market list as a read tool',async()=>{
+ const {runAgentTurn}=await import('../../research/core/local-research-agent.mjs');let calls=0,steps=0;
+ const tool={name:'list_hip4_wallet_maker_markets',description:'List markets.',inputSchema:{type:'object',properties:{}},handler:()=>{calls++;return {markets:[]}}};
+ await runAgentTurn({question:'List the HIP-4 wallet maker markets',tools:[tool],toolMap:false,emit:()=>{},modelCall:async()=>++steps===1?{tool_calls:[{function:{name:tool.name,arguments:{}}}]}:{content:'Done.'}});
+ assert.equal(calls,1,'the agent should execute the registered market-list tool');
+});
