@@ -24,6 +24,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import {chatFiles,checkBackupReferences} from './research-backup-references.mjs';
+import {createEvidenceStore} from '../../research/core/evidence-store.mjs';
 
 export const BACKUP_DIR = 'research-backups';
 export const FOLDER_NAME = /^research-\d{8}T\d{6}Z$/;
@@ -33,6 +34,7 @@ export const MANIFEST_SCHEMA = 'research-home-backup/v1';
 const MIN_FREE_BYTES = 3 * 1024 ** 3;
 // evidence.sqlite holds the results chat threads refer to by evidence_id (2026-11-10), so a backup carries both.
 const INVENTORY_SCOPE = 'desk-state/v2';
+const VERIFICATION_SCOPE = 'rehydrated-chat-and-nested-evidence/v1';
 const DATASETS = /^(?:ironflow-hip4-[\w.-]+|pinechart-research-study|thelma-outcomes)\.json$/;
 
 const sha256File = path => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -135,12 +137,12 @@ export async function verifyResearchBackup({ dir, readBack = defaultReadBack }) 
 // never prunes a good older copy. The live home is not modified by verification.
 function finishVerifiedBackup(home,made,verified){
  if(verified.status!=='restored')return [];
- const manifest=join(made.dir,'manifest.json');writeFileSync(join(made.dir,'restore-verified.json'),JSON.stringify({manifest_sha256:sha256File(manifest),verified_at:new Date().toISOString()},null,1)+'\n',{mode:0o600});
+ const manifest=join(made.dir,'manifest.json');writeFileSync(join(made.dir,'restore-verified.json'),JSON.stringify({verification_scope:VERIFICATION_SCOPE,manifest_sha256:sha256File(manifest),verified_at:new Date().toISOString()},null,1)+'\n',{mode:0o600});
  const root=join(home,BACKUP_DIR),folders=readdirSync(root).filter(name=>FOLDER_NAME.test(name)).sort(),pruned=folders.slice(0,Math.max(0,folders.length-(made.keep??7)));
  for(const name of pruned)rmSync(join(root,name),{recursive:true,force:true});return pruned;
 }
 function currentInventory(dir){try{return JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8')).inventory_scope===INVENTORY_SCOPE}catch{return false}}
-function verifiedInventory(dir){try{return currentInventory(dir)&&JSON.parse(readFileSync(join(dir,'restore-verified.json'),'utf8')).manifest_sha256===sha256File(join(dir,'manifest.json'))}catch{return false}}
+function verifiedInventory(dir){try{const proof=JSON.parse(readFileSync(join(dir,'restore-verified.json'),'utf8'));return currentInventory(dir)&&proof.verification_scope===VERIFICATION_SCOPE&&proof.manifest_sha256===sha256File(join(dir,'manifest.json'))}catch{return false}}
 
 /** The newest backup folder this module made, with its time in seconds, or null. */
 export function latestBackup(home) {
@@ -182,8 +184,9 @@ async function defaultReadBack(home) {
   }
   if (existsSync(join(home, 'research-chats'))) {
     const { createChatMemory } = await import(process.env.RESEARCH_BACKUP_CHAT_MEMORY||'./chat-memory.mjs');
-    const memory = createChatMemory({ home, modelCall: async () => ({ content: '' }), reopenRun: () => ({ events: [] }) });
-    try { const listed=memory.list({activeIds:new Set()});if(listed.errors.length)throw Error(`${listed.errors.length} restored chats could not be read`);summary.chats=listed.threads.length; } finally { memory.close?.(); }
+    const evidence=existsSync(join(home,'evidence.sqlite'))?createEvidenceStore({home}):null;
+    const memory = createChatMemory({ home, evidence, modelCall: async () => ({ content: '' }), reopenRun: () => ({ events: [] }) });
+    try { const listed=memory.list({activeIds:new Set()});if(listed.errors.length)throw Error(`${listed.errors.length} restored chats could not be read`);summary.chats=listed.threads.length; } finally { memory.close?.();evidence?.close(); }
   }
   if (existsSync(join(home, 'research-runs.sqlite'))) {
     const { openRunStore } = await import('../../research/core/research-run-store.mjs');
