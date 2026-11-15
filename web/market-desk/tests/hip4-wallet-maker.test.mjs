@@ -26,3 +26,21 @@ test('stale books cannot generate simulated fills', () => {
   const r=replayWalletMaker(events,{start:1000,end:20000,settlement:1,signalWallets:['w'],dataLatencyMs:0,orderLatencyMs:0,signalTtlMs:1000,feeBps:0});
   assert.equal(r.baseline.fills,0);
 });
+
+test('queue scenarios consume displayed depth before a modeled fill', () => {
+  const events=[{type:'book',at:1000,bid:.4,ask:.6,bidSize:5,askSize:5},{type:'trade',at:1100,side:'buy',price:.7,size:7,wallet:'x'}];
+  const args={start:1000,end:2000,settlement:1,signalWallets:[],dataLatencyMs:0,orderLatencyMs:0,signalTtlMs:1000,feeBps:0};
+  const optimistic=replayWalletMaker(events,args),queued=replayWalletMaker(events,{...args,queueAheadFraction:1});
+  assert.ok(Math.abs(optimistic.baseline.settled_pnl+2.8)<1e-9);
+  assert.ok(Math.abs(queued.baseline.settled_pnl+0.8)<1e-9);
+});
+
+test('two same-side wallet signals cancel a quote after order latency', () => {
+  const events=[{type:'book',at:1000,bid:.4,ask:.6,bidSize:0,askSize:0},{type:'trade',at:1100,side:'buy',price:.5,size:1,wallet:'w'},{type:'trade',at:1200,side:'buy',price:.5,size:1,wallet:'w'},{type:'trade',at:1250,side:'buy',price:.7,size:1,wallet:'x'},{type:'trade',at:1350,side:'buy',price:.7,size:1,wallet:'x'}];
+  const r=replayWalletMaker(events,{start:1000,end:2000,settlement:1,signalWallets:['w'],dataLatencyMs:0,orderLatencyMs:100,signalTtlMs:500,feeBps:0,confirmations:2,cancelOnSignal:true});
+  assert.equal(r.baseline.fills,1);
+  assert.equal(r.wallet_aware.fills,1); // the first crossing trade arrives before the cancellation
+  const later=events.filter(e=>e.at!==1250);
+  const r2=replayWalletMaker(later,{start:1000,end:2000,settlement:1,signalWallets:['w'],dataLatencyMs:0,orderLatencyMs:100,signalTtlMs:500,feeBps:0,confirmations:2,cancelOnSignal:true});
+  assert.equal(r2.baseline.fills,1);assert.equal(r2.wallet_aware.fills,0);
+});

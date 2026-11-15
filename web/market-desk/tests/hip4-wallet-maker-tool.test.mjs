@@ -18,6 +18,10 @@ test('maker tool binds wallet joins to classified shard hashes',async t=>{
   assert.ok(tool&&GROUPS.find(g=>g.id==='hip4').tools.includes(tool.name));assert.equal('recording' in tool.inputSchema.properties,false);
   const args={split:1800,dataLatencyMs:100,orderLatencyMs:100,signalTtlMs:1000,feeBps:10};const result=await tool.handler(args);
   assert.equal(result.coverage.joined_trades,1);assert.equal(JSON.stringify(result).includes('private-wallet'),false);
+  records.splice(2,0,{type:'book',time:1900,market,book:{bid:.4,ask:.6}});await writeFile(recording,records.map(JSON.stringify).join('\n'));
+  await assert.rejects(tool.handler({...args,sensitivity:true}),/requires displayed size/);
+  records[2].levels=[[{px:'.4',sz:'10'}],[{px:'.6',sz:'10'}]];await writeFile(recording,records.map(JSON.stringify).join('\n'));
+  const sensitivity=await tool.handler({...args,sensitivity:true});assert.equal(sensitivity.sensitivity.scenarios.length,3);assert.equal(sensitivity.coverage.holdout_without_fresh_book_ms,100);
   await writeFile(shard,'changed');await assert.rejects(tool.handler(args),/Shard hashes do not match/);
   await writeFile(shard,'fixture');records.push({type:'disconnect',time:3000,market});await writeFile(recording,records.map(JSON.stringify).join('\n'));
   await assert.rejects(tool.handler(args),/contains a disconnect/);
