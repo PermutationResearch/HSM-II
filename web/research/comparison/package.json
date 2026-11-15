@@ -5,7 +5,8 @@
   "exports": {
     ".": "./model-comparison.mjs",
     "./sentinel": "./sentinel-inspection.mjs",
-    "./tinfoil": "./tinfoil.mjs"
+    "./tinfoil": "./tinfoil.mjs",
+    "./owned-snp": "./owned-snp-transport.mjs"
   },
   "peerDependencies": { "tinfoil": "1.4.0" },
   "peerDependenciesMeta": { "tinfoil": { "optional": true } }

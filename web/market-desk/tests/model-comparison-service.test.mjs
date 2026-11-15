@@ -54,6 +54,9 @@ test('verified-only comparison requires receipts for answers and synthesis', asy
   const mismatch = async () => ({ content: 'answer', attestation: { ...workload, transport: 'encrypted-to-attested-router' } });
   const mismatched = createModelComparisonService({ calls: { a: good, b: mismatch }, confidentialProviders: ['a', 'b'] });
   assert.equal((await mismatched({ question: 'Explain', providers: ['a', 'b'], requireVerified: true })).results[1].status, 'error');
+  const cpuOnly = async () => ({ content: 'answer', attestation: { status: 'verified', scope: 'cpu', transport: 'encrypted-to-attested-cpu' } });
+  const incomplete = createModelComparisonService({ calls: { a: good, b: cpuOnly }, confidentialProviders: ['a', 'b'] });
+  assert.equal((await incomplete({ question: 'Explain', providers: ['a', 'b'], requireVerified: true })).results[1].status, 'error', 'a CPU quote does not prove the complete inference workload');
 });
 
 test('repairs an ordinary sentence flagged by the numeric guard instead of discarding it', async () => {
