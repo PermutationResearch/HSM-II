@@ -124,3 +124,14 @@ test('host-only context/tool edits and changed budgets invalidate otherwise iden
   const budgetChanged = {...a, code: {...a.code, settings: {turn_budget_ms: 120000}}};
   assert.equal(repeatControls([[a], [budgetChanged]]).consistent, false, 'a changed budget is a second experimental variable');
 });
+
+test('owner-approved whole workspace zoom uses the exact product, snapshot, cutoff and feature specs',()=>{
+ const c={...kase(),evaluated_at:1234567890,features:[{id:'x'}]},value=events()[1].data;
+ const result={kind:'evidence_zoom',tool:'research_workspace',path:'',args:{product:c.product,snapshot_id:c.snapshot_id,request_json:JSON.stringify({evaluated_at:c.evaluated_at,features:c.features})},value:{...value,product:c.product}};
+ const run=data=>[{type:'evidence',name:'zoom_evidence',data},{type:'answer',text:events().at(-1).text}];
+ assert.equal(gradeProductRun(c,run(result),trace).pass,true);
+ for(const change of [r=>{r.value.product='trenches'},r=>{r.value.snapshot.id=other},r=>{r.path='label_baseline'},r=>{r.tool='run_code'},r=>{const q=JSON.parse(r.args.request_json);q.evaluated_at--;r.args.request_json=JSON.stringify(q)},r=>{const q=JSON.parse(r.args.request_json);q.features=[];r.args.request_json=JSON.stringify(q)}]){
+  const wrong=structuredClone(result);change(wrong);assert.equal(gradeProductRun(c,run(wrong),trace).pinned,false);
+ }
+ const invented=run(result);invented.at(-1).text+=' Unsupported result 87.5%.';assert.equal(gradeProductRun(c,invented,trace).pass,false,'the correction does not exempt any financial figure');
+});

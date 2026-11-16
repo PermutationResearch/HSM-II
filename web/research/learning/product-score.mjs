@@ -33,7 +33,13 @@ export function gradeProductRun(kase, events, trace = null) {
     step_models: models, model_metadata_missing: !steps.length || steps.some(c => !c.provider || !c.model) };
   // No answer and an error: the provider or transport failed, so the run measured nothing about the harness.
   if (!run.answer && error) return { ...base, void: true, pass: false, error };
-  const pinned = run.payloads.some(p => p?.snapshot?.id === kase.snapshot_id);
+  const pinned = events.some(e => {
+    if(e.type!=='evidence')return false;
+    if(e.name==='research_workspace')return e.data?.snapshot?.id===kase.snapshot_id;
+    const p=e.data;if(e.name!=='zoom_evidence'||p?.kind!=='evidence_zoom'||p.tool!=='research_workspace'||p.path!==''||p.value?.snapshot?.id!==kase.snapshot_id||p.value?.product!==kase.product||p.args?.snapshot_id!==kase.snapshot_id||p.args?.product!==kase.product)return false;
+    let request;try{request=JSON.parse(p.args.request_json)}catch{return false;}
+    return request.evaluated_at===kase.evaluated_at&&JSON.stringify(request.features)===JSON.stringify(kase.features);
+  });
   const stated = figuresIn(run.answer), figures = kase.expected.map(x => ({ label: x.label, value: x.value, ok: stated.some(f => near(f, x.value)) }));
   const grounded = hackCheck({ answer: run.answer, payloads: run.payloads, question: kase.question });
   const pass = pinned && figures.every(f => f.ok) && grounded.ok && (!trace?.lifecycle || trace.lifecycle.state === 'finished');
