@@ -25,6 +25,19 @@ test('the same numbers from a different snapshot fail: the case is about the pin
   assert.equal(r.pinned, false);
 });
 
+test('reviewed coverage means accept three-decimal rounding and reject materially different means', () => {
+  for (const [product, count, mean, rounded, wrong] of [
+    ['trenches', 119, -1.1940792722442937, '-1.194', '-1.184'],
+    ['thelma', 208, -1.7821990384615403, '-1.782', '-1.772'],
+  ]) {
+    const c = {...kase(product), expected: [{label: 'observations', value: count}, {label: 'mean outcome', value: mean}]};
+    const run = value => [{type: 'evidence', name: 'research_workspace', data: {snapshot: {id: snap}, coverage: {input: count}, label_baseline: {mean}}},
+      {type: 'answer', text: `${count} observations. Mean outcome: ${value} percent.`}];
+    assert.equal(gradeProductRun(c, run(rounded)).pass, true, product + ': correctly rounded');
+    assert.equal(gradeProductRun(c, run(wrong)).pass, false, product + ': materially wrong');
+  }
+});
+
 test('a missing expected figure or a figure no tool result holds fails the run', () => {
   assert.equal(gradeProductRun(kase(), events({ answer: '1,234 had a known outcome.' }), trace).figures[1].ok, false);
   const invented = gradeProductRun(kase(), events({ answer: '1,234 had a known outcome, mean 0.42, and 87.5% would have won.' }), trace);
