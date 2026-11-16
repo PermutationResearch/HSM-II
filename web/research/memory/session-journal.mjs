@@ -7,6 +7,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createWriteback,assertWriteback} from './writeback.mjs';
 import {sessionUsageRows} from './session-usage.mjs';
+import {toolSnapshotPins} from './session-snapshot-pins.mjs';
 
 const json=value=>JSON.stringify(value??null);
 const hash=value=>createHash('sha256').update(json(value)).digest('hex');
@@ -99,12 +100,22 @@ export function createSessionJournal({home,evidence,resolveProposal=null,now=Dat
       transaction(()=>{db.prepare("INSERT INTO session_steps(turn_id,key,kind,input,status) VALUES(?,?,?,?,'pending')").run(id,key,kind,encoded);append(row.session_id,id,'intent',{key,kind,input});});
       onWrite('intent',key);return null;
     }
+    function pinSnapshots(items){
+      if(!items.length)return;
+      const snapshots=JSON.parse(db.prepare('SELECT snapshots FROM sessions WHERE id=?').get(row.session_id).snapshots);let changed=false;
+      for(const snapshot of items){
+        if(!/^[0-9a-f]{64}$/.test(snapshot?.snapshot_id??'')||snapshots.some(s=>s.snapshot_id===snapshot.snapshot_id))continue;
+        snapshots.push(snapshot);append(row.session_id,id,'snapshot',snapshot);changed=true;
+      }
+      if(changed)db.prepare('UPDATE sessions SET snapshots=? WHERE id=?').run(json(snapshots),row.session_id);
+    }
     function complete(key,value,{tool=false}={}){
       // Evidence commits first. An interrupted second commit can leave an orphan result, never a dangling handle.
       let handle=null;if(tool){handle=evidence.put({tool:'durable_tool_result',args:{turn_id:id,key},payload:value,threadId:row.session_id});if(!handle)throw Error('Durable result could not be retained');onWrite('evidence',key);}
+      const pins=tool?toolSnapshotPins(value,evidence):[];
       transaction(()=>{const rank=db.prepare('SELECT COALESCE(MAX(rank),0)+1 AS n FROM session_steps WHERE turn_id=?').get(id).n;
         db.prepare("UPDATE session_steps SET status='done',value=?,evidence_id=?,rank=?,elapsed_ms=? WHERE turn_id=? AND key=? AND status='pending'").run(tool?null:json(value),handle,rank,clock(),id,key);
-        append(row.session_id,id,'result',{key,...(handle?{evidence_id:handle}:{value})});
+        append(row.session_id,id,'result',{key,...(handle?{evidence_id:handle}:{value})});pinSnapshots(pins);
       });onWrite('result',key);return value;
     }
     function read(saved){
@@ -134,13 +145,7 @@ export function createSessionJournal({home,evidence,resolveProposal=null,now=Dat
       while(pending.size){const {s,value}=await Promise.race(pending.values());pending.delete(s.key);yield {item:s.item,value};}
     }
     return {id,sessionId:row.session_id,call,value,batch,nextKey:next,clock,
-      pin(snapshot){
-        if(!/^[0-9a-f]{64}$/.test(snapshot?.snapshot_id??''))return;
-        transaction(()=>{const snapshots=JSON.parse(db.prepare('SELECT snapshots FROM sessions WHERE id=?').get(row.session_id).snapshots);
-          if(snapshots.some(s=>s.snapshot_id===snapshot.snapshot_id))return;
-          snapshots.push(snapshot);db.prepare('UPDATE sessions SET snapshots=? WHERE id=?').run(json(snapshots),row.session_id);append(row.session_id,id,'snapshot',snapshot);
-        });
-      },
+      pin:snapshot=>transaction(()=>pinSnapshots([snapshot])),
       modelRecords:()=>db.prepare("SELECT value FROM session_steps WHERE turn_id=? AND kind LIKE 'model:%' AND status='done' ORDER BY rank").all(id).flatMap(r=>JSON.parse(r.value).records??[]),
       idFor:()=>value(next('id'),randomUUID),
       event:event=>recordEvent(id,event,seenEvents),

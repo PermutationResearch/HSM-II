@@ -16,6 +16,9 @@ stack is restored and no specialized runtime is required.
   Evidence commits before its reference. A crash between those commits can leave an orphan, not a dangling reference.
 - A pending intent is unknown after restart and is never automatically retried. Changed runtime/policy or changed
   request bytes block replay. These are explicit terminal outcomes, not successful answers.
+- Snapshot metadata commits with the retained tool result, including child calls and run_code source receipts.
+  Failed requests do not pin an id supplied only in arguments; failed calculations still retain their successful
+  source reads. Replays reuse those pins. Historical records are not backfilled from model summaries.
 - Initial rendered context, recall decisions, memory-log handles, pending notes, generated visual ids and handoff
   context are checkpointed. Rehydration does not ask a model to summarize the unfinished turn.
 - Chat projection uses durable message keys, so controller replay does not append duplicate questions or results.
@@ -62,6 +65,9 @@ kills the actual temporary server at retained-result and ambiguous-source bounda
 checks the browser's final receipt and exact source-call count. `research-session-projection.test.mjs` checks that
 saved metadata follows durable keys rather than question text, and that an unknown turn cannot appear finished.
 
+`node --test web/research/tests/session-snapshot-pins.test.mjs` checks child and nested pins, the result-commit
+boundary, failed requests, and receipt mismatches without repeating a source call.
+
 `node --test web/market-desk/tests/product-session-cost.test.mjs web/research/tests/session-usage.test.mjs`
 checks the journal join, pending children, failed/void costs, missing usage, worker-model drift and settlement budget.
 The product CLI accepts `--settle-ms N` (default 60,000); a timeout retains known subtotals and reports unknown totals.
@@ -77,8 +83,9 @@ before any product cases can run. These fixtures do not establish product answer
   resulting turn context rather than migrating that subsystem.
 - Automatic reconnection reuses the same private URL. A moved service needs operator attention; the page does not
   invent a new request or reconstruct a missing attachment after reload.
-- This source slice has not been activated in the running app. The Mac's free space is below the existing 3 GiB
-  research storage reserve. That guard remains enabled.
+- Local activation requires the existing 3 GiB research storage reserve and a restore-verified history backup.
+  Check the registered launcher, actual process and served client bytes after switching; keep the previous
+  configuration available for rollback. A readiness timeout is not evidence that the process crashed.
 
 ## Sources of truth
 

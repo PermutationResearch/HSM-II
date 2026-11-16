@@ -49,6 +49,9 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   after outputs exist. No agent write-back operation adopts decisions or writes the critic. Checks:
   `node --test web/research/tests/writeback.test.mjs web/research/tests/writeback-artifacts.test.mjs` and
   `node --test web/market-desk/tests/research-crash-drill.test.mjs`.
+- **Snapshot pins come from retained results.** The journal commits them with the tool result, including child
+  reads and run_code receipts. Request arguments alone cannot establish a successful snapshot read. Check:
+  `node --test web/research/tests/session-snapshot-pins.test.mjs`.
 - **Connection recovery reuses the inbox.** The browser attaches with the accepted turn id and event cursor;
   a lost acceptance header retries the original request bytes and message key. Reopening an unfinished chat uses
   its keyed SQLite session metadata. Transport retries never mint another message or retry an ambiguous source.
@@ -159,13 +162,14 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   queueing; startup recovers their controller checkpoints, preserving unknown outcomes rather than repeating I/O.
   Tasks without a retained child definition remain lost. Checks: `node --test web/market-desk/tests/research-child-crash.test.mjs`.
   A tool task is steered with args. Not built yet: a `task`
-  entry in the thread's memory log, `waiting_approval` and idle wake (step 6), the comparison queue (step 7).
+  entry in the thread's memory log, `waiting_approval` (step 6), the comparison queue (step 7).
   Results come back (owner, 2026-11-10): `check_async_task` takes `wait_seconds` (up to 30), so a turn can start
   subagents and collect them in the same answer; `start_async_task` tells the model to split independent parts that
-  way. A task that lands after its turn ended wakes its open chat once: the client sends a wake turn (`trigger:
-  task_event`), and the host's `wakeFor` checks the task is that conversation's, has ended, was started by a person's
-  turn (never by a wake turn) and was not yet reported, then asks its own question, which saves nothing. A closed chat
-  is not woken; the next turn delivers the result at its first step.
+  way. For journal-backed turns, a task that lands after its turn ended enqueues one `task_event` wake in
+  the session inbox, including while the browser is closed. The host's `wakeFor` checks the task is that conversation's,
+  has ended, was started by a person's turn (never by a wake turn), and was not yet reported. The client can attach
+  to that same wake turn; duplicate delivery reuses its identity. Historical tasks without a retained parent turn
+  are not given invented session definitions. Checks: `node --test web/market-desk/tests/research-session-service.test.mjs`.
   Streaming follows T3 Code (owner, 2026-11-10): a task shows as one flat row (avatar with status dot, name, one muted
   line, status label while not done, elapsed `45s`/`3m 05s`/`2h 07m`). A running subagent's line streams its current
   step or draft tail (`progress`, at most every 250 ms); the row follows `task_update` during the turn and the host's
