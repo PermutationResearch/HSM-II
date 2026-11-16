@@ -269,3 +269,26 @@ test('a landed task wakes its chat once, only for its thread, only when a person
   await chained.settled(child.id);
   assert.throws(() => chained.wakeFor('thread-1', child.id), /started by a person/, 'a task started by a wake turn never wakes the chat again');
 });
+
+test('a result that cannot be retained fails visibly and releases its queue slot', async t => {
+  const tasks = registry(t, { limit: 1 }), next = later(), observed = [];
+  tasks.subscribe(task => observed.push({ id: task.id, status: task.status, evidence_id: task.evidence_id }));
+  const failed = tasks.start({ tool: 'get_funding', args: { coin: 'BTC' }, threadId: 'storage-failure',
+    trigger: { kind: 'user_message', at: 1 }, provenance: { class: 'orchestrator' },
+    evidence: { put: () => { throw new Error('injected evidence retention failure'); } }, run: () => next.promise });
+  let followingCalls = 0;
+  const following = tasks.start({ tool: 'get_book', provenance: { class: 'orchestrator' }, evidence: evidenceStore(),
+    run: async () => { followingCalls++; return { bids: [] }; } });
+  assert.equal(following.status, 'queued');
+  next.resolve({ rate: 0.0001 });
+  const result = await tasks.settled(failed.id);
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /injected evidence retention failure/);
+  assert.equal(result.evidence_id, undefined);
+  assert.ok(Number.isFinite(result.finished_at));
+  assert.equal(followingCalls, 1);
+  assert.equal((await tasks.settled(following.id)).status, 'done');
+  assert.ok(observed.some(e => e.id === failed.id && e.status === 'failed'));
+  assert.ok(!observed.some(e => e.id === failed.id && e.status === 'done'));
+  assert.match(tasks.deliver('storage-failure')[0], /failed:.*retention failure/);
+});

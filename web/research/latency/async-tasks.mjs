@@ -78,10 +78,17 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     live.delete(id);
     if (!t || t.status !== 'running') return view(t); // cancelled or superseded meanwhile: no result
     const end = now(), ms = Math.round(end - (t.started_at ?? t.created_at));
+    let json = null, handle = null;
+    if (!outcome.error) {
+      try {
+        json = outcome.payload == null ? null : JSON.stringify(outcome.payload);
+        handle = json && entry?.evidence ? entry.evidence.put({ tool: t.tool, args: JSON.parse(t.args), payload: outcome.payload, threadId: t.thread_id }) : null;
+      } catch (error) {
+        outcome = { error: `Could not retain task result: ${String(error?.message ?? error).slice(0, 540)}` };
+      }
+    }
     if (outcome.error) set(id, { status: 'failed', finished_at: end, ms, error: outcome.error });
     else {
-      const json = outcome.payload == null ? null : JSON.stringify(outcome.payload);
-      const handle = json && entry?.evidence ? entry.evidence.put({ tool: t.tool, args: JSON.parse(t.args), payload: outcome.payload, threadId: t.thread_id }) : null;
       set(id, { status: 'done', finished_at: end, ms, evidence_id: handle, summary: json ? json.slice(0, SUMMARY_CHARS) : null,
         note: json && !handle ? (entry?.evidence ? 'the result was over the evidence store\'s size limit, so only its summary was kept' : 'no evidence store was attached, so only the summary was kept') : null });
     }

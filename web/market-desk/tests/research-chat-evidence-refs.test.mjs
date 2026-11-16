@@ -37,14 +37,26 @@ test('a result the store holds is written as its handle and read back whole', as
   assert.equal(reopened.list().threads.find(x => x.id === id).turns.length, 1, 'the sidebar lists the thread');
 });
 
-test('rows the store cannot vouch for stay inline: errors, unstored results and oversized ones', async t => {
+test('rows the store cannot vouch for stay inline: errors and unstored results', async t => {
   const dir = home(t), evidence = createEvidenceStore({ home: dir, maxBytes: 200 });
   const failed = JSON.stringify({ name: 'get_funding', args, payload: { error: 'venue timeout' } });
   const unstored = JSON.stringify({ name: 'save_label_forest', args: { id: 'x' }, payload: { saved: true } });
-  assert.equal(evidence.put({ tool: 'get_funding', args, payload }), null, 'over the store limit, nothing is kept');
   const { store, memory } = thread(dir, evidence, [failed, unstored, row]);
   await memory.settle(); store.close();
   assert.deepEqual(stored(dir), [failed, unstored, row]);
+});
+
+test('a large result spills to durable evidence and its chat handle reopens whole', async t => {
+  const dir = home(t), evidence = createEvidenceStore({ home: dir, maxBytes: 200 });
+  const handle = evidence.put({ tool: 'get_funding', args, payload });
+  assert.match(handle, /^ev_/);
+  const { store, memory } = thread(dir, evidence, [row]);
+  await memory.settle(); store.close(); evidence.close();
+  assert.deepEqual(JSON.parse(stored(dir)[0]), { name: 'get_funding', args, evidence_id: handle });
+  const retained = createEvidenceStore({ home: dir, maxBytes: 200 }); t.after(() => retained.close());
+  const reopened = createChatMemory({ home: dir, modelCall, evidence: retained }); t.after(() => reopened.close());
+  assert.deepEqual(retained.get(handle).payload, payload);
+  assert.equal(reopened.open(id).log[1].text, row);
 });
 
 test('old inline rows and threads written without a store read as before', async t => {
