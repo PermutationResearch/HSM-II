@@ -37,7 +37,12 @@ try{
    assert.equal(asks.length,1,'a restarted accepted turn uses session-stream rather than a new question');assert.ok(attachments.length>0);assert.ok(attachments.every(a=>a.turn_id===attachments[0].turn_id));
    const turns=await page.evaluate(()=>JSON.parse(localStorage.getItem('research-chat-v1')).flatMap(c=>c.turns)),turn=turns.at(-1),expected=phase==='tool_result_committed'?'finished':'unknown';
    assert.equal(turn.completion.status,expected);assert.match(turn.completion.writeback_id,/^wb_[0-9a-f]{64}$/);assert.equal(turn.session.status,expected);
-   if(expected==='finished'){assert.equal(await page.getByText('The recorded order book is retained above.',{exact:true}).count(),1);assert.equal(turn.events.filter(e=>e.type==='answer').length,1)}
+   if(expected==='finished'){
+    // The answer's reveal can finish after the transport completion makes Send available.
+    const answer=page.getByText('The recorded order book is retained above.',{exact:true});
+    await answer.waitFor({state:'visible',timeout:15000});assert.equal(await answer.count(),1);
+    assert.equal(turn.events.filter(e=>e.type==='answer').length,1);
+   }
    else assert.ok(turn.events.some(e=>e.type==='error'&&/unknown|not re-run/i.test(e.text)));
    const calls=readFileSync(join(home,'source-calls.ndjson'),'utf8').trim().split('\n').map(JSON.parse);assert.equal(calls.filter(c=>c.event==='dispatch').length,1,'no source read repeats after SIGKILL');
    const db=new DatabaseSync(join(home,'sessions.sqlite'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) n FROM inbox').get().n,1);assert.equal(db.prepare('SELECT count(*) n FROM session_writebacks').get().n,1)}finally{db.close()}
