@@ -4,6 +4,8 @@ import {existsSync,readdirSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {evidenceHandle} from '../../research/core/evidence-store.mjs';
+import {createHash} from 'node:crypto';
+import {assertWriteback} from '../../research/memory/writeback.mjs';
 const HANDLE=/^ev_[0-9a-f]{16}$/;
 
 export function chatFiles(home){
@@ -19,7 +21,7 @@ export function chatFiles(home){
 
 export function checkBackupReferences(home){
  const problems=[],cache=new Map();
- let evidence,packed=0,contexts=0,tasks=0,nested=0,children=0;
+ let evidence,packed=0,contexts=0,tasks=0,nested=0,children=0,writebacks=0,external=0;
  if(existsSync(join(home,'evidence.sqlite')))evidence=new DatabaseSync(join(home,'evidence.sqlite'),{readOnly:true});
  const hasEvidence=evidence?.prepare("SELECT 1 FROM sqlite_master WHERE name='evidence'").get();
  const hasSpills=evidence?.prepare("SELECT 1 FROM sqlite_master WHERE name='evidence_spills'").get();
@@ -35,7 +37,7 @@ export function checkBackupReferences(home){
     const body=spilled?readFileSync(join(home,'evidence-blobs',id+'.json'),'utf8'):row.body;
     if(evidenceHandle(row.tool,JSON.parse(row.args),body)!==id)throw Error('evidence hash differs');
     payload=JSON.parse(body);
-    cache.set(id,{tool:row.tool,args:row.args});
+    cache.set(id,{tool:row.tool,args:row.args,sha256:createHash('sha256').update(row.tool+'\n'+row.args+'\n'+body).digest('hex')});
    }
    if(expected&&(row.tool!==expected.name||row.args!==JSON.stringify(expected.args)))throw Error('evidence tool or arguments differ');
    if(row.tool==='run_code'&&payload?.kind==='code_run')checkReceipts(payload,where);
@@ -86,6 +88,11 @@ export function checkBackupReferences(home){
   if(existsSync(sessions)){
    const db=new DatabaseSync(sessions,{readOnly:true});
    try{
+    if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_writebacks'").get())for(const row of db.prepare('SELECT id,body FROM session_writebacks').all()){
+     try{const receipt=assertWriteback(JSON.parse(row.body));if(receipt.id!==row.id)throw Error('write-back id differs');writebacks++;
+      for(const output of receipt.outputs){if(output.kind!=='evidence'){external++;continue;}check(output.id,'write-back '+row.id);const stored=cache.get(output.id);if(stored&&(stored.tool!==output.tool||stored.sha256!==output.sha256))problems.push('write-back '+row.id+': evidence digest differs '+output.id);}
+     }catch(error){problems.push('write-back '+row.id+': '+error.message);}
+    }
     if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_steps'").get()){
      for(const row of db.prepare('SELECT turn_id,key,evidence_id FROM session_steps WHERE evidence_id IS NOT NULL').all()){
       tasks++;check(row.evidence_id,`session ${row.turn_id}:${row.key}`);
@@ -106,5 +113,5 @@ export function checkBackupReferences(home){
    }finally{db.close()}
   }
  }finally{evidence?.close()}
- return {packed_tool_references:packed,workbench_references:contexts,task_references:tasks,child_references:children,nested_references:nested,unique_evidence_checked:cache.size,problems};
+ return {packed_tool_references:packed,workbench_references:contexts,task_references:tasks,child_references:children,writebacks_checked:writebacks,external_artifacts_not_revalidated:external,nested_references:nested,unique_evidence_checked:cache.size,problems};
 }

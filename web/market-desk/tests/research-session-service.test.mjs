@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {createSessionService} from '../research/session-service.mjs';
 import {createSessionJournal} from '../../research/memory/session-journal.mjs';
 import {createEvidenceStore} from '../../research/core/evidence-store.mjs';
+import {completionEnvelope,assertWriteback} from '../../research/memory/writeback.mjs';
 const THREAD='9a456af7-319f-43fc-81dc-23b58adf199d',identity=()=>({model:'scripted',code:'fixed'});
 class Response extends EventEmitter{constructor(){super();this.events=[];this.writableEnded=false;}writeHead(){}write(s){this.events.push(JSON.parse(s));}end(){this.writableEnded=true;this.emit('end');}}
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,5));}throw Error('Timed out');}
@@ -18,7 +19,8 @@ test('closing a browser does not cancel an accepted session; reconnect and retry
  const body={thread_id:THREAD,message_id:'once',question:'Research'},client=new Response();
  const id=service.submit(body,client);await until(()=>calls===1);client.emit('close');release();await until(()=>store.get(id).status==='finished');
  const reopened=new Response();assert.equal(service.submit(body,reopened),id);assert.equal(calls,1);assert.equal(reopened.writableEnded,true);
- assert.deepEqual(reopened.events.filter(e=>e.type!=='session'),[{type:'answer',text:'Saved'},{type:'done'}]);
+ const receipt=assertWriteback(store.writeback(id));assert.equal(receipt.no_output_reason.code,'conversation_only');
+ assert.deepEqual(reopened.events.filter(e=>e.type!=='session'),[{type:'answer',text:'Saved'},completionEnvelope(receipt)]);
 });
 
 test('a server-owned inbox runs without a browser, serializes each session, and ends cancelled work explicitly',async t=>{

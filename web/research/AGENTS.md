@@ -41,6 +41,14 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
 - **New state goes in the research home, never in the repo tree.** Write under `RESEARCH_HOME`
   (`core/research-home.mjs`; it falls back to `MARKET_DESK_HOME`, then `~/.market-desk`), with `0600` files and `0700`
   folders. No captures, caches or databases beside the code.
+- **Session write-back is typed.** The controller commits a receipt in `sessions.sqlite` with each terminal turn;
+  completion names that receipt. Evidence references resolve to their content hashes; no output requires a reason.
+  Repo decisions live in `adr/`, contracts in `schemas/`, and cross-system TADs in the host workspace's
+  `docs/workspace/tads/`. Agent ADRs, TADs and case drafts remain proposed until owner adoption; review folders,
+  transcripts, canvases and memory are pointers. Engineering checkpoints use `memory/writeback-cli.mjs record`
+  after outputs exist. No agent write-back operation adopts decisions or writes the critic. Checks:
+  `node --test web/research/tests/writeback.test.mjs web/research/tests/writeback-artifacts.test.mjs` and
+  `node --test web/market-desk/tests/research-crash-drill.test.mjs`.
 - **Client renderers are self-contained.** A renderer in `ui/chat-workspace.js` is a function from its payload to an
   element, registered in `RENDERERS`. It uses only the shared helpers (`el`, `card`, `registeredVisual`, `sourceLogo`,
   formatting), with no new page globals or assumptions about the host page.
@@ -112,7 +120,8 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   `latency/model-calls.mjs`. Each recall, gate, step and repair call lands in the turn trace's `calls`
   (`learning/turn-traces.mjs`) with its model, total, first-output and decode time, and cached against uncached input.
   A count the provider did not report is null, never zero. The records never reach the client. Not recorded: the
-  reflection and handoff calls, which run after the trace closes. Checks: `node --test web/research/tests/model-calls.test.mjs`
+  reflection and handoff calls in the turn trace, which closes first; durable sessions record those calls in
+  their journal and expose aggregate parent/child usage through the private session-usage endpoint. Checks: `node --test web/research/tests/model-calls.test.mjs`
   and `node web/market-desk/tests/research-model-calls-integration.test.mjs`.
 - **A turn has a time budget** (latency plan item 4, 2026-11-09). Once `RESEARCH_TURN_BUDGET_MS` (default 60 s, 0 is
   off) is spent and the turn holds at least one tool result, the next step that would pick tools is offered none and
@@ -130,7 +139,7 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   task runs only a read-only or source tool the turn may call. Every task records provenance and the turn's trigger
   event (§16). Results are evidence handles plus a 600-character summary; `check_async_task` reads the payload back
   from the evidence store. Owner-accepted deviations from §15B (2026-11-10): a seventh state, `lost`, for a task that
-  was queued or running when the workspace stopped (never re-run; §15D defers crash recovery); and its own store,
+  was queued or running when the workspace stopped (never blindly re-run); and its own store,
   `<home>/async-tasks.sqlite`, not a table in `research.sqlite`, which belongs to the host (same home folder, so the
   one-folder backup holds). Report-back (step 4, 2026-11-10): the desk header has an In flight slice of open tasks
   (frozen at run start); each finished task of a thread reaches the model once as a system note at the loop's next
@@ -140,7 +149,10 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   never the task tools (one level deep), on the parent's provider; its result is its answer plus the tool results
   it read (`sources`, up to 12, failed calls dropped), so the parent turn's claim checker verifies its figures. A subagent is steered
   with an instruction: interrupt aborts it and restarts with the brief plus the correction; enqueue runs the
-  instruction after it ends, with its result in the brief. A tool task is steered with args. Not built yet: a `task`
+  instruction after it ends, with its result in the brief. New child definitions commit to sessions.sqlite before
+  queueing; startup recovers their controller checkpoints, preserving unknown outcomes rather than repeating I/O.
+  Tasks without a retained child definition remain lost. Checks: `node --test web/market-desk/tests/research-child-crash.test.mjs`.
+  A tool task is steered with args. Not built yet: a `task`
   entry in the thread's memory log, `waiting_approval` and idle wake (step 6), the comparison queue (step 7).
   Results come back (owner, 2026-11-10): `check_async_task` takes `wait_seconds` (up to 30), so a turn can start
   subagents and collect them in the same answer; `start_async_task` tells the model to split independent parts that

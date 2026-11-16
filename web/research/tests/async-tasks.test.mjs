@@ -35,6 +35,28 @@ test('identical tasks deduplicate within their own conversation without sharing 
  wait.resolve({kind:'funding',rate:0.01});await Promise.all([tasks.settled(first.id),tasks.settled(other.id)]);
 });
 
+test('task tools cannot list, read, steer or cancel another conversation tasks',async t=>{
+ const tasks=registry(t),wait=later(),a=tasks.start({tool:'get_funding',threadId:'chat-a',run:()=>wait.promise,provenance:{class:'orchestrator'}}),b=tasks.start({tool:'get_funding',threadId:'chat-b',run:()=>wait.promise,provenance:{class:'orchestrator'}});
+ const tools=tasks.tools({threadId:'chat-a'}),call=name=>tools.find(t=>t.name===name).handler;
+ assert.deepEqual(call('list_async_tasks')({}).tasks.map(t=>t.id),[a.id]);
+ await assert.rejects(call('check_async_task')({task_id:b.id}),/this conversation/);
+ assert.throws(()=>call('update_async_task')({task_id:b.id,args:{}}),/this conversation/);assert.throws(()=>call('cancel_async_task')({task_id:b.id}),/this conversation/);assert.equal(tasks.get(b.id).status,'running');
+ wait.resolve({kind:'funding'});await Promise.all([tasks.settled(a.id),tasks.settled(b.id)]);
+});
+
+test('child definitions are prepared while queued and restored without bypassing the concurrency limit',async t=>{
+ const dir=home(t),prepared=[],running=later();let tasks=createAsyncTasks({home:dir,limit:1}),closed=false,restoredRuns=0;
+ try{
+  const tools=tasks.tools({threadId:'chat',runAgent:()=>running.promise,prepareAgent:definition=>prepared.push(definition)}),start=tools.find(t=>t.name==='start_async_task').handler;
+  const first=start({kind:'agent',brief:'Read first'}).task,second=start({kind:'agent',brief:'Read second'}).task;
+  assert.deepEqual(prepared.map(t=>t.taskId),[first.id,second.id]);assert.equal(tasks.get(second.id).status,'queued');
+  tasks.close();closed=true;tasks=createAsyncTasks({home:dir,limit:1});closed=false;
+  const recovered=later();tasks.restoreAgent({id:first.id,promise:recovered.promise,evidence:null,controller:new AbortController()});
+  tasks.restoreQueuedAgent({id:second.id,run:()=>{restoredRuns++;return {kind:'agent_answer',answer:'Retained second result'};},evidence:null});
+  assert.equal(restoredRuns,0);assert.equal(tasks.get(second.id).status,'queued');recovered.resolve({kind:'agent_answer',answer:'Retained first result'});await tasks.settled(first.id);await tasks.settled(second.id);assert.equal(restoredRuns,1);assert.equal(tasks.get(second.id).status,'done');
+ }finally{if(!closed)tasks.close();}
+});
+
 test('a read past its deadline becomes a running task with the turn\'s provenance and trigger; its result is an evidence handle', async t => {
   const dir = home(t), ctx = turn(), calls = createSourceCalls({ home: dir, tools: ['search_polymarket'], deadlineMs: 30, maxDeadlineMs: 300 }).forTurn(ctx);
   t.after(() => calls.close());
@@ -119,7 +141,7 @@ test('a task runs only a read-only tool the turn can call; without a runner, sub
 
 test('a failing task is failed with its error and no evidence', async t => {
   const tasks = registry(t), { tool } = taskTools(tasks, turn(), []);
-  const id = tasks.start({ tool: 'get_funding', run: async () => { throw new Error('HTTP 503 from venue'); }, provenance: { class: 'orchestrator' } }).id;
+  const id = tasks.start({ tool: 'get_funding', threadId:'thread-1', run: async () => { throw new Error('HTTP 503 from venue'); }, provenance: { class: 'orchestrator' } }).id;
   const t2 = await tasks.settled(id);
   assert.deepEqual([t2.status, t2.error, t2.evidence_id], ['failed', 'HTTP 503 from venue', undefined]);
   assert.match((await tool('check_async_task')({ task_id: id })).note, /failed: HTTP 503 from venue/);

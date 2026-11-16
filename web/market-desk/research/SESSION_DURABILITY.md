@@ -7,7 +7,9 @@ stack is restored and no specialized runtime is required.
 
 - sessions.sqlite runs in WAL mode with FULL synchronization and owner-only file permissions.
 - A message key identifies one inbox row and one turn. Reusing a key with a different request fails.
-- Inbox consumption and the absorbing final turn status commit together. The session points to its last log entry.
+- Inbox consumption, the absorbing final turn status and an immutable typed write-back receipt commit together.
+  The final completion envelope names the receipt. No-output turns state why; missing evidence blocks certification.
+  The session points to its last log entry. Pre-contract historical turns remain explicitly legacy.
 - Model requests and completed replies are checkpointed. Replaying a completed call does not contact the provider.
   Its original usage receipt is retained; replay does not charge usage again.
 - Each tool batch records intent before I/O, records results by evidence handle, and preserves completion order.
@@ -23,14 +25,17 @@ stack is restored and no specialized runtime is required.
 - Completed tasks can enqueue one report-back message while the browser is closed. Failure/lost notices are
   deterministic and never ask the model to repeat the source call. Tasks started by report-back turns cannot
   recursively wake the chat.
-- A running child has its own inbox turn, parent/task identity, pinned policy and tool-definition hashes. Startup
+- A child definition is persisted before waiting for a task slot. Each child has its own inbox turn, parent/task
+  identity, pinned policy and tool-definition hashes. Startup
   rebinds its task to the child journal. Completed calls replay; unknown calls stop; cancellation is preserved.
   The child returns a typed answer with retained evidence handles, and its current tool permissions are checked.
 - A child cannot spawn another child. Task deduplication stays within the originating chat.
+- Model comparisons use the same session inbox and journal provider replies, repairs, synthesis and optional
+  inspection/reputation reads. An interrupted call remains unknown rather than becoming an ordinary partial result.
 - The private session-usage endpoint aggregates parent/child calls, recorded retries, reflection and handoff calls.
   Known subtotals are separate from unknown totals. Provider-unreported usage is never replaced with zero.
 - Backups include the journal automatically and verify its tool-result references and nested code-run receipts.
-  They also check child receipts and task ownership, copying task/evidence stores after their dependants.
+  They also check child receipts, write-back hashes and task ownership, copying task/evidence stores after their dependants.
   Historical chat files and evidence are preserved.
 
 ## Verification
@@ -43,8 +48,7 @@ These are harness checks with a fixed scripted model, not product answer-quality
 ## Remaining boundaries
 
 - A task without a child-session record still uses explicit lost recovery. Persisting child definitions before
-  they wait in the task queue remains to be added; running children with a journal already recover.
-- Model comparisons retain their existing path and are not resumable sessions.
+  they wait in the task queue is supported for newly created child tasks; old missing definitions are not fabricated.
 - A provider-routing change that changes replayed request bytes blocks the turn; it is not silently reinterpreted.
 - Memory compression is still the existing independent background mechanism; this journal checkpoints the
   resulting turn context rather than migrating that subsystem.
@@ -52,3 +56,10 @@ These are harness checks with a fixed scripted model, not product answer-quality
   after a server restart remains to be wired into the page.
 - This source slice has not been activated in the running app. The Mac's free space is below the existing 3 GiB
   research storage reserve. That guard remains enabled.
+
+## Sources of truth
+
+The proposed decision is `web/research/adr/0001-source-of-truth-and-write-back.md`; its executable contracts and
+authority map are in `web/research/schemas/source-truth.mjs`. Engineering checkpoints register committed artifacts
+through `web/research/memory/writeback-cli.mjs`. They remain proposals, never owner adoption or critic acknowledgment.
+Workspace architecture has one convention, `docs/workspace/tads/`. Agent sessions and indexes point to those sources.

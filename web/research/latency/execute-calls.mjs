@@ -14,7 +14,8 @@ export async function* executeCalls(calls,allowed,emit,signal,sourceCalls,{label
       const label=(labels[name]||String(name||'Research tool').replaceAll('_',' '))+(typeof args?.product==='string'&&/^[a-z0-9_]{1,40}$/.test(args.product)?` · ${({trenches:'Trenches',pinechart:'Pinechart',thelma:'THELMA',ironflow_hip4:'Ironflow HIP-4',polymarket:'Polymarket'})[args.product]||args.product.replaceAll('_',' ')}`:'');
       emit({type:'step',text:labels[name]||`Using ${String(name||'unknown tool').replaceAll('_',' ')}`});emit({type:'tool_progress',id:progressId,label,status:'running',tool:name});
       const started=performance.now(),invoke=()=>handleMcpMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}},{tools:allowed,serverInfo:{name:'local-research',version:'1'}});
-      const result=sourceCalls?await sourceCalls.call(name,args,invoke):await invoke();
+      const raw=sourceCalls?await sourceCalls.call(name,args,invoke):await invoke();
+      const result=raw?.error instanceof Error?{...raw,error:{message:String(raw.error.message),name:raw.error.name,...(raw.error.code?{code:String(raw.error.code)}:{})}}:raw;
       return {name,args,requestedBudget:requestedBudget??null,progressId,label,result,duration:performance.now()-started,order};
     };
     if(journal){for await(const {value} of journal.batch(items,run))yield value;}

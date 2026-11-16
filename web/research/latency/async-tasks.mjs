@@ -124,10 +124,11 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   }
 
   /** Start a task (queued under the budget). run(signal) returns a JSON-RPC response or a payload. Identical open task: returned instead. */
-  function start({ kind = 'tool', tool, args = {}, run, name = null, provenance, trigger = null, threadId = null, evidence = null, after = null }) {
+  function start({ kind = 'tool', tool, args = {}, run, name = null, provenance, trigger = null, threadId = null, evidence = null, after = null, prepare = null }) {
     const same = after ? null : db.prepare(`SELECT * FROM async_tasks WHERE key=? AND thread_id IS ? AND ${OPEN} ORDER BY created_at LIMIT 1`).get(keyOf(tool, args),threadId);
     if (same) return { ...view(same), deduplicated: true };
     const id = insert({ kind, name, tool, args, status: 'queued', provenance, trigger, threadId, after });
+    if(!prepareTask(id,prepare))return view(row(id));
     live.set(id, { run, evidence });
     pump();
     return view(row(id));
@@ -152,13 +153,14 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   }
   /** Steer a tool task (§15B): interrupt restarts it with the corrected arguments and marks the old run superseded;
    *  enqueue starts the follow-up only after this task ends. */
-  function update(id, { args = {}, strategy = 'interrupt', provenance, trigger = null, threadId = null, run, evidence = null }) {
+  function update(id, { args = {}, strategy = 'interrupt', provenance, trigger = null, threadId = null, run, evidence = null, prepare = null }) {
     const t = row(id);
     if (!t) throw new Error(`No task ${id}`);
     const merged = { ...JSON.parse(t.args), ...args };
-    if (strategy === 'enqueue') return start({ kind: t.kind, tool: t.tool, args: merged, run, provenance, trigger, threadId, evidence, after: id });
+    if (strategy === 'enqueue') return start({ kind: t.kind, tool: t.tool, args: merged, run, provenance, trigger, threadId, evidence, after: id,prepare });
     if (!['queued', 'running'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}; interrupt steers only a queued or running task (use enqueue, or start a new one)`);
     const next = insert({ kind: t.kind, tool: t.tool, args: merged, status: 'queued', provenance, trigger, threadId });
+    if(!prepareTask(next,prepare))return view(row(next));
     live.set(next, { run, evidence });
     cancel(id, { status: 'superseded', by: next, note: 'steered: restarted with corrected arguments' });
     pump();
@@ -166,6 +168,11 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   }
 
   const settled = id => live.get(id)?.settled ?? Promise.resolve(view(row(id)));
+  function prepareTask(id,prepare){try{prepare?.(view(row(id)));return true;}catch(error){set(id,{status:'failed',finished_at:now(),error:'Could not retain task definition: '+String(error.message).slice(0,400)});return false;}}
+  function restoreQueuedAgent({id,run,evidence}){
+    const t=row(id);if(!t||t.kind!=='agent'||t.status!=='lost'||t.started_at!==null||live.has(id))throw Error('Task is not an unstarted child agent');
+    live.set(id,{run,evidence});set(id,{status:'queued',note:'Restored the queued child definition'});pump();return view(row(id));
+  }
   function restoreAgent({id,promise,evidence,controller}){
     const t=row(id);if(!t||t.kind!=='agent'||!['lost','running','queued'].includes(t.status)||live.has(id))throw Error('Task is not a recoverable child agent');
     set(id,{status:'running',note:'Resuming from the retained child-session journal'});
@@ -224,11 +231,12 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
    * The five task tools (§15B), bound to one turn: its thread, trigger event, evidence store and tool list. A task can
    * start only a read-only tool the turn itself may call (isRead). kind 'agent' (subagents) is §15 step 5, not built.
    */
-  function tools({ threadId = null, trigger = null, evidence = null, turnTools = [], isRead = t => t?.annotations?.readOnlyHint === true, runAgent = null } = {}) {
+  function tools({ threadId = null, trigger = null, evidence = null, turnTools = [], isRead = t => t?.annotations?.readOnlyHint === true, runAgent = null, prepareAgent = null } = {}) {
     const byName = new Map(turnTools.map(t => [t.name, t])), orchestrator = via => ({ class: 'orchestrator', via, thread_id: threadId });
     const runner = name => { const t = byName.get(name); if (!t) throw new Error(`${name} is not a tool this turn can call`); if (!isRead(t)) throw new Error(`${name} is not a read-only tool; a background task only runs reads (approval classes are unchanged)`); return (args, signal) => t.handler(args, { signal }); };
-    const lookup = id => { if (!ID.test(String(id ?? ''))) throw new Error('A task id looks like task_ followed by 12 hex characters'); const t = row(id); if (!t) throw new Error(`No task ${id}; list_async_tasks shows recent ones`); return t; };
+    const lookup = id => { if (!ID.test(String(id ?? ''))) throw new Error('A task id looks like task_ followed by 12 hex characters'); const t = row(id); if (!t||t.thread_id!==threadId) throw new Error(`No task ${id} in this conversation; list_async_tasks shows its recent tasks`); return t; };
     const agentTools = turnTools.filter(t => isRead(t) && !TASK_TOOLS.includes(t.name));
+    const prepareChild=task=>prepareAgent?.({taskId:task.id,brief:task.args.brief,afterTaskId:task.after??null,tools:agentTools});
     const brief = (text, label = 'brief') => { const b = String(text ?? '').trim(); if (!b || b.length > BRIEF_CHARS) throw new Error(`a subagent task needs a ${label} of 1 to ${BRIEF_CHARS} characters`); return b; };
     const agentRun = text => (signal, id) => { if (!runAgent) throw new Error('subagents are not available in this workspace'); return Promise.resolve(runAgent({ brief: text, tools: agentTools, signal, threadId: `${threadId}:${id}`, progress: line => progress(id, line) })).then(r => { const out = r && typeof r === 'object' ? r : { answer: r }; return { kind: 'agent_answer', answer: String(out.answer ?? ''), brief: text, sources: (out.calls ?? []).filter(c => c?.payload && typeof c.payload === 'object' && !c.payload.error).slice(0, SOURCES).map(c => ({ tool: c.tool, args: c.args ?? {}, result: c.payload })) }; }); };
     const idProp = { task_id: { type: 'string', pattern: ID.source } }, obj = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
@@ -236,7 +244,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
       if (kind === 'agent') {
         if (!runAgent) throw new Error('subagents are not available in this workspace');
         const b = brief(text);
-        return { kind: 'async_task', task: start({ kind: 'agent', tool: 'agent', args: { brief: b }, name, run: agentRun(b), provenance: orchestrator('start_async_task'), trigger, threadId, evidence }) };
+        return { kind: 'async_task', task: start({ kind: 'agent', tool: 'agent', args: { brief: b }, name, run: agentRun(b), provenance: orchestrator('start_async_task'), trigger, threadId, evidence,prepare:prepareChild }) };
       }
       if (kind !== 'tool') throw new Error('kind is "tool" or "agent"');
       const run = runner(tool);
@@ -255,10 +263,10 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
       const t = lookup(task_id), via = orchestrator(`update_async_task:${update_strategy}`);
       if (t.kind === 'agent') {
         const say = brief(instruction, 'instruction'), orig = JSON.parse(t.args).brief;
-        if (update_strategy === 'enqueue') return { kind: 'async_task', task: update(t.id, { args: { brief: say }, strategy: 'enqueue', provenance: via, trigger, threadId, evidence,
+        if (update_strategy === 'enqueue') return { kind: 'async_task', task: update(t.id, { args: { brief: say }, strategy: 'enqueue', provenance: via, trigger, threadId, evidence,prepare:prepareChild,
           run: (signal, id) => { const prev = view(row(t.id)); return agentRun(`${say}${prev.summary ? `\n\nEarlier result (task ${prev.id}, ${prev.status}): ${prev.summary}` : ''}`)(signal, id); } }) };
         const steered = `${orig}\n\nSteering from the desk: ${say}`;
-        return { kind: 'async_task', task: update(t.id, { args: { brief: steered }, strategy: 'interrupt', run: agentRun(steered), provenance: via, trigger, threadId, evidence }) };
+        return { kind: 'async_task', task: update(t.id, { args: { brief: steered }, strategy: 'interrupt', run: agentRun(steered), provenance: via, trigger, threadId, evidence,prepare:prepareChild }) };
       }
       if (instruction != null && !Object.keys(args).length) throw new Error('a tool task is steered with corrected args, not an instruction');
       const run = runner(t.tool), merged = { ...JSON.parse(t.args), ...args };
@@ -269,9 +277,9 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
       { name: 'check_async_task', description: 'One background task by id (task_…): its state, and when done, the result it found, read back from the evidence store without asking the source again. wait_seconds (up to 30) first waits for a queued or running task to finish.', inputSchema: obj({ ...idProp, wait_seconds: { type: 'number', minimum: 0, maximum: MAX_WAIT_S } }, ['task_id']), annotations: { readOnlyHint: true }, handler: checkTask },
       { name: 'update_async_task', description: 'Steer a background task. A tool task takes corrected args; a subagent takes an instruction. update_strategy "interrupt" (default) restarts it with the correction and marks the old run superseded; "enqueue" runs the follow-up only after it ends (a subagent follow-up sees the earlier result).', inputSchema: obj({ ...idProp, args: { type: 'object' }, instruction: { type: 'string', maxLength: BRIEF_CHARS }, update_strategy: { type: 'string', enum: ['interrupt', 'enqueue'] } }, ['task_id']), handler: updateTask },
       { name: 'cancel_async_task', description: 'Cancel a queued or running background task. A cancelled task emits no result.', inputSchema: obj(idProp, ['task_id']), handler: ({ task_id }) => ({ kind: 'async_task', task: cancel(lookup(task_id).id, { note: null }) }) },
-      { name: 'list_async_tasks', description: 'Background tasks, newest first: id, tool, state, age. Optionally filter by status.', inputSchema: obj({ status: { type: 'string', enum: [...STATES] } }), annotations: { readOnlyHint: true }, handler: ({ status = null } = {}) => ({ kind: 'async_tasks', tasks: list({ status }) }) },
+      { name: 'list_async_tasks', description: 'Background tasks, newest first: id, tool, state, age. Optionally filter by status.', inputSchema: obj({ status: { type: 'string', enum: [...STATES] } }), annotations: { readOnlyHint: true }, handler: ({ status = null } = {}) => ({ kind: 'async_tasks', tasks: list({ status,threadId }) }) },
     ];
   }
 
-  return { start, detach, cancel, update, settled, restoreAgent, get, list, tools, subscribe, inFlight, deliver, acknowledgeNotes, ready, wakeFor, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
+  return { start, detach, cancel, update, settled, restoreAgent, restoreQueuedAgent, get, list, tools, subscribe, inFlight, deliver, acknowledgeNotes, ready, wakeFor, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
 }

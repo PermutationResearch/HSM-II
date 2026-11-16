@@ -22,10 +22,15 @@ export function createChildSessions({store,service,tasks,evidence,runChild}){
   if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});
   try{return decoded(await service.execute(row.id));}finally{signal?.removeEventListener('abort',cancel);}
  }
- async function start({parentId,threadId,taskId,brief,tools,provider,policy,parentQuestion,parentRoutingQuestion=parentQuestion,signal,onProgress=()=>{}}){
+ function prepare({parentId,threadId,taskId,brief,tools,provider,policy,parentQuestion,parentRoutingQuestion=parentQuestion,afterTaskId=null}){
   const parent=store.get(parentId);if(!parent||parent.session_id!==threadId)throw Error('Child parent identity differs');
-  const body={session_type:'child',thread_id:threadId+':'+taskId,parent_thread_id:threadId,task_id:taskId,parent_question:parentQuestion,parent_routing_question:parentRoutingQuestion,brief,provider,policy,tools:tools.map(t=>({name:t.name,sha256:childToolSignature(t)}))};
-  const row=store.enqueue({sessionId:body.thread_id,messageId:'child:'+taskId,body,identity:parent.identity,parentId,taskId,product:'research-child'});
+  const body={session_type:'child',thread_id:threadId+':'+taskId,parent_thread_id:threadId,task_id:taskId,parent_question:parentQuestion,parent_routing_question:parentRoutingQuestion,brief,after_task_id:afterTaskId,provider,policy,tools:tools.map(t=>({name:t.name,sha256:childToolSignature(t)}))};
+  return store.enqueue({sessionId:body.thread_id,messageId:'child:'+taskId,body,identity:parent.identity,parentId,taskId,product:'research-child'});
+ }
+ async function start(options){
+  const {parentId,threadId,taskId,signal,onProgress=()=>{}}=options;
+  const row=store.childForTask(taskId)??prepare(options);
+  if(row.parent_turn_id!==parentId||row.body.parent_thread_id!==threadId)throw Error('Child parent identity differs');
   progress.set(row.id,onProgress);
   try{return await execute(row,signal);}finally{progress.delete(row.id);}
  }
@@ -41,22 +46,28 @@ export function createChildSessions({store,service,tasks,evidence,runChild}){
   };
   try{
    res.writeHead(200);
-   const result=await runChild(body,journal,{signal:controller.signal,emit});
+   const brief=journal.value('child-brief',()=>{const previous=body.after_task_id?tasks.get(body.after_task_id):null;return body.brief+(previous?.summary?'\n\nEarlier result (task '+previous.id+', '+previous.status+'): '+previous.summary:'');});
+   const result=await runChild({...body,brief},journal,{signal:controller.signal,emit});
    journal.value('child-result',()=>({schema:'research-child-result/v1',answer:result.answer,receipts:result.receipts}));
    res.end(JSON.stringify({type:'done'})+'\n');
   }finally{controllers.delete(controller);}
  }
  function recover(){
+  const queued=[];
+  const payload=(row,result)=>({kind:'agent_answer',answer:result.answer,brief:store.result(row.id,'child-brief')??row.body.brief,sources:result.calls.map(c=>({tool:c.tool,args:c.args,result:c.payload}))});
   for(const row of store.children()){
    const task=tasks.get(row.task_id);
    if(!task||task.kind!=='agent'||task.thread_id!==row.body.parent_thread_id)continue;
    if(['cancelled','superseded'].includes(task.status)){service.cancel(row.id,row.session_id);continue;}
    if(task.status!=='lost')continue;
+   if(task.started_at===null){queued.push(row);continue;}
    const controller=new AbortController();
    // Rebind the persisted task before its result is read, so report-back cannot misclassify it as lost.
-   const promise=Promise.resolve().then(()=>execute(row,controller.signal)).then(result=>({kind:'agent_answer',answer:result.answer,brief:row.body.brief,sources:result.calls.map(c=>({tool:c.tool,args:c.args,result:c.payload}))}));
+   const promise=Promise.resolve().then(()=>execute(row,controller.signal)).then(result=>payload(row,result));
    tasks.restoreAgent({id:task.id,promise,evidence,controller});
   }
+  for(const row of queued)tasks.restoreQueuedAgent({id:row.task_id,evidence,run:signal=>execute(row,signal).then(result=>payload(row,result))});
  }
- return {start,run,recover,stop:()=>{for(const controller of controllers)controller.abort();}};
+ function taskChanged(task){if(task.kind==='agent'&&['failed','cancelled','superseded'].includes(task.status)){const row=store.childForTask(task.id);if(row)service.cancel(row.id,row.session_id);}}
+ return {prepare,start,run,recover,taskChanged,stop:()=>{for(const controller of controllers)controller.abort();}};
 }

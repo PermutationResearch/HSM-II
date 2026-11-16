@@ -2,6 +2,7 @@
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {ReplayStopped} from '../../research/memory/session-journal.mjs';
+import {completionEnvelope} from '../../research/memory/writeback.mjs';
 
 class SessionResponse extends EventEmitter {
   constructor(journal,send){super();this.journal=journal;this.send=send;this.headersSent=false;this.writableEnded=false;this.statusCode=200;this.buffer='';this.failure=null;}
@@ -10,7 +11,8 @@ class SessionResponse extends EventEmitter {
   write(text){
     this.buffer+=String(text);
     let end;while((end=this.buffer.indexOf('\n'))>=0){const line=this.buffer.slice(0,end);this.buffer=this.buffer.slice(end+1);if(!line.trim())continue;
-      const event=JSON.parse(line);if(event.error||event.type==='error')this.failure=String(event.error||event.text||'Research failed');if(event.type==='answer')this.failure=null;
+      let event=JSON.parse(line);if(typeof event.error==='string'&&!event.type)event={type:'error',text:event.error};if(event.error||event.type==='error')this.failure=String(event.error||event.text||'Research failed');if(event.type==='answer')this.failure=null;
+      if(event.type==='done')continue; // Completion is sent only after the write-back and final status commit.
       if(!['provider_delta','answer_preview','visual_preview','preview_clear'].includes(event.type)&&!(event.type==='ui_spec'&&event.partial)&&!(event.type==='tool_progress'&&event.status==='running'))this.journal.event(event);
       this.send(event);
     }return true;
@@ -18,7 +20,7 @@ class SessionResponse extends EventEmitter {
   end(text=''){if(text)this.write(text);if(this.buffer.trim()){this.write('\n');}this.writableEnded=true;return this;}
 }
 
-export function createSessionService({store,identity,run,limit=4,onError=()=>{},onIdle=()=>{}}){
+export function createSessionService({store,identity,run,limit=4,canRun=()=>true,onError=()=>{},onIdle=()=>{}}){
   const active=new Map(),responses=new Map(),cancelled=new Set(),sessions=new Set(),subscribers=new Map();let closed=false,scheduled=false;
   const send=(id,event)=>{for(const res of subscribers.get(id)??[])if(!res.destroyed&&!res.writableEnded){try{res.write(JSON.stringify(event)+'\n');}catch{/* A closed browser does not cancel its durable turn. */}}};
   function schedule(){if(closed||scheduled)return;scheduled=true;setImmediate(()=>{scheduled=false;pump();});}
@@ -26,13 +28,14 @@ export function createSessionService({store,identity,run,limit=4,onError=()=>{},
     if(closed)return;
     for(const row of store.pending()){
       if(active.size>=limit)break;
-      if(active.has(row.id)||sessions.has(row.session_id))continue;
+      if(active.has(row.id)||sessions.has(row.session_id)||!canRun(row))continue;
       launch(row);
     }
   }
   function launch(row){
       if(active.has(row.id))return active.get(row.id);
       if(!['queued','running'].includes(row.status))return Promise.resolve(row);
+      if(!canRun(row))return Promise.reject(Error('Session is waiting for its task slot'));
       if(sessions.has(row.session_id))return Promise.reject(Error('Session already has a running turn'));
       sessions.add(row.session_id);
       const work=Promise.resolve().then(async()=>{
@@ -41,11 +44,14 @@ export function createSessionService({store,identity,run,limit=4,onError=()=>{},
           responses.set(row.id,res);
           await run(row.body,res,journal);
           if(!res.writableEnded)throw Error('Session driver returned without ending its response');
-          journal.finish(cancelled.has(row.id)?'cancelled':res.failure||res.statusCode>=400?'failed':'finished',res.failure);
+          const requested=cancelled.has(row.id)?'cancelled':res.failure||res.statusCode>=400?'failed':'finished';
+          const receipt=journal.finish(requested,res.failure);
+          if(receipt.status!==requested)send(row.id,{type:'error',text:'The answer could not be written back with verified output references.',status:receipt.status});
+          const completion=completionEnvelope(receipt);journal.event(completion);send(row.id,completion);
         }catch(error){
           const status=error instanceof ReplayStopped?error.status:'failed';
-          store.finish(row.id,status,String(error.message));
-          send(row.id,{type:'error',text:String(error.message).slice(0,300),status});onError(error,row);
+          const receipt=store.finish(row.id,status,String(error.message));
+          send(row.id,{type:'error',text:String(error.message).slice(0,300),status});if(receipt){const completion=completionEnvelope(receipt);send(row.id,completion);}onError(error,row);
         }finally{
           for(const res of subscribers.get(row.id)??[])if(!res.writableEnded)res.end();
           subscribers.delete(row.id);active.delete(row.id);responses.delete(row.id);cancelled.delete(row.id);sessions.delete(row.session_id);if(!closed)onIdle(row.session_id);schedule();
@@ -69,6 +75,7 @@ export function createSessionService({store,identity,run,limit=4,onError=()=>{},
     for(const {event} of store.events(id))res.write(JSON.stringify(event)+'\n');
     if(!['queued','running'].includes(row.status)){
       if(row.status!=='finished')res.write(JSON.stringify({type:'error',text:row.error||row.status,status:row.status})+'\n');
+      if(!store.events(id).some(r=>r.event.type==='done')){const receipt=store.writeback(id);if(receipt)res.write(JSON.stringify(completionEnvelope(receipt))+'\n');else res.write(JSON.stringify({type:'legacy_writeback',status:'not_recorded',text:'This historical turn predates typed write-back receipts.'})+'\n');}
       res.end();return;
     }
     const listeners=subscribers.get(id)??new Set();listeners.add(res);subscribers.set(id,listeners);res.once('close',()=>listeners.delete(res));

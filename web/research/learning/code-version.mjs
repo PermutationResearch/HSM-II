@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 export const PACKAGE = dirname(dirname(fileURLToPath(import.meta.url)));
-export const CODE_DIRS = Object.freeze(['core', 'eval', 'latency', 'learning', 'memory', 'playbooks', 'sources', 'ui']);
+export const CODE_DIRS = Object.freeze(['core', 'eval', 'latency', 'learning', 'memory', 'playbooks', 'schemas', 'sources', 'ui']);
 
 function files(dir) {
   let out = [];
