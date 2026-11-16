@@ -509,15 +509,15 @@ export function createHostRecoveryController({
           await sleep(pollIntervalMs);
           after = await localStatus();
         }
-        if (after.healthy || (await launcherOwner()).active) {
+        const launcherRunning = (await launcherOwner()).active;
+        if (after.healthy || launcherRunning) {
           const finalServe = await serveStatus();
           const verified = after.healthy;
           return {
-            status: verified ? "recovered" : "failed",
+            status: verified ? "recovered" : "in_progress",
             operation_id: operationId,
             schema: HOST_RECOVERY_SCHEMA,
             action: RECOVERY_ACTION,
-            error: verified ? undefined : "existing_company_os_launcher_not_ready",
             local: { before, after },
             tailnet: { before: serveBefore, after: finalServe, repaired_ports: repairedServe.repairedPorts },
             verification: {
@@ -528,7 +528,7 @@ export function createHostRecoveryController({
             process: {
               pid: existingLauncher.pid,
               existing: true,
-              exited: !verified,
+              exited: !launcherRunning,
               log_available: true,
             },
           };
@@ -564,7 +564,7 @@ export function createHostRecoveryController({
       const finalServe = await serveStatus();
       const verified = after.healthy;
       return {
-        status: verified ? "recovered" : "failed",
+        status: verified ? "recovered" : started.state.exited ? "failed" : "in_progress",
         operation_id: operationId,
         schema: HOST_RECOVERY_SCHEMA,
         action: RECOVERY_ACTION,

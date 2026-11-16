@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { once } from "node:events";
+import { once, EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   HOST_RECOVERY_SCHEMA,
@@ -153,3 +156,60 @@ test("an existing repo-owned launcher is reused instead of raced", async () => {
   assert.equal(result.process.pid, 1234);
   assert.equal(spawnCalls, 0);
 });
+
+test("a live existing launcher stays pending at the observation deadline and returns HTTP 202", async () => {
+  let spawnCalls = 0;
+  const controller = createHostRecoveryController({
+    repositoryRoot: "/repo",
+    startTimeoutMs: 1,
+    pollIntervalMs: 1,
+    fetchImpl: async () => ({ ok: false, status: 503 }),
+    serveStatusImpl: async () => ({ available: true, configured: true, ports: [3050, 3847, 3070] }),
+    launcherOwnerImpl: async () => ({ active: true, pid: 1234, repo_owned: true }),
+    spawnImpl: () => { spawnCalls++; throw Error("must reuse the live launcher"); },
+  });
+  await withServer(createHostRecoveryServer({ token: "test-token", controller }), async origin => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(`${origin}/recover`, {
+        method: "POST", headers: { authorization: "Bearer test-token" }, body: "{}",
+      });
+      assert.equal(response.status, 202);
+      const result = await response.json();
+      assert.equal(result.status, "in_progress");
+      assert.equal(result.process.exited, false);
+      assert.equal(result.local.after.healthy, false);
+      assert.equal(result.verification.agent_chat, false);
+      assert.equal(result.error, undefined);
+    }
+  });
+  assert.equal(spawnCalls, 0);
+});
+
+for (const exited of [false, true]) {
+  test(`a newly started launcher ${exited ? "that exits fails" : "still alive stays pending"}`, async () => {
+    const home = mkdtempSync(join(tmpdir(), "company-recovery-"));
+    try {
+      const controller = createHostRecoveryController({
+        repositoryRoot: "/repo",
+        logPath: join(home, "recovery.log"),
+        startTimeoutMs: 1,
+        pollIntervalMs: 1,
+        fetchImpl: async () => ({ ok: false, status: 503 }),
+        serveStatusImpl: async () => ({ available: true, configured: true, ports: [3050, 3847, 3070] }),
+        launcherOwnerImpl: async () => ({ active: false }),
+        spawnImpl: () => {
+          const child = new EventEmitter();
+          child.pid = 1234;
+          if (exited) queueMicrotask(() => child.emit("exit", 1, null));
+          return child;
+        },
+      });
+      const result = await controller.recover();
+      assert.equal(result.status, exited ? "failed" : "in_progress");
+      assert.equal(result.process.exited, exited);
+      assert.equal(result.verification.agent_chat, false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
