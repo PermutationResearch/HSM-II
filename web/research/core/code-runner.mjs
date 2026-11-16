@@ -60,7 +60,7 @@ export function createCodeRunner({ runTool, readOnlyTools, now = () => Date.now(
         try {
           const value = await runTool(m.name, m.args ?? {}, signal);
           receipt.ms = now() - t0; receipt.ok = !value?.error; receipt.bytes = JSON.stringify(value ?? null).length; if (value?.error) receipt.error = String(value.error).slice(0, 200);
-          if (receipt.ok && evidence) { try { receipt.evidence_id = evidence.put({ tool: m.name, args: m.args ?? {}, payload: value }); } catch { /* too large to keep */ } }
+          if (receipt.ok && evidence && !(receipt.evidence_id = evidence.put({ tool: m.name, args: m.args ?? {}, payload: value }))) throw Error('Could not retain tool evidence');
           receipt.digest = tapDigest(value);
           onTap({ type: 'tool_progress', id: tapId, label: `run_code → ${m.name}`, status: receipt.ok ? 'done' : 'failed', tool: m.name });
           reply({ ok: true, value });
