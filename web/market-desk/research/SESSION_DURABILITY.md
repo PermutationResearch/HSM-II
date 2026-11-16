@@ -18,6 +18,8 @@ stack is restored and no specialized runtime is required.
   context are checkpointed. Rehydration does not ask a model to summarize the unfinished turn.
 - Chat projection uses durable message keys, so controller replay does not append duplicate questions or results.
 - Browser disconnects leave accepted work running. Explicit cancellation still aborts the turn.
+- Gathering uses checkpointed active time and budget decisions. Completed source/model time carries over on replay,
+  downtime is excluded, and an already-spent gathering budget stays spent. The configured limit is unchanged.
 - Completed tasks can enqueue one report-back message while the browser is closed. Failure/lost notices are
   deterministic and never ask the model to repeat the source call. Tasks started by report-back turns cannot
   recursively wake the chat.
@@ -36,8 +38,7 @@ These are harness checks with a fixed scripted model, not product answer-quality
 - Child-agent controllers still use the task registry's explicit lost recovery. They do not yet have independent
   resumable sessions or an aggregate parent/child token receipt. They retain the existing one-level spawn limit.
 - Model comparisons retain their existing path and are not resumable sessions.
-- A budget or provider-routing change that changes replayed request bytes blocks the turn; it is not silently
-  reinterpreted. A logical-clock checkpoint for the gathering budget remains to be added.
+- A provider-routing change that changes replayed request bytes blocks the turn; it is not silently reinterpreted.
 - Memory compression is still the existing independent background mechanism; this journal checkpoints the
   resulting turn context rather than migrating that subsystem.
 - The stream can be reattached through the private session-stream endpoint. Automatic browser reattachment

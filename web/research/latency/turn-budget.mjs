@@ -23,25 +23,25 @@ export function turnBudgetMs(env = process.env) {
 }
 
 /** One turn's budget. The clock starts when this is made. */
-export function createTurnBudget({ ms = DEFAULT_TURN_BUDGET_MS, now = () => performance.now(), onSpent = () => {} } = {}) {
+export function createTurnBudget({ ms = DEFAULT_TURN_BUDGET_MS, now = () => performance.now(), checkpoint = (kind,run) => run(), onSpent = () => {} } = {}) {
   const reads = [];
   let started = now(), told = false;
   return {
     /** Start the clock again: the host calls it when gathering begins, after memory and recall (2026-11-11). */
-    start() { started = now(); },
+    start() { started = checkpoint('start',now); },
     /** Whether the budget ran out this turn (the remainder's reason). */
     spent: () => told,
     /** A tool result landed: the turn now has something to answer from. */
     gathered() { reads.push(now()); },
     /** Wrap a model call `(input, options) => reply`. */
     wrap: call => async (input, options = {}) => {
-      const at = now(), spent = Math.round(at - started);
-      if (!(ms > 0) || spent < ms || !input?.tools?.length || !reads.length) return call(input, options);
+      const decision=checkpoint('decision',()=>{const at=now(),spent=Math.round(at-started);return {force:ms>0&&spent>=ms&&Boolean(input?.tools?.length)&&reads.length>0,budget_ms:ms,spent_ms:spent,results:reads.length,newest_read_ms:reads.length?Math.round(at-reads.at(-1)):null,oldest_read_ms:reads.length?Math.round(at-reads[0]):null};});
+      if (!decision.force) return call(input, options);
       if (!told) {
         told = true;
-        try { onSpent({ budget_ms: ms, spent_ms: spent, results: reads.length, newest_read_ms: Math.round(at - reads.at(-1)), oldest_read_ms: Math.round(at - reads[0]) }); } catch { /* telling the person never fails the turn's call */ }
+        try { const {force,...info}=decision;onSpent(info); } catch { /* telling the person never fails the turn's call */ }
       }
-      const reply = await call({ ...input, messages: [...(input.messages ?? []), { role: 'system', content: BUDGET_NOTE }], tools: input.tools.filter(t => PRESENTATION_TOOLS.has(toolName(t))) }, { ...options, labels: { ...options.labels, budget_ms: ms, budget_spent_ms: spent } });
+      const reply = await call({ ...input, messages: [...(input.messages ?? []), { role: 'system', content: BUDGET_NOTE }], tools: input.tools.filter(t => PRESENTATION_TOOLS.has(toolName(t))) }, { ...options, labels: { ...options.labels, budget_ms: decision.budget_ms, budget_spent_ms: decision.spent_ms } });
       // A lookup the reply still names is dropped; a visual of what was read is kept. An answer naming only lookups is
       // kept as the answer; a reply with no answer is left to the loop's own step limit.
       const kept = (reply?.tool_calls ?? []).filter(c => PRESENTATION_TOOLS.has(c?.function?.name ?? c?.name));

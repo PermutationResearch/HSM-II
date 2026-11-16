@@ -12,7 +12,7 @@ export class ReplayStopped extends Error {
   constructor(message,status='unknown'){super(message);this.name='ReplayStopped';this.status=status;}
 }
 
-export function createSessionJournal({home,evidence,now=Date.now,onWrite=()=>{}}){
+export function createSessionJournal({home,evidence,now=Date.now,monotonic=()=>performance.now(),onWrite=()=>{}}){
   mkdirSync(home,{recursive:true,mode:0o700});
   const path=join(home,'sessions.sqlite'),db=new DatabaseSync(path);chmodSync(path,0o600);
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
@@ -24,6 +24,7 @@ export function createSessionJournal({home,evidence,now=Date.now,onWrite=()=>{}}
     CREATE TRIGGER IF NOT EXISTS session_log_no_update BEFORE UPDATE ON session_log BEGIN SELECT RAISE(ABORT,'session log is append only'); END;
     CREATE TRIGGER IF NOT EXISTS session_log_no_delete BEFORE DELETE ON session_log BEGIN SELECT RAISE(ABORT,'session log is append only'); END;`);
   for(const table of ['sessions','inbox','session_turns','session_steps'])db.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_no_delete BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT,'research session history cannot be deleted'); END;`);
+  if(!db.prepare('PRAGMA table_info(session_steps)').all().some(c=>c.name==='elapsed_ms'))db.exec('ALTER TABLE session_steps ADD COLUMN elapsed_ms REAL');
   function transaction(fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}}
   function append(session,turn,kind,body){
     const result=db.prepare('INSERT INTO session_log(session_id,turn_id,kind,body,at) VALUES(?,?,?,?,?)').run(session,turn,kind,json(body),now());
@@ -59,6 +60,9 @@ export function createSessionJournal({home,evidence,now=Date.now,onWrite=()=>{}}
     if(json(identity)!==json(row.identity)){finish(id,'blocked','Runtime or policy changed; resume requires the original identity');throw new ReplayStopped('Runtime or policy changed; saved turn was blocked','blocked');}
     transaction(()=>{db.prepare("UPDATE session_turns SET status='running',started_at=COALESCE(started_at,?) WHERE id=?").run(now(),id);db.prepare("UPDATE sessions SET status='running' WHERE id=?").run(row.session_id);append(row.session_id,id,'wake',{identity});});
     onWrite('wake',id);
+    let elapsed=0,anchor=monotonic();
+    const clock=()=>elapsed+Math.max(0,monotonic()-anchor);
+    const restoreClock=saved=>{elapsed=Math.max(clock(),saved.elapsed_ms??0);anchor=monotonic();};
     const counters=new Map();
     const next=kind=>{const n=counters.get(kind)??0;counters.set(kind,n+1);return `${kind}:${n}`;};
     const step=key=>db.prepare('SELECT * FROM session_steps WHERE turn_id=? AND key=?').get(id,key);
@@ -72,11 +76,12 @@ export function createSessionJournal({home,evidence,now=Date.now,onWrite=()=>{}}
       // Evidence commits first. An interrupted second commit can leave an orphan result, never a dangling handle.
       let handle=null;if(tool){handle=evidence.put({tool:'durable_tool_result',args:{turn_id:id,key},payload:value,threadId:row.session_id});if(!handle)throw Error('Durable result could not be retained');onWrite('evidence',key);}
       transaction(()=>{const rank=db.prepare('SELECT COALESCE(MAX(rank),0)+1 AS n FROM session_steps WHERE turn_id=?').get(id).n;
-        db.prepare("UPDATE session_steps SET status='done',value=?,evidence_id=?,rank=? WHERE turn_id=? AND key=? AND status='pending'").run(tool?null:json(value),handle,rank,id,key);
+        db.prepare("UPDATE session_steps SET status='done',value=?,evidence_id=?,rank=?,elapsed_ms=? WHERE turn_id=? AND key=? AND status='pending'").run(tool?null:json(value),handle,rank,clock(),id,key);
         append(row.session_id,id,'result',{key,...(handle?{evidence_id:handle}:{value})});
       });onWrite('result',key);return value;
     }
     function read(saved){
+      restoreClock(saved);
       if(saved.status==='pending')throw new ReplayStopped(`Interrupted ${saved.kind} at ${saved.key}; completion is unknown and it was not re-run`);
       if(saved.status==='error')throw new ReplayStopped(saved.error,'failed');
       if(!saved.evidence_id)return JSON.parse(saved.value);
@@ -101,7 +106,7 @@ export function createSessionJournal({home,evidence,now=Date.now,onWrite=()=>{}}
       const pending=new Map(saved.filter(s=>!s.old).map(s=>[s.key,call('tool',s.item,()=>run(s.item),{key:s.key,tool:true,prepared:true}).then(value=>({s,value}))]));
       while(pending.size){const {s,value}=await Promise.race(pending.values());pending.delete(s.key);yield {item:s.item,value};}
     }
-    return {id,sessionId:row.session_id,call,value,batch,nextKey:next,
+    return {id,sessionId:row.session_id,call,value,batch,nextKey:next,clock,
       pin(snapshot){
         if(!/^[0-9a-f]{64}$/.test(snapshot?.snapshot_id??''))return;
         transaction(()=>{const snapshots=JSON.parse(db.prepare('SELECT snapshots FROM sessions WHERE id=?').get(row.session_id).snapshots);
