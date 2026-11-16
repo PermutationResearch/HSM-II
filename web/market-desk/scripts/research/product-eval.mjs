@@ -19,7 +19,7 @@ import { createResearchJobs } from '../../research-jobs.mjs';
 import { researchTools } from '../../research-mcp.mjs';
 import { PRODUCT_CASES } from '../../../research/eval/product-cases.mjs';
 import { askWorkspace } from '../../../research/eval/golden-questions.mjs';
-import { PRODUCTS, gradeProductRun, scorecards, scorecardRanges, validateProductCases } from '../../../research/learning/product-score.mjs';
+import { PRODUCTS, gradeProductRun, scorecards, scorecardRanges, repeatReliability, validateProductCases } from '../../../research/learning/product-score.mjs';
 
 const argv = process.argv.slice(2), flag = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 const home = flag('--home') || deskHome();
@@ -70,7 +70,8 @@ function traceFor(threadId) {
 }
 
 async function run() {
-  const url = argv.find(a => /^https?:\/\//.test(a)), provider = flag('--provider') || 'claude', repeat = Math.max(1, Number(flag('--repeat')) || 1);
+  const url = argv.find(a => /^https?:\/\//.test(a)), provider = flag('--provider') || 'claude', repeat = argv.includes('--repeat') ? Number(flag('--repeat')) : 1;
+  if (!Number.isSafeInteger(repeat) || repeat < 1) throw new Error('--repeat must be a positive integer');
   if (!url) throw new Error('usage: product-eval.mjs run <workspace-url> [--provider P] [--repeat N] [--home DIR]');
   const cases = PRODUCT_CASES;
   validateProductCases(cases);
@@ -92,11 +93,13 @@ async function run() {
     console.log(`run ${r}: ${Object.entries(scorecards(results)).map(([p, c]) => `${p} ${c.accuracy ?? 'n/a'} (${c.correct}/${c.runs - c.void}, ${c.void} void)`).join(' · ')}`);
   }
   const report = { provider, at: new Date().toISOString(), code: codeVersion(), case_set_sha256: createHash('sha256').update(JSON.stringify(cases)).digest('hex'), critic_sha256: criticFingerprint().sha256,
-    repeat, ranges: scorecardRanges(repeats), scorecards: repeats.map(scorecards), results: repeats };
+    repeat, reliability: repeatReliability(cases, repeats), ranges: scorecardRanges(repeats), scorecards: repeats.map(scorecards), results: repeats };
   const dir = join(home, 'evals'), file = join(dir, `product-${provider}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(file, JSON.stringify(report, null, 1), { mode: 0o600 });
   console.log(`report: ${file}`);
+  for (const [product, card] of Object.entries(report.reliability)) if (card.cases) console.log(`${product} pass^${repeat}: ${card.every_time}/${card.cases}; ${card.unavailable_attempts} unavailable attempts`);
+  if (Object.values(report.reliability).some(card => card.cases && card.every_time !== card.cases)) process.exitCode = 1;
 }
 
 const command = argv[0];

@@ -59,6 +59,26 @@ export function scorecardRanges(repeats) {
   return out;
 }
 
+/** Empirical pass^k: the same pinned case must pass every requested attempt. No independence assumption. */
+export function repeatReliability(cases, repeats) {
+  validateProductCases(cases);
+  if (!Array.isArray(repeats) || !repeats.every(Array.isArray)) throw new Error('repeats must contain one result list per attempt');
+  const k = repeats.length;
+  return Object.fromEntries(PRODUCTS.map(product => {
+    const results = cases.filter(c => c.product === product).map(c => {
+      const attempts = repeats.map(rows => {
+        const matches = rows.filter(r => r.id === c.id && r.product === c.product && r.snapshot_id === c.snapshot_id);
+        return matches.length !== 1 ? matches.length ? 'duplicate' : 'missing' : matches[0].void ? 'void' : matches[0].pass === true ? 'pass' : 'fail';
+      });
+      return { id: c.id, snapshot_id: c.snapshot_id, attempts, every_time: k > 0 && attempts.every(s => s === 'pass'), any_time: attempts.includes('pass') };
+    });
+    const every_time = results.filter(c => c.every_time).length, any_time = results.filter(c => c.any_time).length;
+    return [product, { k, cases: results.length, every_time, any_time,
+      pass_k: k && results.length ? every_time / results.length : null,
+      unavailable_attempts: results.reduce((n, c) => n + c.attempts.filter(s => ['void', 'missing', 'duplicate'].includes(s)).length, 0), results }];
+  }));
+}
+
 /** Validate owner-written cases: a known product, a pinned snapshot id, and expected figures with labels. */
 export function validateProductCases(cases) {
   const ids = new Set();

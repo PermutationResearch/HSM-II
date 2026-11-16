@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gradeProductRun, scorecards, scorecardRanges, turnTokens, validateProductCases } from '../learning/product-score.mjs';
+import { gradeProductRun, scorecards, scorecardRanges, repeatReliability, turnTokens, validateProductCases } from '../learning/product-score.mjs';
 import { PRODUCT_CASES } from '../eval/product-cases.mjs';
 
 const snap = 'a'.repeat(64), other = 'b'.repeat(64);
@@ -54,4 +54,32 @@ test('cases must name a pinned snapshot in the question and carry engine figures
   assert.throws(() => validateProductCases([{ ...kase(), product: 'all' }]), /product must be one of/);
   assert.equal(validateProductCases(PRODUCT_CASES), PRODUCT_CASES.length, 'the owner-written set is valid');
   assert.equal(turnTokens([]).input, null, 'no records is unknown, never zero');
+});
+
+test('pass^k requires every attempt, so one successful retry cannot hide a flaky case', () => {
+  const stable = kase(), flaky = {...kase(), id: 'flaky'}, run = (c, pass) => ({...c, pass});
+  const card = repeatReliability([stable, flaky], [[run(flaky, true), run(stable, true)], [run(stable, true), run(flaky, false)], [run(flaky, true), run(stable, true)]]).thelma;
+  assert.deepEqual([card.k, card.every_time, card.any_time, card.pass_k], [3, 1, 2, 0.5]);
+  assert.deepEqual(card.results.find(r => r.id === flaky.id).attempts, ['pass', 'fail', 'pass']);
+});
+
+test('unavailable, missing, and duplicated attempts cannot improve every-time reliability', () => {
+  const c = kase(), ok = {...c, pass: true};
+  const card = repeatReliability([c], [[ok], [{...ok, void: true}], [], [ok, ok]]).thelma;
+  assert.deepEqual(card.results[0].attempts, ['pass', 'void', 'missing', 'duplicate']);
+  assert.deepEqual([card.pass_k, card.any_time, card.unavailable_attempts], [0, 1, 3]);
+});
+
+test('every-time reliability matches pinned identities and keeps products separate', () => {
+  const trenches = kase('trenches'), pinechart = kase('pinechart');
+  const cards = repeatReliability([trenches, pinechart], [[{...pinechart, pass: true}, {...trenches, pass: true}], [{...trenches, snapshot_id: other, pass: true}, {...pinechart, pass: true}]]);
+  assert.deepEqual([cards.trenches.pass_k, cards.pinechart.pass_k, cards.thelma.pass_k], [0, 1, null]);
+  assert.deepEqual(cards.trenches.results[0].attempts, ['pass', 'missing']);
+  assert.deepEqual(Object.keys(cards), ['trenches', 'pinechart', 'thelma']);
+});
+
+test('empty case sets and zero attempts remain ungraded rather than passing vacuously', () => {
+  assert.equal(repeatReliability([], [[], [], []]).thelma.pass_k, null);
+  const card = repeatReliability([kase()], []).thelma;
+  assert.deepEqual([card.pass_k, card.every_time, card.any_time], [null, 0, 0]);
 });
