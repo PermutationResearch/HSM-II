@@ -94,7 +94,7 @@ tools.push({name:'research_tool_latency',description:'Show measured research-too
 tools.push(createHtmlRenderTool(),createVisualTool(),createWatchTool(),createPdfReportTool());
 // V-Lab volatility (vlab.mjs): one cached tool for the model; the server signs in, pulls tracked names daily and alone talks to V-Lab.
 const vlabAuth=createVlabAuth({home,redirectUri:`http://127.0.0.1:${Number(process.env.RESEARCH_WORKSPACE_PORT)||4318}/vlab/callback`}),vlabMcp=createVlabMcp({auth:vlabAuth}),vlab=createVolatility({mcp:vlabMcp,evidence:desk.evidence,home,tracked:String(process.env.RESEARCH_VLAB_TRACKED||'').split(',').map(s=>s.trim()).filter(Boolean).map(ticker=>({ticker})),universe:()=>stockUniverse(),price:async s=>(await createYahooChart().chart({symbol:s,days:5})).last_price});
-const capabilities=createCapabilities();tools.push(vlab.tool,createFactorBreakdown({volatility:s=>vlab.context(s)}),createFundamentals(),capabilities);if(vlabAuth.status().signed_in)vlab.startDaily({hourUtc:Number(process.env.RESEARCH_VLAB_HOUR_UTC)||12});
+const capabilities=createCapabilities();tools.push(vlab.tool,createFactorBreakdown({volatility:s=>vlab.context(s)}),createFundamentals(),capabilities);if(!process.env.NODE_TEST_CONTEXT&&vlabAuth.status().signed_in)vlab.startDaily({hourUtc:Number(process.env.RESEARCH_VLAB_HOUR_UTC)||12});
 const viewScript=readFileSync(new URL('../../research/ui/local-workspace-views.js',import.meta.url));const obelFont=readFileSync(new URL('../../research/ui/fonts/ObelMono-VF.woff2',import.meta.url));
 const chatScript=readFileSync(new URL('../../research/ui/chat-workspace.js',import.meta.url));
 const registryScript=readFileSync(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url));
