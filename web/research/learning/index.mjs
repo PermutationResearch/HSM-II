@@ -24,8 +24,8 @@ export function memoryGuidance(provider) {
   return 'Memory guidance for this model (explicit): 1. Do not note prices, books or balances: fetch them again each time. 2. Note only what you derived and would lose otherwise: a tested rule (with how you know it is true), a plan, a trap. Use pin_evidence for a result to keep, idea_card for an idea with its evidence, freeze_hypothesis for a rule to test. 3. Call a rule confirmed only after it was graded (grade_hypothesis, trigger_reputation); until then say unconfirmed. 4. When the desk state lists a confirmed rule or a trap, follow it unless fresh evidence contradicts it, and say so if it does.';
 }
 
-export function createLearning({ home, tools = () => [], research = null, reputation = null, evidence = null, handoffs = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
-  const policy = createPolicyStore({ home, now }), traces = createTurnTraces({ home, now, code: codeVersion(), evidence }), critic = createCritic({ home, now }), judgeLog = createJudgeLog({ home, now });
+export function createLearning({ home, code = codeVersion(), tools = () => [], research = null, reputation = null, evidence = null, handoffs = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
+  const policy = createPolicyStore({ home, now }), traces = createTurnTraces({ home, now, code, evidence }), critic = createCritic({ home, now }), judgeLog = createJudgeLog({ home, now });
   // The inner loop first: per-asset episodes and the maintained desk state, read at the start of every turn.
   const episodes = createEpisodes({ home, now, prompt: () => policy.active().prompts.reflection?.text ?? REFLECTION_PROMPT }), deskState = createDeskState({ home, summaries, now });
   // Explicit feedback feeds the loop; reports run the held-out split under a separate configuration.

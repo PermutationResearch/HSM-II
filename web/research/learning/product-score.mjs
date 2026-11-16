@@ -85,20 +85,26 @@ export function repeatReliability(cases, repeats) {
 
 /** Observed within-arm controls, not a claim that all external experimental conditions were measured. */
 export function repeatControls(repeats) {
-  const runs = repeats.flat(), reasons = [], models = new Map(), trees = new Set(), policies = new Set();
+  const runs = repeats.flat(), reasons = [], models = new Map(), trees = new Set(), hosts = new Set(), settings = new Set(), policies = new Set();
   for (const r of runs) {
     for (const model of r.step_models ?? []) models.set(JSON.stringify(model), model);
     if (r.code?.tree_sha256) trees.add(r.code.tree_sha256);
+    if (r.code?.host?.tree_sha256) hosts.add(r.code.host.tree_sha256);
+    if (r.code?.settings != null) settings.add(JSON.stringify(r.code.settings));
     if (r.policy != null) policies.add(JSON.stringify(r.policy));
   }
   if (!runs.length || runs.some(r => r.model_metadata_missing || !r.step_models?.length)) reasons.push('main model identity unverified');
   if (models.size > 1) reasons.push('main model or provider changed');
   if (!runs.length || runs.some(r => !r.code?.tree_sha256)) reasons.push('runtime code identity unverified');
   if (trees.size > 1) reasons.push('runtime code changed within the arm');
+  if (!runs.length || runs.some(r => !r.code?.host?.tree_sha256)) reasons.push('host runtime identity unverified');
+  if (hosts.size > 1) reasons.push('host runtime changed within the arm');
+  if (!runs.length || runs.some(r => r.code?.settings == null)) reasons.push('harness settings unverified');
+  if (settings.size > 1) reasons.push('harness settings changed within the arm');
   if (!runs.length || runs.some(r => r.policy == null)) reasons.push('policy versions unverified');
   if (policies.size > 1) reasons.push('policy versions changed within the arm');
-  return { consistent: reasons.length === 0, reasons, step_models: [...models.values()], code_trees: [...trees], policy_versions: [...policies].map(p => JSON.parse(p)),
-    scope: 'Observed main-step model/provider, runtime code and policy versions. A causal A/B claim also requires a reviewed one-factor change and matching external envelope.' };
+  return { consistent: reasons.length === 0, reasons, step_models: [...models.values()], code_trees: [...trees], host_trees: [...hosts], settings: [...settings].map(p => JSON.parse(p)), policy_versions: [...policies].map(p => JSON.parse(p)),
+    scope: 'Observed main-step model/provider, package and host module hashes, context/budget settings and policy versions. A causal A/B claim also requires a reviewed one-factor change, fixed inputs and matching external envelope.' };
 }
 
 /** Validate owner-written cases: a known product, a pinned snapshot id, and expected figures with labels. */

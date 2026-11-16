@@ -25,7 +25,11 @@ try{
  assert.ok(events.some(e=>e.type==='done'),'fixture: the turn ran to its end');assert.ok(id,'fixture: the turn names its trace');
  assert.ok(!events.some(e=>e.type==='model_call'),'the records stay in the trace; the client stream is unchanged');
  traces=createTurnTraces({home:dir});
- const calls=traces.get(id)?.calls;
+ const saved=traces.get(id),calls=saved?.calls;
+ assert.match(saved.code.host.tree_sha256,/^[a-f0-9]{64}$/,'the host context builder and adapters are fingerprinted');
+ assert.ok(saved.code.host.files>100,'the real host module set is covered');
+ assert.equal(saved.code.settings.node_version,process.versions.node);
+ assert.ok(Number.isFinite(saved.code.settings.turn_budget_ms));
  assert.ok(Array.isArray(calls)&&calls.length,`the trace holds the turn's model calls: ${JSON.stringify(traces.get(id))?.slice(0,300)}`);
  const kinds=calls.map(c=>c.kind);
  assert.ok(!kinds.includes('gate'),`the gate makes no model call: ${kinds}`);

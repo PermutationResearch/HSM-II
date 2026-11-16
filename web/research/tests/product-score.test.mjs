@@ -98,12 +98,22 @@ test('empty case sets and zero attempts remain ungraded rather than passing vacu
 });
 
 test('within-arm control checks record the actual main model, runtime source and policy', () => {
-  const a = {step_models: [{provider: 'fixture', model: 'model-a'}], model_metadata_missing: false, code: {tree_sha256: 'runtime-a'}, policy: {groups: 'policy-a'}};
+  const a = {step_models: [{provider: 'fixture', model: 'model-a'}], model_metadata_missing: false, code: {tree_sha256: 'runtime-a', host: {tree_sha256: 'host-a'}, settings: {turn_budget_ms: 60000}}, policy: {groups: 'policy-a'}};
   assert.equal(repeatControls([[a], [a], [a]]).consistent, true);
   const changedModel = {...a, step_models: [{provider: 'fixture', model: 'model-b'}]};
   assert.deepEqual(repeatControls([[a], [changedModel]]).reasons, ['main model or provider changed']);
-  const changedHarness = {...a, code: {tree_sha256: 'runtime-b'}, policy: {groups: 'policy-b'}};
+  const changedHarness = {...a, code: {...a.code, tree_sha256: 'runtime-b'}, policy: {groups: 'policy-b'}};
   assert.deepEqual(repeatControls([[a], [changedHarness]]).reasons, ['runtime code changed within the arm', 'policy versions changed within the arm']);
   assert.equal(repeatControls([[{...a, step_models: [], model_metadata_missing: true}]]).consistent, false);
   assert.equal(repeatControls([]).consistent, false, 'unknown identity is not a fixed-model experiment');
+});
+
+test('host-only context/tool edits and changed budgets invalidate otherwise identical repeats', () => {
+  const a = {step_models: [{provider: 'fixture', model: 'model-a'}], model_metadata_missing: false,
+    code: {tree_sha256: 'package-a', host: {tree_sha256: 'host-a'}, settings: {turn_budget_ms: 60000}}, policy: {groups: 'policy-a'}};
+  assert.equal(repeatControls([[a], [a], [a]]).consistent, true);
+  const hostChanged = {...a, code: {...a.code, host: {tree_sha256: 'host-b'}}};
+  assert.equal(repeatControls([[a], [hostChanged]]).consistent, false, 'the package hash alone cannot certify the host context builder');
+  const budgetChanged = {...a, code: {...a.code, settings: {turn_budget_ms: 120000}}};
+  assert.equal(repeatControls([[a], [budgetChanged]]).consistent, false, 'a changed budget is a second experimental variable');
 });
