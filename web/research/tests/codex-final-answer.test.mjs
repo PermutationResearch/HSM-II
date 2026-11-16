@@ -44,3 +44,9 @@ test('a final answer with text after its JSON is read up to the end of the JSON 
   const reply = await codexStreamingModelCall({ messages: [], tools: [] }, { command: fakeCodex(t, 'Checking.', `${answer} (no schema)\n`), onDelta: () => {} });
   assert.equal(reply.tool_calls[0].function.name, 'search_kalshi');
 });
+
+for (const finalText of ['{"content":"unfinished","tool_calls":[]', '{"content":"unfinished","tool_calls":[']) {
+  test(`an unfinished final envelope is refused: ${finalText}`, async t => {
+    await assert.rejects(codexStreamingModelCall({ messages: [], tools: [] }, { command: fakeCodex(t, 'Checking.', finalText) }), error => error.code === 'INCOMPLETE_JSON');
+  });
+}

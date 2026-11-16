@@ -14,6 +14,7 @@ import { turnRemainder } from './venue-coverage.mjs';
 export const UNVERIFIED = /^I could not verify the model/;
 /** A claim the check could not ground ships marked; such a turn is partial, not answered (core/claim-check.mjs). */
 export const PARTIAL = /\(unverified figure\)|\(A statement was removed: its figures could not be verified/;
+export const STOP_REASONS = Object.freeze(['answered', 'budget_exhausted', 'truncated', 'invalid_response', 'blocked', 'cancelled', 'error', 'unknown', 'interrupted']);
 const THREAD = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.sqlite$/i;
 
 /** Forward-gradable references a tool result carries: a frozen hypothesis id, flow trigger keys. */
@@ -45,21 +46,24 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
   if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'dropped')) db.exec('ALTER TABLE turn_traces ADD COLUMN dropped TEXT');
   // A multi-venue question that read fewer venues than it named (2026-11-12): the typed remainder, so the turn can resume.
   if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'remainder')) db.exec('ALTER TABLE turn_traces ADD COLUMN remainder TEXT');
+  if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'stop_reason')) db.exec('ALTER TABLE turn_traces ADD COLUMN stop_reason TEXT');
   const codeJson = code ? JSON.stringify(code) : null;
   const sec = () => Math.floor(now() / 1000);
 
   /** Start recording one turn; feed it the turn's events, then end it with the answer or the error. */
   function begin({ threadId = null, question, provider = null, policy = {} }) {
-    const t = { id: randomUUID(), question: String(question), reads: [], playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [], dropped: [], pendingEvidence: [] };
+    const t = { id: randomUUID(), question: String(question), reads: [], playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [], dropped: [], pendingEvidence: [], stopReason: null, lastFailure: null, budgetSpent: false };
     db.prepare("INSERT INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy, code) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?, ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy), codeJson);
     return {
       id: t.id,
       observe(e) {
         if (!e || typeof e !== 'object') return;
+        if (e.type === 'turn_stop' && STOP_REASONS.includes(e.reason)) t.stopReason = e.reason;
+        if (e.type === 'answer') { t.lastFailure = null; if (STOP_REASONS.includes(e.stop_reason)) t.stopReason = e.stop_reason; }
         // A call the host could not name (the agent's own) is named by the phase that closes it: a step's model
         // phase, or the check that ran a repair. One that no phase claims (its step threw) stays unnamed.
         if (e.type === 'evidence_ref' && typeof e.evidence_id === 'string') { t.pendingEvidence.push(e.evidence_id); const read = t.reads.findLast(r => r.tool === e.name && !r.evidence_id); if (read) read.evidence_id = e.evidence_id; return; }
-        if (e.type === 'model_call') { const { type, ...call } = e; if (t.pendingEvidence.length) call.evidence_ids = [...new Set(t.pendingEvidence)]; t.pendingEvidence = []; t.calls.push(call); return; }
+        if (e.type === 'model_call') { const { type, ...call } = e; if (Number.isFinite(call.budget_ms) && call.budget_spent_ms >= call.budget_ms) t.budgetSpent = true; t.lastFailure = call.ok === false ? (STOP_REASONS.includes(call.stop_reason) ? call.stop_reason : 'error') : null; if (t.pendingEvidence.length) call.evidence_ids = [...new Set(t.pendingEvidence)]; t.pendingEvidence = []; t.calls.push(call); return; }
         if (e.type === 'phase' && (e.name === 'model' || e.name === 'check')) for (const c of t.calls) if (c.kind == null) Object.assign(c, e.name === 'model' ? { kind: 'step', step: e.step ?? null } : { kind: 'repair' });
         if (e.type === 'phase' && e.name === 'check' && Array.isArray(e.claims?.dropped)) t.dropped.push(...e.claims.dropped.slice(0, 20));
         if (e.type === 'phase' && e.name && Number.isFinite(e.ms)) { t.phases[e.name] = (t.phases[e.name] ?? 0) + e.ms; if (Number.isFinite(e.repair_ms) && e.repair_ms > 0) t.phases.repair = (t.phases.repair ?? 0) + e.repair_ms; }
@@ -71,18 +75,19 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
         else if (e.type === 'tool_progress' && ['error', 'failed'].includes(e.status) && e.tool) { const last = t.tools.findLast(x => x.name === e.tool) ?? (t.tools.push({ name: e.tool }), t.tools.at(-1)); last.error = true; if (e.error) last.error_text = String(e.error).slice(0, 160); }
         else if (e.type === 'evidence' && e.data && e.name) { t.reads.push({ tool: e.name, args: null, payload: e.data }); if (e.data.error) { const last = t.tools.findLast(x => x.name === e.name); if (last) { last.error = true; last.error_text = String(e.data.error).slice(0, 160); } } t.refs.push(...refsOf(e.name, e.data)); }
       },
-      end({ answer = null, error = null, outcome: given = null } = {}) {
+      end({ answer = null, error = null, outcome: given = null, stopReason = null } = {}) {
         // One venue's series is not a pass for a question naming several: incomplete outranks answered and partial.
         const remainder = given || error || UNVERIFIED.test(String(answer ?? '')) ? null : turnRemainder({ question: t.question, reads: t.reads, evidence: store() });
         const outcome = given ?? (error ? 'error' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : remainder ? 'incomplete' : PARTIAL.test(String(answer ?? '')) ? 'partial' : 'answered');
-        db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=?, phases=?, calls=?, dropped=?, remainder=? WHERE id=?')
-          .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, JSON.stringify(Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, Math.round(v)]))), JSON.stringify(t.calls), t.dropped.length ? JSON.stringify(t.dropped) : null, remainder ? JSON.stringify(remainder) : null, t.id);
+        const reason = STOP_REASONS.includes(stopReason) ? stopReason : error ? t.lastFailure ?? (t.stopReason === 'budget_exhausted' ? t.stopReason : 'error') : given?.startsWith('gate_') ? 'blocked' : t.budgetSpent ? 'budget_exhausted' : t.stopReason ?? (answer ? 'answered' : 'unknown');
+        db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=?, phases=?, calls=?, dropped=?, remainder=?, stop_reason=? WHERE id=?')
+          .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, JSON.stringify(Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, Math.round(v)]))), JSON.stringify(t.calls), t.dropped.length ? JSON.stringify(t.dropped) : null, remainder ? JSON.stringify(remainder) : null, reason, t.id);
         return outcome;
       },
     };
   }
 
-  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', phases: r.phases ? JSON.parse(r.phases) : null, calls: r.calls ? JSON.parse(r.calls) : null, code: r.code ? JSON.parse(r.code) : null, dropped: r.dropped ? JSON.parse(r.dropped) : [], remainder: r.remainder ? JSON.parse(r.remainder) : null });
+  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', stop_reason: r.finished_at == null ? 'interrupted' : r.stop_reason ?? null, phases: r.phases ? JSON.parse(r.phases) : null, calls: r.calls ? JSON.parse(r.calls) : null, code: r.code ? JSON.parse(r.code) : null, dropped: r.dropped ? JSON.parse(r.dropped) : [], remainder: r.remainder ? JSON.parse(r.remainder) : null });
 
   /** Turns saved before tracing, from the conversation stores: question, tools, outcome; playbook inferred. */
   function historical(chatsDir = join(home, 'research-chats')) {

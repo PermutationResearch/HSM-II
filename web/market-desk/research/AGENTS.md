@@ -30,8 +30,9 @@ This folder is the desk's side of the research chat:
 - pinned workspace data (owner, 2026-11-10): each `research_workspace` call stores the mapped dataset it scored in
   `research_workspace_snapshots` (`research-jobs.mjs`, keyed by the SHA-256 of the source selection and the stored bytes,
   with the hash of the mapping code, `common-data.mjs` and `common-engine.mjs`) and returns `snapshot.id`. A
-  follow-up passes `snapshot_id` and scores those rows; a different product or source selection, an expired id (the
-  newest 30 per product are kept) or changed bytes are refused, never re-read from the source. Check:
+  follow-up passes `snapshot_id` and scores those rows; a different product or source selection, an unknown id or
+  changed bytes are refused, never re-read from the source. Snapshots are retained as research history; a database
+  trigger also preserves them against older clients' pruning statements. New snapshots respect the disk reserve. Check:
   `node --test tests/workspace-snapshot.test.mjs` (from `web/market-desk`).
 
 Code here may import the package. The package must never import anything here: if a package module needs a host

@@ -46,11 +46,13 @@ export function meterModelCall(call, { record = () => {}, provider = () => null,
           input_tokens, cached_input_tokens: cached, uncached_input_tokens: input_tokens === null || cached === null ? null : Math.max(0, input_tokens - cached),
           cache_write_input_tokens: count(usage?.cache_write_input_tokens), output_tokens: count(usage?.output_tokens),
           messages_chars: messages === null ? null : messages.length, messages_prefix_shared_chars: shared, tools_sha256: toolsHash,
-          ok: !error, ...(error ? { error: String(error?.message ?? error).slice(0, 160) } : {}) });
+          ok: !error, ...(error ? { error: String(error?.message ?? error).slice(0, 160),
+            stop_reason: error.code === 'MODEL_OUTPUT_TRUNCATED' ? 'truncated' : error.code === 'INCOMPLETE_JSON' ? 'invalid_response' : error.name === 'AbortError' ? 'cancelled' : 'error' } : {}) });
       } catch { /* a record that cannot be kept never fails the call it describes */ }
     };
     try {
       const reply = await call(input, { ...rest, onDelta: delta => { first ??= now(); rest.onDelta?.(delta); }, onUsage: u => { usage = u; rest.onUsage?.(u); } });
+      if (['length', 'max_tokens', 'max_output_tokens'].includes(reply?._stop)) throw Object.assign(Error('The provider truncated its response; no unfinished answer or tool request was accepted.'), {code: 'MODEL_OUTPUT_TRUNCATED'});
       finish(null);
       return reply;
     } catch (error) { finish(error); throw error; }

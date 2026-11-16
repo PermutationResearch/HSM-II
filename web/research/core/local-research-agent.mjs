@@ -234,7 +234,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       // The person's numbers (this and their last 5 messages) may be restated; others must be references (claim-check.mjs).
       const allow=numbersInQuestion([question,...memoryLog.filter(r=>r.kind==='user').slice(-5).map(r=>r.text),...turnLabels].join(' ')),checked=await checkClaims(answer,{refs:numericReferences,allow,signal,exempt:images.length?(usedTools?/\b(?:attached|pasted|uploaded|your|the|this|that)\s+(?:image|screenshot|picture|photo|chart)s?\b/i:/[^]/):null,repair:usedTools&&repair?(prompt,o)=>modelCall({messages:[{role:'user',content:redactSecrets(prompt,environmentSecrets())}],tools:[]},{effort:EFFORT_LEVEL.mechanical,effort_tag:'mechanical',signal:o?.signal}).then(r=>typeof r?.content==='string'?r.content:null):null});
       answer=checked.text;emit({type:'phase',name:'check',ms:checked.stats.check_ms,repair_ms:checked.stats.repair_ms,claims:checked.stats});
-      signal?.throwIfAborted();emit({type:'answer',text:answer});return answer;
+      signal?.throwIfAborted();emit({type:'answer',text:answer,stop_reason:finalTurn?'budget_exhausted':'answered'});return answer;
     }
     if(calls.length>32)throw new Error('Too many tool calls in one response; try a narrower question');
     const requested=calls.slice(0,4),deferred=calls.slice(4),currentCalls=[],repeated=[];
@@ -357,5 +357,6 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
     messages.push(...toolMessages.filter(Boolean));
     if(deferred.length)messages.push({role:'system',content:`These requested tool calls were deferred and have not run. Reissue any still needed, at most four per step: ${JSON.stringify(deferred)}`});
   }
+  emit({type:'turn_stop',reason:'budget_exhausted'});
   throw new Error('Research stopped after the tool-call limit; try a narrower question');
 }

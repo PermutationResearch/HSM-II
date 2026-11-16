@@ -19,7 +19,7 @@ import { createResearchJobs } from '../../research-jobs.mjs';
 import { researchTools } from '../../research-mcp.mjs';
 import { PRODUCT_CASES } from '../../../research/eval/product-cases.mjs';
 import { askWorkspace } from '../../../research/eval/golden-questions.mjs';
-import { PRODUCTS, gradeProductRun, scorecards, scorecardRanges, repeatReliability, validateProductCases } from '../../../research/learning/product-score.mjs';
+import { PRODUCTS, gradeProductRun, scorecards, scorecardRanges, repeatReliability, repeatControls, validateProductCases } from '../../../research/learning/product-score.mjs';
 
 const argv = process.argv.slice(2), flag = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 const home = flag('--home') || deskHome();
@@ -65,7 +65,7 @@ async function draft() {
 
 function traceFor(threadId) {
   let db;
-  try { db = new DatabaseSync(join(home, 'traces.sqlite'), { readOnly: true }); const row = db.prepare('SELECT calls, code FROM turn_traces WHERE thread_id=? ORDER BY started_at DESC LIMIT 1').get(threadId); return row ? { calls: JSON.parse(row.calls || '[]'), code: JSON.parse(row.code || 'null') } : null; }
+  try { db = new DatabaseSync(join(home, 'traces.sqlite'), { readOnly: true }); const row = db.prepare('SELECT * FROM turn_traces WHERE thread_id=? ORDER BY started_at DESC LIMIT 1').get(threadId); return row ? { id: row.id, calls: JSON.parse(row.calls || '[]'), code: JSON.parse(row.code || 'null'), policy: JSON.parse(row.policy || 'null'), stop_reason: row.stop_reason ?? null } : null; }
   catch { return null; } finally { db?.close(); }
 }
 
@@ -85,7 +85,7 @@ async function run() {
       const events = await askWorkspace(url, k.question, { provider, threadId }).catch(error => [{ type: 'error', text: error.message }]);
       let trace = null;
       for (let i = 0; i < 10 && !trace; i++) { trace = traceFor(threadId); if (!trace) await new Promise(res => setTimeout(res, 500)); }
-      const graded = { ...gradeProductRun(k, events, trace), seconds: Math.round((Date.now() - started) / 100) / 10 };
+      const graded = { ...gradeProductRun(k, events, trace), thread_id: threadId, seconds: Math.round((Date.now() - started) / 100) / 10 };
       results.push(graded);
       console.log(`${graded.void ? 'VOID' : graded.pass ? 'PASS' : 'FAIL'} ${k.id} (${graded.seconds} s, ${graded.tokens?.input ?? 'n/a'} input tokens, ${graded.zooms} zooms)`);
     }
@@ -93,12 +93,13 @@ async function run() {
     console.log(`run ${r}: ${Object.entries(scorecards(results)).map(([p, c]) => `${p} ${c.accuracy ?? 'n/a'} (${c.correct}/${c.runs - c.void}, ${c.void} void)`).join(' · ')}`);
   }
   const report = { provider, at: new Date().toISOString(), code: codeVersion(), case_set_sha256: createHash('sha256').update(JSON.stringify(cases)).digest('hex'), critic_sha256: criticFingerprint().sha256,
-    repeat, reliability: repeatReliability(cases, repeats), ranges: scorecardRanges(repeats), scorecards: repeats.map(scorecards), results: repeats };
+    repeat, reliability: repeatReliability(cases, repeats), controls: repeatControls(repeats), ranges: scorecardRanges(repeats), scorecards: repeats.map(scorecards), results: repeats };
   const dir = join(home, 'evals'), file = join(dir, `product-${provider}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(file, JSON.stringify(report, null, 1), { mode: 0o600 });
   console.log(`report: ${file}`);
   for (const [product, card] of Object.entries(report.reliability)) if (card.cases) console.log(`${product} pass^${repeat}: ${card.every_time}/${card.cases}; ${card.unavailable_attempts} unavailable attempts`);
+  if (!report.controls.consistent) console.log(`No controlled comparison: ${report.controls.reasons.join('; ')}`);
   if (Object.values(report.reliability).some(card => card.cases && card.every_time !== card.cases)) process.exitCode = 1;
 }
 

@@ -6,6 +6,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import { researchTools } from '../research-mcp.mjs';
 import { createResearchJobs } from '../research-jobs.mjs';
 
@@ -54,4 +56,38 @@ test('two source selections that map to the same rows get separate snapshots', a
   assert.notEqual(a.snapshot.id, b.snapshot.id);
   const again = await run({ snapshot_id: a.snapshot.id, request_json: JSON.stringify({ ...JSON.parse(score), source: { label: 'a' } }) });
   assert.deepEqual(again.holdout, a.holdout, 'the first selection still replays after the second was pinned');
+});
+
+test('a pinned score survives more than thirty newer snapshots, legacy pruning and reopening', async t => {
+  const {dir, path, jobs, run} = setup(t), first = await run({});
+  const db = new DatabaseSync(join(dir, 'research.sqlite'));
+  db.prepare('UPDATE research_workspace_snapshots SET last_used_at=0,created_at=0 WHERE id=?').run(first.snapshot.id);
+  for (let i = 0; i < 32; i++) {
+    writeFileSync(path, JSON.stringify(ledger(61 + i, 3 + i)));
+    await run({});
+  }
+  // A still-running older release must not erase the pinned input either.
+  db.prepare('DELETE FROM research_workspace_snapshots WHERE product=? AND id NOT IN (SELECT id FROM research_workspace_snapshots WHERE product=? ORDER BY last_used_at DESC,created_at DESC LIMIT ?)').run('thelma', 'thelma', 30);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM research_workspace_snapshots').get().n, 33);
+  db.close(); await jobs.close();
+  const reopened = createResearchJobs({dbPath: join(dir, 'research.sqlite'), storePath: join(dir, 'store')});
+  try {
+    const tool = researchTools(reopened, {thelma: path}).find(t => t.name === 'research_workspace');
+    const retained = await tool.handler({product: 'thelma', action: 'score', request_json: score, snapshot_id: first.snapshot.id});
+    assert.deepEqual(retained.holdout, first.holdout);
+    assert.equal(retained.snapshot.rows, 60);
+  } finally {await reopened.close();}
+});
+
+test('low disk blocks new snapshot bytes while retained snapshots remain usable', async t => {
+  const {dir, path, jobs, run} = setup(t), first = await run({}), original = fs.statfsSync;
+  fs.statfsSync = function(target, ...args) {return String(target) === dir ? {bavail: 0, bsize: 4096} : original(target, ...args);};
+  syncBuiltinESMExports();
+  try {
+    writeFileSync(path, JSON.stringify(ledger(80, 50)));
+    await assert.rejects(run({}), /Not enough free disk space/);
+    assert.deepEqual((await run({snapshot_id: first.snapshot.id})).holdout, first.holdout);
+    writeFileSync(path, JSON.stringify(ledger(60)));
+    assert.equal((await run({})).snapshot.id, first.snapshot.id, 'an already retained dataset does not require another allocation');
+  } finally {fs.statfsSync = original; syncBuiltinESMExports(); await jobs.close();}
 });

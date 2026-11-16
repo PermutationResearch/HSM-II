@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
-import {stopChild} from './stop-child.mjs';import {parsePrefix} from './partial-json.mjs';
+import {stopChild} from './stop-child.mjs';import {parseCompletePrefix as firstJson} from './partial-json.mjs';
 const outputSchema=JSON.parse(readFileSync(new URL('./codex-response.schema.json',import.meta.url),'utf8'));
 // Tools after messages: an appended group keeps the cached prefix (2026-11-11).
 export const promptFor=({messages,tools})=>`You are choosing the next step in a research conversation. Respond only using the required JSON schema. The listed tools are not functions you can call in this environment: you request one by returning {"content":"","tool_calls":[{"name":"<tool>","arguments_json":"<JSON object as a string>"}]} (both keys at the top level, every call inside tool_calls), and the workspace runs it and returns its result in the next message. Never call a tool any other way and never report a tool as missing or failed unless a tool message says so. Otherwise use content for your answer and an empty tool_calls array. Never invent tool results.\n\n${JSON.stringify({messages,tools})}`;
@@ -9,7 +9,6 @@ const imageNote=input=>input.images?.length?`\n\nThe person attached ${input.ima
 function result(value){if(!value||typeof value.content!=='string'||!Array.isArray(value.tool_calls)||value.tool_calls.length>32)throw Error('Provider returned an invalid research response');return {role:'assistant',content:value.content,tool_calls:value.tool_calls.map(c=>{const args=JSON.parse(c.arguments_json);if(typeof c.name!=='string'||!args||typeof args!=='object'||Array.isArray(args))throw Error('Invalid tool arguments');return {function:{name:c.name,arguments:args}}})}}
 function readLines(child,onEvent,fail){let buffer='';child.stdout.on('data',chunk=>{buffer+=chunk;if(buffer.length>500000){fail(Error('Provider event was too large'));return}let i;while((i=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,i);buffer=buffer.slice(i+1);if(!line.trim())continue;try{onEvent(JSON.parse(line))}catch(e){fail(e)}}});child.stdout.on('end',()=>{if(buffer.trim())try{onEvent(JSON.parse(buffer))}catch(e){fail(e)}})}
 // The reply: Codex's final_answer message, read to the end of its JSON (tests/codex-final-answer).
-const firstJson=t=>{try{return JSON.parse(t)}catch(e){const v=parsePrefix(String(t).trim());if(v&&typeof v==='object')return v;throw e}};
 // Effort from the agent's routing tag: Codex takes it as model_reasoning_effort, Claude as --effort.
 const EFFORTS=new Set(['low','medium','high']);
 export function codexStreamingModelCall(input,{command=process.env.RESEARCH_CODEX_BIN||'codex',codexHome=null,modelOverride=null,onDelta=()=>{},onUsage=()=>{},signal,effort}={}){

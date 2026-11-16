@@ -1,7 +1,7 @@
 // Local research state; the public MCP never opens this database or the owner's journal.
 import { spawn } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -28,6 +28,7 @@ export function createResearchJobs({ dbPath, storePath }) {
     CREATE TABLE IF NOT EXISTS research_label_experiments (id TEXT PRIMARY KEY, product TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, dataset TEXT NOT NULL, sha256 TEXT NOT NULL, engine TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS research_maker_experiments (id TEXT PRIMARY KEY, question TEXT NOT NULL, created_at INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, recording BLOB NOT NULL, sha256 TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS research_workspace_snapshots (id TEXT PRIMARY KEY, product TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, dataset TEXT NOT NULL, engine TEXT NOT NULL, source TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS retain_research_workspace_snapshots BEFORE DELETE ON research_workspace_snapshots BEGIN SELECT RAISE(IGNORE); END;
     CREATE TABLE IF NOT EXISTS research_comparisons (id TEXT PRIMARY KEY, product TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS research_comparison_snapshots (comparison_id TEXT PRIMARY KEY, dataset TEXT NOT NULL, sha256 TEXT NOT NULL, engine TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS research_hypotheses (id TEXT PRIMARY KEY, product TEXT NOT NULL, statement TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -244,23 +245,22 @@ export function createResearchJobs({ dbPath, storePath }) {
     return {dataset:JSON.parse(row.dataset),sha256:row.sha256,engine:JSON.parse(row.engine)};
   }
   // A research_workspace call pins the mapped dataset it scored (content-addressed by its source selection and bytes) so a follow-up
-  // scores the same rows instead of re-reading a source that may have moved. The newest WORKSPACE_SNAPSHOTS per
-  // product, by last use, are kept; an older id is refused, never silently re-read from the source.
-  const WORKSPACE_SNAPSHOTS=30;
+  // scores the same rows instead of re-reading a source that may have moved. These are research history, not an LRU
+  // cache. The trigger also ignores prune statements issued by older released clients sharing this database.
   function saveWorkspaceSnapshot({product,dataset,engine,source=null}) {
     const snapshot=JSON.stringify(dataset);
     if(!snapshot||Buffer.byteLength(snapshot)>20000000||!engine?.sha256)throw new Error('Workspace snapshot exceeds its size limit or lacks a mapping fingerprint');
     // The id covers the source selection too: two selections that map to the same rows are two snapshots.
     const selection=JSON.stringify(source??null),id=createHash('sha256').update(selection).update('\n').update(snapshot).digest('hex'),now=Math.floor(Date.now()/1000);
+    const retained=getWorkspaceSnapshot(id);if(retained)return retained;
+    const disk=statfsSync(dirname(dbPath));if(disk.bavail*disk.bsize-Buffer.byteLength(snapshot)<3*1024**3)throw new Error('Not enough free disk space to retain workspace snapshot');
     db.prepare('INSERT INTO research_workspace_snapshots VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET last_used_at=excluded.last_used_at').run(id,product,now,now,snapshot,JSON.stringify(engine),selection);
-    db.prepare('DELETE FROM research_workspace_snapshots WHERE product=? AND id NOT IN (SELECT id FROM research_workspace_snapshots WHERE product=? ORDER BY last_used_at DESC,created_at DESC LIMIT ?)').run(product,product,WORKSPACE_SNAPSHOTS);
     return getWorkspaceSnapshot(id);
   }
   function getWorkspaceSnapshot(id) {
     const row=db.prepare('SELECT id,product,created_at,dataset,engine,source FROM research_workspace_snapshots WHERE id=?').get(id);
     if(!row)return null;
     if(createHash('sha256').update(row.source).update('\n').update(row.dataset).digest('hex')!==row.id)throw new Error('Workspace snapshot fingerprint mismatch');
-    db.prepare('UPDATE research_workspace_snapshots SET last_used_at=? WHERE id=?').run(Math.floor(Date.now()/1000),id);
     return {id:row.id,product:row.product,created_at:row.created_at,dataset:JSON.parse(row.dataset),engine:JSON.parse(row.engine),source:JSON.parse(row.source)};
   }
   function listThresholdExperiments(){return db.prepare('SELECT id,product,question,created_at,sha256 FROM research_threshold_experiments ORDER BY created_at DESC,id LIMIT 50').all();}

@@ -26,7 +26,11 @@ export function turnTokens(calls = []) {
 export function gradeProductRun(kase, events, trace = null) {
   const run = runFromEvents(events), error = events.find(e => e.type === 'error')?.text ?? null;
   const zooms = run.tools.filter(t => t === 'zoom_evidence').length, tokens = trace ? turnTokens(trace.calls ?? []) : null;
-  const base = { id: kase.id, product: kase.product, snapshot_id: kase.snapshot_id, zooms, tokens, code: trace?.code ?? null };
+  const steps = (trace?.calls ?? []).filter(c => c.kind === 'step');
+  const models = [...new Map(steps.filter(c => c.provider && c.model).map(c => [JSON.stringify([c.provider, c.model]), {provider: c.provider, model: c.model}])).values()];
+  const base = { id: kase.id, product: kase.product, snapshot_id: kase.snapshot_id, zooms, tokens, code: trace?.code ?? null,
+    trace_id: trace?.id ?? null, stop_reason: trace?.stop_reason ?? null, policy: trace?.policy ?? null,
+    step_models: models, model_metadata_missing: !steps.length || steps.some(c => !c.provider || !c.model) };
   // No answer and an error: the provider or transport failed, so the run measured nothing about the harness.
   if (!run.answer && error) return { ...base, void: true, pass: false, error };
   const pinned = run.payloads.some(p => p?.snapshot?.id === kase.snapshot_id);
@@ -77,6 +81,24 @@ export function repeatReliability(cases, repeats) {
       pass_k: k && results.length ? every_time / results.length : null,
       unavailable_attempts: results.reduce((n, c) => n + c.attempts.filter(s => ['void', 'missing', 'duplicate'].includes(s)).length, 0), results }];
   }));
+}
+
+/** Observed within-arm controls, not a claim that all external experimental conditions were measured. */
+export function repeatControls(repeats) {
+  const runs = repeats.flat(), reasons = [], models = new Map(), trees = new Set(), policies = new Set();
+  for (const r of runs) {
+    for (const model of r.step_models ?? []) models.set(JSON.stringify(model), model);
+    if (r.code?.tree_sha256) trees.add(r.code.tree_sha256);
+    if (r.policy != null) policies.add(JSON.stringify(r.policy));
+  }
+  if (!runs.length || runs.some(r => r.model_metadata_missing || !r.step_models?.length)) reasons.push('main model identity unverified');
+  if (models.size > 1) reasons.push('main model or provider changed');
+  if (!runs.length || runs.some(r => !r.code?.tree_sha256)) reasons.push('runtime code identity unverified');
+  if (trees.size > 1) reasons.push('runtime code changed within the arm');
+  if (!runs.length || runs.some(r => r.policy == null)) reasons.push('policy versions unverified');
+  if (policies.size > 1) reasons.push('policy versions changed within the arm');
+  return { consistent: reasons.length === 0, reasons, step_models: [...models.values()], code_trees: [...trees], policy_versions: [...policies].map(p => JSON.parse(p)),
+    scope: 'Observed main-step model/provider, runtime code and policy versions. A causal A/B claim also requires a reviewed one-factor change and matching external envelope.' };
 }
 
 /** Validate owner-written cases: a known product, a pinned snapshot id, and expected figures with labels. */

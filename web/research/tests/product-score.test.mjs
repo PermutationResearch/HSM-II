@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gradeProductRun, scorecards, scorecardRanges, repeatReliability, turnTokens, validateProductCases } from '../learning/product-score.mjs';
+import { gradeProductRun, scorecards, scorecardRanges, repeatReliability, repeatControls, turnTokens, validateProductCases } from '../learning/product-score.mjs';
 import { PRODUCT_CASES } from '../eval/product-cases.mjs';
 
 const snap = 'a'.repeat(64), other = 'b'.repeat(64);
@@ -82,4 +82,15 @@ test('empty case sets and zero attempts remain ungraded rather than passing vacu
   assert.equal(repeatReliability([], [[], [], []]).thelma.pass_k, null);
   const card = repeatReliability([kase()], []).thelma;
   assert.deepEqual([card.pass_k, card.every_time, card.any_time], [null, 0, 0]);
+});
+
+test('within-arm control checks record the actual main model, runtime source and policy', () => {
+  const a = {step_models: [{provider: 'fixture', model: 'model-a'}], model_metadata_missing: false, code: {tree_sha256: 'runtime-a'}, policy: {groups: 'policy-a'}};
+  assert.equal(repeatControls([[a], [a], [a]]).consistent, true);
+  const changedModel = {...a, step_models: [{provider: 'fixture', model: 'model-b'}]};
+  assert.deepEqual(repeatControls([[a], [changedModel]]).reasons, ['main model or provider changed']);
+  const changedHarness = {...a, code: {tree_sha256: 'runtime-b'}, policy: {groups: 'policy-b'}};
+  assert.deepEqual(repeatControls([[a], [changedHarness]]).reasons, ['runtime code changed within the arm', 'policy versions changed within the arm']);
+  assert.equal(repeatControls([[{...a, step_models: [], model_metadata_missing: true}]]).consistent, false);
+  assert.equal(repeatControls([]).consistent, false, 'unknown identity is not a fixed-model experiment');
 });

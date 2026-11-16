@@ -58,9 +58,9 @@ export function toAnthropicRequest({ messages, tools }, { model, effort }) {
 export function fromAnthropic(response) {
   if (response.stop_reason === 'refusal') throw new Error(`Claude declined this request${response.stop_details?.category ? ` (${response.stop_details.category})` : ''}`);
   const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('');
-  return { role: 'assistant', content: text, tool_calls: response.content.filter(b => b.type === 'tool_use').map(b => ({ function: { name: b.name, arguments: b.input ?? {} } })) };
+  return { role: 'assistant', content: text, tool_calls: response.content.filter(b => b.type === 'tool_use').map(b => ({ function: { name: b.name, arguments: b.input ?? {} } })), ...(response.stop_reason ? {_stop: response.stop_reason} : {}) };
 }
-const fromChatMessage = m => ({ role: 'assistant', content: m?.content || '', tool_calls: (m?.tool_calls || []).map(c => ({ function: { name: c.function?.name, arguments: parseArgs(c.function?.arguments) } })) });
+const fromChatMessage = (m, stop) => ({ role: 'assistant', content: m?.content || '', tool_calls: (m?.tool_calls || []).map(c => ({ function: { name: c.function?.name, arguments: parseArgs(c.function?.arguments) } })), ...(stop ? {_stop: stop} : {}) });
 
 export function createProviders({ env = process.env, fetchImpl = fetch, loadAnthropic = () => import('@anthropic-ai/sdk') } = {}) {
   let sdk = null, sdkError = null;
@@ -92,7 +92,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(`OpenAI-compatible server returned HTTP ${response.status}: ${String(body.error?.message || '').slice(0, 200)}`);
       if (body.usage) options.onUsage?.({ provider: 'openai', input_tokens: body.usage.prompt_tokens, output_tokens: body.usage.completion_tokens });
-      const reply = fromChatMessage(body.choices?.[0]?.message);
+      const reply = fromChatMessage(body.choices?.[0]?.message, body.choices?.[0]?.finish_reason);
       if (reply.content) options.onDelta?.(reply.content);
       return reply;
     },
@@ -106,7 +106,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(`Ollama returned HTTP ${response.status}: ${String(body.error || '').slice(0, 200)}`);
       options.onUsage?.({ provider: 'ollama', input_tokens: body.prompt_eval_count, output_tokens: body.eval_count });
-      const reply = fromChatMessage(body.message);
+      const reply = fromChatMessage(body.message, body.done_reason);
       if (reply.content) options.onDelta?.(reply.content);
       return reply;
     },
