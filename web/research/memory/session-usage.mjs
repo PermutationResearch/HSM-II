@@ -10,7 +10,7 @@ export function sessionUsage({turns,steps}){
   const records=step.status==='done'?JSON.parse(step.value)?.records:null;
   for(const [index,record] of (records?.length?records:[{ok:null,status:'unknown',kind:step.kind?.replace(/^model:/,'')}]).entries()){
    const id=record.call_id??step.turn_id+':'+step.key+':'+index;
-   if(seen.has(id))continue;seen.add(id);calls.push({...record,kind:record.kind??step.kind?.replace(/^model:/,''),call_id:id,turn_id:step.turn_id});
+   if(seen.has(id))continue;seen.add(id);calls.push({...record,kind:record.kind??step.kind?.replace(/^model:/,''),...(record.kind==null?{kind_inferred:true}:{}),call_id:id,turn_id:step.turn_id});
   }
  }
  const pending=turns.filter(t=>['queued','running'].includes(t.status)||steps.some(s=>s.turn_id===t.id&&s.status==='pending')).map(t=>t.id),settled=turns.length>0&&!pending.length,totals={},known={},missing={};

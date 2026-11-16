@@ -49,3 +49,8 @@ test('settlement is bounded and never presents unfinished costs as a completed t
  clock=0;const timed=await settleSessionCost({}, {ms:300,read:()=>pending,sleep,now:()=>clock});assert.equal(timed,pending);assert.equal(clock,300);
  await assert.rejects(settleSessionCost({}, {ms:-1}),/nonnegative/);
 });
+
+test('legacy inferred roles preserve input totals but cannot certify a repair count',()=>{
+ const usage={available:true,settled:true,calls:[{...call('legacy',19),kind_inferred:true}],totals:{input_tokens:19,cached_input_tokens:0,cache_write_input_tokens:0,output_tokens:2},known_subtotals:{input_tokens:19}};
+ const result=withSessionCost(grade,usage);assert.equal(result.tokens.input,19);assert.equal(result.tokens.repair_calls,null);assert.equal(result.tokens.repair_input,null);assert.equal(result.tokens.calls,null);
+});

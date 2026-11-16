@@ -23,7 +23,7 @@ export async function settleSessionCost(request,{ms=60000,read=readSessionCost,n
 export function withSessionCost(grade,usage){
  const base={...grade,trace_tokens:grade.tokens,session_usage:usage,token_scope:'Parent and every child, recorded retries, reflection and handoff; unfinished or provider-unreported totals stay unknown.'};
  if(!usage?.available)return {...base,tokens:null};
- const calls=usage.calls,repairs=calls.filter(c=>c.kind==='repair'),kindsKnown=calls.every(c=>typeof c.kind==='string'&&c.status!=='unknown'),countKnown=usage.settled&&kindsKnown;
+ const calls=usage.calls,repairs=calls.filter(c=>c.kind==='repair'),kindsKnown=calls.every(c=>typeof c.kind==='string'&&!c.kind_inferred&&c.status!=='unknown'),countKnown=usage.settled&&kindsKnown;
  const repairInput=countKnown&&repairs.every(c=>Number.isFinite(c.input_tokens))?repairs.reduce((n,c)=>n+c.input_tokens,0):null;
  const steps=calls.filter(c=>c.kind==='step'),models=[...new Map(steps.filter(c=>c.provider&&c.model).map(c=>[JSON.stringify([c.provider,c.model]),{provider:c.provider,model:c.model}])).values()];
  return {...base,step_models:models,model_metadata_missing:!steps.length||steps.some(c=>!c.provider||!c.model),tokens:{calls:countKnown?calls.length:null,input:usage.totals.input_tokens,cached:usage.totals.cached_input_tokens,cache_write:usage.totals.cache_write_input_tokens,output:usage.totals.output_tokens,repair_calls:countKnown?repairs.length:null,repair_input:repairInput}};

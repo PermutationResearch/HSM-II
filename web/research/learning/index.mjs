@@ -9,6 +9,7 @@ import { codeVersion } from './code-version.mjs';
 import { createCritic } from './critic.mjs';
 import { createJudgeLog } from './judge-data.mjs';
 import { createEpisodes, entitiesOfCalls, REFLECTION_PROMPT } from './episodes.mjs';
+import {episodeContextMode} from './context-mode.mjs';
 import { createDreaming } from './dream.mjs';
 import { createDeskState } from './desk-state.mjs';
 import { createFeedback } from './feedback.mjs';
@@ -33,8 +34,9 @@ export function createLearning({ home, code = codeVersion(), tools = () => [], r
   const tracesWithFeedback = { list: (...a) => { const fb = feedback.forTraces(); return traces.list(...a).map(t => (fb.has(t.id) ? { ...t, feedback: fb.get(t.id) } : t)); } };
 
   /** What a turn starts from beyond its own conversation: the desk state, and the judged episodes of the assets it names. */
-  async function contextFor({ question, threadId, judge }) {
-    const recall = await episodes.recallFor(question, { judge, threadId }).catch(() => ({ text: null, admitted: [], proposed: 0 }));
+  async function contextFor({ question, threadId, judge, episodeMode = 'automatic' }) {
+    episodeContextMode(episodeMode);
+    const recall = episodeMode === 'lookup' ? {text:null,admitted:[],proposed:0} : await episodes.recallFor(question, { judge, threadId }).catch(() => ({ text: null, admitted: [], proposed: 0 }));
     return { text: [deskState.text(), recall.text].filter(Boolean).join('\n\n') || null, recall };
   }
   /** After a turn: its episodes (with a reflection) and the desk state. Never blocks or fails the turn. */

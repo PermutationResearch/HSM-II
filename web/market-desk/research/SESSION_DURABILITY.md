@@ -43,7 +43,8 @@ stack is restored and no specialized runtime is required.
   inspection/reputation reads. An interrupted call remains unknown rather than becoming an ordinary partial result.
 - The private session-usage endpoint aggregates parent/child calls, recorded retries, reflection and handoff calls.
   Known subtotals are separate from unknown totals. Totals remain unknown while any related turn is unfinished.
-  Provider-unreported usage is never replaced with zero.
+  Provider-unreported usage is never replaced with zero. Pending post-answer model calls keep cost settlement open;
+  explicit step/repair roles are retained. Historical inferred roles do not certify repair counts.
 - Product eval cost reporting reads that same journal, waits a bounded interval for children to settle, and counts
   every attempt, including void failures, in tokens per correct answer. A missing cost prevents a complete cost
   comparison; it never falls back to the parent-only trace. Worker step models join the observed fixed-model check.

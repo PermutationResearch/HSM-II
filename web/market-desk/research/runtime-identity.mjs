@@ -6,9 +6,10 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {codeVersion} from '../../research/learning/code-version.mjs';
 import {turnBudgetMs} from '../../research/latency/turn-budget.mjs';
+import {episodeContextMode} from '../../research/learning/context-mode.mjs';
 
 export function workspaceSettings(env = process.env, nodeVersion = process.versions.node) {
-  return {node_version: nodeVersion, turn_budget_ms: turnBudgetMs(env),
+  return {node_version: nodeVersion, turn_budget_ms: turnBudgetMs(env), episode_context_mode:episodeContextMode(env.RESEARCH_EPISODE_CONTEXT_MODE),
     memory_wait_ms: Number(env.RESEARCH_MEMORY_WAIT_MS) || 25000,
     handoff_fraction: Number(env.RESEARCH_HANDOFF_FRACTION) || 0.6,
     handoff_tokens: Number(env.RESEARCH_HANDOFF_TOKENS) || 150000};

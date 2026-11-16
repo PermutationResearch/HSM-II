@@ -6,10 +6,11 @@ import {tmpdir} from 'node:os';
 import {createSessionJournal} from '../memory/session-journal.mjs';
 import {journalModelCall} from '../memory/journal-model.mjs';
 import {sessionUsage} from '../memory/session-usage.mjs';
+import {createEvidenceStore} from '../core/evidence-store.mjs';
 
 function fixture(t){
  const home=mkdtempSync(join(tmpdir(),'session-cost-journal-'));
- const store=createSessionJournal({home});t.after(()=>{store.close();rmSync(home,{recursive:true,force:true})});
+ const evidence=createEvidenceStore({home}),store=createSessionJournal({home,evidence});t.after(()=>{store.close();evidence.close();rmSync(home,{recursive:true,force:true})});
  const identity={model:'scripted'},turn=store.enqueue({sessionId:'cost',messageId:'one',body:{question:'Research'},identity});
  return {store,turn,journal:store.begin(turn.id,identity)};
 }
@@ -41,6 +42,13 @@ test('a final answer does not settle usage while its recorded reflection is stil
 test('legacy call roles come only from the retained model intent without rewriting history',()=>{
  const row={turn_id:'old',key:'model:step:0',kind:'model:step',status:'done',value:JSON.stringify({records:[{...tokens,kind:null}]})};
  const usage=sessionUsage({turns:[{id:'old',status:'finished'}],steps:[row]});
- assert.equal(usage.calls[0].kind,'step');assert.equal(JSON.parse(row.value).records[0].kind,null);
+ assert.equal(usage.calls[0].kind,'step');assert.equal(usage.calls[0].kind_inferred,true);assert.equal(JSON.parse(row.value).records[0].kind,null);
  assert.equal(usage.totals.input_tokens,19);
+});
+
+test('the real research loop records repair calls separately from ordinary steps',async t=>{
+ const {store,turn,journal}=fixture(t);const {runAgentTurn}=await import('../core/local-research-agent.mjs');let n=0;
+ const call=journalModelCall(async(_,options)=>{options.onUsage(tokens);n++;return n===1?{tool_calls:[{function:{name:'get_backpack_depth',arguments:{}}}]}:n===2?{content:'The price is $1234.'}:{content:'The retained book is available.'}},{journal,record:()=>{},provider:()=> 'scripted'});
+ await runAgentTurn({journal,question:'Read the book',toolMap:false,emit:()=>{},tools:[{name:'get_backpack_depth',description:'Read book',inputSchema:{type:'object',properties:{}},handler:()=>({kind:'backpack_book',best_bid:100,best_ask:101})}],modelCall:call});
+ journal.finish('finished');assert.deepEqual(sessionUsage(store.usageRows(turn.id)).calls.map(c=>c.kind),['step','step','repair']);
 });

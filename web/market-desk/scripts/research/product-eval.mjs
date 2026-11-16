@@ -81,6 +81,7 @@ async function run() {
   validateProductCases(cases);
   if (!cases.length) { console.log('No owner-written product cases yet: run `draft`, review the drafts, and copy accepted ones into web/research/eval/product-cases.mjs.'); process.exitCode = 2; return; }
   const { codeVersion } = await import('../../../research/learning/code-version.mjs'), { criticFingerprint } = await import('../../../research/learning/critic.mjs');
+  const evaluatorCode=codeVersion(),evaluatorCritic=criticFingerprint().sha256;
   const repeats = [];
   for (let r = 1; r <= repeat; r++) {
     const results = [];
@@ -97,7 +98,7 @@ async function run() {
     repeats.push(results);
     console.log(`run ${r}: ${Object.entries(scorecards(results)).map(([p, c]) => `${p} ${c.accuracy ?? 'n/a'} (${c.correct}/${c.runs - c.void}, ${c.void} void)`).join(' · ')}`);
   }
-  const report = { provider, at: new Date().toISOString(), code: codeVersion(), case_set_sha256: createHash('sha256').update(JSON.stringify(cases)).digest('hex'), critic_sha256: criticFingerprint().sha256,
+  const report = { provider, at: new Date().toISOString(), code: evaluatorCode, case_set_sha256: createHash('sha256').update(JSON.stringify(cases)).digest('hex'), critic_sha256: evaluatorCritic,
     repeat, accounting:'research-session-cost/v1', cost_controls:sessionCostControls(repeats), reliability: repeatReliability(cases, repeats), controls: repeatControls(repeats), ranges: scorecardRanges(repeats), scorecards: repeats.map(scorecards), results: repeats };
   const dir = join(home, 'evals'), file = join(dir, `product-${provider}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });

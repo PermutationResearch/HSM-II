@@ -34,10 +34,10 @@ test('host context and adapter edits change identity even when the package is un
 });
 
 test('identity records effective context settings and Node without copying credentials', () => {
-  assert.deepEqual(workspaceSettings({}, 'node-a'), {node_version: 'node-a', turn_budget_ms: 60000, memory_wait_ms: 25000, handoff_fraction: 0.6, handoff_tokens: 150000});
+  assert.deepEqual(workspaceSettings({}, 'node-a'), {node_version: 'node-a', episode_context_mode:'automatic', turn_budget_ms: 60000, memory_wait_ms: 25000, handoff_fraction: 0.6, handoff_tokens: 150000});
   const env = {RESEARCH_TURN_BUDGET_MS: '0', RESEARCH_MEMORY_WAIT_MS: '320', RESEARCH_HANDOFF_FRACTION: '0.4', RESEARCH_HANDOFF_TOKENS: '12000', RESEARCH_SENTINEL_API_KEY: 'private-fixture'};
   const settings = workspaceSettings(env, 'node-b');
-  assert.deepEqual(settings, {node_version: 'node-b', turn_budget_ms: 0, memory_wait_ms: 320, handoff_fraction: 0.4, handoff_tokens: 12000});
+  assert.deepEqual(settings, {node_version: 'node-b', episode_context_mode:'automatic', turn_budget_ms: 0, memory_wait_ms: 320, handoff_fraction: 0.4, handoff_tokens: 12000});
   assert.ok(!JSON.stringify(settings).includes('private-fixture'));
 });
 
@@ -48,4 +48,11 @@ test('the host-supplied identity survives the learning layer and trace reopening
   trace.end({answer: 'The observation is retained.'}); learning.close();
   learning = createLearning({home, code});
   try {assert.deepEqual(learning.traces.get(trace.id).code, code);} finally {learning.close();}
+});
+
+test('episode mode is an explicit identity factor and invalid settings are refused',()=>{
+ const baseline=workspaceSettings({}),lookup=workspaceSettings({RESEARCH_EPISODE_CONTEXT_MODE:'lookup'});
+ assert.deepEqual({...lookup,episode_context_mode:'automatic'},baseline);
+ assert.equal(lookup.episode_context_mode,'lookup');
+ assert.throws(()=>workspaceSettings({RESEARCH_EPISODE_CONTEXT_MODE:'typo'}),/automatic or lookup/);
 });
