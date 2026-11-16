@@ -1,0 +1,78 @@
+// The existing server owns this inbox pump. No worker service or replay runtime.
+import {EventEmitter} from 'node:events';
+import {randomUUID} from 'node:crypto';
+import {ReplayStopped} from '../../research/memory/session-journal.mjs';
+
+class SessionResponse extends EventEmitter {
+  constructor(journal,send){super();this.journal=journal;this.send=send;this.headersSent=false;this.writableEnded=false;this.statusCode=200;this.buffer='';this.failure=null;}
+  setHeader(){}
+  writeHead(code){this.headersSent=true;this.statusCode=code;return this;}
+  write(text){
+    this.buffer+=String(text);
+    let end;while((end=this.buffer.indexOf('\n'))>=0){const line=this.buffer.slice(0,end);this.buffer=this.buffer.slice(end+1);if(!line.trim())continue;
+      const event=JSON.parse(line);if(event.error||event.type==='error')this.failure=String(event.error||event.text||'Research failed');if(event.type==='answer')this.failure=null;
+      if(!['provider_delta','answer_preview','visual_preview','preview_clear'].includes(event.type)&&!(event.type==='ui_spec'&&event.partial)&&!(event.type==='tool_progress'&&event.status==='running'))this.journal.event(event);
+      this.send(event);
+    }return true;
+  }
+  end(text=''){if(text)this.write(text);if(this.buffer.trim()){this.write('\n');}this.writableEnded=true;return this;}
+}
+
+export function createSessionService({store,identity,run,limit=4,onError=()=>{},onIdle=()=>{}}){
+  const active=new Map(),responses=new Map(),cancelled=new Set(),sessions=new Set(),subscribers=new Map();let closed=false,scheduled=false;
+  const send=(id,event)=>{for(const res of subscribers.get(id)??[])if(!res.destroyed&&!res.writableEnded){try{res.write(JSON.stringify(event)+'\n');}catch{/* A closed browser does not cancel its durable turn. */}}};
+  function schedule(){if(closed||scheduled)return;scheduled=true;setImmediate(()=>{scheduled=false;pump();});}
+  function pump(){
+    if(closed)return;
+    for(const row of store.pending()){
+      if(active.size>=limit)break;
+      if(active.has(row.id)||sessions.has(row.session_id))continue;
+      sessions.add(row.session_id);
+      const work=Promise.resolve().then(async()=>{
+        try{
+          const journal=store.begin(row.id,identity()),res=new SessionResponse(journal,event=>send(row.id,event));
+          responses.set(row.id,res);
+          await run(row.body,res,journal);
+          if(!res.writableEnded)throw Error('Session driver returned without ending its response');
+          journal.finish(cancelled.has(row.id)?'cancelled':res.failure||res.statusCode>=400?'failed':'finished',res.failure);
+        }catch(error){
+          const status=error instanceof ReplayStopped?error.status:'failed';
+          store.finish(row.id,status,String(error.message));
+          send(row.id,{type:'error',text:String(error.message).slice(0,300),status});onError(error);
+        }finally{
+          for(const res of subscribers.get(row.id)??[])if(!res.writableEnded)res.end();
+          subscribers.delete(row.id);active.delete(row.id);responses.delete(row.id);cancelled.delete(row.id);sessions.delete(row.session_id);if(!closed)onIdle(row.session_id);schedule();
+        }
+      });active.set(row.id,work);
+    }
+  }
+  function submit(body,res){
+    if(closed)throw Error('Research is stopping');
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.thread_id??''))throw Error('Invalid conversation ID');
+    const messageId=body.message_id??randomUUID();
+    // Transport ids are excluded from the message body so retries compare the exact research request.
+    const {message_id:ignored,...request}=body;
+    const row=store.enqueue({sessionId:body.thread_id,messageId,body:request,identity:identity()});
+    if(res)attach(row.id,body.thread_id,res);schedule();return row.id;
+  }
+  function attach(id,sessionId,res){
+    const row=store.get(id);if(!row||row.session_id!==sessionId)throw Error('Session turn not found');
+    res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8'});
+    res.write(JSON.stringify({type:'session',turn_id:id,message_id:row.message_key,status:row.status})+'\n');
+    for(const {event} of store.events(id))res.write(JSON.stringify(event)+'\n');
+    if(!['queued','running'].includes(row.status)){
+      if(row.status!=='finished')res.write(JSON.stringify({type:'error',text:row.error||row.status,status:row.status})+'\n');
+      res.end();return;
+    }
+    const listeners=subscribers.get(id)??new Set();listeners.add(res);subscribers.set(id,listeners);res.once('close',()=>listeners.delete(res));
+  }
+  function cancel(id,sessionId){
+    const row=store.get(id);if(!row||row.session_id!==sessionId)throw Error('Session turn not found');
+    if(!['queued','running'].includes(row.status))return {status:row.status};
+    cancelled.add(id);const res=responses.get(id);
+    if(res)res.emit('close');else store.finish(id,'cancelled','Stopped by the user');
+    return {status:'cancelled'};
+  }
+  return {submit,attach,cancel,start:schedule,active:()=>active.size,hasSession:id=>sessions.has(id),
+    async close(){closed=true;await Promise.allSettled(active.values());store.close();}};
+}

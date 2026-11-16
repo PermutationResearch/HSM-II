@@ -53,11 +53,14 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
   const sec = () => Math.floor(now() / 1000);
 
   /** Start recording one turn; feed it the turn's events, then end it with the answer or the error. */
-  function begin({ threadId = null, question, provider = null, policy = {} }) {
-    const t = { id: randomUUID(), question: String(question), reads: [], playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [], dropped: [], pendingEvidence: [], stopReason: null, lastFailure: null, budgetSpent: false };
+  function begin({ id = randomUUID(), threadId = null, question, provider = null, policy = {} }) {
+    const t = { id, question: String(question), reads: [], playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [], dropped: [], pendingEvidence: [], stopReason: null, lastFailure: null, budgetSpent: false };
     t.lifecycle = {state: TURN_STATECHART.initial, history: [TURN_STATECHART.initial]};
     t.finalized = null;
-    db.prepare("INSERT INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy, code) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?, ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy), codeJson);
+    db.prepare("INSERT OR IGNORE INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy, code) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?, ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy), codeJson);
+    const saved=db.prepare('SELECT thread_id,question,outcome,lifecycle,finished_at FROM turn_traces WHERE id=?').get(t.id);
+    if(saved.thread_id!==threadId||saved.question!==String(question).slice(0,2000))throw Error('Trace id belongs to another turn');
+    if(saved.finished_at!==null){t.finalized=saved.outcome??'unknown';if(saved.lifecycle)t.lifecycle=JSON.parse(saved.lifecycle);}
     return {
       id: t.id,
       get finalState() { return t.finalized === null ? null : t.lifecycle.state; },
@@ -70,7 +73,7 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
         // A call the host could not name (the agent's own) is named by the phase that closes it: a step's model
         // phase, or the check that ran a repair. One that no phase claims (its step threw) stays unnamed.
         if (e.type === 'evidence_ref' && typeof e.evidence_id === 'string') { t.pendingEvidence.push(e.evidence_id); const read = t.reads.findLast(r => r.tool === e.name && !r.evidence_id); if (read) read.evidence_id = e.evidence_id; return; }
-        if (e.type === 'model_call') { const { type, ...call } = e; if (Number.isFinite(call.budget_ms) && call.budget_spent_ms >= call.budget_ms) t.budgetSpent = true; t.lastFailure = call.ok === false ? (STOP_REASONS.includes(call.stop_reason) ? call.stop_reason : 'error') : null; if (t.pendingEvidence.length) call.evidence_ids = [...new Set(t.pendingEvidence)]; t.pendingEvidence = []; t.calls.push(call); return; }
+        if (e.type === 'model_call') { const { type, ...call } = e; if(call.call_id&&t.calls.some(c=>c.call_id===call.call_id))return; if (Number.isFinite(call.budget_ms) && call.budget_spent_ms >= call.budget_ms) t.budgetSpent = true; t.lastFailure = call.ok === false ? (STOP_REASONS.includes(call.stop_reason) ? call.stop_reason : 'error') : null; if (t.pendingEvidence.length) call.evidence_ids = [...new Set(t.pendingEvidence)]; t.pendingEvidence = []; t.calls.push(call); return; }
         if (e.type === 'phase' && (e.name === 'model' || e.name === 'check')) for (const c of t.calls) if (c.kind == null) Object.assign(c, e.name === 'model' ? { kind: 'step', step: e.step ?? null } : { kind: 'repair' });
         if (e.type === 'phase' && e.name === 'check' && Array.isArray(e.claims?.dropped)) t.dropped.push(...e.claims.dropped.slice(0, 20));
         if (e.type === 'phase' && e.name && Number.isFinite(e.ms)) { t.phases[e.name] = (t.phases[e.name] ?? 0) + e.ms; if (Number.isFinite(e.repair_ms) && e.repair_ms > 0) t.phases.repair = (t.phases.repair ?? 0) + e.repair_ms; }

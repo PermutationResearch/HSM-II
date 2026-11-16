@@ -55,6 +55,7 @@ function outcomeOf(response) {
 export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'async-tasks.sqlite'), db = new DatabaseSync(path);
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
   chmodSync(path, 0o600);
   db.exec(`CREATE TABLE IF NOT EXISTS async_tasks (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT, tool TEXT NOT NULL, args TEXT NOT NULL, key TEXT NOT NULL,
     status TEXT NOT NULL, provenance TEXT NOT NULL, trigger TEXT, thread_id TEXT, after TEXT, superseded_by TEXT, created_at INTEGER NOT NULL, started_at INTEGER,
@@ -199,12 +200,16 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     return { task_id: t.id, question: `Background task ${t.id} (${t.kind === 'agent' ? 'subagent' : t.tool}) ${t.status === 'done' ? 'finished' : t.status}. Tell me what it found.` };
   }
   /** Each finished task of a thread, once: the notes the turn loop injects at its next step boundary. */
-  function deliver(threadId) {
+  function deliver(threadId,{mark=true}={}) {
     if (closed || !threadId) return [];
     const rows = db.prepare("SELECT * FROM async_tasks WHERE thread_id=? AND status IN ('done','failed','lost') AND delivered_at IS NULL ORDER BY finished_at, created_at").all(threadId);
-    for (const r of rows) set(r.id, { delivered_at: now() });
+    if(mark)for (const r of rows) set(r.id, { delivered_at: now() });
     return rows.map(r => `Background task ${r.id} (${r.tool}) ${r.status === 'done' ? `finished: ${String(r.summary ?? 'no payload').slice(0, 240)}${r.evidence_id ? ` (evidence ${r.evidence_id}; check_async_task ${r.id} returns the full result)` : ''}` : r.status === 'failed' ? `failed: ${r.error}` : `was lost: ${r.note}`}`);
   }
+  function acknowledgeNotes(threadId,notes){
+    for(const note of notes){const id=/^Background task (task_[0-9a-f]{12}) /.exec(note)?.[1];const t=id&&row(id);if(t?.thread_id===threadId&&!t.delivered_at)set(id,{delivered_at:now()});}
+  }
+  const ready=()=>db.prepare("SELECT * FROM async_tasks WHERE status IN ('done','failed','lost') AND delivered_at IS NULL AND woken_at IS NULL ORDER BY created_at").all().map(view).filter(t=>t.trigger?.kind==='user_message');
   const get = id => view(row(id));
   const list = ({ status = null, threadId = null, limit: n = 20 } = {}) => db.prepare(`SELECT * FROM async_tasks WHERE (? IS NULL OR status=?) AND (? IS NULL OR thread_id=?) ORDER BY created_at DESC, rowid DESC LIMIT ?`)
     .all(status, status, threadId, threadId, Math.min(Math.max(Number(n) || 20, 1), 100)).map(view);
@@ -262,5 +267,5 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     ];
   }
 
-  return { start, detach, cancel, update, settled, get, list, tools, subscribe, inFlight, deliver, wakeFor, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
+  return { start, detach, cancel, update, settled, get, list, tools, subscribe, inFlight, deliver, acknowledgeNotes, ready, wakeFor, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
 }

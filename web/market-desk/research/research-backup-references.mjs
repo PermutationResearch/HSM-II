@@ -39,6 +39,7 @@ export function checkBackupReferences(home){
    }
    if(expected&&(row.tool!==expected.name||row.args!==JSON.stringify(expected.args)))throw Error('evidence tool or arguments differ');
    if(row.tool==='run_code'&&payload?.kind==='code_run')checkReceipts(payload,where);
+   if(row.tool==='durable_tool_result'&&payload?.name==='run_code'&&payload.result?.result?.structuredContent?.kind==='code_run')checkReceipts(payload.result.result.structuredContent,where);
   }catch(error){problems.push(`${where}: ${id}: ${error.message}`)}
  }
 
@@ -77,6 +78,17 @@ export function checkBackupReferences(home){
      for(const row of db.prepare('SELECT id,evidence_id FROM async_tasks WHERE evidence_id IS NOT NULL').all()){
       tasks++;
       check(row.evidence_id,`async task ${row.id}`);
+     }
+    }
+   }finally{db.close()}
+  }
+  const sessions=join(home,'sessions.sqlite');
+  if(existsSync(sessions)){
+   const db=new DatabaseSync(sessions,{readOnly:true});
+   try{
+    if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_steps'").get()){
+     for(const row of db.prepare('SELECT turn_id,key,evidence_id FROM session_steps WHERE evidence_id IS NOT NULL').all()){
+      tasks++;check(row.evidence_id,`session ${row.turn_id}:${row.key}`);
      }
     }
    }finally{db.close()}

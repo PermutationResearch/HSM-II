@@ -1,7 +1,7 @@
 import {compileStreamRules,matchingStreamRule} from './json-runtime/stream-rules.mjs';
 import {modelToolView,environmentSecrets,redactSecrets} from './json-runtime/model-view.mjs';
 // Local model orchestration. The model can only call the explicitly listed research tools.
-import {handleMcpMessage} from './mcp-rpc.mjs';
+import {executeCalls} from '../latency/execute-calls.mjs';
 import {SHAPE_BUDGET,shapeForModel,seriesHeavy,zoom} from './output-shape.mjs';
 import {uiStateText} from './ui-state.mjs';
 import {renderPacket} from './handoff.mjs';
@@ -84,22 +84,6 @@ function cardEnvelope(name,payload){
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 const lookupKey=call=>`${call?.function?.name}:${JSON.stringify(canonical(call?.function?.arguments??{}))}`;
 // Source reads in a step run together, each yielded as it lands (brief §14).
-async function* executeCalls(calls,allowed,emit,signal,sourceCalls){
- const together=name=>concurrentReads.has(name)||Boolean(sourceCalls?.isSource(name));
- for(let index=0;index<calls.length;){
-  signal?.throwIfAborted();
-  const first=index,batch=[calls[index++]];
-  if(together(batch[0]?.function?.name))while(index<calls.length&&together(calls[index]?.function?.name))batch.push(calls[index++]);
-  const pending=new Map(batch.map((call,i)=>[i,(async()=>{
-   const name=call?.function?.name,originalArgs=call?.function?.arguments||{}, {max_output_bytes:requestedBudget,...args}=originalArgs, progressId=randomUUID(),label=(labels[name]||String(name||'Research tool').replaceAll('_',' '))+(typeof args?.product==='string'&&/^[a-z0-9_]{1,40}$/.test(args.product)?` · ${({trenches:'Trenches',pinechart:'Pinechart',thelma:'THELMA',ironflow_hip4:'Ironflow HIP-4',polymarket:'Polymarket'})[args.product]||args.product.replaceAll('_',' ')}`:'');
-   emit({type:'step',text:labels[name]||`Using ${String(name||'unknown tool').replaceAll('_',' ')}`});emit({type:'tool_progress',id:progressId,label,status:'running',tool:name});
-   const started=performance.now(),run=()=>handleMcpMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}},{tools:allowed,serverInfo:{name:'local-research',version:'1'}});
-   const result=sourceCalls?await sourceCalls.call(name,args,run):await run();
-   return [i,{call,name,args,requestedBudget,progressId,label,result,duration:performance.now()-started,order:first+i}];
-  })()]));
-  while(pending.size){const [i,value]=await Promise.race(pending.values());pending.delete(i);yield value;}
- }
-}
 // hasNumericClaim (numeric-grounding.mjs) treats digits in any script,
 // fractions and spelled-out quantities as claims; HIP-4 stays an identifier.
 const numericSources=new Set(['check_data','top_prediction_markets','list_morpho_markets','get_morpho_market_history','get_hyperliquid_candles','search_kalshi','get_kalshi_book','get_kalshi_history','compare_prediction_venues','inspect_threshold_trial','audit_threshold_search','research_market_pulse','compare_crypto_assets','research_free_crypto','list_ironflow_datasets','research_ironflow_series','research_workspace','research_polymarket_history','research_polymarket_watch','research_pinechart_shadow','research_pinechart_shadow_history','review_workspace_catalog','get_workspace_signal','review_polymarket_rules','review_polymarket_watch','get_research_comparison','run_research_comparison','get_research_label_stats']);
@@ -151,7 +135,8 @@ const NOTES=[
 ["Use research_memory_zoom to inspect the original messages referenced by id+n.","research_memory_zoom"],
 ["Save a comparison only when the user asks to compare or test.","run_research_comparison"]];
 export const TOOL_NOTES=Object.freeze(NOTES.reduce((by,[text,tools])=>{for(const t of tools.split(' '))by[t]=by[t]?`${by[t]} ${text}`:text;return by},{}));
-export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={},question,authorizationQuestion=question,routingQuestion=question,history=[],memoryContext,memoryLog=[],tools,modelCall,emit,onTool=()=>{},onContextManifest=()=>{},signal,toolMap=true,repair=true,evidenceStore=null,shown=null,threadId=null,uiState=null,handoff=null,turnNotes='',images=[],streamRules=[]}) {
+export async function runAgentTurn({journal=null,sourceCalls=null,pendingNotes=null,policy={},question,authorizationQuestion=question,routingQuestion=question,history=[],memoryContext,memoryLog=[],tools,modelCall,emit,onTool=()=>{},onContextManifest=()=>{},signal,toolMap=true,repair=true,evidenceStore=null,shown=null,threadId=null,uiState=null,handoff=null,turnNotes='',images=[],streamRules=[]}) {
+  const id=()=>journal?journal.idFor():randomUUID();
   const compiledStreamRules=compileStreamRules(streamRules);
   const saveRequested=/\b(?:save|freeze|add|keep|track|watch|monitor)\b[\s\S]{0,100}\b(?:signal|rule|lookback|candidate|strategy|catalog(?:ue)?|market|outcome|watch)\b/i.test(authorizationQuestion)||/\b(?:save|freeze|add|keep|track|watch|monitor)\s+(?:this|it|one)\s*[.!?]*$/i.test(authorizationQuestion);
   const lifecycleRequested=/\b(?:retire|restore|reactivate)\b[\s\S]{0,100}\b(?:signal|rule|strategy|candidate)\b/i.test(authorizationQuestion);
@@ -162,7 +147,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
   const evidenceVisuals=new Map(),turnEvidence=new Map(),numericReferences=createNumericReferences(),seenLookups=new Set();
   // Model-written visuals may show only figures a tool returned this turn or the person typed.
   // Numbers inside result labels (titles, questions, outcome names: "4.4%") are names when quoted (2026-11-13).
-  const turnLabels=[],LABEL=/^(title|question|label|name|outcome|groupItemTitle|subtitle|event|market)$/,labels=(v,d=0,k='')=>{if(d>5||turnLabels.length>400)return;if(typeof v==='string'){if(LABEL.test(k)&&v.length<=160)turnLabels.push(v);return}if(v&&typeof v==='object')for(const [kk,x] of Array.isArray(v)?v.slice(0,200).map(x=>[k,x]):Object.entries(v))labels(x,d+1,kk)};
+  const turnLabels=[],LABEL=/^(title|question|label|name|outcome|groupItemTitle|subtitle|event|market)$/,collectLabels=(v,d=0,k='')=>{if(d>5||turnLabels.length>400)return;if(typeof v==='string'){if(LABEL.test(k)&&v.length<=160)turnLabels.push(v);return}if(v&&typeof v==='object')for(const [kk,x] of Array.isArray(v)?v.slice(0,200).map(x=>[k,x]):Object.entries(v))collectLabels(x,d+1,kk)};
   const measured=createMeasuredValues();measured.addText(question);guardVisualTools(allowed,measured,{evidence:evidenceStore,refs:numericReferences});
   // Zoom falls back to the card view the model saw.
   const z=allowed.findIndex(t=>t.name==='zoom_evidence'),zh=allowed[z]?.handler;if(zh&&evidenceStore)allowed[z]={...allowed[z],handler:async a=>{try{return await zh(a)}catch(e){const s=evidenceStore.get(a.evidence_id);try{return {kind:'evidence_zoom',evidence_id:a.evidence_id,tool:s.tool,args:s.args,...zoom(cardEnvelope(s.tool,s.payload),a)}}catch{throw e}}}};
@@ -248,7 +233,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
     if(toolMap)for(const c of workCalls){const g=allowedNames.includes(c?.function?.name)?groupOf(c.function.name):null;if(g&&!loaded.has(g)){loaded.add(g);emit({type:'route',path:'implicit',groups:[g],why:`called ${c.function.name} before loading its group`})}}
     if(loaderCalls.length&&!workCalls.length&&loadSteps<2){loadSteps+=1;turn-=1;continue}
     const toolMessages=[];if(workCalls.length)ranTools=true;
-    for await(const {name,args,requestedBudget,progressId,label,result,duration,order} of executeCalls(workCalls,allowed,emit,signal,sourceCalls)){
+    for await(const {name,args,requestedBudget,progressId,label,result,duration,order} of executeCalls(workCalls,allowed,emit,signal,sourceCalls,{labels,concurrentReads,journal})){
       signal?.throwIfAborted();
       if(name!=='research_tool_latency')emit({type:'tool_timing',data:{name,duration_ms:duration}});
       let payload=result.error?{error:result.error.message}:result.result?.isError?{error:result.result.content?.[0]?.text||'Tool failed'}:result.result?.structuredContent;
@@ -267,21 +252,21 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       else if(payload?.kind==='polymarket')emit({type:'market',name,data:{...payload,query:args?.query}});
       else if(payload?.kind==='asset_comparison')emit({type:'asset_comparison',data:payload});
       else if(payload?.kind==='backpack_book')emit({type:'book',name,data:payload});
-      else if(name==='review_polymarket_rules'&&validateVisual(polymarketRuleVisual(payload))){const visual=polymarketRuleVisual(payload),patches=[],snapshots=[...visualSpecStream(visual,p=>patches.push(p))],streamId=randomUUID();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,partial:i<snapshots.length-1,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}const signals=payload.signals.filter(row=>typeof row.id==='string'&&row.id&&typeof row.name==='string').slice(0,50).map(({id,name})=>({id,name}));if(signals.length)emit({type:'evidence',name:'polymarket_rule_actions',data:{signals}});}
-      else if(makerVisual){const patches=[],snapshots=[...visualSpecStream(makerVisual,p=>patches.push(p))],streamId=randomUUID();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,partial:i<snapshots.length-1,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}}
-      else if(auditVisual){const patches=[],snapshots=[...visualSpecStream(auditVisual,p=>patches.push(p))],streamId=randomUUID();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,partial:i<snapshots.length-1,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}}
+      else if(name==='review_polymarket_rules'&&validateVisual(polymarketRuleVisual(payload))){const visual=polymarketRuleVisual(payload),patches=[],snapshots=[...visualSpecStream(visual,p=>patches.push(p))],streamId=id();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,partial:i<snapshots.length-1,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}const signals=payload.signals.filter(row=>typeof row.id==='string'&&row.id&&typeof row.name==='string').slice(0,50).map(({id,name})=>({id,name}));if(signals.length)emit({type:'evidence',name:'polymarket_rule_actions',data:{signals}});}
+      else if(makerVisual){const patches=[],snapshots=[...visualSpecStream(makerVisual,p=>patches.push(p))],streamId=id();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,partial:i<snapshots.length-1,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}}
+      else if(auditVisual){const patches=[],snapshots=[...visualSpecStream(auditVisual,p=>patches.push(p))],streamId=id();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,partial:i<snapshots.length-1,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}}
       else if(name==='get_macro_board')emit({type:'macro',data:payload});
-      else if(name==='visualize_data'||name==='present_evidence_visual'){const patches=[],snapshots=[...visualSpecStream(payload,p=>patches.push(p))],streamId=randomUUID();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,partial:i<snapshots.length-1,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}}
+      else if(name==='visualize_data'||name==='present_evidence_visual'){const patches=[],snapshots=[...visualSpecStream(payload,p=>patches.push(p))],streamId=id();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,partial:i<snapshots.length-1,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}}
       else if(name==='html_render')emit({type:'html_render',data:payload});
       else if(name==='create_pdf_report')emit({type:'pdf_report',data:payload});
       else if(name==='workspace_monitor_status')emit({type:'monitor',data:payload.products||[]});
       else if((name==='get_research_comparison'||name==='run_research_comparison')&&payload?.result?.alternatives){
-        try{const patches=[],snapshots=[...comparisonSpecStream(payload,p=>patches.push(p))],streamId=randomUUID();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}}
+        try{const patches=[],snapshots=[...comparisonSpecStream(payload,p=>patches.push(p))],streamId=id();for(const [i,spec] of snapshots.entries()){emit({type:'ui_spec',stream_id:streamId,spec,patch:patches[i]});await new Promise(resolve=>setImmediate(resolve));}}
         catch{emit({type:'evidence',name,data:payload});}
       }
       else emit({type:'evidence',name,data:payload});
       const hints=['replay_pinechart_maker','save_pinechart_maker_experiment','get_pinechart_maker_experiment','compare_pinechart_maker_experiments'].includes(name)?(makerVisual?{already_displayed:'Pinechart modeled maker scenarios',note:'The table is already visible. Simulated fills are not observed executions.'}:{available:[],note:'Replay visual unavailable; inspect the original evidence.'}):auditVisual?{...presentationHints(name,payload),already_displayed:'Threshold search coverage'}:presentationHints(name,payload)||(name==='review_polymarket_rules'&&validateVisual(polymarketRuleVisual(payload))?{already_displayed:'Polymarket forward rule monitor',note:'Current state is unavailable when inputs or source health are not current; midpoint changes are not fills or P&L.'}:null);
-      if(hints?.available?.length){const visuals=hints.available.map(item=>validateVisual(item?.visual)),evidenceId=randomUUID();if(visuals.some(Boolean)){evidenceVisuals.set(evidenceId,visuals);hints.evidence_id=evidenceId;}}
+      if(hints?.available?.length){const visuals=hints.available.map(item=>validateVisual(item?.visual)),evidenceId=id();if(visuals.some(Boolean)){evidenceVisuals.set(evidenceId,visuals);hints.evidence_id=evidenceId;}}
       const card=cardEnvelope(name,payload);
       // What the reader sees, from the renderer catalog (2026-11-11).
       const facts=shown&&payload&&!payload.error?shown(name,payload):null;
@@ -339,7 +324,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
       }
       const rawEvidence=JSON.stringify(payload??{error:'Tool returned no result'});
       if(!handle&&rawEvidence.length>24000){
-        const evidenceId=randomUUID();turnEvidence.set(evidenceId,rawEvidence);
+        const evidenceId=id();turnEvidence.set(evidenceId,rawEvidence);
         let envelope;try{envelope=JSON.parse(content)}catch{envelope=null}
         if(content.length>22000||!envelope||typeof envelope!=='object'||Array.isArray(envelope)){
           const brief=value=>typeof value==='string'?value.slice(0,200):typeof value==='number'&&Number.isFinite(value)?value:null;
@@ -349,7 +334,7 @@ export async function runAgentTurn({sourceCalls=null,pendingNotes=null,policy={}
         content=JSON.stringify(envelope);
       }
       if(!payload?.error&&!GROUNDED_VISUAL_TOOLS.includes(name))measured.add(payload);
-      if(!payload?.error&&numericSources.has(name)){labels(payload);const references=numericReferences.add(name,payload?.kind==='research_run'?{figures:payload.figures,polymarket:payload.polymarket}:card||payload);if(references.length){let envelope;try{envelope=JSON.parse(content)}catch{}if(envelope&&typeof envelope==='object'&&!Array.isArray(envelope)){envelope.numeric_references=name==='volatility_explorer'?references.slice(0,12):references;const extended=JSON.stringify(envelope);if(extended.length<=24000)content=extended;}}}
+      if(!payload?.error&&numericSources.has(name)){collectLabels(payload);const references=numericReferences.add(name,payload?.kind==='research_run'?{figures:payload.figures,polymarket:payload.polymarket}:card||payload);if(references.length){let envelope;try{envelope=JSON.parse(content)}catch{}if(envelope&&typeof envelope==='object'&&!Array.isArray(envelope)){envelope.numeric_references=name==='volatility_explorer'?references.slice(0,12):references;const extended=JSON.stringify(envelope);if(extended.length<=24000)content=extended;}}}
       const budget=Number.isInteger(requestedBudget)?Math.max(512,Math.min(24000,requestedBudget)):(handle?SHAPE_BUDGET:24000);
       content=modelToolView({payload,content,tool:name,evidenceId:handle,budget,compact:process.env.RESEARCH_COMPACT_TABLE!=='0',secrets:environmentSecrets()});
       toolMessages[order]={role:'tool',tool_name:name,content};
