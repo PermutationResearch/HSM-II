@@ -31,10 +31,12 @@ export function createSessionJournal({home,evidence,resolveProposal=null,now=Dat
   if(!db.prepare('PRAGMA table_info(session_steps)').all().some(c=>c.name==='elapsed_ms'))db.exec('ALTER TABLE session_steps ADD COLUMN elapsed_ms REAL');
   for(const column of ['parent_turn_id TEXT REFERENCES session_turns(id)','task_id TEXT'])if(!db.prepare('PRAGMA table_info(session_turns)').all().some(c=>c.name===column.split(' ')[0]))db.exec(`ALTER TABLE session_turns ADD COLUMN ${column}`);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS child_task_unique ON session_turns(task_id) WHERE parent_turn_id IS NOT NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS session_events_by_turn ON session_log(turn_id,kind,i)');
   function transaction(fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}}
   function append(session,turn,kind,body){
     const result=db.prepare('INSERT INTO session_log(session_id,turn_id,kind,body,at) VALUES(?,?,?,?,?)').run(session,turn,kind,json(body),now());
     db.prepare('UPDATE sessions SET last_log=? WHERE id=?').run(Number(result.lastInsertRowid),session);
+    return Number(result.lastInsertRowid);
   }
   function enqueue({sessionId,messageId,body,identity,product='research',parentId=null,taskId=null}){
     if(typeof sessionId!=='string'||!sessionId||typeof messageId!=='string'||!messageId||messageId.length>200)throw Error('Session and message ids are required');
@@ -55,6 +57,12 @@ export function createSessionJournal({home,evidence,resolveProposal=null,now=Dat
   };
   function writeback(id){const row=db.prepare('SELECT body FROM session_writebacks WHERE id=? OR turn_id=?').get(id,id);return row?assertWriteback(JSON.parse(row.body)):null;}
   function saveWriteback(receipt,turnId=null){assertWriteback(receipt);db.prepare('INSERT OR IGNORE INTO session_writebacks(id,turn_id,session_ref,body,created_at) VALUES(?,?,?,?,?)').run(receipt.id,turnId,receipt.session.id,json(receipt),receipt.created_at);}
+  const events=id=>db.prepare("SELECT i,body FROM session_log WHERE turn_id=? AND kind='event' ORDER BY i").all(id).map(r=>({i:r.i,event:JSON.parse(r.body)}));
+  function recordEvent(id,event,seen=new Map(events(id).map(r=>[hash(r.event),r.i]))){
+    const key=hash(event);if(seen.has(key))return {i:seen.get(key),event};
+    const row=get(id);if(!row)throw Error('Session turn not found');
+    const i=transaction(()=>append(row.session_id,id,'event',event));seen.set(key,i);onWrite('event',event.type);return {i,event};
+  }
   function finish(id,status,error=null){
     if(!TERMINAL.has(status))throw Error('Invalid terminal status');
     const receipt=transaction(()=>{const row=get(id);if(!row)return null;if(TERMINAL.has(row.status))return writeback(id);
@@ -81,7 +89,7 @@ export function createSessionJournal({home,evidence,resolveProposal=null,now=Dat
     let elapsed=0,anchor=monotonic();
     const clock=()=>elapsed+Math.max(0,monotonic()-anchor);
     const restoreClock=saved=>{elapsed=Math.max(clock(),saved.elapsed_ms??0);anchor=monotonic();};
-    const counters=new Map(),scope=new AsyncLocalStorage();
+    const counters=new Map(),scope=new AsyncLocalStorage(),seenEvents=new Map(events(id).map(r=>[hash(r.event),r.i]));
     const next=kind=>{const qualified=scope.getStore()?scope.getStore()+'/'+kind:kind,n=counters.get(qualified)??0;counters.set(qualified,n+1);return `${qualified}:${n}`;};
     const step=key=>db.prepare('SELECT * FROM session_steps WHERE turn_id=? AND key=?').get(id,key);
     function intent(key,kind,input){
@@ -134,12 +142,14 @@ export function createSessionJournal({home,evidence,resolveProposal=null,now=Dat
       },
       modelRecords:()=>db.prepare("SELECT value FROM session_steps WHERE turn_id=? AND kind LIKE 'model:%' AND status='done' ORDER BY rank").all(id).flatMap(r=>JSON.parse(r.value).records??[]),
       idFor:()=>value(next('id'),randomUUID),
-      event:event=>{transaction(()=>append(row.session_id,id,'event',event));onWrite('event',event.type);},
+      event:event=>recordEvent(id,event,seenEvents),
       finish:(status,error)=>finish(id,status,error),
       memory(memory){let index=0;return new Proxy(memory,{get(target,name){if(name!=='append'){const v=Reflect.get(target,name);return typeof v==='function'?v.bind(target):v;}return items=>items.flatMap(item=>{const key=`session:${id}:${index++}`,existing=target.db.prepare('SELECT i FROM keys WHERE key=?').get(key);if(existing)return [existing.i];return target.append([{...item,key}]);});}});},
     };
   }
-  return {enqueue,get,begin,finish,writeback,
+  return {enqueue,get,begin,finish,writeback,recordEvent,
+    forMessage:(sessionId,messageId)=>get(hash([sessionId,messageId])),
+    state:(id,sessionId)=>{const r=db.prepare('SELECT t.session_id,t.status,t.error,i.message_key,w.id writeback_id FROM session_turns t JOIN inbox i ON i.id=t.inbox_id LEFT JOIN session_writebacks w ON w.turn_id=t.id WHERE t.id=? AND t.session_id=?').get(id,sessionId);return r?{turn_id:id,message_id:r.message_key,status:r.status,writeback_id:r.writeback_id,...(r.error?{error:r.error.slice(0,300)}:{})}:null;},
     recordEngineeringWriteback:({session,status='checkpointed',stopReason='checkpointed',referenceIds=[],proposals=[],noOutputReason=null})=>{if(session.kind==='research_turn')throw Error('Research receipts are committed only with session finalization');if(!referenceIds.length&&!proposals.length&&!noOutputReason?.detail?.trim())throw Error('Engineering write-back needs an output or an explicit reason');const receipt=createWriteback({session,status,stopReason,referenceIds,proposals,noOutputReason,evidence,resolveProposal,createdAt:Math.floor(now()/1000)});transaction(()=>saveWriteback(receipt));return receipt;},
     children:parentId=>db.prepare('SELECT id FROM session_turns WHERE parent_turn_id IS NOT NULL AND (? IS NULL OR parent_turn_id=?) ORDER BY rowid').all(parentId??null,parentId??null).map(r=>get(r.id)),
     childForTask:taskId=>{const row=db.prepare('SELECT id FROM session_turns WHERE task_id=? AND parent_turn_id IS NOT NULL').get(taskId);return row?get(row.id):null;},
@@ -147,7 +157,7 @@ export function createSessionJournal({home,evidence,resolveProposal=null,now=Dat
     usageRows:id=>{const turns=db.prepare('WITH RECURSIVE related(id) AS (SELECT id FROM session_turns WHERE id=? UNION ALL SELECT t.id FROM session_turns t JOIN related r ON t.parent_turn_id=r.id) SELECT t.id,t.status,t.parent_turn_id,t.task_id FROM session_turns t JOIN related r ON r.id=t.id').all(id);return {turns,steps:turns.flatMap(t=>db.prepare("SELECT turn_id,key,status,value FROM session_steps WHERE turn_id=? AND kind LIKE 'model:%' ORDER BY rank").all(t.id))};},
     latest:sessionId=>{const r=db.prepare('SELECT id FROM session_turns WHERE session_id=? ORDER BY rowid DESC LIMIT 1').get(sessionId);return r?get(r.id):null;},
     pending:()=>db.prepare("SELECT id FROM session_turns WHERE status IN ('queued','running') ORDER BY rowid").all().map(r=>get(r.id)),
-    events:id=>db.prepare("SELECT i,body FROM session_log WHERE turn_id=? AND kind='event' ORDER BY i").all(id).map(r=>({i:r.i,event:JSON.parse(r.body)})),
+    events,
     references:()=>db.prepare('SELECT turn_id,key,evidence_id FROM session_steps WHERE evidence_id IS NOT NULL').all(),
     close:()=>db.close()};
 }

@@ -20,7 +20,18 @@ test('closing a browser does not cancel an accepted session; reconnect and retry
  const id=service.submit(body,client);await until(()=>calls===1);client.emit('close');release();await until(()=>store.get(id).status==='finished');
  const reopened=new Response();assert.equal(service.submit(body,reopened),id);assert.equal(calls,1);assert.equal(reopened.writableEnded,true);
  const receipt=assertWriteback(store.writeback(id));assert.equal(receipt.no_output_reason.code,'conversation_only');
- assert.deepEqual(reopened.events.filter(e=>e.type!=='session'),[{type:'answer',text:'Saved'},completionEnvelope(receipt)]);
+ const saved=reopened.events.filter(e=>e.type!=='session');assert.ok(saved.every(e=>Number.isSafeInteger(e.event_cursor)));assert.ok(saved[1].event_cursor>saved[0].event_cursor);
+ assert.deepEqual(saved.map(({event_cursor,...e})=>e),[{type:'answer',text:'Saved'},completionEnvelope(receipt)]);
+ const afterAnswer=new Response();service.attach(id,THREAD,afterAnswer,saved[0].event_cursor);assert.deepEqual(afterAnswer.events.filter(e=>e.type!=='session'),[saved[1]]);
+ assert.throws(()=>service.attach(id,THREAD,new Response(),-1),/cursor/);
+});
+
+test('replayed events retain their original cursor and a failed reattach puts completion last',async t=>{
+ const {store,service}=setup(t,async(body,res,journal)=>{const event={type:'answer',text:'Retained'};const a=journal.event(event),b=journal.event(event);assert.equal(a.i,b.i);res.write(JSON.stringify(event)+'\n');throw Error('Fixture failure after answer');});
+ const id=service.submit({thread_id:THREAD,message_id:'failed-once',question:'Research'});await until(()=>store.get(id).status==='failed');
+ const reopened=new Response();service.attach(id,THREAD,reopened);
+ assert.deepEqual(reopened.events.map(e=>e.type),['session','answer','error','done']);assert.equal(store.events(id).filter(r=>r.event.type==='answer').length,1);
+ const state=store.state(id,THREAD);assert.equal(state.status,'failed');assert.equal(state.writeback_id,store.writeback(id).id);assert.equal(store.state(id,'other'),null);assert.equal(store.forMessage(THREAD,'failed-once').id,id);
 });
 
 test('a server-owned inbox runs without a browser, serializes each session, and ends cancelled work explicitly',async t=>{
@@ -35,4 +46,10 @@ test('a new service drains persisted inbox rows after restart without a browser'
  const row=store.enqueue({sessionId:THREAD,messageId:'pending',body:{thread_id:THREAD,question:'Saved request'},identity:identity()});store.close();store=createSessionJournal({home,evidence});
  let calls=0;const service=createSessionService({store,identity,run:async(body,res)=>{assert.equal(body.question,'Saved request');calls++;res.end(JSON.stringify({type:'done'})+'\n');}});
  try{service.start();await until(()=>store.get(row.id).status==='finished');assert.equal(calls,1);}finally{await service.close();evidence.close();rmSync(home,{recursive:true,force:true});}
+});
+
+test('cancelling an accepted queued message completes its stream without starting the driver',async t=>{
+ let calls=0;const {store,service}=setup(t,async()=>{calls++;throw Error('The cancelled message must not execute')});const client=new Response();
+ const id=service.submit({thread_id:THREAD,message_id:'cancel-before-pump',question:'Queued'},client);service.cancel(id,THREAD);
+ await until(()=>store.get(id).status==='cancelled');assert.equal(calls,0);assert.equal(client.writableEnded,true);assert.equal(client.events.at(-1).type,'done');assert.equal(client.events.at(-1).status,'cancelled');assert.equal(client.events.at(-1).writeback_id,store.writeback(id).id);
 });

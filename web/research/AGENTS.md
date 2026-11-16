@@ -49,6 +49,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   after outputs exist. No agent write-back operation adopts decisions or writes the critic. Checks:
   `node --test web/research/tests/writeback.test.mjs web/research/tests/writeback-artifacts.test.mjs` and
   `node --test web/market-desk/tests/research-crash-drill.test.mjs`.
+- **Connection recovery reuses the inbox.** The browser attaches with the accepted turn id and event cursor;
+  a lost acceptance header retries the original request bytes and message key. Reopening an unfinished chat uses
+  its keyed SQLite session metadata. Transport retries never mint another message or retry an ambiguous source.
+  Cancellation targets the saved turn or original message key and stops client backoff immediately. Checks:
+  `node web/market-desk/tests/research-reconnect-browser.test.mjs` and
+  `node web/market-desk/tests/research-restart-browser.test.mjs`.
 - **Client renderers are self-contained.** A renderer in `ui/chat-workspace.js` is a function from its payload to an
   element, registered in `RENDERERS`. It uses only the shared helpers (`el`, `card`, `registeredVisual`, `sourceLogo`,
   formatting), with no new page globals or assumptions about the host page.

@@ -21,7 +21,7 @@ export const sessionWritebackSchema={
 };
 export const answerEnvelopeSchema={
  $schema:'https://json-schema.org/draft/2020-12/schema',$id:'research:answer-envelope:v1',
- ...object({schema:{const:'research-answer-envelope/v1'},type:{const:'done'},turn_id:hash,status:{enum:FINAL_STATUSES},stop_reason:{enum:STOP_REASONS},writeback_id:{type:'string',pattern:'^wb_[0-9a-f]{64}$'}})
+ ...object({schema:{const:'research-answer-envelope/v1'},type:{const:'done'},turn_id:hash,status:{enum:FINAL_STATUSES},stop_reason:{enum:STOP_REASONS},writeback_id:{type:'string',pattern:'^wb_[0-9a-f]{64}$'},event_cursor:{type:'integer',minimum:1}},['schema','type','turn_id','status','stop_reason','writeback_id'])
 };
 
 // Validate only the vocabulary used above. Unknown schema keywords are never supplied by a model.

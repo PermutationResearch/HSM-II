@@ -20,6 +20,12 @@ stack is restored and no specialized runtime is required.
   context are checkpointed. Rehydration does not ask a model to summarize the unfinished turn.
 - Chat projection uses durable message keys, so controller replay does not append duplicate questions or results.
 - Browser disconnects leave accepted work running. Explicit cancellation still aborts the turn.
+- The page reconnects to an accepted turn with its last event cursor. If the acceptance header was lost, it retries
+  the exact original request and message key. Reopening an unfinished conversation attaches to its saved turn,
+  including in a clean browser with no local history. Repeated byte-identical rendered events keep their cursor;
+  the source-call log still records each actual call. Completed replies retain their write-back pointer in the page.
+  Transport retries back off and stop after eight failures without progress; cancellation stops that retry loop
+  immediately and targets the accepted turn, or its original message key when the header was lost.
 - Gathering uses checkpointed active time and budget decisions. Completed source/model time carries over on replay,
   downtime is excluded, and an already-spent gathering budget stays spent. The configured limit is unchanged.
 - Completed tasks can enqueue one report-back message while the browser is closed. Failure/lost notices are
@@ -45,6 +51,12 @@ source-dispatch, source-return, evidence, chat-result, answer and final commits.
 one original question, final status and restored evidence. The closed-chat task test goes through the real server.
 These are harness checks with a fixed scripted model, not product answer-quality scores.
 
+Browser checks: `node web/market-desk/tests/research-reconnect-browser.test.mjs` covers dropped streams, lost
+acceptance headers, reopening with no local history and cancellation. `node web/market-desk/tests/research-restart-browser.test.mjs`
+kills the actual temporary server at retained-result and ambiguous-source boundaries, restarts the same URL and
+checks the browser's final receipt and exact source-call count. `research-session-projection.test.mjs` checks that
+saved metadata follows durable keys rather than question text, and that an unknown turn cannot appear finished.
+
 ## Remaining boundaries
 
 - A task without a child-session record still uses explicit lost recovery. Persisting child definitions before
@@ -52,8 +64,8 @@ These are harness checks with a fixed scripted model, not product answer-quality
 - A provider-routing change that changes replayed request bytes blocks the turn; it is not silently reinterpreted.
 - Memory compression is still the existing independent background mechanism; this journal checkpoints the
   resulting turn context rather than migrating that subsystem.
-- The stream can be reattached through the private session-stream endpoint. Automatic browser reattachment
-  after a server restart remains to be wired into the page.
+- Automatic reconnection reuses the same private URL. A moved service needs operator attention; the page does not
+  invent a new request or reconstruct a missing attachment after reload.
 - This source slice has not been activated in the running app. The Mac's free space is below the existing 3 GiB
   research storage reserve. That guard remains enabled.
 
