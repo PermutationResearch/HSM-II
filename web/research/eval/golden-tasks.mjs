@@ -27,7 +27,8 @@ export function runFromEvents(events) {
 const FIGURE = /[-−]?\$?\d[\d,]*(?:\.\d+)?\s?(?:%|bps|bn|[kmb](?![a-z]))?/gi;
 /** The figures an answer states, with the precision each was written at; years and small counts are not figures. */
 export function figuresIn(text) {
-  return [...String(text ?? '').matchAll(FIGURE)].map(m => m[0].trim()).map(raw => {
+  const clean=String(text ?? '').replace(/\bev_[a-f0-9]{16}\b/gi,' ').replace(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(?:0?[1-9]|[12]\d|3[01])\b(?![.,]\d|\s*%)(?:,?\s+(?:19|20)\d{2})?/gi,' ');
+  return [...clean.matchAll(FIGURE)].map(m => m[0].trim()).map(raw => {
     const neg = /^[-−]/.test(raw), body = raw.replace(/^[-−]/, '').replace(/[$,\s]/g, ''), suffix = (/(%|bps|bn|[kmb])$/i.exec(body)?.[1] ?? '').toLowerCase(), num = Number(body.replace(/(%|bps|bn|[kmb])$/i, ''));
     const decimals = (/\.(\d+)/.exec(body.replace(/(%|bps|bn|[kmb])$/i, ''))?.[1].length) ?? 0, scale = { k: 1e3, m: 1e6, b: 1e9, bn: 1e9 }[suffix] ?? 1;
     return { raw, value: (neg ? -1 : 1) * num * scale, decimals, suffix, scale };
