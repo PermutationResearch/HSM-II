@@ -19,7 +19,7 @@ export function chatFiles(home){
 
 export function checkBackupReferences(home){
  const problems=[],cache=new Map();
- let evidence,packed=0,contexts=0,tasks=0,nested=0;
+ let evidence,packed=0,contexts=0,tasks=0,nested=0,children=0;
  if(existsSync(join(home,'evidence.sqlite')))evidence=new DatabaseSync(join(home,'evidence.sqlite'),{readOnly:true});
  const hasEvidence=evidence?.prepare("SELECT 1 FROM sqlite_master WHERE name='evidence'").get();
  const hasSpills=evidence?.prepare("SELECT 1 FROM sqlite_master WHERE name='evidence_spills'").get();
@@ -90,9 +90,21 @@ export function checkBackupReferences(home){
      for(const row of db.prepare('SELECT turn_id,key,evidence_id FROM session_steps WHERE evidence_id IS NOT NULL').all()){
       tasks++;check(row.evidence_id,`session ${row.turn_id}:${row.key}`);
      }
+     for(const row of db.prepare("SELECT turn_id,value FROM session_steps WHERE key='child-result' AND status='done'").all()){
+      try{const result=JSON.parse(row.value);if(result.schema!=='research-child-result/v1'||!Array.isArray(result.receipts))throw Error('invalid child receipt');
+       for(const receipt of result.receipts){children++;check(receipt.evidence_id,'child '+row.turn_id,{name:receipt.tool,args:receipt.args});}
+      }catch(error){problems.push('child '+row.turn_id+': '+error.message);}
+     }
+    }
+    if(db.prepare('PRAGMA table_info(session_turns)').all().some(c=>c.name==='parent_turn_id')){
+     const path=join(home,'async-tasks.sqlite'),registry=existsSync(path)?new DatabaseSync(path,{readOnly:true}):null;
+     try{for(const row of db.prepare('SELECT t.id,t.task_id,p.session_id FROM session_turns t JOIN session_turns p ON p.id=t.parent_turn_id').all()){
+      const task=registry?.prepare('SELECT kind,thread_id FROM async_tasks WHERE id=?').get(row.task_id);
+      if(!task||task.kind!=='agent'||task.thread_id!==row.session_id)problems.push('child '+row.id+': missing or mismatched task '+row.task_id);
+     }}finally{registry?.close();}
     }
    }finally{db.close()}
   }
  }finally{evidence?.close()}
- return {packed_tool_references:packed,workbench_references:contexts,task_references:tasks,nested_references:nested,unique_evidence_checked:cache.size,problems};
+ return {packed_tool_references:packed,workbench_references:contexts,task_references:tasks,child_references:children,nested_references:nested,unique_evidence_checked:cache.size,problems};
 }

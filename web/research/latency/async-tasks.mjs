@@ -125,7 +125,7 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
 
   /** Start a task (queued under the budget). run(signal) returns a JSON-RPC response or a payload. Identical open task: returned instead. */
   function start({ kind = 'tool', tool, args = {}, run, name = null, provenance, trigger = null, threadId = null, evidence = null, after = null }) {
-    const same = after ? null : db.prepare(`SELECT * FROM async_tasks WHERE key=? AND ${OPEN} ORDER BY created_at LIMIT 1`).get(keyOf(tool, args));
+    const same = after ? null : db.prepare(`SELECT * FROM async_tasks WHERE key=? AND thread_id IS ? AND ${OPEN} ORDER BY created_at LIMIT 1`).get(keyOf(tool, args),threadId);
     if (same) return { ...view(same), deduplicated: true };
     const id = insert({ kind, name, tool, args, status: 'queued', provenance, trigger, threadId, after });
     live.set(id, { run, evidence });
@@ -166,6 +166,12 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
   }
 
   const settled = id => live.get(id)?.settled ?? Promise.resolve(view(row(id)));
+  function restoreAgent({id,promise,evidence,controller}){
+    const t=row(id);if(!t||t.kind!=='agent'||!['lost','running','queued'].includes(t.status)||live.has(id))throw Error('Task is not a recoverable child agent');
+    set(id,{status:'running',note:'Resuming from the retained child-session journal'});
+    const settled=Promise.resolve(promise).then(outcomeOf,e=>({error:String(e?.message??e).slice(0,600)})).then(o=>land(id,o));
+    live.set(id,{controller,settled,evidence});return settled;
+  }
   /** A running task's one-line progress; listeners hear it at most every PROGRESS_MS (the last text always lands). */
   function progress(id, text) {
     if (closed || row(id)?.status !== 'running') return;
@@ -267,5 +273,5 @@ export function createAsyncTasks({ home, now = () => Date.now(), limit = LIMIT }
     ];
   }
 
-  return { start, detach, cancel, update, settled, get, list, tools, subscribe, inFlight, deliver, acknowledgeNotes, ready, wakeFor, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
+  return { start, detach, cancel, update, settled, restoreAgent, get, list, tools, subscribe, inFlight, deliver, acknowledgeNotes, ready, wakeFor, progress, eventStream, close: () => { closed = true; for (const p of progressOf.values()) clearTimeout(p.timer); for (const e of live.values()) e.controller?.abort(); live.clear(); db.close(); } };
 }

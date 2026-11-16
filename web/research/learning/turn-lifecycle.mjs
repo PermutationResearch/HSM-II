@@ -28,6 +28,7 @@ export function finalTurnEvent(reason, {error, answer}) {
   if (reason === 'cancelled') return 'CANCEL';
   if (reason === 'interrupted') return 'INTERRUPT';
   if (reason === 'blocked') return 'BLOCK';
+  if (reason === 'unknown') return 'UNKNOWN';
   if (error || ['truncated', 'invalid_response', 'error'].includes(reason)) return 'FAIL';
   return answer ? 'FINISH' : 'UNKNOWN';
 }

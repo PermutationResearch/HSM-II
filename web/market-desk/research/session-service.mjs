@@ -27,6 +27,13 @@ export function createSessionService({store,identity,run,limit=4,onError=()=>{},
     for(const row of store.pending()){
       if(active.size>=limit)break;
       if(active.has(row.id)||sessions.has(row.session_id))continue;
+      launch(row);
+    }
+  }
+  function launch(row){
+      if(active.has(row.id))return active.get(row.id);
+      if(!['queued','running'].includes(row.status))return Promise.resolve(row);
+      if(sessions.has(row.session_id))return Promise.reject(Error('Session already has a running turn'));
       sessions.add(row.session_id);
       const work=Promise.resolve().then(async()=>{
         try{
@@ -38,16 +45,16 @@ export function createSessionService({store,identity,run,limit=4,onError=()=>{},
         }catch(error){
           const status=error instanceof ReplayStopped?error.status:'failed';
           store.finish(row.id,status,String(error.message));
-          send(row.id,{type:'error',text:String(error.message).slice(0,300),status});onError(error);
+          send(row.id,{type:'error',text:String(error.message).slice(0,300),status});onError(error,row);
         }finally{
           for(const res of subscribers.get(row.id)??[])if(!res.writableEnded)res.end();
           subscribers.delete(row.id);active.delete(row.id);responses.delete(row.id);cancelled.delete(row.id);sessions.delete(row.session_id);if(!closed)onIdle(row.session_id);schedule();
         }
-      });active.set(row.id,work);
-    }
+      }).then(()=>store.get(row.id));active.set(row.id,work);return work;
   }
   function submit(body,res){
     if(closed)throw Error('Research is stopping');
+    if(body.session_type!==undefined||body.parent_turn_id!==undefined)throw Error('Child sessions are created only by the task registry');
     if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.thread_id??''))throw Error('Invalid conversation ID');
     const messageId=body.message_id??randomUUID();
     // Transport ids are excluded from the message body so retries compare the exact research request.
@@ -73,6 +80,6 @@ export function createSessionService({store,identity,run,limit=4,onError=()=>{},
     if(res)res.emit('close');else store.finish(id,'cancelled','Stopped by the user');
     return {status:'cancelled'};
   }
-  return {submit,attach,cancel,start:schedule,active:()=>active.size,hasSession:id=>sessions.has(id),
+  return {submit,attach,cancel,execute:id=>{const row=store.get(id);if(!row)throw Error('Session turn not found');return launch(row);},start:schedule,active:()=>active.size,hasSession:id=>sessions.has(id),
     async close(){closed=true;await Promise.allSettled(active.values());store.close();}};
 }

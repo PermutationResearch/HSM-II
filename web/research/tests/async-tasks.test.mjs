@@ -28,6 +28,13 @@ function taskTools(tasks, ctx, reads = ['get_funding', 'get_book']) {
   return { pending, calls, tool: name => list.find(x => x.name === name).handler };
 }
 
+test('identical tasks deduplicate within their own conversation without sharing another chat result',async t=>{
+ const tasks=registry(t),wait=later(),options={tool:'get_funding',args:{symbol:'ETH'},run:()=>wait.promise,provenance:{class:'orchestrator'}};
+ const first=tasks.start({...options,threadId:'chat-a'}),same=tasks.start({...options,threadId:'chat-a'}),other=tasks.start({...options,threadId:'chat-b'});
+ assert.equal(first.id,same.id);assert.equal(same.deduplicated,true);assert.notEqual(first.id,other.id);
+ wait.resolve({kind:'funding',rate:0.01});await Promise.all([tasks.settled(first.id),tasks.settled(other.id)]);
+});
+
 test('a read past its deadline becomes a running task with the turn\'s provenance and trigger; its result is an evidence handle', async t => {
   const dir = home(t), ctx = turn(), calls = createSourceCalls({ home: dir, tools: ['search_polymarket'], deadlineMs: 30, maxDeadlineMs: 300 }).forTurn(ctx);
   t.after(() => calls.close());

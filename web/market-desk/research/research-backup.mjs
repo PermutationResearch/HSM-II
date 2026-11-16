@@ -58,10 +58,12 @@ function integrityOk(path) {
 
 /** The SQLite stores and datasets of a desk home, as [relative path, kind]. */
 export function researchFiles(home) {
-  const files = readdirSync(home).filter(name=>name.endsWith('.sqlite')&&name!=='evidence.sqlite').sort().map(name=>[name,'sqlite']);
+  const files = readdirSync(home).filter(name=>name.endsWith('.sqlite')&&!['evidence.sqlite','async-tasks.sqlite'].includes(name)).sort().map(name=>[name,'sqlite']);
   files.push(...chatFiles(home).map(path=>[path,'sqlite']));
   for(const path of ['research-chats/thread-meta.json','desk-state.json','research-storage-policy.json','research-artifact-archives.json','research-storage-alerts.json'])if(existsSync(join(home,path)))files.push([path,'json']);
   for (const name of readdirSync(home).filter(n => DATASETS.test(n)).sort()) files.push([name, 'json']);
+  // Child sessions refer to tasks, which in turn refer to evidence. Copy receipts after their dependants.
+  if(existsSync(join(home,'async-tasks.sqlite')))files.push(['async-tasks.sqlite','sqlite']);
   // A tool commits evidence before writing a reference in a dependent store. Snapshot evidence last so a live
   // commit during this backup cannot put a newer chat/task reference ahead of its copied evidence.
   if(existsSync(join(home,'evidence.sqlite')))files.push(['evidence.sqlite','sqlite']);

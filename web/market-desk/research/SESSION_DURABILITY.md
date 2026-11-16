@@ -23,7 +23,14 @@ stack is restored and no specialized runtime is required.
 - Completed tasks can enqueue one report-back message while the browser is closed. Failure/lost notices are
   deterministic and never ask the model to repeat the source call. Tasks started by report-back turns cannot
   recursively wake the chat.
+- A running child has its own inbox turn, parent/task identity, pinned policy and tool-definition hashes. Startup
+  rebinds its task to the child journal. Completed calls replay; unknown calls stop; cancellation is preserved.
+  The child returns a typed answer with retained evidence handles, and its current tool permissions are checked.
+- A child cannot spawn another child. Task deduplication stays within the originating chat.
+- The private session-usage endpoint aggregates parent/child calls, recorded retries, reflection and handoff calls.
+  Known subtotals are separate from unknown totals. Provider-unreported usage is never replaced with zero.
 - Backups include the journal automatically and verify its tool-result references and nested code-run receipts.
+  They also check child receipts and task ownership, copying task/evidence stores after their dependants.
   Historical chat files and evidence are preserved.
 
 ## Verification
@@ -35,8 +42,8 @@ These are harness checks with a fixed scripted model, not product answer-quality
 
 ## Remaining boundaries
 
-- Child-agent controllers still use the task registry's explicit lost recovery. They do not yet have independent
-  resumable sessions or an aggregate parent/child token receipt. They retain the existing one-level spawn limit.
+- A task without a child-session record still uses explicit lost recovery. Persisting child definitions before
+  they wait in the task queue remains to be added; running children with a journal already recover.
 - Model comparisons retain their existing path and are not resumable sessions.
 - A provider-routing change that changes replayed request bytes blocks the turn; it is not silently reinterpreted.
 - Memory compression is still the existing independent background mechanism; this journal checkpoints the

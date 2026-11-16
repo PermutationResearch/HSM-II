@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
 
 const json=value=>JSON.stringify(value??null);
 const hash=value=>createHash('sha256').update(json(value)).digest('hex');
@@ -25,20 +26,22 @@ export function createSessionJournal({home,evidence,now=Date.now,monotonic=()=>p
     CREATE TRIGGER IF NOT EXISTS session_log_no_delete BEFORE DELETE ON session_log BEGIN SELECT RAISE(ABORT,'session log is append only'); END;`);
   for(const table of ['sessions','inbox','session_turns','session_steps'])db.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_no_delete BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT,'research session history cannot be deleted'); END;`);
   if(!db.prepare('PRAGMA table_info(session_steps)').all().some(c=>c.name==='elapsed_ms'))db.exec('ALTER TABLE session_steps ADD COLUMN elapsed_ms REAL');
+  for(const column of ['parent_turn_id TEXT REFERENCES session_turns(id)','task_id TEXT'])if(!db.prepare('PRAGMA table_info(session_turns)').all().some(c=>c.name===column.split(' ')[0]))db.exec(`ALTER TABLE session_turns ADD COLUMN ${column}`);
   function transaction(fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}}
   function append(session,turn,kind,body){
     const result=db.prepare('INSERT INTO session_log(session_id,turn_id,kind,body,at) VALUES(?,?,?,?,?)').run(session,turn,kind,json(body),now());
     db.prepare('UPDATE sessions SET last_log=? WHERE id=?').run(Number(result.lastInsertRowid),session);
   }
-  function enqueue({sessionId,messageId,body,identity,product='research'}){
+  function enqueue({sessionId,messageId,body,identity,product='research',parentId=null,taskId=null}){
     if(typeof sessionId!=='string'||!sessionId||typeof messageId!=='string'||!messageId||messageId.length>200)throw Error('Session and message ids are required');
     const id=hash([sessionId,messageId]);
     transaction(()=>{
+      if(parentId){const parent=get(parentId);if(!parent||parent.parent_turn_id)throw Error('Child sessions are limited to one level');if(!taskId)throw Error('A child session needs its task id');}
       db.prepare("INSERT OR IGNORE INTO sessions(id,product,status) VALUES(?,?,'idle')").run(sessionId,product);
       const previous=db.prepare('SELECT body FROM inbox WHERE id=?').get(id);
-      if(previous){if(previous.body!==json(body))throw Error('Message id reused with a different body');return;}
+      if(previous){if(previous.body!==json(body))throw Error('Message id reused with a different body');const saved=get(id);if(saved.parent_turn_id!==parentId||saved.task_id!==taskId)throw Error('Message id belongs to another parent or task');return;}
       db.prepare('INSERT INTO inbox(id,session_id,message_key,body,received_at) VALUES(?,?,?,?,?)').run(id,sessionId,messageId,json(body),now());
-      db.prepare("INSERT INTO session_turns(id,inbox_id,session_id,identity,status) VALUES(?,?,?,?,'queued')").run(id,id,sessionId,json(identity));
+      db.prepare("INSERT INTO session_turns(id,inbox_id,session_id,identity,status,parent_turn_id,task_id) VALUES(?,?,?,?,'queued',?,?)").run(id,id,sessionId,json(identity),parentId,taskId);
       append(sessionId,id,'received',{message_id:messageId});
     });onWrite('received',id);return get(id);
   }
@@ -63,8 +66,8 @@ export function createSessionJournal({home,evidence,now=Date.now,monotonic=()=>p
     let elapsed=0,anchor=monotonic();
     const clock=()=>elapsed+Math.max(0,monotonic()-anchor);
     const restoreClock=saved=>{elapsed=Math.max(clock(),saved.elapsed_ms??0);anchor=monotonic();};
-    const counters=new Map();
-    const next=kind=>{const n=counters.get(kind)??0;counters.set(kind,n+1);return `${kind}:${n}`;};
+    const counters=new Map(),scope=new AsyncLocalStorage();
+    const next=kind=>{const qualified=scope.getStore()?scope.getStore()+'/'+kind:kind,n=counters.get(qualified)??0;counters.set(qualified,n+1);return `${qualified}:${n}`;};
     const step=key=>db.prepare('SELECT * FROM session_steps WHERE turn_id=? AND key=?').get(id,key);
     function intent(key,kind,input){
       const encoded=json(input),old=step(key);
@@ -89,7 +92,7 @@ export function createSessionJournal({home,evidence,now=Date.now,monotonic=()=>p
     }
     async function call(kind,input,run,{key=next(kind),tool=false,prepared=false}={}){
       const old=prepared?null:intent(key,kind,input);if(old)return read(old);
-      try{return complete(key,await run(),{tool});}catch(error){
+      try{return complete(key,await scope.run(key,run),{tool});}catch(error){
         if(error instanceof ReplayStopped)throw error;
         // Even a thrown source call may have completed an outside action. Never retry it automatically.
         transaction(()=>{db.prepare("UPDATE session_steps SET status='error',error=? WHERE turn_id=? AND key=? AND status='pending'").run(String(error.message),id,key);append(row.session_id,id,'error',{key,error:String(error.message)});});
@@ -122,6 +125,9 @@ export function createSessionJournal({home,evidence,now=Date.now,monotonic=()=>p
     };
   }
   return {enqueue,get,begin,finish,
+    children:parentId=>db.prepare('SELECT id FROM session_turns WHERE parent_turn_id IS NOT NULL AND (? IS NULL OR parent_turn_id=?) ORDER BY rowid').all(parentId??null,parentId??null).map(r=>get(r.id)),
+    result:(id,key)=>{const r=db.prepare("SELECT value,evidence_id FROM session_steps WHERE turn_id=? AND key=? AND status='done'").get(id,key);return r?(r.evidence_id?evidence.get(r.evidence_id).payload:JSON.parse(r.value)):null;},
+    usageRows:id=>{const turns=db.prepare('WITH RECURSIVE related(id) AS (SELECT id FROM session_turns WHERE id=? UNION ALL SELECT t.id FROM session_turns t JOIN related r ON t.parent_turn_id=r.id) SELECT t.id,t.status,t.parent_turn_id,t.task_id FROM session_turns t JOIN related r ON r.id=t.id').all(id);return {turns,steps:turns.flatMap(t=>db.prepare("SELECT turn_id,key,status,value FROM session_steps WHERE turn_id=? AND kind LIKE 'model:%' ORDER BY rank").all(t.id))};},
     latest:sessionId=>{const r=db.prepare('SELECT id FROM session_turns WHERE session_id=? ORDER BY rowid DESC LIMIT 1').get(sessionId);return r?get(r.id):null;},
     pending:()=>db.prepare("SELECT id FROM session_turns WHERE status IN ('queued','running') ORDER BY rowid").all().map(r=>get(r.id)),
     events:id=>db.prepare("SELECT i,body FROM session_log WHERE turn_id=? AND kind='event' ORDER BY i").all(id).map(r=>({i:r.i,event:JSON.parse(r.body)})),

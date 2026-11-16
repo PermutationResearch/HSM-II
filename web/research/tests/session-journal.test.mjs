@@ -45,6 +45,25 @@ test('changed runtime or policy blocks a wake and consumes its inbox with an exp
   assert.equal(store.get(row.id).status,'blocked');assert.equal(store.pending().length,0);
 });
 
+test('child ownership is stable and a child cannot create another child session',t=>{
+  const f=fixture(t),store=createSessionJournal(f);t.after(()=>store.close());const root=store.enqueue(message),other=store.enqueue({...message,messageId:'other'});
+  const child={sessionId:'session:task_a',messageId:'child',body:{brief:'Read retained data'},identity,parentId:root.id,taskId:'task_a'};
+  const row=store.enqueue(child);assert.equal(row.parent_turn_id,root.id);
+  assert.throws(()=>store.enqueue({...child,parentId:other.id}),/another parent/);
+  assert.throws(()=>store.enqueue({...child,sessionId:'grandchild',parentId:row.id,taskId:'task_b'}),/one level/);
+});
+
+test('skipping a replayed outer checkpoint cannot reuse its nested model-call counter',async t=>{
+  const f=fixture(t),store=createSessionJournal(f);t.after(()=>store.close());const row=store.enqueue(message);let calls=0;
+  let journal=store.begin(row.id,identity);
+  const context=()=>journal.call('context',{},()=>journal.call('model:recall',{candidate:'A'},()=>{calls++;return 'admitted A';}));
+  assert.equal(await context(),'admitted A');
+  journal=store.begin(row.id,identity);assert.equal(await context(),'admitted A');
+  const next=()=>journal.call('read',{},()=>journal.call('model:recall',{candidate:'B'},()=>{calls++;return 'admitted B';}));
+  assert.equal(await next(),'admitted B');assert.equal(calls,2);
+  journal=store.begin(row.id,identity);assert.equal(await context(),'admitted A');assert.equal(await next(),'admitted B');assert.equal(calls,2);
+});
+
 test('parallel results replay in recorded completion order, by evidence handle',async t=>{
   const f=fixture(t),store=createSessionJournal(f);t.after(()=>store.close());const row=store.enqueue(message);
   const run=async item=>{await new Promise(r=>setTimeout(r,item===1?20:1));return {item,value:item*5};};

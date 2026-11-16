@@ -10,7 +10,19 @@ DatabaseSync.prototype.prepare=function(sql){const db=this,statement=prepare.cal
   if(/INSERT INTO session_steps/.test(sql)&&args[2]==='tool')phase='tool_intent';
   if(/UPDATE session_steps/.test(sql)){if(args[1])phase='tool_result';else if(args[0]&&JSON.parse(args[0])?.records)phase='model_result';}
   if(/INSERT INTO session_log/.test(sql)&&['received','final'].includes(args[2]))phase=args[2]==='received'?'inbox':'final';
+  if(/INSERT INTO session_steps|UPDATE session_steps/.test(sql)){
+   const turn=/INSERT INTO/.test(sql)?args[0]:args.at(-2);
+   const child=prepare.call(db,'SELECT parent_turn_id FROM session_turns WHERE id=?').get(turn)?.parent_turn_id;
+   if(child){
+    if(/INSERT INTO/.test(sql)&&String(args[2]).startsWith('model:'))phase='child_model_intent';
+    else if(phase==='tool_intent')phase='child_tool_intent';
+    else if(phase==='tool_result')phase='child_tool_result';
+    else if(phase==='model_result')phase='child_model_result';
+    else if(args.at(-1)==='child-result')phase='child_result';
+   }
+  }
   if(phase){pending.set(db,phase);checkpoint(phase+'_before_commit')}return result};
+ if(/^UPDATE async_tasks SET status=\?/.test(sql))statement.run=function(...args){const result=run.apply(this,args);if(args[0]==='done'&&prepare.call(db,'SELECT kind FROM async_tasks WHERE id=?').get(args.at(-1))?.kind==='agent')checkpoint('child_task_result_committed');return result};
  if(/INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+(?:messages|evidence)\s*\(/i.test(sql))statement.run=function(...args){const result=run.apply(this,args);let phase;
   if(/INTO\s+evidence\s*\(/i.test(sql))phase='evidence';else phase={user:'question',tool:'chat_tool',talk:'answer'}[args[1]];
   if(phase){pending.set(db,phase);checkpoint(phase+'_before_commit')}return result};return statement};
