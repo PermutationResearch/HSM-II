@@ -52,6 +52,41 @@ test('recall by asset: the judge admits what bears on the question; the same con
   assert.equal((await ep.recallFor('What about DOGE?', { judge })).text, null);
 });
 
+test('model-requested asset memory uses the request-bound judge and excludes the current conversation', async t => {
+  const learning = createLearning({home: temp(t), now: () => T0 * 1000});
+  t.after(() => learning.close());
+  for (const [threadId, question] of [['old', 'BTC funding'], ['current', 'BTC basis']]) {
+    await learning.episodes.record({threadId, question, calls: [{name: 'get_funding', args: {symbol: 'BTC'}}], outcome: 'answered', handles: [`ev_${threadId === 'old' ? 'a' : 'b'}${'0'.repeat(15)}`]});
+  }
+  let seen;
+  const bound = learning.tools({question: 'Which earlier BTC finding matters?', threadId: 'current', judge: async (question, candidates) => {
+    seen = {question, candidates}; return {admitted: [], why: 'not relevant'};
+  }}).find(t => t.name === 'asset_memory');
+  const denied = await bound.handler({entity: 'BTC'});
+  assert.deepEqual(denied.episodes, [], 'a rejecting judge cannot be bypassed by calling the memory tool');
+  assert.equal(seen.question, 'Which earlier BTC finding matters?');
+  assert.equal(seen.candidates.length, 1, 'the current conversation is already available through its own history');
+  const admitted = await learning.tools({question: 'Recall BTC funding.', threadId: 'current', judge: async (_q, candidates) => ({admitted: candidates, why: 'relevant funding'})})
+    .find(t => t.name === 'asset_memory').handler({entity: 'BTC'});
+  assert.equal(admitted.episodes.length, 1);
+  assert.equal(admitted.episodes[0].thread_id, 'old');
+  assert.deepEqual(admitted.episodes[0].handles, ['ev_a000000000000000']);
+  assert.equal(learning.episodes.forEntity('BTC').length, 2, 'filtering context never deletes history');
+});
+
+test('unbound or failing asset-memory judges release no stored episodes', async t => {
+  const ep = createEpisodes({home: temp(t), now: () => T0 * 1000});
+  t.after(() => ep.close());
+  await ep.record({threadId: 'old', question: 'BTC funding', calls: [{name: 'get_funding', args: {symbol: 'BTC'}}], outcome: 'answered', handles: ['ev_a000000000000000']});
+  const unbound = await ep.tools()[0].handler({entity: 'BTC'});
+  assert.deepEqual(unbound.episodes, []);
+  assert.equal(unbound.gate.status, 'unbound');
+  const failed = await ep.tools({question: 'BTC funding?', judge: async () => {throw Error('fixture unavailable');}})[0].handler({entity: 'BTC'});
+  assert.deepEqual(failed.episodes, []);
+  assert.equal(failed.gate.status, 'failed');
+  assert.equal(ep.forEntity('BTC').length, 1);
+});
+
 test('the desk state stores only what would vanish: derived entries with evidence status; counts are read live; runs are links; bounded', t => {
   let clock = T0 * 1000;
   const home = temp(t), counts = { active_watches: 2, unseen_alerts: 1, open_ideas: 3, flow_crossings_1h: 7 };

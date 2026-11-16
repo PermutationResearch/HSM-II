@@ -78,7 +78,7 @@ export function createLearning({ home, code = codeVersion(), tools = () => [], r
       inputSchema: { type: 'object', properties: {}, additionalProperties: false }, handler: () => ({ kind: 'job', job: jobs.start('dream', 'Dreaming pass', async ({ signal }) => dreaming.dream({ signal })), note: 'dream_log shows it when done.' }) },
     { name: 'dream_log', description: 'Show recent dreaming passes (what was corrected, derived, demoted, improved or revised) and the desk state\'s confirmed and unconfirmed entries with their evidence.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true }, handler: () => ({ kind: 'dream_log', passes: dreaming.log().slice(-5), entries: deskState.entries(), archived: deskState.archive().length }) });
-  const all = () => [...policy.tools(), ...own, ...episodes.tools()];
+  const all = (context = {}) => [...policy.tools(), ...own, ...episodes.tools(context)];
   const OWN = new Set(all().map(t => t.name));
   return { policy, traces, critic, judgeLog, loop, judgeModelCall, episodes, deskState, feedback, reports, dreaming, startDreaming, memoryGuidance, contextFor, afterTurn, tools: all, close: () => { clearInterval(dreamTimer); policy.close(); traces.close(); judgeLog.close(); episodes.close(); feedback.close(); reports.close(); } };
 }

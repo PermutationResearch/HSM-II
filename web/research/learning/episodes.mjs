@@ -83,23 +83,35 @@ export function createEpisodes({ home, now = () => Date.now(), prompt = () => RE
   const entitiesInQuestion = question => { const k = known(); return [...new Set(String(question).toUpperCase().match(/\b[A-Z][A-Z0-9]{1,9}\b/g) ?? [])].map(entityOf).filter(e => e && k.has(e)).slice(0, 3); };
   const forEntity = (entity, limit = 5) => db.prepare('SELECT * FROM episodes WHERE entity=? ORDER BY at DESC LIMIT ?').all(entity, limit).map(parse);
 
+  async function judged(candidates, question, judge) {
+    if (!candidates.length) return {admitted: [], why: 'no candidate episodes', status: 'empty'};
+    if (typeof judge !== 'function' || typeof question !== 'string' || !question.trim()) return {admitted: [], why: 'Memory lookup requires a request-bound question and recall judge', status: 'unbound'};
+    try {
+      const v = await judge(question, candidates.map(e => ({question: `${e.entity}: ${e.happened}`, tool: e.tools.join('+') || 'none', args: {episode: e.id}, ran_at: new Date(e.at * 1000).toISOString()})));
+      return {admitted: v.admitted.map(c => candidates.find(e => e.id === c.args.episode)).filter(Boolean), why: v.why, status: 'checked'};
+    } catch (e) { return {admitted: [], why: `judge failed (${String(e.message).slice(0, 80)}): none admitted`, status: 'failed'}; }
+  }
+
   /** Episodes for the assets the question names, admitted by the judge, as a compact context block with handles intact. */
   async function recallFor(question, { judge = null, perEntity = 5, threadId = null } = {}) {
     const candidates = entitiesInQuestion(question).flatMap(e => forEntity(e, perEntity)).filter(e => e.thread_id !== threadId);
     if (!candidates.length) return { text: null, admitted: [], proposed: 0 };
-    let admitted = candidates, why = 'no judge';
-    if (judge) {
-      try { const v = await judge(question, candidates.map(e => ({ question: `${e.entity}: ${e.happened}`, tool: e.tools.join('+') || 'none', args: { episode: e.id }, ran_at: new Date(e.at * 1000).toISOString() }))); admitted = v.admitted.map(c => candidates.find(e => e.id === c.args.episode)).filter(Boolean); why = v.why; }
-      catch (e) { admitted = []; why = `judge failed (${String(e.message).slice(0, 80)}): none admitted`; }
-    }
+    const {admitted, why} = await judged(candidates, question, judge);
     if (!admitted.length) return { text: null, admitted: [], proposed: candidates.length, why };
     const lines = admitted.map(e => `- ${e.entity} ${new Date(e.at * 1000).toISOString().slice(0, 10)}: ${e.happened}${e.why ? ` Why: ${e.why}` : ''}${e.next ? ` Next: ${e.next}` : ''}${e.handles.length ? ` Evidence: ${e.handles.join(', ')}` : ''} (${e.outcome})`);
     return { text: `Asset memory from earlier conversations (admitted by the recall judge; zoom_evidence any handle for its figures):\n${lines.join('\n')}`, admitted: admitted.map(e => e.id), proposed: candidates.length, why };
   }
 
-  const tools = () => [{ name: 'asset_memory', description: 'Show what earlier conversations found about one asset: each episode\'s question, tools, outcome, the evidence handles its figures rest on, and its reflection (what happened, why, what to try next).',
+  const tools = ({question, threadId = null, judge = null} = {}) => [{ name: 'asset_memory', description: 'Show what earlier conversations found about one asset: each episode\'s question, tools, outcome, the evidence handles its figures rest on, and its reflection (what happened, why, what to try next).',
     inputSchema: { type: 'object', properties: { entity: { type: 'string', maxLength: 20 }, limit: { type: 'integer', minimum: 1, maximum: 20 } }, required: ['entity'], additionalProperties: false }, annotations: { readOnlyHint: true },
-    handler: ({ entity, limit = 8 }) => { const e = entityOf(entity); if (!e) throw new Error('entity must be an asset symbol like BTC or NVDA'); return { kind: 'asset_memory', entity: e, episodes: forEntity(e, limit), note: 'Episodes are curated state from finished turns; figures live behind the evidence handles.' }; } }];
+    handler: async ({ entity, limit = 8 }) => {
+      const e = entityOf(entity); if (!e) throw new Error('entity must be an asset symbol like BTC or NVDA');
+      const candidates = forEntity(e, limit).filter(row => row.thread_id !== threadId), result = await judged(candidates, question, judge);
+      return {kind: 'asset_memory', entity: e, episodes: result.admitted,
+        ...(['unbound', 'failed'].includes(result.status) ? {error: result.why} : {}),
+        gate: {status: result.status, proposed: candidates.length, admitted: result.admitted.length, why: result.why},
+        note: 'Episodes are curated state from finished turns; figures live behind the evidence handles.'};
+    } }];
   /** The latest episodes, newest first. */
   const recent = (limit = 50) => db.prepare('SELECT * FROM episodes ORDER BY at DESC LIMIT ?').all(limit).map(parse);
   /** Correct an episode against the record (its outcome, its handles), keeping what was changed and why. */
