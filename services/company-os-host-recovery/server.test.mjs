@@ -128,10 +128,10 @@ test("a healthy local workspace is not restarted", async () => {
   assert.equal(calls.length, 0);
 });
 
-test("protected health probes use the existing API bearer without publishing it or restarting a healthy app", async () => {
-  const requests = [], bearer = "existing-private-api-bearer";
+test("protected health probes use the existing operator secret without publishing it or restarting a healthy app", async () => {
+  const requests = [], bearer = "existing-private-operator-secret";
   const controller = createHostRecoveryController({
-    apiBearer: bearer,
+    operatorSecret: bearer,
     serveRepair: false,
     fetchImpl: async (url, options) => {
       requests.push({url, authorization: options.headers?.authorization});
