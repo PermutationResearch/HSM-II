@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createWriteback,assertWriteback} from './writeback.mjs';
+import {sessionUsageRows} from './session-usage.mjs';
 
 const json=value=>JSON.stringify(value??null);
 const hash=value=>createHash('sha256').update(json(value)).digest('hex');
@@ -154,7 +155,7 @@ export function createSessionJournal({home,evidence,resolveProposal=null,now=Dat
     children:parentId=>db.prepare('SELECT id FROM session_turns WHERE parent_turn_id IS NOT NULL AND (? IS NULL OR parent_turn_id=?) ORDER BY rowid').all(parentId??null,parentId??null).map(r=>get(r.id)),
     childForTask:taskId=>{const row=db.prepare('SELECT id FROM session_turns WHERE task_id=? AND parent_turn_id IS NOT NULL').get(taskId);return row?get(row.id):null;},
     result:(id,key)=>{const r=db.prepare("SELECT value,evidence_id FROM session_steps WHERE turn_id=? AND key=? AND status='done'").get(id,key);return r?(r.evidence_id?evidence.get(r.evidence_id).payload:JSON.parse(r.value)):null;},
-    usageRows:id=>{const turns=db.prepare('WITH RECURSIVE related(id) AS (SELECT id FROM session_turns WHERE id=? UNION ALL SELECT t.id FROM session_turns t JOIN related r ON t.parent_turn_id=r.id) SELECT t.id,t.status,t.parent_turn_id,t.task_id FROM session_turns t JOIN related r ON r.id=t.id').all(id);return {turns,steps:turns.flatMap(t=>db.prepare("SELECT turn_id,key,status,value FROM session_steps WHERE turn_id=? AND kind LIKE 'model:%' ORDER BY rank").all(t.id))};},
+    usageRows:id=>sessionUsageRows(db,id),
     latest:sessionId=>{const r=db.prepare('SELECT id FROM session_turns WHERE session_id=? ORDER BY rowid DESC LIMIT 1').get(sessionId);return r?get(r.id):null;},
     pending:()=>db.prepare("SELECT id FROM session_turns WHERE status IN ('queued','running') ORDER BY rowid").all().map(r=>get(r.id)),
     events,

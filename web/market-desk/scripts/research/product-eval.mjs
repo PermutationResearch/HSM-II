@@ -5,9 +5,9 @@
 //       Pins one snapshot per product in DIR's research.sqlite (the desk home by default) and writes candidate cases to
 //       <home>/evals/product-case-drafts.json. Nothing is a case until the owner reviews it and copies it into
 //       web/research/eval/product-cases.mjs (the critic); agents never write that file.
-//   node scripts/research/product-eval.mjs run <workspace-url> [--provider claude|codex|…] [--repeat N] [--home DIR]
+//   node scripts/research/product-eval.mjs run <workspace-url> [--provider claude|codex|…] [--repeat N] [--settle-ms N] [--home DIR]
 //       Asks each owner-written case on a running workspace whose home is DIR (so its snapshots and turn traces are
-//       there), joins each turn's trace for tokens (steps, repairs, recall), and writes per-product scorecards with
+//       there), joins the durable session journal for parent/child tokens and recorded retries, and writes per-product scorecards with
 //       the range over repeats to <home>/evals/. Each turn is a new thread in that workspace: run it on a workspace
 //       started with its own RESEARCH_HOME when the owner's threads must stay untouched.
 //       Qualification fails if the observed main model, runtime or policy drifts, or its identity is missing.
@@ -20,7 +20,9 @@ import { createResearchJobs } from '../../research-jobs.mjs';
 import { researchTools } from '../../research-mcp.mjs';
 import { PRODUCT_CASES } from '../../../research/eval/product-cases.mjs';
 import { askWorkspace } from '../../../research/eval/golden-questions.mjs';
-import { PRODUCTS, gradeProductRun, scorecards, scorecardRanges, repeatReliability, repeatControls, validateProductCases } from '../../../research/learning/product-score.mjs';
+import { PRODUCTS, gradeProductRun, repeatReliability, repeatControls, validateProductCases } from '../../../research/learning/product-score.mjs';
+
+import {settleSessionCost,withSessionCost,sessionCostScorecards as scorecards,sessionCostRanges as scorecardRanges,sessionCostControls} from '../../research/product-session-cost.mjs';
 
 const argv = process.argv.slice(2), flag = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 const home = flag('--home') || deskHome();
@@ -73,7 +75,8 @@ function traceFor(threadId) {
 async function run() {
   const url = argv.find(a => /^https?:\/\//.test(a)), provider = flag('--provider') || 'claude', repeat = argv.includes('--repeat') ? Number(flag('--repeat')) : 1;
   if (!Number.isSafeInteger(repeat) || repeat < 1) throw new Error('--repeat must be a positive integer');
-  if (!url) throw new Error('usage: product-eval.mjs run <workspace-url> [--provider P] [--repeat N] [--home DIR]');
+  const settleMs=argv.includes('--settle-ms')?Number(flag('--settle-ms')):60000;if(!Number.isSafeInteger(settleMs)||settleMs<0)throw Error('--settle-ms must be a nonnegative integer');
+  if (!url) throw new Error('usage: product-eval.mjs run <workspace-url> [--provider P] [--repeat N] [--settle-ms N] [--home DIR]');
   const cases = PRODUCT_CASES;
   validateProductCases(cases);
   if (!cases.length) { console.log('No owner-written product cases yet: run `draft`, review the drafts, and copy accepted ones into web/research/eval/product-cases.mjs.'); process.exitCode = 2; return; }
@@ -86,7 +89,8 @@ async function run() {
       const events = await askWorkspace(url, k.question, { provider, threadId }).catch(error => [{ type: 'error', text: error.message }]);
       let trace = null;
       for (let i = 0; i < 10 && !trace; i++) { trace = traceFor(threadId); if (!trace) await new Promise(res => setTimeout(res, 500)); }
-      const graded = { ...gradeProductRun(k, events, trace), thread_id: threadId, seconds: Math.round((Date.now() - started) / 100) / 10 };
+      const usage=await settleSessionCost({home,threadId,turnId:events.find(e=>e.type==='session')?.turn_id??trace?.id??null},{ms:settleMs});
+      const graded = { ...withSessionCost(gradeProductRun(k, events, trace),usage), thread_id: threadId, seconds: Math.round((Date.now() - started) / 100) / 10 };
       results.push(graded);
       console.log(`${graded.void ? 'VOID' : graded.pass ? 'PASS' : 'FAIL'} ${k.id} (${graded.seconds} s, ${graded.tokens?.input ?? 'n/a'} input tokens, ${graded.zooms} zooms)`);
     }
@@ -94,14 +98,15 @@ async function run() {
     console.log(`run ${r}: ${Object.entries(scorecards(results)).map(([p, c]) => `${p} ${c.accuracy ?? 'n/a'} (${c.correct}/${c.runs - c.void}, ${c.void} void)`).join(' · ')}`);
   }
   const report = { provider, at: new Date().toISOString(), code: codeVersion(), case_set_sha256: createHash('sha256').update(JSON.stringify(cases)).digest('hex'), critic_sha256: criticFingerprint().sha256,
-    repeat, reliability: repeatReliability(cases, repeats), controls: repeatControls(repeats), ranges: scorecardRanges(repeats), scorecards: repeats.map(scorecards), results: repeats };
+    repeat, accounting:'research-session-cost/v1', cost_controls:sessionCostControls(repeats), reliability: repeatReliability(cases, repeats), controls: repeatControls(repeats), ranges: scorecardRanges(repeats), scorecards: repeats.map(scorecards), results: repeats };
   const dir = join(home, 'evals'), file = join(dir, `product-${provider}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(file, JSON.stringify(report, null, 1), { mode: 0o600 });
   console.log(`report: ${file}`);
   for (const [product, card] of Object.entries(report.reliability)) if (card.cases) console.log(`${product} pass^${repeat}: ${card.every_time}/${card.cases}; ${card.unavailable_attempts} unavailable attempts`);
   if (!report.controls.consistent) console.log(`No controlled comparison: ${report.controls.reasons.join('; ')}`);
-  if (!report.controls.consistent || Object.values(report.reliability).some(card => card.cases && card.every_time !== card.cases)) process.exitCode = 1;
+  if(!report.cost_controls.consistent)console.log('No complete cost comparison: unfinished sessions or missing usage; known subtotals are retained in each run.');
+  if (!report.cost_controls.consistent || !report.controls.consistent || Object.values(report.reliability).some(card => card.cases && card.every_time !== card.cases)) process.exitCode = 1;
 }
 
 const command = argv[0];

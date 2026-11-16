@@ -193,10 +193,14 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   (`eval/product-cases.mjs`, owner-written, part of the critic) names a pinned `research_workspace` snapshot, a question
   that names it, and the figures the engine computed from it. A run passes when it scored that snapshot, states every
   expected figure and states none its tool results lack (`learning/product-score.mjs`). Trenches, Pinechart and THELMA
-  get separate scorecards with no blended total; a provider failure is void; tokens come from the turn trace (steps,
-  repairs, recall). `web/market-desk/scripts/research/product-eval.mjs draft` pins snapshots and writes candidates to
+  get separate scorecards with no blended total; a provider failure is void for accuracy. Product cost reporting
+  reads the durable parent/child journal, including recorded retries, reflection and handoff. All attempts, including
+  voids, count toward tokens per correct answer. Missing usage or unfinished children make totals unknown; the
+  parent-only trace is retained separately and never substituted. Child step models join the fixed-model check.
+  `web/market-desk/scripts/research/product-eval.mjs draft` pins snapshots and writes candidates to
   `<home>/evals/product-case-drafts.json` for the owner; `run <workspace-url>` asks them on a workspace with that home.
-  Check: `node --test web/research/tests/product-score.test.mjs`.
+  Checks: `node --test web/research/tests/product-score.test.mjs` and
+  `node --test web/market-desk/tests/product-session-cost.test.mjs web/research/tests/session-usage.test.mjs`.
 - **Chat tool rows by evidence handle** (2026-11-10). A thread's tool row is stored as `{name, args, evidence_id}`
   when `evidence.sqlite` holds that exact result, and read back whole (`packToolRow` / `unpackToolRow` in
   `core/evidence-store.mjs`, through the durable-memory `codec`), so each result is kept once. A row is packed only if

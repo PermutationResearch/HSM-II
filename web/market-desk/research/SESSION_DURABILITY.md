@@ -39,7 +39,12 @@ stack is restored and no specialized runtime is required.
 - Model comparisons use the same session inbox and journal provider replies, repairs, synthesis and optional
   inspection/reputation reads. An interrupted call remains unknown rather than becoming an ordinary partial result.
 - The private session-usage endpoint aggregates parent/child calls, recorded retries, reflection and handoff calls.
-  Known subtotals are separate from unknown totals. Provider-unreported usage is never replaced with zero.
+  Known subtotals are separate from unknown totals. Totals remain unknown while any related turn is unfinished.
+  Provider-unreported usage is never replaced with zero.
+- Product eval cost reporting reads that same journal, waits a bounded interval for children to settle, and counts
+  every attempt, including void failures, in tokens per correct answer. A missing cost prevents a complete cost
+  comparison; it never falls back to the parent-only trace. Worker step models join the observed fixed-model check.
+  Correctness grading and owner cases are unchanged. The report records `accounting: research-session-cost/v1`.
 - Backups include the journal automatically and verify its tool-result references and nested code-run receipts.
   They also check child receipts, write-back hashes and task ownership, copying task/evidence stores after their dependants.
   Historical chat files and evidence are preserved.
@@ -56,6 +61,12 @@ acceptance headers, reopening with no local history and cancellation. `node web/
 kills the actual temporary server at retained-result and ambiguous-source boundaries, restarts the same URL and
 checks the browser's final receipt and exact source-call count. `research-session-projection.test.mjs` checks that
 saved metadata follows durable keys rather than question text, and that an unknown turn cannot appear finished.
+
+`node --test web/market-desk/tests/product-session-cost.test.mjs web/research/tests/session-usage.test.mjs`
+checks the journal join, pending children, failed/void costs, missing usage, worker-model drift and settlement budget.
+The product CLI accepts `--settle-ms N` (default 60,000); a timeout retains known subtotals and reports unknown totals.
+This budget waits for telemetry; it does not extend or restart the research turn. Owner adoption is still required
+before any product cases can run. These fixtures do not establish product answer quality or strategy performance.
 
 ## Remaining boundaries
 
