@@ -23,6 +23,8 @@ try{
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
   const page=await browser.newPage({viewport:{width:900,height:1200}});page.setDefaultTimeout(8000);
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  // This test exercises the opt-in rich layer; the workspace default is plain.
+  await page.evaluate(()=>{document.documentElement.dataset.chartStyle='rich'});
   await page.evaluate(({yen,counts})=>{for(const [id,kind,title,rows] of [['line','time_series','Yen line',yen],['area','area','Yen area',yen],['counts','time_series','Count line',counts]]){const target=document.createElement('div');target.id=id;document.querySelector('#messages').append(target);const elements={root:{type:'VisualCard',props:{kind,title,source:'Fixture',unit:''},children:[]}};rows.forEach((row,i)=>{elements[`r${i}`]={type:'VisualRow',props:row};elements.root.children.push(`r${i}`)});window.renderResearchRegistry(target,{root:'root',elements})}},{yen,counts});
   const line=page.locator('#line');await line.locator('.chart-callout.low').waitFor();
   const geometry=await line.evaluate(node=>[...node.querySelectorAll('.chart-callout')].map(g=>({tone:g.classList.contains('low')?'low':'high',point:Number(g.querySelector('circle').getAttribute('cy')),top:Number(g.querySelector('rect').getAttribute('y')),height:Number(g.querySelector('rect').getAttribute('height')),text:g.textContent})));

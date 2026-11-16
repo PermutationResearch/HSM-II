@@ -32,6 +32,15 @@ test('percentage fields display a percent symbol in exported labels', () => {
   assert.match(svg,/>22\.05%<\/text>/);assert.match(svg,/>-0\.18%<\/text>/);assert.doesNotMatch(svg,/expected_return_pct/);
 });
 
+test('vertical bar exports retain orientation, theme and source details', () => {
+  const svg=barSvg({orientation:'vertical',title:'Comparison',source:'Retained fixture',observed_at:'2026-11-16T12:00:00Z',rows:[{label:'A',value:3},{label:'B',value:-2}]},{fg:'#222',bg:'#fafafa',accent:'#2359a6',down:'#ab3344'});
+  assert.match(svg,/fill="#2359a6"/);assert.match(svg,/fill="#ab3344"/);assert.match(svg,/Observed 2026-11-16T12:00:00Z/);
+  const zero=Number(/data-zero="true"[^>]*y1="([^"]+)"/.exec(svg)[1]);
+  const bars=[...svg.matchAll(/<rect x="[^"]+" y="([^"]+)"[^>]*height="([^"]+)"/g)].map(match=>({y:Number(match[1]),height:Number(match[2])}));
+  assert.ok(bars[0].y<zero&&Math.abs(bars[0].y+bars[0].height-zero)<1e-8,'gain rises from zero');
+  assert.equal(bars[1].y,zero,'loss descends from zero');assert.ok(bars[1].height>0);
+});
+
 test('a saved bar chart renders percent units instead of internal field names', async () => {
   const require=createRequire(new URL('../core/json-runtime/research-visual-tools.mjs',import.meta.url));
   const React=require('react');

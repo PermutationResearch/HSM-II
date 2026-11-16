@@ -1135,6 +1135,41 @@
 @media(max-width:700px){.app .top{padding:0 14px;gap:7px}.top>strong{max-width:42%}.top .workspace-menu>summary{font-size:11px}.top #provider-trigger{font-size:11px}.desk-layout .chat{padding:24px 18px}.desk-layout .composer-wrap{padding:10px 14px max(12px,env(safe-area-inset-bottom))}.desk-layout #question{font-size:16px}.desk-layout .answer{font-size:14px}.desk-panel{padding:20px 16px}.desk-view-switch{padding-left:8px}.desk-evidence-head{padding:0 16px}.desk-layout .welcome.terminal-line{justify-content:flex-start;white-space:normal}.desk-layout .terminal-typed{white-space:normal}.desk-layout .welcome{padding-top:12vh}.desk-layout .hint{font-size:10px}.top .theme-toggle{font-size:15px}.desk-evidence-picker{padding:12px 16px}}
 @media(pointer:coarse){.desk-view-switch button,.desk-tabs button,.desk-pin,.desk-control,.desk-evidence-link{min-height:44px}.desk-layout .form #attach-pdf,.desk-layout .form #send{width:44px;height:44px;min-width:44px;padding:12px}.desk-layout .suggestions button{min-height:38px}}
 @media(prefers-reduced-motion:reduce){.desk-layout *{scroll-behavior:auto!important}.desk-layout .cited-source{animation:none}}
+/* Shared research figures: the drawing and its tools form one quiet, exportable surface. */
+:is(:root[data-theme=light],:root[data-visual-theme=light]) .visual-head .visual-controls button{color:var(--vt-muted,#555);border-color:var(--vt-grid,#d4d3d5);background:transparent}
+:is(:root[data-theme=light],:root[data-visual-theme=light]) .visual-head .visual-controls button:hover{color:var(--vt-fg,#222);background:var(--vt-grid,#e8e7e9)}
+.catalog-visual-wrap{min-width:0;max-width:100%}
+.catalog-visual.research-figure{padding:0!important;border:1px solid var(--vt-grid,var(--visual-border,#34343a))!important;border-radius:10px!important;background:var(--vt-bg,var(--visual-bg,#101012))!important;overflow:hidden;color:var(--vt-fg,var(--visual-fg,#edecef))!important;box-shadow:none}
+.research-figure .catalog-head{align-items:center;gap:16px;padding:14px 16px;margin:0;border-bottom:1px solid var(--vt-grid,var(--visual-border,#34343a))}
+.research-figure .figure-heading{flex:1;min-width:0}
+.research-figure .catalog-head h3{margin:0;font-size:14px;font-weight:600;line-height:1.45;overflow-wrap:anywhere;letter-spacing:-.012em}
+.figure-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-bottom:5px;color:var(--vt-muted,var(--visual-muted,#a6a2ac));font-size:11px;line-height:1.4;font-variant-numeric:tabular-nums}
+.figure-meta>span+span::before{content:'·';margin-right:10px;opacity:.6}
+.research-figure .figure-actions{display:flex;align-items:center;justify-content:flex-end;gap:3px;flex:0 0 auto;min-width:0}
+.research-figure .figure-action,.research-figure .catalog-expand{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;min-width:32px;width:auto;flex:none;padding:0 8px;border:1px solid transparent;border-radius:5px!important;background:transparent;color:var(--vt-muted,var(--visual-muted,#a6a2ac));font:500 12px/1 system-ui,sans-serif;white-space:nowrap;cursor:pointer;opacity:1}
+.research-figure .figure-action svg{width:14px;height:14px;flex:none;pointer-events:none}
+.research-figure .catalog-expand{width:32px;padding:0;margin-left:3px;border-left-color:var(--vt-grid,var(--visual-border,#34343a))}
+.research-figure .figure-action:hover,.research-figure .figure-action[aria-pressed=true],.research-figure .catalog-expand:hover{background:color-mix(in srgb,var(--vt-fg,var(--visual-fg,#edecef)) 7%,transparent);color:var(--vt-fg,var(--visual-fg,#edecef))}
+.research-figure :is(.figure-action,.catalog-expand,.segment,pre):focus-visible{outline:2px solid var(--vt-accent,var(--visual-accent,#b69ae5));outline-offset:2px}
+.figure-content{padding:16px 16px 8px;min-width:0}.figure-content[hidden]{display:none}
+.research-figure .figure-content>.research-controls:first-child{margin-top:0}
+.research-figure .catalog-chart-stage{min-width:0}.research-figure .research-plot{max-width:none;margin:0}.research-figure .research-plot svg{max-height:none}
+.research-figure .plot-grid{stroke-dasharray:none;stroke-width:.65;stroke-opacity:.7}
+.research-figure .plot-line{stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.research-figure .plot-label{font-size:11px;font-weight:400;letter-spacing:0;font-variant-numeric:tabular-nums}
+.research-figure .catalog-source{margin:0;padding:10px 16px 12px!important;border:0!important;color:var(--vt-muted,var(--visual-muted,#a6a2ac))!important;font-size:11px;line-height:1.6;overflow-wrap:anywhere}
+.figure-source{padding:12px 16px 4px;min-width:0}.figure-source-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+.figure-source-note{font-size:11px;color:var(--vt-muted,var(--visual-muted,#a6a2ac))}
+.figure-source pre{box-sizing:border-box;max-height:420px;overflow:auto;max-width:100%;margin:0;padding:14px;border:1px solid var(--vt-grid,var(--visual-border,#34343a));border-radius:6px;background:color-mix(in srgb,var(--vt-fg,var(--visual-fg,#edecef)) 3%,transparent);color:var(--vt-fg,var(--visual-fg,#edecef));font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;tab-size:2}
+.figure-status{margin:0;padding:8px 16px;color:var(--vt-fg,var(--visual-fg,#edecef));font-size:12px;line-height:1.5}
+.catalog-visual.research-figure.is-expanded{padding:0!important;inset:16px;box-shadow:none;border-radius:10px!important}
+.research-figure.is-expanded .catalog-head{max-width:none;padding:14px 20px;margin:0}
+.research-figure.is-expanded .figure-content,.research-figure.is-expanded .figure-source{max-width:1400px;margin:0 auto;padding:24px}
+.research-figure.is-expanded .catalog-chart-stage{margin:0 auto}.research-figure.is-expanded .plot-label{font-size:11px}
+.research-figure.is-expanded .figure-source pre{max-height:calc(100dvh - 230px)}
+@media(max-width:680px){.research-figure .catalog-head{flex-wrap:wrap;gap:10px;padding:12px}.research-figure .figure-heading{flex-basis:100%}.research-figure .figure-actions{margin-left:auto}.figure-content{padding:12px 10px 6px}.figure-source{padding:12px}.research-figure .catalog-source{padding:8px 12px 12px!important}.catalog-visual.research-figure.is-expanded{inset:0;border-radius:0!important}.research-figure.is-expanded .figure-content,.research-figure.is-expanded .figure-source{padding:12px}}
+@media(pointer:coarse){.research-figure .figure-action,.research-figure .catalog-expand{height:44px;min-width:44px}.research-figure .catalog-expand{width:44px}}
+@media(max-width:480px){.research-figure .plot-label{font-size:18px!important}.research-figure .plot-time-label.intermediate{display:none}.research-figure .plot-line{vector-effect:non-scaling-stroke}}
 </style>
 <script id="research-desk-controller">
 /* Keep evidence in the conversation so its interactive controls stay mounted. */
