@@ -14,7 +14,12 @@ export function modelToolView({payload,content,tool,evidenceId,budget=SHAPE_BUDG
  if(compact&&Array.isArray(payload?.rows)&&payload.rows.length){const isSeries=seriesPoint(payload.rows[0]),count=isSeries?Math.min(5,payload.rows.length-1):Math.min(5,payload.rows.length);const table=compactTable(redactSecrets(payload.rows.slice(0,count),secrets));if(table){view.rows_compact=table;view.row_count=payload.rows.length;if(count<payload.rows.length)view.model_context_truncated=true;if(evidenceId)view.retrieval='Use zoom_evidence with the evidence_id and path to retrieve retained data.';delete view.rows;}}
  view=redactSecrets(view,secrets);
  if(view.rows_compact&&Buffer.byteLength(JSON.stringify(view),'utf8')>budget){delete view.rows_compact;view.model_context_truncated=true;}
- if(Buffer.byteLength(JSON.stringify(view),'utf8')>budget||seriesHeavy(view))view=shapeForModel(view,{tool,evidenceId,budget});
+ if(Buffer.byteLength(JSON.stringify(view),'utf8')>budget||seriesHeavy(view)){
+  // Issued tokens are turn-local metadata, not a field behind the retained evidence handle.
+  // Keep the bounded token table intact when it fits; digest the source summary into the remaining bytes.
+  const {numeric_references:refs,...source}=view,referenceBytes=Array.isArray(refs)?Buffer.byteLength(JSON.stringify({numeric_references:refs}),'utf8'):budget;
+  view=Array.isArray(refs)&&referenceBytes<=budget-768?{...shapeForModel(source,{tool,evidenceId,budget:budget-referenceBytes-32}),numeric_references:refs}:shapeForModel(view,{tool,evidenceId,budget});
+ }
  view.untrusted_source=true;
  if(evidenceId&&!String(evidenceId).startsWith('ev_')&&view.model_context_truncated)view.retrieval='Use inspect_turn_evidence with this evidence_id during this turn.';
  if(Buffer.byteLength(JSON.stringify(view),'utf8')>budget){view=shapeForModel({untrusted_source:true},{tool,evidenceId,budget});view.untrusted_source=true;}

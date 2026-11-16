@@ -152,3 +152,10 @@ test('after the budget, presentation tools stay offered and their calls are kept
   assert.deepEqual(h.seen[0].input.tools.map(t => t.function.name), ['visualize_data'], 'only the presentation tool is offered');
   assert.deepEqual(reply.tool_calls.map(c => c.function.name), ['visualize_data'], 'the visual call is kept, the lookup dropped');
 });
+
+test('catalog and renderer discovery cannot force an answer before any research result',async()=>{
+ const h=harness(),input=step();h.clock=90000;
+ for(const tool of ['launcher_search','load_tools','ui_catalog'])h.budget.gathered(tool);
+ await h.call(input,{});assert.equal(h.seen[0].input,input);assert.equal(h.spent.length,0);
+ h.budget.gathered('research_workspace');await h.call(input,{});assert.deepEqual(h.seen[1].input.tools,[]);assert.equal(h.spent.length,1);
+});

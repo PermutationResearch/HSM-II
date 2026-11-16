@@ -14,6 +14,7 @@ export const BUDGET_NOTE = 'The time budget for this turn is spent. Answer now f
 // Tools that only present evidence already read stay offered after the budget (2026-11-11: a chart being drawn at
 // second 60 was dropped with the lookups). Nothing that reads a source is.
 export const PRESENTATION_TOOLS = new Set(['visualize_data', 'present_evidence_visual']);
+const DISCOVERY_TOOLS = new Set(['launcher_search','load_tools','ui_catalog']);
 const toolName = t => t?.function?.name ?? t?.name;
 
 /** The budget in force: RESEARCH_TURN_BUDGET_MS in milliseconds (0 turns it off), else the default. */
@@ -32,7 +33,7 @@ export function createTurnBudget({ ms = DEFAULT_TURN_BUDGET_MS, now = () => perf
     /** Whether the budget ran out this turn (the remainder's reason). */
     spent: () => told,
     /** A tool result landed: the turn now has something to answer from. */
-    gathered() { reads.push(now()); },
+    gathered(tool) { if(!DISCOVERY_TOOLS.has(tool))reads.push(now()); },
     /** Wrap a model call `(input, options) => reply`. */
     wrap: call => async (input, options = {}) => {
       const decision=checkpoint('decision',()=>{const at=now(),spent=Math.round(at-started);return {force:ms>0&&spent>=ms&&Boolean(input?.tools?.length)&&reads.length>0,budget_ms:ms,spent_ms:spent,results:reads.length,newest_read_ms:reads.length?Math.round(at-reads.at(-1)):null,oldest_read_ms:reads.length?Math.round(at-reads[0]):null};});
