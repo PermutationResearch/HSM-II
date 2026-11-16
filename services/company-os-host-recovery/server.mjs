@@ -355,6 +355,7 @@ export function createHostRecoveryController({
   consolePort = DEFAULT_CONSOLE_PORT,
   apiPort = DEFAULT_API_PORT,
   recoveryPort = DEFAULT_RECOVERY_PORT,
+  operatorSecret,
   fetchImpl = globalThis.fetch,
   spawnImpl = spawn,
   startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
@@ -382,7 +383,11 @@ export function createHostRecoveryController({
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), probeTimeoutMs);
     try {
-      const response = await fetchImpl(url, { method: "GET", signal: controller.signal });
+      const response = await fetchImpl(url, {
+        method: "GET",
+        signal: controller.signal,
+        ...(operatorSecret ? { headers: { authorization: `Bearer ${operatorSecret}` } } : {}),
+      });
       return normalizeProbe(response, url);
     } catch {
       return { url, ok: false, status: null };
@@ -696,11 +701,15 @@ export async function startFromEnvironment() {
   const apiPort = configuredPort(process.env.HSM_CONSOLE_PORT, DEFAULT_API_PORT);
   const tokenFile = process.env.HSM_COMPANY_OS_RECOVERY_TOKEN_FILE ?? DEFAULT_TOKEN_FILE;
   const token = await loadToken(tokenFile);
+  const authHome = process.env.HSM_COMPANY_OS_AUTH_HOME?.trim() || process.env.HSMII_HOME?.trim() || join(homedir(), ".hsmii");
+  const operatorSecret = (process.env.OPERATOR_SECRET || process.env.HSM_OPERATOR_SECRET)?.trim()
+    || await loadToken(process.env.HSM_OPERATOR_SECRET_FILE ?? join(authHome, "company-os-operator.secret"));
   const controller = createHostRecoveryController({
     repositoryRoot,
     recoveryPort,
     consolePort,
     apiPort,
+    operatorSecret,
     startTimeoutMs: positiveInteger(process.env.HSM_COMPANY_OS_RECOVERY_START_TIMEOUT_MS, DEFAULT_START_TIMEOUT_MS),
     pollIntervalMs: positiveInteger(process.env.HSM_COMPANY_OS_RECOVERY_POLL_INTERVAL_MS, DEFAULT_POLL_INTERVAL_MS),
     logPath: process.env.HSM_COMPANY_OS_RECOVERY_LOG ?? join(tmpdir(), "hsm-company-os-host-recovery-up.log"),

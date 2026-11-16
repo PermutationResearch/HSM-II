@@ -128,6 +128,28 @@ test("a healthy local workspace is not restarted", async () => {
   assert.equal(calls.length, 0);
 });
 
+test("protected health probes use the existing operator secret without publishing it or restarting a healthy app", async () => {
+  const requests = [], bearer = "existing-private-operator-secret";
+  const controller = createHostRecoveryController({
+    operatorSecret: bearer,
+    serveRepair: false,
+    fetchImpl: async (url, options) => {
+      requests.push({url, authorization: options.headers?.authorization});
+      const ok = options.headers?.authorization === `Bearer ${bearer}`;
+      return {ok, status: ok ? 200 : 401};
+    },
+    serveStatusImpl: async () => ({available: true, configured: true, ports: [3050, 3847, 3070]}),
+    launcherOwnerImpl: async () => ({active: false}),
+    spawnImpl: () => { throw Error("a healthy authenticated app must not restart"); },
+  });
+  const result = await controller.recover();
+  assert.equal(result.status, "already_healthy");
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(request => request.url.startsWith("http://127.0.0.1:3050/") && request.authorization === `Bearer ${bearer}`));
+  assert.equal(JSON.stringify(result).includes(bearer), false);
+  assert.equal(JSON.stringify(await controller.localStatus()).includes(bearer), false);
+});
+
 test("an existing repo-owned launcher is reused instead of raced", async () => {
   let fetchCalls = 0;
   let spawnCalls = 0;
