@@ -52,6 +52,19 @@ test('verify restores into a throwaway home and reads it back through the desk c
   assert.equal(verified.files, 4);
 });
 
+test('an explicitly selected backup destination uses its reserve and restores without local staging', async t => {
+  const home = deskHome(t), backupRoot = mkdtempSync(join(tmpdir(), 'external-research-backup-'));
+  t.after(() => rmSync(backupRoot, {recursive: true, force: true}));
+  const options = {home, backupRoot, now: tick, freeBytes: dir => dir === backupRoot ? 1e12 : 0};
+  const made = backupResearch(options);
+  assert.equal(made.status, 'ok');
+  assert.ok(made.dir.startsWith(backupRoot + '/'));
+  assert.equal(existsSync(join(home, 'research-backups')), false);
+  assert.equal(JSON.parse(readFileSync(join(made.dir, 'manifest.json'))).home, home);
+  assert.equal((await verifyResearchBackup({dir: made.dir})).status, 'restored');
+  assert.equal(backupResearch({...options, freeBytes: () => 0}).status, 'skipped_low_disk');
+});
+
 test('a changed or missing backup file fails verification', async t => {
   const home = deskHome(t);
   const { dir } = backupResearch({ home, now: tick, minFreeBytes: 0 });

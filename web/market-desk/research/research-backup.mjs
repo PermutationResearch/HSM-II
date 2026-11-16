@@ -68,12 +68,14 @@ export function researchFiles(home) {
   return files;
 }
 
-export function backupResearch({ home, now = () => Date.now(), keep = 7, weekly = 4, minFreeBytes = MIN_FREE_BYTES, freeBytes = dir => { const s = statfsSync(dir); return s.bavail * s.bsize; } }) {
+export function backupResearch({ home, backupRoot = join(home, BACKUP_DIR), now = () => Date.now(), keep = 7, weekly = 4, minFreeBytes = MIN_FREE_BYTES, freeBytes = dir => { const s = statfsSync(dir); return s.bavail * s.bsize; } }) {
   if(!Number.isInteger(weekly)||weekly<0)throw Error('weekly must be nonnegative');
   if(!Number.isInteger(keep)||keep<1)throw Error('keep must retain at least one backup');
-  const root = join(home, BACKUP_DIR);
+  // An explicitly selected external destination avoids staging another full copy on a nearly full source disk.
+  // The caller verifies the mounted volume; the same reserve, inventory and restore checks still apply.
+  const root = backupRoot;
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  const free = freeBytes(home);
+  const free = freeBytes(root);
   if (free < minFreeBytes) return { status: 'skipped_low_disk', free_bytes: free, min_free_bytes: minFreeBytes };
   const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const dir = join(root, `research-${stamp}`);
@@ -84,7 +86,7 @@ export function backupResearch({ home, now = () => Date.now(), keep = 7, weekly 
     const pending=researchFiles(home), known=new Set(pending.map(([relative])=>relative));
     for (const [relative, kind] of pending) {
       const source = join(home, relative), target = join(dir, relative);
-      if(freeBytes(home)<minFreeBytes+statSync(source).size+8*1024**2)throw new Error('Not enough free space to complete the research backup');
+      if(freeBytes(root)<minFreeBytes+statSync(source).size+8*1024**2)throw new Error('Not enough free space to complete the research backup');
       mkdirSync(dirname(target),{recursive:true,mode:0o700});
       if (kind === 'sqlite') {
         const db = new DatabaseSync(source, { readOnly: true });
