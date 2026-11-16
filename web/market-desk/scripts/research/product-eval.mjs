@@ -10,6 +10,7 @@
 //       there), joins each turn's trace for tokens (steps, repairs, recall), and writes per-product scorecards with
 //       the range over repeats to <home>/evals/. Each turn is a new thread in that workspace: run it on a workspace
 //       started with its own RESEARCH_HOME when the owner's threads must stay untouched.
+//       Qualification fails if the observed main model, runtime or policy drifts, or its identity is missing.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -100,7 +101,7 @@ async function run() {
   console.log(`report: ${file}`);
   for (const [product, card] of Object.entries(report.reliability)) if (card.cases) console.log(`${product} pass^${repeat}: ${card.every_time}/${card.cases}; ${card.unavailable_attempts} unavailable attempts`);
   if (!report.controls.consistent) console.log(`No controlled comparison: ${report.controls.reasons.join('; ')}`);
-  if (Object.values(report.reliability).some(card => card.cases && card.every_time !== card.cases)) process.exitCode = 1;
+  if (!report.controls.consistent || Object.values(report.reliability).some(card => card.cases && card.every_time !== card.cases)) process.exitCode = 1;
 }
 
 const command = argv[0];
