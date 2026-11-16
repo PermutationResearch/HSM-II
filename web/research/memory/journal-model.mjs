@@ -7,7 +7,8 @@ export function journalModelCall(call,{journal,record,provider}){
   const recording=new AsyncLocalStorage();
   const measured=meterModelCall(call,{provider,record:r=>{const context=recording.getStore();context.records.push({...r,call_id:context.id});}});
   return async(input,options={})=>{
-    const key=journal.nextKey(`model:${options.kind??'step'}`);
+    options={...options,kind:options.kind??'step'};
+    const key=journal.nextKey(`model:${options.kind}`);
     let fresh=false;
     const saved=await journal.call(`model:${options.kind??'step'}`,{input,effort:options.effort??null,tag:options.tag??null},async()=>{
       fresh=true;const records=[],stream=[];let characters=0;

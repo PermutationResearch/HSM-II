@@ -51,7 +51,7 @@ const DAY = String.raw`(?:0?[1-9]|[12]\d|3[01])`;
 const YEAR = String.raw`(?:19|20)\d{2}`;
 const NOT_A_FIGURE = [
   /\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g, // ISO dates and timestamps
-  /\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?\b/gi, // clock times
+  /\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|\s*[AP]M)?\b/gi, // clock times
   new RegExp(String.raw`\b(?:0?[1-9]|1[0-2])(?:\/${DAY}\/(?:\d{4}|\d{2})|-${DAY}(?![.,]\d|\s*%))\b`, 'g'), // 11/07/2026, 11-27
   new RegExp(String.raw`\b${DAY}\/(?:0?[1-9]|1[0-2])\/(?:\d{4}|\d{2})\b`, 'g'), // 07/11/2026
   new RegExp(String.raw`\b${MONTH}\.?\s+${DAY}\b(?![.,]\d|\s*%)(?:,?\s+${YEAR})?`, 'gi'), // Nov 7, 2026

@@ -10,10 +10,10 @@ export function sessionUsage({turns,steps}){
   const records=step.status==='done'?JSON.parse(step.value)?.records:null;
   for(const [index,record] of (records?.length?records:[{ok:null,status:'unknown',kind:step.kind?.replace(/^model:/,'')}]).entries()){
    const id=record.call_id??step.turn_id+':'+step.key+':'+index;
-   if(seen.has(id))continue;seen.add(id);calls.push({...record,call_id:id,turn_id:step.turn_id});
+   if(seen.has(id))continue;seen.add(id);calls.push({...record,kind:record.kind??step.kind?.replace(/^model:/,''),call_id:id,turn_id:step.turn_id});
   }
  }
- const pending=turns.filter(t=>['queued','running'].includes(t.status)).map(t=>t.id),settled=turns.length>0&&!pending.length,totals={},known={},missing={};
+ const pending=turns.filter(t=>['queued','running'].includes(t.status)||steps.some(s=>s.turn_id===t.id&&s.status==='pending')).map(t=>t.id),settled=turns.length>0&&!pending.length,totals={},known={},missing={};
  for(const field of FIELDS){known[field]=calls.reduce((n,c)=>n+(Number.isFinite(c[field])?c[field]:0),0);missing[field]=calls.filter(c=>!Number.isFinite(c[field])).length;totals[field]=!settled||missing[field]?null:known[field];}
  return {schema:'research-session-usage/v1',turns,calls,settled,pending_turn_ids:pending,totals,known_subtotals:known,unknown_call_counts:missing,scope:'Recorded research model calls across this parent and its children, including recorded retries. Totals stay unknown while any related turn is unfinished or the provider did not report that field.'};
 }
