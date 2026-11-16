@@ -14,7 +14,7 @@ export const BUDGET_NOTE = 'The time budget for this turn is spent. Answer now f
 // Tools that only present evidence already read stay offered after the budget (2026-11-11: a chart being drawn at
 // second 60 was dropped with the lookups). Nothing that reads a source is.
 export const PRESENTATION_TOOLS = new Set(['visualize_data', 'present_evidence_visual']);
-const DISCOVERY_TOOLS = new Set(['launcher_search','load_tools','ui_catalog']);
+const DISCOVERY_TOOLS = new Set(['launcher_search','load_tools','ui_catalog','list_data_catalog']);
 const toolName = t => t?.function?.name ?? t?.name;
 
 /** The budget in force: RESEARCH_TURN_BUDGET_MS in milliseconds (0 turns it off), else the default. */

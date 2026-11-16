@@ -18,8 +18,10 @@ export function researchReporting(result,snapshot,request){
 
 // A producer-side guard; it never changes the independent correctness grader or its expected answers.
 // Current workspace studies are descriptive. Denials and technical alpha-intercept labels remain readable.
+export const workspaceResearchRead=r=>r.tool==='research_workspace'||(r.tool==='zoom_evidence'&&r.payload?.kind==='evidence_zoom'&&r.payload.tool==='research_workspace');
+
 export function screenResearchClaims(text,reads){
- if(!reads.some(r=>r.tool==='research_workspace'))return {text,withheld:0};
+ if(!reads.some(workspaceResearchRead))return {text,withheld:0};
  let withheld=0;
  const output=String(text).split(/(\n+|(?<=[.!?;])\s+|\s+but\s+)/i).map(part=>{
   if(!part.trim())return part;
@@ -36,4 +38,16 @@ export function screenResearchClaims(text,reads){
   withheld++;return 'A strategy-performance statement was withheld: the retained study supports descriptive research only.';
  }).join('');
  return {text:output,withheld};
+}
+
+// Add current code-generated reporting beside a reopened frozen value; never rewrite that value or its handle.
+export function withRetainedResearchReporting(tools,{evidence,snapshot}){
+ return tools.map(tool=>tool.name!=='zoom_evidence'?tool:{...tool,handler:async args=>{
+  const result=await tool.handler(args);if(result?.kind!=='evidence_zoom'||result.tool!=='research_workspace')return result;
+  const retained=evidence.get(args.evidence_id),payload=retained.payload;
+  if(payload?.research_report?.schema==='research-report/v1')return {...result,research_report:payload.research_report};
+  if(!payload?.snapshot?.id)return result;const saved=snapshot(payload.snapshot.id);if(!saved)return result;
+  let request;try{request=JSON.parse(retained.args.request_json||'{}')}catch{return result;}
+  return {...result,research_report:researchReporting(payload,saved,request)};
+ }});
 }

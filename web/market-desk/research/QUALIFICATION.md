@@ -11,10 +11,12 @@ snapshot and outcome-known cutoff. Keep every attempt, including failed and unav
 adopted case with `--repeat 3`; one success cannot hide two failures. A model or runtime change within an arm invalidates
 that controlled comparison. Capture evaluator code and critic identity before the first request.
 
+Discovery-only launcher, tool, renderer and data catalogs do not establish that a turn has research evidence to answer from. The unchanged time budget can stop gathering only after a research result lands.
+
 The canonical cases remain owner-controlled. Installation and critic acknowledgment can be delegated only by an
 explicit owner instruction naming the reviewed change; this does not authorize future critic edits. The two reviewed
 Trenches and THELMA coverage cases were installed after the owner's explicit delegation on November 16, 2026.
-Pinechart remains unadopted. Questions, expected figures and tolerances were not changed to improve a score.
+Pinechart remains unadopted. A complete frozen workspace check reopened through `zoom_evidence` qualifies only when its original product, snapshot, evaluation cutoff and exact feature specs match the case. This narrow grading correction was explicitly owner-approved on November 16; partial or mismatched reads still fail. Questions, expected figures and tolerances were not changed to improve a score.
 
 Use `scripts/research/product-eval.mjs run <private-workspace-url> --provider codex --repeat 3 --home <home>` from
 `web/market-desk/`. Keep the private URL out of shell history, process arguments and reports when wrapping this CLI.
@@ -45,9 +47,9 @@ that was not measured remains null. Legacy prose about costs is not promoted int
 costs. Existing snapshot bytes and mapping identities are preserved.
 
 Current workspace results are descriptive and do not establish independent forward strategy performance. A
-producer-side check withholds unqualified alpha/edge/outperformance statements from final model text, preserving
+producer-side check on direct and reopened workspace reads withholds unqualified alpha/edge/outperformance statements from final model text, preserving
 explicit denials and technical alpha-intercept labels. This English-language publication check is separate from the
-independent grader; it does not change any expected answer. `reporting_check` events record how many statements
+independent grader; it does not change any expected answer. Reopening a frozen workspace result adds code-generated reporting beside the original value and never changes its stored bytes. The UI derives one basis panel per snapshot/cutoff from retained turn events and places it beside the final answer, including when internal retrieval cards stay hidden. `reporting_check` events record how many statements
 were withheld. The block and guard do not certify every qualitative claim, model pretraining or generated HTML.
 
 ## Evidence-table pilot
@@ -62,6 +64,7 @@ visual sits outside folded code and needs no extra model call. Failed computatio
 Tool schemas, the visual catalog and the collector boundary are unchanged.
 
 Checks: `node web/market-desk/tests/evidence-table-browser.test.mjs`,
+`node web/market-desk/tests/research-reporting-browser.test.mjs`,
 `node --test web/market-desk/tests/light-contrast-browser.test.mjs`,
 `node --test web/research/tests/context-mode.test.mjs web/market-desk/tests/research-runtime-identity.test.mjs`,
 `node --test web/market-desk/tests/research-reporting.test.mjs web/market-desk/tests/product-session-cost.test.mjs`,
