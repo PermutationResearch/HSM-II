@@ -87,6 +87,20 @@ test('unbound or failing asset-memory judges release no stored episodes', async 
   assert.equal(ep.forEntity('BTC').length, 1);
 });
 
+test('current-conversation episodes cannot fill the bounded cross-conversation lookup window', async t => {
+  let clock = T0 * 1000;
+  const ep = createEpisodes({home: temp(t), now: () => clock});
+  t.after(() => ep.close());
+  for (const threadId of ['old', ...Array(9).fill('current')]) {
+    await ep.record({threadId, question: 'BTC funding', calls: [{name: 'get_funding', args: {symbol: 'BTC'}}], outcome: 'answered', handles: ['ev_a000000000000000']});
+    clock += 1000;
+  }
+  const result = await ep.tools({question: 'Recall BTC funding.', threadId: 'current', judge: async (_q, candidates) => ({admitted: candidates, why: 'relevant'})})[0].handler({entity: 'BTC', limit: 1});
+  assert.equal(result.episodes.length, 1);
+  assert.equal(result.episodes[0].thread_id, 'old', 'the limit applies after excluding this conversation');
+  assert.equal(ep.forEntity('BTC', 20).length, 10);
+});
+
 test('the desk state stores only what would vanish: derived entries with evidence status; counts are read live; runs are links; bounded', t => {
   let clock = T0 * 1000;
   const home = temp(t), counts = { active_watches: 2, unseen_alerts: 1, open_ideas: 3, flow_crossings_1h: 7 };

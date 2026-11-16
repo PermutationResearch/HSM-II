@@ -106,7 +106,8 @@ export function createEpisodes({ home, now = () => Date.now(), prompt = () => RE
     inputSchema: { type: 'object', properties: { entity: { type: 'string', maxLength: 20 }, limit: { type: 'integer', minimum: 1, maximum: 20 } }, required: ['entity'], additionalProperties: false }, annotations: { readOnlyHint: true },
     handler: async ({ entity, limit = 8 }) => {
       const e = entityOf(entity); if (!e) throw new Error('entity must be an asset symbol like BTC or NVDA');
-      const candidates = forEntity(e, limit).filter(row => row.thread_id !== threadId), result = await judged(candidates, question, judge);
+      const candidates = db.prepare('SELECT * FROM episodes WHERE entity=? AND (? IS NULL OR thread_id IS NULL OR thread_id<>?) ORDER BY at DESC LIMIT ?').all(e, threadId, threadId, limit).map(parse);
+      const result = await judged(candidates, question, judge);
       return {kind: 'asset_memory', entity: e, episodes: result.admitted,
         ...(['unbound', 'failed'].includes(result.status) ? {error: result.why} : {}),
         gate: {status: result.status, proposed: candidates.length, admitted: result.admitted.length, why: result.why},
