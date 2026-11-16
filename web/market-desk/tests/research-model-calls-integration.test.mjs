@@ -26,6 +26,8 @@ try{
  assert.ok(!events.some(e=>e.type==='model_call'),'the records stay in the trace; the client stream is unchanged');
  traces=createTurnTraces({home:dir});
  const saved=traces.get(id),calls=saved?.calls;
+ assert.equal(saved.lifecycle.state,'finished','the trace has one committed terminal state');
+ assert.ok(saved.lifecycle.history.indexOf('claim_checked')<saved.lifecycle.history.indexOf('answer_ready'));
  assert.match(saved.code.host.tree_sha256,/^[a-f0-9]{64}$/,'the host context builder and adapters are fingerprinted');
  assert.ok(saved.code.host.files>100,'the real host module set is covered');
  assert.equal(saved.code.settings.node_version,process.versions.node);

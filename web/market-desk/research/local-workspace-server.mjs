@@ -306,7 +306,13 @@ const server=createServer(async(req,res)=>{
     learning.afterTurn({threadId:thread_id,traceId:trace.id,question:question.trim(),calls:turnCalls,outcome,answer,handles:turnHandles,modelCall:(input,options={})=>route.call(input,{effort:'low',signal:options.signal})});
     // Threshold handoff: past the context threshold the conversation continues in a fresh one from a packet.
     if(crossesThreshold(lastUsage,{fraction:harnessSettings.handoff_fraction,tokens:harnessSettings.handoff_tokens})){try{const packet=await desk.handoffs.write({threadId:thread_id,transcript:[...history.filter(m=>m&&typeof m.content==='string'),{role:'user',content:question},{role:'assistant',content:String(answer)}],modelCall:(input,options)=>route.call(input,{signal:controller.signal,effort:options?.effort})});emit({type:'handoff',packet})}catch(e){emit({type:'step',text:`The handoff packet could not be written: ${String(e.message).slice(0,160)}`})}}
-    run.end('answered');emit({type:'done'});}catch(e){run.end(controller.signal.aborted?'aborted':'error');trace?.end({error:e.message,stopReason:controller.signal.aborted?(controller.signal.reason===RESTARTING?'interrupted':'cancelled'):null});(controller.signal.reason===RESTARTING?x=>res.write(JSON.stringify(x)+'\n'):emit)({type:'error',text:`Research could not complete: ${String(e.message).slice(0,300)}`});}finally{run.end();unsubTasks?.();activeChats.delete(thread_id);running.delete(controller);settled();}res.end();
+    run.end('answered');emit({type:'done'});}catch(e){
+    trace?.end({error:e.message,stopReason:controller.signal.aborted?(controller.signal.reason===RESTARTING?'interrupted':'cancelled'):null});
+    const saved=trace?.finalState==='finished',send=controller.signal.reason===RESTARTING?x=>res.write(JSON.stringify(x)+'\n'):emit;
+    run.end(saved?'answered':controller.signal.aborted?'aborted':'error');
+    send(saved?{type:'step',text:'The answer was saved, but a follow-up step could not finish.'}:{type:'error',text:`Research could not complete: ${String(e.message).slice(0,300)}`});
+    if(saved)send({type:'done'});
+  }finally{run.end();unsubTasks?.();activeChats.delete(thread_id);running.delete(controller);settled();}res.end();
   }finally{activeChats.delete(thread_id);}}catch(e){if(!res.headersSent)res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:String(e.message).slice(0,300)}));}
 });
 const port=Number(process.env.RESEARCH_WORKSPACE_PORT||0);if(!Number.isInteger(port)||port<0||port>65535)throw Error('RESEARCH_WORKSPACE_PORT must be a port number');

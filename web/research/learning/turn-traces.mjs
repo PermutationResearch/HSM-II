@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { selectPlaybook } from '../core/playbooks.mjs';
 import { createEvidenceStore, unpackToolRow } from '../core/evidence-store.mjs';
 import { turnRemainder } from './venue-coverage.mjs';
+import { TURN_STATECHART, transitionTurn, lifecycleEvent, finalTurnEvent } from './turn-lifecycle.mjs';
 
 export const UNVERIFIED = /^I could not verify the model/;
 /** A claim the check could not ground ships marked; such a turn is partial, not answered (core/claim-check.mjs). */
@@ -47,17 +48,23 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
   // A multi-venue question that read fewer venues than it named (2026-11-12): the typed remainder, so the turn can resume.
   if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'remainder')) db.exec('ALTER TABLE turn_traces ADD COLUMN remainder TEXT');
   if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'stop_reason')) db.exec('ALTER TABLE turn_traces ADD COLUMN stop_reason TEXT');
+  if (!db.prepare('PRAGMA table_info(turn_traces)').all().some(c => c.name === 'lifecycle')) db.exec('ALTER TABLE turn_traces ADD COLUMN lifecycle TEXT');
   const codeJson = code ? JSON.stringify(code) : null;
   const sec = () => Math.floor(now() / 1000);
 
   /** Start recording one turn; feed it the turn's events, then end it with the answer or the error. */
   function begin({ threadId = null, question, provider = null, policy = {} }) {
     const t = { id: randomUUID(), question: String(question), reads: [], playbook: null, groups: new Set(), tools: [], refs: [], policy: { ...policy }, phases: {}, calls: [], dropped: [], pendingEvidence: [], stopReason: null, lastFailure: null, budgetSpent: false };
+    t.lifecycle = {state: TURN_STATECHART.initial, history: [TURN_STATECHART.initial]};
+    t.finalized = null;
     db.prepare("INSERT INTO turn_traces (id, thread_id, question, provider, started_at, groups, tools, refs, policy, code) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', ?, ?)").run(t.id, threadId, String(question).slice(0, 2000), provider, sec(), JSON.stringify(t.policy), codeJson);
     return {
       id: t.id,
+      get finalState() { return t.finalized === null ? null : t.lifecycle.state; },
       observe(e) {
-        if (!e || typeof e !== 'object') return;
+        if (t.finalized !== null || !e || typeof e !== 'object') return;
+        const event = lifecycleEvent(e);
+        if (event) {const next = transitionTurn(t.lifecycle.state, event); if (next !== t.lifecycle.state) {t.lifecycle.state = next; t.lifecycle.history.push(next);}}
         if (e.type === 'turn_stop' && STOP_REASONS.includes(e.reason)) t.stopReason = e.reason;
         if (e.type === 'answer') { t.lastFailure = null; if (STOP_REASONS.includes(e.stop_reason)) t.stopReason = e.stop_reason; }
         // A call the host could not name (the agent's own) is named by the phase that closes it: a step's model
@@ -76,18 +83,22 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
         else if (e.type === 'evidence' && e.data && e.name) { t.reads.push({ tool: e.name, args: null, payload: e.data }); if (e.data.error) { const last = t.tools.findLast(x => x.name === e.name); if (last) { last.error = true; last.error_text = String(e.data.error).slice(0, 160); } } t.refs.push(...refsOf(e.name, e.data)); }
       },
       end({ answer = null, error = null, outcome: given = null, stopReason = null } = {}) {
+        if (t.finalized !== null) return t.finalized;
         // One venue's series is not a pass for a question naming several: incomplete outranks answered and partial.
         const remainder = given || error || UNVERIFIED.test(String(answer ?? '')) ? null : turnRemainder({ question: t.question, reads: t.reads, evidence: store() });
-        const outcome = given ?? (error ? 'error' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : remainder ? 'incomplete' : PARTIAL.test(String(answer ?? '')) ? 'partial' : 'answered');
+        const outcome = given ?? (error ? 'error' : !answer ? 'unknown' : UNVERIFIED.test(String(answer ?? '')) ? 'unverified' : remainder ? 'incomplete' : PARTIAL.test(String(answer ?? '')) ? 'partial' : 'answered');
         const reason = STOP_REASONS.includes(stopReason) ? stopReason : error ? t.lastFailure ?? (t.stopReason === 'budget_exhausted' ? t.stopReason : 'error') : given?.startsWith('gate_') ? 'blocked' : t.budgetSpent ? 'budget_exhausted' : t.stopReason ?? (answer ? 'answered' : 'unknown');
-        db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=?, phases=?, calls=?, dropped=?, remainder=?, stop_reason=? WHERE id=?')
-          .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, JSON.stringify(Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, Math.round(v)]))), JSON.stringify(t.calls), t.dropped.length ? JSON.stringify(t.dropped) : null, remainder ? JSON.stringify(remainder) : null, reason, t.id);
-        return outcome;
+        const state = transitionTurn(t.lifecycle.state, finalTurnEvent(reason, {answer, error})), lifecycle = {state, history: [...t.lifecycle.history, state]};
+        const written = db.prepare('UPDATE turn_traces SET finished_at=?, playbook=?, groups=?, tools=?, refs=?, policy=?, outcome=?, answer_chars=?, error=?, phases=?, calls=?, dropped=?, remainder=?, stop_reason=?, lifecycle=? WHERE id=? AND finished_at IS NULL')
+          .run(sec(), t.playbook, JSON.stringify([...t.groups]), JSON.stringify(t.tools), JSON.stringify(t.refs), JSON.stringify(t.policy), outcome, answer ? String(answer).length : null, error ? String(error).slice(0, 300) : null, JSON.stringify(Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, Math.round(v)]))), JSON.stringify(t.calls), t.dropped.length ? JSON.stringify(t.dropped) : null, remainder ? JSON.stringify(remainder) : null, reason, JSON.stringify(lifecycle), t.id);
+        if (written.changes) {t.finalized = outcome; t.lifecycle = lifecycle;}
+        else {const saved = db.prepare('SELECT outcome,lifecycle FROM turn_traces WHERE id=?').get(t.id); t.finalized = saved?.outcome ?? 'unknown'; if (saved?.lifecycle) t.lifecycle = JSON.parse(saved.lifecycle);}
+        return t.finalized;
       },
     };
   }
 
-  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', stop_reason: r.finished_at == null ? 'interrupted' : r.stop_reason ?? null, phases: r.phases ? JSON.parse(r.phases) : null, calls: r.calls ? JSON.parse(r.calls) : null, code: r.code ? JSON.parse(r.code) : null, dropped: r.dropped ? JSON.parse(r.dropped) : [], remainder: r.remainder ? JSON.parse(r.remainder) : null });
+  const parse = r => ({ id: r.id, source: 'trace', thread_id: r.thread_id, question: r.question, at: r.started_at, playbook: r.playbook, groups: JSON.parse(r.groups), tools: JSON.parse(r.tools), refs: JSON.parse(r.refs), policy: JSON.parse(r.policy), outcome: r.outcome ?? 'interrupted', stop_reason: r.finished_at == null ? 'interrupted' : r.stop_reason ?? null, lifecycle: r.lifecycle ? JSON.parse(r.lifecycle) : null, phases: r.phases ? JSON.parse(r.phases) : null, calls: r.calls ? JSON.parse(r.calls) : null, code: r.code ? JSON.parse(r.code) : null, dropped: r.dropped ? JSON.parse(r.dropped) : [], remainder: r.remainder ? JSON.parse(r.remainder) : null });
 
   /** Turns saved before tracing, from the conversation stores: question, tools, outcome; playbook inferred. */
   function historical(chatsDir = join(home, 'research-chats')) {

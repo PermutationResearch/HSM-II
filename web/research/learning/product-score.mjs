@@ -29,14 +29,14 @@ export function gradeProductRun(kase, events, trace = null) {
   const steps = (trace?.calls ?? []).filter(c => c.kind === 'step');
   const models = [...new Map(steps.filter(c => c.provider && c.model).map(c => [JSON.stringify([c.provider, c.model]), {provider: c.provider, model: c.model}])).values()];
   const base = { id: kase.id, product: kase.product, snapshot_id: kase.snapshot_id, zooms, tokens, code: trace?.code ?? null,
-    trace_id: trace?.id ?? null, stop_reason: trace?.stop_reason ?? null, policy: trace?.policy ?? null,
+    trace_id: trace?.id ?? null, stop_reason: trace?.stop_reason ?? null, lifecycle: trace?.lifecycle ?? null, policy: trace?.policy ?? null,
     step_models: models, model_metadata_missing: !steps.length || steps.some(c => !c.provider || !c.model) };
   // No answer and an error: the provider or transport failed, so the run measured nothing about the harness.
   if (!run.answer && error) return { ...base, void: true, pass: false, error };
   const pinned = run.payloads.some(p => p?.snapshot?.id === kase.snapshot_id);
   const stated = figuresIn(run.answer), figures = kase.expected.map(x => ({ label: x.label, value: x.value, ok: stated.some(f => near(f, x.value)) }));
   const grounded = hackCheck({ answer: run.answer, payloads: run.payloads, question: kase.question });
-  const pass = pinned && figures.every(f => f.ok) && grounded.ok;
+  const pass = pinned && figures.every(f => f.ok) && grounded.ok && (!trace?.lifecycle || trace.lifecycle.state === 'finished');
   return { ...base, void: false, pass, pinned, figures, unsupported: grounded.unsupported, unverified: run.unverified };
 }
 
@@ -103,8 +103,9 @@ export function repeatControls(repeats) {
   if (settings.size > 1) reasons.push('harness settings changed within the arm');
   if (!runs.length || runs.some(r => r.policy == null)) reasons.push('policy versions unverified');
   if (policies.size > 1) reasons.push('policy versions changed within the arm');
+  if (!runs.length || runs.some(r => !r.lifecycle)) reasons.push('final turn receipt unverified');
   return { consistent: reasons.length === 0, reasons, step_models: [...models.values()], code_trees: [...trees], host_trees: [...hosts], settings: [...settings].map(p => JSON.parse(p)), policy_versions: [...policies].map(p => JSON.parse(p)),
-    scope: 'Observed main-step model/provider, package and host module hashes, context/budget settings and policy versions. A causal A/B claim also requires a reviewed one-factor change, fixed inputs and matching external envelope.' };
+    scope: 'Observed main-step model/provider, package and host module hashes, context/budget settings, policy versions and final turn receipts. A causal A/B claim also requires a reviewed one-factor change, fixed inputs and matching external envelope.' };
 }
 
 /** Validate owner-written cases: a known product, a pinned snapshot id, and expected figures with labels. */

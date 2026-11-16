@@ -66,7 +66,7 @@ async function draft() {
 
 function traceFor(threadId) {
   let db;
-  try { db = new DatabaseSync(join(home, 'traces.sqlite'), { readOnly: true }); const row = db.prepare('SELECT * FROM turn_traces WHERE thread_id=? ORDER BY started_at DESC LIMIT 1').get(threadId); return row ? { id: row.id, calls: JSON.parse(row.calls || '[]'), code: JSON.parse(row.code || 'null'), policy: JSON.parse(row.policy || 'null'), stop_reason: row.stop_reason ?? null } : null; }
+  try { db = new DatabaseSync(join(home, 'traces.sqlite'), { readOnly: true }); const row = db.prepare('SELECT * FROM turn_traces WHERE thread_id=? ORDER BY started_at DESC LIMIT 1').get(threadId); return row ? { id: row.id, calls: JSON.parse(row.calls || '[]'), code: JSON.parse(row.code || 'null'), policy: JSON.parse(row.policy || 'null'), stop_reason: row.stop_reason ?? null, lifecycle: JSON.parse(row.lifecycle || 'null') } : null; }
   catch { return null; } finally { db?.close(); }
 }
 
