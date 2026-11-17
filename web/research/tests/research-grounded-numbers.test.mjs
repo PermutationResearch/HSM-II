@@ -74,3 +74,19 @@ test('ranked lists: every volume gets a token, and timestamps, ages, counts and 
   for (let i = 0; i < 10; i++) assert.ok(got.has(`polymarket.events[${i}].lead.price`), `polymarket event ${i} price has a token`);
   for (const p of ['observed_at', 'kalshi.age_seconds', 'kalshi.scanned_markets', 'polymarket.events[0].rank']) assert.ok(!got.has(p), `${p} does not take a token ahead of the figures`);
 });
+
+// Live sizing answer, 2026-11-17 ("portfolio $20,000; maximum planned loss 1%; entry $50; stop 8% below"): run_code
+// returned every operand and result, yet the rows that showed the formula were removed as arithmetic. A formula that
+// states its result is redone in code from the cited values: it stands when it holds and is refused when it does not.
+test('a formula between references is recomputed: it stands when it holds and is refused when it does not', () => {
+  const numbers = createNumericReferences();
+  const refs = numbers.add('run_code', { result: { portfolio: 20000, riskPercent: 1, riskBudget: 200, entry: 50, stopPercent: 8, riskPerShare: 4, stopPrice: 46, wholeShares: 50, positionNotional: 2500, allocationPercent: 12.5 } });
+  const t = name => refs.find(r => r.path === `result.${name}`).token;
+  assert.equal(numbers.resolve(`| Dollar risk budget | $${t('portfolio')} × ${t('riskPercent')}% = **$${t('riskBudget')}** |`),
+    '| Dollar risk budget | $20000 (run_code: result.portfolio) × 1 (run_code: result.riskPercent)% = **$200 (run_code: result.riskBudget)** |', 'a percent operand is a hundredth');
+  assert.notEqual(numbers.resolve(`floor($${t('riskBudget')} ÷ $${t('riskPerShare')}) = **${t('wholeShares')} shares**`), null, 'a rounded-down quotient');
+  assert.notEqual(numbers.resolve(`$${t('positionNotional')} ÷ $${t('portfolio')} = ${t('allocationPercent')}%`), null, 'a percent result is a hundredth');
+  assert.notEqual(numbers.resolve(`$${t('entry')} − $${t('entry')} × ${t('stopPercent')}% = $${t('stopPrice')}`), null, 'multiplication binds before subtraction');
+  assert.equal(numbers.resolve(`$${t('entry')} − $${t('riskPerShare')} = $${t('wholeShares')}`), null, 'a formula that does not hold is refused, dollar signs or not');
+  assert.equal(numbers.resolve(`${t('portfolio')} × ${t('riskPercent')}% = ${t('riskPerShare')}`), null, 'a wrong product is refused');
+});

@@ -269,3 +269,17 @@ test('a trailing failing clause is dropped without taking the grounded lead', as
   const { text } = await checkClaims(`Polymarket leads at ${price}, a 30-day mean.`, { refs });
   assert.match(text, /^Polymarket leads at 0\.9665 \(top_prediction_markets: polymarket\.events\[0\]\.lead\.price\)$/);
 });
+
+// A dash between two references used to become a range before anything read the "=" after it, so "50 - 4 = 46"
+// shipped as "50 to 4 = 46" and a wrong difference shipped the same way. A formula keeps its minus and is checked.
+test('a subtraction that states its result keeps its minus and is checked, not rewritten as a range', async () => {
+  const refs = createNumericReferences(), r = refs.add('run_code', { result: { entry: 50, riskPerShare: 4, stopPrice: 46, wholeShares: 50 } }), tok = name => r.find(x => x.path === `result.${name}`).token;
+  const held = await checkClaims(`Stop price: ${tok('entry')} - ${tok('riskPerShare')} = ${tok('stopPrice')}.`, { refs });
+  assert.equal(held.text, 'Stop price: 50 (run_code: result.entry) - 4 (run_code: result.riskPerShare) = 46 (run_code: result.stopPrice).');
+  assert.equal(held.stats.failing, 0);
+  const wrong = await checkClaims(`Stop price: ${tok('entry')} - ${tok('riskPerShare')} = ${tok('wholeShares')}.`, { refs });
+  assert.equal(wrong.stats.unverified, 1, 'a difference that does not hold fails the check');
+  assert.doesNotMatch(wrong.text, /\d/, 'and none of its figures ship');
+  const range = await checkClaims(`It traded ${tok('riskPerShare')} - ${tok('entry')} all day.`, { refs });
+  assert.match(range.text, /4 \(run_code: result\.riskPerShare\) to 50 \(run_code: result\.entry\)/, 'a dash with no result is still a range');
+});

@@ -74,9 +74,10 @@ export async function checkClaims(draft, { refs, allow = [], repair = null, dead
   const started = now(), stats = { sentences: 0, failing: 0, mechanical: 0, repaired: 0, unverified: 0, repair_ms: 0 };
   // A trailing run of bare citations says nothing (2026-11-11): dropped.
   draft = String(draft).replace(/([.!?])\s+(?:\{\{value:[a-z]+\}\}[\s,]*(?:and|or|vs\.?)?\s*)+\.?\s*$/, '$1');
-  // A dash between two references is a range; a minus before a negative value repeats its sign.
+  // A dash between two references is a range, unless a result follows (a formula, checked in grounded-numbers); a
+  // minus before a negative value repeats its sign.
   const neg = new Set(refs.list().filter(r => r.value < 0).map(r => r.token));
-  draft = draft.replace(/\}\}\s*[-–]\s*\{\{/g, '}} to {{').replace(/[-−]\s*(\{\{value:[a-z]+\}\})/g, (m, t) => neg.has(t) ? t : m);
+  draft = draft.replace(/\}\}\s*[-–]\s*\{\{(?!value:[a-z]+\}\}%?\s*=)/g, '}} to {{').replace(/[-−]\s*(\{\{value:[a-z]+\}\})/g, (m, t) => neg.has(t) ? t : m);
   if (verified(draft, refs, allow)) return { text: refs.resolve(draft), stats: { ...stats, check_ms: now() - started } };
   const list = refs.list(), segments = segmentsOf(draft), out = [...segments], pending = [];
   segments.forEach((segment, i) => {

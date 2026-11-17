@@ -33,8 +33,26 @@ export function createNumericReferences() {
     for(const {value,path,dated} of ranked){const token=`{{value:${label(sequence++)}}}`;values.set(token,{value,tool,path,dated});if(references.length<48)references.push({token,path,value});}
     return references;
   }
+  // A formula that states its result ("a × b% = c") is redone from the cited values (2026-11-17). One that holds at the
+  // result's stored precision is not arithmetic misuse; one that does not hold is. A percent sign is a hundredth.
+  const REF='\\$?\\{\\{value:[a-z]+\\}\\}%?',OPS='[-–−+×*÷/]',EXPR=`${REF}(?:\\s*${OPS}\\s*${REF})+`;
+  const FORMULA=new RegExp(`(?:\\b(floor|ceil|round)\\(\\s*(${EXPR})\\s*\\)|(${EXPR}))\\s*=\\s*\\**\\s*(${REF})`,'gi');
+  const read=ref=>{const v=values.get(/\{\{value:[a-z]+\}\}/.exec(ref)[0])?.value;return typeof v==='number'?[ref.endsWith('%')?v/100:v,String(v)]:[NaN,''];};
+  function formulas(text){
+    let holds=true;
+    const masked=text.replace(FORMULA,(match,fn,inner,plain,result)=>{
+      const parts=(inner??plain).split(new RegExp(`\\s*(${OPS})\\s*`)),terms=[read(parts[0])[0]];
+      for(let i=1;i<parts.length;i+=2){const b=read(parts[i+1])[0],op=parts[i];if('×*'.includes(op))terms[terms.length-1]*=b;else if('÷/'.includes(op))terms[terms.length-1]/=b;else terms.push(op==='+'?b:-b);}
+      let left=terms.reduce((a,b)=>a+b);if(fn)left=Math[fn.toLowerCase()](left);
+      const [right,stored]=read(result),unit=/e/.test(stored)?0:10**-(stored.split('.')[1]?.length??0)*(result.endsWith('%')?0.01:1);
+      if(!(Math.abs(left-right)<=Math.max(unit/2,1e-9*Math.abs(left))))holds=false;
+      return match.replace(new RegExp(`\\s*${OPS}+\\s*`,'g'),' and ');
+    });
+    return holds?masked:null;
+  }
   // Reject malformed tokens and invalid arithmetic, units, signs, or date context.
-  function misused(text){
+  function misused(original){
+    const text=formulas(original);if(text===null)return true;
     for(const [,token] of text.matchAll(/\b(?:on|for|since|as of)\s+(\{\{value:[a-z]+\}\})/gi))if(values.get(token)?.dated)return true;
     for(const [,token] of text.matchAll(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\.?\s+(?:of\s+)?(\{\{value:[a-z]+\}\})/gi))if(!/day|date|year|time|_at$|from|to$|expir/i.test(values.get(token)?.path??''))return true;
     if(/\{\{(?!value:[a-z]+\}\})[^{}]*\}\}/.test(text))return true;
