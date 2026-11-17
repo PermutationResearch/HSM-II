@@ -8,6 +8,15 @@ import {createHash} from 'node:crypto';
 import {durableWrite,syncPath} from '../../research/core/durable-file.mjs';
 import {planResearchCleanup} from './research-cleanup-plan.mjs';
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// Follow only release/candidate aliases, never external package trees. A dependency is protected even when
+// its marker is stale; processes often open the final package path and hide the intermediate release alias.
+export function expandArtifactReferences(home,initial){
+ const roots=[join(home,'releases'),join(home,'integration-candidates')],found=new Set(initial);
+ const collect=target=>{for(const root of roots){const rel=relative(root,target);if(rel&&!rel.startsWith('..')&&!rel.startsWith('/'))found.add(join(root,rel.split('/')[0]))}};
+ const visit=path=>{const s=lstatSync(path);if(s.isSymbolicLink()){collect(resolve(dirname(path),readlinkSync(path)));return}if(s.isDirectory())for(const name of readdirSync(path))visit(join(path,name));};
+ for(const path of found)if(existsSync(path))visit(path);
+ return found;
+}
 export function artifactReferences(home){
  const roots=[join(home,'releases'),join(home,'integration-candidates')],found=new Set();
  const collect=text=>{for(const root of roots){const escaped=root.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),pattern=new RegExp(escaped+'/([^/\\s"\'<>]+)','g');for(const m of text.matchAll(pattern))found.add(join(root,m[1]))}};
@@ -19,7 +28,7 @@ export function artifactReferences(home){
  }
  collect(execFileSync('/bin/ps',['-axo','command='],{encoding:'utf8',timeout:10000,maxBuffer:32*1024**2}));
  collect(execFileSync('/usr/sbin/lsof',['-nP','-u',String(process.getuid()),'-F','n'],{encoding:'utf8',timeout:20000,maxBuffer:32*1024**2}));
- return found;
+ return expandArtifactReferences(home,found);
 }
 async function fileHash(path){const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk);return hash.digest('hex')}
 async function inventory(root){

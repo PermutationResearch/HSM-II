@@ -12,3 +12,10 @@ test('an archive fsync failure preserves the full local tree even after copy ver
  io.fsyncSync=fd=>{if(io.fstatSync(fd).isFile())throw Error('injected fsync failure');return original(fd)};syncBuiltinESMExports();
  try{await assert.rejects(archiveArtifact({home,source,archiveRoot:join(home,'external'),references:()=>new Set()}),/injected fsync failure/);assert.equal(lstatSync(source).isDirectory(),true);assert.equal(readFileSync(join(source,'unique.mjs'),'utf8'),'retained')}finally{io.fsyncSync=original;syncBuiltinESMExports();rmSync(home,{recursive:true,force:true})}
 });
+
+test('process references expand through intermediate release aliases before archival',async()=>{
+ const {expandArtifactReferences}=await import('../research/research-artifact-retention.mjs');
+ const {mkdtempSync,mkdirSync,symlinkSync,writeFileSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+ const home=mkdtempSync(join(tmpdir(),'research-dependency-ref-'));
+ try{const root=join(home,'releases'),active=join(root,'research-active'),middle=join(root,'research-middle'),base=join(root,'research-base');for(const p of [active,middle,base])mkdirSync(p,{recursive:true});writeFileSync(join(base,'package.mjs'),'export const version=1');symlinkSync(join(middle,'deps'),join(active,'deps'));symlinkSync(join(base,'package.mjs'),join(middle,'deps'));assert.deepEqual([...expandArtifactReferences(home,new Set([active]))].sort(),[active,middle,base].sort())}finally{rmSync(home,{recursive:true,force:true})}
+});
