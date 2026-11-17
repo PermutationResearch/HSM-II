@@ -74,6 +74,7 @@ on:
       - "scripts/validate-sensitive-dsls.mjs"
       - "scripts/check-committed-tree-compiles.sh"
       - "scripts/company-os-ci-coverage-contract.test.mjs"
+      - "scripts/ci-job-shape.test.mjs"
   workflow_dispatch:
 
 # Main, merge-group and scheduled revisions each keep their own run.
@@ -86,21 +87,17 @@ permissions:
   contents: read
 
 jobs:
-  contracts-and-console:
+  # These lanes share source, not mutable build output. A failed contract or
+  # compile must not suppress independent type, build, policy or desktop checks.
+  static-contracts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            web/company-console/package-lock.json
-            web/company-console-desktop/package-lock.json
       - name: Install pinned sensitive-DSL validators
         run: bash scripts/install-sensitive-dsl-validators.sh
       - name: Validate Make, CMake, Terraform, Kubernetes, and GraphQL DSLs
@@ -144,10 +141,6 @@ jobs:
         run: node scripts/product-spine-contract.mjs
       - name: Product spine contract self-tests
         run: node --test scripts/product-spine-contract.test.mjs
-      # Plugin binaries are skipped by --all-targets once they carry required-features,
-      # so compile them explicitly or they rot unnoticed.
-      - name: Plugin binaries still compile
-        run: bash scripts/cargo-reliable.sh check -p hyper-stigmergy --lib --bins --features research-tools,paperclip-experiments --locked
       - name: Pinned reads on agent-writable-file mediators
         run: bash scripts/check-pinned-reads.sh
       - name: Pinned reads self-tests
@@ -182,14 +175,10 @@ jobs:
         run: node scripts/imported-hermes-skill-proof.mjs --check
       - name: Skill catalog canonical-source check
         run: node scripts/check-skill-catalog.mjs
-      - name: Workspace metadata
-        run: cargo metadata --no-deps --format-version 1
-      - name: Rust workspace compile (all packages and targets)
-        run: bash scripts/cargo-reliable.sh check --workspace --all-targets --locked
-      - name: Explicit native package compile
-        run: bash scripts/cargo-reliable.sh check -p company_os_native --all-targets --locked
       - name: CI coverage contracts
         run: node --test scripts/company-os-ci-coverage-contract.test.mjs
+      - name: Independent CI job coverage and artifact ordering
+        run: node --test scripts/ci-job-shape.test.mjs
       # Plugin ring: the product families in config/company-os-plugin-ring.v1.json
       # are the only path from the core HTTP chain to a family module, and every
       # feature gate in the composition files names a family that exists.
@@ -201,8 +190,42 @@ jobs:
         run: node --test scripts/company-os-harness-constitution.test.mjs
       - name: Truth manifest
         run: bash scripts/company-os-truth.sh
+
+  rust-compile-and-routes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      # Plugin binaries are skipped by --all-targets once they carry required-features,
+      # so compile them explicitly or they rot unnoticed.
+      - name: Plugin binaries still compile
+        run: bash scripts/cargo-reliable.sh check -p hyper-stigmergy --lib --bins --features research-tools,paperclip-experiments --locked
+      - name: Workspace metadata
+        run: cargo metadata --no-deps --format-version 1
+      - name: Rust workspace compile (all packages and targets)
+        run: bash scripts/cargo-reliable.sh check --workspace --all-targets --locked
+      - name: Explicit native package compile
+        run: bash scripts/cargo-reliable.sh check -p company_os_native --all-targets --locked
       - name: Company OS routes
         run: bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test company_os_routes
+
+  console-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/company-console/package-lock.json
       - name: Company Console dependencies
         working-directory: web/company-console
         run: npm ci
@@ -213,6 +236,21 @@ jobs:
       - name: Company Console typecheck
         working-directory: web/company-console
         run: npm run typecheck
+
+  console-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/company-console/package-lock.json
+      - name: Company Console dependencies
+        working-directory: web/company-console
+        run: npm ci
       - name: Company Console production build
         working-directory: web/company-console
         run: npm run build
@@ -230,6 +268,21 @@ jobs:
           name: company-os-console-oss
           path: web/company-console/dist/company-os-console-oss/
           if-no-files-found: error
+
+  console-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/company-console/package-lock.json
+      - name: Company Console dependencies
+        working-directory: web/company-console
+        run: npm ci
       - name: Company Console policy tests
         working-directory: web/company-console
         # Use the package-owned runner: several policy tests import TypeScript
@@ -237,6 +290,18 @@ jobs:
         # with plain `node --test` makes the workflow deterministically red
         # before any product assertion runs.
         run: npm test
+
+  desktop-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/company-console-desktop/package-lock.json
       - name: Company Console Desktop dependencies
         working-directory: web/company-console-desktop
         run: npm ci
