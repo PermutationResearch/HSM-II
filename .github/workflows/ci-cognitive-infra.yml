@@ -274,24 +274,24 @@ jobs:
           case "${{ matrix.provider }}" in
             openai)
               if [[ -z "${OPENAI_API_KEY:-}" ]]; then
-                echo "skip openai lane: OPENAI_API_KEY not configured"
-                exit 0
+                echo "Required OPENAI_API_KEY is not configured for the openai lane" >&2
+                exit 1
               fi
               export DEFAULT_LLM_MODEL="gpt-4o-mini"
               SMOKE_RUN_LLM=1 bash scripts/smoke_e2e.sh
               ;;
             anthropic)
               if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
-                echo "skip anthropic lane: ANTHROPIC_API_KEY not configured"
-                exit 0
+                echo "Required ANTHROPIC_API_KEY is not configured for the anthropic lane" >&2
+                exit 1
               fi
               export DEFAULT_LLM_MODEL="claude-3-5-sonnet-20241022"
               SMOKE_RUN_LLM=1 bash scripts/smoke_e2e.sh
               ;;
             xai)
               if [[ -z "${XAI_API_KEY:-}" ]]; then
-                echo "skip xai lane: XAI_API_KEY not configured"
-                exit 0
+                echo "Required XAI_API_KEY is not configured for the xai lane" >&2
+                exit 1
               fi
               export HSM_LLM_PROVIDER_ORDER="xai"
               export DEFAULT_LLM_MODEL="grok-2-latest"
@@ -299,8 +299,8 @@ jobs:
               ;;
             openrouter)
               if [[ -z "${OPENROUTER_API_KEY:-}" ]]; then
-                echo "skip openrouter lane: OPENROUTER_API_KEY not configured"
-                exit 0
+                echo "Required OPENROUTER_API_KEY is not configured for the openrouter lane" >&2
+                exit 1
               fi
               export HSM_LLM_PROVIDER_ORDER="openrouter"
               export DEFAULT_LLM_MODEL="openai/gpt-oss-120b:free"
@@ -308,8 +308,8 @@ jobs:
               ;;
             ollama)
               if [[ -z "${OLLAMA_URL:-}" ]]; then
-                echo "skip ollama lane: OLLAMA_URL secret not configured"
-                exit 0
+                echo "Required OLLAMA_URL is not configured for the ollama lane" >&2
+                exit 1
               fi
               export OLLAMA_MODEL="${OLLAMA_MODEL:-llama3.2}"
               SMOKE_RUN_LLM=1 SMOKE_CHAT=1 bash scripts/smoke_e2e.sh
@@ -339,11 +339,11 @@ jobs:
           set -euo pipefail
           case "${{ matrix.provider }}" in
             openai)
-              [[ -n "${OPENAI_API_KEY:-}" ]] || { echo "skip openai context benchmark"; exit 0; }
+              [[ -n "${OPENAI_API_KEY:-}" ]] || { echo "Required OPENAI_API_KEY is not configured for the openai context benchmark" >&2; exit 1; }
               export DEFAULT_LLM_MODEL="gpt-4o-mini"
               ;;
             anthropic)
-              [[ -n "${ANTHROPIC_API_KEY:-}" ]] || { echo "skip anthropic context benchmark"; exit 0; }
+              [[ -n "${ANTHROPIC_API_KEY:-}" ]] || { echo "Required ANTHROPIC_API_KEY is not configured for the anthropic context benchmark" >&2; exit 1; }
               export DEFAULT_LLM_MODEL="claude-3-5-sonnet-20241022"
               ;;
           esac

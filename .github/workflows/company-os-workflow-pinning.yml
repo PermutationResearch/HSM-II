@@ -6,10 +6,12 @@ on:
     paths:
       - ".github/workflows/**"
       - "scripts/company-os-workflow-pinning.test.mjs"
+      - "scripts/ci-provider-credentials.test.mjs"
   pull_request:
     paths:
       - ".github/workflows/**"
       - "scripts/company-os-workflow-pinning.test.mjs"
+      - "scripts/ci-provider-credentials.test.mjs"
   workflow_dispatch:
 
 permissions:
@@ -29,3 +31,5 @@ jobs:
           node-version: "22"
       - name: Reject mutable third-party action references
         run: node --test scripts/company-os-workflow-pinning.test.mjs
+      - name: Missing provider credentials cannot report success
+        run: node --test scripts/ci-provider-credentials.test.mjs
