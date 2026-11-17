@@ -237,50 +237,37 @@ jobs:
         with:
           bun-version-file: .bun-version
       - name: Company Console dependencies
-        working-directory: web/company-console
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/node-dependencies
+        with:
+          directory: web/company-console
       - name: Company OS TypeScript safety gate
         run: node scripts/company-os-typescript-safety.mjs
       - name: Company OS TypeScript SDK typecheck
-        run: bun check --no-script -p company-os-sdk/typescript/tsconfig.json
+        run: node scripts/ci-budget.mjs --seconds 5 --label sdk-typecheck -- bun check --no-script -p company-os-sdk/typescript/tsconfig.json
       - name: Company Console typecheck
         working-directory: web/company-console
-        run: bun run typecheck
+        run: node ../../scripts/ci-budget.mjs --seconds 5 --label console-typecheck -- bun run typecheck
 
-  console-build:
-    runs-on: ubuntu-latest
+  console-lint:
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
-          submodules: recursive
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
-      - name: Company Console dependencies
-        working-directory: web/company-console
-        run: bun install --frozen-lockfile
-      - name: Company Console production build
-        working-directory: web/company-console
-        run: bun run build
-      # The self-contained OSS browser package (docs/company-os/OSS_BROWSER_SURFACE.md):
-      # package from the build above, verify every manifest digest, and keep the
-      # result as a downloadable artifact.
-      - name: Company Console OSS package
-        working-directory: web/company-console
-        run: node scripts/package-oss-surface.mjs package
-      - name: Company Console OSS package verification
-        working-directory: web/company-console
-        run: bun run verify:oss
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: ./.github/actions/node-dependencies
         with:
-          name: company-os-console-oss
-          path: web/company-console/dist/company-os-console-oss/
-          if-no-files-found: error
+          directory: web/company-console
+      - name: Company Console lint
+        working-directory: web/company-console
+        run: node ../../scripts/ci-budget.mjs --seconds 5 --label console-lint -- bun run lint
 
   console-tests:
     runs-on: ubuntu-latest
@@ -297,8 +284,9 @@ jobs:
         with:
           bun-version-file: .bun-version
       - name: Company Console dependencies
-        working-directory: web/company-console
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/node-dependencies
+        with:
+          directory: web/company-console
       - name: Company Console policy tests
         working-directory: web/company-console
         # Use the package-owned runner: several policy tests import TypeScript
@@ -346,12 +334,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: ${{ matrix.package }}/package-lock.json
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
       - name: Install package dependencies
-        run: npm ci --prefix "${{ matrix.package }}"
+        uses: ./.github/actions/node-dependencies
+        with:
+          directory: ${{ matrix.package }}
       - name: Typecheck package
-        run: npm --prefix "${{ matrix.package }}" run typecheck
+        working-directory: ${{ matrix.package }}
+        run: node ../../scripts/ci-budget.mjs --seconds 5 --label service-typecheck -- bun run typecheck
 
   # The core-only composition: hsm_console with no product family mounted
   # (docs/company-os/PLUGIN_RING.md). `full` is the default, so nothing else in

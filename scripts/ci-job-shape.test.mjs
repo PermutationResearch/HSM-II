@@ -1,18 +1,35 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const source = readFileSync(
-  process.env.HSM_CI_JOB_SHAPE_WORKFLOW ??
-    new URL("../.github/workflows/company-os.yml", import.meta.url),
-  "utf8",
-);
-const jobsSource = source.slice(source.indexOf("\njobs:\n") + 7);
-const boundaries = [...jobsSource.matchAll(/^  ([\w-]+):\s*$/gm)];
-const jobs = boundaries.map((entry, index) => ({
-  id: entry[1],
-  body: jobsSource.slice(entry.index, boundaries[index + 1]?.index ?? jobsSource.length),
-}));
+const jobs = [
+  [
+    "company-os",
+    process.env.HSM_CI_JOB_SHAPE_WORKFLOW ??
+      new URL("../.github/workflows/company-os.yml", import.meta.url),
+  ],
+  [
+    "full-suite",
+    process.env.HSM_CI_JOB_SHAPE_FULL_WORKFLOW ??
+      new URL("../.github/workflows/full-suite.yml", import.meta.url),
+  ],
+].flatMap(([workflow, path]) => {
+  const source = readFileSync(path, "utf8");
+  const jobsSource = source.slice(source.indexOf("\njobs:\n") + 7);
+  const boundaries = [...jobsSource.matchAll(/^  ([\w-]+):\s*$/gm)];
+  return boundaries.map((entry, index) => ({
+    workflow,
+    id: `${workflow}:${entry[1]}`,
+    body: jobsSource.slice(entry.index, boundaries[index + 1]?.index ?? jobsSource.length),
+  }));
+});
+
+function command(value) {
+  // A budget wrapper must preserve the actual public command/cwd inventory.
+  return value?.replace(/^node (?:\.\.\/)*scripts\/ci-budget\.mjs\b.*? -- /, "");
+}
 
 function steps(job) {
   const starts = [...job.body.matchAll(/^      - /gm)];
@@ -20,15 +37,18 @@ function steps(job) {
     const body = job.body.slice(entry.index, starts[index + 1]?.index ?? job.body.length);
     return {
       body,
-      run: body.match(/^        run: (.+)$/m)?.[1],
+      run: command(body.match(/^        run: (.+)$/m)?.[1]),
       directory: body.match(/^        working-directory: (.+)$/m)?.[1] ?? ".",
+      condition: body.match(/^(?:        |      - )if: (.+)$/m)?.[1],
     };
   });
 }
 
 function jobFor(command, directory = ".") {
-  const found = jobs.filter((job) =>
-    steps(job).some((step) => step.run === command && step.directory === directory),
+  const found = jobs.flatMap((job) =>
+    steps(job)
+      .filter((step) => step.run === command && step.directory === directory)
+      .map(() => job),
   );
   assert.equal(found.length, 1, `one job must run ${directory}: ${command}`);
   return found[0];
@@ -41,14 +61,16 @@ const build = () => jobFor("bun run build", "web/company-console");
 const policies = () => jobFor("bun run test", "web/company-console");
 const desktop = () => jobFor("npm run compile", "web/company-console-desktop");
 
-test("contracts, Rust, types, build, policies and desktop can start independently", () => {
-  const lanes = [contracts(), rust(), types(), build(), policies(), desktop()];
+test("five Company OS lanes remain independent and the single build only needs full-suite discovery", () => {
+  const independent = [contracts(), rust(), types(), policies(), desktop()];
+  const lanes = [...independent, build()];
   assert.equal(
     new Set(lanes.map((job) => job.id)).size,
     6,
     "independent checks must not share a serial job",
   );
-  for (const job of lanes) {
+  for (const job of independent) {
+    assert.equal(job.workflow, "company-os");
     assert.doesNotMatch(job.body, /^    needs:/m, `${job.id} must not wait for an unrelated lane`);
     assert.doesNotMatch(
       job.body,
@@ -56,6 +78,13 @@ test("contracts, Rust, types, build, policies and desktop can start independentl
       `${job.id} must run on every selected workflow event`,
     );
   }
+  assert.equal(build().id, "full-suite:suites");
+  assert.match(
+    build().body,
+    /^    needs: inventory$/m,
+    "only inventory discovery may precede the build lane",
+  );
+  assert.doesNotMatch(build().body, /^    if:/m);
 });
 
 test("console artifact packaging and verification consume the same production build", () => {
@@ -66,9 +95,7 @@ test("console artifact packaging and verification consume the same production bu
     (step) => step.run === "node scripts/package-oss-surface.mjs package",
   );
   const verifyIndex = commands.findIndex((step) => step.run === "bun run verify:oss");
-  const uploadIndex = commands.findIndex((step) =>
-    /uses: actions\/upload-artifact@/.test(step.body),
-  );
+  const uploadIndex = commands.findIndex((step) => /name: company-os-console-oss/.test(step.body));
   assert.ok(
     buildIndex >= 0 &&
       buildIndex < packageIndex &&
@@ -82,27 +109,53 @@ test("console artifact packaging and verification consume the same production bu
     /path: web\/company-console\/dist\/company-os-console-oss\//,
   );
   assert.match(commands[uploadIndex].body, /if-no-files-found: error/);
+  const testsIndex = commands.findIndex((step) =>
+    /ci-suite-inventory\.mjs run\b/.test(step.run ?? ""),
+  );
+  assert.ok(
+    buildIndex < testsIndex,
+    "the orphan tests must consume this same real production build",
+  );
+  for (const index of [buildIndex, packageIndex, verifyIndex, uploadIndex]) {
+    const condition = commands[index].condition;
+    assert.ok(condition, "Console artifacts must be restricted to the orphan matrix entry");
+    const expression = condition.replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+    for (const id of [
+      "node:console-orphans",
+      "node:scripts",
+      "package:web/company-console",
+      "rust:workspace",
+    ]) {
+      assert.equal(
+        Function("matrix", `return (${expression});`)({ suite: { id } }),
+        id === "node:console-orphans",
+      );
+    }
+  }
 });
 
 test("each Node lane retains its runtime and installs its own package prerequisites", () => {
   for (const job of [contracts(), rust(), types(), build(), policies(), desktop()]) {
     const setup = steps(job).find((step) => /uses: actions\/setup-node@/.test(step.body));
     assert.ok(setup, `${job.id} needs a Node runtime`);
-    assert.match(setup.body, /node-version: "22"/);
+    const version = setup.body.match(/node-version: ["']?(\d+(?:\.\d+)*)["']?/m)?.[1];
+    assert.ok(
+      Number(version?.split(".")[0]) >= 22,
+      `${job.id} requires the existing Node 22+ runtime`,
+    );
     assert.match(job.body, /uses: actions\/checkout@/);
   }
   for (const [job, directory, command] of [
     [types(), "web/company-console", "bun run typecheck"],
-    [build(), "web/company-console", "bun run build"],
     [policies(), "web/company-console", "bun run test"],
     [desktop(), "web/company-console-desktop", "npm run compile"],
   ]) {
     const commands = steps(job);
-    const install = commands.findIndex(
-      (step) =>
-        step.run ===
-          (directory === "web/company-console" ? "bun install --frozen-lockfile" : "npm ci") &&
-        step.directory === directory,
+    const install = commands.findIndex((step) =>
+      directory === "web/company-console"
+        ? /uses: \.\/\.github\/actions\/node-dependencies/.test(step.body) &&
+          step.body.includes(`directory: ${directory}`)
+        : step.run === "npm ci" && step.directory === directory,
     );
     const check = commands.findIndex(
       (step) => step.run === command && step.directory === directory,
@@ -119,6 +172,79 @@ test("each Node lane retains its runtime and installs its own package prerequisi
   );
   assert.match(rust().body, /uses: dtolnay\/rust-toolchain@/);
   assert.match(rust().body, /uses: Swatinem\/rust-cache@/);
+});
+
+test("the orphan lane prepares frozen dependencies before build and verifies its actual build artifact before tests", () => {
+  const lane = build();
+  const commands = steps(lane);
+  const setupIndex = commands.findIndex((step) =>
+    /ci-prepare-suite\.mjs.*--phase setup\b/.test(step.run ?? ""),
+  );
+  const buildIndex = commands.findIndex((step) => step.run === "bun run build");
+  const verifyIndex = commands.findIndex((step) =>
+    /ci-prepare-suite\.mjs.*--phase verify\b/.test(step.run ?? ""),
+  );
+  const testIndex = commands.findIndex((step) =>
+    /ci-suite-inventory\.mjs run\b/.test(step.run ?? ""),
+  );
+  assert.ok(
+    setupIndex >= 0 &&
+      setupIndex < buildIndex &&
+      buildIndex < verifyIndex &&
+      verifyIndex < testIndex,
+  );
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) =>
+        !key.startsWith("GIT_") &&
+        !["NODE_OPTIONS", "NODE_TEST_CONTEXT", "CI_DEPENDENCIES_CACHED"].includes(key),
+    ),
+  );
+  const plan = (phase) => {
+    const child = spawnSync(
+      process.execPath,
+      [
+        "scripts/ci-prepare-suite.mjs",
+        "--suite",
+        "node:console-orphans",
+        "--phase",
+        phase,
+        "--plan",
+      ],
+      { cwd: root, env, encoding: "utf8" },
+    );
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout);
+  };
+  const setup = plan("setup");
+  assert.ok(
+    setup.commands.some(
+      ({ runner, args, cwd }) =>
+        runner === "bun" &&
+        cwd === "web/company-console" &&
+        JSON.stringify(args) === JSON.stringify(["install", "--frozen-lockfile"]),
+    ),
+  );
+  assert.ok(setup.commands.every(({ phase }) => phase === "setup"));
+  assert.ok(
+    !setup.commands.some(({ check }) => check === "artifact"),
+    "setup cannot require an artifact that has not been built",
+  );
+  const verify = plan("verify");
+  assert.ok(
+    verify.commands.some(
+      ({ check, path }) => check === "artifact" && path === "web/company-console/.next/BUILD_ID",
+    ),
+  );
+  assert.ok(
+    plan("build").commands.every(
+      ({ args, cwd }) =>
+        cwd !== "web/company-console" || JSON.stringify(args) !== JSON.stringify(["run", "build"]),
+    ),
+    "the public workflow build must not be duplicated in helper preparation",
+  );
 });
 
 test("all original validation commands remain reachable with their working directories", () => {
