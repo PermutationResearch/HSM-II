@@ -95,6 +95,17 @@ function preparation(root, selected) {
       installPackage("integrations/company-os-openui");
       requiredArtifacts.push("web/company-console/.next/BUILD_ID");
     }
+    if (suite.id === "package:integrations/company-os-chatgpt") {
+      installPackage("services/company-os-mcp-server");
+      add(
+        "build ChatGPT integration",
+        "bun",
+        ["run", "build"],
+        "integrations/company-os-chatgpt",
+        "build",
+      );
+      requiredArtifacts.push("integrations/company-os-chatgpt/dist/server.js");
+    }
     let browserPackage;
     if (
       [
@@ -151,9 +162,13 @@ console.log("verified Chromium executable: " + executable);
     }
   }
   const prerequisites = [...(suite.requirements?.notes ?? [])];
-  if (requiredArtifacts.length)
+  if (suite.id === "node:console-orphans")
     prerequisites.push(
       "Console orphan tests need an actual production .next build artifact from the workflow's explicit bun run build step; dependency installation is not a build.",
+    );
+  if (suite.id === "package:integrations/company-os-chatgpt")
+    prerequisites.push(
+      "ChatGPT integration imports MCP service sources and dependencies; its tests require the actual built dist/server.js.",
     );
   for (const path of requiredDependencyRoots)
     commands.push({

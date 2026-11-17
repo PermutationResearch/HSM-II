@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -393,4 +394,144 @@ test("a failed dependency installer remains failed and is invoked once", (t) => 
   const result = invoke(root, ["--suite", "package:services/fixture"], stub.environment);
   assert.equal(result.status, 37, result.stdout + result.stderr);
   assert.equal(readFileSync(stub.calls, "utf8"), "called\n");
+});
+
+function chatgptFixture(t) {
+  const manifest = JSON.stringify({
+    packageManager: "bun@1.4.4",
+    scripts: { test: "node --test" },
+    dependencies: { fixture: "1.0.0" },
+  });
+  const root = fixture(t, {
+    "integrations/company-os-chatgpt/package.json": manifest,
+    "integrations/company-os-chatgpt/bun.lock": "frozen fixture\n",
+    "services/company-os-mcp-server/package.json": manifest,
+    "services/company-os-mcp-server/bun.lock": "frozen fixture\n",
+  });
+  const bin = join(root, "external-tools");
+  mkdirSync(bin);
+  const calls = join(root, "chatgpt-calls.jsonl");
+  writeFileSync(
+    join(bin, "bun"),
+    `#!/usr/bin/env node
+const fs = require("node:fs"), path = require("node:path");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CHATGPT_CALLS, JSON.stringify({ args, cwd: path.relative(process.env.FIXTURE_ROOT, process.cwd()) }) + "\\n");
+if (args[0] === "install") fs.mkdirSync("node_modules", { recursive: true });
+else {
+  if (!fs.existsSync(path.join(process.env.FIXTURE_ROOT, "services/company-os-mcp-server/node_modules"))) { console.error("MCP service dependencies missing"); process.exit(66); }
+  if (process.env.BUILD_EXIT) process.exit(Number(process.env.BUILD_EXIT));
+  fs.mkdirSync("dist", { recursive: true }); fs.writeFileSync("dist/server.js", "built integration fixture\\n");
+}
+`,
+  );
+  chmodSync(join(bin, "bun"), 0o755);
+  return {
+    root,
+    calls,
+    environment: {
+      PATH: `${bin}:${process.env.PATH}`,
+      CHATGPT_CALLS: calls,
+      FIXTURE_ROOT: realpathSync(root),
+    },
+  };
+}
+
+test("ChatGPT plans frozen package and MCP dependencies before its build and artifact verification", (t) => {
+  const repo = chatgptFixture(t);
+  const result = plan(repo.root, "package:integrations/company-os-chatgpt", repo.environment);
+  assert.deepEqual(
+    result.phases.setup.map(({ runner, args, cwd }) => ({ runner, args, cwd })),
+    [
+      {
+        runner: "bun",
+        args: ["install", "--frozen-lockfile"],
+        cwd: "integrations/company-os-chatgpt",
+      },
+      {
+        runner: "bun",
+        args: ["install", "--frozen-lockfile"],
+        cwd: "services/company-os-mcp-server",
+      },
+    ],
+  );
+  assert.deepEqual(result.phases.build, [
+    {
+      phase: "build",
+      label: "build ChatGPT integration",
+      runner: "bun",
+      args: ["run", "build"],
+      cwd: "integrations/company-os-chatgpt",
+    },
+  ]);
+  assert.deepEqual(result.requiredArtifacts, ["integrations/company-os-chatgpt/dist/server.js"]);
+  assert.equal(existsSync(repo.calls), false, "planning executed a dependency or build command");
+});
+
+test("ChatGPT preparation builds once with actual prerequisite paths and verify never repairs a missing artifact", (t) => {
+  const repo = chatgptFixture(t);
+  const result = invoke(
+    repo.root,
+    ["--suite", "package:integrations/company-os-chatgpt"],
+    repo.environment,
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const calls = readFileSync(repo.calls, "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(
+    calls.map(({ args, cwd }) => ({ args, cwd })),
+    [
+      { args: ["install", "--frozen-lockfile"], cwd: "integrations/company-os-chatgpt" },
+      { args: ["install", "--frozen-lockfile"], cwd: "services/company-os-mcp-server" },
+      { args: ["run", "build"], cwd: "integrations/company-os-chatgpt" },
+    ],
+  );
+  rmSync(join(repo.root, "integrations/company-os-chatgpt/dist/server.js"));
+  const verify = invoke(
+    repo.root,
+    ["--suite", "package:integrations/company-os-chatgpt", "--phase", "verify"],
+    repo.environment,
+  );
+  assert.equal(verify.status, 2, verify.stderr);
+  assert.match(verify.stderr, /required.*integrations\/company-os-chatgpt\/dist\/server.js/);
+  assert.equal(
+    readFileSync(repo.calls, "utf8").trim().split("\n").length,
+    3,
+    "verify repaired or reran a command",
+  );
+});
+
+test("ChatGPT cache hits still build and verify both dependency roots", (t) => {
+  const repo = chatgptFixture(t);
+  for (const directory of ["integrations/company-os-chatgpt", "services/company-os-mcp-server"])
+    mkdirSync(join(repo.root, directory, "node_modules"));
+  const options = { ...repo.environment, CI_DEPENDENCIES_CACHED: "true" };
+  const result = plan(repo.root, "package:integrations/company-os-chatgpt", options);
+  assert.deepEqual(result.requiredDependencyRoots, [
+    "integrations/company-os-chatgpt/node_modules",
+    "services/company-os-mcp-server/node_modules",
+  ]);
+  const run = invoke(repo.root, ["--suite", "package:integrations/company-os-chatgpt"], options);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(
+    readFileSync(repo.calls, "utf8")
+      .trim()
+      .split("\n")
+      .map(JSON.parse)
+      .map(({ args }) => args),
+    [["run", "build"]],
+  );
+});
+
+test("ChatGPT build failure remains its original exit and is never retried", (t) => {
+  const repo = chatgptFixture(t);
+  const result = invoke(repo.root, ["--suite", "package:integrations/company-os-chatgpt"], {
+    ...repo.environment,
+    BUILD_EXIT: "7",
+  });
+  assert.equal(result.status, 7, result.stderr);
+  assert.equal(readFileSync(repo.calls, "utf8").trim().split("\n").length, 3);
+  assert.equal(
+    existsSync(join(repo.root, "integrations/company-os-chatgpt/dist/server.js")),
+    false,
+  );
 });
