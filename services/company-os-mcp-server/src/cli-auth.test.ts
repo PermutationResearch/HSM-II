@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,50 @@ import {
   type CommandRunner,
   type CredentialStore,
 } from "./cli-auth.js";
+
+function waitForChildMarker(child: ChildProcess, marker: string): Promise<void> {
+  let stdout = "";
+  let stderr = "";
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    stderr += chunk;
+    process.stderr.write(chunk);
+  });
+  return new Promise((resolve, reject) => {
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (stdout.includes(marker)) resolve();
+    });
+    child.once("error", (error) => {
+      reject(new Error(`child startup failed: ${error.message}; stderr: ${stderr}`, { cause: error }));
+    });
+    child.once("close", (code, signal) => {
+      reject(new Error(`child exited before ${JSON.stringify(marker)}: code=${code}, signal=${signal}; stderr: ${stderr}`));
+    });
+  });
+}
+
+test("child startup rejects an exit before its readiness marker", async () => {
+  const child = spawn(process.execPath, ["-e", 'process.stderr.write("startup sentinel\\n"); process.exit(23);'], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const startup = waitForChildMarker(child, "held\n").then(() => null, (error: unknown) => error);
+  try {
+    await closed;
+    const outcome = await Promise.race([
+      startup,
+      new Promise<null>((resolve) => setImmediate(() => resolve(null))),
+    ]);
+    assert.ok(outcome instanceof Error, "startup must reject when the child closes, without waiting for a deadline");
+    assert.match(outcome.message, /code=23/);
+    assert.match(outcome.message, /startup sentinel/);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
+});
 
 class MemoryCredentialStore implements CredentialStore {
   value: string | undefined;
@@ -999,20 +1043,22 @@ test("the refresh lock waits for a live holder in another process and recovers a
   const root = mkdtempSync(join(tmpdir(), "companyos-cli-lock-"));
   const lockPath = join(root, "refresh.lock");
   const moduleUrl = new URL("./cli-auth.js", import.meta.url).href;
-  try {
-    const holder = spawn(process.execPath, ["--input-type=module", "-e", `
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", `
       const { withFileLock } = await import(${JSON.stringify(moduleUrl)});
       await withFileLock(${JSON.stringify(lockPath)}, async () => {
         process.stdout.write("held\\n");
         await new Promise((resolve) => setTimeout(resolve, 300));
       });
-    `], { stdio: ["ignore", "pipe", "inherit"] });
-    await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
+    `], { stdio: ["ignore", "pipe", "pipe"] });
+  const holderClosed = new Promise<void>((resolve) => holder.once("close", () => resolve()));
+  try {
+    await waitForChildMarker(holder, "held\n");
     const started = Date.now();
     await withFileLock(lockPath, async () => {
       assert.ok(Date.now() - started >= 200, "the lock is exclusive across processes");
     });
-    await new Promise((resolve) => holder.exitCode === null ? holder.once("exit", resolve) : resolve(undefined));
+    await holderClosed;
+    assert.equal(holder.exitCode, 0, "the lock holder must exit successfully");
 
     const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
     await new Promise((resolve) => dead.once("exit", resolve));
@@ -1021,6 +1067,8 @@ test("the refresh lock waits for a live holder in another process and recovers a
     await withFileLock(lockPath, async () => { ran = true; }, { timeoutMs: 2_000 });
     assert.equal(ran, true, "a crashed holder's lock is recovered");
   } finally {
+    if (holder.exitCode === null && holder.signalCode === null) holder.kill();
+    await holderClosed;
     rmSync(root, { recursive: true, force: true });
   }
 });
