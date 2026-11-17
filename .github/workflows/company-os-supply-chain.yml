@@ -33,7 +33,10 @@ jobs:
         with:
           node-version: "22"
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        uses: ./.github/actions/cargo-tool
+        with:
+          crate: cargo-audit
+          version: "0.22.1"
       - name: Audit the Rust lockfile
         run: cargo audit --json > cargo-audit.json || true
       - name: Audit Console production dependencies

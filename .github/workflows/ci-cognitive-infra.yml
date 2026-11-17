@@ -161,7 +161,10 @@ jobs:
           targets: wasm32-unknown-unknown,wasm32-wasip2
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Install hosted-WASM glue generator
-        run: cargo install wasm-bindgen-cli --version 0.2.127 --locked
+        uses: ./.github/actions/cargo-tool
+        with:
+          crate: wasm-bindgen-cli
+          version: "0.2.127"
       - name: Install Wasmtime
         uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1
         with:
@@ -188,6 +191,8 @@ jobs:
           cargo test --locked -p hsm-agent-tools --all-features
       - name: Minimal measurement enforcement self-proof
         run: node --test scripts/hsm-agent-minimal-measure.test.mjs
+      - name: Verified Cargo tool cache behavior
+        run: node --test scripts/ci-install-cargo-tool.test.mjs
       - name: Build canonical native binary
         run: cargo build --locked --release -p hsm-agent-cli --bin hsm_agent
       - name: Minimal dependency and behavior gate
