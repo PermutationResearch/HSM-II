@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   clippy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -43,7 +43,7 @@ jobs:
         run: cargo clippy --lib --bins --locked -- -D warnings
 
   workspace-compile:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -62,7 +62,7 @@ jobs:
         run: bash scripts/cargo-reliable.sh check -p company_os_native --all-targets --locked
 
   lib-tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     # The library holds ~1,400 #[sqlx::test] functions (jobs, file leases,
     # approvals, memory review, task state). Each one panics on a missing
     # DATABASE_URL, so without this service none of them ever executed; the
@@ -170,7 +170,7 @@ jobs:
         run: cargo test --lib
 
   minimal-native-agent:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -518,7 +518,7 @@ jobs:
     # repeats. Latency and memory are recorded evidence, never a pass
     # threshold (wall-clock gates on shared runners are how flaky suites are
     # born), so no p99/memory assertion runs here.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -535,7 +535,7 @@ jobs:
   asupersync-candidate:
     # Candidate correctness lane. This proves dependency/toolchain
     # compatibility and candidate correctness; it does not promote the runtime.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -796,7 +796,7 @@ jobs:
 
   nightly-lbug:
     if: github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

@@ -90,7 +90,7 @@ jobs:
   # These lanes share source, not mutable build output. A failed contract or
   # compile must not suppress independent type, build, policy or desktop checks.
   static-contracts:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -194,7 +194,7 @@ jobs:
         run: bash scripts/company-os-truth.sh
 
   rust-compile-and-routes:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -223,7 +223,7 @@ jobs:
         run: bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test company_os_routes
 
   console-typecheck:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -270,7 +270,7 @@ jobs:
         run: node ../../scripts/ci-budget.mjs --seconds 5 --label console-lint -- bun run lint
 
   console-tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -296,7 +296,7 @@ jobs:
         run: bun run test
 
   desktop-compile:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -316,7 +316,7 @@ jobs:
         run: npm run compile
 
   company-os-service-typechecks:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -351,7 +351,7 @@ jobs:
   # unconditional dependency on the core chain and nobody would notice until
   # someone tried to ship a lean server.
   core-only-composition:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -366,7 +366,7 @@ jobs:
         run: cargo check --locked -p hyper-stigmergy --bin hsm_console --no-default-features --features otlp-telemetry
 
   postgres-sacred-loops:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -411,7 +411,7 @@ jobs:
     # The release Dockerfile requires a commit published on canonical main.
     # Feature branches and pull requests run the source gates above.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -422,7 +422,7 @@ jobs:
 
   openrouter-smoke:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     steps:

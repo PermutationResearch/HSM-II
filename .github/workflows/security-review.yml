@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   security:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     # Only same-repo PRs. Fork PRs (untrusted code) are not reviewed with
     # repo/secret context — the prompt-injection mitigation.
     if: github.event.pull_request.head.repo.full_name == github.repository

@@ -51,7 +51,7 @@ jobs:
   smoke-cached:
     # The cached smoke is the gate that runs on every PR.
     if: github.event_name != 'schedule' && (github.event.inputs.mode == 'smoke' || github.event_name != 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -91,7 +91,7 @@ jobs:
   full-nightly:
     # Full 8-task run nightly or on manual full dispatch.
     if: github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event.inputs.mode == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
@@ -48,16 +48,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          - runner: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
             target: x86_64-unknown-linux-gnu
             platform: linux-x86_64
-          - runner: ubuntu-24.04-arm
+          - runner: ${{ vars.CI_RUNNER_LINUX_ARM64 || 'ubuntu-24.04-arm' }}
             target: aarch64-unknown-linux-gnu
             platform: linux-arm64
-          - runner: macos-15-intel
+          - runner: ${{ vars.CI_RUNNER_MACOS_INTEL || 'macos-15-intel' }}
             target: x86_64-apple-darwin
             platform: darwin-x86_64
-          - runner: macos-15
+          - runner: ${{ vars.CI_RUNNER_MACOS_ARM64 || 'macos-15' }}
             target: aarch64-apple-darwin
             platform: darwin-arm64
     runs-on: ${{ matrix.runner }}
@@ -97,7 +97,7 @@ jobs:
 
   publish:
     needs: [prepare, build]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       attestations: write
       contents: write

@@ -40,7 +40,7 @@ permissions:
 jobs:
   npm-package:
     if: ${{ inputs.package == 'cli' || inputs.package == 'sdk-typescript' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     environment: npm
     permissions:
       contents: read
@@ -77,7 +77,7 @@ jobs:
 
   python-sdk-build:
     if: ${{ inputs.package == 'sdk-python' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -103,7 +103,7 @@ jobs:
   python-sdk-publish:
     if: ${{ inputs.package == 'sdk-python' && !inputs.dry_run }}
     needs: python-sdk-build
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     environment: pypi
     permissions:
       id-token: write
