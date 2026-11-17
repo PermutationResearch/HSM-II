@@ -31,6 +31,7 @@ function fixture(t, packages) {
   mkdirSync(scripts);
   mkdirSync(bin);
   copyFileSync(check, join(scripts, "check-before-push.sh"));
+  copyFileSync(join(source, "check-format.mjs"), join(scripts, "check-format.mjs"));
   copyFileSync(join(source, "local-tool-path.sh"), join(scripts, "local-tool-path.sh"));
   // Unrelated gates are external fixtures; package scripts and Git are real.
   for (const path of [

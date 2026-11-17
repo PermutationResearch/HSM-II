@@ -1,13 +1,23 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const helper = process.env.HSM_CI_CARGO_TOOL_HELPER
-  ?? fileURLToPath(new URL("./ci-install-cargo-tool.sh", import.meta.url));
+const helper =
+  process.env.HSM_CI_CARGO_TOOL_HELPER ??
+  fileURLToPath(new URL("./ci-install-cargo-tool.sh", import.meta.url));
 
 function fixture(crate, version, run) {
   const directory = mkdtempSync(join(tmpdir(), "hsm-ci-cargo-tool-"));
@@ -20,16 +30,22 @@ function fixture(crate, version, run) {
     const args = join(directory, "cargo-args");
     const githubPath = join(directory, "github-path");
     mkdirSync(stubBin);
-    writeFileSync(template, '#!/usr/bin/env bash\nprintf "%s\\n" "$TOOL_TEST_REPORTED"\nexit "$TOOL_TEST_VERSION_EXIT"\n');
+    writeFileSync(
+      template,
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$TOOL_TEST_REPORTED"\nexit "$TOOL_TEST_VERSION_EXIT"\n',
+    );
     chmodSync(template, 0o755);
-    writeFileSync(join(stubBin, "cargo"), `#!/usr/bin/env bash
+    writeFileSync(
+      join(stubBin, "cargo"),
+      `#!/usr/bin/env bash
 set -euo pipefail
 printf 'cargo invoked\\n' >> "$TOOL_TEST_CALLS"
 printf '%s\\n' "$@" > "$TOOL_TEST_ARGS"
 if [[ "$TOOL_TEST_INSTALL_EXIT" != 0 ]]; then exit "$TOOL_TEST_INSTALL_EXIT"; fi
 mkdir -p "$TOOL_TEST_ROOT/bin"
 cp "$TOOL_TEST_TEMPLATE" "$TOOL_TEST_ROOT/bin/$TOOL_TEST_BINARY"
-`);
+`,
+    );
     chmodSync(join(stubBin, "cargo"), 0o755);
     const env = {
       ...process.env,
@@ -45,14 +61,16 @@ cp "$TOOL_TEST_TEMPLATE" "$TOOL_TEST_ROOT/bin/$TOOL_TEST_BINARY"
       TOOL_TEST_VERSION_EXIT: "0",
     };
     run({
-      installRoot, githubPath,
+      installRoot,
+      githubPath,
       installCachedBinary() {
         mkdirSync(join(installRoot, "bin"), { recursive: true });
         copyFileSync(template, join(installRoot, "bin", binary));
       },
       invoke(cacheHit, overrides = {}) {
         const result = spawnSync("bash", [helper, crate, version, installRoot, cacheHit], {
-          encoding: "utf8", env: { ...env, ...overrides },
+          encoding: "utf8",
+          env: { ...env, ...overrides },
         });
         assert.ifError(result.error);
         return {
@@ -68,13 +86,24 @@ cp "$TOOL_TEST_TEMPLATE" "$TOOL_TEST_ROOT/bin/$TOOL_TEST_BINARY"
   }
 }
 
-for (const [crate, version] of [["wasm-bindgen-cli", "0.2.127"], ["cargo-audit", "0.22.1"]]) {
+for (const [crate, version] of [
+  ["wasm-bindgen-cli", "0.2.127"],
+  ["cargo-audit", "0.22.1"],
+]) {
   test(`${crate} miss installs its pinned version once and publishes the verified bin path`, () => {
     fixture(crate, version, ({ invoke, githubPath, installRoot }) => {
       const result = invoke("false");
       assert.equal(result.status, 0, result.output);
       assert.equal(result.cargoCalls, 1);
-      assert.deepEqual(result.cargoArgs, ["install", crate, "--version", version, "--locked", "--root", installRoot]);
+      assert.deepEqual(result.cargoArgs, [
+        "install",
+        crate,
+        "--version",
+        version,
+        "--locked",
+        "--root",
+        installRoot,
+      ]);
       assert.equal(readFileSync(githubPath, "utf8"), `${installRoot}/bin\n`);
     });
   });

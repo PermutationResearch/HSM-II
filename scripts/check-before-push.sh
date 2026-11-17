@@ -84,6 +84,7 @@ step() { printf '\n== %s\n' "$1"; }
 
 step "pre-commit hooks on files changed since $base_ref"
 sh scripts/check-before-commit.sh --range "$base" || status=1
+node scripts/check-format.mjs --base "$base" || status=1
 
 step "gitleaks on commits since $base_ref"
 gitleaks git --log-opts="$base..HEAD" --redact --no-banner || status=1

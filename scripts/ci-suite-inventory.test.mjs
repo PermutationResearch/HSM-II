@@ -226,7 +226,14 @@ test("Rust workspace execution forwards include-ignored through the repository b
   });
   const rust = listing(repo.root).suites.find(({ id }) => id === "rust:workspace");
   assert.equal(rust.runner, "bash");
-  assert.deepEqual(rust.args, ["scripts/cargo-reliable.sh", "test", "--workspace", "--locked", "--", "--include-ignored"]);
+  assert.deepEqual(rust.args, [
+    "scripts/cargo-reliable.sh",
+    "test",
+    "--workspace",
+    "--locked",
+    "--",
+    "--include-ignored",
+  ]);
   const bin = join(repo.root, "bin");
   mkdirSync(bin);
   const cargo = join(bin, "cargo");
@@ -234,11 +241,18 @@ test("Rust workspace execution forwards include-ignored through the repository b
   chmodSync(cargo, 0o755);
   const argsFile = join(repo.root, "cargo-args");
   const child = spawnSync(process.execPath, [cli, "run", "--suite", rust.id, "--root", repo.root], {
-    env: { ...env, PATH: `${bin}:${env.PATH}`, CI_CARGO_ARGS: argsFile }, encoding: "utf8",
+    env: { ...env, PATH: `${bin}:${env.PATH}`, CI_CARGO_ARGS: argsFile },
+    encoding: "utf8",
   });
   assert.ifError(child.error);
   assert.equal(child.status, 0, child.stdout + child.stderr);
-  assert.deepEqual(readFileSync(argsFile, "utf8").trim().split("\n"), ["test", "--workspace", "--locked", "--", "--include-ignored"]);
+  assert.deepEqual(readFileSync(argsFile, "utf8").trim().split("\n"), [
+    "test",
+    "--workspace",
+    "--locked",
+    "--",
+    "--include-ignored",
+  ]);
 });
 
 test("authored standalone Node/Bun tests use a known runner and their package or skill boundary", (t) => {

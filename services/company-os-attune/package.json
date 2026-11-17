@@ -2,11 +2,11 @@
   "name": "@hsm/company-os-attune",
   "version": "0.1.0",
   "description": "Attune sidecar \u2014 attaches to a localhost CDP endpoint and injects managed Company OS CSS/JS attunements into Electron renderers, with a credential-holding read-only data bridge",
-  "type": "module",
-  "main": "dist/index.js",
   "bin": {
     "company-os-attune": "dist/index.js"
   },
+  "type": "module",
+  "main": "dist/index.js",
   "scripts": {
     "dev": "node --import tsx/esm src/index.ts",
     "build": "tsc",
@@ -15,9 +15,9 @@
     "test": "node --import tsx --test src/*.test.ts"
   },
   "devDependencies": {
+    "@types/node": "^22.10.2",
     "tsx": "^4.19.2",
-    "typescript": "^5.6.3",
-    "@types/node": "^22.10.2"
+    "typescript": "^5.6.3"
   },
   "engines": {
     "node": ">=22.0.0"

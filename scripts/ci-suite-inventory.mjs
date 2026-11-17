@@ -221,7 +221,14 @@ function inventory(root) {
       kind: "rust",
       runner: wrapped ? "bash" : "cargo",
       cwd: ".",
-      args: [...(wrapped ? ["scripts/cargo-reliable.sh"] : []), "test", "--workspace", "--locked", "--", "--include-ignored"],
+      args: [
+        ...(wrapped ? ["scripts/cargo-reliable.sh"] : []),
+        "test",
+        "--workspace",
+        "--locked",
+        "--",
+        "--include-ignored",
+      ],
       inputs: ["Cargo.toml", ...(trackedSet.has("Cargo.lock") ? ["Cargo.lock"] : [])],
       requirements: {
         notes: [

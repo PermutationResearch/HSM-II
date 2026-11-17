@@ -74,7 +74,9 @@ function fixture(t) {
   writeFileSync(join(root, "scripts/smoke_e2e.sh"), script);
   writeFileSync(
     join(root, "scripts/context_benchmark.sh"),
-    readFileSync(process.env.HSM_CI_CONTEXT_SCRIPT ?? new URL("./context_benchmark.sh", import.meta.url)),
+    readFileSync(
+      process.env.HSM_CI_CONTEXT_SCRIPT ?? new URL("./context_benchmark.sh", import.meta.url),
+    ),
   );
   writeFileSync(
     join(root, "scripts/ci-cognitive-artifact.mjs"),
@@ -226,10 +228,16 @@ test("prebuilt context propagates native eval failures without retry", (t) => {
 for (const side of ["baseline", "hsm"]) {
   for (const failure of ["error", "zero-calls"]) {
     test(`context refuses ${side} ${failure} even when quality deltas and latency pass`, (t) => {
-      const result = fixture(t).run({ FAKE_CONTEXT_BEHAVIOR: `${side}-${failure}` }, "context_benchmark.sh");
+      const result = fixture(t).run(
+        { FAKE_CONTEXT_BEHAVIOR: `${side}-${failure}` },
+        "context_benchmark.sh",
+      );
       assert.notEqual(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /context_benchmark FAILED/);
-      assert.match(result.stdout, failure === "error" ? /error rate must be zero/ : /at least one LLM call/);
+      assert.match(
+        result.stdout,
+        failure === "error" ? /error rate must be zero/ : /at least one LLM call/,
+      );
       assert.equal(result.calls.length, 1, "benchmark must execute once without retry");
     });
   }
@@ -244,7 +252,10 @@ test("context preserves quality and latency regression thresholds after error ch
 });
 
 test("standalone context overrides inherited cache replay and retry settings", (t) => {
-  const result = fixture(t).run({ HSM_EVAL_CACHE_DIR: "/unused/inherited/cache", HSM_LLM_MAX_RETRIES: "9" }, "context_benchmark.sh");
+  const result = fixture(t).run(
+    { HSM_EVAL_CACHE_DIR: "/unused/inherited/cache", HSM_LLM_MAX_RETRIES: "9" },
+    "context_benchmark.sh",
+  );
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.calls.length, 1);
   assert.equal(result.calls[0].cache, "");
@@ -257,7 +268,11 @@ test("prebuilt consumers refuse modes that would silently rebuild another profil
     const result = repo.run({ ...repo.artifact(), [flag]: "1" });
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stderr, /prebuilt consumers require|separate lbug compile gate/);
-    assert.equal(result.calls.length, 0, `${flag} must fail before any model call or Cargo fallback`);
+    assert.equal(
+      result.calls.length,
+      0,
+      `${flag} must fail before any model call or Cargo fallback`,
+    );
   }
 });
 

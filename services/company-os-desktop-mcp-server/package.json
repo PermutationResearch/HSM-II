@@ -2,16 +2,19 @@
   "name": "@hsm/company-os-desktop-mcp-server",
   "version": "0.1.0",
   "description": "Default-denied Desktop MCP surface mediated by the Company OS control plane",
-  "type": "module",
-  "main": "dist/mcp-server.js",
+  "bin": {
+    "company-os-desktop-mcp-server": "dist/mcp-server.js"
+  },
   "files": [
     "dist",
     "README.md",
     "!dist/**/*.test.js",
     "!dist/**/*.test.d.ts"
   ],
-  "bin": {
-    "company-os-desktop-mcp-server": "dist/mcp-server.js"
+  "type": "module",
+  "main": "dist/mcp-server.js",
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc",
@@ -32,9 +35,6 @@
   },
   "engines": {
     "node": ">=20.0.0"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "packageManager": "bun@1.4.4",
   "trustedDependencies": [

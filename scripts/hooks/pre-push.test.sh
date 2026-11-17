@@ -28,6 +28,7 @@ mkdir -p "$repo/.githooks" "$repo/scripts/meta-harness" "$repo/services/demo/nod
 cp "$HOOK" "$repo/.githooks/pre-push"
 chmod 755 "$repo/.githooks/pre-push"
 cp "$CHECK" "$repo/scripts/check-before-push.sh"
+cp "$ROOT/scripts/check-format.mjs" "$repo/scripts/check-format.mjs"
 cp "$ROOT/scripts/local-tool-path.sh" "$repo/scripts/local-tool-path.sh"
 cp "$ROOT/scripts/service-tests.sh" "$repo/scripts/service-tests.sh"
 cp "$ROOT/scripts/service-tests.mjs" "$repo/scripts/service-tests.mjs"
@@ -90,7 +91,7 @@ grep -q 'checking' "$WORK/delete.err" && fail "a deletion ran checks: $(cat "$WO
 # the shared config and broke every checkout.
 g -C "$repo" checkout -q -b probe main
 mkdir -p "$repo/services/gitprobe"
-printf '{"scripts":{"test":"sh probe.sh"}}\n' > "$repo/services/gitprobe/package.json"
+printf '{\n  "scripts": {\n    "test": "sh probe.sh"\n  }\n}\n' > "$repo/services/gitprobe/package.json"
 printf 'scratch=$(mktemp -d)\n(cd "$scratch" && git init -q)\nrm -rf "$scratch"\n' > "$repo/services/gitprobe/probe.sh"
 g -C "$repo" add -A && g -C "$repo" commit -q -m probe
 g -C "$repo" checkout -q broken
