@@ -149,13 +149,38 @@ for service_dir in services/*/; do
   service=${service_dir%/}
   [ -f "$service/tsconfig.json" ] || continue
   [ -n "$(git diff --name-only "$base" HEAD -- "$service")" ] || continue
-  step "$service typecheck (tsc --noEmit)"
-  if [ ! -f "$service/node_modules/typescript/bin/tsc" ]; then
-    printf '%s has no node_modules. Install it: npm --prefix %s ci\n' "$service" "$service" >&2
+  manager=$(node - "$service" <<'NODE'
+const { existsSync, readFileSync } = require('node:fs');
+const directory = process.argv[2];
+try {
+  const pkg = JSON.parse(readFileSync(`${directory}/package.json`, 'utf8'));
+  if (typeof pkg.scripts?.typecheck !== 'string' || !pkg.scripts.typecheck.trim()) {
+    throw new Error('a package-owned typecheck script is required');
+  }
+  if (pkg.packageManager && !/^(bun|npm)@/.test(pkg.packageManager)) {
+    throw new Error(`unsupported package manager ${pkg.packageManager}`);
+  }
+  const has = (name) => existsSync(`${directory}/${name}`);
+  const bunOnlyLock = (has('bun.lock') || has('bun.lockb')) &&
+    !has('package-lock.json') && !has('npm-shrinkwrap.json');
+  console.log(pkg.packageManager?.startsWith('bun@') || (!pkg.packageManager && bunOnlyLock) ? 'bun' : 'npm');
+} catch (error) {
+  console.error(`${directory}: ${error.message}`);
+  process.exitCode = 1;
+}
+NODE
+  ) || { status=1; continue; }
+  step "$service typecheck ($manager run typecheck)"
+  if [ ! -d "$service/node_modules" ]; then
+    if [ "$manager" = bun ]; then
+      printf '%s has no node_modules. Install it: bun --cwd %s install --frozen-lockfile\n' "$service" "$service" >&2
+    else
+      printf '%s has no node_modules. Install it: npm --prefix %s ci\n' "$service" "$service" >&2
+    fi
     status=1
     continue
   fi
-  (cd "$service" && node node_modules/typescript/bin/tsc --noEmit) || status=1
+  (cd "$service" && "$manager" run typecheck) || status=1
 done
 
 # The test suite of every services/* package the branch touched.

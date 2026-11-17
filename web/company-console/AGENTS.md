@@ -2,6 +2,13 @@
 
 When changing user-facing flows, apply [the product UX principles](../../docs/company-os/UX_PRINCIPLES.md): meaningful goals, visible personal contribution, and clear results with supported control.
 
+## Test state and cleanup
+
+- Restore environment variables, globals, fetch replacements, and module-level fixtures after every test, including failure paths. Avoid top-level mutations that another file can inherit.
+- Own and await all spawned work. Abort and join tasks; clear timers; remove listeners; close and await servers and child processes; remove test-owned temporary files and directories in teardown.
+- Shared isolation is permitted only after old/new test-name, count, result, and failure parity is measured, randomized runs pass, and intentional failures remain red. Reset state after every file before sharing an application instance.
+- Keep the MCP suite in process isolation: the measured shared mode was slower. Do not change isolation to meet a budget without new equivalence and randomized failure evidence.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

@@ -28,11 +28,14 @@ mkdir -p "$repo/.githooks" "$repo/scripts/meta-harness" "$repo/services/demo/nod
 cp "$HOOK" "$repo/.githooks/pre-push"
 chmod 755 "$repo/.githooks/pre-push"
 cp "$CHECK" "$repo/scripts/check-before-push.sh"
+cp "$ROOT/scripts/local-tool-path.sh" "$repo/scripts/local-tool-path.sh"
 cp "$ROOT/scripts/service-tests.sh" "$repo/scripts/service-tests.sh"
+cp "$ROOT/scripts/service-tests.mjs" "$repo/scripts/service-tests.mjs"
 printf '#!/bin/sh\nexit 0\n' > "$repo/scripts/check-before-commit.sh"
 : > "$repo/scripts/meta-harness/replay_golden_trajectories.py"
 printf 'node_modules/\n' > "$repo/.gitignore"
 printf '{}\n' > "$repo/services/demo/tsconfig.json"
+printf '{"scripts":{"typecheck":"node node_modules/typescript/bin/tsc --noEmit"}}\n' > "$repo/services/demo/package.json"
 printf 'export const ok = 1;\n' > "$repo/services/demo/index.ts"
 cat > "$repo/services/demo/node_modules/typescript/bin/tsc" <<'JS'
 if (require("fs").existsSync("BROKEN")) {
@@ -70,7 +73,11 @@ g -C "$WORK/remote.git" rev-parse --verify --quiet refs/heads/broken >/dev/null 
 
 # The temporary worktrees are gone afterwards.
 [ "$(g -C "$repo" worktree list | wc -l)" = "$worktrees_before" ] || fail "a temporary worktree was left: $(g -C "$repo" worktree list)"
-[ -z "$(ls -A "$WORK/tmp")" ] || fail "temporary files were left: $(ls -A "$WORK/tmp")"
+# Runtime tools may populate TMPDIR with their own caches. The push checker
+# must remove every directory in its own namespace, in addition to its worktree.
+if compgen -G "$WORK/tmp/hsm-push-check.*" >/dev/null; then
+  fail "temporary push-check files were left: $(ls -A "$WORK/tmp")"
+fi
 
 # Deleting a remote branch has no commit to check.
 g -C "$repo" checkout -q broken
