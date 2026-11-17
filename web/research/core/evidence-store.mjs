@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, existsSync, statfsSync } from 'node
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { digest, zoom } from './output-shape.mjs';
+import { digest, zoom, evidenceProvenance } from './output-shape.mjs';
 import {durableWrite,syncPath} from './durable-file.mjs';
 
 const HANDLE = /^ev_[0-9a-f]{16}$/;
@@ -81,7 +81,7 @@ export function createEvidenceStore({ home, now = () => Date.now(), maxBytes = 8
 
   const tools = () => [{ name: 'zoom_evidence', description: 'Read part of an earlier tool result by its evidence_id (from a digest, a run_code receipt or a handoff packet): give a path such as rows, events.0.markets or summary.last, and offset/limit to page through a list. Use instead of calling the tool again.',
     inputSchema: { type: 'object', properties: { evidence_id: { type: 'string', pattern: '^ev_[0-9a-f]{16}$' }, path: { type: 'string', maxLength: 200 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 } }, required: ['evidence_id'], additionalProperties: false },
-    annotations: { readOnlyHint: true }, handler: ({ evidence_id, path = '', offset, limit }) => { const e = get(evidence_id); return { kind: 'evidence_zoom', evidence_id, tool: e.tool, args: e.args, ...zoom(e.payload, { path, offset, limit }) }; } }];
+    annotations: { readOnlyHint: true }, handler: ({ evidence_id, path = '', offset, limit }) => { const e = get(evidence_id); return { kind: 'evidence_zoom', evidence_id, tool: e.tool, args: e.args, provenance: evidenceProvenance(e, path), ...zoom(e.payload, { path, offset, limit }) }; } }];
   /** Handles kept in one conversation, newest first (for handoff receipts). */
   const list = ({ threadId, limit = 40 } = {}) => db.prepare('SELECT id, tool, args, bytes, created_at FROM evidence WHERE thread_id IS ? ORDER BY created_at DESC LIMIT ?').all(threadId ?? null, Math.min(Math.max(limit, 1), 200))
     .map(r => ({ id: r.id, tool: r.tool, args: JSON.parse(r.args), bytes: r.bytes, created_at: Math.floor(r.created_at / 1000) }));

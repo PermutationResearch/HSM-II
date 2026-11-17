@@ -33,6 +33,12 @@ export function shapeForModel(payload, { tool, evidenceId, budget = SHAPE_BUDGET
   }
   const result = { tool, evidence_id: evidenceId, model_context_truncated: true,
     full_size: bytes(payload ?? null), retrieval: 'Use zoom_evidence with the evidence_id and path to retrieve retained data.' };
+  // Keep declared page provenance ahead of row digests, without digesting away its field values.
+  if (payload?.provenance?.schema === 'evidence-page-provenance/v1') {
+    result.provenance = payload.provenance;
+    if (bytes(result) > budget - 128) result.provenance = { parent_evidence_id: payload.provenance.parent_evidence_id,
+      metadata_omitted: true, retrieval_path: 'provenance' };
+  }
   let omitted = 0;
   for (const [key, value] of Object.entries(view)) {
     if (Object.hasOwn(result, key)) continue;
@@ -57,6 +63,37 @@ export function atPath(value, path = '') {
     here = here[key];
   }
   return here;
+}
+
+/** Declarations from the retained parent and selected ancestors, never guessed from prices or save time. */
+export function evidenceProvenance({id = null, payload}, path = '') {
+  const prior = payload?.kind === 'evidence_zoom' && payload.provenance?.schema === 'evidence-page-provenance/v1' ? payload.provenance : null;
+  const contexts = prior?.contexts ? structuredClone(prior.contexts) : [];
+  const add = (value, at, root = false) => {
+    const fields = keys => {
+      const entries = keys.filter(k => value && !Array.isArray(value) && Object.hasOwn(value, k)).map(k => {
+        const v = value[k] ?? null, retrieval_path = [at, k].filter(Boolean).join('.');
+        return [k, JSON.stringify(v).length <= 1200 ? structuredClone(v) : {omitted: true, retrieval_path}];
+      });
+      return entries.length ? Object.fromEntries(entries) : null;
+    };
+    const entry = {path: at,
+      source: fields(['source', 'source_id', 'source_url', 'provider', 'venue', 'exchange', 'series_id']),
+      timestamps: fields(['observed_at', 'observed_at_ms', 'provider_time', 'provider_timestamp', 'source_as_of', 'site_as_of', 'as_of', 'fetched_at', 'quote_time', 'quote_at', 'timestamp', 'time', 'block_timestamp']),
+      units: fields(['units', 'unit', 'metric_units', 'currency', 'quote_currency', 'base_currency', 'settlement_currency', 'interval_hours', 'interval_basis', 'rate_type']),
+      scope: fields(['symbol', 'underlying', 'expiry', 'interval']),
+      note: fields(['note'])?.note ?? null};
+    if (root || Object.values(entry).slice(1).some(v => v !== null)) contexts.push(entry);
+  };
+  const parts = String(path).split('.').filter(Boolean);
+  for (let i = 0; i <= parts.length; i++) {
+    const at = parts.slice(0, i).join('.'); let value;
+    try { value = atPath(payload, at); } catch { break; } // Card-derived paths still inherit the raw parent.
+    if (!prior) add(value, at, i === 0);
+    for (const key of ['meta', 'metadata']) if (value?.[key] && !Array.isArray(value[key])) add(value[key], [at, key].filter(Boolean).join('.'));
+  }
+  return {schema: 'evidence-page-provenance/v1', parent_evidence_id: id,
+    origin_evidence_id: prior?.origin_evidence_id ?? id, contexts};
 }
 
 /** One page of a stored result at a path: arrays by item, strings by character, objects whole when they fit. */

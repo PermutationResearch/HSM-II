@@ -27,6 +27,11 @@ test('a path from the card view the model saw zooms in a later turn; a path in n
   const [min, missing] = await turn([{ function: { name: 'zoom_evidence', arguments: { evidence_id: funding.evidence_id, path: 'min' } } },
     { function: { name: 'zoom_evidence', arguments: { evidence_id: funding.evidence_id, path: 'nowhere' } } }]);
   assert.equal(min.error, undefined, `zooming a shown field succeeds: ${min.error}`);
+  assert.equal(min.provenance.parent_evidence_id, funding.evidence_id);
+  assert.equal(min.provenance.contexts[0].source.source, FUNDING.source);
+  assert.equal(min.provenance.contexts[0].timestamps.observed_at, FUNDING.observed_at);
+  assert.equal(min.provenance.contexts[0].units, null, 'legacy result has no formal unit declaration');
+  assert.equal(min.provenance.contexts[0].note, FUNDING.note);
   assert.equal(JSON.stringify(min).includes('-0.5'), true, 'the zoom returns the minimum the model was shown');
   assert.match(String(missing.error), /nothing at nowhere: no nowhere \(fields: kind/);
 });

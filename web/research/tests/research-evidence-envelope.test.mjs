@@ -13,6 +13,10 @@ test('oversized evidence remains visible and can be retrieved in bounded chunks'
  assert.equal(events.find(e=>e.name==='get_backpack_depth').data.rows.length,300,'display receives complete evidence');
  assert.equal(calls[0].evidence_id,handle);assert.equal(calls[0].fragment.length,100);assert.equal(calls[0].next_offset,100);
  assert.equal(calls[0].fragment,JSON.stringify(payload).slice(0,100));
+ assert.equal(calls[0].provenance.parent_evidence_id,handle);
+ assert.deepEqual(calls[0].provenance.contexts[0].source,{source:'Fixture source'});
+ assert.deepEqual(calls[0].provenance.contexts[0].timestamps,{observed_at:1234});
+ assert.deepEqual(calls[0].provenance.contexts[0].units,{unit:'USD'});
 });
 
 test('funding synthesis retains source, realized units, interval and incomplete coverage',async()=>{
