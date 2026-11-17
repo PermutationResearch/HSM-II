@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { z } from "zod";
 
 import { remoteMcpApprovalKey } from "./client.js";
 import { startCompanyOsRemoteMcpHttpServer, type CompanyOsRemoteMcpHttpServer } from "./http-mcp-server.js";
@@ -22,7 +23,9 @@ const TASK = "33333333-3333-4333-8333-333333333333";
 const APPROVAL = "55555555-5555-4555-8555-555555555555";
 
 type Admission = "allowed" | "pending" | "rejected";
-type HostCall = { method: string; url: string; body: any };
+type HostCall = { method: string; url: string; body: Record<string, unknown> };
+const hostBodySchema = z.record(z.unknown());
+const admissionBodySchema = z.object({ tool_name: z.string(), approval_key: z.string() });
 
 function config(): CompanyOsRemoteMcpConfig {
   return {
@@ -69,8 +72,10 @@ function stubHost(admission: () => Admission): { writes: HostCall[]; restore: ()
     const url = String(input instanceof Request ? input.url : input);
     if (!url.startsWith("http://company-os.test")) return original(input, init);
     const method = (init?.method ?? "GET").toUpperCase();
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-    if (method !== "GET") writes.push({ method, url, body });
+    if (method !== "GET") {
+      const body = hostBodySchema.parse(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+      writes.push({ method, url, body });
+    }
     const json = (status: number, payload: unknown) =>
       new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
     if (url.endsWith("/external-effect-approvals")) {
@@ -165,10 +170,11 @@ test("a confirmed bound write files a pending approval for its exact request and
     assert.equal(host.writes.length, 1, "only the admission request left the bridge");
     const admission = host.writes[0];
     assert.match(admission.url, new RegExp(`/companies/${COMPANY}/external-effect-approvals$`));
-    assert.equal(admission.body.tool_name, "remote_mcp:company_os_set_task_requires_human");
+    const admissionBody = admissionBodySchema.parse(admission.body);
+    assert.equal(admissionBody.tool_name, "remote_mcp:company_os_set_task_requires_human");
     const mutation = host.writes.find((write) => !write.url.endsWith("/external-effect-approvals"));
     assert.equal(mutation, undefined);
-    assert.match(admission.body.approval_key, /^approval:v1:[0-9a-f]{64}$/);
+    assert.match(admissionBody.approval_key, /^approval:v1:[0-9a-f]{64}$/);
   } finally {
     await server.close();
     host.restore();
@@ -187,8 +193,9 @@ test("once a person approves that exact request, the retry is admitted and sent 
       "admission first, then the one write it admitted",
     );
     const [admission, mutation] = host.writes;
+    const admissionBody = admissionBodySchema.parse(admission.body);
     assert.equal(
-      admission.body.approval_key,
+      admissionBody.approval_key,
       remoteMcpApprovalKey({ companyId: COMPANY, method: mutation.method, path: new URL(mutation.url).pathname, body: mutation.body }),
       "the approval covers exactly the request that was sent",
     );

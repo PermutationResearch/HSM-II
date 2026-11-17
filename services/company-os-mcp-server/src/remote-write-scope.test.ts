@@ -3,6 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import {
+  CallToolResultSchema,
+  JSONRPCErrorSchema,
+  JSONRPCResponseSchema,
+  ListToolsResultSchema,
+  type JSONRPCResponse,
+} from "@modelcontextprotocol/sdk/types.js";
 
 import {
   startCompanyOsRemoteMcpHttpServer,
@@ -27,6 +34,15 @@ const PRINCIPAL = "grok-principal-secret";
 const COMPANY = "11111111-1111-4111-8111-111111111111";
 const OTHER_COMPANY = "22222222-2222-4222-8222-222222222222";
 const TASK = "33333333-3333-4333-8333-333333333333";
+// The HTTP boundary refuses unauthenticated/unscoped requests before it can
+// identify the JSON-RPC request, so its error response has a null id.
+const transportErrorSchema = JSONRPCErrorSchema.extend({ id: JSONRPCErrorSchema.shape.id.nullable() });
+
+function parseRpcReply(data: string): JSONRPCResponse | ReturnType<typeof transportErrorSchema.parse> {
+  const value: unknown = JSON.parse(data);
+  const response = JSONRPCResponseSchema.safeParse(value);
+  return response.success ? response.data : transportErrorSchema.parse(value);
+}
 
 function config(overrides: Partial<CompanyOsRemoteMcpConfig> = {}): CompanyOsRemoteMcpConfig {
   return {
@@ -121,7 +137,7 @@ async function start(
   return { server, url: `http://127.0.0.1:${address.port}/mcp` };
 }
 
-async function rpc(url: string, message: unknown, sessionId?: string): Promise<{ sessionId?: string; body: any }> {
+async function rpc(url: string, message: unknown, sessionId?: string): Promise<{ sessionId?: string; body?: ReturnType<typeof parseRpcReply> }> {
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -136,7 +152,7 @@ async function rpc(url: string, message: unknown, sessionId?: string): Promise<{
   const data = response.headers.get("content-type")?.includes("text/event-stream")
     ? text.split("\n").filter((line) => line.startsWith("data:")).pop()?.slice(5)
     : text;
-  return { sessionId: response.headers.get("mcp-session-id") ?? sessionId, body: data ? JSON.parse(data) : undefined };
+  return { sessionId: response.headers.get("mcp-session-id") ?? sessionId, body: data ? parseRpcReply(data) : undefined };
 }
 
 /** Open a session and call one tool; returns the tool result. */
@@ -149,9 +165,10 @@ async function callTool(url: string, name: string, args: Record<string, unknown>
   });
   await rpc(url, { jsonrpc: "2.0", method: "notifications/initialized" }, init.sessionId);
   const called = await rpc(url, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }, init.sessionId);
-  const result = called.body?.result;
-  const text = (result?.content ?? []).map((part: { text?: string }) => part.text ?? "").join("\n");
-  return { isError: result?.isError === true || called.body?.error !== undefined, text: text || JSON.stringify(called.body?.error ?? "") };
+  const result = called.body && "result" in called.body ? CallToolResultSchema.parse(called.body.result) : undefined;
+  const error = called.body && "error" in called.body ? called.body.error : undefined;
+  const text = (result?.content ?? []).map((part) => part.type === "text" ? part.text : "").join("\n");
+  return { isError: result?.isError === true || error !== undefined, text: text || JSON.stringify(error ?? "") };
 }
 
 test("the remote confirmable write list is exactly the five owner-approved task tools", () => {
@@ -273,7 +290,8 @@ test("approvals cannot be decided from the remote session, even with confirm=tru
     });
     await rpc(url, { jsonrpc: "2.0", method: "notifications/initialized" }, init.sessionId);
     const listed = await rpc(url, { jsonrpc: "2.0", id: 2, method: "tools/list" }, init.sessionId);
-    const names: string[] = listed.body.result.tools.map((tool: { name: string }) => tool.name);
+    assert.ok(listed.body && "result" in listed.body, "tools/list returns a successful MCP response");
+    const names = ListToolsResultSchema.parse(listed.body.result).tools.map((tool) => tool.name);
     assert.deepEqual(
       names.filter((name) => /approv/.test(name)).sort(),
       ["company_os_list_approvals", "company_os_show_approval"],
