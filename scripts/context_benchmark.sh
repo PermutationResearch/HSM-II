@@ -37,8 +37,19 @@ MAX_LATENCY_RATIO="${CONTEXT_MAX_LATENCY_RATIO:-1.80}"
 
 mkdir -p "$OUT_DIR"
 
+EVAL=(cargo run -q -p hyper-stigmergy --bin hsm-eval --)
+if [[ -n "${HSM_CI_COGNITIVE_ARTIFACT_DIR:-}" ]]; then
+  ARTIFACT_DIR="$(cd "$HSM_CI_COGNITIVE_ARTIFACT_DIR" && pwd)"
+  node "$ROOT/scripts/ci-cognitive-artifact.mjs" verify --directory "$ARTIFACT_DIR" \
+    --revision "${GITHUB_SHA:?prebuilt benchmark requires current source SHA}" --variant default \
+    --toolchain "${CI_COGNITIVE_TOOLCHAIN:?}" --target "${CI_COGNITIVE_TARGET:?}" \
+    --platform "${RUNNER_OS:?}/${RUNNER_ARCH:?}" \
+    --run-id "${GITHUB_RUN_ID:?}" --attempt "${GITHUB_RUN_ATTEMPT:?}"
+  EVAL=("$ARTIFACT_DIR/hsm-eval")
+fi
+
 echo "== context benchmark: suite=${SUITE} limit=${LIMIT}"
-cargo run -q -p hyper-stigmergy --bin hsm-eval -- \
+"${EVAL[@]}" \
   --suite "$SUITE" \
   --limit "$LIMIT" \
   --json "$OUT_JSON" \

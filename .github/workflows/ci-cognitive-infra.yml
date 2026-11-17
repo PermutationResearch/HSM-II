@@ -19,6 +19,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   clippy:
@@ -226,20 +227,287 @@ jobs:
           HSM_AGENT_REQUIRE_SYSCALL_TRACE: "1"
         run: bash scripts/hsm-agent-minimal-regression.sh target/release/hsm_agent
 
-  smoke-offline:
-    runs-on: ubuntu-latest
+  # Both Cargo feature compositions remain mandatory and compile in parallel.
+  # This removes repeated runtime compilation; real CI duration/size is unmeasured.
+  cognitive-build-features:
+    name: cognitive build / ollama-tui
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 3
     steps:
+      - name: Start setup clock from the actual job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_NAME: cognitive build / ollama-tui
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { availableParallelism } from 'node:os';
+          const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+          const page = await response.json();
+          if (page.total_count > 100) throw new Error('Job clock requires pagination; refusing an incomplete job list');
+          const jobs = page.jobs.filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
+          if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
+          const started = Date.parse(jobs[0].started_at);
+          if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
+          appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\nCARGO_BUILD_JOBS=${availableParallelism()}\n`);
+          JS
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
+          shared-key: cognitive-ollama-tui
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
+      - name: Enforce complete setup budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
+          echo "Complete setup: ${elapsed}s / 30s"
+          test "$elapsed" -lt 30
+          echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Preserve feature-expanded eval and Trace2Skill compilation
+        run: node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-ollama-tui -- cargo build -q --locked -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill
+      - name: Enforce total running budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
+          echo "Complete running: ${elapsed}s / 150s"
+          test "$elapsed" -lt 150
+
+  cognitive-build-default:
+    name: cognitive build / default
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 3
+    outputs:
+      toolchain: ${{ steps.toolchain.outputs.rustc }}
+      target: ${{ steps.toolchain.outputs.target }}
+    steps:
+      - name: Start setup clock from the actual job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_NAME: cognitive build / default
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { availableParallelism } from 'node:os';
+          const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+          const page = await response.json();
+          if (page.total_count > 100) throw new Error('Job clock requires pagination; refusing an incomplete job list');
+          const jobs = page.jobs.filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
+          if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
+          const started = Date.parse(jobs[0].started_at);
+          if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
+          appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\nCARGO_BUILD_JOBS=${availableParallelism()}\n`);
+          JS
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: cognitive-default
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - name: Record exact compiler and native target
+        id: toolchain
+        run: |
+          echo "rustc=$(rustc --version)" >> "$GITHUB_OUTPUT"
+          echo "target=$(rustc -vV | sed -n 's/^host: //p')" >> "$GITHUB_OUTPUT"
+      - name: Enforce complete setup budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
+          echo "Complete setup: ${elapsed}s / 30s"
+          test "$elapsed" -lt 30
+          echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Bootstrap, reload and apply a synthetic World through the actual CLI
+        env:
+          HSM_SMOKE_WORLD_FIXTURE_OUT: ${{ runner.temp }}/cognitive-default/world.bincode
+        run: |
+          mkdir -p "$RUNNER_TEMP/cognitive-default"
+          node scripts/ci-budget.mjs --seconds 150 --label cognitive-world-fixture -- bash scripts/cargo-reliable.sh test --locked --test ci_smoke_world_fixture -- --include-ignored
+      # cargo-reliable uses a test-oriented debug override. Build the final
+      # runtime payload under the original default Cargo dev profile afterwards.
+      - name: Build default-feature runtime binaries and seal the current-run payload
+        env:
+          CI_COGNITIVE_TOOLCHAIN: ${{ steps.toolchain.outputs.rustc }}
+          CI_COGNITIVE_TARGET: ${{ steps.toolchain.outputs.target }}
+        run: |
+          node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-default -- cargo build -q --locked -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill
+          cp target/debug/hsm-eval target/debug/hsm_trace2skill "$RUNNER_TEMP/cognitive-default/"
+          node scripts/ci-cognitive-artifact.mjs create --directory "$RUNNER_TEMP/cognitive-default" \
+            --revision "$GITHUB_SHA" --variant default --toolchain "$CI_COGNITIVE_TOOLCHAIN" \
+            --target "$CI_COGNITIVE_TARGET" --platform "$RUNNER_OS/$RUNNER_ARCH" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          tar -C "$RUNNER_TEMP/cognitive-default" -cf "$RUNNER_TEMP/cognitive-default.tar" manifest.json hsm-eval hsm_trace2skill world.bincode
+      - name: Enforce total running budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
+          echo "Complete running: ${elapsed}s / 150s"
+          test "$elapsed" -lt 150
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cognitive-default-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cognitive-default.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  canonical-chat:
+    name: cognitive canonical chat
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 3
+    steps:
+      - name: Start setup clock from the actual job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_NAME: cognitive canonical chat
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { availableParallelism } from 'node:os';
+          const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+          const page = await response.json();
+          if (page.total_count > 100) throw new Error('Job clock requires pagination; refusing an incomplete job list');
+          const jobs = page.jobs.filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
+          if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
+          const started = Date.parse(jobs[0].started_at);
+          if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
+          appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\nCARGO_BUILD_JOBS=${availableParallelism()}\n`);
+          JS
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: cognitive-canonical-chat
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - name: Enforce complete setup budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
+          echo "Complete setup: ${elapsed}s / 30s"
+          test "$elapsed" -lt 30
+          echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      # Runs once in this workflow, with no name filter. The broader full and
+      # minimal-native suites still overlap; this is not a global once-only claim.
+      - name: Maintained runtime conformance and real CLI-process chat
+        run: |
+          node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-canonical-chat -- bash -euo pipefail -c '
+            bash scripts/cargo-reliable.sh test --locked -p hsm-agent-runtime --test conformance -- --include-ignored
+            bash scripts/cargo-reliable.sh test --locked -p hsm-agent-cli --test headless_streaming_json -- --include-ignored
+          '
+      - name: Enforce total running budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
+          echo "Complete running: ${elapsed}s / 150s"
+          test "$elapsed" -lt 150
+
+  # A cheap parallel preflight stays red even when compilation cannot finish.
+  # Runtime lanes also retain their own guards before any provider invocation.
+  provider-credentials:
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [openai, anthropic, xai, openrouter, ollama]
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
+    steps:
+      - name: Require the selected provider credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.provider }}" in
+            openai) key=OPENAI_API_KEY ;;
+            anthropic) key=ANTHROPIC_API_KEY ;;
+            xai) key=XAI_API_KEY ;;
+            openrouter) key=OPENROUTER_API_KEY ;;
+            ollama) key=OLLAMA_URL ;;
+            *) echo "Unknown provider lane" >&2; exit 1 ;;
+          esac
+          [[ -n "${!key:-}" ]] || { echo "Required $key is not configured for ${{ matrix.provider }}" >&2; exit 1; }
+
+  smoke-offline:
+    name: cognitive offline smoke
+    needs: cognitive-build-default
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 3
+    env:
+      CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
+      CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
+    steps:
+      - name: Start setup clock from the actual job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_NAME: cognitive offline smoke
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { availableParallelism } from 'node:os';
+          const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+          const page = await response.json();
+          if (page.total_count > 100) throw new Error('Job clock requires pagination; refusing an incomplete job list');
+          const jobs = page.jobs.filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
+          if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
+          const started = Date.parse(jobs[0].started_at);
+          if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
+          appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\nCARGO_BUILD_JOBS=${availableParallelism()}\n`);
+          JS
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cognitive-default-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cognitive-download
+      - name: Restore executable modes from the current-run payload
+        run: |
+          mkdir -p "$RUNNER_TEMP/cognitive-default"
+          tar --no-same-owner -xf "$RUNNER_TEMP/cognitive-download/cognitive-default.tar" -C "$RUNNER_TEMP/cognitive-default"
+          echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=$RUNNER_TEMP/cognitive-default" >> "$GITHUB_ENV"
+      - name: Enforce complete setup budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
+          echo "Complete setup: ${elapsed}s / 30s"
+          test "$elapsed" -lt 30
+          echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Golden offline smoke
-        run: bash scripts/smoke_e2e.sh
+        run: node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-offline -- bash scripts/smoke_e2e.sh
+      - name: Enforce total running budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
+          echo "Complete running: ${elapsed}s / 150s"
+          test "$elapsed" -lt 150
 
   runtime-baseline:
     # Structured-runtime promotion gate incumbent (bead
@@ -294,12 +562,17 @@ jobs:
           --out runs/runtime-candidate-ci.json
 
   smoke-provider-matrix:
-    runs-on: ubuntu-latest
+    name: cognitive provider / ${{ matrix.provider }}
+    needs: cognitive-build-default
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 3
     strategy:
       fail-fast: false
       matrix:
         provider: [openai, anthropic, xai, openrouter, ollama]
     env:
+      CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
+      CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
@@ -308,19 +581,52 @@ jobs:
       OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
       OLLAMA_MODEL: ${{ secrets.OLLAMA_MODEL }}
     steps:
+      - name: Start setup clock from the actual job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_NAME: cognitive provider / ${{ matrix.provider }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { availableParallelism } from 'node:os';
+          const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+          const page = await response.json();
+          if (page.total_count > 100) throw new Error('Job clock requires pagination; refusing an incomplete job list');
+          const jobs = page.jobs.filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
+          if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
+          const started = Date.parse(jobs[0].started_at);
+          if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
+          appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\nCARGO_BUILD_JOBS=${availableParallelism()}\n`);
+          JS
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          node-version: "24.22.1"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cognitive-default-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cognitive-download
+      - name: Restore executable modes from the current-run payload
+        run: |
+          mkdir -p "$RUNNER_TEMP/cognitive-default"
+          tar --no-same-owner -xf "$RUNNER_TEMP/cognitive-download/cognitive-default.tar" -C "$RUNNER_TEMP/cognitive-default"
+          echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=$RUNNER_TEMP/cognitive-default" >> "$GITHUB_ENV"
+      - name: Enforce complete setup budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
+          echo "Complete setup: ${elapsed}s / 30s"
+          test "$elapsed" -lt 30
+          echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Provider smoke (${{ matrix.provider }})
         shell: bash
         run: |
           set -euo pipefail
+          export SMOKE_PROVIDER="${{ matrix.provider }}"
           case "${{ matrix.provider }}" in
             openai)
               if [[ -z "${OPENAI_API_KEY:-}" ]]; then
@@ -328,7 +634,7 @@ jobs:
                 exit 1
               fi
               export DEFAULT_LLM_MODEL="gpt-4o-mini"
-              SMOKE_RUN_LLM=1 bash scripts/smoke_e2e.sh
+              SMOKE_RUN_LLM=1 node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-provider-${{ matrix.provider }} -- bash scripts/smoke_e2e.sh
               ;;
             anthropic)
               if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
@@ -336,7 +642,7 @@ jobs:
                 exit 1
               fi
               export DEFAULT_LLM_MODEL="claude-3-5-sonnet-20241022"
-              SMOKE_RUN_LLM=1 bash scripts/smoke_e2e.sh
+              SMOKE_RUN_LLM=1 node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-provider-${{ matrix.provider }} -- bash scripts/smoke_e2e.sh
               ;;
             xai)
               if [[ -z "${XAI_API_KEY:-}" ]]; then
@@ -345,7 +651,7 @@ jobs:
               fi
               export HSM_LLM_PROVIDER_ORDER="xai"
               export DEFAULT_LLM_MODEL="grok-2-latest"
-              SMOKE_RUN_LLM=1 bash scripts/smoke_e2e.sh
+              SMOKE_RUN_LLM=1 node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-provider-${{ matrix.provider }} -- bash scripts/smoke_e2e.sh
               ;;
             openrouter)
               if [[ -z "${OPENROUTER_API_KEY:-}" ]]; then
@@ -354,7 +660,7 @@ jobs:
               fi
               export HSM_LLM_PROVIDER_ORDER="openrouter"
               export DEFAULT_LLM_MODEL="openai/gpt-oss-120b:free"
-              SMOKE_RUN_LLM=1 bash scripts/smoke_e2e.sh
+              SMOKE_RUN_LLM=1 node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-provider-${{ matrix.provider }} -- bash scripts/smoke_e2e.sh
               ;;
             ollama)
               if [[ -z "${OLLAMA_URL:-}" ]]; then
@@ -362,37 +668,80 @@ jobs:
                 exit 1
               fi
               export OLLAMA_MODEL="${OLLAMA_MODEL:-llama3.2}"
-              SMOKE_RUN_LLM=1 SMOKE_CHAT=1 bash scripts/smoke_e2e.sh
+              SMOKE_RUN_LLM=1 node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-provider-${{ matrix.provider }} -- bash scripts/smoke_e2e.sh
               ;;
             *)
               echo "unknown provider lane"
               exit 1
               ;;
           esac
+      - name: Enforce total running budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
+          echo "Complete running: ${elapsed}s / 150s"
+          test "$elapsed" -lt 150
 
   context-benchmark:
-    runs-on: ubuntu-latest
+    name: cognitive context / ${{ matrix.provider }}
+    needs: cognitive-build-default
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 3
     strategy:
       fail-fast: false
       matrix:
         provider: [openai, anthropic]
     env:
+      CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
+      CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
+      - name: Start setup clock from the actual job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_NAME: cognitive context / ${{ matrix.provider }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { availableParallelism } from 'node:os';
+          const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+          const page = await response.json();
+          if (page.total_count > 100) throw new Error('Job clock requires pagination; refusing an incomplete job list');
+          const jobs = page.jobs.filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
+          if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
+          const started = Date.parse(jobs[0].started_at);
+          if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
+          appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\nCARGO_BUILD_JOBS=${availableParallelism()}\n`);
+          JS
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          node-version: "24.22.1"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cognitive-default-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cognitive-download
+      - name: Restore executable modes from the current-run payload
+        run: |
+          mkdir -p "$RUNNER_TEMP/cognitive-default"
+          tar --no-same-owner -xf "$RUNNER_TEMP/cognitive-download/cognitive-default.tar" -C "$RUNNER_TEMP/cognitive-default"
+          echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=$RUNNER_TEMP/cognitive-default" >> "$GITHUB_ENV"
+      - name: Enforce complete setup budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
+          echo "Complete setup: ${elapsed}s / 30s"
+          test "$elapsed" -lt 30
+          echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Context assembly benchmark (${{ matrix.provider }})
         shell: bash
         run: |
           set -euo pipefail
+          export HSM_LLM_PROVIDER_ORDER="${{ matrix.provider }}" HSM_LLM_MAX_RETRIES=0 HSM_EVAL_CACHE_DIR=""
           case "${{ matrix.provider }}" in
             openai)
               [[ -n "${OPENAI_API_KEY:-}" ]] || { echo "Required OPENAI_API_KEY is not configured for the openai context benchmark" >&2; exit 1; }
@@ -408,7 +757,42 @@ jobs:
           CONTEXT_MIN_RECALL_DELTA=0.00 \
           CONTEXT_MIN_RUBRIC_DELTA=0.00 \
           CONTEXT_MAX_LATENCY_RATIO=2.00 \
-          bash scripts/context_benchmark.sh
+          node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-context-${{ matrix.provider }} -- bash scripts/context_benchmark.sh
+      - name: Enforce total running budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
+          echo "Complete running: ${elapsed}s / 150s"
+          test "$elapsed" -lt 150
+
+  cognitive-runtime-gate:
+    name: Cognitive runtime gate
+    if: always()
+    needs:
+      [
+        cognitive-build-features,
+        cognitive-build-default,
+        canonical-chat,
+        provider-credentials,
+        smoke-offline,
+        smoke-provider-matrix,
+        context-benchmark,
+      ]
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 1
+    env:
+      FEATURE_RESULT: ${{ needs.cognitive-build-features.result }}
+      DEFAULT_RESULT: ${{ needs.cognitive-build-default.result }}
+      CHAT_RESULT: ${{ needs.canonical-chat.result }}
+      CREDENTIAL_RESULT: ${{ needs.provider-credentials.result }}
+      OFFLINE_RESULT: ${{ needs.smoke-offline.result }}
+      PROVIDER_RESULT: ${{ needs.smoke-provider-matrix.result }}
+      CONTEXT_RESULT: ${{ needs.context-benchmark.result }}
+    steps:
+      - name: Refuse missing, failed, cancelled or skipped smoke coverage
+        run: |
+          for result in "$FEATURE_RESULT" "$DEFAULT_RESULT" "$CHAT_RESULT" "$CREDENTIAL_RESULT" "$OFFLINE_RESULT" "$PROVIDER_RESULT" "$CONTEXT_RESULT"; do
+            test "$result" = success || exit 1
+          done
 
   nightly-lbug:
     if: github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

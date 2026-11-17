@@ -20,6 +20,35 @@ cd "$ROOT"
 
 die() { echo "smoke_e2e: $*" >&2; exit 1; }
 
+ARTIFACT_DIR=""
+if [[ -n "${HSM_CI_COGNITIVE_ARTIFACT_DIR:-}" ]]; then
+  ARTIFACT_DIR="$(cd "$HSM_CI_COGNITIVE_ARTIFACT_DIR" && pwd)"
+  node "$ROOT/scripts/ci-cognitive-artifact.mjs" verify --directory "$ARTIFACT_DIR" \
+    --revision "${GITHUB_SHA:?prebuilt smoke requires current source SHA}" --variant default \
+    --toolchain "${CI_COGNITIVE_TOOLCHAIN:?}" --target "${CI_COGNITIVE_TARGET:?}" \
+    --platform "${RUNNER_OS:?}/${RUNNER_ARCH:?}" \
+    --run-id "${GITHUB_RUN_ID:?}" --attempt "${GITHUB_RUN_ATTEMPT:?}"
+  export SMOKE_WORLD_FIXTURE="$ARTIFACT_DIR/world.bincode"
+  [[ "${SMOKE_CHAT:-}" != "1" ]] || die "prebuilt consumers require the separate canonical-chat job; they cannot rebuild chat tests"
+  [[ "${SMOKE_CHECK_LBUG:-}" != "1" ]] || die "prebuilt default artifacts cannot substitute for the separate lbug compile gate"
+fi
+
+run_trace() {
+  if [[ -n "$ARTIFACT_DIR" ]]; then
+    "$ARTIFACT_DIR/hsm_trace2skill" "$@"
+  else
+    cargo run -q -p hyper-stigmergy --bin hsm_trace2skill -- "$@"
+  fi
+}
+
+run_eval() {
+  if [[ -n "$ARTIFACT_DIR" ]]; then
+    "$ARTIFACT_DIR/hsm-eval" "$@"
+  else
+    cargo run -q -p hyper-stigmergy --bin hsm-eval -- "$@"
+  fi
+}
+
 if [[ "${SMOKE_RUN_LLM:-}" == "1" ]]; then
   provider="${SMOKE_PROVIDER:-${HSM_LLM_PROVIDER_ORDER:-}}"
   if [[ -z "$provider" ]]; then
@@ -75,7 +104,9 @@ if [[ "${SMOKE_CHAT:-}" == "1" ]]; then
 fi
 
 echo "== Build core binaries"
-cargo build -q -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill
+if [[ -z "$ARTIFACT_DIR" ]]; then
+  cargo build -q -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill
+fi
 
 ART="$ROOT/target/hsm_smoke_artifacts"
 STAGE="$ROOT/target/hsm_smoke_home"
@@ -112,9 +143,9 @@ TRAJ="$ART/traj.jsonl"
 MERGED="$ART/merged.json"
 
 echo "== Trace2Skill: import-eval → merge"
-cargo run -q -p hyper-stigmergy --bin hsm_trace2skill -- import-eval --artifacts "$ART" --out "$TRAJ"
+run_trace import-eval --artifacts "$ART" --out "$TRAJ"
 [[ -s "$TRAJ" ]] || die "empty trajectory JSONL"
-cargo run -q -p hyper-stigmergy --bin hsm_trace2skill -- merge --in "$TRAJ" --out "$MERGED"
+run_trace merge --in "$TRAJ" --out "$MERGED"
 [[ -s "$MERGED" ]] || die "empty merged.json"
 
 echo "== Synthetic World fixture + apply (isolated HSMII_HOME + cwd)"
@@ -124,7 +155,7 @@ cp "$WORLD_FIXTURE" "$STAGE/world_state.ladybug.bincode"
 export HSMII_HOME="$STAGE"
 (
   cd "$STAGE"
-  cargo run -q -p hyper-stigmergy --bin hsm_trace2skill -- apply --merged "$MERGED"
+  run_trace apply --merged "$MERGED"
   [[ -s world_state.ladybug.bincode ]] || die "Trace2Skill apply did not persist the synthetic World"
 )
 echo "  (world + skill ingest under $STAGE)"
@@ -134,7 +165,7 @@ if [[ "${SMOKE_RUN_LLM:-}" == "1" ]]; then
   EVAL_ART="$ROOT/target/hsm_smoke_eval_out"
   rm -rf "$EVAL_ART"
   EVAL_LOG="$ROOT/target/hsm_smoke_eval.log"
-  cargo run -q -p hyper-stigmergy --bin hsm-eval -- --suites "memory:1,tool:1,council:1" --limit 2 --artifacts "$EVAL_ART" 2>&1 | tee "$EVAL_LOG"
+  run_eval --suites "memory:1,tool:1,council:1" --limit 2 --artifacts "$EVAL_ART" 2>&1 | tee "$EVAL_LOG"
   python3 - "$EVAL_ART" "$EVAL_LOG" "$SMOKE_PROVIDER" <<'PY'
 import json, re, sys
 from pathlib import Path
@@ -185,7 +216,7 @@ print(f"validated {expected} baseline and HSM turns on {expected_provider}; no r
 PY
   echo "== Trace2Skill from real eval artifacts"
   TRAJ2="$EVAL_ART/traj_from_eval.jsonl"
-  cargo run -q -p hyper-stigmergy --bin hsm_trace2skill -- import-eval --artifacts "$EVAL_ART" --out "$TRAJ2"
+  run_trace import-eval --artifacts "$EVAL_ART" --out "$TRAJ2"
   [[ -s "$TRAJ2" ]] || die "import-eval from hsm-eval artifacts produced no rows"
   echo "  wrote $TRAJ2 ($(wc -l < "$TRAJ2") lines)"
 else

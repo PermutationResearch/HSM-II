@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,6 +76,10 @@ function fixture(t) {
     join(root, "scripts/context_benchmark.sh"),
     readFileSync(process.env.HSM_CI_CONTEXT_SCRIPT ?? new URL("./context_benchmark.sh", import.meta.url)),
   );
+  writeFileSync(
+    join(root, "scripts/ci-cognitive-artifact.mjs"),
+    readFileSync(new URL("./ci-cognitive-artifact.mjs", import.meta.url)),
+  );
   writeFileSync(join(root, "scripts/cargo-reliable.sh"), 'exec cargo "$@"\n');
   for (const [name, body] of [
     ["cargo", externalCargo],
@@ -100,6 +104,68 @@ function fixture(t) {
     ),
   );
   return {
+    artifact() {
+      writeFileSync(join(root, ".gitignore"), "target/\ntrace.jsonl\n");
+      const git = (...args) =>
+        execFileSync("git", args, { cwd: root, env: clean, encoding: "utf8" });
+      git("init", "-q");
+      git("add", ".");
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-qm",
+        "source",
+      );
+      const revision = git("rev-parse", "HEAD").trim();
+      const directory = join(root, "target", "prebuilt");
+      mkdirSync(directory, { recursive: true });
+      for (const name of ["hsm-eval", "hsm_trace2skill"]) {
+        const body = externalCargo
+          .replace("a = sys.argv[1:]", `a = ["run", "--bin", "${name}", "--", *sys.argv[1:]]`)
+          .replace('"tool":"cargo"', '"tool":"native"');
+        writeFileSync(join(directory, name), body);
+        chmodSync(join(directory, name), 0o755);
+      }
+      writeFileSync(join(directory, "world.bincode"), "mock external schema");
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/ci-cognitive-artifact.mjs",
+          "create",
+          "--directory",
+          directory,
+          "--revision",
+          revision,
+          "--variant",
+          "default",
+          "--toolchain",
+          "rustc fixture",
+          "--target",
+          "x86_64-unknown-linux-gnu",
+          "--platform",
+          "Linux/X64",
+          "--run-id",
+          "42",
+          "--attempt",
+          "1",
+        ],
+        { cwd: root, env: clean, encoding: "utf8" },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      return {
+        HSM_CI_COGNITIVE_ARTIFACT_DIR: directory,
+        GITHUB_SHA: revision,
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "1",
+        CI_COGNITIVE_TOOLCHAIN: "rustc fixture",
+        CI_COGNITIVE_TARGET: "x86_64-unknown-linux-gnu",
+        RUNNER_OS: "Linux",
+        RUNNER_ARCH: "X64",
+      };
+    },
     run(overrides = {}, entrypoint = "smoke_e2e.sh") {
       const child = spawnSync("bash", [`scripts/${entrypoint}`], {
         cwd: root,
@@ -124,6 +190,38 @@ function fixture(t) {
     },
   };
 }
+
+test("prebuilt smoke and context execute verified native payloads without Cargo or fallback", (t) => {
+  for (const entrypoint of ["smoke_e2e.sh", "context_benchmark.sh"]) {
+    const repo = fixture(t);
+    const artifact = repo.artifact();
+    const result = repo.run(artifact, entrypoint);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(result.calls.some(({ tool }) => tool === "native"));
+    assert.ok(result.calls.every(({ tool }) => tool !== "cargo"));
+  }
+});
+
+test("corrupt or foreign prebuilt artifacts fail before either native execution or a rebuild", (t) => {
+  for (const entrypoint of ["smoke_e2e.sh", "context_benchmark.sh"]) {
+    const repo = fixture(t);
+    const artifact = repo.artifact();
+    writeFileSync(join(artifact.HSM_CI_COGNITIVE_ARTIFACT_DIR, "hsm-eval"), "corrupt bytes");
+    const result = repo.run(artifact, entrypoint);
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stderr, /hash\/size mismatch/);
+    assert.equal(result.calls.length, 0);
+  }
+});
+
+test("prebuilt context propagates native eval failures without retry", (t) => {
+  const repo = fixture(t);
+  const artifact = repo.artifact();
+  const result = repo.run({ ...artifact, FAKE_CONTEXT_EXIT: "17" }, "context_benchmark.sh");
+  assert.equal(result.status, 17, result.stdout + result.stderr);
+  assert.equal(result.calls.length, 1);
+  assert.equal(result.calls[0].tool, "native");
+});
 
 for (const side of ["baseline", "hsm"]) {
   for (const failure of ["error", "zero-calls"]) {
@@ -151,6 +249,16 @@ test("standalone context overrides inherited cache replay and retry settings", (
   assert.equal(result.calls.length, 1);
   assert.equal(result.calls[0].cache, "");
   assert.equal(result.calls[0].retries, "0");
+});
+
+test("prebuilt consumers refuse modes that would silently rebuild another profile or chat tests", (t) => {
+  for (const flag of ["SMOKE_CHAT", "SMOKE_CHECK_LBUG"]) {
+    const repo = fixture(t);
+    const result = repo.run({ ...repo.artifact(), [flag]: "1" });
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stderr, /prebuilt consumers require|separate lbug compile gate/);
+    assert.equal(result.calls.length, 0, `${flag} must fail before any model call or Cargo fallback`);
+  }
 });
 
 test("XAI and OpenRouter credentials can execute their intended provider without unrelated keys", (t) => {
