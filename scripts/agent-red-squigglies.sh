@@ -6,6 +6,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# shellcheck source=scripts/local-tool-path.sh
+. "$ROOT/scripts/local-tool-path.sh"
+hsm_local_tool_path bun
+
 STRICT=0
 if [[ "${1:-}" == "--strict" ]]; then
   STRICT=1

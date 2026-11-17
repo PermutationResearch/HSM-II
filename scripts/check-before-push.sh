@@ -25,6 +25,10 @@ done
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES
 
+# shellcheck source=scripts/local-tool-path.sh
+. "$(dirname "$0")/local-tool-path.sh"
+hsm_local_tool_path pre-commit bun
+
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
 

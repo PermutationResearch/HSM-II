@@ -13,6 +13,10 @@
 # write files, so here that means another session saved a file mid-run. Those
 # runs are retried; a real failure is reported at once.
 
+# shellcheck source=scripts/local-tool-path.sh
+. "$(dirname "$0")/local-tool-path.sh"
+hsm_local_tool_path pre-commit bun
+
 if ! command -v pre-commit >/dev/null 2>&1; then
   printf '%s\n' '[pre-commit] pre-commit is not installed, so commit checks cannot run.' \
     '  Install it: uv tool install pre-commit && brew install gitleaks' \
