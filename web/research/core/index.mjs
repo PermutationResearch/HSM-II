@@ -40,7 +40,7 @@ export { PROVIDER_INFO } from './providers.mjs';
 export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, hostTools = () => [], env = process.env } = {}) {
   ensureHome(home);
   const r = { fetchImpl };
-  const kalshi = createKalshi(r), sources = sourceTools({ marketData: createMarketData(), hyperliquidCandles: createHyperliquidCandles(r), kalshi, morpho: createMorpho(r), kalshiRanking: createKalshiRanking(r),
+  const kalshi = createKalshi(r), sources = sourceTools({ sourceContext: {fetchImpl, env}, marketData: createMarketData(), hyperliquidCandles: createHyperliquidCandles(r), kalshi, morpho: createMorpho(r), kalshiRanking: createKalshiRanking(r),
     hyperliquidPerps: createHyperliquidPerps(r), backpackPerps: createBackpackPerps(r), okxLiquidations: createOkxLiquidations(r), aave: createAave(r), coinbase: createCoinbase(r), binance: createBinance(r),
     polymarketGamma: createPolymarketGamma(r), robinhoodChain: createRobinhoodChain(r), deskMcp: createDeskMcp({ fetchImpl }), solana: createSolanaToken(r), dexscreener: createDexscreener(r),
     defillama: createDefillamaProtocols(r), nasdaq: createNasdaqCalendar(r), thelma: createThelma(r) });
