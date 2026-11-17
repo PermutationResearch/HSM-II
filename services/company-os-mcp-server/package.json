@@ -27,8 +27,8 @@
     "dev": "node --import tsx/esm src/mcp-server.ts",
     "dev:http": "node --import tsx/esm src/http-mcp-server.ts",
     "mcp": "node --import tsx/esm src/mcp-server.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test \"dist/**/*.test.js\""
+    "typecheck": "bun check --no-script",
+    "test": "bun run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.10.2",
@@ -46,5 +46,11 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "packageManager": "bun@1.4.4",
+  "trustedDependencies": [
+    "@google/genai",
+    "esbuild",
+    "protobufjs"
+  ]
 }
