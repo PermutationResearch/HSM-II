@@ -34,8 +34,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          filter: blob:none
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
 
       # anthropics/claude-code-security-review @main as of 2026-05-18.
       # Pinned by SHA; bump deliberately after reviewing upstream changes.

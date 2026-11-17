@@ -45,9 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # The check extracts the commit itself; history is only needed so the
-          # rev resolves.
-          fetch-depth: 1
+          filter: blob:none
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install stable
@@ -96,7 +95,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          filter: blob:none
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install stable

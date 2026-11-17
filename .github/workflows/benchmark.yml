@@ -30,16 +30,18 @@ jobs:
       - name: Check out head
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          filter: blob:none
           path: head
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Check out comparison base
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          filter: blob:none
           path: base
           ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install stable
