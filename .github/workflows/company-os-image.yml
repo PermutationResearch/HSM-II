@@ -53,7 +53,9 @@ jobs:
       - name: Resolve reproducible build metadata
         id: build_metadata
         shell: bash
-        run: echo "source_date_epoch=$(git show -s --format=%ct \"$GITHUB_SHA\")" >> "$GITHUB_OUTPUT"
+        run: |
+          source_date_epoch="$(git show -s --format=%ct "$GITHUB_SHA")"
+          echo "source_date_epoch=$source_date_epoch" >> "$GITHUB_OUTPUT"
 
       - name: Prepare platform pair
         run: echo "PLATFORM_PAIR=${{ matrix.platform }}" | tr '/' '-' >> "$GITHUB_ENV"
@@ -137,9 +139,15 @@ jobs:
       - name: Create manifest list
         working-directory: /tmp/digests
         run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<<"$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
+          manifest_args=()
+          tag_text="$(jq -r '.tags[]' <<<"$DOCKER_METADATA_OUTPUT_JSON")"
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then manifest_args+=(-t "$tag"); fi
+          done <<<"$tag_text"
+          for digest in *; do
+            manifest_args+=("${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:$digest")
+          done
+          docker buildx imagetools create "${manifest_args[@]}"
 
       - name: Resolve immutable manifest digest
         id: manifest_digest
