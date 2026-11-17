@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const source = readFileSync(
-  process.env.HSM_CI_JOB_SHAPE_WORKFLOW ?? new URL("../.github/workflows/company-os.yml", import.meta.url),
+  process.env.HSM_CI_JOB_SHAPE_WORKFLOW ??
+    new URL("../.github/workflows/company-os.yml", import.meta.url),
   "utf8",
 );
 const jobsSource = source.slice(source.indexOf("\njobs:\n") + 7);
@@ -26,38 +27,60 @@ function steps(job) {
 }
 
 function jobFor(command, directory = ".") {
-  const found = jobs.filter((job) => steps(job).some((step) => step.run === command && step.directory === directory));
+  const found = jobs.filter((job) =>
+    steps(job).some((step) => step.run === command && step.directory === directory),
+  );
   assert.equal(found.length, 1, `one job must run ${directory}: ${command}`);
   return found[0];
 }
 
 const contracts = () => jobFor("bash scripts/install-sensitive-dsl-validators.sh");
 const rust = () => jobFor("cargo metadata --no-deps --format-version 1");
-const types = () => jobFor("npm run typecheck", "web/company-console");
-const build = () => jobFor("npm run build", "web/company-console");
-const policies = () => jobFor("npm test", "web/company-console");
+const types = () => jobFor("bun run typecheck", "web/company-console");
+const build = () => jobFor("bun run build", "web/company-console");
+const policies = () => jobFor("bun run test", "web/company-console");
 const desktop = () => jobFor("npm run compile", "web/company-console-desktop");
 
 test("contracts, Rust, types, build, policies and desktop can start independently", () => {
   const lanes = [contracts(), rust(), types(), build(), policies(), desktop()];
-  assert.equal(new Set(lanes.map((job) => job.id)).size, 6, "independent checks must not share a serial job");
+  assert.equal(
+    new Set(lanes.map((job) => job.id)).size,
+    6,
+    "independent checks must not share a serial job",
+  );
   for (const job of lanes) {
     assert.doesNotMatch(job.body, /^    needs:/m, `${job.id} must not wait for an unrelated lane`);
-    assert.doesNotMatch(job.body, /^    if:/m, `${job.id} must run on every selected workflow event`);
+    assert.doesNotMatch(
+      job.body,
+      /^    if:/m,
+      `${job.id} must run on every selected workflow event`,
+    );
   }
 });
 
 test("console artifact packaging and verification consume the same production build", () => {
   const lane = build();
   const commands = steps(lane);
-  const buildIndex = commands.findIndex((step) => step.run === "npm run build");
-  const packageIndex = commands.findIndex((step) => step.run === "node scripts/package-oss-surface.mjs package");
-  const verifyIndex = commands.findIndex((step) => step.run === "npm run verify:oss");
-  const uploadIndex = commands.findIndex((step) => /uses: actions\/upload-artifact@/.test(step.body));
-  assert.ok(buildIndex >= 0 && buildIndex < packageIndex && packageIndex < verifyIndex && verifyIndex < uploadIndex,
-    "artifact must be packaged and verified after this job's build, then uploaded");
+  const buildIndex = commands.findIndex((step) => step.run === "bun run build");
+  const packageIndex = commands.findIndex(
+    (step) => step.run === "node scripts/package-oss-surface.mjs package",
+  );
+  const verifyIndex = commands.findIndex((step) => step.run === "bun run verify:oss");
+  const uploadIndex = commands.findIndex((step) =>
+    /uses: actions\/upload-artifact@/.test(step.body),
+  );
+  assert.ok(
+    buildIndex >= 0 &&
+      buildIndex < packageIndex &&
+      packageIndex < verifyIndex &&
+      verifyIndex < uploadIndex,
+    "artifact must be packaged and verified after this job's build, then uploaded",
+  );
   assert.match(commands[uploadIndex].body, /name: company-os-console-oss/);
-  assert.match(commands[uploadIndex].body, /path: web\/company-console\/dist\/company-os-console-oss\//);
+  assert.match(
+    commands[uploadIndex].body,
+    /path: web\/company-console\/dist\/company-os-console-oss\//,
+  );
   assert.match(commands[uploadIndex].body, /if-no-files-found: error/);
 });
 
@@ -69,17 +92,31 @@ test("each Node lane retains its runtime and installs its own package prerequisi
     assert.match(job.body, /uses: actions\/checkout@/);
   }
   for (const [job, directory, command] of [
-    [types(), "web/company-console", "npm run typecheck"],
-    [build(), "web/company-console", "npm run build"],
-    [policies(), "web/company-console", "npm test"],
+    [types(), "web/company-console", "bun run typecheck"],
+    [build(), "web/company-console", "bun run build"],
+    [policies(), "web/company-console", "bun run test"],
     [desktop(), "web/company-console-desktop", "npm run compile"],
   ]) {
     const commands = steps(job);
-    const install = commands.findIndex((step) => step.run === "npm ci" && step.directory === directory);
-    const check = commands.findIndex((step) => step.run === command && step.directory === directory);
-    assert.ok(install >= 0 && install < check, `${job.id} must install dependencies before executing ${command}`);
+    const install = commands.findIndex(
+      (step) =>
+        step.run ===
+          (directory === "web/company-console" ? "bun install --frozen-lockfile" : "npm ci") &&
+        step.directory === directory,
+    );
+    const check = commands.findIndex(
+      (step) => step.run === command && step.directory === directory,
+    );
+    assert.ok(
+      install >= 0 && install < check,
+      `${job.id} must install dependencies before executing ${command}`,
+    );
   }
-  assert.match(types().body, /submodules: recursive/, "SDK typechecking requires the checked-out submodule");
+  assert.match(
+    types().body,
+    /submodules: recursive/,
+    "SDK typechecking requires the checked-out submodule",
+  );
   assert.match(rust().body, /uses: dtolnay\/rust-toolchain@/);
   assert.match(rust().body, /uses: Swatinem\/rust-cache@/);
 });
@@ -129,7 +166,13 @@ test("all original validation commands remain reachable with their working direc
     "bun check --no-script -p company-os-sdk/typescript/tsconfig.json",
   ];
   for (const command of rootCommands) jobFor(command);
-  for (const command of ["npm run typecheck", "npm run build", "node scripts/package-oss-surface.mjs package", "npm run verify:oss", "npm test"]) {
+  for (const command of [
+    "bun run typecheck",
+    "bun run build",
+    "node scripts/package-oss-surface.mjs package",
+    "bun run verify:oss",
+    "bun run test",
+  ]) {
     jobFor(command, "web/company-console");
   }
   jobFor("npm run compile", "web/company-console-desktop");
