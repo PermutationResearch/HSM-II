@@ -1,14 +1,9 @@
 name: Company OS supply chain
 
 on:
+  merge_group:
   push:
     branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - ".github/workflows/company-os-supply-chain.yml"
-      - "Cargo.lock"
-      - "web/company-console/package-lock.json"
-      - "config/company-os-vulnerability-exceptions.v1.json"
-      - "scripts/company-os-supply-chain-gate.mjs"
   pull_request:
     paths:
       - ".github/workflows/company-os-supply-chain.yml"
@@ -23,9 +18,11 @@ on:
 permissions:
   contents: read
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: company-os-supply-chain-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   vulnerability-admission:

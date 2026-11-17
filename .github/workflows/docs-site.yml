@@ -3,16 +3,9 @@
 name: docs-site
 
 on:
+  merge_group:
   push:
     branches: [main]
-    paths:
-      - "docs-site/**"
-      - "docs/company-os/**"
-      - "docs/HSMII_ACTION_LAYER.md"
-      - "docs/EVAL_AND_META_HARNESS.md"
-      - "docs/BENCHMARK_STACK.md"
-      - "docs/HSM_NATIVE_BENCH.md"
-      - "docs/AGENT_SKILLS.md"
   pull_request:
     paths:
       - "docs-site/**"
@@ -25,6 +18,12 @@ on:
 
 permissions:
   contents: read
+
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
+concurrency:
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   build:

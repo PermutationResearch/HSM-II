@@ -1,13 +1,9 @@
 name: Company OS SDK
 
 on:
+  merge_group:
   push:
-    # Feature-branch pushes gate too (hsm-nqcv); path filters below still apply.
     branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - ".github/workflows/company-os-sdk.yml"
-      - ".gitmodules"
-      - "company-os-sdk"
   pull_request:
     paths:
       - ".github/workflows/company-os-sdk.yml"
@@ -15,12 +11,11 @@ on:
       - "company-os-sdk"
   workflow_dispatch:
 
-# One live run per ref: rapid successive pushes from concurrent agent sessions
-# supersede each other instead of piling up billed runs. Main and scheduled
-# refs never cancel, so baseline/nightly history stays complete (hsm-nqcv).
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: company-os-sdk-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 permissions:
   contents: read

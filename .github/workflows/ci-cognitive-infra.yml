@@ -1,6 +1,7 @@
 name: CI Cognitive Infrastructure
 
 on:
+  merge_group:
   push:
     # Agent sessions commit directly to shared feature branches with no PRs,
     # so a main-only trigger means no gate ever fires on real work (hsm-nqcv).
@@ -10,12 +11,11 @@ on:
   schedule:
     - cron: "0 4 * * *"
 
-# One live run per ref: rapid successive pushes from concurrent agent sessions
-# supersede each other instead of piling up billed runs. Main and scheduled
-# refs never cancel, so baseline/nightly history stays complete (hsm-nqcv).
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: ci-cognitive-infra-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 permissions:
   contents: read
@@ -226,7 +226,7 @@ jobs:
         run: cargo run --bin runtime_baseline -- --fast
 
   asupersync-candidate:
-    # Removable nightly-only candidate lane. This proves dependency/toolchain
+    # Candidate correctness lane. This proves dependency/toolchain
     # compatibility and candidate correctness; it does not promote the runtime.
     runs-on: ubuntu-latest
     steps:
@@ -260,7 +260,7 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      # Optional: set secret OLLAMA_URL (or a reachable proxy URL) to enable ollama matrix lane.
+      # The Ollama lane requires OLLAMA_URL (or a reachable proxy URL).
       OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
       OLLAMA_MODEL: ${{ secrets.OLLAMA_MODEL }}
     steps:
@@ -355,7 +355,7 @@ jobs:
           bash scripts/context_benchmark.sh
 
   nightly-lbug:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

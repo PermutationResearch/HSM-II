@@ -12,6 +12,9 @@
 # recorded on the bead rather than papered over.
 name: Scheduled workflow health
 on:
+  merge_group:
+  push:
+    branches: [main]
   schedule:
     - cron: "30 */12 * * *"
   pull_request:
@@ -20,6 +23,12 @@ on:
 permissions:
   actions: read
   contents: read
+
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
+concurrency:
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   liveness:

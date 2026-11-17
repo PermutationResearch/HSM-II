@@ -6,13 +6,9 @@ name: Company OS provider broker
 # unverified outside developer machines.
 
 on:
+  merge_group:
   push:
     branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - ".github/workflows/company-os-provider-broker.yml"
-      - "scripts/provider-broker-implementation"
-      - "scripts/company-os-provider-broker*"
-      - "crates/company-os-provider-broker-cli/**"
   pull_request:
     paths:
       - ".github/workflows/company-os-provider-broker.yml"
@@ -21,9 +17,11 @@ on:
       - "crates/company-os-provider-broker-cli/**"
   workflow_dispatch:
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: company-os-provider-broker-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 permissions:
   contents: read

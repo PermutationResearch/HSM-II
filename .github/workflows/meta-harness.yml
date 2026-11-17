@@ -3,26 +3,17 @@ name: Meta-Harness (cache-backed)
 # Runs the meta-harness eval suite against pre-recorded fixtures so CI is
 # fast, deterministic, and costs nothing.
 #
-# - PR / push: runs the 3-task paper-smoke set with HSM_EVAL_CACHE_DIR populated
+# - PR / branch push: runs the 3-task paper-smoke set with HSM_EVAL_CACHE_DIR populated
 #   from .ci/eval-cache (committed fixtures). Fails if any task drops below the
 #   project's own CI gate (mean_score >= 0.6, finalize_rate >= 0.65).
-# - Scheduled nightly: full 8-task run; allowed to call out to providers if
+# - Main / merge group / scheduled nightly: full 8-task run; allowed to call out to providers if
 #   ANTHROPIC_API_KEY is configured as a repository secret.
 # - Manual: workflow_dispatch lets a maintainer trigger either mode on demand.
 
 on:
+  merge_group:
   push:
-    # Feature-branch pushes run only the smoke (cache-only) lane via the
-    # existing event guards; path filters below still apply (hsm-nqcv).
     branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - "src/llm/**"
-      - "src/company_os/**"
-      - "src/bin/hsm_console.rs"
-      - "scripts/meta-harness/**"
-      - "web/company-console/app/lib/agent-chat-*"
-      - ".ci/eval-cache/**"
-      - ".github/workflows/meta-harness.yml"
   pull_request:
     paths:
       - "src/llm/**"
@@ -41,12 +32,11 @@ on:
         type: choice
         options: [smoke, full]
 
-# One live run per ref: rapid successive pushes from concurrent agent sessions
-# supersede each other instead of piling up billed runs. Main and scheduled
-# refs never cancel, so baseline/nightly history stays complete (hsm-nqcv).
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: meta-harness-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 env:
   HSM_EVAL_CACHE_DIR: ${{ github.workspace }}/.ci/eval-cache
@@ -94,7 +84,7 @@ jobs:
 
   full-nightly:
     # Full 8-task run nightly or on manual full dispatch.
-    if: github.event_name == 'schedule' || github.event.inputs.mode == 'full'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event.inputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

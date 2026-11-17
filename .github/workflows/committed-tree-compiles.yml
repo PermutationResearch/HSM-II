@@ -21,16 +21,9 @@ name: Committed tree compiles
 # green compile gate passed the entire time the system was unrunnable.
 
 on:
+  merge_group:
   push:
     branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - "Cargo.lock"
-      - "migrations/**"
-      - "scripts/check-committed-tree-compiles.sh"
-      - "scripts/check-committed-tree-starts.sh"
-      - ".github/workflows/committed-tree-compiles.yml"
   pull_request:
     paths:
       - "**/*.rs"
@@ -39,9 +32,11 @@ on:
       - "migrations/**"
   workflow_dispatch:
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: committed-tree-${{ github.ref }}
-  cancel-in-progress: true
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   committed-tree-compiles:

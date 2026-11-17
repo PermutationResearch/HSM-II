@@ -13,11 +13,14 @@ function topLevelWorkflowSection(source, heading, nextHeading) {
   return source.slice(start, end === -1 ? source.length : end);
 }
 
-test("Company OS path filters cover the workspace and desktop boundaries", () => {
+test("Company OS runs unfiltered on main and preserves PR boundary filters", () => {
   const workflow = read(".github/workflows/company-os.yml");
   const push = topLevelWorkflowSection(workflow, "  push", "  pull_request");
   const pullRequest = topLevelWorkflowSection(workflow, "  pull_request", "  workflow_dispatch");
-  for (const [name, section] of [["push", push], ["pull_request", pullRequest]]) {
+  assert.match(push, /branches: \[main[,\]]/, "main must trigger Company OS validation");
+  assert.doesNotMatch(push, /\bpaths(?:-ignore)?:/, "main changes must never be path-filtered");
+  assert.match(workflow, /^  merge_group:/m, "merge queue revisions need the same validation");
+  for (const [name, section] of [["pull_request", pullRequest]]) {
     for (const path of [
       "Cargo.toml",
       "Cargo.lock",
