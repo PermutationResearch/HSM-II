@@ -11,14 +11,14 @@ test('search is one bounded ranked page with exact provenance and no invented qu
   const r = await reader(page(),{fetchImpl:async(url,options)=>{request={url,options};return Response.json(page())}}).search({query:'SOL-USDC'});
   assert.equal(request.url.origin,'https://dlmm.datapi.meteora.ag'); assert.equal(request.url.searchParams.get('filter_by'),'is_blacklisted=false');
   assert.equal(request.url.searchParams.get('page_size'),'10'); assert.equal(request.options.redirect,'error'); assert.ok(request.options.signal);
-  assert.equal(r.rows[0].tvl_usd,1000); assert.equal(r.rows[0].fees_24h_usd,4); assert.equal(r.rows[0].base_fee_pct,0.04);
+  assert.equal(r.rows[0].tvl,1000); assert.equal(r.rows[0].fees_24h,4); assert.equal(r.rows[0].base_fee_pct,0.04);
   assert.equal(r.next_page,2);assert.equal(r.partial,true);assert.equal(r.total_matching_pools,26);
   assert.equal(r.source_as_of,null);assert.equal(r.fetched_at,'2026-11-17T00:00:00.000Z');assert.match(r.source_sha256,/^[a-f0-9]{64}$/);
-  assert.equal(r.rows[0].apr,undefined);assert.match(r.note,/not executable liquidity or net LP profit/);
+  assert.equal(r.rows[0].apr,undefined);assert.match(r.note,/not executable liquidity, USD-verified measurements or net LP profit/);
 });
 test('missing, blank, boolean and nonfinite measurements remain null; genuine zero survives',async()=>{
   const r=await reader({...fixture,tvl:null,volume:{'24h':''},fees:{'24h':false},pool_config:{base_fee_pct:0,bin_step:Infinity}}).pool({address});
-  assert.equal(r.rows[0].tvl_usd,null);assert.equal(r.rows[0].volume_24h_usd,null);assert.equal(r.rows[0].fees_24h_usd,null);assert.equal(r.rows[0].bin_step,null);assert.equal(r.rows[0].base_fee_pct,0);
+  assert.equal(r.rows[0].tvl,null);assert.equal(r.rows[0].volume_24h,null);assert.equal(r.rows[0].fees_24h,null);assert.equal(r.rows[0].bin_step,null);assert.equal(r.rows[0].base_fee_pct,0);
 });
 test('bad input fails before any network request',async()=>{
   let calls=0;const r=createMeteora({fetchImpl:()=>{calls++;throw Error('network must not run')}});

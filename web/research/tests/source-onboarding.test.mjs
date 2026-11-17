@@ -33,7 +33,7 @@ test('tool names, labels, groups, schemas and annotations are checked before reg
 });
 test('Meteora registration reaches shared source tools and permissions without host-specific wiring',async()=>{
   assert.ok(SOURCE_FACTORIES.length);assert.equal(groupOf('search_meteora_pools'),'onchain');
-  const tools=sourceTools({}),names=tools.map(t=>t.name);assert.equal(names.filter(n=>n==='search_meteora_pools').length,1);assert.ok(names.includes('get_meteora_pool'));
+  const tools=sourceTools({}),names=tools.map(t=>t.name);assert.equal(names.filter(n=>n==='search_meteora_pools').length,1);assert.ok(names.includes('get_meteora_dlmm_pool'));
   assert.equal((await checkSource('meteora',{runTests:false})).enabled,true);
 });
 
@@ -48,6 +48,6 @@ test('plain-language desk turn reaches the injected adapter and its evidence reo
     await desk.ask('Research Meteora SOL-USDC pools and retain the evidence.',{modelCall:async()=>++calls===1?{tool_calls:[{function:{name:'search_meteora_pools',arguments:{query:'SOL-USDC'}}}]}:{content:'The public pool data is retained. Its source quote time is unavailable.'}});
     const refs=desk.desk.evidence.list();assert.equal(refs.length,1);assert.equal(refs[0].tool,'search_meteora_pools');const id=refs[0].id;
     desk.close();desk=null;
-    const reopened=createEvidenceStore({home});try{assert.equal(reopened.get(id).payload.rows[0].tvl_usd,1234);const view=await createVisualTool({evidence:reopened}).handler({evidence_id:id,measure:'__table'});assert.equal(view.kind,'data_grid');assert.equal(fetches,1)}finally{reopened.close()}
+    const reopened=createEvidenceStore({home});try{assert.equal(reopened.get(id).payload.rows[0].tvl,1234);const view=await createVisualTool({evidence:reopened}).handler({evidence_id:id,measure:'__table'});assert.equal(view.kind,'data_grid');assert.equal(fetches,1)}finally{reopened.close()}
   }finally{desk?.close();rmSync(home,{recursive:true,force:true})}
 });

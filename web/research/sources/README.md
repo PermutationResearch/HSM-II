@@ -1,6 +1,6 @@
 # Add a research data source
 
-A source is one folder. Its manifest registers its tools, routing group, progress labels and source deadlines. An exported factory supplies the tool schemas and handlers. Both the hosted chat and the standalone desk consume the generated registry; no per-source server, permission-list or chart wiring is needed.
+A source is one folder. Its manifest registers its tools, routing group, progress labels and source deadlines. An exported factory supplies the tool schemas and handlers. Both the hosted chat and the standalone desk consume the generated registry; no per-source server, permission-list or chart wiring is needed for row comparisons. The source catalog discovers these adapters too.
 
 ```sh
 node web/research/scripts/source.mjs new example --provider https://api.example.com --group onchain
@@ -31,6 +31,6 @@ node web/research/scripts/source.mjs check meteora
 
 Ask: “Show five Meteora SOL-USDC DLMM pools ranked by liquidity. Compare 24-hour volume and fees, state the source timing, and show a table.” Then: “Inspect the first pool.”
 
-`search_meteora_pools` returns a single page (up to 25 pools); `get_meteora_pool` reads an exact address. Both use the official [DLMM Data API](https://docs.meteora.ag/developer-guides/dlmm/api-reference/overview). The [pool endpoint](https://docs.meteora.ag/api-reference/dlmm/pools/pools) supports search, sorting and pagination. This adapter covers DLMM only. It does not cover DAMM, positions, swaps, wallet signing or orders.
+`search_meteora_pools` returns a single page (up to 25 pools); `get_meteora_dlmm_pool` reads an exact address. The existing exact-lookup tool name and pool card are preserved; the legacy `createMarketData().meteoraPool()` API remains compatible. Both tools use the official [DLMM Data API](https://docs.meteora.ag/developer-guides/dlmm/api-reference/overview). The [pool endpoint](https://docs.meteora.ag/api-reference/dlmm/pools/pools) supports search, sorting and pagination. This adapter covers DLMM only. It does not cover DAMM, positions, swaps, wallet signing or orders.
 
-USD metrics are indexed provider valuations. Pool quote time is unavailable and stays null; retrieval time is recorded separately. APR/APY are omitted because the published annualization semantics are insufficient for our use. Fees are pool activity, not a user's net return. These limits travel with the result and its saved evidence.
+TVL, volume and fee amounts retain their provider field names. Their units are explicitly unverified because the official API schema does not establish them; they must not be used as verified USD amounts in a cross-source comparison. Pool quote time is unavailable and stays null; retrieval time is recorded separately. APR/APY are omitted because the published annualization semantics are insufficient for our use. Fees are pool activity, not a user's net return. These limits travel with the result and its saved evidence.

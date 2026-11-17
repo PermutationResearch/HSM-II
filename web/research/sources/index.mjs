@@ -444,7 +444,7 @@ export const SOURCE_MANIFESTS = Object.freeze([
  },
  {
   "id": "market-data",
-  "title": "Polymarket, Backpack, Meteora and Coin Metrics",
+  "title": "Polymarket, Backpack, Coin Metrics",
   "module": "./market-data.mjs",
   "provider": "several public APIs",
   "auth": "none",
@@ -468,11 +468,6 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "name": "get_backpack_depth",
     "group": "markets",
     "label": "Reading the Backpack order book"
-   },
-   {
-    "name": "get_meteora_dlmm_pool",
-    "group": "markets",
-    "label": "Reading the Meteora pool"
    },
    {
     "name": "describe_free_crypto_metrics",
@@ -515,8 +510,8 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "label": "Searching Meteora pools"
    },
    {
-    "name": "get_meteora_pool",
-    "group": "onchain",
+    "name": "get_meteora_dlmm_pool",
+    "group": "markets",
     "label": "Reading the Meteora pool"
    }
   ],
