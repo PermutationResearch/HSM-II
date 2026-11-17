@@ -13,7 +13,7 @@ export const DEFAULT_TURN_BUDGET_MS = 60_000;
 export const BUDGET_NOTE = 'The time budget for this turn is spent. Answer now from the evidence already gathered: look nothing else up. You may still draw a visual from results already read. Do not write about what was left unchecked: the harness records the remainder and the person can resume it.';
 // Tools that only present evidence already read stay offered after the budget (2026-11-11: a chart being drawn at
 // second 60 was dropped with the lookups). Nothing that reads a source is.
-export const PRESENTATION_TOOLS = new Set(['visualize_data', 'present_evidence_visual']);
+export const PRESENTATION_TOOLS = new Set(['visualize_data', 'present_evidence_visual', 'compare_funding']);
 const DISCOVERY_TOOLS = new Set(['launcher_search','load_tools','ui_catalog','list_data_catalog']);
 const toolName = t => t?.function?.name ?? t?.name;
 

@@ -69,3 +69,13 @@ Checks: `node web/market-desk/tests/evidence-table-browser.test.mjs`,
 `node --test web/research/tests/context-mode.test.mjs web/market-desk/tests/research-runtime-identity.test.mjs`,
 `node --test web/market-desk/tests/research-reporting.test.mjs web/market-desk/tests/product-session-cost.test.mjs`,
 and `node --test --test-concurrency=4 'web/research/tests/*.test.mjs'` from the repository root.
+
+## Retained funding comparison
+
+`compare_funding` is a local calculation over supplied, immutable `get_funding` handles, including completed funding-task results. The person supplies the symbol, requested venues, side, USD-equivalent notional and holding hours. The calculator records the source handles, payment and observation times, interval, coverage, formula and assumptions. It never contacts a venue or substitutes published predictions for direct realized observations.
+
+Latest-payment and recent-mean scenarios hold rates and notional unchanged. Positive cost is paid by the specified side; negative cost is received. An unavailable venue stays in the table with null figures. Invalid or unknown intervals, timestamps or units withhold that venue's scenario; incomplete history withholds the mean. Execution costs and complete totals remain unknown. Quote-currency conversion is an explicit assumption, not a measured FX conversion.
+
+The existing generic evidence view displays the comparison automatically, with partial results opening as a table. The local calculation remains offered after the lookup budget; arbitrary code and new source reads do not. Optional Hyperliquid execution-cost reads follow the comparison, so a slow cost read cannot prevent the comparison from being retained. The hosting cost simulator is not a trading-cost renderer.
+
+Checks: `node --test web/market-desk/tests/funding-comparison.test.mjs` and `node web/market-desk/tests/funding-comparison-browser.test.mjs`. Keep original failed live attempts; a recovery replay or later passing series does not rewrite their scores.

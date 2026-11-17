@@ -46,6 +46,7 @@ import {crossesThreshold} from '../../research/core/handoff.mjs';
 import {createPinechartFlow} from './pinechart-flow.mjs';
 import {createLearning} from '../../research/learning/index.mjs';
 import {workspaceCodeVersion} from './runtime-identity.mjs';
+import {createFundingComparison} from './funding-comparison.mjs';
 import {gateTurn} from './turn-gate.mjs';
 import {followUp} from './follow-up.mjs';
 import {createFlowScreener} from './flow-screener.mjs';
@@ -91,7 +92,7 @@ const withProviders=page=>{page=withApiProviders(page);if(!secondCodex())return 
 const sessionStore=createSessionJournal({home,evidence:desk.evidence});
 const toolTimings=[],chatMemory=createChatMemory({home,modelCall:(input,options={})=>providers.forTurn(process.env.RESEARCH_MEMORY_PROVIDER||process.env.RESEARCH_LOOP_PROVIDER||'codex').call(input,{effort:'low',signal:options.signal}),reopenRun:id=>venueCompare.reopen(id),evidence:desk.evidence,sessionState:(id,thread)=>sessionStore.state(id,thread)}),activeChats=new Set(),running=new Map(),RESTARTING=Error('The research server is restarting; ask again in a moment.');
 tools.push({name:'research_tool_latency',description:'Show measured research-tool latency in this workspace process, and each data source\'s p95, deadline and skip state; optionally compare to a user-provided threshold in milliseconds.',inputSchema:{type:'object',properties:{threshold_ms:{type:'number',exclusiveMinimum:0}},additionalProperties:false},handler:input=>({...summarizeToolLatency(toolTimings,input.threshold_ms),sources:sourceCalls.stats()})});
-tools.push(createHtmlRenderTool(),createVisualTool(),createWatchTool(),createPdfReportTool());
+tools.push(createHtmlRenderTool(),createVisualTool(),createWatchTool(),createPdfReportTool(),createFundingComparison({evidence:desk.evidence}));
 // V-Lab volatility (vlab.mjs): one cached tool for the model; the server signs in, pulls tracked names daily and alone talks to V-Lab.
 const vlabAuth=createVlabAuth({home,redirectUri:`http://127.0.0.1:${Number(process.env.RESEARCH_WORKSPACE_PORT)||4318}/vlab/callback`}),vlabMcp=createVlabMcp({auth:vlabAuth}),vlab=createVolatility({mcp:vlabMcp,evidence:desk.evidence,home,tracked:String(process.env.RESEARCH_VLAB_TRACKED||'').split(',').map(s=>s.trim()).filter(Boolean).map(ticker=>({ticker})),universe:()=>stockUniverse(),price:async s=>(await createYahooChart().chart({symbol:s,days:5})).last_price});
 const capabilities=createCapabilities();tools.push(vlab.tool,createFactorBreakdown({volatility:s=>vlab.context(s)}),createFundamentals(),capabilities);if(!process.env.NODE_TEST_CONTEXT&&vlabAuth.status().signed_in)vlab.startDaily({hourUtc:Number(process.env.RESEARCH_VLAB_HOUR_UTC)||12});

@@ -25,7 +25,7 @@ const AUTHORED = Object.freeze([
   { id: 'perps', title: 'Perpetuals flow',
     ask: 'perp trades and aggressor flow, funding across venues, open interest, liquidations, a live trade feed, perp-vs-spot basis, the cost of a position, the trade.xyz (HIP-3) market board',
     not: 'candles or price history (markets, series); delta or CVD over bars (flow); Thalex (options)', key: ['get_funding', 'get_open_interest', 'basis_check'], gate: 'one venue per call; liquidations are OKX only', returns: 'flow, funding, OI, basis, costs',
-    tools: ['basis_check', 'true_cost'] },
+    tools: ['basis_check', 'true_cost', 'compare_funding'] },
   { id: 'flow', title: 'Order flow',
     ask: 'delta, CVD, value area, footprint over bars; screening for surges; alerts; whether my past alerts and screener signals paid off after firing',
     not: 'recent fills or a live feed (perps)', key: ['flow_state', 'flow_screen', 'trigger_reputation'], gate: 'watch only when asked', returns: 'flow state, crossings, records',
