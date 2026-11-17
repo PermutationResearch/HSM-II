@@ -79,14 +79,15 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     else { r = await readers.yahoo({ symbol: a, interval, days }); src = 'yahoo'; }
     const rows = (r.rows || []).map(x => ({ time: x.time, open: x.open ?? null, high: x.high ?? null, low: x.low ?? null, close: x.close, volume: x.volume ?? null })).filter(x => Number.isFinite(x.time) && Number.isFinite(x.close));
     const symbol = r.symbol || r.coin || a.toUpperCase(), iv = ['fx', 'rate'].includes(k) ? '1d' : interval;
-    return { kind: k, source: src, symbol, interval: iv, id: `${k}:${src}:${symbol}:${iv}`, name: r.name ?? null, provider: r.source, note: r.note, rows };
+    return { kind: k, source: src, symbol, interval: iv, id: `${k}:${src}:${symbol}:${iv}`, name: r.name ?? null, provider: r.source, note: r.note, rows,
+      observed_at:r.observed_at??null,source_as_of:r.source_as_of??r.last_time??null,currency:r.currency??null,cache:r.cache??null };
   }
   const summary = rows => { if (!rows.length) return null; const f = rows[0], l = rows.at(-1), hi = rows.reduce((a, r) => (r.close > a.close ? r : a)), lo = rows.reduce((a, r) => (r.close < a.close ? r : a));
     return { first: { time: f.time, close: f.close }, last: { time: l.time, close: l.close }, change_pct: f.close ? round((l.close / f.close - 1) * 100, 2) : null, high: { time: hi.time, close: hi.close }, low: { time: lo.time, close: lo.close }, points: rows.length }; };
 
   async function getSeries(args = {}) {
     const s = await fetchSeries(args), stored = db.prepare('SELECT rows, last_time FROM series WHERE id=?').get(s.id);
-    return { kind: 'price_series', series_id: s.id, series_kind: s.kind, source: s.provider, venue: s.source, symbol: s.symbol, name: s.name, interval: s.interval, observed_at: Math.floor(now() / 1000), rows: s.rows, summary: summary(s.rows),
+    return { kind: 'price_series', series_id: s.id, series_kind: s.kind, source: s.provider, venue: s.source, symbol: s.symbol, name: s.name, interval: s.interval, observed_at:s.observed_at,source_as_of:s.source_as_of,currency:s.currency,cache:s.cache,units:{prices:s.currency??'provider units; see source',volume:'provider units',time:'Unix seconds'}, rows: s.rows, summary: summary(s.rows),
       stored: stored ? { rows: stored.rows, last_time: stored.last_time } : null, note: s.note };
   }
 

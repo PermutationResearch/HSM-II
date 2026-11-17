@@ -52,9 +52,9 @@ const DESK_READS = new Set(['get_series', 'series_status', 'quality_check', 'ser
 const BASE_INTERVALS = [[1440, '1d'], [240, '4h'], [60, '1h'], [15, '15m'], [5, '5m'], [1, '1m']];
 const binanceOf = asset => { try { return binanceSymbol(String(asset ?? '').replace(/-USDC?$/i, '')); } catch { return null; } };
 
-export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now(), extensions = {}, hedgeRead = null }) {
+export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now(), extensions = {}, hedgeRead = null, yahoo = createYahooChart({fetchImpl,now}) }) {
   const r = { fetchImpl, now };
-  const coinbase = createCoinbase(r), binance = createBinance(r), ecb = createFrankfurter(r), fred = createFred(r), yahoo = createYahooChart(r), hyperliquid = createHyperliquidCandles(r);
+  const coinbase = createCoinbase(r), binance = createBinance(r), ecb = createFrankfurter(r), fred = createFred(r), hyperliquid = createHyperliquidCandles(r);
   const hlPerps = createHyperliquidPerps(r), backpack = createBackpackPerps(r), okx = createOkxLiquidations(r), kalshi = createKalshi(r), marketData = createMarketData(), aave = createAave(r), morpho = createMorpho(r), gamma = createPolymarketGamma(r);
   const rhChain = createRobinhoodChain(r), desk = createDeskMcp({ fetchImpl }), solana = createSolanaToken(r), dex = createDexscreener(r), llama = createDefillamaProtocols(r), nasdaq = createNasdaqCalendar(r), thelma = createThelma(r);
 

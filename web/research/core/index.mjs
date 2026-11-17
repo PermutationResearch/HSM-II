@@ -37,10 +37,10 @@ export { PROVIDER_INFO } from './providers.mjs';
  * @param {Function} [options.fetchImpl] fetch for every source (tests pass a fake)
  * @param {Function} [options.hostTools] more tools from a host app, merged after the desk's own
  */
-export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, hostTools = () => [], env = process.env } = {}) {
+export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, hostTools = () => [], env = process.env, sourceContext = {} } = {}) {
   ensureHome(home);
   const r = { fetchImpl };
-  const kalshi = createKalshi(r), sources = sourceTools({ sourceContext: {fetchImpl, env}, marketData: createMarketData(), hyperliquidCandles: createHyperliquidCandles(r), kalshi, morpho: createMorpho(r), kalshiRanking: createKalshiRanking(r),
+  const kalshi = createKalshi(r), sources = sourceTools({ sourceContext: {...sourceContext,fetchImpl,env}, marketData: createMarketData(), hyperliquidCandles: createHyperliquidCandles(r), kalshi, morpho: createMorpho(r), kalshiRanking: createKalshiRanking(r),
     hyperliquidPerps: createHyperliquidPerps(r), backpackPerps: createBackpackPerps(r), okxLiquidations: createOkxLiquidations(r), aave: createAave(r), coinbase: createCoinbase(r), binance: createBinance(r),
     polymarketGamma: createPolymarketGamma(r), robinhoodChain: createRobinhoodChain(r), deskMcp: createDeskMcp({ fetchImpl }), solana: createSolanaToken(r), dexscreener: createDexscreener(r),
     defillama: createDefillamaProtocols(r), nasdaq: createNasdaqCalendar(r), thelma: createThelma(r) });
