@@ -260,7 +260,7 @@ async function runParakeetRedux(params: {
   const timeout = Number(process.env.HSM_DICTATION_STT_TIMEOUT_MS ?? 120_000);
 
   try {
-    await writeFile(sourcePath, params.audio, { mode: 0o600, flag: "wx" });
+    await writeFile(sourcePath, Uint8Array.from(params.audio), { mode: 0o600, flag: "wx" });
     await execFileAsync(process.env.HSM_FFMPEG_PATH?.trim() || "ffmpeg", [
       "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", sourcePath,
       "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,

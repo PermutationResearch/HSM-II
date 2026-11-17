@@ -84,9 +84,9 @@ sh scripts/check-before-commit.sh --range "$base" || status=1
 step "gitleaks on commits since $base_ref"
 gitleaks git --log-opts="$base..HEAD" --redact --no-banner || status=1
 
-if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console)" ]; then
-  step "console typecheck (tsc --noEmit)"
-  (cd web/company-console && node node_modules/typescript/bin/tsc --noEmit) || status=1
+if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console .bun-version)" ]; then
+  step "console typecheck (bun check)"
+  (cd web/company-console && bun check --no-script) || status=1
 fi
 
 # A console test that npm test does not run is not coverage. The allowlist of

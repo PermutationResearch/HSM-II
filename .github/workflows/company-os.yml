@@ -226,13 +226,16 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/company-console/package-lock.json
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
       - name: Company Console dependencies
         working-directory: web/company-console
         run: npm ci
       - name: Company OS TypeScript safety gate
         run: node scripts/company-os-typescript-safety.mjs
       - name: Company OS TypeScript SDK typecheck
-        run: node web/company-console/node_modules/typescript/bin/tsc -p company-os-sdk/typescript/tsconfig.json --noEmit
+        run: bun check --no-script -p company-os-sdk/typescript/tsconfig.json
       - name: Company Console typecheck
         working-directory: web/company-console
         run: npm run typecheck

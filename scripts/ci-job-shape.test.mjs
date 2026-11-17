@@ -126,7 +126,7 @@ test("all original validation commands remain reachable with their working direc
     "bash scripts/company-os-truth.sh",
     "bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test company_os_routes",
     "node scripts/company-os-typescript-safety.mjs",
-    "node web/company-console/node_modules/typescript/bin/tsc -p company-os-sdk/typescript/tsconfig.json --noEmit",
+    "bun check --no-script -p company-os-sdk/typescript/tsconfig.json",
   ];
   for (const command of rootCommands) jobFor(command);
   for (const command of ["npm run typecheck", "npm run build", "node scripts/package-oss-surface.mjs package", "npm run verify:oss", "npm test"]) {
