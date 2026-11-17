@@ -20,6 +20,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# This benchmark measures fresh provider calls, including standalone use.
+# EvalCache::from_env disables replay for an explicitly empty cache directory.
+export HSM_LLM_MAX_RETRIES=0 HSM_EVAL_CACHE_DIR=""
+
 SUITE="${CONTEXT_SUITE:-memory}"
 LIMIT="${CONTEXT_LIMIT:-3}"
 OUT_DIR="${ROOT}/target/context_benchmark"
@@ -68,6 +72,12 @@ lat_ratio = hsm_lat / base_lat
 print(f"keyword_delta={kw:+.4f} recall_delta={rec:+.4f} rubric_delta={rub:+.4f} latency_ratio={lat_ratio:.3f}")
 
 errors = []
+for side in ("baseline", "hsm"):
+    summary = report[side]
+    if summary["error_rate"] != 0:
+        errors.append(f"{side} error rate must be zero, got {summary['error_rate']}")
+    if summary["total_llm_calls"] <= 0:
+        errors.append(f"{side} must execute at least one LLM call")
 if kw < min_kw:
     errors.append(f"keyword delta {kw:+.4f} < min {min_kw:+.4f}")
 if rec < min_rec:
