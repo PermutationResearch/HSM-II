@@ -35,5 +35,12 @@ This folder is the desk's side of the research chat:
   trigger also preserves them against older clients' pruning statements. New snapshots respect the disk reserve. Check:
   `node --test tests/workspace-snapshot.test.mjs` (from `web/market-desk`).
 
+- a fresh install is quiet (owner, 2026-11-18): anything the workspace would start, offer or spend on without being
+  asked gets a switch in `desk-defaults.mjs` that is off unless its variable is `1` or `RESEARCH_OWNER_DESK=1`. That
+  covers background loops, tools that run the learning loop, and a move to a per-token API key. Measured on a scratch
+  home over 20 s: 0 outbound requests by default, 459 with `RESEARCH_OWNER_DESK=1`. The start line never puts the
+  workspace token in a log file. Checks: `node --test tests/desk-defaults.test.mjs tests/provider-fallback.test.mjs
+  tests/research-start-line.test.mjs tests/research-desk-defaults-integration.test.mjs tests/crash-record.test.mjs`.
+
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.

@@ -11,7 +11,11 @@ export function matches(value, expected) {
   return String(value).includes(String(expected));
 }
 
+// A case writes an array index as ".0"; the resolver's citation writes it "[0]" (2026-11-18: three replayed answers
+// that cited the pinned value were scored 1 of 3 because the two spellings never matched).
+const citedPath = path => String(path).replace(/\.(\d+)(?=\.|$)/g, '[$1]');
+
 /** Live check: the answer cites exactly this tool and path, with the expected value in front of the citation. */
 export function cited(answer, c) {
-  return new RegExp(`(?:^|[^\\d.])${escapeRe(c.value)}[^\\d]{0,25}\\(${escapeRe(c.tool)}: ${escapeRe(c.path)}\\)`).test(String(answer));
+  return new RegExp(`(?:^|[^\\d.])${escapeRe(c.value)}[^\\d]{0,25}\\(${escapeRe(c.tool)}: ${escapeRe(citedPath(c.path))}\\)`).test(String(answer));
 }

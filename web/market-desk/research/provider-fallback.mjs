@@ -6,6 +6,9 @@
 export const PROVIDER_NAMES = Object.freeze({ codex: 'Codex', codex2: 'Codex (second account)', claude: 'Claude', anthropic: 'Claude API', openai: 'OpenAI-compatible', ollama: 'Ollama (local)' });
 // A local model has no quota to run out of, so it never hands a turn to a cloud provider by itself.
 const FALLBACKS = Object.freeze({ codex: ['codex2', 'claude', 'anthropic'], codex2: ['codex', 'claude', 'anthropic'], claude: ['codex2', 'codex', 'anthropic'], anthropic: ['claude', 'codex', 'codex2'], openai: ['codex', 'codex2', 'claude'], ollama: [] });
+// Billed per token on the person's own API key. A turn starts on one only when the person chose it; a quota error
+// moves a turn onto one only where the host allows it (`meteredFallback`, off by default since 2026-11-18).
+const METERED = new Set(['anthropic', 'openai']);
 const LIMIT = /usage limit|rate limit|quota|too many requests|credit balance|out of credits/i;
 
 export const isQuotaError = error => LIMIT.test(String(error?.message ?? error ?? ''));
@@ -18,10 +21,10 @@ export function resetTime(message, now = Date.now()) {
   return Number.isFinite(at) && at > now ? at : null;
 }
 
-export function createProviderRouter({ calls, available = () => true, now = () => Date.now() }) {
+export function createProviderRouter({ calls, available = () => true, meteredFallback = false, now = () => Date.now() }) {
   const limitedUntil = new Map();
   const usable = name => typeof calls[name] === 'function' && available(name) && !((limitedUntil.get(name) ?? 0) > now());
-  const next = from => [from, ...(FALLBACKS[from] || [])].find(usable) ?? null;
+  const next = from => [from, ...(FALLBACKS[from] || []).filter(name => meteredFallback || !METERED.has(name))].find(usable) ?? null;
 
   /** A model call for one turn: starts on the chosen provider (or the next usable one) and moves on a quota error. */
   function forTurn(preferred, { onSwitch = () => {} } = {}) {
@@ -36,7 +39,11 @@ export function createProviderRouter({ calls, available = () => true, now = () =
           if (!isQuotaError(error)) throw error;
           limitedUntil.set(current, resetTime(error.message, now()) ?? now() + 3_600_000);
           const to = next(current);
-          if (!to || tried.has(to)) throw error;
+          if (!to || tried.has(to)) {
+            const held = meteredFallback ? null : (FALLBACKS[current] || []).find(name => METERED.has(name) && usable(name) && !tried.has(name));
+            if (!held) throw error;
+            throw new Error(`${error.message} ${PROVIDER_NAMES[held]} is set up but bills per token, so it was not used; RESEARCH_METERED_FALLBACK=1 allows it after a limit.`, { cause: error });
+          }
           options.onReset?.();
           onSwitch({ from: current, to, until: limitedUntil.get(current), reason: String(error.message).slice(0, 200) });
           current = to;

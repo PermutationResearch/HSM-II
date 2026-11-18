@@ -142,8 +142,21 @@ test('the held-out report refuses to run on the loop\'s own provider', async t =
   const { createLearning } = await import('../learning/index.mjs'), { mkdtempSync: mk, rmSync: rm } = await import('node:fs'), { tmpdir: tmp } = await import('node:os'), { join: j } = await import('node:path');
   const home = mk(j(tmp(), 'gov-')); t.after(() => rm(home, { recursive: true, force: true }));
   const started = [], jobs = { start: (...a) => { started.push(a); return { id: 'j' }; } };
-  const report = env => createLearning({ home, jobs, env, reporter: 'codex', reportModelCall: async () => ({ content: '' }) }).tools().find(x => x.name === 'run_policy_report');
+  const report = env => createLearning({ home, jobs, env, operatorTools: true, reporter: 'codex', reportModelCall: async () => ({ content: '' }) }).tools().find(x => x.name === 'run_policy_report');
   assert.throws(() => report({}).handler({}), /loop's own provider/, 'codex reports on the codex loop');
   assert.equal(started.length, 0, 'no report job started');
   assert.equal(report({ RESEARCH_LOOP_PROVIDER: 'claude' }).handler({}).kind, 'job', 'a different loop provider may be reported by codex');
+});
+
+// 2026-11-18: every chat was offered the tools that run the improvement loop and read its held-out report. A chat
+// reads untrusted data, and a held-out result in a turn's tool results reaches the traces the proposer mines.
+test('a chat holds the loop\'s operator tools only where the host says so', async t => {
+  const { createLearning, OPERATOR_TOOLS } = await import('../learning/index.mjs'), { mkdtempSync: mk, rmSync: rm } = await import('node:fs'), { tmpdir: tmp } = await import('node:os'), { join: j } = await import('node:path');
+  const home = mk(j(tmp(), 'gov-tools-')); t.after(() => rm(home, { recursive: true, force: true }));
+  const names = options => { const learning = createLearning({ home, jobs: { start: () => ({ id: 'j' }) }, env: {}, ...options }), list = learning.tools().map(x => x.name); learning.close(); return list; };
+  const plain = names({}), operator = names({ operatorTools: true });
+  assert.deepEqual([...OPERATOR_TOOLS].sort(), ['dream_now', 'improve_policy', 'policy_report', 'rollback_policy', 'run_policy_report']);
+  assert.deepEqual(plain.filter(n => OPERATOR_TOOLS.has(n)), [], 'none of them by default');
+  for (const kept of ['policy_versions', 'policy_review', 'judge_decisions', 'dream_log', 'asset_memory']) assert.ok(plain.includes(kept), `${kept} stays readable`);
+  assert.deepEqual(operator.filter(n => !plain.includes(n)).sort(), [...OPERATOR_TOOLS].sort(), 'the host option adds exactly those');
 });

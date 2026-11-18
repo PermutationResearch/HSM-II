@@ -3,11 +3,11 @@
 // /dev/null; and the pipeline reader's last good run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { alertThelma, capLog, monitorLogPath, notifyMac, thelmaAlert } from '../research/monitor-alerts.mjs';
+import { alertThelma, capLog, capOpenLogs, monitorLogPath, notifyMac, thelmaAlert } from '../research/monitor-alerts.mjs';
 import { monitorPlist } from '../research/install-workspace-monitor.mjs';
 import { readThelmaPipelineHealth } from '../research/thelma-pipeline-health.mjs';
 
@@ -77,6 +77,28 @@ test('the monitor log is capped: over the limit it moves to .1, replacing the ol
     assert.equal(existsSync(log), false);
     assert.equal(readFileSync(`${log}.1`, 'utf8'), 'x'.repeat(11));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// The workspace and the collectors keep their log open in append mode, as the live processes did on 2026-11-18.
+test('a log a running process holds open is capped in place, and the process keeps writing to it', () => {
+  const home = mkdtempSync(join(tmpdir(), 'open-logs-')), logs = join(home, 'logs'), chat = join(logs, 'research-chat.log');
+  mkdirSync(logs);
+  const writer = openSync(chat, 'a');
+  try {
+    writeSync(writer, 'short\n');
+    writeFileSync(join(logs, 'trenches.log'), 'small');
+    writeFileSync(join(logs, 'someone-elses.log'), 'y'.repeat(50));
+    assert.deepEqual(capOpenLogs(home, 20), [], 'nothing is over the limit yet');
+    writeSync(writer, 'x'.repeat(30) + '\n');
+    assert.deepEqual(capOpenLogs(home, 20), ['research-chat.log'], 'only the named log over the limit');
+    assert.equal(readFileSync(`${chat}.1`, 'utf8'), `short\n${'x'.repeat(30)}\n`, 'the earlier lines are kept beside it');
+    assert.equal(statSync(`${chat}.1`).mode & 0o777, 0o600);
+    assert.equal(statSync(chat).size, 0);
+    writeSync(writer, 'after the cap\n');
+    assert.equal(readFileSync(chat, 'utf8'), 'after the cap\n', 'the open writer carries on in the same file, with no gap');
+    assert.equal(readFileSync(join(logs, 'someone-elses.log'), 'utf8').length, 50, 'a log this desk does not own is left alone');
+    assert.deepEqual(capOpenLogs(join(home, 'missing'), 20), [], 'a missing folder is fine');
+  } finally { closeSync(writer); rmSync(home, { recursive: true, force: true }); }
 });
 
 test('the launchd job writes to the desk log, not /dev/null, and is a valid plist', () => {

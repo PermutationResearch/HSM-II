@@ -129,6 +129,22 @@ Run `node web/market-desk/research/local-workspace-server.mjs` and open the priv
 
 The macro board uses Hyperliquid public perpetual contexts for available instruments; it labels mids or marks, source, and observation time. The same board is exposed through the research MCP tool `get_macro_board`. These are not cash-market quotes. Scenario target and stop calculations exclude fees, funding, slippage, liquidation and gaps, and do not guarantee fills. The comparison view scores two selected threshold rules on one product at a time; it shows sample counts and average outcomes, not an equity curve. Pinechart and THELMA only offer the features actually present in their configured sources.
 
+### What runs without being asked
+
+A fresh install starts no background work and offers the chat no learning-loop tools (`desk-defaults.mjs`, 2026-11-18). Each of these is on only when its variable is `1`:
+
+| Variable | Turns on |
+| --- | --- |
+| `RESEARCH_FLOW_SCREENER` | the flow screener over the most traded Binance pairs |
+| `RESEARCH_DREAM` | the daily dreaming pass, which calls a model |
+| `RESEARCH_WARM_KALSHI` | the Kalshi ranking warm-up at start |
+| `RESEARCH_LEARNING_TOOLS` | `improve_policy`, `rollback_policy`, `run_policy_report`, `policy_report` and `dream_now` in the chat |
+| `RESEARCH_METERED_FALLBACK` | moving a turn to a per-token API key after a subscription's usage limit |
+
+`RESEARCH_OWNER_DESK=1` turns all five on, as they were before; with it, a variable set to `0` still turns its own item off. Without the metered fallback, a turn that runs out of quota on every signed-in provider ends with the provider's message and names the key it did not use.
+
+When the server's output goes to a file, the start line reads `http://127.0.0.1:<port>/<research-workspace.token>/`: put the contents of `<research home>/research-workspace.token` in that place. A terminal or a pipe gets the whole address. A rejected promise outside a request is logged with its time and the workspace keeps serving; an uncaught exception is logged, running answers are stopped and the process exits 1 (`crash-record.mjs`). The monitor caps `research-chat.log`, `trenches.log` and `collector.log` at 2 MB each, keeping one `.1` file.
+
 ## Streamed comparison cards
 
 Install the pinned, local json-render runtime once with `npm ci --ignore-scripts --prefix web/market-desk/research/json-runtime`. The private chat compiles an allowlisted comparison catalog with the official `@json-render/core` SpecStream compiler. After a saved comparison tool returns, validated rule elements are sent progressively to the chat and rendered with a shared zero line; the original saved research record is not rewritten. A browser reconnect replays the stored snapshots. These are progressive updates **after the tool result is available**: the current Codex CLI adapter buffers the model response, so this is not model-token streaming or the Chat SDK's `streamCard`. Other research results do not yet use this catalog.

@@ -14,7 +14,7 @@ import {openPolymarketHistory,openPolymarketBook,hoverLine,kalshiHoverLine} from
 // Private, local-only research workspace. Never attach to the public MCP server.
 import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
-import {readFileSync,existsSync,writeFileSync,chmodSync,mkdirSync} from 'node:fs';
+import {readFileSync,existsSync,writeFileSync,chmodSync,mkdirSync,fstatSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {deskHome,resolveStorePath} from '../desk-home.mjs';
@@ -36,7 +36,7 @@ import {createTurnBudget,budgetNotice} from '../../research/latency/turn-budget.
 import {comparisonPdf,illustrativeComparison} from '../../research/core/comparison-pdf.mjs';
 import {createPdfReportTool,renderPdfReport} from '../../research/core/pdf-report.mjs';
 import {extractPdfText} from './pdf-extract.mjs';
-import {createChatMemory} from './chat-memory.mjs';import {createResearchCards} from '../../research/core/research-cards.mjs';import {createProviderRouter,PROVIDER_NAMES} from './provider-fallback.mjs';import {createKalshiRanking} from '../../research/sources/top-markets/top-markets.mjs';
+import {createChatMemory} from './chat-memory.mjs';import {createResearchCards} from '../../research/core/research-cards.mjs';import {createProviderRouter,PROVIDER_NAMES} from './provider-fallback.mjs';import {deskDefaults} from './desk-defaults.mjs';import {recordCrashes} from './crash-record.mjs';import {createKalshiRanking} from '../../research/sources/top-markets/top-markets.mjs';
 import {createResearchContextFiles} from './research-context-files.mjs';
 import {resolveHip4DatasetPath,resolveHip4NamedDatasets} from './source-paths.mjs';
 import {createVenueCompare} from '../../research/core/venue-compare.mjs';
@@ -71,14 +71,15 @@ const storePath=process.env.MARKET_DESK_RESEARCH_STORE||resolveStorePath({root:f
 const jobs=createResearchJobs({dbPath:join(home,'research.sqlite'),storePath});
 const paths={hip4WalletMakerCatalog:process.env.HIP4_WALLET_MAKER_CATALOG || join(home,'hip4-wallet-maker-catalog.json'),hip4WalletMakerRecording:process.env.HIP4_WALLET_MAKER_RECORDING,hip4WalletMakerShards:process.env.HIP4_WALLET_MAKER_SHARDS?.split(':').filter(Boolean),hip4WalletReader:process.env.HIP4_WALLET_PARQUET_READER,hip4WalletL4Directory:process.env.HIP4_WALLET_L4_DIR||join(process.env.PINECHART_PAPER_DIR||join(process.env.HOME,'.pinechart'),'hip4-recordings'),pineMakerRecordings:process.env.PINECHART_MAKER_RECORDINGS||join(home,'pinechart-maker-recordings'),pineProject:process.env.PINECHART_RESEARCH_PROJECT||join(process.env.HOME,'pinechart'),trenches:storePath,pinechart:process.env.PINECHART_RESEARCH_STUDY||join(home,'pinechart-research-study.json'),pineShadow:join(process.env.PINECHART_PAPER_DIR||join(process.env.HOME,'.pinechart'),'hip4-shadow'),thelma:process.env.THELMA_RESEARCH_LEDGER||join(process.env.HOME,'alloiq-replica/data/state/decision_ledger.json'),thelmaOutcomes:process.env.THELMA_RESEARCH_OUTCOMES||join(home,'thelma-outcomes.json'),ironflow_hip4:resolveHip4DatasetPath({home}),get ironflow_datasets(){return resolveHip4NamedDatasets({home})}};
 // Order flow through the Pinechart facade, and the always-on screener over the most traded Binance pairs
-// (RESEARCH_FLOW_SCREENER=0 turns it off; RESEARCH_FLOW_INTERVAL and RESEARCH_FLOW_UNIVERSE size it).
+// (RESEARCH_FLOW_SCREENER=1 or the owner's desk turns it on, desk-defaults.mjs; RESEARCH_FLOW_INTERVAL and
+// RESEARCH_FLOW_UNIVERSE size it).
 const flowBinance=createBinance(),flowScreener=createFlowScreener({home,flow:createPinechartFlow({project:paths.pineProject,binance:flowBinance}),binance:flowBinance,interval:process.env.RESEARCH_FLOW_INTERVAL||'5m',size:Number(process.env.RESEARCH_FLOW_UNIVERSE)||250});
 const yfinance=createYfinanceReader({home}),yahoo=createYahooChart();
 const macro=createMacroBoard(), kalshiRanking=createKalshiRanking(), tools=researchTools(jobs,paths,{sourceContext:{yfinanceRead:yfinance.read},macroBoard:macro,kalshiRanking,flowTools:flowScreener.tools}), html=readFileSync(new URL('../../research/ui/local-workspace.html',import.meta.url));
 const venueCompare=createVenueCompare({home}),sourceCalls=createSourceCalls({home,tools:SOURCE_MANIFESTS.flatMap(m=>m.tools.map(t=>t.name))}),desk=createDeskExtensions({home,yahoo,hedgeRead:sourceCalls.hedgeRead,hostTools:()=>tools,cards:()=>researchCards,extensions:flowScreener.deskExtensions()});
 // The learning layer: versioned policy, turn traces, the gated improvement loop and the judge's labeled decisions.
-const harnessCode=workspaceCodeVersion(),harnessSettings=harnessCode.settings;
-const learning=createLearning({home,code:harnessCode,tools:()=>[...tools,...desk.tools(),...researchCards.tools({})],research:desk.research,reputation:desk.reputation,evidence:desk.evidence,handoffs:desk.handoffs,jobs:desk.jobs,summaries:()=>({...desk.summaries(),in_flight:sourceCalls.tasks?.inFlight()}),reportModelCall:(input,options={})=>providers.forTurn(process.env.RESEARCH_REPORT_PROVIDER||'claude').call(input,{effort:options.effort,signal:options.signal}),reporter:process.env.RESEARCH_REPORT_PROVIDER||'claude',loopModelCall:(input,options={})=>providers.forTurn(process.env.RESEARCH_LOOP_PROVIDER||'codex').call(input,{effort:options.effort,signal:options.signal})});flowScreener.useReputation(desk.reputation);if(!process.env.NODE_TEST_CONTEXT)desk.start();if(!process.env.NODE_TEST_CONTEXT&&process.env.RESEARCH_FLOW_SCREENER!=='0')flowScreener.start();if(!process.env.NODE_TEST_CONTEXT&&process.env.RESEARCH_DREAM!=='0')learning.startDreaming();if(!process.env.NODE_TEST_CONTEXT&&process.env.RESEARCH_WARM_KALSHI!=='0')kalshiRanking.warm();
+const harnessCode=workspaceCodeVersion(),harnessSettings=harnessCode.settings,defaults=deskDefaults();
+const learning=createLearning({home,code:harnessCode,operatorTools:defaults.learningTools,tools:()=>[...tools,...desk.tools(),...researchCards.tools({})],research:desk.research,reputation:desk.reputation,evidence:desk.evidence,handoffs:desk.handoffs,jobs:desk.jobs,summaries:()=>({...desk.summaries(),in_flight:sourceCalls.tasks?.inFlight()}),reportModelCall:(input,options={})=>providers.forTurn(process.env.RESEARCH_REPORT_PROVIDER||'claude').call(input,{effort:options.effort,signal:options.signal}),reporter:process.env.RESEARCH_REPORT_PROVIDER||'claude',loopModelCall:(input,options={})=>providers.forTurn(process.env.RESEARCH_LOOP_PROVIDER||'codex').call(input,{effort:options.effort,signal:options.signal})});flowScreener.useReputation(desk.reputation);if(!process.env.NODE_TEST_CONTEXT)desk.start();if(!process.env.NODE_TEST_CONTEXT&&defaults.flowScreener)flowScreener.start();if(!process.env.NODE_TEST_CONTEXT&&defaults.dream)learning.startDreaming();if(!process.env.NODE_TEST_CONTEXT&&defaults.warmKalshi)kalshiRanking.warm();
 // A second ChatGPT account for Codex: its own Codex login folder (sign in once with `CODEX_HOME=<folder> codex login`).
 // The menu offers it whenever that folder holds a login, so signing in needs no restart.
 const codexHome2=process.env.RESEARCH_CODEX_HOME_2||join(home,'codex-home-2'),secondCodex=()=>existsSync(join(codexHome2,'auth.json'));
@@ -87,7 +88,7 @@ const codexHome2=process.env.RESEARCH_CODEX_HOME_2||join(home,'codex-home-2'),se
 const apiProviders=createProviders(),API_NAMES=['anthropic','openai','ollama'],apiReady=new Set();for(const name of API_NAMES)apiProviders.configured(name).then(r=>{if(r.ok)apiReady.add(name)});
 const providerCalls={codex:codexStreamingModelCall,codex2:(input,options)=>codexStreamingModelCall(input,{...options,codexHome:codexHome2}),'codex-sol':(input,options)=>codexStreamingModelCall(input,{...options,modelOverride:'gpt-6.1-sol'}),'codex-luna':(input,options)=>codexStreamingModelCall(input,{...options,modelOverride:'gpt-6-luna'}),claude:claudeStreamingModelCall,...apiProviders.calls};
 const providerAvailable=name=>name==='codex2'?secondCodex():API_NAMES.includes(name)?apiReady.has(name):true;
-const providers=createProviderRouter({calls:providerCalls,available:providerAvailable});
+const providers=createProviderRouter({calls:providerCalls,available:providerAvailable,meteredFallback:defaults.meteredFallback});
 const compareModelsForDesk=createModelComparisonService({calls:providerCalls,available:providerAvailable,inspector:sentinelFromEnv(),reputationLookup:sentinelReputationFromEnv()});
 const withApiProviders=page=>{let text=String(page);for(const name of API_NAMES.filter(n=>apiReady.has(n)).reverse())text=text.replace('<option value="claude">Claude</option>',`<option value="claude">Claude</option><option value="${name}">${PROVIDER_NAMES[name]}</option>`).replace(/(<button type="button" role="option" data-provider="claude"[^>]*>Claude <span[^<]*<\/span><\/button>)/,`$1<button type="button" role="option" data-provider="${name}" aria-selected="false">${PROVIDER_NAMES[name]} <span aria-hidden="true">✓</span></button>`);return text};
 const withProviders=page=>{page=withApiProviders(page);if(!secondCodex())return page;const text=String(page);return text.replace('<option value="claude">Claude</option>','<option value="claude">Claude</option><option value="codex2">Codex · second account</option>').replace(/(<button type="button" role="option" data-provider="claude"[^>]*>Claude <span[^<]*<\/span><\/button>)/,'$1<button type="button" role="option" data-provider="codex2" aria-selected="false">Codex · second account <span aria-hidden="true">✓</span></button>')};const researchCards=createResearchCards({home,runTool:async(name,args)=>{const tool=tools.find(t=>t.name===name);if(!tool)throw Error(`Card source ${name} is unavailable`);return tool.handler(args)}});
@@ -372,9 +373,13 @@ async function answer(body,res,journal=null){try{
 }
 
 const port=Number(process.env.RESEARCH_WORKSPACE_PORT||0);if(!Number.isInteger(port)||port<0||port>65535)throw Error('RESEARCH_WORKSPACE_PORT must be a port number');
-server.listen(port,'127.0.0.1',()=>{yfinance.warm();console.log(`Research workspace: http://127.0.0.1:${server.address().port}${root}/`);childSessions.recover();sessionService.start();wakeReadyTasks();});
+// A log file keeps what is printed: the token was in research-chat.log 73 times on 2026-11-17. The address is whole
+// only on a terminal or a pipe; in a file the token's place names the file that holds it.
+const printedToFile=(()=>{try{return fstatSync(1).isFile();}catch{return false;}})();
+server.listen(port,'127.0.0.1',()=>{yfinance.warm();console.log(`Research workspace: http://127.0.0.1:${server.address().port}${printedToFile?'/<research-workspace.token>':root}/`);childSessions.recover();sessionService.start();wakeReadyTasks();});
 metrics.instrument(server);const metricsPort=process.env.RESEARCH_METRICS_PORT;let metricsServer=null;
 if(metricsPort){const n=Number(metricsPort);if(!Number.isInteger(n)||n<1||n>65535)throw Error('RESEARCH_METRICS_PORT must be a port number');metricsServer=await metrics.listen({port:n});console.log(`Research metrics: http://127.0.0.1:${n}/metrics`);}
 // Stop (2026-11-12): a restart mid-answer closed the chat memory under the running turn ("Memory is closed"). New work is
 // refused, running answers end with a reason the reader can act on, and the stores close once they settle (5 s at most).
 async function stop(){yfinance.close();childSessions.stop();stopTaskWakes?.();workspaceEvents.close();server.close();for(const c of running.keys())c.abort(RESTARTING);await Promise.race([Promise.allSettled(running.values()),new Promise(r=>setTimeout(r,5000))]);await sessionService.close();metricsServer?.close();metrics.close();chatMemory.close();venueCompare.close();await jobs.close();}process.once('SIGTERM',stop);process.once('SIGINT',stop);
+recordCrashes({redact:text=>text.replaceAll(token,'<token>'),version:`host ${harnessCode.host.tree_sha256.slice(0,12)}`,stop});

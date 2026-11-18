@@ -25,7 +25,10 @@ export function memoryGuidance(provider) {
   return 'Memory guidance for this model (explicit): 1. Do not note prices, books or balances: fetch them again each time. 2. Note only what you derived and would lose otherwise: a tested rule (with how you know it is true), a plan, a trap. Use pin_evidence for a result to keep, idea_card for an idea with its evidence, freeze_hypothesis for a rule to test. 3. Call a rule confirmed only after it was graded (grade_hypothesis, trigger_reputation); until then say unconfirmed. 4. When the desk state lists a confirmed rule or a trap, follow it unless fresh evidence contradicts it, and say so if it does.';
 }
 
-export function createLearning({ home, code = codeVersion(), tools = () => [], research = null, reputation = null, evidence = null, handoffs = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
+/** Offered to a chat only on a desk whose host passes `operatorTools`. */
+export const OPERATOR_TOOLS = new Set(['improve_policy', 'rollback_policy', 'run_policy_report', 'policy_report', 'dream_now']);
+
+export function createLearning({ home, code = codeVersion(), tools = () => [], research = null, reputation = null, evidence = null, handoffs = null, jobs, loopModelCall = null, reportModelCall = null, reporter = 'reporting model', summaries = () => ({}), operatorTools = false, env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
   const policy = createPolicyStore({ home, now }), traces = createTurnTraces({ home, now, code, evidence }), critic = createCritic({ home, now }), judgeLog = createJudgeLog({ home, now });
   // The inner loop first: per-asset episodes and the maintained desk state, read at the start of every turn.
   const episodes = createEpisodes({ home, now, prompt: () => policy.active().prompts.reflection?.text ?? REFLECTION_PROMPT }), deskState = createDeskState({ home, summaries, now });
@@ -80,7 +83,11 @@ export function createLearning({ home, code = codeVersion(), tools = () => [], r
       inputSchema: { type: 'object', properties: {}, additionalProperties: false }, handler: () => ({ kind: 'job', job: jobs.start('dream', 'Dreaming pass', async ({ signal }) => dreaming.dream({ signal })), note: 'dream_log shows it when done.' }) },
     { name: 'dream_log', description: 'Show recent dreaming passes (what was corrected, derived, demoted, improved or revised) and the desk state\'s confirmed and unconfirmed entries with their evidence.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true }, handler: () => ({ kind: 'dream_log', passes: dreaming.log().slice(-5), entries: deskState.entries(), archived: deskState.archive().length }) });
-  const all = (context = {}) => [...policy.tools(), ...own, ...episodes.tools(context)];
-  const OWN = new Set(all().map(t => t.name));
+  // The tools that run the loop, change the policy in force or read the held-out report reach a chat only where the
+  // host passes operatorTools (2026-11-18): a chat that reads untrusted data should not hold them, and a held-out
+  // result in a turn's tool results reaches the traces the proposer mines. Reading versions and the dream log stays.
+  const everything = (context = {}) => [...policy.tools(), ...own, ...episodes.tools(context)];
+  const all = (context = {}) => everything(context).filter(t => operatorTools || !OPERATOR_TOOLS.has(t.name));
+  const OWN = new Set(everything().map(t => t.name));
   return { policy, traces, critic, judgeLog, loop, judgeModelCall, episodes, deskState, feedback, reports, dreaming, startDreaming, memoryGuidance, contextFor, afterTurn, tools: all, close: () => { clearInterval(dreamTimer); policy.close(); traces.close(); judgeLog.close(); episodes.close(); feedback.close(); reports.close(); } };
 }

@@ -38,7 +38,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'routing-eval-')), flowBinance = crea
 const host = researchTools ? researchTools({}, {}, { flowTools: flow.tools }) : [];
 const desk = createDeskExtensions({ home: scratch, hostTools: () => host, extensions: flow.deskExtensions() }), cards = createResearchCards({ home: scratch, runTool: async () => ({}) });
 const { createVenueCompare } = await import('../../../research/core/venue-compare.mjs'), venueCompare = createVenueCompare({ home: scratch });
-const { createLearning } = await import('../../../research/learning/index.mjs'), learning = createLearning({ home: scratch, tools: () => [], research: desk.research, reputation: desk.reputation, jobs: desk.jobs });
+const { createLearning } = await import('../../../research/learning/index.mjs'), learning = createLearning({ home: scratch, tools: () => [], research: desk.research, reputation: desk.reputation, jobs: desk.jobs, operatorTools: true /* the golden suite routes to improve_policy: score the owner desk's full list */ });
 // The presentation tools the workspace server adds after researchTools (2026-11-12: without them a PDF case could not score).
 const { createHtmlRenderTool } = await import('../../../research/core/html-render.mjs'), { createVisualTool } = await import('../../../research/core/json-runtime/visual-catalog.mjs'), { createWatchTool } = await import('../../../research/core/json-runtime/watch-report.mjs'), { createPdfReportTool } = await import('../../../research/core/pdf-report.mjs');
 // The workspace's own analysis tools (2026-11-12): factor breakdown, fundamentals and V-Lab volatility (schema only; no V-Lab calls in the eval).

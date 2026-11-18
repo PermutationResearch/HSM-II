@@ -56,3 +56,32 @@ test('an error that is not about quota is reported, not routed around', async ()
   const router = createProviderRouter({ calls: { codex: async () => { throw new Error('Codex returned an invalid research response'); }, claude: async () => ({ content: 'x' }) } });
   await assert.rejects(router.forTurn('codex').call({}), /invalid research response/);
 });
+
+// 2026-11-18: with Codex and Claude both at their limits a turn moved to the Claude API key and billed it per token
+// without a word. A metered provider now takes a turn after a limit only where the host allows it.
+function metered(options = {}) {
+  const calls = [], limited = name => async () => { calls.push(name); throw new Error(LIMIT); };
+  const router = createProviderRouter({ now: () => NOW, available: name => name !== 'codex2', ...options,
+    calls: { codex: limited('codex'), claude: limited('claude'), anthropic: async () => { calls.push('anthropic'); return { content: 'from the API key' }; } } });
+  return { router, calls };
+}
+
+test('a quota error does not move a turn to a metered API key unless the host allows it', async () => {
+  const { router, calls } = metered();
+  await assert.rejects(router.forTurn('codex').call({}), error => {
+    assert.equal(isQuotaError(error), true, 'the person still sees the provider\'s limit');
+    assert.match(error.message, /Claude API is set up but bills per token.*RESEARCH_METERED_FALLBACK=1/);
+    return true;
+  });
+  assert.deepEqual(calls, ['codex', 'claude'], 'the API key was never called');
+});
+
+test('a metered provider the person chose answers, and the host can allow it after a limit', async () => {
+  const chosen = metered();
+  assert.deepEqual(await chosen.router.forTurn('anthropic').call({}), { content: 'from the API key' });
+  assert.deepEqual(chosen.calls, ['anthropic']);
+  const allowed = metered({ meteredFallback: true }), switches = [];
+  assert.deepEqual(await allowed.router.forTurn('codex', { onSwitch: s => switches.push(s.to) }).call({}), { content: 'from the API key' });
+  assert.deepEqual(allowed.calls, ['codex', 'claude', 'anthropic']);
+  assert.deepEqual(switches, ['claude', 'anthropic'], 'each move is announced');
+});

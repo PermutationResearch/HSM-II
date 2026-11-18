@@ -125,12 +125,14 @@ test('providers: the Claude API call uses the SDK with refusal fallbacks; OpenAI
   await assert.rejects(createProviders({ env: {} }).calls.ollama({ messages: [] }), /Set RESEARCH_OLLAMA_MODEL/);
 });
 
-test('a local model never hands a turn to a cloud provider; the Claude API is a fallback for the subscriptions', async () => {
+// Since 2026-11-18 the per-token Claude API takes a turn after a limit only where the host allows it (provider-fallback.test.mjs).
+test('a local model never hands a turn to a cloud provider; the Claude API is a fallback for the subscriptions where the host allows it', async () => {
   const failing = async () => { throw new Error('You have hit your usage limit'); };
   const router = createProviderRouter({ calls: { ollama: failing, codex: async () => 'codex' } });
   await assert.rejects(router.forTurn('ollama').call({}), /usage limit/);
-  const r2 = createProviderRouter({ calls: { codex: failing, codex2: failing, claude: failing, anthropic: async () => 'api' } });
-  assert.equal(await r2.forTurn('codex').call({}), 'api');
+  const subscriptions = { codex: failing, codex2: failing, claude: failing, anthropic: async () => 'api' };
+  assert.equal(await createProviderRouter({ calls: subscriptions, meteredFallback: true }).forTurn('codex').call({}), 'api');
+  await assert.rejects(createProviderRouter({ calls: subscriptions }).forTurn('codex').call({}), /usage limit/);
 });
 
 test('createResearchDesk: a library caller gets the tools and runs a turn with its own model call, all state in its home', async t => {
