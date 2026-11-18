@@ -125,6 +125,15 @@ export const ROUTING_CASES = Object.freeze([
   c('coverage', 'Is there enough data to research Robinhood Chain AAPL flow?', ['catalog'], ['check_data', 'list_data_catalog']),
   c('saved-signals', 'Which of my saved rules are firing now?', ['workspace'], ['research_market_pulse', 'review_workspace_catalog', 'list_workspace_signals']),
   c('dashboard', 'Put a BTC price card on my Morning dashboard', ['present'], ['create_card']),
+  // Owner-approved public-source probe cases (2026-11-17); the paired comparison stays on the preceding 103 cases.
+  c('probe-truth-1', 'What did Trump post on Truth Social today about tariffs?', ['news'], ['get_truth_social_posts']),
+  c('probe-truth-2', 'Show me Trump\'s latest Truth Social posts.', ['news'], ['get_truth_social_posts']),
+  c('probe-halt-1', 'Is NVDA halted right now?', ['news'], ['get_trading_halts']),
+  c('probe-halt-2', 'Which stocks are halted and have not resumed trading?', ['news'], ['get_trading_halts']),
+  c('probe-news-1', 'What are the latest news headlines on AAPL?', ['news'], ['get_ticker_headlines']),
+  c('probe-news-2', 'Why is TSLA moving today? Check the news.', ['news'], ['get_ticker_headlines']),
+  c('probe-sports-1', 'What NBA games are on tonight and what are the sportsbook lines?', ['prediction'], ['get_sports_scoreboard']),
+  c('probe-sports-2', 'Who won the NFL games last Sunday? Give me the scores.', ['prediction'], ['get_sports_scoreboard']),
 ]);
 
 /** Run one case: the real loop and tool descriptions, stubbed handlers, stopped at the first data-tool call. */
