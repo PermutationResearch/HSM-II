@@ -513,10 +513,10 @@ export const RENDERER_CATALOG = {
    "fields": {
     "required": [
      "kind",
-     "chain",
      "rows[].time"
     ],
     "optional": [
+     "chain",
      "note",
      "rows",
      "rows[].tvl_usd",
@@ -1201,6 +1201,7 @@ export const RENDERER_CATALOG = {
      "as_of",
      "total_return_pct",
      "asset_specific_pct",
+     "factors[].proxy",
      "factors[].exposure",
      "factors[].contribution_pct",
      "factors[].reference_check.te_annual_pct",
@@ -1215,7 +1216,6 @@ export const RENDERER_CATALOG = {
      "days",
      "factors",
      "factors[].name",
-     "factors[].proxy",
      "factors[].reference_check",
      "factors[].reference_check.n",
      "factors[].reference_check.reason",

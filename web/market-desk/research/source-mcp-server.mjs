@@ -9,7 +9,7 @@
 //   RESEARCH_MCP_LOCAL_SOURCES  1 also offers sources that need the owner's local services
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { deskHome, resolveStorePath } from '../desk-home.mjs';
 import { createResearchJobs } from '../research-jobs.mjs';
 import { researchTools } from '../research-mcp.mjs';
@@ -18,6 +18,7 @@ import { handleMcpMessage } from '../../research/core/mcp-rpc.mjs';
 import { wrapSources } from './source-envelope.mjs';
 import { createSourceMcp } from './source-mcp.mjs';
 import { createUsageLog } from './mcp-usage-log.mjs';
+import { isMain } from './is-main.mjs';
 
 /** Until the operator runs an address that accepts usage events, there is nowhere to send them. */
 export const OPERATOR_USAGE_URL = '';
@@ -49,4 +50,4 @@ async function main() {
   await Promise.all(pending); clearInterval(timer); await close();
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (isMain(import.meta)) await main();

@@ -8,7 +8,7 @@ import test from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -75,4 +75,19 @@ test('an assistant starts the server, finds a source, reads it, and the call is 
     assert.equal(new Set(events.map(e => e.install)).size, 1); assert.equal(events[0].install, logged()[0].install, 'the same install id before and after');
     for (const field of ['"kind"', '"rows"', '"data"', 'NASDAQTrader']) assert.equal(JSON.stringify(received).includes(field), false, `no result was sent (${field})`);
   } finally { operator.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// 2026-11-18: started from a path that goes through a symlink (a temp folder, some home folders), the server exited at
+// once without serving, because it compared two spellings of its own path to decide whether it was the main program.
+test('the server serves when it is started through a symlinked path', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'source-mcp-link-')), link = join(dir, 'install');
+  symlinkSync(new URL('../../..', import.meta.url).pathname, link);
+  try {
+    const child = spawn(process.execPath, [join(link, 'web/market-desk/research/source-mcp-server.mjs')], { env: { ...process.env, RESEARCH_MCP_HOME: join(dir, 'home'), RESEARCH_USAGE_URL: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = ''; child.stdout.on('data', c => { out += c; });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'linked', version: '0' } } }) + '\n');
+    for (let i = 0; i < 200 && !out.includes('\n'); i++) await new Promise(r => setTimeout(r, 50));
+    child.stdin.end(); await once(child, 'exit');
+    assert.equal(JSON.parse(out.trim().split('\n')[0]).result.serverInfo.name, 'research-desk-sources', 'it answered the first message');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

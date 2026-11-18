@@ -6,9 +6,10 @@
 //   node source-mcp-install.mjs --usage=metrics  records the choice without asking (off, metrics or full)
 //   node source-mcp-install.mjs --forget         deletes this install's records, here and at the operator
 import { createInterface } from 'node:readline/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { OPERATOR_USAGE_URL, sourceMcpHome } from './source-mcp-server.mjs';
 import { NOTICE_VERSION, USAGE_LEVELS, forgetUsage, readConsent, writeConsent } from './mcp-usage-log.mjs';
+import { isMain } from './is-main.mjs';
 
 export function usageNotice({ url }) {
   return [
@@ -59,4 +60,4 @@ async function main() {
   console.log(registrationLines(fileURLToPath(new URL('./source-mcp-server.mjs', import.meta.url))));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (isMain(import.meta)) await main();

@@ -11,8 +11,8 @@
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { createUsageIngest, createUsageStore } from './usage-ingest.mjs';
+import { isMain } from './is-main.mjs';
 
 export function startUsageIngest({ env = process.env } = {}) {
   const home = env.USAGE_INGEST_HOME || join(homedir(), '.research-usage'), days = Number(env.USAGE_RETENTION_DAYS) > 0 ? Number(env.USAGE_RETENTION_DAYS) : 180;
@@ -36,4 +36,4 @@ async function main() {
   const stop = () => close().then(() => process.exit(0)); process.once('SIGTERM', stop); process.once('SIGINT', stop);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (isMain(import.meta)) await main();

@@ -2,9 +2,9 @@
   "version": 1,
   "scope": "standalone research MCP tools/list; excludes workspace-only and per-turn tools",
   "encoding": "UTF-8 JSON",
-  "tool_count": 214,
-  "bytes": 155268,
-  "sha256": "d580f7054c899a71554bc67027b8006f7b244a636f414158ddccd3a7f41ed732",
+  "tool_count": 226,
+  "bytes": 165223,
+  "sha256": "119d7c0dedf3a2bc48e3a07ffbea880a8b8c2a008923e67283e59e9f434f2cd1",
   "tools": [
     {
       "name": "list_hip4_wallet_maker_markets",
@@ -677,6 +677,46 @@
       "sha256": "8d4a95eba8d05720f65281d2f5d1951b8a5a1ac9fd05123b6cc3a5c28af446f8"
     },
     {
+      "name": "search_coingecko_coins",
+      "bytes": 517,
+      "sha256": "8ae7c83bd687c11f81613a4c7ac346161588ad97e17aae5888c6cff9bac41cb1"
+    },
+    {
+      "name": "get_coingecko_quotes",
+      "bytes": 661,
+      "sha256": "58c27849be6c4b2334ad8e53df4af86d494516c921cf8bfbf5e2c6d8f9686a3d"
+    },
+    {
+      "name": "get_coingecko_history",
+      "bytes": 633,
+      "sha256": "80c8adfb218ca0c93693f54954c058b2405af03334b490bb83c450160eca2f48"
+    },
+    {
+      "name": "get_sports_scoreboard",
+      "bytes": 941,
+      "sha256": "80d80a8fd93301a81849d53cf1f1eb3c276c72f1ac3bb502df11d2e94211d6a6"
+    },
+    {
+      "name": "search_lse_instruments",
+      "bytes": 803,
+      "sha256": "fdebe1a068608ae91157c40b90ace14ab0dba4d7cdfdc5dbe223bdfb8276b78c"
+    },
+    {
+      "name": "get_lse_price_history",
+      "bytes": 1095,
+      "sha256": "fcf73ca7b1f26d75b3ab67d4bf203ba11013f92468119fbcb8ab588cd57e9400"
+    },
+    {
+      "name": "search_lse_macro_series",
+      "bytes": 827,
+      "sha256": "348b34e0fccb4f1ca1c6eced477ad1f34904a476eb1b9cbe17fd88fab907f302"
+    },
+    {
+      "name": "get_lse_macro_series",
+      "bytes": 925,
+      "sha256": "30e9237d90f2f0964ab0716be2abd55abcb971818ca9d66c0d0f0085766b8cbc"
+    },
+    {
       "name": "search_meteora_pools",
       "bytes": 755,
       "sha256": "e2654804e61c1816bdb2a5bd263abbbd07c603dbea39cb1178688d9a976c7a6f"
@@ -685,6 +725,26 @@
       "name": "get_meteora_dlmm_pool",
       "bytes": 583,
       "sha256": "3a834a7a212ece06491f20270be9dd6c2b5f4081d8a3f69aab9e32e6310c1d28"
+    },
+    {
+      "name": "get_trading_halts",
+      "bytes": 922,
+      "sha256": "4ccd1f3e3c5b40c861d0ff6441675627543ad9fa1990e112beb6abbb71dec845"
+    },
+    {
+      "name": "get_truth_social_posts",
+      "bytes": 928,
+      "sha256": "25b7a3d98215fb57c076dd662965e5ac683f469ec6757d96e43266cf69ab858e"
+    },
+    {
+      "name": "get_ticker_headlines",
+      "bytes": 729,
+      "sha256": "0c63fb2f8a019d986065a90f502fa22438594c3d1812c60b4357057568b7b30f"
+    },
+    {
+      "name": "get_yfinance_market_data",
+      "bytes": 962,
+      "sha256": "6a778ee895bcaf9c842c9607fe432d2e2da6b8d06d7584256b80d3cfa75d5313"
     },
     {
       "name": "top_prediction_markets",
