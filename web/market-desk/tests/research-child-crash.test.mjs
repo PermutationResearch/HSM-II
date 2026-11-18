@@ -36,7 +36,9 @@ test('real child crash recovery resumes retained results and never retries ambig
    const ambiguous=['child_model_intent_committed','child_tool_intent_committed'].includes(phase);
    assert.equal(row.status,ambiguous?'unknown':'finished');assert.equal(task.status,ambiguous?'failed':'done');
    for(let i=0;i<300;i++){const db=new DatabaseSync(join(home,'sessions.sqlite'),{readOnly:true});let pending;try{pending=db.prepare("SELECT count(*) n FROM session_turns WHERE status IN ('queued','running')").get().n;}finally{db.close();}if(!pending)break;await new Promise(r=>setTimeout(r,25));}
-   if(!ambiguous){const saved=await (await fetch(reopened+'threads')).json();assert.deepEqual(saved.errors,[]);assert.ok(saved.threads.find(t=>t.id===THREAD).turns.some(t=>t.events.some(e=>e.type==='answer'&&e.text==='The child result is retained.')),'the parent receives the recovered result without an open browser');}
+   // The wake turn is queued a moment after the task is marked done (setImmediate in wakeReadyTasks), so "nothing
+   // pending" can be true in between: wait for the answer itself (2026-11-18: 1 of 18 runs under load missed it).
+   if(!ambiguous){const answered=saved=>saved.threads.find(t=>t.id===THREAD)?.turns.some(t=>t.events.some(e=>e.type==='answer'&&e.text==='The child result is retained.'));let saved;for(let i=0;i<300;i++){saved=await (await fetch(reopened+'threads')).json();if(answered(saved))break;await new Promise(r=>setTimeout(r,25));}assert.deepEqual(saved.errors,[]);assert.ok(answered(saved),'the parent receives the recovered result without an open browser');}
    assert.equal(sources(home),phase==='child_model_result_committed'?1:before,'a retained source result or ambiguous intent is never dispatched twice');
    assert.deepEqual(checkBackupReferences(home).problems,[]);
    const physical=readFileSync(join(home,'provider-calls.ndjson'),'utf8').trim().split('\n').map(JSON.parse).filter(c=>c.kind==='child');

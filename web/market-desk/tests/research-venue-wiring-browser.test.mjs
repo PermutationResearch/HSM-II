@@ -9,7 +9,7 @@ import {chromium} from '../../company-console/node_modules/playwright/index.mjs'
 const home=mkdtempSync(join(tmpdir(),'research-venue-browser-'));
 let child,browser;
 try{
- const threadId='d1504cdd-152e-4544-90ef-fad4f0fc516a',question='Compare BTC venues',bin=join(home,'codex-fixture'),fetchShim=join(home,'fetch-fixture.mjs'),failureFlag=join(home,'hyperliquid-fail');
+ const threadId='d1504cdd-152e-4544-90ef-fad4f0fc516a',question='Compare BTC venues, gold and Polymarket',bin=join(home,'codex-fixture'),fetchShim=join(home,'fetch-fixture.mjs'),failureFlag=join(home,'hyperliquid-fail');
  writeFileSync(bin,`#!/usr/bin/env node
 let buffer='';process.stdin.on('data',chunk=>{buffer+=chunk;let i;while((i=buffer.indexOf('\\n'))>=0){const m=JSON.parse(buffer.slice(0,i));buffer=buffer.slice(i+1);if(m.id===1)console.log(JSON.stringify({id:1,result:{}}));if(m.id===2)console.log(JSON.stringify({id:2,result:{thread:{id:'fixture'}}}));if(m.id===3){const prompt=m.params.input[0].text;const hasTool=prompt.includes('\\"role\\":\\"tool\\"');const response=hasTool?{content:'Comparison complete.',tool_calls:[]}:{content:'',tool_calls:[{name:'compare_venue_prices',arguments_json:'{}'}]};console.log(JSON.stringify({method:'item/agentMessage/delta',params:{delta:JSON.stringify(response)}}));console.log(JSON.stringify({method:'turn/completed',params:{turn:{status:'completed'}}}));}}});
 `);chmodSync(bin,0o700);

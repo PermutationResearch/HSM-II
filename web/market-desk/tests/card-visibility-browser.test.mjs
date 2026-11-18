@@ -36,12 +36,12 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
   const page=await browser.newPage({viewport:{width:1000,height:1000},locale:'en-US'});page.setDefaultTimeout(6000);
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);await page.evaluate(()=>{document.documentElement.dataset.chartStyle='rich'});
   await page.getByLabel('Research question').fill('Compare USDC lending rates on Morpho');await page.getByLabel('Research question').press('Enter');
   await page.locator('#messages .answer').getByText('cbBTC/USDC is the usable market.').waitFor();await page.waitForFunction(()=>!document.querySelector('.research-active'));
   const card=page.locator('.card',{hasText:'Morpho lending'});
   assert.ok(await card.isVisible(),'the card is visible after the answer');
-  assert.equal(await card.evaluate(c=>c.closest('details.work-row')?.open),true,'its work-log row stays open');
+  assert.equal(await card.evaluate(c=>c.closest('details:not([open])')),null,'the card is not inside a collapsed work-log row');
   assert.ok(await page.locator('.research-composition,.visual-card').first().isVisible(),'the chart is visible too');
   assert.deepEqual(await card.locator('.morpho-pair').allInnerTexts(),['cbBTC/USDC','PAXG/USDC'],'usable markets lead');
   const paxg=card.locator('.morpho-market',{hasText:'PAXG/USDC'});

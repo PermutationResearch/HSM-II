@@ -22,7 +22,7 @@ try{
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.locator('#threads').getByText('How much of NVDA is the market').waitFor({timeout:8000});
   assert.equal(await page.locator('#threads .thread').count(),2,'both readable conversations are listed');
-  assert.match(await page.locator('.hint').innerText(),/Some saved conversations could not be read/);
+  assert.match(await page.locator('#composer-hint').innerText(),/Some saved conversations could not be read/);
   assert.deepEqual(errors,[]);
   console.log('thread list with errors browser: ok');
 }finally{await browser?.close();server.close()}

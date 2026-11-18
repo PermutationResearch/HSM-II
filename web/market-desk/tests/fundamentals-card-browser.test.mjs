@@ -38,7 +38,7 @@ try{
   assert.match(text,/Shares outstanding\s+24\.2B\s+2026-05-15/);
   assert.match(text,/Dividends, last 12 months: \$0\.04 over 4 payments · Splits: 10:1 \(2024-06-10\)/);
   assert.equal(await card.locator('svg').count(),0,'no flat chart');
-  assert.match(await page.locator('.card').filter({hasText:'funding now'}).first().innerText(),/^Bybit · BTCUSDT funding now/m,'the venue is named, not lowercased');
+  assert.match(await page.locator('.card').filter({hasText:'recorded funding'}).first().innerText(),/^Bybit · BTCUSDT recorded funding/m,'the venue is named, not lowercased');
   const cited=await page.locator('.answer').last().locator('.cited').allInnerTexts();
   assert.deepEqual(cited,['50.34B','81.61B'],'operating cash flow is compact like revenue');
   assert.deepEqual(errors,[]);

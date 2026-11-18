@@ -25,7 +25,7 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
   const page=await browser.newPage({viewport:{width:1000,height:1000},locale:'en-US'});page.setDefaultTimeout(6000);
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);await page.evaluate(()=>{document.documentElement.dataset.chartStyle='rich'});
   await page.getByLabel('Research question').fill('Which on-chain metrics do we have, and show MVRV Z');await page.getByLabel('Research question').press('Enter');
   await page.locator('#messages .answer').getByText('Done.').waitFor();
   const card=page.locator('.card',{hasText:'Bitcoin chain metrics'});

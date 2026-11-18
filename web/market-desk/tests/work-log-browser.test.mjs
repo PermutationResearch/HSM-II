@@ -63,7 +63,7 @@ test('a code run\'s calls nest in its row, nothing stays loading, repeats count 
     await page.waitForSelector('.answer');
     await page.waitForTimeout(200);
     const after = await page.evaluate(() => {
-      const feed = [...document.querySelectorAll('#messages .timeline')].at(-1), top = [...feed.children].filter(n => n.classList.contains('work-row'));
+      const feed = [...document.querySelectorAll('#messages .timeline')].at(-1), top = [...feed.querySelectorAll('.desk-activity-group > .work-row')];
       return { calls: feed.querySelector('.code-calls')?.textContent, skeletons: feed.querySelectorAll('.skeleton-slot').length, top: top.map(r => r.querySelector('.work-head').textContent.trim()), fold: [...(feed.querySelector('.work-fold .work-body')?.querySelectorAll('.work-row .work-head') ?? [])].map(h => h.textContent.trim()), answer: feed.querySelector('.answer').textContent, cited: feed.querySelector('.answer strong .cited')?.textContent ?? null };
     });
     assert.equal(after.calls, 'liquidity_check ×20 · 1 failed', 'when done, the line counts the calls and names the failures');

@@ -15,11 +15,11 @@ const server=createServer(async(req,res)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
- const page=await browser.newPage({viewport:{width:1100,height:850}});await page.goto(`http://127.0.0.1:${server.address().port}/`);
- await page.getByRole('button',{name:'Research provider: Codex'}).click();await page.getByRole('option',{name:'Claude'}).click();
+ const page=await browser.newPage({viewport:{width:1200,height:850}});await page.goto(`http://127.0.0.1:${server.address().port}/`);
+ await page.getByRole('button',{name:'Research provider: Codex'}).click();await page.locator('#provider-options').getByRole('option',{name:'Claude'}).click();
  assert.equal(await page.getByRole('button',{name:'Research provider: Claude'}).count(),1,'provider selection updates the trigger');
  assert.equal(await page.locator('#research-provider').inputValue(),'claude','provider selection updates the actual model');
- await page.getByRole('button',{name:'Research provider: Claude'}).click();await page.getByRole('option',{name:'Codex'}).click();
+ await page.getByRole('button',{name:'Research provider: Claude'}).click();await page.locator('#provider-options').getByRole('option',{name:'Codex'}).click();
  assert.equal(await page.getByRole('button',{name:'Send'}).isDisabled(),true,'empty question cannot be submitted');
  const composer=page.getByLabel('Research question');await composer.fill('First line');await composer.press('Shift+Enter');await composer.pressSequentially('Second line');
  assert.equal(await composer.inputValue(),'First line\nSecond line','Shift+Enter inserts a new line');await composer.fill('');

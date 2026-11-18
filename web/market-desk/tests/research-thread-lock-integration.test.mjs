@@ -18,8 +18,9 @@ try{
  let url,output='';for await(const chunk of child.stdout){output+=chunk;url=output.match(/http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\//)?.[0];if(url)break}assert.ok(url);
  const id='d407a306-cb3d-4726-bc7c-6572bb8b37cf',origin=new URL(url).origin,ask=body=>fetch(url+'ask',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({thread_id:id,...body})});
  const failed=await ask({question:'Inspect markets',history:[null]});
- assert.equal(failed.status,400,'fixture: the first request fails');
- assert.doesNotMatch((await failed.json()).error,/in progress/,'fixture: the first request failed on its own, not on a lock');
+ // Since the durable sessions of 2026-11-16 a failed turn answers 200 and reports the failure inside its stream.
+ const first=(await failed.text()).trim().split('\n').map(JSON.parse),failure=first.find(e=>e.type==='error');assert.ok(failure&&first.at(-1).type==='done'&&first.at(-1).status==='failed','fixture: the first request fails');
+ assert.doesNotMatch(failure.text,/in progress/,'fixture: the first request failed on its own, not on a lock');
  const next=await ask({question:'Inspect markets'}),body=await next.text();
  assert.equal(next.status,200,`the conversation takes a new request after a failed one: ${body.slice(0,200)}`);
  assert.ok(body.trim().split('\n').map(JSON.parse).some(e=>e.type==='done'),'and the turn runs to its end');

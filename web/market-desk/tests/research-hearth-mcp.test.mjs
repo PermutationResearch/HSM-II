@@ -68,7 +68,7 @@ test('initialize echoes the offered version and only the two research tools are 
 
 test('a comparison returns a saved receipt that matches its envelope and records the Hearth thread', async t => {
   const { home, call } = await serve(t);
-  const result = await call('compare_venue_prices', { question: QUESTION, caller_thread: THREAD });
+  const result = await call('compare_venue_prices', { question: `${QUESTION} What do prediction markets say?`, caller_thread: THREAD });
   assert.equal(result.isError, false);
   const out = result.structuredContent;
   assert.equal(out.saved, true);

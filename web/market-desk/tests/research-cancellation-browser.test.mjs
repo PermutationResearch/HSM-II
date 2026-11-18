@@ -15,7 +15,7 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});const page=await browser.newPage();await page.goto(`http://127.0.0.1:${server.address().port}/`);
  await page.getByLabel('Research question').fill('Inspect the book');await page.getByRole('button',{name:'Send'}).click();await page.getByText('Checking',{exact:true}).waitFor();
- await page.getByRole('button',{name:'Stop research'}).click();await page.getByText('Research stopped.',{exact:true}).waitFor({timeout:3000});
+ await page.getByRole('button',{name:'Stop research'}).click();await page.getByText('Stopped watching this turn.',{exact:true}).waitFor({timeout:3000});
  await assertEventually(()=>disconnected);assert.equal(await page.getByRole('button',{name:'Send'}).isVisible(),true);
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
 async function assertEventually(check){for(let i=0;i<30;i++){if(check())return;await new Promise(resolve=>setTimeout(resolve,50))}assert.fail('server did not observe disconnect')}
