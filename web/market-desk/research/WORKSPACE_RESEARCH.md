@@ -145,6 +145,24 @@ A fresh install starts no background work and offers the chat no learning-loop t
 
 When the server's output goes to a file, the start line reads `http://127.0.0.1:<port>/<research-workspace.token>/`: put the contents of `<research home>/research-workspace.token` in that place. A terminal or a pipe gets the whole address. A rejected promise outside a request is logged with its time and the workspace keeps serving; an uncaught exception is logged, running answers are stopped and the process exits 1 (`crash-record.mjs`). The monitor caps `research-chat.log`, `trenches.log` and `collector.log` at 2 MB each, keeping one `.1` file.
 
+### Bringing your own key
+
+Each install can run on the person's own API key (`provider-settings.mjs`, 2026-11-18). In the provider picker, **API keys…** opens a form for the Claude API (a key) and for an OpenAI-compatible server (its address, a model and an optional key). Saving takes effect at once: the provider appears in the picker and is selected, with no restart.
+
+- The key goes to the computer's secret store (the login Keychain on macOS, a 0600 file elsewhere; `secret-store.mjs`, service `research-chat`). It is never returned to the page, written to `provider-settings.json` or put in the process environment, so child processes do not inherit it.
+- A variable set in the environment still wins over a stored value.
+- The picker lists only providers that can run: a subscription tool whose command is found, or an API provider whose settings are complete. Whether a subscription tool is signed in is not checked.
+- A call that names no provider (memory summaries, a turn started by a finished task) uses the provider last used in a chat when it is ready, else the first ready one in the order Codex, Claude, Claude API, OpenAI-compatible, Ollama. `RESEARCH_MEMORY_PROVIDER` and `RESEARCH_LOOP_PROVIDER` still override it.
+- The Claude API provider also needs the `@anthropic-ai/sdk` package, which is not installed or locked anywhere yet; the form says so when that is what is missing.
+
+### Instant lookups
+
+In the ⌘K launcher, a hit marked **instant** is a read-only data source. Enter reads it at once and adds its card to the conversation with no model call; when the source needs an argument, a small form asks for it first. Shift+Enter opens the form for a source that needs nothing, to set an optional argument. Instant hits are listed first. Any other hit writes its prompt into the question box, as before.
+
+A tool is instant when a source manifest lists it, it is marked read-only and it takes no required `action` argument (`instant-lookup.mjs`). The result is kept as evidence under the same handle a turn would give it, and the answer line names that handle, so a later question can read it back. A lookup in a conversation the server already holds is saved to it; in a new conversation it is shown and kept as evidence only.
+
+Measured on 2026-11-18: 139 of 424 finished turns (32.8%) had used exactly one data tool and took 33 s at the median, with 3 model calls. Direct reads of ten real sources had per-tool medians from 2 ms to 8.0 s, 313 ms at the median; 81 of the 98 source tools are instant and 40 need no argument.
+
 ## Streamed comparison cards
 
 Install the pinned, local json-render runtime once with `npm ci --ignore-scripts --prefix web/market-desk/research/json-runtime`. The private chat compiles an allowlisted comparison catalog with the official `@json-render/core` SpecStream compiler. After a saved comparison tool returns, validated rule elements are sent progressively to the chat and rendered with a shared zero line; the original saved research record is not rewritten. A browser reconnect replays the stored snapshots. These are progressive updates **after the tool result is available**: the current Codex CLI adapter buffers the model response, so this is not model-token streaming or the Chat SDK's `streamCard`. Other research results do not yet use this catalog.

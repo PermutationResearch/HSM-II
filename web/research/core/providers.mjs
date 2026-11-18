@@ -66,7 +66,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
   let sdk = null, sdkError = null;
   async function anthropicClient() {
     if (sdk) return sdk;
-    try { const mod = await loadAnthropic(); const Anthropic = mod.default ?? mod.Anthropic; sdk = new Anthropic(); return sdk; }
+    try { const mod = await loadAnthropic(); const Anthropic = mod.default ?? mod.Anthropic; sdk = new Anthropic(env.ANTHROPIC_API_KEY ? { apiKey: env.ANTHROPIC_API_KEY } : {}); return sdk; }
     catch (e) { sdkError = e; throw new Error('The Claude API provider needs @anthropic-ai/sdk installed beside the research desk (npm install @anthropic-ai/sdk); it is not bundled'); }
   }
   const effortFor = options => (['low', 'medium', 'high', 'xhigh', 'max'].includes(options?.effort) ? options.effort : 'medium');

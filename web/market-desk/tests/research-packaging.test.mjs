@@ -105,13 +105,18 @@ test('providers: tool results pair with the calls that asked for them, for both 
 });
 
 test('providers: the Claude API call uses the SDK with refusal fallbacks; OpenAI-compatible and Ollama speak their wire formats; missing setup says what to do', async () => {
-  const sent = [];
-  class FakeAnthropic { constructor() { this.beta = { messages: { create: async body => { sent.push(body); return { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 't1', name: 'get_series', input: { asset: 'BTC' } }], usage: { input_tokens: 10, output_tokens: 5 } }; } } }; } }
+  const sent = [], built = [];
+  class FakeAnthropic { constructor(options) { built.push(options); this.beta = { messages: { create: async body => { sent.push(body); return { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 't1', name: 'get_series', input: { asset: 'BTC' } }], usage: { input_tokens: 10, output_tokens: 5 } }; } } }; } }
   const p = createProviders({ env: { ANTHROPIC_API_KEY: 'k' }, loadAnthropic: async () => ({ default: FakeAnthropic }) });
   const reply = await p.calls.anthropic({ messages: [{ role: 'user', content: 'Q' }], tools: [] });
   assert.deepEqual(reply.tool_calls, [{ function: { name: 'get_series', arguments: { asset: 'BTC' } } }]);
   assert.deepEqual([sent[0].model, sent[0].fallbacks, sent[0].betas, sent[0].output_config.effort], ['claude-opus-5-5', 'default', ['server-side-fallback-2026-07-01'], 'medium']);
   assert.deepEqual(await p.configured('anthropic'), { ok: true });
+  // A key the host supplies (a person's own, read from the secret store) reaches the client; the SDK itself only reads
+  // the process environment. With no key in the settings the client is built bare, so a token or profile still resolves.
+  assert.deepEqual(built, [{ apiKey: 'k' }]);
+  await createProviders({ env: { ANTHROPIC_AUTH_TOKEN: 't' }, loadAnthropic: async () => ({ default: FakeAnthropic }) }).calls.anthropic({ messages: [{ role: 'user', content: 'Q' }], tools: [] });
+  assert.deepEqual(built.at(-1), {});
   const missing = createProviders({ env: {}, loadAnthropic: async () => { throw Object.assign(new Error('nope'), { code: 'ERR_MODULE_NOT_FOUND' }); } });
   assert.match((await missing.configured('anthropic')).why, /npm install @anthropic-ai\/sdk/);
   const calls = [];
