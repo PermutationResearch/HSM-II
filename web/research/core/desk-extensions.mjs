@@ -6,9 +6,9 @@
 // (with the price each is graded on), idea scanners, desk summaries, and tools that need the watch desk or the trigger
 // record; nothing here imports the host.
 import { createJobRunner } from './job-runner.mjs';
-import { createSeriesDesk } from './series-desk.mjs';
-import { createSeriesResearch } from './series-research.mjs';
-import { scoreRule } from './series-compute.mjs';
+import { createSeriesDesk } from '../series/series-desk.mjs';
+import { createSeriesResearch } from '../series/series-research.mjs';
+import { scoreRule } from '../series/series-compute.mjs';
 import { createWatchDesk } from './watch-desk.mjs';
 import { createIdeaDesk } from './idea-desk.mjs';
 import { createMemoryDesk } from './memory-desk.mjs';
@@ -18,7 +18,7 @@ import { createLauncher } from './launcher.mjs';
 import { createEvidenceStore } from './evidence-store.mjs';
 import { createHandoffs } from './handoff.mjs';
 import { createTriggerReputation } from './trigger-reputation.mjs';
-import { labelStats, ruleSearch, backtest, regimes } from './series-compute.mjs';
+import { labelStats, ruleSearch, backtest, regimes } from '../series/series-compute.mjs';
 import { PLAYBOOKS, playbookMessage } from './playbooks.mjs';
 import { GROUPS } from './tool-map.mjs';
 import { createCoinbase } from '../sources/coinbase/coinbase.mjs';

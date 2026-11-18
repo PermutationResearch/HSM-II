@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSeriesDesk, guessKind, qualityReport } from '../core/series-desk.mjs';
+import { createSeriesDesk, guessKind, qualityReport } from '../series/series-desk.mjs';
 import { createJobRunner } from '../core/job-runner.mjs';
 import { createCoinbase } from '../sources/coinbase/coinbase.mjs';
 import { createFred } from '../sources/fred/fred.mjs';

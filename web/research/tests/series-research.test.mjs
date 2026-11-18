@@ -7,8 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { backtest, correlation, features, labelStats, regimes, ruleSearch, scoreRule } from '../core/series-compute.mjs';
-import { createSeriesResearch } from '../core/series-research.mjs';
+import { backtest, correlation, features, labelStats, regimes, ruleSearch, scoreRule } from '../series/series-compute.mjs';
+import { createSeriesResearch } from '../series/series-research.mjs';
 
 const D = 86400;
 // A series with a planted pattern: after a 5-bar drop of more than 3%, the next 5 bars rise.

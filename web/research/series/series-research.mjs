@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { FEATURES, MIN_ROWS, backtest, checkRule, correlation, describeRule, features, fires, forward, labelStats, regimes, ruleSearch, scoreRule } from './series-compute.mjs';
 
-import { round, schema } from './lifecycle.mjs';
+import { round, schema } from '../core/lifecycle.mjs';
 
 export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   db.exec(`CREATE TABLE IF NOT EXISTS hypotheses (id TEXT PRIMARY KEY, statement TEXT NOT NULL, spec TEXT NOT NULL, frozen_at INTEGER NOT NULL, data_end INTEGER NOT NULL, in_sample TEXT NOT NULL, last_grade TEXT, graded_at INTEGER)`);

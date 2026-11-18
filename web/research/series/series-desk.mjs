@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { median } from './series-compute.mjs';
-import { round } from './lifecycle.mjs';
+import { round } from '../core/lifecycle.mjs';
 
 const CRYPTO = new Set(['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'BCH', 'DOT', 'SUI', 'HYPE', 'TRX', 'ATOM', 'NEAR', 'UNI', 'AAVE']);
 const BUSINESS_DAYS = new Set(['fx', 'rate', 'equity']);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createSeriesDesk} from '../core/series-desk.mjs';
+import {createSeriesDesk} from '../series/series-desk.mjs';
 import {createEvidenceStore} from '../core/evidence-store.mjs';
 import {createTools as coinTools} from '../sources/coingecko/coingecko.mjs';
 import {createTools as yahooTools} from '../sources/yfinance/yfinance.mjs';
