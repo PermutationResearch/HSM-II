@@ -58,5 +58,15 @@ This folder is the desk's side of the research chat:
   provider uses `deskProvider()`, never a hard-coded `'codex'`. Checks: `node --test tests/provider-settings.test.mjs
   tests/research-provider-settings-integration.test.mjs` and `node tests/provider-keys-browser.test.mjs`.
 
+- the sources as an MCP server for other assistants (owner, 2026-11-18): `source-mcp-server.mjs` (stdio; standard
+  output carries MCP messages only), `source-mcp.mjs` (three tools over the instant-lookup gate plus each manifest's
+  declared access) and `mcp-usage-log.mjs`. Keep the surface small: a new source appears through `find_sources`, never
+  as its own MCP tool. Never offer a source whose manifest is not open to anyone, and never record a result, or an
+  argument value at the `metrics` level unless it is a public market name or from a fixed list. Nothing is sent to
+  the operator without the choice recorded by `source-mcp-install.mjs`. The operator's service (`usage-ingest.mjs`)
+  trusts no sender: keep it rebuilding events from an allowlist, never add a column or log line that holds a network
+  address, and keep delete-by-install working. Checks: `node --test tests/source-mcp.test.mjs
+  tests/source-mcp-server.test.mjs tests/usage-ingest.test.mjs`.
+
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.

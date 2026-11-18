@@ -91,7 +91,10 @@ export function createProviderSettings({ home, secrets, env = process.env }) {
     return { key: env[provider.keyEnv] ? 'environment' : storedKey(id) ? 'stored' : 'none', fields: Object.fromEntries(Object.entries(provider.fields).map(([name, variable]) => [name, env[variable] || settings[name] || ''])) };
   }
 
-  const remembered = () => cleanText(read().last_provider, 40);
-  function remember(id) { const name = cleanText(id, 40); if (!name) return; const settings = read(); if (settings.last_provider !== name) write({ ...settings, last_provider: name }); }
+  // Read once and kept in memory: this is asked on every call that names no provider, including the wake of a
+  // conversation the instant a background task ends, where a file read would sit between two steps a test watches.
+  let last;
+  const remembered = () => (last === undefined ? (last = cleanText(read().last_provider, 40)) : last);
+  function remember(id) { const name = cleanText(id, 40); if (!name || name === remembered()) return; write({ ...read(), last_provider: name }); last = name; }
   return { save, clear, overlay, describe, remember, remembered };
 }

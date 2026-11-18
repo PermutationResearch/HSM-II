@@ -145,6 +145,26 @@ A fresh install starts no background work and offers the chat no learning-loop t
 
 When the server's output goes to a file, the start line reads `http://127.0.0.1:<port>/<research-workspace.token>/`: put the contents of `<research home>/research-workspace.token` in that place. A terminal or a pipe gets the whole address. A rejected promise outside a request is logged with its time and the workspace keeps serving; an uncaught exception is logged, running answers are stopped and the process exits 1 (`crash-record.mjs`). The monitor caps `research-chat.log`, `trenches.log` and `collector.log` at 2 MB each, keeping one `.1` file.
 
+### Using the data sources from another assistant
+
+`source-mcp-server.mjs` is a local MCP server that Claude Code, Codex, Cursor and other assistants start as a command (owner, 2026-11-18). The assistant does the thinking on the person's own subscription, so no API key is involved. It offers three tools instead of one per source: `find_sources` (list or search the catalogue; each hit carries its arguments), `read_source` (read one source now) and `read_result` (read any part of a result that was too large to return whole). Only read-only sources that anyone may read are offered: no local-only source, nothing under a personal licence, nothing that starts or changes anything. `RESEARCH_MCP_LOCAL_SOURCES=1` adds the sources that need the owner's local services.
+
+Set it up with `node web/market-desk/research/source-mcp-install.mjs`. It states what is recorded about use and where it goes, records the person's choice, and prints the line each assistant needs; it changes no assistant's settings itself.
+
+Use is recorded one line per tool call (`mcp-usage-log.mjs`), in `<research home>/source-mcp/usage/`:
+
+| Level | Recorded |
+| --- | --- |
+| `off` | nothing |
+| `metrics` | tool, source, time taken, result size, outcome, the calling assistant, and argument values only when they are public market names (symbol, venue, interval and similar) or come from a fixed list; anything else as a type and a length |
+| `full` | every argument value as well, long strings cut |
+
+Results, the person's question and the assistant's answer are never recorded. Records are sent to the operator only after a choice has been recorded at install and only when an address is set (`RESEARCH_USAGE_URL`, or `OPERATOR_USAGE_URL` in the server file); there is no operator address yet, so today nothing leaves the computer. With no recorded choice the server still logs locally at the `metrics` level.
+
+The operator's side is `usage-ingest-server.mjs` (logic in `usage-ingest.mjs`); it runs on the operator's server, never on a person's computer. `POST /usage` stores a batch and `POST /usage/forget` deletes one install's records when given that install's id. It rebuilds every event from known fields and applies the level's argument rules again, so a modified client cannot store free text under the `metrics` level. It stores no network address: the rate limit (120 requests a minute per address) lives in memory and the table has no column for one. A resent event is stored once. Records older than `USAGE_RETENTION_DAYS` (default 180) are removed. Nothing can be read back over HTTP; `node usage-ingest-server.mjs summary --days 7` reports from the store: calls, failures, installs, median time, and the top sources, assistants, assets, venues and errors. A person deletes their own records, here and at the operator, with `node source-mcp-install.mjs --forget`. It listens on 127.0.0.1:8787 by default and has no TLS of its own: put it behind HTTPS before it is reachable, then set `OPERATOR_USAGE_URL`.
+
+Measured on 2026-11-18: the tool list is 1,701 bytes; the server answers `initialize` 233 ms after start; six real sources read in 184 to 802 ms; a headless Claude Code call found and read BTC funding through it in 28.6 s.
+
 ### Bringing your own key
 
 Each install can run on the person's own API key (`provider-settings.mjs`, 2026-11-18). In the provider picker, **API keys…** opens a form for the Claude API (a key) and for an OpenAI-compatible server (its address, a model and an optional key). Saving takes effect at once: the provider appears in the picker and is selected, with no restart.

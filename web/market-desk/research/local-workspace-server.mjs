@@ -98,7 +98,9 @@ const providers=createProviderRouter({calls:providerCalls,available:providerAvai
 // The provider a call uses when none was named: the one last used in a chat if it is ready, else the first ready one.
 // A subscription tool counts as ready when its command can be started; whether it is signed in is not known here.
 const cliCommand={codex:()=>process.env.RESEARCH_CODEX_BIN||'codex',claude:()=>process.env.RESEARCH_CLAUDE_BIN||'claude'};
-const providerReady=name=>Object.hasOwn(cliCommand,name)?onPath(cliCommand[name]()):name==='codex2'?secondCodex():apiReady.has(name);
+// Whether a command exists is looked up at most every 30 s: the answer is needed on hot paths and rarely changes.
+const cliSeen=new Map(),cliPresent=name=>{const seen=cliSeen.get(name);if(seen&&Date.now()-seen.at<30_000)return seen.ok;const ok=onPath(cliCommand[name]());cliSeen.set(name,{ok,at:Date.now()});return ok};
+const providerReady=name=>Object.hasOwn(cliCommand,name)?cliPresent(name):name==='codex2'?secondCodex():apiReady.has(name);
 const deskProvider=()=>defaultProvider({ready:providerReady,remembered:providerSettings.remembered()});
 function providerStatus(){const info=apiProviders.info;return {default:deskProvider(),providers:['codex','claude',...API_NAMES].map(id=>({id,label:PROVIDER_NAMES[id],kind:info[id]?.kind??'api',ready:providerReady(id),...(providerReady(id)?{}:{why:Object.hasOwn(cliCommand,id)?`The ${cliCommand[id]()} command was not found on this computer`:id==='openai'?'Needs its server address and model':id==='anthropic'&&providerSettings.describe(id).key==='none'?'Needs a key':apiWhy[id]??'Not set up'}),...(Object.hasOwn(KEY_PROVIDERS,id)?providerSettings.describe(id):{})}))}}
 let instantList=null;const instantTools=()=>instantList??=wrapSources([...tools,...desk.tools(),...researchCards.tools({})]);
