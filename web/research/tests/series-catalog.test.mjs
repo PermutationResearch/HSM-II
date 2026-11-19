@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createSeriesDesk, guessKind, SERIES_KINDS } from '../series/series-desk.mjs';
-import { CATALOG, catalogList, describe, lookup, pointInTime } from '../series/catalog.mjs';
+import { CATALOG, catalogList, catalogSearch, describe, lookup, pointInTime } from '../series/catalog.mjs';
+import { createLauncher } from '../core/launcher.mjs';
 import { alignAsOf, asOf, contentHash, knownIndex, periodEnd, stamp, usable } from '../series/point-in-time.mjs';
 import { backtest, forward, ruleSearch } from '../series/series-compute.mjs';
 import { createSeriesResearch } from '../series/series-research.mjs';
@@ -292,4 +293,15 @@ test('point-in-time is said in one word for each revision behaviour', () => {
   assert.equal(pointInTime(meta('unknown')).status, 'unknown');
   assert.equal(describe({ source: 'coinbase', symbol: 'BTC-USD', currency: 'USD' }).units, 'USD');
   assert.equal(describe({ source: 'fred', symbol: 'ANYTHING' }).revision.behavior, 'revised', 'an unregistered FRED id still says FRED revises');
+});
+
+test('the desk search finds a named series by the words people use and says which get_series call reads it', () => {
+  const launcher = createLauncher({ tools: () => [], collections: catalogSearch });
+  const top = query => launcher.search({ query }).results[0];
+  for (const [query, asset] of [['German 10-year yield', 'DE10Y'], ['german 10 year minus 2 year yield spread', 'DE10Y2Y'], ['bund yield', 'DE10Y'], ['VSTOXX level', 'V2TX'], ['euro stoxx 50', 'SX5E'], ['WTI future', 'WTI'], ['WTI crude oil spot', 'DCOILWTICO'], ['bitcoin supply 5 years', 'BTC_SUPPLY_5Y_PLUS'], ['bitcoin realized volatility', 'BTC_RVOL_1Y'], ['30-year treasury yield', 'DGS30']]) {
+    const hit = top(query);
+    assert.equal(hit?.id, asset, `"${query}" found ${hit?.id}`);
+    assert.deepEqual(hit.action, { tool: 'get_series', args: { asset } });
+  }
+  assert.match(launcher.search({ query: 'spot gold' }).results.find(r => r.id === 'XAUUSD').detail, /No free source of daily spot gold/, 'a series that cannot be read says so in the search');
 });

@@ -44,7 +44,10 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   happens in a core module that receives them (`venue-pair.mjs` takes the Kalshi reader as an argument).
 - **A new series is a catalog entry, and a study uses a value only once it was public** (owner, 2026-11-18). Add a
   series to `series/catalog.mjs` with its units, publication rule and revision behaviour; never add a tool or edit a
-  tool description for one, because the host pins the tool schemas (`schema-budget-baseline.json`). Each rule and
+  tool description for one, because the host pins the tool schemas (`schema-budget-baseline.json`), and never the
+  tool map, whose text is a budgeted policy surface (9,100 characters, `tests/policy-loop.test.mjs`). The model finds
+  a named series through `launcher_search` (`catalogSearch`) and `series_status`; give a new entry the words people
+  use for it. Each rule and
   revision statement says whether it is `reported` by a provider page (with the url), `measured` in a dated read, or
   `assumed`; never write a provider time or lag that no page or dated read supports, and choose late over early. Rows
   reach a study through `load`, which stamps `available_at` and drops what was not public yet (a bar counts from the

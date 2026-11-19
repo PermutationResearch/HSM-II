@@ -159,3 +159,11 @@ export function pointInTime(meta, { capturedFrom = null } = {}) {
 
 /** The catalog as a short list, for the model and the person. */
 export const catalogList = () => Object.entries(CATALOG).map(([asset, e]) => ({ asset, name: e.name, kind: e.kind, units: e.units ?? null, ...(e.unavailable ? { unavailable: true } : { source: e.source }) }));
+
+// Words people use for a series that its name does not hold, so the desk's search finds it.
+const WORDS = { DE10Y: 'German Bund 10y government bond yield', DE2Y: 'German Schatz 2y 2-year government bond yield', DE10Y2Y: 'German Bund curve slope 10y 2y 2-year government bond yield spread', SX5E: 'Euro Stoxx 50 eurozone equity index level',
+  V2TX: 'VSTOXX implied volatility index level', WTI: 'crude oil price barrel', GOLD_FUT: 'gold price ounce', SILVER_FUT: 'silver price ounce', XAUUSD: 'spot gold price XAU', XAGUSD: 'spot silver price XAG',
+  BTC_SUPPLY_3Y_PLUS: 'bitcoin on-chain dormant supply not moved 3 years hodl share', BTC_SUPPLY_5Y_PLUS: 'bitcoin on-chain dormant supply not moved 5 years hodl share', BTC_RVOL_1Y: 'bitcoin realised volatility 1y 365 day' };
+/** One search entry per named series: what it is, the words people use for it, and the get_series call that reads it. */
+export const catalogSearch = () => Object.entries(CATALOG).map(([asset, e]) => ({ type: 'series', id: asset, title: `${asset}: ${e.name}`,
+  detail: e.unavailable ? e.unavailable : `Named series, latest value and history through get_series asset ${asset}; ${e.units}; ${WORDS[asset] ?? ''}`.trim(), action: { tool: 'get_series', args: { asset } } }));

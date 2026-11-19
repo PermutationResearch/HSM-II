@@ -185,7 +185,7 @@ Measured on 2026-11-18: 139 of 424 finished turns (32.8%) had used exactly one d
 
 ### Named series and point-in-time data
 
-`get_series` reads a named series from the catalog (`web/research/series/catalog.mjs`) before it guesses a kind, so a registered FRED id is read from FRED and never sent to Yahoo. `series_status` lists the catalog. The tool schemas did not change.
+`get_series` reads a named series from the catalog (`web/research/series/catalog.mjs`) before it guesses a kind, so a registered FRED id is read from FRED and never sent to Yahoo. `series_status` lists the catalog, and the ⌘K launcher and `launcher_search` find a named series by the words people use for it. The tool schemas and the tool map did not change.
 
 | Name | What it is | Source | Units | Past values |
 | --- | --- | --- | --- | --- |

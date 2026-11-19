@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { median } from './series-compute.mjs';
 import { round } from '../core/lifecycle.mjs';
-import { catalogList, describe, guessKind, lookup, pointInTime } from './catalog.mjs';
+import { catalogList, catalogSearch, describe, guessKind, lookup, pointInTime } from './catalog.mjs';
 import { contentHash, periodEnd, stamp, usable } from './point-in-time.mjs';
 
 export { guessKind };
@@ -214,5 +214,5 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     const s = await fetchSeries({ days: 1825, ...live }), { ready, data } = stamped(s);
     return { series_id: s.id, kind: s.kind, symbol: s.symbol, interval: s.interval, source: s.provider, stored: false, rows: ready, data };
   }
-  return { tools, getSeries, backfill, status, qualityCheck, exportData, load, db, close: () => db.close() };
+  return { tools, getSeries, backfill, status, qualityCheck, exportData, load, catalogSearch, db, close: () => db.close() };
 }
