@@ -25,11 +25,13 @@ import (
 )
 
 // The caller must independently supply the challenge, TLS key hash and policy;
-// none may come from the untrusted server's response.
+// none may come from the untrusted server's response. The answer key is the
+// server's claim: it is accepted only because the signed report data binds it.
 type request struct {
 	Attestation      []byte `json:"attestation"`    // base64-encoded protobuf
 	Nonce            string `json:"nonce"`          // 32 random bytes, hex
 	TLSKeySHA256     string `json:"tls_key_sha256"` // SHA-256 of TLS SPKI, hex
+	AnswerKey        string `json:"answer_key"`     // guest Ed25519 answer-signing public key, hex
 	Measurement      string `json:"measurement"`    // owner-approved 48-byte launch measurement, hex
 	MinimumTCB       uint64 `json:"minimum_tcb,string"`
 	MinimumLaunchTCB uint64 `json:"minimum_launch_tcb,string"`
@@ -112,6 +114,10 @@ func checkWithOptions(ctx context.Context, r request, opts *verify.Options) erro
 	if err != nil {
 		return fmt.Errorf("TLS key hash: %w", err)
 	}
+	answerKey, err := exactHex(r.AnswerKey, 32)
+	if err != nil {
+		return fmt.Errorf("answer key: %w", err)
+	}
 	measurement, err := exactHex(r.Measurement, 48)
 	if err != nil {
 		return fmt.Errorf("measurement: %w", err)
@@ -120,9 +126,10 @@ func checkWithOptions(ctx context.Context, r request, opts *verify.Options) erro
 		return errors.New("explicit current and launch TCB minimums are required")
 	}
 	h := sha512.New()
-	h.Write([]byte("owned-snp-tls-v1\x00"))
+	h.Write([]byte("owned-snp-tls-v2\x00"))
 	h.Write(nonce)
 	h.Write(key)
+	h.Write(answerKey)
 	var att spb.Attestation
 	if err := proto.Unmarshal(r.Attestation, &att); err != nil {
 		return fmt.Errorf("invalid attestation: %w", err)

@@ -1,4 +1,5 @@
-// Command quote obtains a CPU report for a locally configured TLS certificate.
+// Command quote obtains a CPU report for a locally configured TLS certificate
+// and the gateway's answer-signing key.
 // It must be invoked inside the measured guest by a trusted gateway.
 package main
 
@@ -24,11 +25,17 @@ type challenge struct {
 	Nonce string `json:"nonce"`
 }
 
-func reportData(nonce string, certificate []byte) ([64]byte, error) {
+// The answer key comes from the gateway's own command line inside the guest,
+// never from the challenge, so a caller cannot have a key of theirs attested.
+func reportData(nonce string, certificate []byte, answerKey string) ([64]byte, error) {
 	var result [64]byte
 	n, err := hex.DecodeString(nonce)
 	if err != nil || len(n) != 32 {
 		return result, errors.New("nonce must be 32 hexadecimal bytes")
+	}
+	answer, err := hex.DecodeString(answerKey)
+	if err != nil || len(answer) != 32 {
+		return result, errors.New("answer key must be 32 hexadecimal bytes")
 	}
 	block, _ := pem.Decode(certificate)
 	if block == nil || block.Type != "CERTIFICATE" {
@@ -40,14 +47,15 @@ func reportData(nonce string, certificate []byte) ([64]byte, error) {
 	}
 	key := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	h := sha512.New()
-	h.Write([]byte("owned-snp-tls-v1\x00"))
+	h.Write([]byte("owned-snp-tls-v2\x00"))
 	h.Write(n)
 	h.Write(key[:])
+	h.Write(answer)
 	copy(result[:], h.Sum(nil))
 	return result, nil
 }
 
-func issue(input io.Reader, output io.Writer, cert []byte, quote func([64]byte) ([]byte, error)) error {
+func issue(input io.Reader, output io.Writer, cert []byte, answerKey string, quote func([64]byte) ([]byte, error)) error {
 	var c challenge
 	d := json.NewDecoder(io.LimitReader(input, 4096))
 	d.DisallowUnknownFields()
@@ -57,7 +65,7 @@ func issue(input io.Reader, output io.Writer, cert []byte, quote func([64]byte) 
 	if err := d.Decode(new(any)); err != io.EOF {
 		return errors.New("expected exactly one challenge")
 	}
-	data, err := reportData(c.Nonce, cert)
+	data, err := reportData(c.Nonce, cert, answerKey)
 	if err != nil {
 		return err
 	}
@@ -75,6 +83,7 @@ func issue(input io.Reader, output io.Writer, cert []byte, quote func([64]byte) 
 
 func main() {
 	certPath := flag.String("cert", "", "absolute path to the guest TLS certificate")
+	answerKey := flag.String("answer-key", "", "guest Ed25519 answer-signing public key, 32 bytes of hexadecimal")
 	flag.Parse()
 	if !filepath.IsAbs(*certPath) || flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "an absolute guest TLS certificate path is required")
@@ -85,7 +94,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "TLS certificate unavailable")
 		os.Exit(1)
 	}
-	err = issue(os.Stdin, os.Stdout, cert, func(data [64]byte) ([]byte, error) {
+	err = issue(os.Stdin, os.Stdout, cert, *answerKey, func(data [64]byte) ([]byte, error) {
 		provider, err := client.GetQuoteProvider()
 		if err != nil {
 			return nil, err

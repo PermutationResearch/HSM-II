@@ -31,14 +31,16 @@ func (f fixedCRL) Get(string) ([]byte, error) { return f, nil }
 
 func TestSignedSyntheticReportBindsChallengeKeyAndMeasurement(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	r := request{Nonce: strings.Repeat("ab", 32), TLSKeySHA256: strings.Repeat("cd", 32), Measurement: strings.Repeat("ef", 48), MinimumTCB: 1, MinimumLaunchTCB: 1}
+	r := request{Nonce: strings.Repeat("ab", 32), TLSKeySHA256: strings.Repeat("cd", 32), AnswerKey: strings.Repeat("9c", 32), Measurement: strings.Repeat("ef", 48), MinimumTCB: 1, MinimumLaunchTCB: 1}
 	nonce, _ := hex.DecodeString(r.Nonce)
 	key, _ := hex.DecodeString(r.TLSKeySHA256)
+	answerKey, _ := hex.DecodeString(r.AnswerKey)
 	measurement, _ := hex.DecodeString(r.Measurement)
 	h := sha512.New()
-	h.Write([]byte("owned-snp-tls-v1\x00"))
+	h.Write([]byte("owned-snp-tls-v2\x00"))
 	h.Write(nonce)
 	h.Write(key)
+	h.Write(answerKey)
 	var reportData [64]byte
 	copy(reportData[:], h.Sum(nil))
 	raw := fake.TestRawReport(reportData)
@@ -79,6 +81,7 @@ func TestSignedSyntheticReportBindsChallengeKeyAndMeasurement(t *testing.T) {
 	}{
 		{"challenge", func(v *request) { v.Nonce = strings.Repeat("aa", 32) }},
 		{"TLS key", func(v *request) { v.TLSKeySHA256 = strings.Repeat("cc", 32) }},
+		{"answer key", func(v *request) { v.AnswerKey = strings.Repeat("9d", 32) }},
 		{"measurement", func(v *request) { v.Measurement = strings.Repeat("ee", 48) }},
 		{"TCB", func(v *request) { v.MinimumTCB = 2 }},
 	} {
@@ -93,7 +96,7 @@ func TestSignedSyntheticReportBindsChallengeKeyAndMeasurement(t *testing.T) {
 }
 
 func TestUntrustedEvidenceAndIncompletePolicyFailClosed(t *testing.T) {
-	validShape := request{Attestation: []byte{0x0a, 0x00}, Nonce: strings.Repeat("ab", 32), TLSKeySHA256: strings.Repeat("cd", 32), Measurement: strings.Repeat("ef", 48), MinimumTCB: 1, MinimumLaunchTCB: 1}
+	validShape := request{Attestation: []byte{0x0a, 0x00}, Nonce: strings.Repeat("ab", 32), TLSKeySHA256: strings.Repeat("cd", 32), AnswerKey: strings.Repeat("9c", 32), Measurement: strings.Repeat("ef", 48), MinimumTCB: 1, MinimumLaunchTCB: 1}
 	tests := []struct {
 		name   string
 		change func(*request)
@@ -101,6 +104,7 @@ func TestUntrustedEvidenceAndIncompletePolicyFailClosed(t *testing.T) {
 		{"empty evidence", func(r *request) { r.Attestation = nil }},
 		{"short challenge", func(r *request) { r.Nonce = "aa" }},
 		{"missing key binding", func(r *request) { r.TLSKeySHA256 = "" }},
+		{"missing answer key", func(r *request) { r.AnswerKey = "" }},
 		{"missing measurement", func(r *request) { r.Measurement = "" }},
 		{"missing current TCB", func(r *request) { r.MinimumTCB = 0 }},
 		{"missing launch TCB", func(r *request) { r.MinimumLaunchTCB = 0 }},

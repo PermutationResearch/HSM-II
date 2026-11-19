@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,13 +22,25 @@ test('guest gateway confines inference to allowed models and requires its creden
   const upstream = createHttpServer((req, res) => { let data = ''; req.on('data', chunk => { data += chunk; }); req.on('end', () => { received.push(JSON.parse(data)); res.end(JSON.stringify({ choices: [{ message: { content: 'synthetic answer' } }] })); }); });
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { upstream.closeAllConnections(); upstream.close(resolve); }));
-  const issueQuote = async (_binary, certificate, nonce) => { assert.equal(certificate, certPath); assert.match(nonce, /^[a-f0-9]{64}$/); if (failQuote) throw Error('synthetic unavailable'); return { attestation: Buffer.from('synthetic quote').toString('base64') }; };
+  const quotedKeys = [];
+  const issueQuote = async (_binary, certificate, nonce, answerKey) => { assert.equal(certificate, certPath); assert.match(nonce, /^[a-f0-9]{64}$/); assert.match(answerKey, /^[a-f0-9]{64}$/); quotedKeys.push(answerKey); if (failQuote) throw Error('synthetic unavailable'); return { attestation: Buffer.from('synthetic quote').toString('base64') }; };
   const gateway = createOwnedSnpGateway({ certPath, keyPath, quoteBinary: '/trusted/quote', apiKey: credential, allowedModels: ['local-model'], maxOutputTokens: 128, inferenceOrigin: `http://127.0.0.1:${upstream.address().port}`, issueQuote });
   await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { gateway.closeAllConnections(); gateway.close(resolve); }));
   const options = { origin: `https://127.0.0.1:${gateway.address().port}`, ca: readFileSync(certPath), model: 'local-model', policy, maxOutputTokens: 128, verifierPath: '/trusted/verifier', verifyEvidence: async () => ({ status: 'verified', scope: 'amd-sev-snp-cpu', measurement: policy.measurement }) };
   const result = await createOwnedSnpCall({ ...options, apiKey: credential })(input);
   assert.equal(result.content, 'synthetic answer'); assert.deepEqual(received, [{ model: 'local-model', messages: [{ role: 'user', content: 'synthetic private prompt' }], max_tokens: 128, stream: false }]);
+  // The gateway signed with the key it had quoted. Checked here with the
+  // layout written out, independently of the package's own verifier.
+  const { receipt } = result; assert.equal(receipt.answer_key, quotedKeys[0]);
+  const sentRequest = JSON.stringify({ model: 'local-model', messages: [{ role: 'user', content: 'synthetic private prompt' }], max_tokens: 128, stream: false, nonce: receipt.nonce });
+  const sha256 = data => createHash('sha256').update(data).digest();
+  assert.equal(receipt.request_sha256, sha256(sentRequest).toString('hex')); assert.equal(receipt.answer_sha256, sha256('synthetic answer').toString('hex'));
+  const time = Buffer.alloc(8); time.writeBigInt64BE(BigInt(receipt.signed_at));
+  const statement = Buffer.concat([Buffer.from('owned-snp-answer-v1\0'), sha256(sentRequest), sha256('synthetic answer'), time]);
+  const publicKey = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(receipt.answer_key, 'hex')]), format: 'der', type: 'spki' });
+  assert.equal(verify(null, statement, publicKey, Buffer.from(receipt.signature, 'base64')), true, 'the gateway signature must verify under the quoted key');
+  assert.ok(Math.abs(receipt.signed_at - Date.now() / 1000) < 60, 'the signed time is the guest clock in seconds');
   await assert.rejects(createOwnedSnpCall({ ...options, apiKey: 'wrong-credential' })(input), /HTTP 401/); assert.equal(received.length, 1);
   await assert.rejects(createOwnedSnpCall({ ...options, apiKey: credential, model: 'other-model' })(input), /HTTP 400/); assert.equal(received.length, 1);
   await assert.rejects(createOwnedSnpCall({ ...options, apiKey: credential, maxOutputTokens: 129 })(input), /HTTP 400/); assert.equal(received.length, 1);
@@ -52,7 +65,10 @@ test('guest gateway confines inference to allowed models and requires its creden
     child.once('exit', code => resolve({ code, stdout }));
     child.stdin.end(JSON.stringify({ config: { ...options, ca: readFileSync(certPath, 'utf8'), apiKey: credential, verifierPath: verifier }, system: 'synthetic system', prompt: 'synthetic éclair 漢'  }));
   });
-  const bridged = await runBridge(); assert.equal(bridged.code, 0); assert.equal(JSON.parse(bridged.stdout).attestation.scope, 'cpu');
+  const bridged = await runBridge(); assert.equal(bridged.code, 0);
+  // Hearth accepts a reply only with exactly these three attestation values.
+  const reply = JSON.parse(bridged.stdout); assert.equal(reply.attestation.status, 'verified'); assert.equal(reply.attestation.scope, 'cpu'); assert.equal(reply.attestation.transport, 'encrypted-to-attested-cpu');
+  assert.equal(reply.receipt.version, 'owned-snp.answer-receipt.v1'); assert.equal(reply.receipt.answer_key, quotedKeys[0]);
   assert.equal(received.length, 2); assert.equal(received[1].max_tokens, 128); assert.equal(received[1].messages[1].content, 'synthetic éclair 漢');
   writeFileSync(verifier, verifierReply('cd'.repeat(48)), { mode: 0o700 });
   const rejected = await runBridge(); assert.equal(rejected.code, 1); assert.equal(rejected.stdout, '');
