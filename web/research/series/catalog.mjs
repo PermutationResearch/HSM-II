@@ -123,6 +123,18 @@ function thalexSkew(delta, tenor, label) {
     } };
 }
 
+/** Call IV minus put IV at one delta and 30 days, rebuilt from Deribit's closing option trades. A live read holds a few weeks; the history is stored by a backfill. */
+function deribitSkew(delta) {
+  const symbol = `BTC_SKEW_DERIBIT_${delta}D_1M`, name = `Bitcoin ${delta}-delta skew at 30 days: call IV minus put IV (Deribit, rebuilt from trades)`, units = 'percentage points of implied volatility', LIVE_DAYS = 45;
+  return { kind: 'rate', source: 'deribit_skew', symbol, name, units, observation: 'point', revision: FINAL_ASSUMED, stored_history: true, derived: 'each UTC day\'s closing option trades placed on their smiles by Black-76 delta, read at the delta and at 30 days',
+    publication: SAME_DAY('assumed', 'A day\'s value uses trades up to the end of that UTC day and counts from then.'),
+    read: async (r, a) => {
+      const got = await r.deribit_skew({ days: a.patient ? a.days : Math.min(a.days, LIVE_DAYS), limit: a.patient ? null : LIVE_DAYS });
+      return { kind: 'price_series', source: got.source, venue: 'deribit_skew', symbol, name, interval: '1d', unit: units, rows: got.rows.filter(x => x.skew[delta]).map(x => ({ time: x.time, close: x.skew[delta].skew })),
+        note: `Derived here from Deribit's public option trades: the last trades of each UTC day (up to 2,000) are placed on their expiry's smile by the Black-76 delta their own implied volatility gives, the smile is read at ${delta} delta between traded contracts (never beyond them), and 30 days is read between the expiries on either side in total variance. A day with no trades around that delta is left out, which is common before 2021. It costs about a request a day, so a live read holds the last ${LIVE_DAYS} days; backfill_series stores the history from 2019 and studies then read the stored copy.` };
+    } };
+}
+
 // The US spot bitcoin ETFs summed for volume. A fund that listed later joins from its first day; a new fund has to be added here.
 const ETF_FUNDS = ['IBIT', 'FBTC', 'ARKB', 'BITB', 'GBTC', 'BTC', 'HODL', 'BRRR', 'EZBC', 'BTCO', 'BTCW'];
 // The day the spot ETFs listed. GBTC traded for years before it as a trust, and that trading is not ETF volume.
@@ -248,6 +260,7 @@ export const CATALOG = Object.freeze({
   BTC_LTH_MVRV: bitviewOne('BTC_LTH_MVRV', 'lth_mvrv', 'Bitcoin long-term holder MVRV', 'ratio', 'its long-term holder cohort'),
   BTC_MVRV_MEDIAN: bitview('BTC_MVRV_MEDIAN', 'Bitcoin MVRV on the median realized price', 'ratio', medianMvrv),
   BTC_MVRV_Z: bitview('BTC_MVRV_Z', 'Bitcoin MVRV Z-score', 'standard deviations', mvrvZ),
+  ...Object.fromEntries([5, 10, 15, 20, 25, 35].map(delta => [`BTC_SKEW_DERIBIT_${delta}D_1M`, deribitSkew(delta)])),
   BTC_SKEW_15D_1M: thalexSkew(15, 30, '1M'), BTC_SKEW_25D_1M: thalexSkew(25, 30, '1M'), BTC_SKEW_35D_1M: thalexSkew(35, 30, '1M'), BTC_SKEW_25D_3M: thalexSkew(25, 90, '3M'),
   BTC_ETF_VOLUME: { kind: 'rate', source: 'yahoo', symbol: 'BTC_ETF_VOLUME', name: 'US spot bitcoin ETF dollar volume', units: 'USD traded per day', observation: 'bar', publication: BAR, revision: UNKNOWN_REVISION, derived: `sum over ${ETF_FUNDS.length} funds of shares traded x close`, read: etfVolume },
   BTC_ETF_NET_FLOW: { kind: 'rate', source: 'tftc', symbol: 'BTC_ETF_NET_FLOW', name: 'US spot bitcoin ETF net flow', units: 'USD per day', observation: 'point',
@@ -323,7 +336,8 @@ const WORDS = { DE10Y: 'German Bund 10y government bond yield', DE2Y: 'German Sc
   BTC_BASIS_3M: 'bitcoin futures basis 3 month annualized premium contango term structure carry', BTC_ETF_BALANCE: 'bitcoin spot ETF balances holdings total BTC held IBIT', BTC_OI_FUTURES: 'bitcoin futures open interest OI aggregate all exchanges',
   BTC_OI_BYBIT_LINEAR: 'bitcoin perp open interest OI cash-margined stablecoin USDT Bybit', BTC_OI_BYBIT_INVERSE: 'bitcoin perp open interest OI crypto-margined coin-margined inverse Bybit', GOLD_PAXG: 'gold spot proxy XAU PAXG token price daily',
   BTC_FUNDING_BINANCE: 'bitcoin perp perpetual funding rate history Binance carry', BTC_FUNDING_BYBIT: 'bitcoin perp perpetual funding rate history Bybit carry',
-  ...Object.fromEntries(['BTC_SKEW_15D_1M', 'BTC_SKEW_25D_1M', 'BTC_SKEW_35D_1M', 'BTC_SKEW_25D_3M'].map(k => [k, 'bitcoin options skew risk reversal call put implied volatility delta history'])) };
+  ...Object.fromEntries(['BTC_SKEW_15D_1M', 'BTC_SKEW_25D_1M', 'BTC_SKEW_35D_1M', 'BTC_SKEW_25D_3M'].map(k => [k, 'bitcoin options skew risk reversal call put implied volatility delta history'])),
+  ...Object.fromEntries([5, 10, 15, 20, 25, 35].map(delta => [`BTC_SKEW_DERIBIT_${delta}D_1M`, `bitcoin options skew ${delta} delta call put C/P risk reversal implied volatility long history since 2019`])) };
 /** One search entry per named series: what it is, the words people use for it, and the get_series call that reads it. */
 export const catalogSearch = () => Object.entries(CATALOG).map(([asset, e]) => ({ type: 'series', id: asset, title: `${asset}: ${e.name}`,
   detail: e.unavailable ? e.unavailable : `Named series, latest value and history through get_series asset ${asset}; ${e.units}; ${WORDS[asset] ?? ''}`.trim(), action: { tool: 'get_series', args: { asset } } }));

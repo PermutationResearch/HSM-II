@@ -267,7 +267,8 @@ export function search(frame, { series = [null], transforms = Object.keys(TRANSF
 }
 
 /** An equity curve against holding, at most `points` rows: equity starts at 1 where the set starts. */
-export function curve(bars, r, set, side = 'long', points = 400) {
+// 250 points: the chat's chart opens on the last 250 observations, so the whole period is on screen without choosing a longer history.
+export function curve(bars, r, set, side = 'long', points = 250) {
   const sign = side === 'short' ? -1 : 1, rows = [{ time: bars[set[0]].time, equity: 1, buy_hold: 1 }];
   let equity = 1, hold = 1;
   for (const j of set) { equity *= 1 + r[j]; hold *= 1 + (bars[j].close ? sign * (bars[j + 1].close / bars[j].close - 1) : 0); rows.push({ time: bars[j + 1].time, equity: round(equity, 5), buy_hold: round(hold, 5) }); }

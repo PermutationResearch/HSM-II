@@ -418,3 +418,25 @@ test('ETF balances, open interest and the gold proxy are named series, each stam
   assert.deepEqual(asked, [['bgeometrics', 'etf_btc_total'], ['bgeometrics', 'open_interest_futures'], ['bybit', 'linear'], ['bybit', 'inverse'], ['binance', 'PAXG']]);
   await assert.rejects(desk.getSeries({ asset: 'XAUUSD' }), /GOLD_PAXG is a gold-backed token/, 'asking for spot gold names the proxy');
 });
+
+test('a series rebuilt at a request a day is shown live for a few weeks and studied from its stored copy, topped up', async t => {
+  let clock = NOW; const calls = [], today = () => Math.floor(clock / 1000 / DAY) * DAY;
+  const reader = async a => { calls.push([a.days, a.limit]); return { source: 'Deribit public option trades, rebuilt here', rows: Array.from({ length: a.days }, (_, i) => ({ time: today() - (a.days - i) * DAY, trades: 1000, skew: i % 10 === 3 ? { 25: { skew: -4 } } : { 10: { skew: -8 - (i % 3) }, 25: { skew: -4 } } })) }; };
+  const { desk, jobs } = deskWith(t, { deribit_skew: reader }, { now: () => clock });
+  const live = await desk.getSeries({ asset: 'BTC_SKEW_DERIBIT_10D_1M', days: 400 });
+  assert.deepEqual(calls, [[45, 45]], 'a live read asks for 45 days and may not wait for more');
+  assert.deepEqual([live.series_id, live.units.prices, live.rows.length, live.rows.at(-1).time], ['rate:deribit_skew:BTC_SKEW_DERIBIT_10D_1M:1d', 'percentage points of implied volatility', 40, today() - DAY], 'a day with no trades around that delta is left out');
+  assert.match(live.note, /backfill_series stores the history/);
+  await assert.rejects(desk.load({ asset: 'BTC_SKEW_DERIBIT_10D_1M', days: 1825 }), /no stored history yet[\s\S]*backfill_series \(asset BTC_SKEW_DERIBIT_10D_1M/, 'a study is told how to get the history instead of rebuilding years in a turn');
+  await jobs.settled(desk.backfill({ asset: 'BTC_SKEW_DERIBIT_10D_1M', days: 300 }).job.id);
+  assert.deepEqual(calls.slice(1), [[2, 45], [300, null]], 'the backfill is prepared to wait');
+  const before = calls.length, stored = await desk.load({ asset: 'BTC_SKEW_DERIBIT_10D_1M', days: 1825 });
+  assert.deepEqual([stored.stored, stored.series_id, stored.rows.length, calls.length], [true, 'rate:deribit_skew:BTC_SKEW_DERIBIT_10D_1M:1d', 270, before], 'read from the store, with nothing new to fetch');
+  assert.equal(stored.rows.at(-1).available_at, today(), 'a day counts from its end');
+  clock += 3 * DAY * 1000;
+  const later = await desk.load({ asset: 'BTC_SKEW_DERIBIT_10D_1M' });
+  assert.deepEqual(calls.at(-1), [5, null], 'three complete days later the study reads those days (and two of overlap) and stores them');
+  assert.ok(later.rows.length > stored.rows.length && later.rows.at(-1).time === today() - DAY);
+  const { desk: down } = deskWith(t, { deribit_skew: async () => { throw new Error('Deribit is rate limiting this client'); } });
+  await assert.rejects(down.getSeries({ asset: 'BTC_SKEW_DERIBIT_5D_1M' }), /rate limiting/);
+});

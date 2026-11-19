@@ -73,7 +73,10 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   funding, basis, open interest and ETF balances are `BTC_FUNDING_*`, `BTC_BASIS_3M`, `BTC_OI_*` and `BTC_ETF_BALANCE`.
   Still without history here (measured 2026-11-19): liquidations (OKX returns today's orders only; Bitfinex has raw
   events for one venue), miner balance, IBIT options, skew below 15 delta or before 2025-11, and spot silver.
-  `sources/bgeometrics` allows a keyless client 10 requests an hour, so it keeps each file for an hour: share one instance. Checks: `node --test web/research/tests/series-finder.test.mjs` and
+  `sources/bgeometrics` allows a keyless client 10 requests an hour, so it keeps each file for an hour: share one instance.
+  A series that costs about a request a day to rebuild (the `BTC_SKEW_DERIBIT_*` family, from Deribit option trades)
+  sets `stored_history` on its entry: a live read is held to a few weeks, `backfill_series` reads the years (`patient`),
+  and `load` gives a study the stored copy, topped up, or says to backfill. Do not give such a series a long live read. Checks: `node --test web/research/tests/series-finder.test.mjs` and
   `node web/research/eval/finder-check.mjs --off <checkout without the finder>`.
 - **Guardrails come with every candidate, and only the owner adopts** (owner, 2026-11-18). `series/guardrails.mjs`
   gives each shown candidate the trial count, its family of near-duplicates, a deflated Sharpe over the bars the

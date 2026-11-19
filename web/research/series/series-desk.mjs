@@ -76,7 +76,7 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     return (await hedgeRead('series:coinbase', coinbase, () => readers.binance({ symbol: base, interval, days }).then(r => ({ r: { ...r, note: `Coinbase had not answered in time, so this is Binance's ${base.toUpperCase()}USDT series, quoted in USDT, not USD.${r.note ? ` ${r.note}` : ''}` }, src: 'binance' })))).value;
   };
   // One live read, normalized: {kind, source, symbol, interval, rows:[{time, open, high, low, close, volume}]}.
-  async function fetchSeries({ asset, kind, interval = '1d', days = 365, source }) {
+  async function fetchSeries({ asset, kind, interval = '1d', days = 365, source, patient = false }) {
     const a = String(asset ?? '').trim(), entry = lookup(a, kind), k = kind || guessKind(a, fredIds);
     if (!SERIES_KINDS.includes(k)) throw new Error(`kind must be one of ${SERIES_KINDS.join(', ')}`);
     if (!a) throw new Error('asset is required');
@@ -84,7 +84,7 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     if (entry) {
       if (entry.unavailable) throw new Error(entry.unavailable);
       if (!readers[entry.source]) throw new Error(`${a} is read from ${entry.source}, which this desk was started without`);
-      r = await entry.read(readers, { interval, days }); src = entry.source;
+      r = await entry.read(readers, { interval, days, patient }); src = entry.source;
     }
     else if (k === 'crypto' && source === 'binance') { r = await readers.binance({ symbol: a, interval, days }); src = 'binance'; }
     else if (k === 'crypto') ({ r, src } = await cryptoSeries(a, interval, days));
@@ -145,7 +145,7 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
       const probeId = await fetchSeries({ ...args, days: 2 }).then(s => s.id).catch(() => null);
       const have = probeId && db.prepare('SELECT last_time, first_time FROM series WHERE id=?').get(probeId);
       const span = have && have.first_time <= Math.floor(now() / 1000) - days * 86400 ? Math.max(2, Math.ceil((now() / 1000 - have.last_time) / 86400) + 2) : days;
-      const s = await fetchSeries({ ...args, days: span });
+      const s = await fetchSeries({ ...args, days: span, patient: true });   // a backfill is prepared to wait for a series that costs a request a day
       signal.throwIfAborted();
       progress({ stage: 'storing', rows: s.rows.length });
       const agg = store(s);
@@ -212,6 +212,16 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
   ];
   /** Rows for studies: a stored series by id, or a live read, holding only values that were public by now, each with the time it became so. */
   async function load({ series_id, ...live } = {}) {
+    // A series that costs about a request a day to rebuild is studied from its stored copy, topped up with the days
+    // since it was stored. A top-up that fails leaves the stored copy in use: its last day and read time say how old it is.
+    const slow = series_id ? null : lookup(live.asset, live.kind);
+    if (slow?.stored_history) {
+      const id = `${slow.kind}:${slow.source}:${slow.symbol}:1d`, have = db.prepare('SELECT last_time FROM series WHERE id=?').get(id);
+      if (!have) throw new Error(`${slow.symbol} has no stored history yet. It is rebuilt at about one request a day, so store it once with backfill_series (asset ${slow.symbol}, days up to 3650; it runs in the background), then studies read the stored copy.`);
+      const gap = Math.floor(seconds() / 86400) - Math.floor(have.last_time / 86400) - 1;   // complete UTC days since the last stored one
+      if (gap > 0) await fetchSeries({ ...live, days: Math.min(gap + 2, 90), patient: true }).then(store).catch(() => {});
+      series_id = id;
+    }
     if (series_id) { const { meta, ready, data } = storedPointInTime(series_id, seconds()); return { series_id, kind: meta.kind, symbol: meta.symbol, interval: meta.interval, source: meta.provider, stored: true, rows: ready, data }; }
     const s = await fetchSeries({ days: 1825, ...live }), { ready, data } = stamped(s);
     return { series_id: s.id, kind: s.kind, symbol: s.symbol, interval: s.interval, source: s.provider, stored: false, rows: ready, data };

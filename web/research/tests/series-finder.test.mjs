@@ -109,7 +109,7 @@ test('the measures of a window are the ones a hand calculation gives', () => {
   const points = curve(rows, r, all);
   assert.deepEqual(points[0], { time: rows[0].time, equity: 1, buy_hold: 1 });
   assert.deepEqual(points.at(-1), { time: rows[7].time, equity: 1.089, buy_hold: 1.089 });
-  assert.equal(curve(bars(Array.from({ length: 2000 }, (_, i) => 100 + i)), new Array(1999).fill(0), Array.from({ length: 1999 }, (_, i) => i)).length, 400, 'a long curve is thinned, first and last kept');
+  assert.equal(curve(bars(Array.from({ length: 2000 }, (_, i) => 100 + i)), new Array(1999).fill(0), Array.from({ length: 1999 }, (_, i) => i)).length, 250, 'a long curve is thinned, first and last kept');
 });
 
 test('three windows: training, validation and a final one set by share or by date; training can start late and skip ranges', () => {
@@ -232,6 +232,13 @@ test('the tools: a search returns typed candidates, a backtest returns the curve
   assert.equal(JSON.stringify(await tool('series_rule_search')(args)), JSON.stringify(found), 'two runs are byte-identical');
 
   const back = await tool('series_backtest')({ asset: 'BTC', rule: best.rule });
+  // Each shown candidate carries a small curve for its card: the whole period, starting at 1, with where the out-of-sample window begins.
+  const spark = best.spark, firstTest = Date.parse(`${found.windows.test_from}T00:00:00Z`) / 1000;
+  assert.deepEqual([spark.rule.length, spark.hold.length, spark.rule[0], spark.hold[0], spark.from, spark.to], [48, 48, 1, 1, traded[0].time, traded.at(-1).time]);
+  near(spark.rule.at(-1), 1 + back.total_return_pct / 100, 1e-3); near(spark.hold.at(-1), 1 + back.buy_hold_return_pct / 100, 1e-3);
+  assert.ok(spark.out_of_sample_from > 30 && spark.out_of_sample_from < 47, `the final fifth starts at point ${spark.out_of_sample_from}`);
+  assert.ok(Math.abs((spark.from + (spark.to - spark.from) * spark.out_of_sample_from / 47) - firstTest) < 20 * DAY, 'that point sits at the start of the out-of-sample window');
+  assert.ok(found.rules.every(r => r.spark.rule.length === 48 && r.spark.rule.every(Number.isFinite)));
   assert.deepEqual([back.kind, back.label, back.position, back.id], ['series_backtest', 'candidate', 'while_true', best.id], 'the backtest of a searched rule carries the same candidate id');
   const own = (await tool('series_rule_search')({ ...args, transforms: ['rsi', 'sma_diff'], top: 10 })).rules.find(r => r.rule.every(c => c.series === null));
   assert.ok(own, 'among ten families searched beside the signal, one is a rule on the traded series alone');
@@ -244,7 +251,7 @@ test('the tools: a search returns typed candidates, a backtest returns the curve
   const counted = await tool('series_backtest')({ asset: 'BTC', rule: best.rule, trials: found.trials });
   assert.ok(counted.trials === found.trials && counted.deflated_sharpe <= back.deflated_sharpe, 'passing the search\'s trial count deflates the backtest too');
   assert.match(back.note, /Deflated for one rule: if this rule came out of a search, pass that search's trials/);
-  assert.ok(back.curve.length <= 400 && back.curve.every(p => Number.isFinite(p.equity) && Number.isFinite(p.buy_hold)));
+  assert.ok(back.curve.length <= 250 && back.curve.every(p => Number.isFinite(p.equity) && Number.isFinite(p.buy_hold)));
   near(back.curve.at(-1).equity, 1 + back.total_return_pct / 100, 1e-4);
   assert.equal(back.firing_today, best.firing_today);
   assert.ok(Number.isFinite(back.sharpe) && Number.isFinite(back.buy_hold_sharpe) && Number.isFinite(back.average_hold_bars));
