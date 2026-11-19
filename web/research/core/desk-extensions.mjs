@@ -42,6 +42,9 @@ import { createDexscreener } from '../sources/dexscreener/dexscreener.mjs';
 import { createDefillamaProtocols } from '../sources/defillama-protocols/defillama-protocols.mjs';
 import { createNasdaqCalendar } from '../sources/nasdaq-calendar/nasdaq-calendar.mjs';
 import { createThelma } from '../sources/thelma/thelma.mjs';
+import { createBundesbank } from '../sources/bundesbank/bundesbank.mjs';
+import { createStoxx } from '../sources/stoxx/stoxx.mjs';
+import { createBitview } from '../sources/bitview/bitview.mjs';
 
 // Desk tools that only read. Everything else here writes to the home or starts work, so schedules and run_code
 // cannot call it.
@@ -56,12 +59,13 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
   const r = { fetchImpl, now };
   const coinbase = createCoinbase(r), binance = createBinance(r), ecb = createFrankfurter(r), fred = createFred(r), hyperliquid = createHyperliquidCandles(r);
   const hlPerps = createHyperliquidPerps(r), backpack = createBackpackPerps(r), okx = createOkxLiquidations(r), kalshi = createKalshi(r), marketData = createMarketData(), aave = createAave(r), morpho = createMorpho(r), gamma = createPolymarketGamma(r);
-  const rhChain = createRobinhoodChain(r), desk = createDeskMcp({ fetchImpl }), solana = createSolanaToken(r), dex = createDexscreener(r), llama = createDefillamaProtocols(r), nasdaq = createNasdaqCalendar(r), thelma = createThelma(r);
+  const rhChain = createRobinhoodChain(r), desk = createDeskMcp({ fetchImpl }), solana = createSolanaToken(r), dex = createDexscreener(r), llama = createDefillamaProtocols(r), nasdaq = createNasdaqCalendar(r), thelma = createThelma(r), bundesbank = createBundesbank(r), stoxx = createStoxx(r), bitview = createBitview(r);
 
   const jobs = createJobRunner({ home, now });
   const evidence = createEvidenceStore({ home, now });
   const series = createSeriesDesk({ home, jobs, now, hedgeRead, fredIds: Object.keys(FRED_NAMES),
-    readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a) } });
+    readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a),
+      bundesbank: a => bundesbank.series(a), stoxx: a => stoxx.series(a), bitview: (names, days) => bitview.daily(names, days) } });
   const research = createSeriesResearch({ load: a => series.load(a), db: series.db, now });
 
   let own = [];

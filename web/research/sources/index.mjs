@@ -90,6 +90,19 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "terms": "Bitview publishes no terms of service; the Bitcoin Research Kit is MIT. Not Glassnode data"
  },
  {
+  "id": "bundesbank",
+  "title": "Deutsche Bundesbank yields",
+  "module": "./bundesbank.mjs",
+  "provider": "https://api.statistiken.bundesbank.de",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+   "get_series"
+  ],
+  "limits": "one value a business day; 10-year from 2001-10-01, two-year from 2014-01-02",
+  "terms": ""
+ },
+ {
   "id": "cex-funding",
   "title": "Bybit and Binance perpetual funding history",
   "module": "./cex-funding.mjs",
@@ -800,6 +813,19 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "feeds": [],
   "limits": "getTokenLargestAccounts is rate-limited hard",
   "terms": ""
+ },
+ {
+  "id": "stoxx",
+  "title": "STOXX index history",
+  "module": "./stoxx.mjs",
+  "provider": "https://www.stoxx.com",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+   "get_series"
+  ],
+  "limits": "one value a trading day from 1999-01-04; the whole history file is read each time",
+  "terms": "STOXX index data is licensed by STOXX Ltd.; personal research"
  },
  {
   "id": "thalex",

@@ -1,7 +1,10 @@
 // Series computations (2026-11-08): pure functions over rows {time, close} oldest first. Features at bar i use only
 // closes up to i; outcomes look forward from i. Every study splits by time (first 70% train, last 30% holdout) and
-// says how many rules it tried, so a lucky rule reads as one of many.
+// says how many rules it tried, so a lucky rule reads as one of many. Rows may carry availability stamps
+// (point-in-time.mjs): a signal at bar i then acts from the first bar by whose end its value was public, which is
+// bar i itself for a market bar and a later bar for a value released after its period.
 import { round } from '../core/lifecycle.mjs';
+import { knownIndex } from './point-in-time.mjs';
 const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 export const median = xs => { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null; };
 const stdev = xs => { const m = mean(xs); return xs.length > 1 ? Math.sqrt(xs.reduce((a, x) => a + (x - m) ** 2, 0) / (xs.length - 1)) : null; };
@@ -25,7 +28,7 @@ export function features(rows) {
   }
   return out;
 }
-export const forward = (rows, h) => rows.map((r, i) => (i + h < rows.length && rows[i].close ? (rows[i + h].close / rows[i].close - 1) * 100 : null));
+export const forward = (rows, h) => { const known = knownIndex(rows); return rows.map((r, i) => { const k = known[i]; return k + h < rows.length && rows[k].close ? (rows[k + h].close / rows[k].close - 1) * 100 : null; }); };
 
 export function checkRule(rule) {
   const conds = Array.isArray(rule) ? rule : rule?.conditions;
@@ -79,14 +82,16 @@ export function ruleSearch(rows, { horizon = 5, threshold_pct = 0, direction = '
   return { horizon, threshold_pct, direction, trials: singles.length + pairs.length, min_train_fires: minFires, base: labelStats(rows, { horizon, threshold_pct, direction }), rules: all.slice(0, Math.min(Math.max(top, 1), 10)) };
 }
 
-/** Enter at the next bar's close after a signal, hold `hold` bars, no overlap; fees per side in basis points. */
+/** Enter at the close of the bar after the signal's value was public, hold `hold` bars, no overlap; fees per side in basis points. */
 export function backtest(rows, { rule, hold = 5, fee_bps = 10, side = 'long' } = {}) {
-  const conds = checkRule(rule), f = features(rows), trades = [], sign = side === 'short' ? -1 : 1;
-  for (let i = 0; i + 1 + hold < rows.length; ) {
+  const conds = checkRule(rule), f = features(rows), trades = [], sign = side === 'short' ? -1 : 1, known = knownIndex(rows);
+  for (let i = 0; i < rows.length; ) {
+    const e = known[i] + 1;
+    if (e + hold >= rows.length) break;
     if (!fires(f[i], conds)) { i += 1; continue; }
-    const entry = rows[i + 1].close, exit = rows[i + 1 + hold].close, gross = sign * (exit / entry - 1);
-    trades.push({ signal_time: rows[i].time, entry_time: rows[i + 1].time, exit_time: rows[i + 1 + hold].time, entry, exit, return_pct: round((gross - 2 * fee_bps / 1e4) * 100, 3) });
-    i += 1 + hold;
+    const entry = rows[e].close, exit = rows[e + hold].close, gross = sign * (exit / entry - 1);
+    trades.push({ signal_time: rows[i].time, entry_time: rows[e].time, exit_time: rows[e + hold].time, entry, exit, return_pct: round((gross - 2 * fee_bps / 1e4) * 100, 3) });
+    i = e + hold;
   }
   let equity = 1, peak = 1, maxDd = 0;
   const curve = [{ time: rows[0].time, equity: 1 }];

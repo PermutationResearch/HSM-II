@@ -183,6 +183,34 @@ A tool is instant when a source manifest lists it, it is marked read-only and it
 
 Measured on 2026-11-18: 139 of 424 finished turns (32.8%) had used exactly one data tool and took 33 s at the median, with 3 model calls. Direct reads of ten real sources had per-tool medians from 2 ms to 8.0 s, 313 ms at the median; 81 of the 98 source tools are instant and 40 need no argument.
 
+### Named series and point-in-time data
+
+`get_series` reads a named series from the catalog (`web/research/series/catalog.mjs`) before it guesses a kind, so a registered FRED id is read from FRED and never sent to Yahoo. `series_status` lists the catalog. The tool schemas did not change.
+
+| Name | What it is | Source | Units | Past values |
+| --- | --- | --- | --- | --- |
+| `DE10Y`, `DE2Y` | Yield of the current German 10-year bond and two-year notes | Deutsche Bundesbank CSV, no key | percent per annum | not stated by the provider |
+| `DE10Y2Y` | `DE10Y` minus `DE2Y` on dates both have | derived here | percentage points | as above |
+| `SX5E` | EURO STOXX 50 price index (`^STOXX50E`) | Yahoo chart, unofficial | index points (EUR) | restated by Yahoo |
+| `V2TX` | VSTOXX | STOXX history file, no key | index points | not stated |
+| `WTI` | WTI front-month future (`CL=F`) | Yahoo chart, unofficial | USD per barrel | the front contract changes at each roll |
+| `GOLD_FUT`, `SILVER_FUT` | COMEX front-month futures, not spot | Yahoo chart, unofficial | USD per troy ounce | as `WTI` |
+| `XAUUSD`, `XAGUSD` | Spot gold and silver | none: no free daily history was found | | the read says so and names the futures |
+| `BTC_SUPPLY_3Y_PLUS`, `BTC_SUPPLY_5Y_PLUS` | Supply in outputs that last moved 3 or 5 years ago or more | derived from Bitview age bands | percent of circulating supply | recomputed by Bitview after reorgs and upgrades |
+| `BTC_RVOL_1Y` | Standard deviation of 365 daily log returns, annualized | derived from Bitview's close | percent, annualized | as above |
+| `DGS10`, `DGS2`, `DGS5`, `DGS30`, `DGS3MO`, `T10Y2Y`, `DFF`, `VIXCLS`, `DTWEXBGS`, `DCOILWTICO`, `CPIAUCSL`, `UNRATE` | FRED ids | FRED CSV, no key | per series | revised; the download is today's values |
+
+Every read is stamped (`web/research/series/point-in-time.mjs`). Each row carries `available_at`, the time its value was first public, and the result's `data` block carries the series id, source, units, read time, publication rule, revision behaviour, a one-word point-in-time status and a SHA-256 of the rows. Each publication rule and revision statement says whether it is `reported` by a provider page (with the page), `measured` in a dated read, or `assumed`.
+
+- A bar counts as public at the end of its UTC day. A bar that has not closed is returned by `get_series` but is not given to a study, so "firing now" is judged on the last closed bar.
+- A value released after its period (a Treasury yield published the next business day, the weekly dollar index, monthly CPI) acts from the first bar by whose end it was public. The backtest enters at the close of the bar after that.
+- A stored row records when it was first seen as a finished value and what that value was. If the provider later changes it, the new value is stored, the first one is kept, and `revisions` counts the change. A study on a revised series uses the first-published value for rows captured that way; older rows hold the values as published when they were stored, and the result says from which date.
+- `export_data` writes the series id, source, units, read time, availability time, first-seen time and value, revision count, publication rule, revision behaviour and content hash on every row.
+
+The series store, the computations and the studies moved from `web/research/core/` to `web/research/series/`. Checks: `node --test web/research/tests/series-catalog.test.mjs`; against the real sources, `RESEARCH_LIVE_SERIES=1 node --test web/research/tests/series-catalog-live.test.mjs`; before against after, `node web/research/eval/catalog-pit-check.mjs --off <checkout without the change>`.
+
+STOXX's conditions of use restrict storing historical index values without a licence, and Yahoo's terms restrict automated collection; both are read here for personal research.
+
 ## Streamed comparison cards
 
 Install the pinned, local json-render runtime once with `npm ci --ignore-scripts --prefix web/market-desk/research/json-runtime`. The private chat compiles an allowlisted comparison catalog with the official `@json-render/core` SpecStream compiler. After a saved comparison tool returns, validated rule elements are sent progressively to the chat and rendered with a shared zero line; the original saved research record is not rewritten. A browser reconnect replays the stored snapshots. These are progressive updates **after the tool result is available**: the current Codex CLI adapter buffers the model response, so this is not model-token streaming or the Chat SDK's `streamCard`. Other research results do not yet use this catalog.

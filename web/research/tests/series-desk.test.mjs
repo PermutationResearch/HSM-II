@@ -98,7 +98,7 @@ test('backfill stores a series in the home through a job, the second run reads o
   assert.equal(e.rows, 103);
   assert.equal(statSync(e.path).mode & 0o777, 0o600);
   assert.ok(e.path.startsWith(join(home, 'exports')));
-  assert.match(readFileSync(e.path, 'utf8').split('\n')[1], /^\d+,20\d\d-\d\d-\d\dT00:00:00\.000Z,1,2,1,1\.5,1$/);
+  assert.match(readFileSync(e.path, 'utf8').split('\n')[1], /^\d+,20\d\d-\d\d-\d\dT00:00:00\.000Z,1,2,1,1\.5,1,"crypto:coinbase:BTC-USD:1d","Coinbase",/, 'the price columns come first, then what each row carries about its source');
   assert.throws(() => desk.exportData({ series_id: 'crypto:coinbase:BTC-USD:1d', format: 'parquet' }), /parquet needs a dependency/);
   assert.throws(() => desk.exportData({ series_id: 'nope' }), /No stored series/);
 });

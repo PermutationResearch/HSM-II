@@ -1,0 +1,295 @@
+// The series catalog and point-in-time stamping: each named series is read from its own source in the right shape and
+// units, a registered FRED id never reaches Yahoo, every row carries when its value was first public, a study sees
+// only values public by then, a revised value keeps what was first published, and the same data gives the same bytes.
+// Readers are faked at their HTTP seam or as plain functions; nothing here touches the network.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createSeriesDesk, guessKind, SERIES_KINDS } from '../series/series-desk.mjs';
+import { CATALOG, catalogList, describe, lookup, pointInTime } from '../series/catalog.mjs';
+import { alignAsOf, asOf, contentHash, knownIndex, periodEnd, stamp, usable } from '../series/point-in-time.mjs';
+import { backtest, forward, ruleSearch } from '../series/series-compute.mjs';
+import { createSeriesResearch } from '../series/series-research.mjs';
+import { createJobRunner } from '../core/job-runner.mjs';
+import { createBundesbank, parseBundesbankCsv } from '../sources/bundesbank/bundesbank.mjs';
+import { createStoxx, parseStoxxHistory } from '../sources/stoxx/stoxx.mjs';
+import { FRED_NAMES } from '../sources/fred/fred.mjs';
+
+const DAY = 86400, HOUR = 3600, utc = (y, m, d, h = 0) => Date.UTC(y, m - 1, d, h) / 1000;
+const NOW = utc(2026, 11, 18, 19) * 1000;
+const text = body => ({ ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) });
+const BUND_CSV = ['"",BBSSY.D.REN.EUR.A630.000000WT1010.A,BBSSY.D.REN.EUR.A630.000000WT1010.A_FLAGS', '"",Daily yield of the current 10 year federal bond,', 'Comment (in english),,', 'Decimals,2,', 'Time format code,P1D,', 'category,ZRWR,', 'unit,PROZENT,', 'unit multiplier,One,',
+  'last update,2026-11-18 12:31:26,', '2026-11-13,3.30,', '2026-11-14,.,No value available', '2026-11-15,.,No value available', '2026-11-16,3.33,', '2026-11-17,3.35,', '2026-11-18,3.36,', ''].join('\n');
+const days = (n, value = i => 100 + i, end = utc(2026, 11, 17)) => Array.from({ length: n }, (_, i) => ({ time: end - (n - 1 - i) * DAY, close: value(i) }));
+
+function deskWith(t, readers, { now = () => NOW } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'series-catalog-')), jobs = createJobRunner({ home, now });
+  const desk = createSeriesDesk({ home, jobs, now, readers, fredIds: Object.keys(FRED_NAMES) });
+  t.after(() => { desk.close(); jobs.close(); rmSync(home, { recursive: true, force: true }); });
+  return { desk, jobs, home };
+}
+
+test('Bundesbank yields: the CSV is read in percent, days with no fixing are skipped, and only the asked span is requested', async () => {
+  const parsed = parseBundesbankCsv(BUND_CSV);
+  assert.equal(parsed.unit, 'PROZENT');
+  assert.equal(parsed.last_update, '2026-11-18 12:31:26');
+  assert.deepEqual(parsed.rows.map(r => [new Date(r.time * 1000).toISOString().slice(0, 10), r.close]), [['2026-11-13', 3.3], ['2026-11-16', 3.33], ['2026-11-17', 3.35], ['2026-11-18', 3.36]]);
+  const asked = [], bank = createBundesbank({ now: () => NOW, fetchImpl: async url => { asked.push(url); return text(BUND_CSV); } });
+  const r = await bank.series({ id: 'de10y', days: 30 });
+  assert.match(asked[0], /BBSSY\/D\.REN\.EUR\.A630\.000000WT1010\.A\?format=csv&lang=en&startPeriod=2026-10-19$/);
+  assert.equal(r.unit, 'percent per annum');
+  assert.equal(r.symbol, 'DE10Y');
+  assert.match(r.payload_sha256, /^[0-9a-f]{64}$/);
+  await bank.series({ id: 'DE2Y' });
+  assert.match(asked[1], /A610\.000000WT0202\.A/);
+  await assert.rejects(bank.series({ id: 'DE30Y' }), /id must be one of DE10Y, DE2Y/);
+  await assert.rejects(createBundesbank({ fetchImpl: async () => text(BUND_CSV.replace('PROZENT', 'EUR')) }).series({ id: 'DE10Y' }), /expected a percent series/);
+});
+
+test('VSTOXX: the STOXX history file is read by symbol with day-first dates, oldest first', async () => {
+  const file = 'Date;Symbol;Indexvalue\n17.11.2026;V2TX;21.8684\n04.01.1999;V2TX;18.2033\n18.11.2026;V2TX;22.1821\n18.11.2026;OTHER;1\n';
+  assert.deepEqual(parseStoxxHistory(file, 'V2TX').map(r => [new Date(r.time * 1000).toISOString().slice(0, 10), r.close]), [['1999-01-04', 18.2033], ['2026-11-17', 21.8684], ['2026-11-18', 22.1821]]);
+  const r = await createStoxx({ now: () => NOW, fetchImpl: async () => text(file) }).series({ symbol: 'V2TX', days: 30 });
+  assert.deepEqual(r.rows.map(x => x.close), [21.8684, 22.1821], 'rows older than the span are left out');
+  assert.equal(r.unit, 'index points');
+  await assert.rejects(createStoxx({ fetchImpl: async () => text('Date;Symbol;Indexvalue\n') }).series({ symbol: 'V2TX' }), /held no rows/);
+});
+
+test('every catalog series has a kind the desk reads, units, a publication rule with its basis, and a revision statement', () => {
+  for (const [asset, entry] of Object.entries(CATALOG)) {
+    assert.ok(SERIES_KINDS.includes(entry.kind), `${asset}: kind ${entry.kind}`);
+    if (entry.unavailable) { assert.match(entry.unavailable, /No free source/); continue; }
+    assert.equal(typeof entry.read, 'function', `${asset} has a reader`);
+    assert.ok(entry.units && entry.units.length > 2, `${asset} states its units`);
+    assert.ok(['period_end', 'next_observation', 'next_weekday', 'weekly_release'].includes(entry.publication.rule), `${asset}: rule`);
+    assert.ok(['reported', 'measured', 'assumed'].includes(entry.publication.basis), `${asset}: publication basis`);
+    assert.ok(entry.publication.basis !== 'reported' || /^https:\/\//.test(entry.publication.url), `${asset}: a reported rule names its page`);
+    assert.ok(entry.publication.statement.length > 20 && entry.revision.statement.length > 20, `${asset}: statements`);
+    assert.ok(['final', 'revised', 'adjusted', 'unknown'].includes(entry.revision.behavior), `${asset}: revision`);
+    assert.equal(guessKind(asset), entry.kind, `${asset} is never guessed`);
+  }
+  assert.equal(lookup('bund10y'), CATALOG.DE10Y);
+  assert.equal(lookup('^STOXX50E'), CATALOG.SX5E);
+  assert.equal(lookup('VSTOXX'), CATALOG.V2TX, 'six letters would otherwise read as an FX pair');
+  assert.equal(lookup('DGS10', 'equity'), null, 'a kind that contradicts the entry asks for something else');
+  assert.ok(catalogList().some(e => e.asset === 'XAUUSD' && e.unavailable));
+});
+
+test('a registered FRED id is read from FRED and never routed to Yahoo', async t => {
+  const calls = [], rows = days(5);
+  const { desk } = deskWith(t, { fred: async a => { calls.push(['fred', a.id]); return { symbol: a.id, source: 'FRED', rows }; }, yahoo: async a => { calls.push(['yahoo', a.symbol]); throw new Error('Yahoo returned HTTP 404'); } });
+  for (const id of new Set([...Object.keys(FRED_NAMES), 'DGS30', 'DGS5', 'DCOILWTICO'])) {
+    assert.equal(guessKind(id, Object.keys(FRED_NAMES)), 'rate', `${id} is a rate`);
+    const r = await desk.getSeries({ asset: id });
+    assert.equal(r.series_id, `rate:fred:${id}:1d`);
+  }
+  assert.equal(calls.filter(c => c[0] === 'yahoo').length, 0);
+  assert.equal((await desk.getSeries({ asset: 'DGS30' })).units.prices, 'percent per annum');
+  await assert.rejects(desk.getSeries({ asset: 'NOSUCHCO' }), /HTTP 404\. series_status lists the catalog/);
+  assert.equal(calls.at(-1)[1], 'NOSUCHCO', 'an unregistered name is still read as a ticker');
+});
+
+test('the German curve: DE10Y, DE2Y and the derived spread on dates both have', async t => {
+  const ten = days(4, i => 3.3 + i / 100), two = [...days(4, i => 3.0 + i / 50).slice(0, 2), ...days(4, i => 3.0 + i / 50).slice(3)];
+  const { desk } = deskWith(t, { bundesbank: async ({ id }) => ({ symbol: id, source: 'Deutsche Bundesbank time series database', unit: 'percent per annum', payload_sha256: 'a'.repeat(64), rows: id === 'DE10Y' ? ten : two }) });
+  const y = await desk.getSeries({ asset: 'DE10Y' });
+  assert.equal(y.series_id, 'rate:bundesbank:DE10Y:1d');
+  assert.equal(y.units.prices, 'percent per annum');
+  assert.equal(y.data.payload_hash, 'a'.repeat(64));
+  const spread = await desk.getSeries({ asset: 'DE10Y2Y' });
+  assert.equal(spread.series_id, 'rate:bundesbank:DE10Y2Y:1d');
+  assert.equal(spread.units.prices, 'percentage points');
+  assert.deepEqual(spread.rows.map(r => r.close), [0.3, 0.29, 0.27], 'the date only one series has is left out');
+  assert.equal(spread.data.derived, 'DE10Y - DE2Y');
+});
+
+test('index, oil and metals: named series resolve to their provider symbols; spot gold and silver say why they are missing', async t => {
+  const asked = [];
+  const { desk } = deskWith(t, { yahoo: async a => { asked.push(a.symbol); return { symbol: a.symbol, source: 'Yahoo', currency: 'USD', rows: days(3).map(r => ({ ...r, open: r.close, high: r.close, low: r.close, volume: 1 })) }; },
+    stoxx: async a => ({ symbol: a.symbol, source: 'STOXX Ltd. index history file', unit: 'index points', rows: days(3) }) });
+  for (const [asset, symbol, units] of [['SX5E', '^STOXX50E', 'index points (EUR)'], ['WTI', 'CL=F', 'USD per barrel'], ['GOLD_FUT', 'GC=F', 'USD per troy ounce'], ['SILVER_FUT', 'SI=F', 'USD per troy ounce']]) {
+    const r = await desk.getSeries({ asset });
+    assert.equal(r.series_id, `equity:yahoo:${symbol}:1d`);
+    assert.equal(r.units.prices, units);
+    assert.equal(r.data.revision.behavior, 'adjusted');
+    assert.equal(r.data.point_in_time.status, 'timing_only');
+  }
+  assert.deepEqual(asked, ['^STOXX50E', 'CL=F', 'GC=F', 'SI=F']);
+  const v = await desk.getSeries({ asset: 'VSTOXX' });
+  assert.equal(v.series_id, 'rate:stoxx:V2TX:1d');
+  assert.equal(v.units.prices, 'index points');
+  await assert.rejects(desk.getSeries({ asset: 'XAUUSD' }), /No free source of daily spot gold history.*GOLD_FUT is the COMEX front-month future, which is not spot/);
+  await assert.rejects(desk.getSeries({ asset: 'XAG/USD' }), /spot silver/);
+  await assert.rejects(desk.getSeries({ asset: 'DE10Y' }), /read from bundesbank, which this desk was started without/);
+});
+
+test('Bitcoin chain series: old supply is the sum of age bands over circulating supply, and realized volatility uses only past days', async t => {
+  const bands5 = ['5y_to_6y', '6y_to_7y', '7y_to_8y', '8y_to_10y', '10y_to_12y', '12y_to_15y', 'over_15y'], asked = [];
+  const price = i => 50000 * Math.exp(0.02 * Math.sin(i * 1.7) + 0.0004 * i);
+  // Like Bitview, the fake returns the last n of its 800 complete days.
+  const bitview = async (names, n) => { asked.push(names); return Array.from({ length: 800 }, (_, i) => ({ date: new Date((utc(2024, 1, 1) + i * DAY) * 1000).toISOString().slice(0, 10),
+    values: Object.fromEntries(names.map(name => [name, name === 'circulating_supply' ? 20_000_000 : name === 'price_close' ? price(i) : name === 'age_3y_to_4y_supply' ? 800_000 : name === 'age_4y_to_5y_supply' ? (i === 798 ? null : 700_000) : 500_000])) })).slice(-n); };
+  const { desk } = deskWith(t, { bitview });
+  const five = await desk.getSeries({ asset: 'BTC_SUPPLY_5Y_PLUS', days: 3 });
+  assert.deepEqual(asked[0], [...bands5.map(b => `age_${b}_supply`), 'circulating_supply']);
+  assert.equal(five.rows[0].close, 17.5, 'seven bands of 500,000 over 20,000,000');
+  assert.equal(five.units.prices, 'percent of circulating supply');
+  const three = await desk.getSeries({ asset: 'BTC_SUPPLY_3Y_PLUS', days: 3 });
+  assert.equal(three.rows[0].close, 25);
+  assert.equal(three.rows.length, 2, 'a day missing one band has no value, never a partial sum');
+  assert.equal(three.data.revision.behavior, 'revised');
+  const vol = await desk.getSeries({ asset: 'BTC_RVOL_1Y', days: 10 });
+  assert.equal(vol.units.prices, 'percent, annualized');
+  assert.equal(vol.rows.length, 10);
+  const returns = Array.from({ length: 800 }, (_, i) => (i ? Math.log(price(i) / price(i - 1)) : null)), window = returns.slice(800 - 365), mean = window.reduce((s, x) => s + x, 0) / 365;
+  const direct = Math.sqrt(window.reduce((s, x) => s + (x - mean) ** 2, 0) / 364 * 365) * 100;
+  assert.ok(Math.abs(vol.rows.at(-1).close - direct) < 1e-3, `rolling ${vol.rows.at(-1).close} against direct ${direct}`);
+  const { desk: later } = deskWith(t, { bitview: async (names, n) => (await bitview(names, n)).map(g => (g.date < '2026-02-28' ? g : { ...g, values: { price_close: g.values.price_close * 3 } })) });
+  const changed = await later.getSeries({ asset: 'BTC_RVOL_1Y', days: 20 }), before = new Map((await desk.getSeries({ asset: 'BTC_RVOL_1Y', days: 20 })).rows.map(r => [r.time, r.close]));
+  const kept = changed.rows.filter(r => r.time < utc(2026, 2, 28));
+  assert.ok(kept.length >= 5 && kept.every(r => r.close === before.get(r.time)), 'days before the change keep their value');
+  assert.ok(changed.rows.at(-1).close > 2 * before.get(changed.rows.at(-1).time), 'and the changed days do move it');
+});
+
+test('publication rules: when a value was first public', () => {
+  const fri = utc(2026, 11, 13), mon = utc(2026, 11, 16), tue = utc(2026, 11, 17), rows = [{ time: fri, close: 1 }, { time: mon, close: 2 }, { time: tue, close: 3 }];
+  assert.equal(periodEnd(utc(2026, 11, 13, 13) + 1800, { interval: '1d' }), utc(2026, 11, 14), 'a daily bar ends with its UTC day whatever time the session opened');
+  assert.equal(periodEnd(utc(2026, 11, 12, 23), { interval: '1d' }), utc(2026, 11, 14), 'a session that opens at 23:00 UTC closes after midnight, so its bar ends with the next UTC day');
+  assert.equal(periodEnd(utc(2026, 11, 13, 13), { interval: '1h' }), utc(2026, 11, 13, 14));
+  assert.equal(periodEnd(utc(2026, 10, 1), { frequency: 'monthly' }), utc(2026, 11, 1));
+  const bars = stamp(rows, { publication: { rule: 'period_end', lag_seconds: 0 }, observation: 'bar', seenAt: tue + 10 * HOUR });
+  assert.deepEqual(bars.map(r => r.available_at), [fri + DAY, mon + DAY, tue + DAY]);
+  assert.deepEqual(usable(bars, tue + 10 * HOUR).map(r => r.close), [1, 2], 'a bar still forming is not usable, even though the read returned it');
+  const next = stamp(rows, { publication: { rule: 'next_observation', utc_seconds: 22 * HOUR }, observation: 'point' });
+  assert.deepEqual(next.map(r => r.available_at), [mon + 22 * HOUR, tue + 22 * HOUR, tue + DAY + 22 * HOUR], 'Friday is released on the next observation date, across the weekend');
+  const holiday = stamp([{ time: fri, close: 1 }, { time: tue, close: 3 }], { publication: { rule: 'next_observation', utc_seconds: 22 * HOUR }, observation: 'point' });
+  assert.equal(holiday[0].available_at, tue + 22 * HOUR, 'a Monday with no observation is skipped without a holiday calendar');
+  assert.equal(stamp(rows, { publication: { rule: 'next_observation', utc_seconds: 22 * HOUR }, observation: 'point', seenAt: tue + DAY + HOUR }).at(-1).available_at, tue + DAY + HOUR, 'a point seen in a read was public by then');
+  assert.equal(stamp([{ time: fri, close: 1 }], { publication: { rule: 'next_weekday', utc_seconds: 22 * HOUR }, observation: 'point' })[0].available_at, mon + 22 * HOUR);
+  assert.deepEqual(stamp([{ time: fri, close: 1 }, { time: mon, close: 2 }], { publication: { rule: 'weekly_release', weekday: 1, utc_seconds: 22 * HOUR }, observation: 'point' }).map(r => r.available_at), [mon + 22 * HOUR, mon + 7 * DAY + 22 * HOUR],
+    'Friday the 13th is in the Monday the 16th release; Monday the 16th waits for the 23rd');
+  const monthly = stamp([{ time: utc(2026, 10, 1), close: 1 }], { publication: { rule: 'period_end', lag_seconds: 31 * DAY }, observation: 'point', frequency: 'monthly' });
+  assert.equal(monthly[0].available_at, utc(2026, 12, 2));
+  assert.ok(stamp([{ time: 0, close: 1 }, { time: DAY, close: 2 }], { publication: { rule: 'period_end', lag_seconds: 0 }, observation: 'point', seenAt: r => (r.time ? 100 : 5 * DAY) }).every((r, i, all) => !i || r.available_at >= all[i - 1].available_at), 'availability never runs backwards');
+});
+
+test('as-of reads: only values public at the decision time are joined', () => {
+  const rows = stamp(days(5, i => i, utc(2026, 11, 13)), { publication: { rule: 'next_observation', utc_seconds: 22 * HOUR }, observation: 'point' });
+  assert.equal(asOf(rows, rows[1].available_at - 1).close, 0);
+  assert.equal(asOf(rows, rows[1].available_at).close, 1);
+  assert.equal(asOf(rows, rows[0].available_at - 1), null);
+  assert.deepEqual(alignAsOf([rows[0].time, rows[0].available_at, rows[3].available_at + 5], rows).map(r => r?.close ?? null), [null, 0, 3]);
+});
+
+test('a study acts on a value only once it is public: market bars are unchanged, a value released a day later enters a bar later', () => {
+  const plain = Array.from({ length: 300 }, (_, i) => ({ time: i * DAY, close: 100 * (1 + 0.1 * Math.sin(i / 7)) + i * 0.05 }));
+  const bars = stamp(plain, { publication: { rule: 'period_end', lag_seconds: 0 }, observation: 'bar' }), late = stamp(plain, { publication: { rule: 'next_observation', utc_seconds: 22 * HOUR }, observation: 'point' });
+  assert.deepEqual(knownIndex(plain), plain.map((_, i) => i), 'rows without stamps act at once');
+  assert.deepEqual(knownIndex(bars), plain.map((_, i) => i));
+  assert.deepEqual(knownIndex(late).slice(0, 3), [1, 2, 3]);
+  assert.equal(knownIndex(late).at(-1), 300, 'the last value is not public by the end of the last row');
+  const rule = [{ feature: 'rsi_14', op: '<=', value: 35 }], a = backtest(plain, { rule }), b = backtest(bars, { rule });
+  assert.deepEqual(b, a, 'stamped market bars give the same backtest as before');
+  assert.deepEqual(forward(bars, 5), forward(plain, 5));
+  assert.ok(a.trades > 2);
+  // recent_trades is newest first, so on a short series its last entry is the first trade.
+  const first = backtest(plain.slice(0, 80), { rule }).recent_trades.at(-1), delayed = backtest(late.slice(0, 80), { rule }).recent_trades.at(-1);
+  assert.equal(delayed.signal_time, first.signal_time, 'the same first signal');
+  assert.equal(delayed.entry_time, first.entry_time + DAY, 'entered one bar later');
+  assert.equal(forward(late, 5)[10], (plain[16].close / plain[11].close - 1) * 100, 'the outcome starts where the value was public');
+});
+
+test('the store keeps what was first published: a forming bar is replaced, a finished value that changes is counted and kept', async t => {
+  let clock = NOW, value = 4.1;
+  const tue = utc(2026, 11, 17), wed = utc(2026, 11, 18);
+  const readers = { fred: async () => ({ symbol: 'CPIAUCSL', source: 'FRED', rows: [{ time: utc(2026, 9, 1), close: 320.1 }, { time: utc(2026, 10, 1), close: value }] }),
+    coinbase: async () => ({ symbol: 'BTC-USD', source: 'Coinbase', currency: 'USD', rows: [{ time: tue, open: 1, high: 2, low: 1, close: 10, volume: 1 }, { time: wed, open: 1, high: 2, low: 1, close: value, volume: 1 }] }) };
+  const { desk, jobs, home } = deskWith(t, readers, { now: () => clock });
+  const store = async asset => { const done = await jobs.settled(desk.backfill({ asset, days: 100 }).job.id); assert.equal(done.status, 'done', done.error); return done.result; };
+  const first = await store('CPIAUCSL');
+  assert.match(first.content_hash, /^[0-9a-f]{64}$/);
+  await store('BTC');
+  value = 4.3; clock += 2 * DAY * 1000;
+  await store('CPIAUCSL'); await store('BTC');
+  const db = new DatabaseSync(join(home, 'series.sqlite'), { readOnly: true });
+  t.after(() => db.close());
+  const row = (id, time) => db.prepare('SELECT close, first_close, first_seen_at, revisions FROM series_rows WHERE series_id=? AND time=?').get(id, time);
+  assert.deepEqual({ ...row('rate:fred:CPIAUCSL:1d', utc(2026, 10, 1)) }, { close: 4.3, first_close: 4.1, first_seen_at: NOW / 1000, revisions: 1 }, 'the revised value is stored, the first one kept');
+  assert.equal(row('rate:fred:CPIAUCSL:1d', utc(2026, 9, 1)).revisions, 0, 'an unchanged value is not a revision');
+  assert.deepEqual({ ...row('crypto:coinbase:BTC-USD:1d', wed) }, { close: 4.3, first_close: 4.3, first_seen_at: NOW / 1000 + 2 * DAY, revisions: 0 }, 'the bar that was still forming was replaced, not revised');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM series_fetches').get().n, 4);
+  const cpi = await desk.load({ series_id: 'rate:fred:CPIAUCSL:1d' });
+  assert.equal(cpi.rows.at(-1).close, 4.1, 'a study on a revised series uses the first-published value');
+  assert.equal(cpi.data.point_in_time.status, 'from_capture');
+  assert.match(cpi.data.point_in_time.note, /rows first stored from 2026-11-18/);
+  assert.equal((await desk.load({ asset: 'CPIAUCSL' })).data.point_in_time.status, 'no', 'a live read of a revised series is today\'s values');
+  assert.equal((await desk.load({ series_id: 'crypto:coinbase:BTC-USD:1d' })).rows.at(-1).close, 4.3, 'market data keeps its latest value');
+  assert.equal(desk.status().series.find(s => s.series_id === 'rate:fred:CPIAUCSL:1d').revision, 'revised');
+  assert.ok(desk.status().catalog.some(e => e.asset === 'DE10Y'));
+});
+
+test('a store made before the point-in-time columns is upgraded in place and keeps its rows', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'series-old-')), old = new DatabaseSync(join(home, 'series.sqlite'));
+  old.exec(`CREATE TABLE series (id TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL, symbol TEXT NOT NULL, interval TEXT NOT NULL, name TEXT, provider TEXT, note TEXT, rows INTEGER NOT NULL DEFAULT 0, first_time INTEGER, last_time INTEGER, updated_at INTEGER NOT NULL);
+    CREATE TABLE series_rows (series_id TEXT NOT NULL, time INTEGER NOT NULL, open REAL, high REAL, low REAL, close REAL NOT NULL, volume REAL, PRIMARY KEY (series_id, time)) WITHOUT ROWID;
+    INSERT INTO series VALUES ('rate:fred:DGS10:1d', 'rate', 'fred', 'DGS10', '1d', NULL, 'FRED', NULL, 2, 1, 2, ${NOW});`);
+  const put = old.prepare('INSERT INTO series_rows VALUES (?, ?, NULL, NULL, NULL, ?, NULL)');
+  put.run('rate:fred:DGS10:1d', utc(2026, 11, 13), 4.1); put.run('rate:fred:DGS10:1d', utc(2026, 11, 16), 4.2);
+  old.close();
+  const jobs = createJobRunner({ home }), desk = createSeriesDesk({ home, jobs, now: () => NOW, readers: {} });
+  t.after(() => { desk.close(); jobs.close(); rmSync(home, { recursive: true, force: true }); });
+  const s = await desk.load({ series_id: 'rate:fred:DGS10:1d' });
+  assert.deepEqual(s.rows.map(r => r.close), [4.1, 4.2]);
+  assert.equal(s.rows[0].available_at, utc(2026, 11, 16, 22), 'old rows get their availability from the rule alone');
+  assert.equal(s.data.point_in_time.status, 'no');
+  createSeriesDesk({ home, jobs, now: () => NOW, readers: {} }).close();
+});
+
+test('every row carries its source, series, units, as-of time, publication, revision and content hash', async t => {
+  const { desk, jobs } = deskWith(t, { bundesbank: async ({ id }) => ({ symbol: id, source: 'Deutsche Bundesbank time series database', unit: 'percent per annum', payload_sha256: 'b'.repeat(64), rows: days(4, i => 3 + i / 10, utc(2026, 11, 18)) }) });
+  const live = await desk.getSeries({ asset: 'DE10Y' });
+  assert.ok(live.rows.every(r => Number.isFinite(r.available_at) && !('ends_at' in r)));
+  assert.equal(live.rows.at(-1).available_at, NOW / 1000, 'today\'s published value was public when it was read');
+  for (const field of ['series_id', 'source', 'units', 'as_of', 'content_hash', 'publication', 'revision', 'point_in_time']) assert.ok(live.data[field] !== undefined && live.data[field] !== null, `data.${field}`);
+  assert.equal(live.data.content_hash, contentHash(live.rows));
+  assert.equal((await jobs.settled(desk.backfill({ asset: 'DE10Y' }).job.id)).status, 'done');
+  const csv = readFileSync(desk.exportData({ series_id: 'rate:bundesbank:DE10Y:1d' }).path, 'utf8').split('\n');
+  assert.equal(csv[0], 'time,date,open,high,low,close,volume,series_id,source,units,as_of,available_at,first_seen_at,first_close,revisions,publication,revision,content_hash');
+  assert.match(csv[1], /^\d+,2026-11-15T00:00:00\.000Z,,,,3,,"rate:bundesbank:DE10Y:1d","Deutsche Bundesbank time series database","percent per annum",\d+,\d+,\d+,3,0,period_end\+0s,unknown,[0-9a-f]{64}$/);
+  const json = JSON.parse(readFileSync(desk.exportData({ series_id: 'rate:bundesbank:DE10Y:1d', format: 'json' }).path, 'utf8'));
+  assert.equal(json.data.units, 'percent per annum');
+  assert.ok(json.rows.every(r => r.content_hash === live.data.content_hash && r.as_of === NOW / 1000));
+});
+
+test('a study never sees a bar that has not closed, and the same stored data gives byte-identical results', async t => {
+  const end = utc(2026, 11, 18), rows = Array.from({ length: 400 }, (_, i) => ({ time: end - (399 - i) * DAY, open: 1, high: 2, low: 1, close: 100 * (1 + 0.08 * Math.sin(i / 5)) + ((i * 7919) % 13) / 10, volume: 1 }));
+  const { desk, jobs } = deskWith(t, { coinbase: async () => ({ symbol: 'BTC-USD', source: 'Coinbase', currency: 'USD', rows }) });
+  const live = await desk.load({ asset: 'BTC' });
+  assert.equal(live.rows.length, 399, 'the bar for today, still forming at 19:00 UTC, is held back');
+  assert.equal(live.data.not_yet_public, 1);
+  assert.equal(live.data.units, 'USD');
+  assert.equal((await jobs.settled(desk.backfill({ asset: 'BTC', days: 400 }).job.id)).status, 'done');
+  const research = createSeriesResearch({ load: a => desk.load(a), db: desk.db, now: () => NOW }), tool = name => research.tools().find(x => x.name === name).handler;
+  const run = async () => JSON.stringify([await tool('series_rule_search')({ series_id: 'crypto:coinbase:BTC-USD:1d' }), await tool('series_backtest')({ series_id: 'crypto:coinbase:BTC-USD:1d', rule: [{ feature: 'rsi_14', op: '<=', value: 40 }] })]);
+  const one = await run(), two = await run();
+  assert.equal(two, one, 'two runs over the pinned series are byte-identical');
+  const search = JSON.parse(one)[0];
+  assert.equal(search.rows, 399);
+  assert.equal(search.data.content_hash, (await desk.load({ series_id: 'crypto:coinbase:BTC-USD:1d' })).data.content_hash);
+  assert.equal(search.data.content_hash, live.data.content_hash, 'a stored series and a live read of the same rows have one hash');
+  assert.deepEqual(search.rules, ruleSearch(rows.slice(0, 399), {}).rules, 'the search ran on the closed bars only');
+});
+
+test('point-in-time is said in one word for each revision behaviour', () => {
+  const meta = behavior => ({ revision: { behavior } });
+  assert.equal(pointInTime(meta('final')).status, 'yes');
+  assert.equal(pointInTime(meta('adjusted')).status, 'timing_only');
+  assert.equal(pointInTime(meta('revised')).status, 'no');
+  assert.equal(pointInTime(meta('revised'), { capturedFrom: utc(2026, 11, 18) }).status, 'from_capture');
+  assert.equal(pointInTime(meta('unknown')).status, 'unknown');
+  assert.equal(describe({ source: 'coinbase', symbol: 'BTC-USD', currency: 'USD' }).units, 'USD');
+  assert.equal(describe({ source: 'fred', symbol: 'ANYTHING' }).revision.behavior, 'revised', 'an unregistered FRED id still says FRED revises');
+});

@@ -13,13 +13,15 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     if (s.rows.length < min) throw new Error(`${s.series_id} has ${s.rows.length} rows; studies need at least ${min} (thin data). Backfill more history or use a longer days.`);
     return s;
   }
-  const head = s => ({ series_id: s.series_id, symbol: s.symbol, interval: s.interval, source: s.source, stored: s.stored, rows: s.rows.length, from: s.rows[0]?.time, to: s.rows.at(-1)?.time, observed_at: Math.floor(now() / 1000) });
+  // `data` is the series desk's account of what was used: units, when it was read, how it is published and revised,
+  // whether the study is point-in-time, and a hash of exactly these rows, so the same hash means the same result.
+  const head = s => ({ series_id: s.series_id, symbol: s.symbol, interval: s.interval, source: s.source, stored: s.stored, rows: s.rows.length, from: s.rows[0]?.time, to: s.rows.at(-1)?.time, observed_at: Math.floor(now() / 1000), ...(s.data ? { data: s.data } : {}) });
   const overlap = h => (h > 1 ? `Outcomes over ${h} bars overlap from one bar to the next, so samples are not independent.` : '');
 
   async function seriesLabelStats(args = {}) { const s = await rowsFor(args); return { kind: 'series_label_stats', ...head(s), ...labelStats(s.rows, args), note: `Base rate of the forward move on every bar, split by time (first 70% train); training outcomes crossing into holdout are excluded. ${overlap(args.horizon ?? 5)}` }; }
   async function seriesScoreRule(args = {}) { const s = await rowsFor(args); return { kind: 'series_rule_score', ...head(s), ...scoreRule(s.rows, args), note: `Hit rate when the rule fires against the base rate in the same period; lift = hit rate / base rate. Training outcomes crossing into holdout are excluded. ${overlap(args.horizon ?? 5)} Features use closes up to the bar; outcomes start after it.` }; }
   async function seriesRuleSearch(args = {}) { const s = await rowsFor(args, 250); const r = ruleSearch(s.rows, args); return { kind: 'series_rule_search', ...head(s), ...r, note: `${r.trials} rules tried and ranked on train lift; read the holdout columns, not train, and expect the best of many to look better than it is. ${overlap(args.horizon ?? 5)}` }; }
-  async function seriesBacktest(args = {}) { const s = await rowsFor(args); return { kind: 'series_backtest', ...head(s), ...backtest(s.rows, args), note: 'Paper only: enters at the close after the signal bar, holds a fixed number of bars, no overlapping positions, fees each side as given; no slippage, funding or borrow costs. Past bars, not a forecast.' }; }
+  async function seriesBacktest(args = {}) { const s = await rowsFor(args); return { kind: 'series_backtest', ...head(s), ...backtest(s.rows, args), note: 'Paper only: enters at the close of the bar after the signal\'s value was public (the next bar for market data), holds a fixed number of bars, no overlapping positions, fees each side as given; no slippage, funding or borrow costs. Past bars, not a forecast.' }; }
   async function seriesRegimes(args = {}) { const s = await rowsFor(args); return { kind: 'series_regimes', ...head(s), ...regimes(s.rows, args), note: 'Regimes from the close against its 50-bar mean and 20-bar volatility against its median over the whole series (that median uses later data, so the labels are descriptive, not tradable).' }; }
   async function correlationStudy({ a, b, window = 30, days = 730 } = {}) {
     if (!a?.asset && !a?.series_id) throw new Error('a needs asset (and kind) or series_id');
