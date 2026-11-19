@@ -258,10 +258,10 @@ test('the tools: a search returns typed candidates, a backtest returns the curve
   assert.deepEqual([back.kpis.holdout, back.kpis.validation, back.out_of_sample], [best.holdout, best.validation, 'holdout']);
   assert.deepEqual([back.holdout_sharpe, back.validation_sharpe, back.train_sharpe, back.sharpe_ci95_low, back.sharpe_ci95_high, back.holdout_trades], [back.kpis.holdout.sharpe, back.kpis.validation.sharpe, back.kpis.train.sharpe, back.sharpe_ci95[0], back.sharpe_ci95[1], back.kpis.holdout.trades]);
   assert.ok(Object.keys(back).indexOf('sharpe_ci95_low') < Object.keys(back).indexOf('kpis'), 'the numbers an answer quotes come before the detail');
-  assert.deepEqual([back.trials, back.sharpe_ci95, back.random_entry_percentile], [1, best.sharpe_ci95, best.random_entry_percentile], 'the interval and the random-entry percentile are the search\'s own, seeded by the candidate id');
+  assert.deepEqual([back.trials, back.cumulative_trials, back.sharpe_ci95, back.random_entry_percentile], [found.trials + 1, found.trials + 1, best.sharpe_ci95, best.random_entry_percentile], 'the backtest is deflated for the search before it and itself; the interval and the random-entry percentile are the search\'s own, seeded by the candidate id');
   const counted = await tool('series_backtest')({ asset: 'BTC', rule: best.rule, trials: found.trials });
-  assert.ok(counted.trials === found.trials && counted.deflated_sharpe <= back.deflated_sharpe, 'passing the search\'s trial count deflates the backtest too');
-  assert.match(back.note, /Deflated for one rule: if this rule came out of a search, pass that search's trials/);
+  assert.ok(counted.trials === counted.cumulative_trials && counted.trials > found.trials && counted.deflated_sharpe <= back.deflated_sharpe, 'a trial count passed in never lowers the count of every rule judged on the series');
+  assert.match(back.note, /Deflated for \d+ rules tried \(\d+ judged on this series so far\)/);
   assert.ok(back.curve.length <= 250 && back.curve.every(p => Number.isFinite(p.equity) && Number.isFinite(p.buy_hold)));
   near(back.curve.at(-1).equity, 1 + back.total_return_pct / 100, 1e-4);
   assert.equal(back.firing_today, best.firing_today);
