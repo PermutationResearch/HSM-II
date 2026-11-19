@@ -219,6 +219,8 @@ test('the tools: a search returns typed candidates, a backtest returns the curve
   assert.ok(best.family.members >= 1 && best.family.also.every(x => typeof x === 'string'));
   assert.ok(best.deflated_sharpe >= 0 && best.deflated_sharpe <= 1 && best.sharpe_ci95.length === 2 && best.sharpe_ci95[0] <= best.sharpe_ci95[1] && best.random_entry_percentile >= 0 && best.random_entry_percentile <= 1);
   assert.equal(typeof best.clears_checks, 'boolean');
+  assert.deepEqual([found.top_id, found.top_text, found.top_holdout_sharpe, found.top_sharpe_ci95_low, found.top_sharpe_ci95_high, found.top_deflated_sharpe, found.top_clears_checks], [best.id, best.text, best.holdout.sharpe, best.sharpe_ci95[0], best.sharpe_ci95[1], best.deflated_sharpe, best.clears_checks], 'the top candidate\'s numbers are also plain top-level fields an answer can cite');
+  assert.ok(Object.keys(found).indexOf('top_holdout_sharpe') < Object.keys(found).indexOf('rules') && Object.keys(found).at(-2) === 'data', 'the headline numbers come first and the account of the data last');
   assert.ok(!('run' in best), 'the working arrays stay out of the result');
   assert.equal(typeof best.firing_today, 'boolean');
   assert.ok(Number.isFinite(found.buy_hold.holdout.sharpe));
@@ -236,6 +238,8 @@ test('the tools: a search returns typed candidates, a backtest returns the curve
   assert.equal((await tool('series_backtest')({ asset: 'BTC', rule: own.rule })).id, own.id, 'a rule on the traded series alone has the same id whatever else was searched beside it');
   assert.ok(!('observed_at' in JSON.parse(JSON.stringify(found))) && !('observed_at' in JSON.parse(JSON.stringify(back))), 'a candidate result carries no clock');
   assert.deepEqual([back.kpis.holdout, back.kpis.validation, back.out_of_sample], [best.holdout, best.validation, 'holdout']);
+  assert.deepEqual([back.holdout_sharpe, back.validation_sharpe, back.train_sharpe, back.sharpe_ci95_low, back.sharpe_ci95_high, back.holdout_trades], [back.kpis.holdout.sharpe, back.kpis.validation.sharpe, back.kpis.train.sharpe, back.sharpe_ci95[0], back.sharpe_ci95[1], back.kpis.holdout.trades]);
+  assert.ok(Object.keys(back).indexOf('sharpe_ci95_low') < Object.keys(back).indexOf('kpis'), 'the numbers an answer quotes come before the detail');
   assert.deepEqual([back.trials, back.sharpe_ci95, back.random_entry_percentile], [1, best.sharpe_ci95, best.random_entry_percentile], 'the interval and the random-entry percentile are the search\'s own, seeded by the candidate id');
   const counted = await tool('series_backtest')({ asset: 'BTC', rule: best.rule, trials: found.trials });
   assert.ok(counted.trials === found.trials && counted.deflated_sharpe <= back.deflated_sharpe, 'passing the search\'s trial count deflates the backtest too');

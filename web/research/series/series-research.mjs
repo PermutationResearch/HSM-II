@@ -45,30 +45,37 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   const GUARDS = { checks: CHECKS, deflated_sharpe: 'over the bars the search saw (training and validation), against the luckiest of all rules tried', sharpe_ci95: 'block bootstrap of the final window, 1000 resamples', random_entry_percentile: 'share of 500 random-entry strategies with the same holds and costs it equals or beats, on the final window',
     meaning: 'clears_checks is true only when all three hold. A candidate that clears them is still a candidate.' };
   const NOT_A_STRATEGY = 'A candidate becomes a strategy only through a frozen spec the owner adopts; no tool can adopt one.';
+  // The numbers an answer quotes, as plain top-level fields: a figure inside a nested object or a list cannot be cited
+  // by field name, so the model would have to read it back through zoom_evidence or leave it out.
+  const headline = (k, checks, held) => ({ train_sharpe: k.train?.sharpe ?? null, validation_sharpe: k.validation?.sharpe ?? null, holdout_sharpe: k.holdout?.sharpe ?? null, holdout_return_per_year_pct: k.holdout?.return_per_year_pct ?? null, holdout_max_drawdown_pct: k.holdout?.max_drawdown_pct ?? null, holdout_trades: k.holdout?.trades ?? null,
+    buy_hold_holdout_sharpe: held?.sharpe ?? null, deflated_sharpe: checks.deflated_sharpe, sharpe_ci95_low: checks.sharpe_ci95?.[0] ?? null, sharpe_ci95_high: checks.sharpe_ci95?.[1] ?? null, random_entry_percentile: checks.random_entry_percentile, clears_checks: checks.clears_checks });
   async function candidateSearch(args) {
     const set = await frameFor(args, args.signals ?? []), costs = checkCosts(args), split = windows(set.frame.bars, args), s = set.traded;
     const found = search(set.frame, { series: [null, ...set.signals.map(x => x.name)], transforms: args.transforms ?? Object.keys(TRANSFORMS), window: args.window ?? 30, objective: args.objective ?? 'sharpe', top: args.top ?? 5, cleaning: args.cleaning ?? 'drop', costs, split });
-    const idOf = conditions => candidateId({ conditions, traded: s.series_id, costs, hashes: set.hashes(conditions) }), held = name => buyAndHold(set.frame.bars, found.used[name], costs.side);
+    const idOf = conditions => candidateId({ conditions, traded: s.series_id, costs, hashes: set.hashes(conditions) }), held = name => buyAndHold(set.frame.bars, found.used[name], costs.side), finalHold = held('test');
+    const rules = found.candidates.map(c => { const id = idOf(c.conditions), checks = guard(c.run, found.used, { trials: found.trials, variance: found.trial_sharpe_variance, seed: seedOf(id) });
+      return { id, family: { id: `fam_${id.slice(5, 13)}`, members: c.family.members, also: c.family.also.map(x => describeConditions(x, s.symbol)) }, text: describeConditions(c.conditions, s.symbol), rule: c.conditions, train: c.train, validation: c.validation, holdout: c.test, out_of_sample: 'holdout', ...checks, firing_today: c.firing_today }; });
+    const best = rules[0], top = best ? Object.fromEntries(Object.entries({ id: best.id, text: best.text, firing_today: best.firing_today, ...headline({ train: best.train, validation: best.validation, holdout: best.holdout }, best, finalHold) }).map(([k, v]) => [`top_${k}`, v])) : {};
     // No clock in a candidate result: the same stored data must give the same bytes whenever it is run.
-    return { kind: 'series_rule_search', ...head(s), observed_at: undefined, label: 'candidates', objective: args.objective ?? 'sharpe', code_version: FINDER_VERSION, trials: found.trials, eligible: found.eligible, families: found.families, min_trades: found.min_trades,
+    // The clock is left out and the long account of the data goes last, after the numbers an answer needs.
+    const { observed_at: _clock, data: about, ...base } = head(s);
+    return { kind: 'series_rule_search', ...base, label: 'candidates', objective: args.objective ?? 'sharpe', code_version: FINDER_VERSION, trials: found.trials, eligible: found.eligible, families: found.families, ...top, min_trades: found.min_trades,
       searched: { series: [s.series_id, ...set.signals.map(x => x.name)], transforms: args.transforms ?? Object.keys(TRANSFORMS), window: args.window ?? 30, singles: found.singles, pairs: found.pairs },
       windows: split.described, costs, cleaning: found.cleaning, dropped_bars: found.dropped_bars, buy_hold: { train: held('train'), validation: held('validation'), holdout: held('test') }, guardrails: GUARDS,
-      rules: found.candidates.map(c => { const id = idOf(c.conditions);
-        return { id, family: { id: `fam_${id.slice(5, 13)}`, members: c.family.members, also: c.family.also.map(x => describeConditions(x, s.symbol)) }, text: describeConditions(c.conditions, s.symbol), rule: c.conditions, train: c.train, validation: c.validation, holdout: c.test, out_of_sample: 'holdout',
-          ...guard(c.run, found.used, { trials: found.trials, variance: found.trial_sharpe_variance, seed: seedOf(id) }), firing_today: c.firing_today }; }),
-      signals: set.signals, latest_bar: s.rows.at(-1).time,
+      rules, signals: set.signals, latest_bar: s.rows.at(-1).time, data: about,
       note: `Candidates, not strategies. ${found.trials} rules were tried; thresholds came from training, rules were ranked on validation, and only the holdout columns are out-of-sample. Near-duplicates are folded into ${found.families} families, each shown by its best member. ${NOT_A_STRATEGY} ${TIMING}${caution(set)}` };
   }
   async function candidateBacktest(args) {
     const conditions = checkConditions(args.rule), set = await frameFor(args, conditions.map(c => c.series).filter(Boolean)), costs = checkCosts(args), split = windows(set.frame.bars, args), s = set.traded, bars = set.frame.bars;
     const j = judge(set.frame, conditions, costs, split), every = bars.slice(1).map((_, i) => i), whole = kpis(bars, j.r, j.pos, every), held = set_ => buyAndHold(bars, set_, costs.side), all = held(every), id = candidateId({ conditions, traded: s.series_id, costs, hashes: set.hashes(conditions) });
-    const trials = Number.isInteger(args.trials) && args.trials > 1 ? args.trials : 1;
-    return { kind: 'series_backtest', ...head(s), observed_at: undefined, label: 'candidate', id, code_version: FINDER_VERSION, rule: conditions, text: describeConditions(conditions, s.symbol),
+    const trials = Number.isInteger(args.trials) && args.trials > 1 ? args.trials : 1, checks = guard(j, split, { trials, seed: seedOf(id) }), k = { train: j.train, validation: j.validation, holdout: j.test };
+    const { observed_at: _clock, data: about, ...base } = head(s);
+    return { kind: 'series_backtest', ...base, label: 'candidate', id, code_version: FINDER_VERSION, rule: conditions, text: describeConditions(conditions, s.symbol), trials, ...headline(k, checks, held(split.test)), sharpe_ci95: checks.sharpe_ci95, firing_today: j.firing_today,
       position: 'while_true', side: costs.side, fee_bps: costs.fee_bps, slippage_bps: costs.slippage_bps, funding_bps_per_day: costs.funding_bps_per_day, borrow_bps_per_year: costs.borrow_bps_per_year,
       trades: whole.trades, win_rate: whole.hit_rate, total_return_pct: whole.total_return_pct, cagr_pct: whole.return_per_year_pct, max_drawdown_pct: whole.max_drawdown_pct, exposure: round(whole.pct_time_active / 100, 3),
       buy_hold_return_pct: all.total_return_pct, buy_hold_cagr_pct: all.return_per_year_pct, sharpe: whole.sharpe, buy_hold_sharpe: all.sharpe, average_hold_bars: whole.average_hold_bars,
       kpis: { all: whole, train: j.train, validation: j.validation, holdout: j.test }, out_of_sample: 'holdout', buy_hold: { all, train: held(split.train), validation: held(split.validation), holdout: held(split.test) }, windows: split.described,
-      trials, ...guard(j, split, { trials, seed: seedOf(id) }), guardrails: GUARDS, firing_today: j.firing_today, latest_bar: s.rows.at(-1).time, signals: set.signals, curve: curve(bars, j.r, every, costs.side),
+      guardrails: GUARDS, latest_bar: s.rows.at(-1).time, signals: set.signals, data: about, curve: curve(bars, j.r, every, costs.side),
       note: `A candidate, not a strategy. ${trials > 1 ? `Deflated for ${trials} rules tried.` : 'Deflated for one rule: if this rule came out of a search, pass that search\'s trials so the deflated Sharpe counts them.'} ${NOT_A_STRATEGY} Paper only. ${TIMING} Funding and borrow are charged only as the rates given (${costs.funding_bps_per_day} bp a day, ${costs.borrow_bps_per_year} bp a year); no funding history is read. Out-of-sample is ${split.described.test_from} to ${split.described.test_to}.${caution(set)}` };
   }
   async function seriesRuleSearch(args = {}) { if ((args.objective ?? 'sharpe') !== 'lift') return candidateSearch(args); const s = await rowsFor(args, 250); const r = ruleSearch(s.rows, args); return { kind: 'series_rule_search', ...head(s), ...r, note: `${r.trials} rules tried and ranked on train lift; read the holdout columns, not train, and expect the best of many to look better than it is. ${overlap(args.horizon ?? 5)}` }; }
