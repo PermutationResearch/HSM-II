@@ -186,8 +186,9 @@ function quarterlies(from, to) {
   return out;
 }
 /**
- * Annualized basis at a constant 90 days: each quarterly future's close over the perpetual's close on the same UTC day,
+ * Annualized basis at a constant 90 days: each quarterly future's close over the perpetual's close of the same daily bar,
  * annualized by its days to expiry, then read at 90 days between the future just inside and the one just beyond.
+ * Deribit's daily bar runs 08:00 to 08:00 UTC, so a value is dated on the UTC day its bar closes and never earlier.
  */
 async function basis3m(r, a) {
   const perp = await r.deribit({ instrument: 'BTC-PERPETUAL', days: a.days }), spot = new Map(perp.rows.map(x => [x.time, x.close]));
@@ -196,7 +197,7 @@ async function basis3m(r, a) {
   for (const q of quarterlies(first, last)) {
     const got = await r.deribit({ instrument: q.instrument, from: first, to: Math.min(q.expiry, last + 86400) });
     // After expiry Deribit repeats the last price, so a bar counts only while the future is alive at that day's close.
-    for (const x of got.rows) { const close = x.time + 86400, s = spot.get(x.time); if (!s || close >= q.expiry) continue; const days = (q.expiry - close) / 86400; if (days >= 7) (curve.get(x.time) ?? curve.set(x.time, []).get(x.time)).push({ days, rate: (x.close / s - 1) * 365 / days * 100 }); }
+    for (const x of got.rows) { const close = x.time + 86400, s = spot.get(x.time); if (!s || close >= q.expiry) continue; const days = (q.expiry - close) / 86400, date = Math.floor(close / 86400) * 86400; if (days >= 7) (curve.get(date) ?? curve.set(date, []).get(date)).push({ days, rate: (x.close / s - 1) * 365 / days * 100 }); }
   }
   const rows = [];
   for (const [time, points] of [...curve].sort((x, y) => x[0] - y[0])) {
@@ -205,7 +206,7 @@ async function basis3m(r, a) {
     if (value !== null) rows.push({ time, close: Math.round(value * 1e4) / 1e4 });
   }
   return { kind: 'price_series', source: 'Deribit public chart data, combined here', venue: 'deribit', symbol: 'BTC_BASIS_3M', name: 'Bitcoin futures 3-month annualized basis (Deribit)', interval: '1d', unit: 'percent per year', rows,
-    note: 'Derived here: each Deribit quarterly future\'s daily close over the perpetual\'s close, annualized by days to expiry (simple, 365 days), read at 90 days between the future just inside and the one just beyond; one future alone is used when it expires in 30 to 200 days. One venue; the perpetual stands in for spot.' };
+    note: 'Derived here: each Deribit quarterly future\'s daily close over the perpetual\'s close, annualized by days to expiry (simple, 365 days), read at 90 days between the future just inside and the one just beyond; one future alone is used when it expires in 30 to 200 days. Deribit\'s daily bar closes at 08:00 UTC and each value is dated on the UTC day of that close. One venue; the perpetual stands in for spot.' };
 }
 
 const LATE = (days, seen) => ({ rule: 'period_end', lag_seconds: days * 86400, basis: 'measured', url: 'https://bitcoin-data.com', statement: `${seen} No publication time is stated; a value counts from ${days} days after its UTC day ends.` });
@@ -273,7 +274,7 @@ export const CATALOG = Object.freeze({
   GOLD_PAXG: { kind: 'crypto', source: 'binance', symbol: 'PAXGUSDT', name: 'Gold proxy: PAX Gold token (Binance PAXGUSDT), from 2020-08', units: 'USDT per token (one troy ounce of gold)', observation: 'bar', publication: BAR, revision: FINAL_ASSUMED,
     read: (r, a) => r.binance({ symbol: 'PAXG', interval: a.interval, days: a.days }) },
   BTC_BASIS_3M: { kind: 'rate', source: 'deribit', symbol: 'BTC_BASIS_3M', name: 'Bitcoin futures 3-month annualized basis (Deribit)', units: 'percent per year', observation: 'point', revision: FINAL_ASSUMED, derived: 'quarterly futures over the perpetual, annualized and read at 90 days',
-    publication: SAME_DAY('assumed', 'A daily close is public when its UTC day ends.'), read: basis3m },
+    publication: SAME_DAY('measured', 'Deribit\'s daily bar closes at 08:00 UTC (read on 19 Nov 2026); a value is dated on the UTC day of that close and counted from the end of that day.'), read: basis3m },
   BTC_FUNDING_BINANCE: perpFunding('BTC_FUNDING_BINANCE', 'binance', 'Binance BTCUSDT'), BTC_FUNDING_BYBIT: perpFunding('BTC_FUNDING_BYBIT', 'bybit', 'Bybit BTCUSDT'),
   BTC_EXCHANGE_INFLOW: coinmetrics('BTC_EXCHANGE_INFLOW', 'FlowInExNtv', 'Bitcoin sent to exchanges', 'BTC per day'),
   BTC_EXCHANGE_OUTFLOW: coinmetrics('BTC_EXCHANGE_OUTFLOW', 'FlowOutExNtv', 'Bitcoin withdrawn from exchanges', 'BTC per day'),

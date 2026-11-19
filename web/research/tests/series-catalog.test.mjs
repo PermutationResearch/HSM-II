@@ -380,7 +380,8 @@ test('options skew from Thalex\'s published history is a named daily series: cal
 
 test('funding and the 3-month basis are named daily series built from venue history', async t => {
   const at = (d, h = 0) => utc(2026, 11, d, h), fundingAsked = [], deribitAsked = [];
-  const perp = [14, 15, 16, 17].map(d => ({ time: at(d), close: 100 })), futures = { 'BTC-25DEC26': [14, 15, 16, 17].map(d => ({ time: at(d), close: 101 })), 'BTC-26MAR27': [16, 17].map(d => ({ time: at(d), close: 103 })) };
+  // Deribit's daily bars open at 08:00 UTC, so the bar of the 14th closes at 08:00 on the 15th.
+  const perp = [14, 15, 16, 17].map(d => ({ time: at(d, 8), close: 100 })), futures = { 'BTC-25DEC26': [14, 15, 16, 17].map(d => ({ time: at(d, 8), close: 101 })), 'BTC-26MAR27': [16, 17].map(d => ({ time: at(d, 8), close: 103 })) };
   const { desk } = deskWith(t, {
     funding: async a => { fundingAsked.push(a); return { source: 'Binance USD-M futures public funding history', observed_at: at(18, 19), history: [{ time: at(16, 0), rate: 0.0001 }, { time: at(16, 8), rate: 0.0002 }, { time: at(16, 16), rate: -0.00005 }, { time: at(17, 0), rate: 0.0001 }, { time: at(18, 0), rate: 0.0009 }] }; },
     deribit: async a => { deribitAsked.push(a.instrument); return { rows: a.instrument === 'BTC-PERPETUAL' ? perp : (futures[a.instrument] ?? []).filter(x => x.time >= a.from && x.time <= a.to) }; } });
@@ -392,9 +393,10 @@ test('funding and the 3-month basis are named daily series built from venue hist
   assert.equal(fundingAsked.at(-1).venue, 'bybit');
   const basis = await desk.getSeries({ asset: 'BTC_BASIS_3M', days: 400 });
   assert.deepEqual(deribitAsked, ['BTC-PERPETUAL', 'BTC-25DEC26', 'BTC-26MAR27', 'BTC-25JUN27', 'BTC-24SEP27'], 'the perpetual, then each quarterly that could be alive in the span: last Fridays');
-  const days = (expiry, d) => (expiry - at(d + 1)) / DAY, annual = (f, n) => (f / 100 - 1) * 365 / n * 100, dec = utc(2026, 12, 25, 8), mar = utc(2027, 3, 26, 8);
+  const days = (expiry, d) => (expiry - at(d + 1, 8)) / DAY, annual = (f, n) => (f / 100 - 1) * 365 / n * 100, dec = utc(2026, 12, 25, 8), mar = utc(2027, 3, 26, 8);
   const blended = d => { const a = annual(101, days(dec, d)), b = annual(103, days(mar, d)); return a + (b - a) * (90 - days(dec, d)) / (days(mar, d) - days(dec, d)); };
-  assert.deepEqual(basis.rows.map(r => r.time), [at(14), at(15), at(16), at(17)]);
+  assert.deepEqual(basis.rows.map(r => r.time), [at(15), at(16), at(17), at(18)], 'each value is dated on the UTC day its bar closes, never the day it opened');
+  assert.ok(Number.isInteger(days(dec, 14)) && days(dec, 14) === 40, 'a close at 08:00 is a whole number of days from an 08:00 expiry');
   for (const [i, want] of [[0, annual(101, days(dec, 14))], [1, annual(101, days(dec, 15))], [2, blended(16)], [3, blended(17)]]) assert.ok(Math.abs(basis.rows[i].close - want) < 1e-3, `day ${i}: ${basis.rows[i].close} is not ${want}`);
   assert.ok(basis.rows[0].close > 9 && basis.rows[2].close < basis.rows[0].close, 'one future alone while it has 30 to 200 days left; read at 90 days once a later one trades');
   assert.deepEqual([basis.series_id, basis.units.prices], ['rate:deribit:BTC_BASIS_3M:1d', 'percent per year']);
