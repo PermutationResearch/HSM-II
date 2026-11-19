@@ -1755,7 +1755,8 @@ export const RENDERER_CATALOG = {
      "hypotheses[].last_grade",
      "hypotheses[].last_grade.status",
      "hypotheses[].rule",
-     "hypotheses[].statement"
+     "hypotheses[].statement",
+     "hypotheses[].status"
     ]
    },
    "tokens": [
@@ -1811,6 +1812,7 @@ export const RENDERER_CATALOG = {
      "in_sample.train.n",
      "note",
      "series_id",
+     "spec",
      "statement"
     ]
    },
@@ -1868,6 +1870,7 @@ export const RENDERER_CATALOG = {
      "out_of_sample.hit_rate",
      "out_of_sample.z",
      "series_id",
+     "spec",
      "statement"
     ]
    },

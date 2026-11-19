@@ -8,7 +8,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { FINDER_VERSION, TRANSFORMS, buyAndHold, candidateId, checkConditions, checkCosts, createFrame, curve, describeConditions, kpis, returns, search, transform, windows } from '../series/finder.mjs';
+import { CHECKS, FINDER_VERSION, TRANSFORMS, buyAndHold, candidateId, checkConditions, checkCosts, createFrame, curve, describeConditions, guard, kpis, returns, search, transform, windows } from '../series/finder.mjs';
+import { adoptSpec, candidateSpecs } from '../series/adopt-spec.mjs';
 import { stamp } from '../series/point-in-time.mjs';
 import { createSeriesResearch } from '../series/series-research.mjs';
 
@@ -16,11 +17,11 @@ const DAY = 86400, START = Date.UTC(2023, 0, 2) / 1000, BAR = { rule: 'period_en
 const noise = i => ((i * 7919 + 13) % 101) / 101 - 0.5;                       // deterministic, in [-0.5, 0.5)
 const bars = closes => stamp(closes.map((close, i) => ({ time: START + i * DAY, close })), { publication: BAR, observation: 'bar' });
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} is not ${b}`);
-// A signal series and a traded series that rises 1.2% over the interval two bars after the signal's 20-bar z-score
-// was above 1 (one bar to act, one bar held), and drifts down on noise otherwise.
-function planted(n = 700) {
+// A signal series and a traded series that rises by `edge` over the interval two bars after the signal's 20-bar
+// z-score was above 1 (one bar to act, one bar held), and otherwise moves on noise with a drift.
+function planted(n = 700, { edge = 0.012, size = 0.004, drift = -0.001 } = {}) {
   const signal = Array.from({ length: n }, (_, i) => 50 + 8 * Math.sin(i / 9) + 6 * noise(i * 3)), z = transform(signal, 'zscore', { window: 20, level: true }), closes = [100];
-  for (let j = 0; j < n - 1; j += 1) closes.push(closes[j] * (1 + (j >= 1 && z[j - 1] > 1 ? 0.012 : 0.004 * noise(j * 5) - 0.001)));
+  for (let j = 0; j < n - 1; j += 1) closes.push(closes[j] * (1 + (j >= 1 && z[j - 1] > 1 ? edge : size * noise(j * 5) + drift)));
   return { signal, z, closes };
 }
 
@@ -111,40 +112,65 @@ test('the measures of a window are the ones a hand calculation gives', () => {
   assert.equal(curve(bars(Array.from({ length: 2000 }, (_, i) => 100 + i)), new Array(1999).fill(0), Array.from({ length: 1999 }, (_, i) => i)).length, 400, 'a long curve is thinned, first and last kept');
 });
 
-test('the test window is the last share of bars or a date range; training can start late and skip ranges', () => {
+test('three windows: training, validation and a final one set by share or by date; training can start late and skip ranges', () => {
   const rows = bars(Array.from({ length: 501 }, (_, i) => 100 + i)), day = i => new Date((START + i * DAY) * 1000).toISOString().slice(0, 10);
   const plain = windows(rows);
-  assert.deepEqual([plain.train.length, plain.test.length, plain.train.at(-1), plain.test[0]], [400, 100, 399, 400]);
-  assert.match(plain.described.rule, /last 20% of bars/);
+  assert.deepEqual([plain.train.length, plain.validation.length, plain.test.length], [300, 100, 100]);
+  assert.deepEqual([plain.train.at(-1), plain.validation[0], plain.validation.at(-1), plain.test[0]], [299, 300, 399, 400], 'in order, with no bar in two windows');
+  assert.match(plain.described.rule, /thresholds come from training, rules are ranked on validation, and the final window \(the last 20% of bars\) is only reported/);
+  assert.deepEqual([plain.described.validation_from, plain.described.validation_bars], [day(300), 100]);
+  assert.deepEqual(windows(rows, { holdout_pct: 10, validation_pct: 30 }).validation.length, 150);
   const dated = windows(rows, { test_from: day(300), test_to: day(349), train_from: day(100), exclude: [{ from: day(150), to: day(159) }] });
-  assert.deepEqual([dated.test[0], dated.test.at(-1), dated.train[0], dated.train.length], [300, 349, 100, 190], 'bars after the test window never train');
+  assert.deepEqual([dated.test[0], dated.test.at(-1), dated.validation[0], dated.validation.at(-1), dated.train[0], dated.train.length], [300, 349, 200, 299, 100, 90], 'bars after the final window are in no window');
   assert.ok(!dated.train.some(i => i >= 150 && i <= 159));
   assert.deepEqual(dated.described.excluded, [{ from: day(150), to: day(159) }]);
   assert.throws(() => windows(rows, { holdout_pct: 80 }), /holdout_pct/);
+  assert.throws(() => windows(rows, { validation_pct: 60 }), /validation_pct/);
   assert.throws(() => windows(rows, { test_from: 'soon' }), /not a date/);
-  assert.throws(() => windows(rows, { test_from: day(495) }), /needs at least 40 and 10/);
-  assert.throws(() => windows(bars([1, 2, 3])), /at least 61/);
+  assert.throws(() => windows(rows, { test_from: day(495) }), /needs at least 40, 20 and 20/);
+  assert.throws(() => windows(bars(Array.from({ length: 60 }, (_, i) => i + 1))), /at least 101/);
 });
 
-test('the search finds a planted rule, counts every rule it judged, and never looks at the test window', () => {
+test('the search fits on training, ranks on validation, counts every rule, and never reads the final window', () => {
   const { signal, closes } = planted(), traded = bars(closes), other = stamp(signal.map((close, i) => ({ time: START + i * DAY, close })), { publication: BAR, observation: 'point' });
-  const frame = () => createFrame({ name: null, rows: traded }, [{ name: 'SIG', rows: other, level: true }]), costs = checkCosts({}), split = windows(traded);
+  const frame = rows => createFrame({ name: null, rows }, [{ name: 'SIG', rows: other, level: true }]), costs = checkCosts({}), split = windows(traded);
   const options = { series: [null, 'SIG'], transforms: ['zscore', 'percentile'], window: 20, costs, split };
-  const found = search(frame(), options), top = found.candidates[0];
+  const found = search(frame(traded), options), top = found.candidates[0];
   assert.equal(found.trials, found.singles + found.pairs);
   assert.equal(found.singles, 2 * 2 * 6, 'two series, two transforms, six thresholds each');
-  assert.ok(found.pairs > 0 && found.eligible <= found.trials);
+  assert.ok(found.pairs > 0 && found.eligible <= found.trials && found.families <= found.eligible);
+  assert.ok(Number.isFinite(found.trial_sharpe_variance) && found.trial_sharpe_variance > 0, 'how much the rules\' Sharpes varied is kept for the deflated Sharpe');
   assert.equal(top.conditions[0].series, 'SIG');
-  assert.ok(top.train.sharpe > 3 && top.test.sharpe > 3, `the planted rule holds on the window the search never saw (train ${top.train.sharpe}, test ${top.test.sharpe})`);
+  assert.ok(top.train.sharpe > 3 && top.validation.sharpe > 3 && top.test.sharpe > 3, `the planted rule holds in all three windows (train ${top.train.sharpe}, validation ${top.validation.sharpe}, final ${top.test.sharpe})`);
   assert.ok(top.test.sharpe > buyAndHold(traded, found.used.test).sharpe);
-  assert.equal(JSON.stringify(search(frame(), options)), JSON.stringify(found), 'the same rows give the same bytes');
-  // Scramble every close in the test window: the rules chosen and their training numbers must not move.
-  const cut = split.test[0], scrambled = bars(closes.map((c, i) => (i > cut ? c * (1 + 0.3 * noise(i)) : c)));
-  const again = search(createFrame({ name: null, rows: scrambled }, [{ name: 'SIG', rows: other, level: true }]), { ...options, series: ['SIG'], split: windows(scrambled) }), before = search(frame(), { ...options, series: ['SIG'] });
-  assert.deepEqual(again.candidates.map(c => [c.conditions, c.train]), before.candidates.map(c => [c.conditions, c.train]), 'test-window prices change neither the rules nor their training numbers');
-  assert.notDeepEqual(again.candidates.map(c => c.test), before.candidates.map(c => c.test));
-  assert.equal(search(frame(), { ...options, objective: 'total_return' }).candidates[0].conditions[0].series, 'SIG');
-  assert.throws(() => search(frame(), { ...options, objective: 'lift' }), /objective must be one of/);
+  assert.ok(found.candidates.every((c, i) => !i || c.validation.sharpe <= found.candidates[i - 1].validation.sharpe), 'ranked on the validation window');
+  const strip = f => JSON.stringify({ ...f, candidates: f.candidates.map(({ run: _run, ...c }) => c) });
+  assert.equal(strip(search(frame(traded), options)), strip(found), 'the same rows give the same bytes');
+  // Scramble every close in the final window: no rule, rank, family, training or validation number may move.
+  const cut = split.test[0], scrambled = bars(closes.map((c, i) => (i > cut ? c * (1 + 0.3 * noise(i)) : c))), again = search(frame(scrambled), { ...options, split: windows(scrambled) });
+  const chosen = f => f.candidates.map(c => [c.conditions, c.train, c.validation, c.family]);
+  assert.deepEqual(chosen(again), chosen(found), 'final-window prices change nothing that chooses a rule');
+  assert.deepEqual([again.trials, again.families, again.trial_sharpe_variance], [found.trials, found.families, found.trial_sharpe_variance]);
+  assert.notDeepEqual(again.candidates.map(c => c.test), found.candidates.map(c => c.test));
+  assert.equal(search(frame(traded), { ...options, objective: 'total_return' }).candidates[0].conditions[0].series, 'SIG');
+  assert.throws(() => search(frame(traded), { ...options, objective: 'lift' }), /objective must be one of/);
+});
+
+test('families: rules that nearly repeat a better one are folded into it, and the guardrail numbers come with each shown rule', () => {
+  // Most rules have no edge here (noise with no drift), so the rules' Sharpes vary as they would by luck.
+  const { signal, closes } = planted(700, { edge: 0.02, size: 0.012, drift: 0 }), traded = bars(closes), other = stamp(signal.map((close, i) => ({ time: START + i * DAY, close })), { publication: BAR, observation: 'point' });
+  const frame = createFrame({ name: null, rows: traded }, [{ name: 'SIG', rows: other, level: true }]), found = search(frame, { series: [null, 'SIG'], transforms: ['zscore', 'percentile'], window: 20, costs: checkCosts({}), split: windows(traded), top: 10 });
+  assert.ok(found.families < found.eligible, `${found.eligible} ranked rules fold into ${found.families} families`);
+  const top = found.candidates[0], folded = found.candidates.find(c => c.family.members > 1);
+  assert.equal(top.conditions[0].series, 'SIG');
+  assert.ok(folded && folded.family.also.length >= 1 && folded.family.also.length <= 3, 'a family lists up to three of the rules folded into it');
+  assert.ok(found.candidates.every(c => c.family.members >= 1));
+  const numbers = guard(top.run, found.used, { trials: found.trials, variance: found.trial_sharpe_variance, seed: 7 });
+  assert.deepEqual(Object.keys(numbers), ['deflated_sharpe', 'sharpe_ci95', 'random_entry_percentile', 'clears_checks']);
+  assert.ok(numbers.deflated_sharpe > 0.99 && numbers.sharpe_ci95[0] > 0 && numbers.random_entry_percentile > 0.99 && numbers.clears_checks === true, `a real effect clears every check: ${JSON.stringify(numbers)}`);
+  assert.deepEqual(guard(top.run, found.used, { trials: found.trials, variance: found.trial_sharpe_variance, seed: 7 }), numbers, 'the same seed gives the same numbers');
+  assert.ok(guard(top.run, found.used, { trials: 1e6, variance: found.trial_sharpe_variance, seed: 7 }).deflated_sharpe <= numbers.deflated_sharpe, 'more rules tried never raise the deflated Sharpe');
+  assert.deepEqual(CHECKS, { deflated_sharpe_at_least: 0.95, random_entry_percentile_at_least: 0.95, sharpe_interval_low_above: 0 });
 });
 
 test('cleaning is explicit: drop judges only bars where every searched series has a value, keep uses them all', () => {
@@ -153,7 +179,7 @@ test('cleaning is explicit: drop judges only bars where every searched series ha
   const dropped = search(frame(), options), kept = search(frame(), { ...options, cleaning: 'keep' });
   assert.equal(dropped.cleaning, 'drop');
   assert.ok(dropped.dropped_bars >= 319, `${dropped.dropped_bars} bars before the other series had a full window were left out`);
-  assert.equal(dropped.used.train.length + dropped.used.test.length + dropped.dropped_bars, 699);
+  assert.equal(dropped.used.train.length + dropped.used.validation.length + dropped.used.test.length + dropped.dropped_bars, 699);
   assert.equal(kept.dropped_bars, 0);
   assert.equal(kept.used.train.length, options.split.train.length);
   assert.throws(() => search(frame(), { ...options, cleaning: 'guess' }), /cleaning must be drop or keep/);
@@ -182,25 +208,38 @@ test('the tools: a search returns typed candidates, a backtest returns the curve
   assert.deepEqual([found.kind, found.label, found.objective, found.code_version], ['series_rule_search', 'candidates', 'sharpe', FINDER_VERSION]);
   assert.equal(found.trials, found.searched.singles + found.searched.pairs);
   assert.deepEqual(found.costs, { fee_bps: 10, slippage_bps: 5, funding_bps_per_day: 0, borrow_bps_per_year: 0, side: 'long' });
-  assert.equal(found.windows.train_bars + found.windows.test_bars, 699);
+  assert.equal(found.windows.train_bars + found.windows.validation_bars + found.windows.test_bars, 699);
+  assert.ok(found.families >= found.rules.length && found.guardrails.checks.deflated_sharpe_at_least === 0.95);
   assert.ok(found.rules.length >= 1 && found.rules.length <= 5);
   const best = found.rules[0];
   assert.match(best.id, /^cand_[0-9a-f]{16}$/);
-  for (const part of [best.train, best.holdout]) assert.deepEqual(Object.keys(part), ['bars', 'total_return_pct', 'return_per_year_pct', 'sharpe', 'max_drawdown_pct', 'trades', 'hit_rate', 'average_hold_bars', 'pct_time_active']);
+  for (const part of [best.train, best.validation, best.holdout]) assert.deepEqual(Object.keys(part), ['bars', 'total_return_pct', 'return_per_year_pct', 'sharpe', 'max_drawdown_pct', 'trades', 'hit_rate', 'average_hold_bars', 'pct_time_active']);
+  assert.equal(best.out_of_sample, 'holdout');
+  assert.match(best.family.id, /^fam_[0-9a-f]{8}$/);
+  assert.ok(best.family.members >= 1 && best.family.also.every(x => typeof x === 'string'));
+  assert.ok(best.deflated_sharpe >= 0 && best.deflated_sharpe <= 1 && best.sharpe_ci95.length === 2 && best.sharpe_ci95[0] <= best.sharpe_ci95[1] && best.random_entry_percentile >= 0 && best.random_entry_percentile <= 1);
+  assert.equal(typeof best.clears_checks, 'boolean');
+  assert.ok(!('run' in best), 'the working arrays stay out of the result');
   assert.equal(typeof best.firing_today, 'boolean');
   assert.ok(Number.isFinite(found.buy_hold.holdout.sharpe));
   assert.deepEqual(found.signals, [{ name: 'SIG', series_id: 'rate:fixture:SIG:1d', units: 'USD', as_of: 1, rows: 700, content_hash: data('rate:fixture:SIG:1d').content_hash, revision: 'revised', point_in_time: 'no' }]);
-  assert.match(found.note, /Candidates, not strategies: \d+ rules were tried/);
+  assert.match(found.note, /Candidates, not strategies\. \d+ rules were tried; thresholds came from training, rules were ranked on validation, and only the holdout columns are out-of-sample/);
+  assert.match(found.note, /becomes a strategy only through a frozen spec the owner adopts; no tool can adopt one/);
   assert.match(found.note, /Not point-in-time: rate:fixture:SIG:1d/);
-  assert.ok(JSON.stringify(found).length < 9000, `a search result stays small (${JSON.stringify(found).length} bytes)`);
+  assert.ok(JSON.stringify(found).length < 14000, `a search result stays small (${JSON.stringify(found).length} bytes)`);
   assert.equal(JSON.stringify(await tool('series_rule_search')(args)), JSON.stringify(found), 'two runs are byte-identical');
 
   const back = await tool('series_backtest')({ asset: 'BTC', rule: best.rule });
   assert.deepEqual([back.kind, back.label, back.position, back.id], ['series_backtest', 'candidate', 'while_true', best.id], 'the backtest of a searched rule carries the same candidate id');
-  const own = (await tool('series_rule_search')({ ...args, transforms: ['rsi'] })).rules.find(r => r.rule.every(c => c.series === null));
+  const own = (await tool('series_rule_search')({ ...args, transforms: ['rsi', 'sma_diff'], top: 10 })).rules.find(r => r.rule.every(c => c.series === null));
+  assert.ok(own, 'among ten families searched beside the signal, one is a rule on the traded series alone');
   assert.equal((await tool('series_backtest')({ asset: 'BTC', rule: own.rule })).id, own.id, 'a rule on the traded series alone has the same id whatever else was searched beside it');
   assert.ok(!('observed_at' in JSON.parse(JSON.stringify(found))) && !('observed_at' in JSON.parse(JSON.stringify(back))), 'a candidate result carries no clock');
-  assert.deepEqual(back.kpis.holdout, best.holdout);
+  assert.deepEqual([back.kpis.holdout, back.kpis.validation, back.out_of_sample], [best.holdout, best.validation, 'holdout']);
+  assert.deepEqual([back.trials, back.sharpe_ci95, back.random_entry_percentile], [1, best.sharpe_ci95, best.random_entry_percentile], 'the interval and the random-entry percentile are the search\'s own, seeded by the candidate id');
+  const counted = await tool('series_backtest')({ asset: 'BTC', rule: best.rule, trials: found.trials });
+  assert.ok(counted.trials === found.trials && counted.deflated_sharpe <= back.deflated_sharpe, 'passing the search\'s trial count deflates the backtest too');
+  assert.match(back.note, /Deflated for one rule: if this rule came out of a search, pass that search's trials/);
   assert.ok(back.curve.length <= 400 && back.curve.every(p => Number.isFinite(p.equity) && Number.isFinite(p.buy_hold)));
   near(back.curve.at(-1).equity, 1 + back.total_return_pct / 100, 1e-4);
   assert.equal(back.firing_today, best.firing_today);
@@ -220,4 +259,44 @@ test('the tools: a search returns typed candidates, a backtest returns the curve
   const stored = await tool('series_rule_search')({ asset: 'BTC', signals: ['rate:fixture:SIG:1d'], transforms: ['zscore'], window: 20 }).catch(e => e);
   assert.ok(asked.some(a => a.series_id === 'rate:fixture:SIG:1d'), 'a stored series id is loaded by id');
   assert.ok(stored);
+});
+
+test('a candidate becomes a strategy only through a frozen spec the owner adopts, and no tool can adopt', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'finder-spec-')), db = new DatabaseSync(join(home, 'h.sqlite'));
+  t.after(() => { db.close(); rmSync(home, { recursive: true, force: true }); });
+  const { signal, closes } = planted(900), other = stamp(signal.map((close, i) => ({ time: START + i * DAY, close })), { publication: BAR, observation: 'point' });
+  let seen = 700, clock = (START + 700 * DAY) * 1000;
+  const data = id => ({ series_id: id, source: 'fixture', units: 'USD', as_of: 1, rows: seen, content_hash: 'c'.repeat(64), publication: BAR, revision: { behavior: 'final' }, point_in_time: { status: 'yes', note: '' } });
+  const load = async a => (a.asset === 'SIG' ? { series_id: 'rate:fixture:SIG:1d', kind: 'rate', symbol: 'SIG', interval: '1d', source: 'fixture', rows: other.slice(0, seen), data: data('rate:fixture:SIG:1d') } : { series_id: 'crypto:fixture:BTC-USD:1d', kind: 'crypto', symbol: 'BTC-USD', interval: '1d', source: 'fixture', rows: bars(closes.slice(0, seen)), data: data('crypto:fixture:BTC-USD:1d') });
+  const research = createSeriesResearch({ load, db, now: () => clock }), tool = name => research.tools().find(x => x.name === name).handler;
+  const rule = [{ series: 'SIG', transform: 'zscore', window: 20, op: '>', value: 1 }];
+  const frozen = await tool('freeze_hypothesis')({ statement: 'BTC rises after the signal z-score is above one', asset: 'BTC', rule, trials: 77 });
+  assert.deepEqual([frozen.kind, frozen.spec, frozen.status, frozen.adopted], ['hypothesis', 'candidate', 'frozen candidate', false]);
+  assert.match(frozen.candidate_id, /^cand_[0-9a-f]{16}$/);
+  assert.deepEqual(Object.keys(frozen.in_sample), ['train', 'validation', 'holdout', 'deflated_sharpe', 'sharpe_ci95', 'random_entry_percentile', 'clears_checks', 'trials']);
+  assert.equal(frozen.in_sample.trials, 77);
+  assert.match(frozen.note, /still a candidate.*no tool can adopt one.*adopt-spec\.mjs/s);
+  assert.equal((await tool('grade_hypothesis')({ id: frozen.id })).status, 'pending', 'nothing after the freeze yet');
+  seen = 900; clock = (START + 900 * DAY) * 1000;
+  const graded = await tool('grade_hypothesis')({ id: frozen.id });
+  assert.deepEqual([graded.kind, graded.spec, graded.status, graded.adopted, graded.out_of_sample.bars], ['hypothesis_grade', 'candidate', 'graded', false, 200], 'only the 200 bars after the freeze are graded');
+  assert.ok(graded.out_of_sample.trades >= 3 && Number.isFinite(graded.out_of_sample.sharpe) && Number.isFinite(graded.buy_hold.sharpe));
+  assert.deepEqual(graded.in_sample, frozen.in_sample, 'the numbers seen at the freeze do not change');
+  assert.match(graded.note, /Still a candidate/);
+  // No tool adopts: none is named for it and none writes the field.
+  assert.ok(!research.tools().some(x => /adopt/i.test(x.name)), 'no tool is named for adoption');
+  for (const x of research.tools().filter(x => ['list_hypotheses', 'grade_hypothesis', 'freeze_hypothesis'].includes(x.name))) await x.handler(x.name === 'freeze_hypothesis' ? { statement: 'another frozen candidate spec', asset: 'BTC', rule } : { id: frozen.id });
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM hypotheses WHERE adopted_at IS NOT NULL').get().n, 0, 'after every tool has run, nothing is adopted');
+  assert.deepEqual((await tool('list_hypotheses')({})).hypotheses.map(h => h.status), ['frozen candidate', 'frozen candidate']);
+  // The owner's command.
+  assert.equal(candidateSpecs(db).length, 2);
+  const adopted = adoptSpec(db, frozen.id, () => clock);
+  assert.equal(adopted.adopted_at, new Date(clock).toISOString());
+  assert.throws(() => adoptSpec(db, frozen.id), /already adopted/);
+  assert.throws(() => adoptSpec(db, 'missing'), /No frozen spec/);
+  const plain = await tool('freeze_hypothesis')({ statement: 'An older hit-rate hypothesis', asset: 'BTC', rule: [{ feature: 'rsi_14', op: '<=', value: 30 }] });
+  assert.throws(() => adoptSpec(db, plain.id), /hit-rate hypothesis, not a candidate spec/);
+  const listed = (await tool('list_hypotheses')({})).hypotheses.find(h => h.id === frozen.id);
+  assert.deepEqual([listed.status, listed.spec, listed.candidate_id], ['adopted strategy', 'candidate', frozen.candidate_id]);
+  assert.match((await tool('grade_hypothesis')({ id: frozen.id })).note, /Adopted by the owner/);
 });

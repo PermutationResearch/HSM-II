@@ -2,8 +2,10 @@
 // series compared with a threshold, searched on a training window and reported on a window the search never saw.
 // Everything here is arithmetic on rows the series desk already stamped; nothing reads a source or a clock.
 //
-// What a result is: a CANDIDATE. It was picked as the best of `trials` rules on the training window, so its training
-// numbers flatter it; the held-out numbers are the ones to read, and even those are one draw.
+// What a result is: a CANDIDATE. Thresholds come from a training window, rules are ranked on a validation window, and
+// a final window that nothing here chooses from is reported as out-of-sample. A candidate was still the best of
+// `trials` rules, so guardrails.mjs says how much of its Sharpe luck alone would explain. A candidate becomes a
+// strategy only through a frozen spec the owner adopts (series-research.mjs); nothing here can do that.
 //
 // Timing. A condition is judged at the end of each bar of the traded series from the latest value of its series that
 // was public by then (alignAsOf on available_at, never a join by date). The position it asks for is taken one bar
@@ -12,9 +14,10 @@
 import { createHash } from 'node:crypto';
 import { round } from '../core/lifecycle.mjs';
 import { alignAsOf } from './point-in-time.mjs';
+import { bootstrapSharpe, deflatedSharpe, families, moments, randomEntry, seeded } from './guardrails.mjs';
 
 /** Changes when the arithmetic changes, so an old candidate id cannot be mistaken for a new result. */
-export const FINDER_VERSION = 'finder-1';
+export const FINDER_VERSION = 'finder-2';
 export const TRANSFORMS = Object.freeze({
   zscore: 'value minus its mean over the window, in standard deviations of the window',
   rsi: 'RSI over the window: gains over gains plus losses of the bar-to-bar changes, 0 to 100',
@@ -107,26 +110,32 @@ const iso = t => new Date(t * 1000).toISOString().slice(0, 10);
 const dateOf = value => { if (value === undefined || value === null) return null; const t = typeof value === 'number' ? value : Date.parse(`${value}T00:00:00Z`) / 1000; if (!Number.isFinite(t)) throw new Error(`"${value}" is not a date; write YYYY-MM-DD`); return t; };
 
 /**
- * Which intervals (bar i to bar i+1) train the search and which test it. By default the test window is the last
- * `holdout_pct` percent of intervals; `test_from` and `test_to` set it by date instead. Training is everything
- * before the test window, from `train_from` on, without the `exclude` ranges.
+ * Three windows of intervals (bar i to bar i+1). The final window is the last `holdout_pct` percent, or
+ * `test_from`..`test_to` by date: nothing that chooses a rule ever reads it. The validation window is the
+ * `validation_pct` percent of bars just before it: rules are ranked there. Training is everything earlier, from
+ * `train_from` on, without the `exclude` ranges: thresholds come from it.
  */
-export function windows(bars, { holdout_pct = 20, test_from, test_to, train_from, exclude = [] } = {}) {
+export function windows(bars, { holdout_pct = 20, validation_pct = 20, test_from, test_to, train_from, exclude = [] } = {}) {
   const n = bars.length - 1;
-  if (n < 60) throw new Error(`only ${bars.length} bars; a search needs at least 61`);
+  if (n < 100) throw new Error(`only ${bars.length} bars; a search needs at least 101`);
   if (!(holdout_pct >= 5 && holdout_pct <= 50)) throw new Error('holdout_pct must be from 5 to 50');
+  if (!(validation_pct >= 5 && validation_pct <= 40)) throw new Error('validation_pct must be from 5 to 40');
   const from = dateOf(test_from), to = dateOf(test_to), start = dateOf(train_from), holes = (exclude || []).map(r => [dateOf(r.from), dateOf(r.to)]);
   if (holes.some(([a, b]) => a === null || b === null || b < a)) throw new Error('each exclude range needs from and to dates, in order');
-  const testStart = from ?? bars[Math.floor(n * (1 - holdout_pct / 100))].time, testEnd = to ?? Infinity, train = [], test = [];
+  const testStart = from ?? bars[Math.floor(n * (1 - holdout_pct / 100))].time, testEnd = to ?? Infinity, train = [], validation = [], test = [];
   if (testEnd < testStart) throw new Error('test_to is before test_from');
+  let firstTest = 0; while (firstTest < n && bars[firstTest].time < testStart) firstTest += 1;
+  const validationStart = bars[Math.max(0, firstTest - Math.floor(n * validation_pct / 100))].time;
   for (let i = 0; i < n; i += 1) {
     const t = bars[i].time;
     if (t >= testStart && t <= testEnd) test.push(i);
-    else if (t < testStart && (start === null || t >= start) && !holes.some(([a, b]) => t >= a && t <= b + DAY - 1)) train.push(i);
+    else if (t >= validationStart && t < testStart) validation.push(i);
+    else if (t < validationStart && (start === null || t >= start) && !holes.some(([a, b]) => t >= a && t <= b + DAY - 1)) train.push(i);
   }
-  if (train.length < 40 || test.length < 10) throw new Error(`the split leaves ${train.length} training and ${test.length} test bars; it needs at least 40 and 10`);
-  return { train, test, described: { train_from: iso(bars[train[0]].time), train_to: iso(bars[train.at(-1)].time), train_bars: train.length, test_from: iso(bars[test[0]].time), test_to: iso(bars[test.at(-1)].time), test_bars: test.length,
-    excluded: holes.map(([a, b]) => ({ from: iso(a), to: iso(b) })), rule: from === null ? `the last ${holdout_pct}% of bars are the test window` : 'the test window was set by date' } };
+  if (train.length < 40 || validation.length < 20 || test.length < 20) throw new Error(`the split leaves ${train.length} training, ${validation.length} validation and ${test.length} final bars; it needs at least 40, 20 and 20`);
+  const span = (name, set) => ({ [`${name}_from`]: iso(bars[set[0]].time), [`${name}_to`]: iso(bars[set.at(-1)].time), [`${name}_bars`]: set.length });
+  return { train, validation, test, described: { ...span('train', train), ...span('validation', validation), ...span('test', test), excluded: holes.map(([a, b]) => ({ from: iso(a), to: iso(b) })),
+    rule: `thresholds come from training, rules are ranked on validation, and the final window (${from === null ? `the last ${holdout_pct}% of bars` : 'set by date'}) is only reported` } };
 }
 
 export function checkCosts({ fee_bps = 10, slippage_bps = 5, funding_bps_per_day = 0, borrow_bps_per_year = 0, side = 'long' } = {}) {
@@ -138,17 +147,20 @@ export function checkCosts({ fee_bps = 10, slippage_bps = 5, funding_bps_per_day
 /**
  * Net return of each interval for a signal. The position over interval j (close j to close j+1) is the signal at
  * the end of bar j-1. Each change of position pays fee plus slippage; a held position pays funding per day (a
- * positive number is a cost to a long and a credit to a short) and, when short, borrow per year.
+ * positive number is a cost to a long and a credit to a short) and, when short, borrow per year. Also returned:
+ * `moves`, the traded series' own return of each interval signed for the side, and `carry`, what holding it costs.
  */
 export function returns(bars, signal, costs) {
-  const n = bars.length - 1, r = new Array(n).fill(0), pos = new Array(n).fill(0), sign = costs.side === 'short' ? -1 : 1, perChange = (costs.fee_bps + costs.slippage_bps) / 1e4;
+  const n = bars.length - 1, r = new Array(n).fill(0), pos = new Array(n).fill(0), moves = new Array(n).fill(0), carry = new Array(n).fill(0), sign = costs.side === 'short' ? -1 : 1, perChange = (costs.fee_bps + costs.slippage_bps) / 1e4;
   for (let j = 0; j < n; j += 1) {
     pos[j] = j >= 1 && signal[j - 1] === true ? 1 : 0;
-    const days = (bars[j + 1].time - bars[j].time) / DAY, move = bars[j].close ? bars[j + 1].close / bars[j].close - 1 : 0;
-    if (pos[j]) r[j] = sign * move - sign * costs.funding_bps_per_day / 1e4 * days - (sign < 0 ? costs.borrow_bps_per_year / 1e4 * days / 365.25 : 0);
+    const days = (bars[j + 1].time - bars[j].time) / DAY;
+    moves[j] = bars[j].close ? sign * (bars[j + 1].close / bars[j].close - 1) : 0;
+    carry[j] = sign * costs.funding_bps_per_day / 1e4 * days + (sign < 0 ? costs.borrow_bps_per_year / 1e4 * days / 365.25 : 0);
+    if (pos[j]) r[j] = moves[j] - carry[j];
     if (pos[j] !== (j ? pos[j - 1] : 0)) r[j] -= perChange;
   }
-  return { r, pos };
+  return { r, pos, moves, carry, perChange };
 }
 
 /** The measures of one set of intervals (indexes into r and pos, in order). A trade is counted where it starts. */
@@ -179,15 +191,32 @@ export function candidateId({ conditions, traded, costs, hashes }) {
   return `cand_${createHash('sha256').update(body).digest('hex').slice(0, 16)}`;
 }
 
-/** One rule judged on the training and test windows, with whether it fires on the latest bar. */
+/** What a candidate has to show to clear the checks. Clearing them does not make it a strategy. */
+export const CHECKS = Object.freeze({ deflated_sharpe_at_least: 0.95, random_entry_percentile_at_least: 0.95, sharpe_interval_low_above: 0 });
+/**
+ * The guardrail numbers of one rule. The deflated Sharpe uses every bar the search saw (training and validation), the
+ * number of rules tried and how much their Sharpes varied over those bars. The interval and the random-entry
+ * percentile use the final window. `seed` fixes the random draws, so the same candidate always gets the same numbers.
+ */
+export function guard({ bars, r, pos, moves, carry, perChange }, used, { trials = 1, variance = null, seed = 1 } = {}) {
+  const pick = (xs, set) => set.map(j => xs[j]), deflated = deflatedSharpe(pick(r, [...used.train, ...used.validation]), { trials, variance }), final = pick(r, used.test), m = moments(final);
+  const years = used.test.reduce((a, j) => a + bars[j + 1].time - bars[j].time, 0) / YEAR, interval = m && years > 0 ? bootstrapSharpe(final, { perYear: final.length / years, random: seeded(seed) }) : null;
+  const chance = m ? randomEntry(pick(pos, used.test), pick(moves, used.test), { sharpe: m.sharpe, perChange, carry: pick(carry, used.test), random: seeded((seed ^ 0x9e3779b9) >>> 0) }) : null;
+  const out = { deflated_sharpe: deflated ? round(deflated.value, 3) : null, sharpe_ci95: interval ? [round(interval.low, 2), round(interval.high, 2)] : null, random_entry_percentile: chance ? round(chance.percentile, 3) : null };
+  return { ...out, clears_checks: out.deflated_sharpe !== null && out.deflated_sharpe >= CHECKS.deflated_sharpe_at_least && out.sharpe_ci95 !== null && out.sharpe_ci95[0] > CHECKS.sharpe_interval_low_above && out.random_entry_percentile !== null && out.random_entry_percentile >= CHECKS.random_entry_percentile_at_least };
+}
+
+/** One rule judged on the three windows, with whether it fires on the latest bar. */
 export function judge(frame, conditions, costs, split) {
-  const signal = frame.signal(conditions), { r, pos } = returns(frame.bars, signal, costs);
-  return { signal, r, pos, train: kpis(frame.bars, r, pos, split.train), test: kpis(frame.bars, r, pos, split.test), firing_today: signal.at(-1) === true };
+  const signal = frame.signal(conditions), run = returns(frame.bars, signal, costs);
+  return { signal, ...run, bars: frame.bars, train: kpis(frame.bars, run.r, run.pos, split.train), validation: kpis(frame.bars, run.r, run.pos, split.validation), test: kpis(frame.bars, run.r, run.pos, split.test), firing_today: signal.at(-1) === true };
 }
 
 /**
- * Search one- and two-condition rules. Thresholds are quantiles of the training window only. Every rule judged is
- * counted in `trials`; rules are ranked on the training objective and reported with their test numbers.
+ * Search one- and two-condition rules. Thresholds are quantiles of the training window. A rule must trade at least
+ * `min_trades` times in training and make money there; rules are then ranked on the validation window. The final window is not read
+ * here except to report the rules that are shown. Every rule judged is counted in `trials`. Rules that nearly
+ * repeat a better one (families) are folded into it, so `top` families are returned, each by its best member.
  * `cleaning` 'drop' judges every rule on the bars where every searched series has a value; 'keep' uses all bars and
  * treats a missing value as the rule not firing.
  */
@@ -197,24 +226,34 @@ export function search(frame, { series = [null], transforms = Object.keys(TRANSF
   const shells = [];
   for (const s of series) for (const t of transforms) shells.push(checkCondition({ series: s, transform: t, window, op: '>', value: 0 }));
   const columns = shells.map(c => frame.column(c));
-  // Bars where every searched column has a value. Under 'drop' only these train and test the rules.
+  // Bars where every searched column has a value. Under 'drop' only these train, validate and test the rules.
   const complete = frame.bars.map((_, i) => columns.every(col => col[i] !== null)), keepSet = set => (cleaning === 'drop' ? set.filter(j => j >= 1 && complete[j - 1]) : set);
-  const used = { train: keepSet(split.train), test: keepSet(split.test) };
-  if (used.train.length < 40 || used.test.length < 10) throw new Error(`after cleaning, ${used.train.length} training and ${used.test.length} test bars are left; the search needs at least 40 and 10. Use fewer series, a shorter window or cleaning "keep".`);
-  const score = k => (k && k.trades >= min_trades && Number.isFinite(objective === 'sharpe' ? k.sharpe : k.total_return_pct) ? (objective === 'sharpe' ? k.sharpe : k.total_return_pct) : -Infinity);
-  const evaluate = conditions => { const signal = frame.signal(conditions), { r, pos } = returns(frame.bars, signal, costs), train = kpis(frame.bars, r, pos, used.train); return { conditions, signal, r, pos, train, score: score(train) }; };
-  const singles = [];
+  const used = { train: keepSet(split.train), validation: keepSet(split.validation), test: keepSet(split.test) };
+  if (used.train.length < 40 || used.validation.length < 20 || used.test.length < 20) throw new Error(`after cleaning, ${used.train.length} training, ${used.validation.length} validation and ${used.test.length} final bars are left; the search needs at least 40, 20 and 20. Use fewer series, a shorter window or cleaning "keep".`);
+  const value = k => (objective === 'sharpe' ? k?.sharpe : k?.total_return_pct), seen = [...used.train, ...used.validation];
+  const evaluate = conditions => {
+    const signal = frame.signal(conditions), run = returns(frame.bars, signal, costs), train = kpis(frame.bars, run.r, run.pos, used.train), validation = kpis(frame.bars, run.r, run.pos, used.validation), fits = train.trades >= min_trades && value(train) > 0;   // a rule that lost money in training is not a candidate, whatever validation says
+    return { conditions, signal, run, train, validation, fit: fits ? value(train) : -Infinity, score: fits && validation.trades >= 1 && Number.isFinite(value(validation)) ? value(validation) : -Infinity, picked: moments(seen.map(j => run.r[j]))?.sharpe ?? null };
+  };
+  const singles = [], spread = new Map();
   shells.forEach((shell, k) => {
     const values = used.train.map(j => columns[k][j - 1]).filter(Number.isFinite).sort((a, b) => a - b);
     if (values.length < 40) return;
+    const m = values.reduce((a, b) => a + b, 0) / values.length; spread.set(columnKey(shell), Math.sqrt(values.reduce((a, x) => a + (x - m) ** 2, 0) / (values.length - 1)));
     for (const q of [0.1, 0.2, 0.3, 0.7, 0.8, 0.9]) singles.push(evaluate([{ ...shell, op: q < 0.5 ? '<=' : '>', value: values[Math.floor(q * (values.length - 1))] }]));
   });
-  const rank = (a, b) => b.score - a.score || describeConditions(a.conditions).localeCompare(describeConditions(b.conditions));
-  const best = singles.filter(s => s.score > -Infinity).sort(rank).slice(0, 12), pairs = [];
+  const text = c => describeConditions(c.conditions), byFit = (a, b) => b.fit - a.fit || text(a).localeCompare(text(b)), byScore = (a, b) => b.score - a.score || text(a).localeCompare(text(b));
+  const best = singles.filter(s => s.fit > -Infinity).sort(byFit).slice(0, 12), pairs = [];
   for (let i = 0; i < best.length; i += 1) for (let j = i + 1; j < best.length; j += 1) if (columnKey(best[i].conditions[0]) !== columnKey(best[j].conditions[0])) pairs.push(evaluate([best[i].conditions[0], best[j].conditions[0]]));
-  const ranked = [...singles, ...pairs].filter(c => c.score > -Infinity).sort(rank).slice(0, Math.min(Math.max(top, 1), 10));
-  return { trials: singles.length + pairs.length, singles: singles.length, pairs: pairs.length, eligible: [...singles, ...pairs].filter(c => c.score > -Infinity).length, min_trades, cleaning, dropped_bars: cleaning === 'drop' ? split.train.length + split.test.length - used.train.length - used.test.length : 0, used,
-    candidates: ranked.map(c => ({ conditions: c.conditions, train: c.train, test: kpis(frame.bars, c.r, c.pos, used.test), firing_today: c.signal.at(-1) === true })) };
+  const all = [...singles, ...pairs], ranked = all.filter(c => c.score > -Infinity).sort(byScore);
+  // How much the per-bar Sharpe varied across every rule tried, over the bars the search saw: the deflated Sharpe needs it.
+  const picked = all.map(c => c.picked).filter(Number.isFinite), pm = picked.length ? picked.reduce((a, b) => a + b, 0) / picked.length : 0, variance = picked.length > 1 ? picked.reduce((a, x) => a + (x - pm) ** 2, 0) / (picked.length - 1) : null;
+  const parts = c => [...c.conditions].sort((a, b) => `${columnKey(a)}${a.op}`.localeCompare(`${columnKey(b)}${b.op}`));
+  const grouped = families(ranked.slice(0, 60).map(c => ({ candidate: c, key: parts(c).map(x => `${columnKey(x)}${x.op}`).join('&'), values: parts(c).map(x => x.value), spreads: parts(c).map(x => spread.get(columnKey(x)) ?? 0), positions: seen.map(j => c.run.pos[j]) })));
+  return { trials: all.length, singles: singles.length, pairs: pairs.length, eligible: ranked.length, families: grouped.length, trial_sharpe_variance: variance, min_trades, cleaning,
+    dropped_bars: cleaning === 'drop' ? split.train.length + split.validation.length + split.test.length - used.train.length - used.validation.length - used.test.length : 0, used,
+    candidates: grouped.slice(0, Math.min(Math.max(top, 1), 10)).map(f => { const c = f.leader.candidate;
+      return { conditions: c.conditions, train: c.train, validation: c.validation, test: kpis(frame.bars, c.run.r, c.run.pos, used.test), firing_today: c.signal.at(-1) === true, run: { bars: frame.bars, ...c.run }, family: { members: f.members.length, also: f.members.slice(1, 4).map(m => m.candidate.conditions) } }; }) };
 }
 
 /** An equity curve against holding, at most `points` rows: equity starts at 1 where the set starts. */

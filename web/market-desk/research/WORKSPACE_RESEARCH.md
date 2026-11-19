@@ -220,15 +220,28 @@ STOXX's conditions of use restrict storing historical index values without a lic
 
 `series_rule_search` searches rules of one or two conditions joined by AND. A condition is a transform of the traded series, or of up to four other series named in `signals`, compared with a threshold: z-score, RSI, volatility, SMA level, SMA difference (7 bars against the window) and percentile, over `window` bars (default 30). `series_backtest` runs one such rule. The code is `web/research/series/finder.mjs`.
 
-- **A result is a candidate, never a strategy.** It was the best of `trials` rules on the training window, so its training numbers flatter it. The card and the result put the held-out numbers beside them, with buy and hold on the same window.
-- **Split.** The test window is the last `holdout_pct` of bars (default 20) or `test_from`/`test_to`. Training is everything before it, from `train_from` on, without the `exclude` ranges. Thresholds are quantiles of the training window only, and ranking uses training numbers only.
+- **A result is a candidate, never a strategy.** It was the best of `trials` rules, so its in-sample numbers flatter it. The card and the result put the out-of-sample numbers beside them, with buy and hold on the same window.
+- **Three windows.** Thresholds are quantiles of the training window, and a rule must trade and make money there. Rules are ranked on the validation window (`validation_pct`, default 20% of bars). The final window is the last `holdout_pct` of bars (default 20) or `test_from`/`test_to`; nothing that chooses a rule reads it, and only its numbers (`holdout`) are out-of-sample. Training can start at `train_from` and skip the `exclude` ranges.
 - **Objective.** Net Sharpe (default) or `total_return`. `objective: "lift"` runs the older hit-rate search unchanged.
 - **Timing.** A condition is judged at the end of each traded bar from the latest value of its series that was public by then, joined by availability time and never by date. The position is held while the rule is true and taken one bar after the signal.
 - **Costs.** `fee_bps` (default 10) plus `slippage_bps` (default 5) on every change of position. `funding_bps_per_day` and `borrow_bps_per_year` are charged as given; no funding history is read yet.
 - **Cleaning.** `drop` (default) judges every rule only on bars where every searched series has a value; `keep` uses all bars and treats a missing value as the rule not firing. The result says which and how many bars were dropped.
-- **What comes back.** Per candidate: an id (a hash of the rule, its costs, the data it read and the code version), hit rate, return a year, Sharpe, max drawdown, trades, average hold and time active on train and test, and whether it fires on the latest bar. The search returns no curves; the backtest returns the equity curve beside buy and hold, at most 400 points, drawn by the existing time-series component.
+- **What comes back.** Per candidate: an id (a hash of the rule, its costs, the data it read and the code version), hit rate, return a year, Sharpe, max drawdown, trades, average hold and time active on train, validation and holdout, and whether it fires on the latest bar. The search returns no curves; the backtest returns the equity curve beside buy and hold, at most 400 points, drawn by the existing time-series component.
 
-Checks: `node --test web/research/tests/series-finder.test.mjs`; before against after, `node web/research/eval/finder-check.mjs --off <checkout without the finder>`.
+Guardrails (`web/research/series/guardrails.mjs`), on every candidate shown:
+
+- **Trials.** Every rule judged is counted and shown.
+- **Families.** Rules that nearly repeat a better one are folded into it: positions correlated above 0.9 over the bars the search saw, or the same transforms of the same series with every threshold within a tenth of that column's spread. Each family is shown by its best member, with how many it holds.
+- **Deflated Sharpe.** The chance the true Sharpe is above zero once the luckiest of all the rules tried is expected to look good by chance (Bailey and López de Prado, 2014). It uses the bars the search saw (training and validation), the trial count, and how much the rules' Sharpes varied. The raw trial count is used although many rules are alike, which errs towards doubt.
+- **95% interval.** A circular block bootstrap of the final window's bar returns, 1,000 resamples.
+- **Random entries.** Where the final-window Sharpe ranks among 500 strategies that hold the same blocks of bars at random times with the same costs.
+- **`clears_checks`** is true when the deflated Sharpe is at least 0.95, the interval's low end is above zero and the candidate beats at least 95% of random entries. A candidate that clears them is still a candidate. The random draws are seeded by the candidate id, so the same data gives the same numbers.
+
+Measured on 2026-11-18 over 60 seeded data sets of 1,200 bars (`eval/guardrail-check.mjs`): on pure noise, 8 searches of 60 produced a top rule with a held-out Sharpe above 1 and above buy and hold before the guardrails, and none cleared the checks with them. With a real planted effect, 38 of 60 still cleared.
+
+**From candidate to strategy.** `freeze_hypothesis` with a candidate rule stores a frozen spec: the rule, its costs, windows, trial count and the numbers seen at the freeze. `grade_hypothesis` then judges it only on bars after the freeze. It stays a candidate until the owner adopts it, by hand, with `node web/research/series/adopt-spec.mjs <id> --adopt` (without `--adopt` it shows the spec; with no id it lists them). No tool can adopt, and agents never run that command.
+
+Checks: `node --test web/research/tests/series-finder.test.mjs web/research/tests/series-guardrails.test.mjs`; before against after, `node web/research/eval/finder-check.mjs --off <checkout without the finder>` and `node web/research/eval/guardrail-check.mjs --off <checkout without the guardrails>`.
 
 ## Streamed comparison cards
 

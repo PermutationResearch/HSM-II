@@ -58,14 +58,25 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   `RESEARCH_LIVE_SERIES=1 node --test web/research/tests/series-catalog-live.test.mjs`, and before against after with
   `node web/research/eval/catalog-pit-check.mjs --off <checkout without the change>`.
 - **The finder returns candidates, and reads other series by availability** (owner, 2026-11-18). `series/finder.mjs`
-  searches one- and two-condition AND rules over transforms of any catalog series. Keep these lines: thresholds and
-  ranking come from the training window only; the test window is reported and never searched; a condition on another
+  searches one- and two-condition AND rules over transforms of any catalog series. Keep these lines: thresholds come
+  from the training window and ranking from the validation window; the final window is reported and nothing that
+  chooses a rule, a rank or a family reads it; a condition on another
   series goes through `createFrame` (an as-of join on `available_at`), never a join by date; a position is taken one
   bar after its signal and pays its costs on every change; every result says `candidate`, how many rules were tried,
   and carries no clock, so the same stored data gives the same bytes. A new transform uses values up to its own bar
   only and gets a line in the look-ahead test. Bump `FINDER_VERSION` when the arithmetic changes: it is part of every
   candidate id. Checks: `node --test web/research/tests/series-finder.test.mjs` and
   `node web/research/eval/finder-check.mjs --off <checkout without the finder>`.
+- **Guardrails come with every candidate, and only the owner adopts** (owner, 2026-11-18). `series/guardrails.mjs`
+  gives each shown candidate the trial count, its family of near-duplicates, a deflated Sharpe over the bars the
+  search saw, a bootstrap interval and a random-entry percentile on the final window, and `clears_checks`. Never
+  show a candidate without them, never lower the trial count (count every rule judged, eligible or not), never
+  loosen `CHECKS` to make a result clear, and never tune them against `eval/guardrail-check.mjs`. Random draws are
+  seeded from the candidate id; never use `Math.random` or a clock in this code. A candidate is never called a
+  strategy. `freeze_hypothesis` stores a frozen candidate spec; `series/adopt-spec.mjs --adopt` is the owner's
+  command and agents never run it (use `adoptSpec` on a temporary database in tests only). No tool may write
+  `adopted_at`. Checks: `node --test web/research/tests/series-guardrails.test.mjs web/research/tests/series-finder.test.mjs`
+  and `node web/research/eval/guardrail-check.mjs --off <checkout without the guardrails>`.
 - **New state goes in the research home, never in the repo tree.** Write under `RESEARCH_HOME`
   (`core/research-home.mjs`; it falls back to `MARKET_DESK_HOME`, then `~/.market-desk`), with `0600` files and `0700`
   folders. No captures, caches or databases beside the code.
