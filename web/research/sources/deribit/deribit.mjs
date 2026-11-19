@@ -87,5 +87,19 @@ export function createDeribit({ fetchImpl = fetch, now = () => Date.now(), sleep
     const seen = new Set();
     return rows.filter(r => (seen.has(r[0]) ? false : seen.add(r[0]))).sort((a, b) => a[0] - b[0]).map(([t, open, high, low, close]) => ({ time: Math.floor(t / 1000), open, high, low, close }));
   }
-  return { get, options, trades, dvol };
+  /**
+   * Daily closes of one instrument, live or expired (Deribit keeps an expired future's bars under its name), as
+   * { time: UTC day start in seconds, close }, oldest first, for `from`..`to` in seconds or the last `days` days. The
+   * UTC day still running is left out. An instrument Deribit does not know gives no rows.
+   */
+  async function dailyCloses({ instrument, from, to, days } = {}) {
+    if (!/^[A-Z]{3,5}-(PERPETUAL|\d{1,2}[A-Z]{3}\d{2})$/.test(String(instrument))) throw new Error('instrument must be a perpetual or dated future such as BTC-PERPETUAL or BTC-27DEC24');
+    const clock = Math.floor(now() / 1000);
+    if (Number.isFinite(days)) { to = clock; from = clock - Math.min(Math.max(Math.floor(days), 1), 5000) * 86400; }
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Error('from and to are times in seconds, in order');
+    const got = await get('get_tradingview_chart_data', { instrument_name: instrument, resolution: '1D', start_timestamp: Math.floor(from * 1000), end_timestamp: Math.floor(to * 1000) }).catch(error => { if (/not.?found|invalid|no such|instrument/i.test(error.message)) return null; throw error; });
+    const rows = got?.status === 'ok' ? got.ticks.map((t, i) => ({ time: Math.floor(t / 86_400_000) * 86400, close: got.close[i] })).filter(x => Number.isFinite(x.close) && x.close > 0 && x.time + 86400 <= clock) : [];
+    return { kind: 'daily_closes', source: 'Deribit public chart data', instrument, rows };
+  }
+  return { get, options, trades, dvol, dailyCloses };
 }

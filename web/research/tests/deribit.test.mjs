@@ -34,3 +34,17 @@ test('only BTC and ETH options are listed', () => {
   assert.equal(currencyOf('ethusd'), 'ETH');
   assert.throws(() => currencyOf('SOL'), /BTC or ETH/);
 });
+
+test('daily closes: bars are dated by their UTC day, the running day is left out, and an unknown future gives no rows', async () => {
+  const day = Math.floor(NOW / 86_400_000) * 86400, asked = [];
+  const fetchImpl = async url => { const u = new URL(url); asked.push(Object.fromEntries(u.searchParams));
+    if (u.searchParams.get('instrument_name') === 'BTC-27DEC30') return new Response(JSON.stringify({ error: { message: 'instrument not found' } }), { status: 400 });
+    return reply({ status: 'ok', ticks: [(day - 2 * 86400) * 1000, (day - 86400) * 1000, day * 1000], close: [100, 0, 105] }); };
+  const deribit = createDeribit({ fetchImpl, now: () => NOW, gapMs: 0 });
+  const perp = await deribit.dailyCloses({ instrument: 'BTC-PERPETUAL', days: 30 });
+  assert.deepEqual(perp.rows, [{ time: day - 2 * 86400, close: 100 }], 'a zero close is dropped and so is the day still running');
+  assert.deepEqual([asked[0].resolution, Number(asked[0].end_timestamp) - Number(asked[0].start_timestamp)], ['1D', 30 * 86_400_000]);
+  assert.deepEqual((await deribit.dailyCloses({ instrument: 'BTC-27DEC30', from: day - 86400 * 10, to: day })).rows, []);
+  await assert.rejects(deribit.dailyCloses({ instrument: 'BTC-100000-C', days: 5 }), /perpetual or dated future/);
+  await assert.rejects(deribit.dailyCloses({ instrument: 'BTC-PERPETUAL' }), /from and to are times in seconds/);
+});

@@ -20,10 +20,13 @@ export function createCexFunding({ fetchImpl = fetch, now = () => Date.now() } =
     if (!response.ok) throw new Error(`${venue} returned HTTP ${response.status}`);
     return response.json();
   }
-  /** Realized funding over the last `days`: rows of { time (s), rate (decimal per payment) }, oldest first. */
-  async function funding({ venue, symbol, days = 7 } = {}) {
+  /**
+   * Realized funding over the last `days`: rows of { time (s), rate (decimal per payment) }, oldest first. A read is
+   * held to 90 days unless the caller raises `maxDays` (the series catalog reads years, a page of 1,000 or 200 at a time).
+   */
+  async function funding({ venue, symbol, days = 7, maxDays = 90 } = {}) {
     if (!['bybit', 'binance'].includes(venue)) throw new Error('venue must be bybit or binance');
-    const s = usdtPerp(symbol), span = Math.min(Math.max(Number.isInteger(days) ? days : 7, 1), 90), end = now(), start = end - span * 86_400_000;
+    const s = usdtPerp(symbol), span = Math.min(Math.max(Number.isInteger(days) ? days : 7, 1), Math.min(Math.max(Number.isInteger(maxDays) ? maxDays : 90, 1), 3650)), end = now(), start = end - span * 86_400_000;
     const limit = venue === 'bybit' ? 200 : 1000, payments = new Map();
     let from = start, to = end, pages = 0;
     // Bybit supports bounded endTime pages (up to 200); Binance returns ascending
@@ -65,5 +68,27 @@ export function createCexFunding({ fetchImpl = fetch, now = () => Date.now() } =
       coverage: { requested_from: Math.floor(start / 1000), requested_to: Math.floor(end / 1000), first_payment: rows[0].time, last_payment: rows.at(-1).time, payments: rows.length, pages, history_exhausted: true },
       note: `Realized ${venue} funding per payment${interval === null ? '; payment interval is not established, so annualization is unavailable' : ` (every ${interval} h, inferred from observed timestamps)`}, positive when longs pay shorts. Annualized = mean rate x payments per 365-day year, no compounding. Rates are decimals; *_pct fields are percent. Coverage reports actual payments returned, not proof that every expected payment exists.` };
   }
-  return { funding };
+  /**
+   * Bybit's daily open interest for its Bitcoin perpetual, oldest first: `linear` is the USDT-margined BTCUSDT
+   * contract in BTC, `inverse` the coin-margined BTCUSD contract in USD. Measured 2026-11-19: both go back to
+   * 2020-08; a page holds 200 days and is stepped back with endTime.
+   */
+  async function openInterest({ category = 'linear', days = 365 } = {}) {
+    if (!['linear', 'inverse'].includes(category)) throw new Error('category must be linear or inverse');
+    const symbol = category === 'linear' ? 'BTCUSDT' : 'BTCUSD', end = now(), start = end - Math.min(Math.max(Number.isInteger(days) ? days : 365, 1), 3650) * 86_400_000, seen = new Map();
+    for (let to = end, pages = 0; to > start && pages < 30; pages += 1) {
+      const body = await get(`${BYBIT}/open-interest?category=${category}&symbol=${symbol}&intervalTime=1d&limit=200&endTime=${to}`, 'Bybit');
+      if (body?.retCode !== 0) throw new Error(`Bybit: ${String(body?.retMsg ?? 'error').slice(0, 160)}`);
+      const page = (body.result?.list ?? []).map(x => ({ time: Math.floor(Number(x.timestamp) / 1000), value: num(x.openInterest) })).filter(x => Number.isFinite(x.time) && x.value !== null);
+      if (!page.length) break;
+      for (const x of page) if (x.time * 1000 >= start) seen.set(x.time, x.value);
+      const oldest = Math.min(...page.map(x => x.time)) * 1000;
+      if (oldest >= to) break;
+      to = oldest - 1;
+    }
+    const rows = [...seen].sort((a, b) => a[0] - b[0]).map(([time, value]) => ({ time, close: value }));
+    if (!rows.length) throw new Error(`Bybit returned no open interest for ${symbol}`);
+    return { kind: 'price_series', source: `Bybit public open interest (${category === 'linear' ? 'USDT-margined BTCUSDT' : 'coin-margined BTCUSD'})`, venue: 'bybit', symbol, interval: '1d', unit: category === 'linear' ? 'BTC' : 'USD', observed_at: Math.floor(end / 1000), rows };
+  }
+  return { funding, openInterest };
 }

@@ -46,6 +46,9 @@ import { createBundesbank } from '../sources/bundesbank/bundesbank.mjs';
 import { createStoxx } from '../sources/stoxx/stoxx.mjs';
 import { createBitview } from '../sources/bitview/bitview.mjs';
 import { createThalex } from '../sources/thalex/thalex.mjs';
+import { createDeribit } from '../sources/deribit/deribit.mjs';
+import { createBgeometrics } from '../sources/bgeometrics/bgeometrics.mjs';
+import { createCexFunding } from '../sources/cex-funding/cex-funding.mjs';
 import { createTftcEtfFlows } from '../sources/tftc-etf-flows/tftc-etf-flows.mjs';
 
 // Desk tools that only read. Everything else here writes to the home or starts work, so schedules and run_code
@@ -65,9 +68,10 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
 
   const jobs = createJobRunner({ home, now });
   const evidence = createEvidenceStore({ home, now });
+  const bgeometrics = createBgeometrics(r);   // one instance: it keeps each file for an hour (10 requests an hour, keyless)
   const series = createSeriesDesk({ home, jobs, now, hedgeRead, fredIds: Object.keys(FRED_NAMES),
     readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a),
-      bundesbank: a => bundesbank.series(a), stoxx: a => stoxx.series(a), bitview: (names, days) => bitview.daily(names, days), thalex: a => createThalex(r).skewHistory(a), tftc: a => createTftcEtfFlows(r).flows(a), coinmetrics: a => marketData.coinMetrics(a) } });
+      bundesbank: a => bundesbank.series(a), stoxx: a => stoxx.series(a), bitview: (names, days) => bitview.daily(names, days), thalex: a => createThalex(r).skewHistory(a), funding: a => createCexFunding(r).funding(a), deribit: a => createDeribit(r).dailyCloses(a), bybit: a => createCexFunding(r).openInterest(a), bgeometrics: a => bgeometrics.daily(a), tftc: a => createTftcEtfFlows(r).flows(a), coinmetrics: a => marketData.coinMetrics(a) } });
   const research = createSeriesResearch({ load: a => series.load(a), db: series.db, now });
 
   let own = [];

@@ -79,3 +79,28 @@ test('null or empty source rates are not recorded as zero payments', async () =>
   const r = await f.funding({ venue: 'binance', symbol: 'BTC' });
   assert.deepEqual(r.history, [{ time: t(16) / 1000, rate: 0 }]);
 });
+
+test('a read is held to 90 days unless the caller raises maxDays', async () => {
+  const starts = [], fetchSpy = async url => { starts.push(Number(new URL(url).searchParams.get('startTime'))); return fetchImpl(url); }, f = createCexFunding({ fetchImpl: fetchSpy, now: () => NOW });
+  await f.funding({ venue: 'binance', symbol: 'BTC', days: 400 });
+  await f.funding({ venue: 'binance', symbol: 'BTC', days: 400, maxDays: 3650 });
+  await f.funding({ venue: 'binance', symbol: 'BTC', days: 9000, maxDays: 9000 });
+  assert.deepEqual(starts.map(s => (NOW - s) / 86_400_000), [90, 400, 3650], 'the default cap, a raised cap, and the ceiling on a raised cap');
+});
+
+test('Bybit open interest is paged back by endTime, in BTC for the USDT contract and USD for the coin-margined one', async () => {
+  const day = 86_400_000, start = Date.parse('2026-11-13T00:00:00Z'), asked = [];
+  const page = (from, n) => Array.from({ length: n }, (_, i) => ({ openInterest: String(1000 + (from - i * day) / day % 1000), timestamp: String(from - i * day) }));
+  const spy = async url => { const u = new URL(url); asked.push(Object.fromEntries(u.searchParams)); const to = Number(u.searchParams.get('endTime')), first = Math.floor(to / day) * day, floor = start - 250 * day;
+    return new Response(JSON.stringify({ retCode: 0, result: { list: page(first, 200).filter(x => Number(x.timestamp) >= floor) } })); };
+  const f = createCexFunding({ fetchImpl: spy, now: () => NOW });
+  const linear = await f.openInterest({ category: 'linear', days: 400 });
+  assert.deepEqual([asked[0].category, asked[0].symbol, asked[0].intervalTime, asked[0].limit], ['linear', 'BTCUSDT', '1d', '200']);
+  assert.ok(asked.length >= 2 && Number(asked[1].endTime) < Number(asked[0].endTime), 'the second page ends before the first one starts');
+  assert.deepEqual([linear.rows.length, linear.unit, linear.rows[0].time, linear.rows.at(-1).time], [251, 'BTC', (start - 250 * day) / 1000, start / 1000], 'every day the venue has, once each, oldest first');
+  assert.ok(linear.rows.every((r, i) => !i || r.time - linear.rows[i - 1].time === 86400));
+  const inverse = await f.openInterest({ category: 'inverse', days: 30 });
+  assert.deepEqual([asked.at(-1).symbol, inverse.unit, inverse.rows.length], ['BTCUSD', 'USD', 31]);
+  await assert.rejects(f.openInterest({ category: 'spot' }), /category must be linear or inverse/);
+  await assert.rejects(createCexFunding({ fetchImpl: async () => new Response(JSON.stringify({ retCode: 0, result: { list: [] } })), now: () => NOW }).openInterest({}), /no open interest for BTCUSDT/);
+});

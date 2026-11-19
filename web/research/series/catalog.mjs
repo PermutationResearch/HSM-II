@@ -150,7 +150,60 @@ const coinmetrics = (symbol, metric, name, units) => ({ kind: 'rate', source: 'c
   return { kind: 'price_series', source: 'Coin Metrics Community API', venue: 'coinmetrics', symbol, name, interval: '1d', unit: units, rows: got.rows.map(x => ({ time: Math.floor(Date.parse(x.time) / 1000), close: x.values[metric] })).filter(x => Number.isFinite(x.close)).sort((x, y) => x.time - y.time),
     note: `Coin Metrics ${metric}, free tier: restated as exchange address labels change, so not what was known on the day. Community data is licensed for non-commercial use.` }; } });
 
-const NO_SPOT = metal => `No free source of daily spot ${metal} history was found (2026-11-18: Yahoo has no spot symbol, LBMA and Stooq refuse automated reads). ${metal === 'gold' ? 'GOLD_FUT' : 'SILVER_FUT'} is the COMEX front-month future, which is not spot.`;
+/** The day's funding on one venue's Bitcoin perpetual: the sum of that UTC day's payments, in percent. Positive when longs paid shorts. */
+const perpFunding = (symbol, venue, label) => { const name = `Bitcoin perpetual funding rate, ${label}`, units = 'percent per day';
+  return { kind: 'rate', source: 'funding', symbol, name, units, observation: 'point', revision: FINAL_ASSUMED, derived: 'sum of the UTC day\'s funding payments',
+    publication: SAME_DAY('assumed', 'A funding payment is public when it is made; a day\'s total counts from the end of its UTC day.'),
+    read: async (r, a) => { const got = await r.funding({ venue, symbol: 'BTC', days: a.days, maxDays: 3650 }), total = new Map();
+      for (const x of got.history) { const t = Math.floor(x.time / 86400) * 86400; total.set(t, (total.get(t) ?? 0) + x.rate * 100); }
+      // The UTC day still running has not had all its payments, so it is left out.
+      const today = Math.floor(got.observed_at / 86400) * 86400;
+      return { kind: 'price_series', source: got.source, venue: 'funding', symbol, name, interval: '1d', unit: units, rows: [...total].filter(([t]) => t < today).sort((x, y) => x[0] - y[0]).map(([time, close]) => ({ time, close: Math.round(close * 1e6) / 1e6 })),
+        note: `Derived here: the sum of each UTC day's realized funding payments on ${label}, in percent of position value. Positive when longs paid shorts. One venue, not a market-wide rate.` }; } };
+};
+
+// Deribit's quarterly futures expire at 08:00 UTC on the last Friday of March, June, September and December.
+const MONTH = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+function quarterlies(from, to) {
+  const out = [];
+  for (let year = new Date(from * 1000).getUTCFullYear(); year <= new Date(to * 1000).getUTCFullYear() + 1; year += 1) for (const month of [2, 5, 8, 11]) {
+    const day = new Date(Date.UTC(year, month + 1, 0)); day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 2) % 7);
+    const expiry = day.getTime() / 1000 + 8 * HOUR;
+    if (expiry > from && expiry < to + 400 * 86400) out.push({ instrument: `BTC-${day.getUTCDate()}${MONTH[month]}${String(year).slice(2)}`, expiry });
+  }
+  return out;
+}
+/**
+ * Annualized basis at a constant 90 days: each quarterly future's close over the perpetual's close on the same UTC day,
+ * annualized by its days to expiry, then read at 90 days between the future just inside and the one just beyond.
+ */
+async function basis3m(r, a) {
+  const perp = await r.deribit({ instrument: 'BTC-PERPETUAL', days: a.days }), spot = new Map(perp.rows.map(x => [x.time, x.close]));
+  if (!spot.size) throw new Error('Deribit returned no perpetual closes for the basis');
+  const first = Math.min(...spot.keys()), last = Math.max(...spot.keys()), curve = new Map();
+  for (const q of quarterlies(first, last)) {
+    const got = await r.deribit({ instrument: q.instrument, from: first, to: Math.min(q.expiry, last + 86400) });
+    // After expiry Deribit repeats the last price, so a bar counts only while the future is alive at that day's close.
+    for (const x of got.rows) { const close = x.time + 86400, s = spot.get(x.time); if (!s || close >= q.expiry) continue; const days = (q.expiry - close) / 86400; if (days >= 7) (curve.get(x.time) ?? curve.set(x.time, []).get(x.time)).push({ days, rate: (x.close / s - 1) * 365 / days * 100 }); }
+  }
+  const rows = [];
+  for (const [time, points] of [...curve].sort((x, y) => x[0] - y[0])) {
+    const inside = points.filter(p => p.days <= 90).sort((x, y) => y.days - x.days)[0], beyond = points.filter(p => p.days > 90).sort((x, y) => x.days - y.days)[0];
+    const value = inside && beyond ? inside.rate + (beyond.rate - inside.rate) * (90 - inside.days) / (beyond.days - inside.days) : beyond && beyond.days <= 200 ? beyond.rate : inside && inside.days >= 30 ? inside.rate : null;
+    if (value !== null) rows.push({ time, close: Math.round(value * 1e4) / 1e4 });
+  }
+  return { kind: 'price_series', source: 'Deribit public chart data, combined here', venue: 'deribit', symbol: 'BTC_BASIS_3M', name: 'Bitcoin futures 3-month annualized basis (Deribit)', interval: '1d', unit: 'percent per year', rows,
+    note: 'Derived here: each Deribit quarterly future\'s daily close over the perpetual\'s close, annualized by days to expiry (simple, 365 days), read at 90 days between the future just inside and the one just beyond; one future alone is used when it expires in 30 to 200 days. One venue; the perpetual stands in for spot.' };
+}
+
+const LATE = (days, seen) => ({ rule: 'period_end', lag_seconds: days * 86400, basis: 'measured', url: 'https://bitcoin-data.com', statement: `${seen} No publication time is stated; a value counts from ${days} days after its UTC day ends.` });
+const bgeometrics = (symbol, series, name, units, publication, note) => ({ kind: 'rate', source: 'bgeometrics', symbol, name, units, observation: 'point', publication, revision: UNKNOWN_REVISION,
+  read: async (r, a) => ({ ...(await r.bgeometrics({ series, days: a.days })), symbol, name, note }) });
+const bybitOi = (symbol, category, name, units) => ({ kind: 'rate', source: 'bybit', symbol, name, units, observation: 'point', revision: FINAL_ASSUMED,
+  publication: SAME_DAY('assumed', 'Bybit stamps each daily reading at 00:00 UTC; counted from the end of that UTC day, which is late by up to a day.'),
+  read: async (r, a) => ({ ...(await r.bybit({ category, days: a.days })), symbol, name, note: `Bybit's open interest in its ${category === 'linear' ? 'USDT-margined BTCUSDT' : 'coin-margined BTCUSD'} perpetual, one reading a day. One venue, not the market.` }) });
+
+const NO_SPOT = metal => `No free source of daily spot ${metal} history was found (2026-11-18: Yahoo has no spot symbol, LBMA and Stooq refuse automated reads). ${metal === 'gold' ? 'GOLD_FUT' : 'SILVER_FUT'} is the COMEX front-month future, which is not spot.${metal === 'gold' ? ' GOLD_PAXG is a gold-backed token that trades every day and tracks spot with a small basis.' : ''}`;
 const MONTHLY = (observed, url) => ({ rule: 'period_end', lag_seconds: 31 * 86400, basis: 'assumed', url, statement: `Release dates vary by month and are not recorded here (${observed}); a value counts from 31 days after its month ends.` });
 
 export const CATALOG = Object.freeze({
@@ -200,6 +253,15 @@ export const CATALOG = Object.freeze({
   BTC_ETF_NET_FLOW: { kind: 'rate', source: 'tftc', symbol: 'BTC_ETF_NET_FLOW', name: 'US spot bitcoin ETF net flow', units: 'USD per day', observation: 'point',
     publication: { rule: 'next_weekday', utc_seconds: 14 * HOUR, basis: 'reported', url: 'https://www.tftc.io/bitcoin-etf-flows/methodology', statement: 'ETF flows are reported the business day after their session and the tracker syncs at 02:00 and 10:00 UTC; counted from 14:00 UTC on the next weekday. A US holiday can make that a day early.' },
     revision: { behavior: 'revised', basis: 'reported', url: 'https://www.tftc.io/bitcoin-etf-flows/methodology', statement: 'The tracker says the latest session can change and that it picks up revisions only for recent sessions.' }, read: (r, a) => r.tftc({ days: a.days }) },
+  BTC_ETF_BALANCE: bgeometrics('BTC_ETF_BALANCE', 'etf_btc_total', 'BTC held by the US spot bitcoin ETFs', 'BTC', LATE(3, 'The file read on 19 Nov 2026 held 16 Nov as its newest day.'), 'One total across the US spot bitcoin ETFs from bitcoin-data.com, trading days only, from 2024-01-11; which funds it counts is not stated.'),
+  BTC_OI_FUTURES: bgeometrics('BTC_OI_FUTURES', 'open_interest_futures', 'Bitcoin futures open interest, 14 venues', 'USD', LATE(2, 'The file read on 19 Nov 2026 held 17 Nov as its newest day.'), 'Total futures open interest in USD across the venues bitcoin-data.com lists (Binance, Bybit, OKX, Bitget, Deribit, BitMEX and eight more), from 2022-11-19.'),
+  BTC_OI_BYBIT_LINEAR: bybitOi('BTC_OI_BYBIT_LINEAR', 'linear', 'Bitcoin open interest, Bybit USDT-margined perpetual', 'BTC'),
+  BTC_OI_BYBIT_INVERSE: bybitOi('BTC_OI_BYBIT_INVERSE', 'inverse', 'Bitcoin open interest, Bybit coin-margined perpetual', 'USD'),
+  GOLD_PAXG: { kind: 'crypto', source: 'binance', symbol: 'PAXGUSDT', name: 'Gold proxy: PAX Gold token (Binance PAXGUSDT), from 2020-08', units: 'USDT per token (one troy ounce of gold)', observation: 'bar', publication: BAR, revision: FINAL_ASSUMED,
+    read: (r, a) => r.binance({ symbol: 'PAXG', interval: a.interval, days: a.days }) },
+  BTC_BASIS_3M: { kind: 'rate', source: 'deribit', symbol: 'BTC_BASIS_3M', name: 'Bitcoin futures 3-month annualized basis (Deribit)', units: 'percent per year', observation: 'point', revision: FINAL_ASSUMED, derived: 'quarterly futures over the perpetual, annualized and read at 90 days',
+    publication: SAME_DAY('assumed', 'A daily close is public when its UTC day ends.'), read: basis3m },
+  BTC_FUNDING_BINANCE: perpFunding('BTC_FUNDING_BINANCE', 'binance', 'Binance BTCUSDT'), BTC_FUNDING_BYBIT: perpFunding('BTC_FUNDING_BYBIT', 'bybit', 'Bybit BTCUSDT'),
   BTC_EXCHANGE_INFLOW: coinmetrics('BTC_EXCHANGE_INFLOW', 'FlowInExNtv', 'Bitcoin sent to exchanges', 'BTC per day'),
   BTC_EXCHANGE_OUTFLOW: coinmetrics('BTC_EXCHANGE_OUTFLOW', 'FlowOutExNtv', 'Bitcoin withdrawn from exchanges', 'BTC per day'),
   BTC_EXCHANGE_BALANCE: coinmetrics('BTC_EXCHANGE_BALANCE', 'SplyExNtv', 'Bitcoin held on exchanges', 'BTC'),
@@ -208,7 +270,7 @@ export const CATALOG = Object.freeze({
 
 // Other names people use for a catalog series, and the provider symbols themselves.
 const ALIASES = { BUND10Y: 'DE10Y', GERMANY10Y: 'DE10Y', GDBR10: 'DE10Y', BUND2Y: 'DE2Y', SCHATZ2Y: 'DE2Y', GERMANY2Y: 'DE2Y', GDBR2: 'DE2Y', DE2S10S: 'DE10Y2Y', '^STOXX50E': 'SX5E', STOXX50E: 'SX5E', EUROSTOXX50: 'SX5E', ESTX50: 'SX5E',
-  VSTOXX: 'V2TX', '^V2TX': 'V2TX', V2X: 'V2TX', 'CL=F': 'WTI', USOIL: 'WTI', MVRV: 'BTC_MVRV', 'STH-MVRV': 'BTC_STH_MVRV', 'LTH-MVRV': 'BTC_LTH_MVRV', 'MVRV-Z': 'BTC_MVRV_Z', MVRVZ: 'BTC_MVRV_Z', 'GC=F': 'GOLD_FUT', 'SI=F': 'SILVER_FUT', 'XAU/USD': 'XAUUSD', 'XAG/USD': 'XAGUSD' };
+  VSTOXX: 'V2TX', '^V2TX': 'V2TX', V2X: 'V2TX', 'CL=F': 'WTI', USOIL: 'WTI', MVRV: 'BTC_MVRV', 'STH-MVRV': 'BTC_STH_MVRV', 'LTH-MVRV': 'BTC_LTH_MVRV', 'MVRV-Z': 'BTC_MVRV_Z', MVRVZ: 'BTC_MVRV_Z', PAXG: 'GOLD_PAXG', PAXGUSDT: 'GOLD_PAXG', 'GC=F': 'GOLD_FUT', 'SI=F': 'SILVER_FUT', 'XAU/USD': 'XAUUSD', 'XAG/USD': 'XAGUSD' };
 const key = asset => String(asset ?? '').trim().toUpperCase();
 const BY_SOURCE = new Map(Object.values(CATALOG).map(entry => [`${entry.source}:${entry.symbol}`, entry]));
 
@@ -258,6 +320,9 @@ const WORDS = { DE10Y: 'German Bund 10y government bond yield', DE2Y: 'German Sc
   BTC_SUPPLY_3Y_PLUS: 'bitcoin on-chain dormant supply not moved 3 years hodl share', BTC_SUPPLY_5Y_PLUS: 'bitcoin on-chain dormant supply not moved 5 years hodl share', BTC_RVOL_1Y: 'bitcoin realised volatility 1y 365 day', BTC_CLOSE: 'bitcoin price long history ten years daily close backtest', BTC_MARKET_CAP: 'bitcoin market cap capitalization value',
   BTC_MVRV: 'bitcoin on-chain MVRV ratio valuation', BTC_STH_MVRV: 'bitcoin on-chain short-term holder STH MVRV cost basis', BTC_LTH_MVRV: 'bitcoin on-chain long-term holder LTH MVRV cost basis',
   BTC_MVRV_MEDIAN: 'bitcoin on-chain MVRV median realized price', BTC_MVRV_Z: 'bitcoin on-chain MVRV Z-score zscore valuation',
+  BTC_BASIS_3M: 'bitcoin futures basis 3 month annualized premium contango term structure carry', BTC_ETF_BALANCE: 'bitcoin spot ETF balances holdings total BTC held IBIT', BTC_OI_FUTURES: 'bitcoin futures open interest OI aggregate all exchanges',
+  BTC_OI_BYBIT_LINEAR: 'bitcoin perp open interest OI cash-margined stablecoin USDT Bybit', BTC_OI_BYBIT_INVERSE: 'bitcoin perp open interest OI crypto-margined coin-margined inverse Bybit', GOLD_PAXG: 'gold spot proxy XAU PAXG token price daily',
+  BTC_FUNDING_BINANCE: 'bitcoin perp perpetual funding rate history Binance carry', BTC_FUNDING_BYBIT: 'bitcoin perp perpetual funding rate history Bybit carry',
   ...Object.fromEntries(['BTC_SKEW_15D_1M', 'BTC_SKEW_25D_1M', 'BTC_SKEW_35D_1M', 'BTC_SKEW_25D_3M'].map(k => [k, 'bitcoin options skew risk reversal call put implied volatility delta history'])) };
 /** One search entry per named series: what it is, the words people use for it, and the get_series call that reads it. */
 export const catalogSearch = () => Object.entries(CATALOG).map(([asset, e]) => ({ type: 'series', id: asset, title: `${asset}: ${e.name}`,

@@ -377,3 +377,44 @@ test('options skew from Thalex\'s published history is a named daily series: cal
   const { desk: bare } = deskWith(t, {});
   await assert.rejects(bare.getSeries({ asset: 'BTC_SKEW_25D_1M' }), /read from thalex, which this desk was started without/);
 });
+
+test('funding and the 3-month basis are named daily series built from venue history', async t => {
+  const at = (d, h = 0) => utc(2026, 11, d, h), fundingAsked = [], deribitAsked = [];
+  const perp = [14, 15, 16, 17].map(d => ({ time: at(d), close: 100 })), futures = { 'BTC-25DEC26': [14, 15, 16, 17].map(d => ({ time: at(d), close: 101 })), 'BTC-26MAR27': [16, 17].map(d => ({ time: at(d), close: 103 })) };
+  const { desk } = deskWith(t, {
+    funding: async a => { fundingAsked.push(a); return { source: 'Binance USD-M futures public funding history', observed_at: at(18, 19), history: [{ time: at(16, 0), rate: 0.0001 }, { time: at(16, 8), rate: 0.0002 }, { time: at(16, 16), rate: -0.00005 }, { time: at(17, 0), rate: 0.0001 }, { time: at(18, 0), rate: 0.0009 }] }; },
+    deribit: async a => { deribitAsked.push(a.instrument); return { rows: a.instrument === 'BTC-PERPETUAL' ? perp : (futures[a.instrument] ?? []).filter(x => x.time >= a.from && x.time <= a.to) }; } });
+  const funding = await desk.getSeries({ asset: 'BTC_FUNDING_BINANCE', days: 400 });
+  assert.deepEqual(fundingAsked, [{ venue: 'binance', symbol: 'BTC', days: 400, maxDays: 3650 }]);
+  assert.deepEqual(funding.rows.map(r => [r.time, r.close, r.available_at]), [[at(16), 0.025, at(17)], [at(17), 0.01, at(18)]], 'the day\'s payments summed, in percent; the day still running is left out');
+  assert.deepEqual([funding.series_id, funding.units.prices], ['rate:funding:BTC_FUNDING_BINANCE:1d', 'percent per day']);
+  await desk.getSeries({ asset: 'BTC_FUNDING_BYBIT' });
+  assert.equal(fundingAsked.at(-1).venue, 'bybit');
+  const basis = await desk.getSeries({ asset: 'BTC_BASIS_3M', days: 400 });
+  assert.deepEqual(deribitAsked, ['BTC-PERPETUAL', 'BTC-25DEC26', 'BTC-26MAR27', 'BTC-25JUN27', 'BTC-24SEP27'], 'the perpetual, then each quarterly that could be alive in the span: last Fridays');
+  const days = (expiry, d) => (expiry - at(d + 1)) / DAY, annual = (f, n) => (f / 100 - 1) * 365 / n * 100, dec = utc(2026, 12, 25, 8), mar = utc(2027, 3, 26, 8);
+  const blended = d => { const a = annual(101, days(dec, d)), b = annual(103, days(mar, d)); return a + (b - a) * (90 - days(dec, d)) / (days(mar, d) - days(dec, d)); };
+  assert.deepEqual(basis.rows.map(r => r.time), [at(14), at(15), at(16), at(17)]);
+  for (const [i, want] of [[0, annual(101, days(dec, 14))], [1, annual(101, days(dec, 15))], [2, blended(16)], [3, blended(17)]]) assert.ok(Math.abs(basis.rows[i].close - want) < 1e-3, `day ${i}: ${basis.rows[i].close} is not ${want}`);
+  assert.ok(basis.rows[0].close > 9 && basis.rows[2].close < basis.rows[0].close, 'one future alone while it has 30 to 200 days left; read at 90 days once a later one trades');
+  assert.deepEqual([basis.series_id, basis.units.prices], ['rate:deribit:BTC_BASIS_3M:1d', 'percent per year']);
+});
+
+test('ETF balances, open interest and the gold proxy are named series, each stamped by how its source publishes', async t => {
+  const at = (d, h = 0) => utc(2026, 11, d, h), asked = [];
+  const { desk } = deskWith(t, {
+    bgeometrics: async a => { asked.push(['bgeometrics', a.series]); return { source: 'bitcoin-data.com (BGeometrics)', venue: 'bgeometrics', interval: '1d', unit: a.series === 'etf_btc_total' ? 'BTC' : 'USD', rows: [{ time: at(12), close: 639000 }, { time: at(13), close: 639500 }, { time: at(16), close: 639694.5 }] }; },
+    bybit: async a => { asked.push(['bybit', a.category]); return { source: 'Bybit public open interest', venue: 'bybit', interval: '1d', unit: a.category === 'linear' ? 'BTC' : 'USD', rows: [{ time: at(16), close: 70000 }, { time: at(17), close: 70992.349 }] }; },
+    binance: async a => { asked.push(['binance', a.symbol]); return { symbol: 'PAXGUSDT', source: 'Binance', rows: [{ time: at(16), open: 3700, high: 3740, low: 3690, close: 3730, volume: 5 }, { time: at(17), open: 3730, high: 3750, low: 3720, close: 3725, volume: 4 }] }; } });
+  const etf = await desk.getSeries({ asset: 'BTC_ETF_BALANCE', days: 400 });
+  assert.deepEqual([etf.series_id, etf.units.prices], ['rate:bgeometrics:BTC_ETF_BALANCE:1d', 'BTC']);
+  assert.deepEqual(etf.rows.map(r => [r.time, r.available_at]), [[at(12), at(16)], [at(13), at(17)], [at(16), at(18, 19)]], 'a day counts three days after it ends; a newer day that the read already holds counts from the read');
+  const oi = await desk.getSeries({ asset: 'BTC_OI_FUTURES', days: 400 });
+  assert.deepEqual([oi.series_id, oi.units.prices, oi.rows.map(r => r.available_at)], ['rate:bgeometrics:BTC_OI_FUTURES:1d', 'USD', [at(15), at(16), at(18, 19)]], 'two days after the day ends, or the read when that is sooner');
+  const linear = await desk.getSeries({ asset: 'BTC_OI_BYBIT_LINEAR', days: 400 }), inverse = await desk.getSeries({ asset: 'BTC_OI_BYBIT_INVERSE', days: 400 });
+  assert.deepEqual([linear.series_id, linear.units.prices, inverse.units.prices, linear.rows.at(-1).close], ['rate:bybit:BTC_OI_BYBIT_LINEAR:1d', 'BTC', 'USD', 70992.349]);
+  const gold = await desk.getSeries({ asset: 'paxg', days: 400 });
+  assert.deepEqual([gold.series_id, gold.series_kind, gold.rows.at(-1).close], ['crypto:binance:PAXGUSDT:1d', 'crypto', 3725]);
+  assert.deepEqual(asked, [['bgeometrics', 'etf_btc_total'], ['bgeometrics', 'open_interest_futures'], ['bybit', 'linear'], ['bybit', 'inverse'], ['binance', 'PAXG']]);
+  await assert.rejects(desk.getSeries({ asset: 'XAUUSD' }), /GOLD_PAXG is a gold-backed token/, 'asking for spot gold names the proxy');
+});
