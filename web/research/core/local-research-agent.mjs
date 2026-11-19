@@ -38,6 +38,7 @@ for(const name of ['save_label_experiment','save_label_forest','list_label_exper
 const sumSizes=levels=>(Array.isArray(levels)?levels:[]).reduce((t,l)=>t+(Number(Array.isArray(l)?l[1]:l?.size)||0),0);
 function cardEnvelope(name,payload){
   if(!payload||payload.error)return null;
+  if(payload.model_card&&typeof payload.model_card==='object')return payload.model_card;   // a tool may say what the model needs of its own card
   if(payload.kind==='research_card'){const c=payload.card||{},rows=payload.visual?.rows?.length||payload.visual?.grid?.records?.length||(payload.book?(payload.book.bids?.length||0)+(payload.book.asks?.length||0):0);
     return {kind:'research_card',card_shown:'research card',note:'The reader sees this card, drawn from its source; do not restate its figures. Refer to it by title; use card_id for later edits.',card_id:c.id,version:c.version,title:c.title,source:c.source,view:c.view,refresh:c.refresh,dashboard:c.dashboard,status:c.status,observed_at:c.observed_at,age_seconds:c.age_seconds,error:c.error,rows};}
   const shown='The reader sees this card in full. Cite only the figures your answer turns on; never restate the card as a table or a list of levels or rows.';

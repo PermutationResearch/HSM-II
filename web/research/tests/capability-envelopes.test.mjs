@@ -38,3 +38,11 @@ test('a lending comparison keeps the best rows and the five largest, not all for
   assert.equal(r.largest.length,5);
   assert.equal(r.best_supply.supply_apy,0.39);
 });
+
+test('a tool that says what the model needs of its card is taken at its word, and those numbers can be cited', async () => {
+  const curve=Array.from({length:250},(_,i)=>({time:i*86400,equity:1+i/100,buy_hold:1+i/50}));
+  const r=await seenBy('series_backtest',{kind:'series_backtest',label:'candidate',sharpe:1.1,cagr_pct:20.77,kpis:{all:{sharpe:1.1,total_return_pct:300},train:{sharpe:1.4,total_return_pct:200}},curve,
+    model_card:{kind:'series_backtest',card_shown:'backtest chart and candidate card',label:'candidate',sharpe:1.1,buy_hold_sharpe:0.83,cagr_pct:20.77,trades:130}});
+  assert.deepEqual([r.card_shown,r.sharpe,r.buy_hold_sharpe,r.trades,r.curve,r.kpis],['backtest chart and candidate card',1.1,0.83,130,undefined,undefined]);
+  assert.deepEqual(r.numeric_references.map(x=>x.path).sort(),['buy_hold_sharpe','cagr_pct','sharpe','trades'],'every number of the card has a citation token');
+});

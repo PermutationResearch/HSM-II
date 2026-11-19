@@ -45,6 +45,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   const GUARDS = { checks: CHECKS, deflated_sharpe: 'over the bars the search saw (training and validation), against the luckiest of all rules tried', sharpe_ci95: 'block bootstrap of the final window, 1000 resamples', random_entry_percentile: 'share of 500 random-entry strategies with the same holds and costs it equals or beats, on the final window',
     meaning: 'clears_checks is true only when all three hold. A candidate that clears them is still a candidate.' };
   const NOT_A_STRATEGY = 'A candidate becomes a strategy only through a frozen spec the owner adopts; no tool can adopt one.';
+  const SHOWN = 'The reader sees this card in full. Cite only the figures your answer turns on; the whole result is in the evidence.';
   // The numbers an answer quotes, as plain top-level fields: a figure inside a nested object or a list cannot be cited
   // by field name, so the model would have to read it back through zoom_evidence or leave it out.
   const headline = (k, checks, held) => ({ train_sharpe: k.train?.sharpe ?? null, validation_sharpe: k.validation?.sharpe ?? null, holdout_sharpe: k.holdout?.sharpe ?? null, holdout_return_per_year_pct: k.holdout?.return_per_year_pct ?? null, holdout_max_drawdown_pct: k.holdout?.max_drawdown_pct ?? null, holdout_trades: k.holdout?.trades ?? null,
@@ -62,10 +63,15 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     // No clock in a candidate result: the same stored data must give the same bytes whenever it is run.
     // The clock is left out and the long account of the data goes last, after the numbers an answer needs.
     const { observed_at: _clock, data: about, ...base } = head(s);
+    // What the model is given of this result (the reader sees the cards): the numbers an answer cites, first, and no curves.
+    // The chat shows the model at most 48 citable numbers a result, top-level ones first, so the headline figures lead.
+    const model_card = { kind: 'series_rule_search', card_shown: 'candidate cards', note: SHOWN, label: 'candidates', trials: found.trials, families: found.families, ...top, eligible: found.eligible, objective: args.objective ?? 'sharpe', buy_hold_holdout_sharpe: finalHold.sharpe,
+      rules: rules.map(r => ({ id: r.id, text: r.text, firing_today: r.firing_today, near_duplicates: r.family.members - 1, ...headline({ train: r.train, validation: r.validation, holdout: r.holdout }, r) })),
+      series_id: s.series_id, windows: split.described, costs, signals: set.signals.map(x => x.name), out_of_sample: 'holdout' };
     return { kind: 'series_rule_search', ...base, label: 'candidates', objective: args.objective ?? 'sharpe', code_version: FINDER_VERSION, trials: found.trials, eligible: found.eligible, families: found.families, ...top, min_trades: found.min_trades,
       searched: { series: [s.series_id, ...set.signals.map(x => x.name)], transforms: args.transforms ?? Object.keys(TRANSFORMS), window: args.window ?? 30, singles: found.singles, pairs: found.pairs },
       windows: split.described, costs, cleaning: found.cleaning, dropped_bars: found.dropped_bars, buy_hold: { train: held('train'), validation: held('validation'), holdout: held('test') }, guardrails: GUARDS,
-      rules, signals: set.signals, latest_bar: s.rows.at(-1).time, data: about,
+      rules, signals: set.signals, latest_bar: s.rows.at(-1).time, model_card, data: about,
       note: `Candidates, not strategies. ${found.trials} rules were tried; thresholds came from training, rules were ranked on validation, and only the holdout columns are out-of-sample. Near-duplicates are folded into ${found.families} families, each shown by its best member. ${NOT_A_STRATEGY} ${TIMING}${caution(set)}` };
   }
   async function candidateBacktest(args) {
@@ -73,12 +79,15 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const j = judge(set.frame, conditions, costs, split), every = bars.slice(1).map((_, i) => i), whole = kpis(bars, j.r, j.pos, every), held = set_ => buyAndHold(bars, set_, costs.side), all = held(every), id = candidateId({ conditions, traded: s.series_id, costs, hashes: set.hashes(conditions) });
     const trials = Number.isInteger(args.trials) && args.trials > 1 ? args.trials : 1, checks = guard(j, split, { trials, seed: seedOf(id) }), k = { train: j.train, validation: j.validation, holdout: j.test };
     const { observed_at: _clock, data: about, ...base } = head(s);
-    return { kind: 'series_backtest', ...base, label: 'candidate', id, code_version: FINDER_VERSION, rule: conditions, text: describeConditions(conditions, s.symbol), trials, ...headline(k, checks, held(split.test)), sharpe_ci95: checks.sharpe_ci95, firing_today: j.firing_today,
-      position: 'while_true', side: costs.side, fee_bps: costs.fee_bps, slippage_bps: costs.slippage_bps, funding_bps_per_day: costs.funding_bps_per_day, borrow_bps_per_year: costs.borrow_bps_per_year,
-      trades: whole.trades, win_rate: whole.hit_rate, total_return_pct: whole.total_return_pct, cagr_pct: whole.return_per_year_pct, max_drawdown_pct: whole.max_drawdown_pct, exposure: round(whole.pct_time_active / 100, 3),
-      buy_hold_return_pct: all.total_return_pct, buy_hold_cagr_pct: all.return_per_year_pct, sharpe: whole.sharpe, buy_hold_sharpe: all.sharpe, average_hold_bars: whole.average_hold_bars,
+    const text = describeConditions(conditions, s.symbol), lead = headline(k, checks, held(split.test));
+    // The terms and the whole-period numbers, written once: the result and the model's card both carry them.
+    const terms = { position: 'while_true', side: costs.side, fee_bps: costs.fee_bps, slippage_bps: costs.slippage_bps, funding_bps_per_day: costs.funding_bps_per_day, borrow_bps_per_year: costs.borrow_bps_per_year };
+    const totals = { trades: whole.trades, win_rate: whole.hit_rate, total_return_pct: whole.total_return_pct, cagr_pct: whole.return_per_year_pct, max_drawdown_pct: whole.max_drawdown_pct, exposure: round(whole.pct_time_active / 100, 3),
+      buy_hold_return_pct: all.total_return_pct, buy_hold_cagr_pct: all.return_per_year_pct, sharpe: whole.sharpe, buy_hold_sharpe: all.sharpe, average_hold_bars: whole.average_hold_bars };
+    const model_card = { kind: 'series_backtest', card_shown: 'backtest chart and candidate card', note: SHOWN, label: 'candidate', text, ...totals, ...lead, trials, firing_today: j.firing_today, ...terms, rule: conditions, id, series_id: s.series_id, windows: split.described, out_of_sample: 'holdout', signals: set.signals.map(x => x.name) };
+    return { kind: 'series_backtest', ...base, label: 'candidate', id, code_version: FINDER_VERSION, rule: conditions, text, trials, ...lead, sharpe_ci95: checks.sharpe_ci95, firing_today: j.firing_today, ...terms, ...totals,
       kpis: { all: whole, train: j.train, validation: j.validation, holdout: j.test }, out_of_sample: 'holdout', buy_hold: { all, train: held(split.train), validation: held(split.validation), holdout: held(split.test) }, windows: split.described,
-      guardrails: GUARDS, latest_bar: s.rows.at(-1).time, signals: set.signals, data: about, curve: curve(bars, j.r, every, costs.side),
+      guardrails: GUARDS, latest_bar: s.rows.at(-1).time, signals: set.signals, model_card, data: about, curve: curve(bars, j.r, every, costs.side),
       note: `A candidate, not a strategy. ${trials > 1 ? `Deflated for ${trials} rules tried.` : 'Deflated for one rule: if this rule came out of a search, pass that search\'s trials so the deflated Sharpe counts them.'} ${NOT_A_STRATEGY} Paper only. ${TIMING} Funding and borrow are charged only as the rates given (${costs.funding_bps_per_day} bp a day, ${costs.borrow_bps_per_year} bp a year); no funding history is read. Out-of-sample is ${split.described.test_from} to ${split.described.test_to}.${caution(set)}` };
   }
   async function seriesRuleSearch(args = {}) { if ((args.objective ?? 'sharpe') !== 'lift') return candidateSearch(args); const s = await rowsFor(args, 250); const r = ruleSearch(s.rows, args); return { kind: 'series_rule_search', ...head(s), ...r, note: `${r.trials} rules tried and ranked on train lift; read the holdout columns, not train, and expect the best of many to look better than it is. ${overlap(args.horizon ?? 5)}` }; }

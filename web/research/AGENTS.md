@@ -68,7 +68,10 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   candidate id. A condition's optional `changes` (`percent` or `difference`, 2026-11-19) overrides how volatility, RSI
   and SMA difference measure change for that condition only; it enters the text and the id only when set, so add a
   later option the same way and a rule written without it keeps its id. To trade more than about six years of
-  Bitcoin use `BTC_CLOSE` (the Coinbase reader stops at 2,200 bars). Options skew history is the `BTC_SKEW_*` series,
+  Bitcoin use `BTC_CLOSE` (the Coinbase reader stops at 2,200 bars). A candidate result carries `model_card`: what the model is given of it
+  (the agent loop returns it from `cardEnvelope`). The chat lets an answer cite at most 48 numbers of a result, level by
+  level, names on its key-word list first (`core/grounded-numbers.mjs`, part of the critic: do not edit it to fix this),
+  so keep the card under 48 numbers with the figures an answer quotes at the top level, and never put curves in it. Options skew history is the `BTC_SKEW_*` series,
   read through `sources/thalex` `skewHistory` (the published file the host's `thalex_volatility_history` also reads);
   funding, basis, open interest and ETF balances are `BTC_FUNDING_*`, `BTC_BASIS_3M`, `BTC_OI_*` and `BTC_ETF_BALANCE`.
   Still without history here (measured 2026-11-19): liquidations (OKX returns today's orders only; Bitfinex has raw

@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { CHECKS, FINDER_VERSION, TRANSFORMS, buyAndHold, candidateId, checkConditions, checkCosts, createFrame, curve, describeConditions, guard, kpis, returns, search, transform, windows } from '../series/finder.mjs';
 import { adoptSpec, candidateSpecs } from '../series/adopt-spec.mjs';
 import { stamp } from '../series/point-in-time.mjs';
+import { createNumericReferences } from '../core/grounded-numbers.mjs';
 import { createSeriesResearch } from '../series/series-research.mjs';
 
 const DAY = 86400, START = Date.UTC(2023, 0, 2) / 1000, BAR = { rule: 'period_end', lag_seconds: 0 };
@@ -228,10 +229,20 @@ test('the tools: a search returns typed candidates, a backtest returns the curve
   assert.match(found.note, /Candidates, not strategies\. \d+ rules were tried; thresholds came from training, rules were ranked on validation, and only the holdout columns are out-of-sample/);
   assert.match(found.note, /becomes a strategy only through a frozen spec the owner adopts; no tool can adopt one/);
   assert.match(found.note, /Not point-in-time: rate:fixture:SIG:1d/);
-  assert.ok(JSON.stringify(found).length < 14000, `a search result stays small (${JSON.stringify(found).length} bytes)`);
+  assert.ok(JSON.stringify(found.model_card).length < 4500, `what the model is given of a search stays small (${JSON.stringify(found.model_card).length} bytes)`);
+  assert.ok(JSON.stringify(found).length < 18000, `the whole result, cards and curves included, stays bounded (${JSON.stringify(found).length} bytes)`);
   assert.equal(JSON.stringify(await tool('series_rule_search')(args)), JSON.stringify(found), 'two runs are byte-identical');
 
   const back = await tool('series_backtest')({ asset: 'BTC', rule: best.rule });
+  // What the model is given: a compact card whose numbers all fit in the 48 the chat lets an answer cite, headline figures included.
+  { const citable = (tool, card) => createNumericReferences().add(tool, card).map(x => x.path), numbers = v => (typeof v === 'number' ? 1 : v && typeof v === 'object' ? Object.values(v).reduce((n, x) => n + numbers(x), 0) : 0);
+    const seenBack = citable('series_backtest', back.model_card), seenSearch = citable('series_rule_search', found.model_card);
+    for (const f of ['sharpe', 'buy_hold_sharpe', 'train_sharpe', 'validation_sharpe', 'holdout_sharpe', 'buy_hold_holdout_sharpe', 'deflated_sharpe', 'sharpe_ci95_low', 'sharpe_ci95_high', 'trades', 'holdout_trades', 'cagr_pct', 'max_drawdown_pct', 'random_entry_percentile']) assert.ok(seenBack.includes(f), `a backtest answer can cite ${f}`);
+    assert.ok(numbers(back.model_card) <= 48, `${numbers(back.model_card)} numbers in the backtest card: every one is citable`);
+    assert.deepEqual([back.model_card.sharpe, back.model_card.buy_hold_sharpe, back.model_card.holdout_sharpe, back.model_card.trades, back.model_card.text], [back.sharpe, back.buy_hold_sharpe, back.holdout_sharpe, back.trades, back.text], 'the card repeats the result, it does not recompute it');
+    for (const f of ['trials', 'families', 'top_train_sharpe', 'top_validation_sharpe', 'top_holdout_sharpe', 'top_buy_hold_holdout_sharpe', 'top_deflated_sharpe', 'top_sharpe_ci95_low', 'top_sharpe_ci95_high', 'top_holdout_trades', 'top_holdout_return_per_year_pct']) assert.ok(seenSearch.includes(f), `a search answer can cite ${f}`);
+    assert.ok(!JSON.stringify(found.model_card).includes('spark') && !('curve' in back.model_card), 'no chart points are sent to the model');
+    assert.equal(found.model_card.rules.length, found.rules.length); }
   // Each shown candidate carries a small curve for its card: the whole period, starting at 1, with where the out-of-sample window begins.
   const spark = best.spark, firstTest = Date.parse(`${found.windows.test_from}T00:00:00Z`) / 1000;
   assert.deepEqual([spark.rule.length, spark.hold.length, spark.rule[0], spark.hold[0], spark.from, spark.to], [48, 48, 1, 1, traded[0].time, traded.at(-1).time]);
