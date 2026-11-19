@@ -64,6 +64,10 @@ export function transform(values, name, { window = 30, fast = 7, level = false }
   return out;
 }
 
+/** How a condition may measure bar-to-bar changes, overriding the series' own kind (percent for a price, difference for a rate). */
+export const CHANGES = Object.freeze(['percent', 'difference']);
+const USES_CHANGES = ['volatility', 'rsi', 'sma_diff'];
+
 /** A condition as written by a caller, checked and given its defaults. `series` is null for the traded series. */
 export function checkCondition(c) {
   if (!c || typeof c !== 'object') throw new Error('a condition is an object: { series, transform, window, op, value }');
@@ -73,6 +77,12 @@ export function checkCondition(c) {
   const window = c.window === undefined ? 30 : Math.floor(c.window), out = { series: c.series ? String(c.series).trim() : null, transform: c.transform, window, op: c.op, value: c.value };
   if (!Number.isInteger(window) || window < 2 || window > 1000) throw new Error('window must be a whole number of bars from 2 to 1000');
   if (c.transform === 'sma_diff') { out.fast = c.fast === undefined ? Math.min(7, window - 1) : Math.floor(c.fast); if (!Number.isInteger(out.fast) || out.fast < 1 || out.fast >= window) throw new Error('fast must be a whole number of bars below the window'); }
+  // Set only when asked for, so a rule written without it keeps its text and its candidate id.
+  if (c.changes !== undefined && c.changes !== null) {
+    if (!CHANGES.includes(c.changes)) throw new Error(`changes must be one of ${CHANGES.join(', ')}`);
+    if (!USES_CHANGES.includes(c.transform)) throw new Error(`changes applies to ${USES_CHANGES.join(', ')}; ${c.transform} reads the values themselves`);
+    out.changes = c.changes;
+  }
   return out;
 }
 export function checkConditions(rule) {
@@ -80,9 +90,9 @@ export function checkConditions(rule) {
   if (!Array.isArray(list) || list.length < 1 || list.length > 2) throw new Error('a rule has one or two conditions');
   return list.map(checkCondition);
 }
-const describeOne = (c, traded) => `${c.transform}(${c.series ?? traded}, ${c.transform === 'sma_diff' ? `${c.fast} vs ${c.window}` : c.window}) ${c.op} ${round(c.value, 4)}`;
+const describeOne = (c, traded) => `${c.transform}(${c.series ?? traded}, ${c.transform === 'sma_diff' ? `${c.fast} vs ${c.window}` : c.window}${c.changes ? `, ${c.changes} changes` : ''}) ${c.op} ${round(c.value, 4)}`;
 export const describeConditions = (conds, traded = 'traded series') => conds.map(c => describeOne(c, traded)).join(' AND ');
-const columnKey = c => `${c.series ?? ''}|${c.transform}|${c.window}|${c.fast ?? ''}`;
+const columnKey = c => `${c.series ?? ''}|${c.transform}|${c.window}|${c.fast ?? ''}|${c.changes ?? ''}`;
 
 /**
  * The traded bars with every transform a rule may ask for, each read as of the bar's end.
@@ -95,7 +105,7 @@ export function createFrame(traded, others = []) {
     if (columns.has(key)) return columns.get(key);
     const source = byName.get(c.series ?? null);
     if (!source) throw new Error(`no series ${c.series} was loaded for this search`);
-    const values = transform(source.rows.map(r => r.close), c.transform, { window: c.window, fast: c.fast, level: source.level });
+    const values = transform(source.rows.map(r => r.close), c.transform, { window: c.window, fast: c.fast, level: c.changes ? c.changes === 'difference' : source.level });
     // A value older than five of its series' own steps (and five days) is stale, not current.
     const steps = source.rows.slice(1).map((r, i) => r.time - source.rows[i].time).sort((a, b) => a - b), stale = Math.max(5 * (steps[Math.floor(steps.length / 2)] ?? DAY), 5 * DAY);
     const stamped = source.rows.map((r, k) => ({ available_at: Number.isFinite(r.available_at) ? r.available_at : r.time, value: values[k] }));
@@ -187,7 +197,7 @@ export function buyAndHold(bars, set, side = 'long') {
 
 /** The id of a candidate: the rule, the settings that change its numbers, the data it was judged on and the code version. */
 export function candidateId({ conditions, traded, costs, hashes }) {
-  const body = JSON.stringify([FINDER_VERSION, traded, conditions.map(c => [c.series, c.transform, c.window, c.fast ?? null, c.op, c.value]), [costs.side, costs.fee_bps, costs.slippage_bps, costs.funding_bps_per_day, costs.borrow_bps_per_year], [...hashes].sort()]);
+  const body = JSON.stringify([FINDER_VERSION, traded, conditions.map(c => [c.series, c.transform, c.window, c.fast ?? null, c.op, c.value, ...(c.changes ? [c.changes] : [])]), [costs.side, costs.fee_bps, costs.slippage_bps, costs.funding_bps_per_day, costs.borrow_bps_per_year], [...hashes].sort()]);
   return `cand_${createHash('sha256').update(body).digest('hex').slice(0, 16)}`;
 }
 

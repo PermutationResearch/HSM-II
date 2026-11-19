@@ -43,3 +43,16 @@ test('the options snapshot merges two feed messages before answering', async () 
   assert.deepEqual(Object.keys(snap).sort(), ['BTC-A-C', 'BTC-B-P'], 'both messages are in the snapshot');
   assert.deepEqual(snap['BTC-B-P'], { at: 1, mark: 10, index: 100, forward: 101, iv: 0.6, bid: 9, ask: 11 });
 });
+
+test('skew history: Thalex\'s published file is read by delta, stamped at each bar\'s close, and refused when its shape changes', async () => {
+  const asked = [], files = { 'manifest.json': { schema: 'thalex-skew-history', version: 3, asset: 'BTC', sourceThrough: { marks: 1794117600 }, prepared: { 25: 'btc-25.json' } }, 'btc-25.json': { version: 1, rows: [[1794117600, 30, 0.375, 0.416, 0, 0, 0.4], [1794031200, 30, 0.36, 0.4], [1794117600, 90, 0.4, 0.43], 'junk', [1, 30, null, 0.4]] } };
+  const fetchImpl = async url => { asked.push(url); const name = url.split('/').at(-1); return files[name] ? new Response(JSON.stringify(files[name])) : new Response('{}', { status: 404 }); };
+  const thalex = createThalex({ fetchImpl }), got = await thalex.skewHistory({ underlying: 'btc', delta: 25 });
+  assert.deepEqual(asked, ['https://thalextech.github.io/skew/history-cache/btc/manifest.json', 'https://thalextech.github.io/skew/history-cache/btc/btc-25.json']);
+  assert.deepEqual(got.rows, [{ time: 1794031200 + 3600, tenor_days: 30, call_iv: 0.36, put_iv: 0.4 }, { time: 1794117600 + 3600, tenor_days: 30, call_iv: 0.375, put_iv: 0.416 }, { time: 1794117600 + 3600, tenor_days: 90, call_iv: 0.4, put_iv: 0.43 }], 'oldest first; rows that are not four numbers are left out');
+  assert.deepEqual([got.underlying, got.delta, got.source_through], ['BTC', 25, 1794117600]);
+  await assert.rejects(thalex.skewHistory({ delta: 10 }), /delta must be 15, 25 or 35/);
+  await assert.rejects(thalex.skewHistory({ underlying: 'SOL' }), /underlying must be BTC or ETH/);
+  await assert.rejects(thalex.skewHistory({ delta: 15 }), /shape this reader does not know/, 'a delta the manifest does not list');
+  await assert.rejects(createThalex({ fetchImpl: async () => new Response('{}', { status: 503 }) }).skewHistory({}), /history cache returned HTTP 503/);
+});

@@ -55,3 +55,15 @@ test('an unavailable metric is refused with its reason, not approximated', async
   await assert.rejects(bitview.metric({ id: 'soprws_1_10' }), /not available from Bitview: Bitview does not publish/);
   assert.equal(asked.length, 0, 'nothing is fetched');
 });
+
+test('a long read asks for fewer series at a time, so no request passes the weight Bitview allows', async () => {
+  const names = Array.from({ length: 10 }, (_, i) => `band_${i}`), { asked, bitview } = fake(Object.fromEntries(names.map((n, i) => [n, DATES.map((_, d) => i * 10 + d)])));
+  const weight = (list, days) => list.reduce((w, n) => w + (n === 'date' ? 4 : 16) * days, 0);
+  const long = await bitview.daily(names, 3650);
+  assert.ok(asked.length > 1 && asked.every(list => weight(list, 3650) <= 320000), `request weights ${asked.map(list => weight(list, 3650)).join(', ')} must each stay within 320000`);
+  assert.deepEqual(asked.flat().sort(), ['date', ...names].sort(), 'every series is asked for once');
+  assert.deepEqual(long.map(r => [r.date, r.values.band_0, r.values.band_9]), [['2026-11-06', 0, 90], ['2026-11-07', 1, 91], ['2026-11-08', 2, 92]], 'and the parts line up by day');
+  asked.length = 0;
+  await bitview.daily(names, 365);
+  assert.equal(asked.length, 1, 'a short read is still one request');
+});

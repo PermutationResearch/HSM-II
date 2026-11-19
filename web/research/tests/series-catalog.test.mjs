@@ -19,6 +19,7 @@ import { createBundesbank, parseBundesbankCsv } from '../sources/bundesbank/bund
 import { createStoxx, parseStoxxHistory } from '../sources/stoxx/stoxx.mjs';
 import { FRED_NAMES } from '../sources/fred/fred.mjs';
 import { createTftcEtfFlows, parseEtfFlows } from '../sources/tftc-etf-flows/tftc-etf-flows.mjs';
+import { createBitview } from '../sources/bitview/bitview.mjs';
 
 const DAY = 86400, HOUR = 3600, utc = (y, m, d, h = 0) => Date.UTC(y, m - 1, d, h) / 1000;
 const NOW = utc(2026, 11, 18, 19) * 1000;
@@ -337,4 +338,42 @@ test('the desk search finds a named series by the words people use and says whic
     assert.deepEqual(hit.action, { tool: 'get_series', args: { asset } });
   }
   assert.match(launcher.search({ query: 'spot gold' }).results.find(r => r.id === 'XAUUSD').detail, /No free source of daily spot gold/, 'a series that cannot be read says so in the search');
+});
+
+test('on-chain valuation series and the long Bitcoin price are named; ETF volume starts the day the ETFs listed', async t => {
+  const n = 45, dates = Array.from({ length: n }, (_, i) => new Date((utc(2026, 11, 18) - (n - 1 - i) * DAY) * 1000).toISOString().slice(0, 10));
+  const data = { market_cap: dates.map((_, i) => 1000 + 37 * i + 90 * Math.sin(i)), realized_cap: dates.map((_, i) => 600 + 9 * i), price_close: dates.map((_, i) => 50 + i), price: dates.map((_, i) => 50 + i), median_realized_price: dates.map(() => 25), sth_mvrv: dates.map((_, i) => 1 + i / 100), lth_mvrv: dates.map(() => 2), mvrv: dates.map(() => 1.5) };
+  const source = createBitview({ now: () => NOW, fetchImpl: async url => { const u = new URL(url), names = u.searchParams.get('series').split(','), start = Number(u.searchParams.get('start')); return new Response(JSON.stringify(names.map(name => ({ index: 'day1', data: (name === 'date' ? dates : data[name]).slice(start) })))); } });
+  const bar = (y, m, d) => ({ time: utc(y, m, d, 14) + 1800, open: 2, high: 2, low: 2, close: 2, volume: 10 });
+  const { desk } = deskWith(t, { bitview: (names, days) => source.daily(names, days), yahoo: async a => ({ symbol: a.symbol, source: 'Yahoo', rows: a.symbol === 'GBTC' ? [bar(2023, 6, 1), bar(2024, 1, 10), bar(2024, 1, 11), bar(2024, 1, 12)] : [bar(2024, 1, 11), bar(2024, 1, 12)] }) });
+  const price = await desk.getSeries({ asset: 'BTC_CLOSE', days: 400 });
+  assert.deepEqual([price.series_id, price.series_kind, price.units.prices, price.rows.length], ['crypto:bitview:BTC_CLOSE:1d', 'crypto', 'USD', n - 1], 'the day still running is left out');
+  assert.equal(price.rows.at(-1).available_at, utc(2026, 11, 18, 2), 'a UTC day is public two hours after it ends');
+  await assert.rejects(desk.getSeries({ asset: 'BTC_CLOSE', interval: '1h' }), /BTC_CLOSE is a daily series/);
+  const z = await desk.getSeries({ asset: 'mvrv-z', days: 400 }), recipe = await source.metric({ id: 'mvrv_z', days: 400 });
+  assert.equal(z.series_id, 'rate:bitview:BTC_MVRV_Z:1d');
+  assert.equal(z.rows.length, n - 1 - 29, 'thirty days of market cap before the first value');
+  assert.deepEqual(z.rows.map(r => [new Date(r.time * 1000).toISOString().slice(0, 10), r.close]), recipe.rows.map(r => [r.date, Math.round(r.value * 1e6) / 1e6]), 'the same numbers as the Bitview reader\'s own mvrv_z recipe');
+  assert.deepEqual((await desk.getSeries({ asset: 'BTC_MVRV_MEDIAN', days: 400 })).rows.slice(0, 2).map(r => r.close), [2, 2.04], 'price over the median realized price');
+  assert.deepEqual([(await desk.getSeries({ asset: 'STH-MVRV', days: 400 })).series_id, (await desk.getSeries({ asset: 'BTC_LTH_MVRV', days: 400 })).rows[0].close, (await desk.getSeries({ asset: 'BTC_MARKET_CAP', days: 400 })).units.prices], ['rate:bitview:BTC_STH_MVRV:1d', 2, 'USD']);
+  const volume = await desk.getSeries({ asset: 'BTC_ETF_VOLUME', days: 4000 });
+  assert.deepEqual(volume.rows.map(r => [new Date(r.time * 1000).toISOString().slice(0, 10), r.close]), [['2024-01-11', 220], ['2024-01-12', 220]], 'GBTC traded as a trust before the listing day, and that is not ETF volume');
+  for (const asset of ['BTC_CLOSE', 'BTC_MARKET_CAP', 'BTC_MVRV', 'BTC_STH_MVRV', 'BTC_LTH_MVRV', 'BTC_MVRV_MEDIAN', 'BTC_MVRV_Z']) assert.ok(desk.catalogSearch().some(e => e.id === asset && /bitcoin/i.test(e.detail)), `${asset} is findable by the words people use`);
+});
+
+test('options skew from Thalex\'s published history is a named daily series: call IV minus put IV, the last reading of each UTC day', async t => {
+  const at = (d, h) => utc(2026, 11, d, h), asked = [];
+  const { desk } = deskWith(t, { thalex: async a => { asked.push(a); return { source: 'Thalex published skew history cache (thalextech.github.io)', source_through: at(8, 22), rows: [
+    { time: at(7, 9), tenor_days: 30, call_iv: 0.40, put_iv: 0.45 }, { time: at(7, 23), tenor_days: 30, call_iv: 0.38, put_iv: 0.44 }, { time: at(8, 0), tenor_days: 30, call_iv: 0.37, put_iv: 0.44 },
+    { time: at(8, 23), tenor_days: 30, call_iv: 0.375, put_iv: 0.416 }, { time: at(8, 23), tenor_days: 90, call_iv: 0.40, put_iv: 0.43 }] }; } });
+  const skew = await desk.getSeries({ asset: 'BTC_SKEW_25D_1M', days: 400 });
+  assert.deepEqual(asked, [{ underlying: 'BTC', delta: 25 }]);
+  assert.deepEqual(skew.rows.map(r => [r.time, r.close]), [[at(7, 0), -7], [at(8, 0), -4.1]], 'a reading whose bar closes at midnight belongs to the day it covered');
+  assert.deepEqual([skew.series_id, skew.units.prices, skew.rows[1].available_at, skew.data.revision.behavior], ['rate:thalex:BTC_SKEW_25D_1M:1d', 'percentage points of implied volatility', at(9, 0), 'unknown']);
+  assert.deepEqual((await desk.getSeries({ asset: 'BTC_SKEW_25D_3M', days: 400 })).rows.map(r => r.close), [-3], 'the 90-day tenor is its own series');
+  assert.deepEqual(asked.map(a => a.delta), [25, 25]);
+  await desk.getSeries({ asset: 'BTC_SKEW_15D_1M', days: 400 });
+  assert.equal(asked.at(-1).delta, 15);
+  const { desk: bare } = deskWith(t, {});
+  await assert.rejects(bare.getSeries({ asset: 'BTC_SKEW_25D_1M' }), /read from thalex, which this desk was started without/);
 });

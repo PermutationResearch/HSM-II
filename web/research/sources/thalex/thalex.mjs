@@ -38,7 +38,7 @@ export function black(type, F, K, T, iv) {
 /** Probability the underlying ends above x at T under a lognormal with forward F and volatility iv. */
 export const probAbove = (F, x, T, iv) => (x <= 0 ? 1 : normCdf((Math.log(F / x) - iv * iv * T / 2) / (iv * Math.sqrt(T))));
 
-export function createThalex({ fetchImpl = fetch, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)), WebSocketImpl = globalThis.WebSocket, gapMs = 260, api = API, ws = WS } = {}) {
+export function createThalex({ fetchImpl = fetch, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)), WebSocketImpl = globalThis.WebSocket, gapMs = 260, api = API, ws = WS, history = 'https://thalextech.github.io' } = {}) {
   let chain = Promise.resolve(), last = 0;
   const cache = new Map();
   // One request at a time with a floor between them; the queue survives a failed call.
@@ -96,5 +96,23 @@ export function createThalex({ fetchImpl = fetch, now = () => Date.now(), sleep 
       };
     });
   }
-  return { get, instruments, ticker, index, markHistory, indexHistory, optionsSnapshot };
+  /**
+   * Thalex's published history of call and put implied volatility at a fixed delta and fixed tenors: the prepared
+   * cache behind its skew page, not the trading API, so it needs no pacing. A reading is stamped at its bar's close,
+   * one hour after the bar start the file records. The file is published after the fact; `source_through` says how far it goes.
+   */
+  async function skewHistory({ underlying = 'BTC', delta = 25 } = {}) {
+    const coin = String(underlying).toUpperCase();
+    if (!['BTC', 'ETH'].includes(coin)) throw new Error('underlying must be BTC or ETH');
+    if (![15, 25, 35].includes(delta)) throw new Error('delta must be 15, 25 or 35: the deltas Thalex publishes');
+    const base = `${history}/skew/history-cache/${coin.toLowerCase()}/`;
+    const read = async url => { const response = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) }); if (!response.ok) throw new Error(`Thalex history cache returned HTTP ${response.status}`); return response.json(); };
+    const manifest = await read(`${base}manifest.json`), file = manifest?.prepared?.[String(delta)];
+    if (manifest?.schema !== 'thalex-skew-history' || manifest.version !== 3 || typeof file !== 'string' || !/^[a-z0-9.-]+\.json$/.test(file)) throw new Error('The Thalex skew history cache has a shape this reader does not know');
+    const data = await read(base + file);
+    if (data?.version !== 1 || !Array.isArray(data.rows)) throw new Error('The Thalex skew history file has a shape this reader does not know');
+    return { kind: 'skew_history', source: 'Thalex published skew history cache (thalextech.github.io)', underlying: coin, delta, source_through: Number.isFinite(manifest.sourceThrough?.marks) ? manifest.sourceThrough.marks : null,
+      rows: data.rows.filter(x => Array.isArray(x) && [x[0], x[1], x[2], x[3]].every(Number.isFinite)).map(x => ({ time: x[0] + 3600, tenor_days: x[1], call_iv: x[2], put_iv: x[3] })).sort((a, b) => a.time - b.time) };
+  }
+  return { get, instruments, ticker, index, markHistory, indexHistory, optionsSnapshot, skewHistory };
 }

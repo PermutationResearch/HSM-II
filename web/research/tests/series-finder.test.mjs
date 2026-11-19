@@ -304,3 +304,25 @@ test('a candidate becomes a strategy only through a frozen spec the owner adopts
   assert.deepEqual([listed.status, listed.spec, listed.candidate_id], ['adopted strategy', 'candidate', frozen.candidate_id]);
   assert.match((await tool('grade_hypothesis')({ id: frozen.id })).note, /Adopted by the owner/);
 });
+
+test('a condition can say how change is measured, and a rule that does not say keeps its text and its id', () => {
+  // A yield that halves while its daily moves stay the same size: the same moves are twice as large relative to it.
+  const n = 90, level = Array.from({ length: n }, (_, i) => (i < 45 ? 4 : 2) + (i % 2 ? 0.04 : 0)), traded = bars(Array.from({ length: n }, (_, i) => 100 + i));
+  const rate = { name: 'YIELD', rows: bars(level), level: true }, frame = createFrame({ name: null, rows: traded, level: false }, [rate]);
+  const plain = checkConditions([{ series: 'YIELD', transform: 'volatility', window: 20, op: '>', value: 1.5 }]), relative = checkConditions([{ series: 'YIELD', transform: 'volatility', window: 20, changes: 'percent', op: '>', value: 1.5 }]);
+  near(frame.column(plain[0])[30], frame.column(plain[0])[80], 1e-9);
+  assert.ok(frame.column(plain[0])[80] < 0.05, 'a rate read by plain differences moves 0.04 a bar whatever its level');
+  near(frame.column(relative[0])[30], transform(level, 'volatility', { window: 20, level: false })[30]);
+  assert.ok(frame.column(relative[0])[30] < 1.5 && frame.column(relative[0])[80] > 1.5, 'read by percent changes, the same moves are larger against the lower level');
+  assert.deepEqual([frame.signal(plain)[80], frame.signal(relative)[80]], [false, true], 'so the two readings of one threshold disagree');
+  assert.equal(describeConditions(plain, 'T'), 'volatility(YIELD, 20) > 1.5');
+  assert.equal(describeConditions(relative, 'T'), 'volatility(YIELD, 20, percent changes) > 1.5');
+  const id = conditions => candidateId({ conditions, traded: 'crypto:x:T:1d', costs: checkCosts({}), hashes: ['a'] });
+  assert.equal(plain[0].changes, undefined, 'nothing is added to a rule that did not ask');
+  assert.equal(id(plain), id([{ series: 'YIELD', transform: 'volatility', window: 20, op: '>', value: 1.5 }]), 'and its id is the one it had before the option existed');
+  assert.notEqual(id(plain), id(relative), 'a rule that asks is a different candidate');
+  const price = createFrame({ name: null, rows: traded, level: false }, [{ name: 'P', rows: bars(level), level: false }]);
+  near(price.column(checkConditions([{ series: 'P', transform: 'volatility', window: 20, changes: 'difference', op: '>', value: 0 }])[0])[80], frame.column(plain[0])[80]);
+  assert.throws(() => checkConditions([{ transform: 'volatility', changes: 'log', op: '>', value: 1 }]), /changes must be one of percent, difference/);
+  assert.throws(() => checkConditions([{ transform: 'zscore', changes: 'percent', op: '>', value: 1 }]), /changes applies to volatility, rsi, sma_diff/);
+});

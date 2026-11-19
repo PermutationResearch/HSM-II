@@ -65,7 +65,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   bar after its signal and pays its costs on every change; every result says `candidate`, how many rules were tried,
   and carries no clock, so the same stored data gives the same bytes. A new transform uses values up to its own bar
   only and gets a line in the look-ahead test. Bump `FINDER_VERSION` when the arithmetic changes: it is part of every
-  candidate id. Checks: `node --test web/research/tests/series-finder.test.mjs` and
+  candidate id. A condition's optional `changes` (`percent` or `difference`, 2026-11-19) overrides how volatility, RSI
+  and SMA difference measure change for that condition only; it enters the text and the id only when set, so add a
+  later option the same way and a rule written without it keeps its id. To trade more than about six years of
+  Bitcoin use `BTC_CLOSE` (the Coinbase reader stops at 2,200 bars). Options skew history is the `BTC_SKEW_*` series,
+  read through `sources/thalex` `skewHistory` (the published file the host's `thalex_volatility_history` also reads);
+  liquidations and open interest have no history in any source here (measured 2026-11-19: OKX returns today's orders only). Checks: `node --test web/research/tests/series-finder.test.mjs` and
   `node web/research/eval/finder-check.mjs --off <checkout without the finder>`.
 - **Guardrails come with every candidate, and only the owner adopts** (owner, 2026-11-18). `series/guardrails.mjs`
   gives each shown candidate the trial count, its family of near-duplicates, a deflated Sharpe over the bars the

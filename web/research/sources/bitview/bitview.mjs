@@ -124,9 +124,11 @@ export function createBitview({ fetchImpl = fetch, base = BASE, now = () => Date
   }
   /** Daily values for several series over the last `days` days, dated by Bitview's own date series. */
   async function daily(names, days = 365) {
-    const want = ['date', ...new Set(names)], out = {};
-    for (let i = 0; i < want.length; i += 20) {
-      const chunk = want.slice(i, i + 20), body = await get(`${base}/bulk?series=${chunk.map(encodeURIComponent).join(',')}&index=day1&start=-${Math.max(1, Math.floor(days))}`);
+    // Bitview refuses a request above a weight of 320,000. Measured on 2026-11-19: a series costs 16 a day and the
+    // dates 4 a day (11 series over 4,100 days weighed 672,400), so a long read asks for fewer series at a time.
+    const want = ['date', ...new Set(names)], out = {}, span = Math.max(1, Math.floor(days)), per = Math.max(1, Math.min(20, Math.floor((300000 / span - 4) / 16)));
+    for (let i = 0; i < want.length; i += per) {
+      const chunk = want.slice(i, i + per), body = await get(`${base}/bulk?series=${chunk.map(encodeURIComponent).join(',')}&index=day1&start=-${span}`);
       if (!Array.isArray(body)) throw new Error('Bitview returned an unexpected bulk shape');
       chunk.forEach((name, j) => { out[name] = body[j]?.data || []; });
     }

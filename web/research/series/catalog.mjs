@@ -86,14 +86,53 @@ async function deltaCap(r, a) {
   return { ...bitviewHead('BTC_DELTA_CAP', 'Bitcoin delta cap', 'USD', 'Derived here: realized cap minus average cap, where average cap is the mean of Bitview\'s daily market cap from its first priced day (2010-08-16) to the day of the value.'), rows: rows.slice(-a.days) };
 }
 
+/** One Bitview daily series under a catalog name. Bitview is daily only, so another interval is refused rather than mislabelled. */
+const bitviewOne = (symbol, series, name, units, words) => bitview(symbol, name, units, async (r, a) => {
+  if (a.interval && a.interval !== '1d') throw new Error(`${symbol} is a daily series; ${a.interval} bars are not available for it`);
+  return { ...bitviewHead(symbol, name, units, `Bitview's ${series}${words ? ` (${words})` : ''}, one value per complete UTC day.`), rows: (await r.bitview([series], a.days)).filter(g => Number.isFinite(g.values[series])).map(g => ({ time: day(g.date), close: g.values[series] })) };
+});
+/** Price over the median realized price: MVRV with the median cost basis in place of the mean. */
+async function medianMvrv(r, a) {
+  const got = await r.bitview(['price', 'median_realized_price'], a.days);
+  return { ...bitviewHead('BTC_MVRV_MEDIAN', 'Bitcoin MVRV on the median realized price', 'ratio', 'Derived here: Bitview\'s price divided by its median realized price, per complete UTC day.'),
+    rows: got.filter(g => Number.isFinite(g.values.price) && g.values.median_realized_price > 0).map(g => ({ time: day(g.date), close: Math.round(g.values.price / g.values.median_realized_price * 1e6) / 1e6 })) };
+}
+/** MVRV Z-score: market cap minus realized cap, over the standard deviation of market cap from the first priced day to the day of the value (the formula of the Bitview reader's mvrv_z recipe). */
+async function mvrvZ(r, a) {
+  const got = (await r.bitview(['market_cap', 'realized_cap'], 7000)).filter(g => Number.isFinite(g.values.market_cap) && Number.isFinite(g.values.realized_cap)), rows = [];
+  let n = 0, mean = 0, m2 = 0;
+  for (const g of got) {
+    const x = g.values.market_cap, d = x - mean;
+    n += 1; mean += d / n; m2 += d * (x - mean);
+    if (n >= 30 && m2 > 0) rows.push({ time: day(g.date), close: Math.round((x - g.values.realized_cap) / Math.sqrt(m2 / n) * 1e6) / 1e6 });
+  }
+  return { ...bitviewHead('BTC_MVRV_Z', 'Bitcoin MVRV Z-score', 'standard deviations', 'Derived here: market cap minus realized cap, divided by the standard deviation of Bitview\'s daily market cap from its first priced day to the day of the value, so each value uses only days up to its own.'), rows: rows.slice(-a.days) };
+}
+
+/** Call IV minus put IV at one delta and tenor, from Thalex's published history: the last reading of each UTC day. */
+function thalexSkew(delta, tenor, label) {
+  const symbol = `BTC_SKEW_${delta}D_${label}`, name = `Bitcoin ${delta}-delta skew at ${tenor} days: call IV minus put IV (Thalex)`, units = 'percentage points of implied volatility';
+  return { kind: 'rate', source: 'thalex', symbol, name, units, observation: 'point', revision: UNKNOWN_REVISION, derived: 'call IV minus put IV, the last reading of each UTC day',
+    publication: SAME_DAY('assumed', 'An implied volatility is observable in the market when its hourly bar closes; counted from the end of its UTC day. Thalex publishes the history file later, so the newest days can be missing from it.'),
+    read: async (r, a) => {
+      const got = await r.thalex({ underlying: 'BTC', delta }), last = new Map();
+      // A bar that closes at midnight belongs to the day it covered.
+      for (const x of got.rows) if (x.tenor_days === tenor) last.set(Math.floor((x.time - 1) / 86400) * 86400, Math.round((x.call_iv - x.put_iv) * 1e6) / 1e4);
+      return { kind: 'price_series', source: got.source, venue: 'thalex', symbol, name, interval: '1d', unit: units, rows: [...last].sort((x, y) => x[0] - y[0]).map(([time, close]) => ({ time, close })).slice(-a.days),
+        note: `Derived here: ${delta}-delta call IV minus put IV at the ${tenor}-day tenor, the last reading of each UTC day. Thalex publishes deltas 15, 25 and 35 only, and the file ${got.source_through ? `ran to ${new Date(got.source_through * 1000).toISOString().slice(0, 10)} when read` : 'does not say how far it runs'}.` };
+    } };
+}
+
 // The US spot bitcoin ETFs summed for volume. A fund that listed later joins from its first day; a new fund has to be added here.
 const ETF_FUNDS = ['IBIT', 'FBTC', 'ARKB', 'BITB', 'GBTC', 'BTC', 'HODL', 'BRRR', 'EZBC', 'BTCO', 'BTCW'];
+// The day the spot ETFs listed. GBTC traded for years before it as a trust, and that trading is not ETF volume.
+const ETF_LISTED = day('2024-01-11');
 /** Dollar volume of the listed funds, summed per UTC date: shares traded times the close. Any fund failing fails the read, so the total is never short without saying so. */
 async function etfVolume(r, a) {
   const funds = await Promise.all(ETF_FUNDS.map(symbol => r.yahoo({ symbol, interval: '1d', days: a.days }))), total = new Map();
-  for (const fund of funds) for (const x of fund.rows) if (Number.isFinite(x.volume) && Number.isFinite(x.close)) { const t = Math.floor(x.time / 86400) * 86400; total.set(t, (total.get(t) ?? 0) + x.volume * x.close); }
+  for (const fund of funds) for (const x of fund.rows) if (Number.isFinite(x.volume) && Number.isFinite(x.close)) { const t = Math.floor(x.time / 86400) * 86400; if (t >= ETF_LISTED) total.set(t, (total.get(t) ?? 0) + x.volume * x.close); }
   return { kind: 'price_series', source: 'Yahoo Finance chart (unofficial public endpoint), summed here', venue: 'yahoo', symbol: 'BTC_ETF_VOLUME', name: 'US spot bitcoin ETF dollar volume', interval: '1d', unit: 'USD traded per day',
-    rows: [...total].sort((x, y) => x[0] - y[0]).map(([time, close]) => ({ time, close: Math.round(close) })), note: `Derived here: shares traded times the close, summed over ${ETF_FUNDS.join(', ')}. Secondary-market trading only, not creations or redemptions.` };
+    rows: [...total].sort((x, y) => x[0] - y[0]).map(([time, close]) => ({ time, close: Math.round(close) })), note: `Derived here: shares traded times the close, summed over ${ETF_FUNDS.join(', ')}. From 2024-01-11, the day the spot ETFs listed. Secondary-market trading only, not creations or redemptions.` };
 }
 /** Chaikin accumulation/distribution line: the running sum of ((close - low) - (high - close)) / (high - low) x volume. Its level depends on the first bar read; its changes do not. */
 async function adLine(r, a) {
@@ -148,6 +187,15 @@ export const CATALOG = Object.freeze({
   BTC_SUPPLY_5Y_PLUS: bitview('BTC_SUPPLY_5Y_PLUS', 'Bitcoin supply last active 5+ years ago', 'percent of circulating supply', (r, a) => oldSupply(r, a, 5)),
   BTC_RVOL_1Y: bitview('BTC_RVOL_1Y', 'Bitcoin one-year realized volatility', 'percent, annualized', realizedVol),
   BTC_DELTA_CAP: bitview('BTC_DELTA_CAP', 'Bitcoin delta cap', 'USD', deltaCap),
+  // A price, so its kind is crypto: the finder can trade it, over more years than the Coinbase reader returns.
+  BTC_CLOSE: { ...bitviewOne('BTC_CLOSE', 'price_close', 'Bitcoin daily closing price, UTC days, from 2010', 'USD'), kind: 'crypto' },
+  BTC_MARKET_CAP: bitviewOne('BTC_MARKET_CAP', 'market_cap', 'Bitcoin market capitalization', 'USD'),
+  BTC_MVRV: bitviewOne('BTC_MVRV', 'mvrv', 'Bitcoin MVRV (market value over realized value)', 'ratio'),
+  BTC_STH_MVRV: bitviewOne('BTC_STH_MVRV', 'sth_mvrv', 'Bitcoin short-term holder MVRV', 'ratio', 'its short-term holder cohort'),
+  BTC_LTH_MVRV: bitviewOne('BTC_LTH_MVRV', 'lth_mvrv', 'Bitcoin long-term holder MVRV', 'ratio', 'its long-term holder cohort'),
+  BTC_MVRV_MEDIAN: bitview('BTC_MVRV_MEDIAN', 'Bitcoin MVRV on the median realized price', 'ratio', medianMvrv),
+  BTC_MVRV_Z: bitview('BTC_MVRV_Z', 'Bitcoin MVRV Z-score', 'standard deviations', mvrvZ),
+  BTC_SKEW_15D_1M: thalexSkew(15, 30, '1M'), BTC_SKEW_25D_1M: thalexSkew(25, 30, '1M'), BTC_SKEW_35D_1M: thalexSkew(35, 30, '1M'), BTC_SKEW_25D_3M: thalexSkew(25, 90, '3M'),
   BTC_ETF_VOLUME: { kind: 'rate', source: 'yahoo', symbol: 'BTC_ETF_VOLUME', name: 'US spot bitcoin ETF dollar volume', units: 'USD traded per day', observation: 'bar', publication: BAR, revision: UNKNOWN_REVISION, derived: `sum over ${ETF_FUNDS.length} funds of shares traded x close`, read: etfVolume },
   BTC_ETF_NET_FLOW: { kind: 'rate', source: 'tftc', symbol: 'BTC_ETF_NET_FLOW', name: 'US spot bitcoin ETF net flow', units: 'USD per day', observation: 'point',
     publication: { rule: 'next_weekday', utc_seconds: 14 * HOUR, basis: 'reported', url: 'https://www.tftc.io/bitcoin-etf-flows/methodology', statement: 'ETF flows are reported the business day after their session and the tracker syncs at 02:00 and 10:00 UTC; counted from 14:00 UTC on the next weekday. A US holiday can make that a day early.' },
@@ -160,7 +208,7 @@ export const CATALOG = Object.freeze({
 
 // Other names people use for a catalog series, and the provider symbols themselves.
 const ALIASES = { BUND10Y: 'DE10Y', GERMANY10Y: 'DE10Y', GDBR10: 'DE10Y', BUND2Y: 'DE2Y', SCHATZ2Y: 'DE2Y', GERMANY2Y: 'DE2Y', GDBR2: 'DE2Y', DE2S10S: 'DE10Y2Y', '^STOXX50E': 'SX5E', STOXX50E: 'SX5E', EUROSTOXX50: 'SX5E', ESTX50: 'SX5E',
-  VSTOXX: 'V2TX', '^V2TX': 'V2TX', V2X: 'V2TX', 'CL=F': 'WTI', USOIL: 'WTI', 'GC=F': 'GOLD_FUT', 'SI=F': 'SILVER_FUT', 'XAU/USD': 'XAUUSD', 'XAG/USD': 'XAGUSD' };
+  VSTOXX: 'V2TX', '^V2TX': 'V2TX', V2X: 'V2TX', 'CL=F': 'WTI', USOIL: 'WTI', MVRV: 'BTC_MVRV', 'STH-MVRV': 'BTC_STH_MVRV', 'LTH-MVRV': 'BTC_LTH_MVRV', 'MVRV-Z': 'BTC_MVRV_Z', MVRVZ: 'BTC_MVRV_Z', 'GC=F': 'GOLD_FUT', 'SI=F': 'SILVER_FUT', 'XAU/USD': 'XAUUSD', 'XAG/USD': 'XAGUSD' };
 const key = asset => String(asset ?? '').trim().toUpperCase();
 const BY_SOURCE = new Map(Object.values(CATALOG).map(entry => [`${entry.source}:${entry.symbol}`, entry]));
 
@@ -207,7 +255,10 @@ const WORDS = { DE10Y: 'German Bund 10y government bond yield', DE2Y: 'German Sc
   V2TX: 'VSTOXX implied volatility index level', WTI: 'crude oil price barrel', GOLD_FUT: 'gold price ounce', SILVER_FUT: 'silver price ounce', XAUUSD: 'spot gold price XAU', XAGUSD: 'spot silver price XAG',
   BTC_DELTA_CAP: 'bitcoin on-chain realized cap minus average cap valuation', BTC_ETF_VOLUME: 'bitcoin spot ETF trading volume IBIT FBTC aggregate', BTC_ETF_NET_FLOW: 'bitcoin spot ETF net flows inflows outflows IBIT aggregate',
   BTC_EXCHANGE_INFLOW: 'bitcoin on-chain exchange inflow deposits', BTC_EXCHANGE_OUTFLOW: 'bitcoin on-chain exchange outflow withdrawals', BTC_EXCHANGE_BALANCE: 'bitcoin on-chain exchange balance reserve supply on exchanges', BTC_AD_LINE: 'bitcoin spot accumulation distribution line Chaikin volume',
-  BTC_SUPPLY_3Y_PLUS: 'bitcoin on-chain dormant supply not moved 3 years hodl share', BTC_SUPPLY_5Y_PLUS: 'bitcoin on-chain dormant supply not moved 5 years hodl share', BTC_RVOL_1Y: 'bitcoin realised volatility 1y 365 day' };
+  BTC_SUPPLY_3Y_PLUS: 'bitcoin on-chain dormant supply not moved 3 years hodl share', BTC_SUPPLY_5Y_PLUS: 'bitcoin on-chain dormant supply not moved 5 years hodl share', BTC_RVOL_1Y: 'bitcoin realised volatility 1y 365 day', BTC_CLOSE: 'bitcoin price long history ten years daily close backtest', BTC_MARKET_CAP: 'bitcoin market cap capitalization value',
+  BTC_MVRV: 'bitcoin on-chain MVRV ratio valuation', BTC_STH_MVRV: 'bitcoin on-chain short-term holder STH MVRV cost basis', BTC_LTH_MVRV: 'bitcoin on-chain long-term holder LTH MVRV cost basis',
+  BTC_MVRV_MEDIAN: 'bitcoin on-chain MVRV median realized price', BTC_MVRV_Z: 'bitcoin on-chain MVRV Z-score zscore valuation',
+  ...Object.fromEntries(['BTC_SKEW_15D_1M', 'BTC_SKEW_25D_1M', 'BTC_SKEW_35D_1M', 'BTC_SKEW_25D_3M'].map(k => [k, 'bitcoin options skew risk reversal call put implied volatility delta history'])) };
 /** One search entry per named series: what it is, the words people use for it, and the get_series call that reads it. */
 export const catalogSearch = () => Object.entries(CATALOG).map(([asset, e]) => ({ type: 'series', id: asset, title: `${asset}: ${e.name}`,
   detail: e.unavailable ? e.unavailable : `Named series, latest value and history through get_series asset ${asset}; ${e.units}; ${WORDS[asset] ?? ''}`.trim(), action: { tool: 'get_series', args: { asset } } }));
