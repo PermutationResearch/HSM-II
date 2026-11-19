@@ -83,7 +83,9 @@ test('footprint: exactly the declared dependencies, Node 24+, and the core stays
   const { files } = graph(join(CORE, 'index.mjs'));
   const bytes = files.reduce((n, f) => n + statSync(f).size, 0);
   // Measured 2026-11-08 at about 820 KB over ~95 files. A budget, not a hope: growth past it is a decision.
-  assert.ok(bytes < 1_000_000, `library graph is ${Math.round(bytes / 1024)} KB`);
+  // 2026-11-19 (owner): raised from 1,000,000 to 1,020,000 for the register (series/register.mjs), which took the
+  // graph from 998,947 to 1,012,534 bytes over 100 files.
+  assert.ok(bytes < 1_020_000, `library graph is ${bytes} bytes`);
   assert.ok(files.length < 130, `library graph has ${files.length} files`);
 });
 
