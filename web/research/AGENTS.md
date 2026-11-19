@@ -44,10 +44,10 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   happens in a core module that receives them (`venue-pair.mjs` takes the Kalshi reader as an argument).
 - **A new series is a catalog entry, and a study uses a value only once it was public** (owner, 2026-11-18). Add a
   series to `series/catalog.mjs` with its units, publication rule and revision behaviour; never add a tool or edit a
-  tool description for one, because the host pins the tool schemas (`schema-budget-baseline.json`), and never the
-  tool map, whose text is a budgeted policy surface (9,100 characters, `tests/policy-loop.test.mjs`). The model finds
-  a named series through `launcher_search` (`catalogSearch`) and `series_status`; give a new entry the words people
-  use for it. Each rule and
+  tool for one, and never edit the tool map, whose text is a budgeted policy surface (9,100 characters,
+  `tests/policy-loop.test.mjs`). The series tools are workspace-only, so the host's `schema-budget-baseline.json` does
+  not pin them: `get_series` names the catalog series in its description, built from the catalog. The model also
+  finds one through `launcher_search` (`catalogSearch`) and `series_status`; give a new entry the words people use. Each rule and
   revision statement says whether it is `reported` by a provider page (with the url), `measured` in a dated read, or
   `assumed`; never write a provider time or lag that no page or dated read supports, and choose late over early. Rows
   reach a study through `load`, which stamps `available_at` and drops what was not public yet (a bar counts from the
@@ -57,6 +57,15 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   Checks: `node --test web/research/tests/series-catalog.test.mjs`, the real sources with
   `RESEARCH_LIVE_SERIES=1 node --test web/research/tests/series-catalog-live.test.mjs`, and before against after with
   `node web/research/eval/catalog-pit-check.mjs --off <checkout without the change>`.
+- **The finder returns candidates, and reads other series by availability** (owner, 2026-11-18). `series/finder.mjs`
+  searches one- and two-condition AND rules over transforms of any catalog series. Keep these lines: thresholds and
+  ranking come from the training window only; the test window is reported and never searched; a condition on another
+  series goes through `createFrame` (an as-of join on `available_at`), never a join by date; a position is taken one
+  bar after its signal and pays its costs on every change; every result says `candidate`, how many rules were tried,
+  and carries no clock, so the same stored data gives the same bytes. A new transform uses values up to its own bar
+  only and gets a line in the look-ahead test. Bump `FINDER_VERSION` when the arithmetic changes: it is part of every
+  candidate id. Checks: `node --test web/research/tests/series-finder.test.mjs` and
+  `node web/research/eval/finder-check.mjs --off <checkout without the finder>`.
 - **New state goes in the research home, never in the repo tree.** Write under `RESEARCH_HOME`
   (`core/research-home.mjs`; it falls back to `MARKET_DESK_HOME`, then `~/.market-desk`), with `0600` files and `0700`
   folders. No captures, caches or databases beside the code.

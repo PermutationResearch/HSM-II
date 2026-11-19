@@ -18,6 +18,7 @@ import { createJobRunner } from '../core/job-runner.mjs';
 import { createBundesbank, parseBundesbankCsv } from '../sources/bundesbank/bundesbank.mjs';
 import { createStoxx, parseStoxxHistory } from '../sources/stoxx/stoxx.mjs';
 import { FRED_NAMES } from '../sources/fred/fred.mjs';
+import { createTftcEtfFlows, parseEtfFlows } from '../sources/tftc-etf-flows/tftc-etf-flows.mjs';
 
 const DAY = 86400, HOUR = 3600, utc = (y, m, d, h = 0) => Date.UTC(y, m - 1, d, h) / 1000;
 const NOW = utc(2026, 11, 18, 19) * 1000;
@@ -153,6 +154,38 @@ test('Bitcoin chain series: old supply is the sum of age bands over circulating 
   const kept = changed.rows.filter(r => r.time < utc(2026, 2, 28));
   assert.ok(kept.length >= 5 && kept.every(r => r.close === before.get(r.time)), 'days before the change keep their value');
   assert.ok(changed.rows.at(-1).close > 2 * before.get(changed.rows.at(-1).time), 'and the changed days do move it');
+});
+
+test('the free-tier series: ETF flows and volume, exchange flows, delta cap and the accumulation/distribution line', async t => {
+  const file = { updatedThrough: '2026-11-17', days: [{ date: '2026-11-17', netFlowUsd: -239944866.82, perEtfUsd: { IBIT: -209542400, FBTC: 0 } }, { date: '2024-01-11', netFlowUsd: 655300000, perEtfUsd: {} }, { date: '2026-11-14', netFlowUsd: null }, { date: 'soon', netFlowUsd: 1 }] };
+  assert.deepEqual(parseEtfFlows(file).map(r => [new Date(r.time * 1000).toISOString().slice(0, 10), r.close, r.funds]), [['2024-01-11', 655300000, 0], ['2026-11-17', -239944866.82, 2]], 'oldest first; a session with no total is skipped');
+  assert.throws(() => parseEtfFlows({}), /no days list/);
+  const flows = await createTftcEtfFlows({ now: () => NOW, fetchImpl: async () => text(JSON.stringify(file)) }).flows({ days: 30 });
+  assert.deepEqual(flows.rows, [{ time: utc(2026, 11, 17), close: -239944866.82 }]);
+  assert.match(flows.source, /TFTC.*CC BY 4\.0/, 'the attribution the licence asks for travels with the data');
+  const funds = [], bar = (d, volume, close) => ({ time: utc(2026, 11, d, 14) + 1800, open: close, high: close, low: close, close, volume });
+  const { desk } = deskWith(t, {
+    tftc: async () => flows,
+    yahoo: async a => { funds.push(a.symbol); if (a.symbol === 'FAIL') throw new Error('down'); return { symbol: a.symbol, source: 'Yahoo', rows: a.symbol === 'BTC' ? [bar(17, 10, 2)] : [bar(14, 10, 2), bar(17, 10, 2)] }; },
+    bitview: async names => [100, 200, 300].map((cap, i) => ({ date: `2026-11-1${5 + i}`, values: Object.fromEntries(names.map(n => [n, n === 'market_cap' ? cap : [80, 150, 260][i]])) })),
+    coinmetrics: async a => ({ rows: [{ time: '2026-11-16T00:00:00.000000000Z', values: { [a.metrics[0]]: 28742.75 } }, { time: '2026-11-15T00:00:00.000000000Z', values: { [a.metrics[0]]: 100 } }, { time: '2026-11-14T00:00:00.000000000Z', values: { [a.metrics[0]]: null } }] }),
+    coinbase: async () => ({ symbol: 'BTC-USD', source: 'Coinbase Exchange public candles', rows: [{ time: utc(2026, 11, 14), open: 5, high: 10, low: 0, close: 10, volume: 5 }, { time: utc(2026, 11, 15), open: 5, high: 10, low: 0, close: 0, volume: 2 }, { time: utc(2026, 11, 16), open: 5, high: 5, low: 5, close: 5, volume: 9 }, { time: utc(2026, 11, 17), open: 5, high: 10, low: 0, close: 7.5, volume: 4 }] }) });
+  const flow = await desk.getSeries({ asset: 'BTC_ETF_NET_FLOW' });
+  assert.deepEqual([flow.series_id, flow.units.prices, flow.data.revision.behavior, flow.rows[0].available_at], ['rate:tftc:BTC_ETF_NET_FLOW:1d', 'USD per day', 'revised', utc(2026, 11, 18, 14)], 'a flow is public the next weekday');
+  const volume = await desk.getSeries({ asset: 'BTC_ETF_VOLUME' });
+  assert.equal(funds.length, 11, 'every listed fund is read');
+  assert.deepEqual(volume.rows.map(r => [r.time, r.close]), [[utc(2026, 11, 14), 200], [utc(2026, 11, 17), 220]], 'shares x close summed per UTC date; a fund joins on its first day');
+  assert.equal(volume.series_id, 'rate:yahoo:BTC_ETF_VOLUME:1d');
+  const cap = await desk.getSeries({ asset: 'BTC_DELTA_CAP' });
+  assert.deepEqual(cap.rows.map(r => r.close), [-20, 0, 60], 'realized cap minus the mean of market cap so far: 80-100, 150-150, 260-200');
+  const inflow = await desk.getSeries({ asset: 'BTC_EXCHANGE_INFLOW' });
+  assert.deepEqual(inflow.rows.map(r => [r.time, r.close]), [[utc(2026, 11, 15), 100], [utc(2026, 11, 16), 28742.75]], 'oldest first, the missing value left out');
+  assert.deepEqual([inflow.units.prices, inflow.data.point_in_time.status, inflow.rows[1].available_at], ['BTC per day', 'no', utc(2026, 11, 17, 4)]);
+  assert.equal((await desk.getSeries({ asset: 'BTC_EXCHANGE_BALANCE' })).units.prices, 'BTC');
+  const line = await desk.getSeries({ asset: 'BTC_AD_LINE' });
+  assert.deepEqual(line.rows.map(r => r.close), [5, 3, 3, 5], 'close at the high adds the volume, at the low takes it away, a flat bar adds nothing, three quarters up adds half');
+  const { desk: short } = deskWith(t, { yahoo: async a => { if (a.symbol === 'ARKB') throw new Error('Yahoo returned HTTP 500 for ARKB'); return { symbol: a.symbol, source: 'Yahoo', rows: [bar(17, 10, 2)] }; } });
+  await assert.rejects(short.getSeries({ asset: 'BTC_ETF_VOLUME' }), /HTTP 500 for ARKB/, 'a fund that cannot be read fails the total instead of leaving it short');
 });
 
 test('publication rules: when a value was first public', () => {

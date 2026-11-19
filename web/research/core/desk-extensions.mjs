@@ -45,6 +45,7 @@ import { createThelma } from '../sources/thelma/thelma.mjs';
 import { createBundesbank } from '../sources/bundesbank/bundesbank.mjs';
 import { createStoxx } from '../sources/stoxx/stoxx.mjs';
 import { createBitview } from '../sources/bitview/bitview.mjs';
+import { createTftcEtfFlows } from '../sources/tftc-etf-flows/tftc-etf-flows.mjs';
 
 // Desk tools that only read. Everything else here writes to the home or starts work, so schedules and run_code
 // cannot call it.
@@ -65,7 +66,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
   const evidence = createEvidenceStore({ home, now });
   const series = createSeriesDesk({ home, jobs, now, hedgeRead, fredIds: Object.keys(FRED_NAMES),
     readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a),
-      bundesbank: a => bundesbank.series(a), stoxx: a => stoxx.series(a), bitview: (names, days) => bitview.daily(names, days) } });
+      bundesbank: a => bundesbank.series(a), stoxx: a => stoxx.series(a), bitview: (names, days) => bitview.daily(names, days), tftc: a => createTftcEtfFlows(r).flows(a), coinmetrics: a => marketData.coinMetrics(a) } });
   const research = createSeriesResearch({ load: a => series.load(a), db: series.db, now });
 
   let own = [];

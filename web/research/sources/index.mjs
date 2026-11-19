@@ -828,6 +828,19 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "terms": "STOXX index data is licensed by STOXX Ltd.; personal research"
  },
  {
+  "id": "tftc-etf-flows",
+  "title": "TFTC bitcoin ETF flows",
+  "module": "./tftc-etf-flows.mjs",
+  "provider": "https://www.tftc.io/bitcoin-etf-flows",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+   "get_series"
+  ],
+  "limits": "one row a US session from 2024-01-11; the whole file is read each time; the latest session can change",
+  "terms": "The file declares CC BY 4.0 with attribution to The Commoner Bitcoin ETF Tracker by TFTC; its figures derive from SoSoValue and Farside Investors"
+ },
+ {
   "id": "thalex",
   "title": "Thalex options and futures",
   "module": "./thalex.mjs",

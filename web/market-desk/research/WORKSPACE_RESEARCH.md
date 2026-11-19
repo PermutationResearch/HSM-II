@@ -185,7 +185,7 @@ Measured on 2026-11-18: 139 of 424 finished turns (32.8%) had used exactly one d
 
 ### Named series and point-in-time data
 
-`get_series` reads a named series from the catalog (`web/research/series/catalog.mjs`) before it guesses a kind, so a registered FRED id is read from FRED and never sent to Yahoo. `series_status` lists the catalog, and the ⌘K launcher and `launcher_search` find a named series by the words people use for it. The tool schemas and the tool map did not change.
+`get_series` reads a named series from the catalog (`web/research/series/catalog.mjs`) before it guesses a kind, so a registered FRED id is read from FRED and never sent to Yahoo. Its description names the catalog series, `series_status` lists them, and the ⌘K launcher and `launcher_search` find one by the words people use for it. The series tools are workspace-only, so the host's schema baseline does not cover them; the tool map did not change.
 
 | Name | What it is | Source | Units | Past values |
 | --- | --- | --- | --- | --- |
@@ -198,6 +198,11 @@ Measured on 2026-11-18: 139 of 424 finished turns (32.8%) had used exactly one d
 | `XAUUSD`, `XAGUSD` | Spot gold and silver | none: no free daily history was found | | the read says so and names the futures |
 | `BTC_SUPPLY_3Y_PLUS`, `BTC_SUPPLY_5Y_PLUS` | Supply in outputs that last moved 3 or 5 years ago or more | derived from Bitview age bands | percent of circulating supply | recomputed by Bitview after reorgs and upgrades |
 | `BTC_RVOL_1Y` | Standard deviation of 365 daily log returns, annualized | derived from Bitview's close | percent, annualized | as above |
+| `BTC_DELTA_CAP` | Realized cap minus the mean of market cap so far | derived from Bitview | USD | as above |
+| `BTC_ETF_VOLUME` | Shares traded times close, summed over 11 US spot bitcoin ETFs | derived from Yahoo | USD traded per day | not stated; a new fund has to be added to the list |
+| `BTC_ETF_NET_FLOW` | Total daily net flow of the US spot bitcoin ETFs | TFTC tracker file, CC BY 4.0, no key | USD per day | the latest session can change; known the next business day |
+| `BTC_EXCHANGE_INFLOW`, `BTC_EXCHANGE_OUTFLOW`, `BTC_EXCHANGE_BALANCE` | Bitcoin sent to, withdrawn from and held on exchanges | Coin Metrics free tier | BTC per day, BTC | restated as address labels change; non-commercial licence |
+| `BTC_AD_LINE` | Chaikin accumulation/distribution line over Coinbase daily bars | derived here | BTC, cumulative | final; the level depends on where the read starts |
 | `DGS10`, `DGS2`, `DGS5`, `DGS30`, `DGS3MO`, `T10Y2Y`, `DFF`, `VIXCLS`, `DTWEXBGS`, `DCOILWTICO`, `CPIAUCSL`, `UNRATE` | FRED ids | FRED CSV, no key | per series | revised; the download is today's values |
 
 Every read is stamped (`web/research/series/point-in-time.mjs`). Each row carries `available_at`, the time its value was first public, and the result's `data` block carries the series id, source, units, read time, publication rule, revision behaviour, a one-word point-in-time status and a SHA-256 of the rows. Each publication rule and revision statement says whether it is `reported` by a provider page (with the page), `measured` in a dated read, or `assumed`.
@@ -210,6 +215,20 @@ Every read is stamped (`web/research/series/point-in-time.mjs`). Each row carrie
 The series store, the computations and the studies moved from `web/research/core/` to `web/research/series/`. Checks: `node --test web/research/tests/series-catalog.test.mjs`; against the real sources, `RESEARCH_LIVE_SERIES=1 node --test web/research/tests/series-catalog-live.test.mjs`; before against after, `node web/research/eval/catalog-pit-check.mjs --off <checkout without the change>`.
 
 STOXX's conditions of use restrict storing historical index values without a licence, and Yahoo's terms restrict automated collection; both are read here for personal research.
+
+### Candidate rules (the finder)
+
+`series_rule_search` searches rules of one or two conditions joined by AND. A condition is a transform of the traded series, or of up to four other series named in `signals`, compared with a threshold: z-score, RSI, volatility, SMA level, SMA difference (7 bars against the window) and percentile, over `window` bars (default 30). `series_backtest` runs one such rule. The code is `web/research/series/finder.mjs`.
+
+- **A result is a candidate, never a strategy.** It was the best of `trials` rules on the training window, so its training numbers flatter it. The card and the result put the held-out numbers beside them, with buy and hold on the same window.
+- **Split.** The test window is the last `holdout_pct` of bars (default 20) or `test_from`/`test_to`. Training is everything before it, from `train_from` on, without the `exclude` ranges. Thresholds are quantiles of the training window only, and ranking uses training numbers only.
+- **Objective.** Net Sharpe (default) or `total_return`. `objective: "lift"` runs the older hit-rate search unchanged.
+- **Timing.** A condition is judged at the end of each traded bar from the latest value of its series that was public by then, joined by availability time and never by date. The position is held while the rule is true and taken one bar after the signal.
+- **Costs.** `fee_bps` (default 10) plus `slippage_bps` (default 5) on every change of position. `funding_bps_per_day` and `borrow_bps_per_year` are charged as given; no funding history is read yet.
+- **Cleaning.** `drop` (default) judges every rule only on bars where every searched series has a value; `keep` uses all bars and treats a missing value as the rule not firing. The result says which and how many bars were dropped.
+- **What comes back.** Per candidate: an id (a hash of the rule, its costs, the data it read and the code version), hit rate, return a year, Sharpe, max drawdown, trades, average hold and time active on train and test, and whether it fires on the latest bar. The search returns no curves; the backtest returns the equity curve beside buy and hold, at most 400 points, drawn by the existing time-series component.
+
+Checks: `node --test web/research/tests/series-finder.test.mjs`; before against after, `node web/research/eval/finder-check.mjs --off <checkout without the finder>`.
 
 ## Streamed comparison cards
 

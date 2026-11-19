@@ -78,6 +78,39 @@ async function realizedVol(r, a) {
 }
 const bitview = (symbol, name, units, read) => ({ kind: 'rate', source: 'bitview', symbol, name, units, observation: 'point', ...BITVIEW, read });
 
+/** Delta cap: realized cap minus the mean of market cap over every day so far, so each value uses the whole history up to its day. */
+async function deltaCap(r, a) {
+  const got = (await r.bitview(['market_cap', 'realized_cap'], 7000)).filter(g => g.values.market_cap > 0 && g.values.realized_cap > 0), rows = [];
+  let sum = 0;
+  got.forEach((g, i) => { sum += g.values.market_cap; rows.push({ time: day(g.date), close: Math.round(g.values.realized_cap - sum / (i + 1)) }); });
+  return { ...bitviewHead('BTC_DELTA_CAP', 'Bitcoin delta cap', 'USD', 'Derived here: realized cap minus average cap, where average cap is the mean of Bitview\'s daily market cap from its first priced day (2010-08-16) to the day of the value.'), rows: rows.slice(-a.days) };
+}
+
+// The US spot bitcoin ETFs summed for volume. A fund that listed later joins from its first day; a new fund has to be added here.
+const ETF_FUNDS = ['IBIT', 'FBTC', 'ARKB', 'BITB', 'GBTC', 'BTC', 'HODL', 'BRRR', 'EZBC', 'BTCO', 'BTCW'];
+/** Dollar volume of the listed funds, summed per UTC date: shares traded times the close. Any fund failing fails the read, so the total is never short without saying so. */
+async function etfVolume(r, a) {
+  const funds = await Promise.all(ETF_FUNDS.map(symbol => r.yahoo({ symbol, interval: '1d', days: a.days }))), total = new Map();
+  for (const fund of funds) for (const x of fund.rows) if (Number.isFinite(x.volume) && Number.isFinite(x.close)) { const t = Math.floor(x.time / 86400) * 86400; total.set(t, (total.get(t) ?? 0) + x.volume * x.close); }
+  return { kind: 'price_series', source: 'Yahoo Finance chart (unofficial public endpoint), summed here', venue: 'yahoo', symbol: 'BTC_ETF_VOLUME', name: 'US spot bitcoin ETF dollar volume', interval: '1d', unit: 'USD traded per day',
+    rows: [...total].sort((x, y) => x[0] - y[0]).map(([time, close]) => ({ time, close: Math.round(close) })), note: `Derived here: shares traded times the close, summed over ${ETF_FUNDS.join(', ')}. Secondary-market trading only, not creations or redemptions.` };
+}
+/** Chaikin accumulation/distribution line: the running sum of ((close - low) - (high - close)) / (high - low) x volume. Its level depends on the first bar read; its changes do not. */
+async function adLine(r, a) {
+  const got = await r.coinbase({ product: 'BTC-USD', interval: '1d', days: a.days }), rows = [];
+  let line = 0;
+  for (const x of got.rows) { if ([x.high, x.low, x.close, x.volume].every(Number.isFinite) && x.high > x.low) line += ((x.close - x.low) - (x.high - x.close)) / (x.high - x.low) * x.volume; rows.push({ time: x.time, close: Math.round(line * 100) / 100 }); }
+  return { ...got, symbol: 'BTC_AD_LINE', name: 'Bitcoin accumulation/distribution line (Coinbase BTC-USD)', unit: 'BTC, cumulative from the first bar read', rows,
+    note: 'Derived here: the Chaikin accumulation/distribution line over Coinbase BTC-USD daily bars. The level depends on where the read starts, so compare changes (z-score, SMA difference, percentile), not levels.' };
+}
+const COINMETRICS = { observation: 'point',
+  publication: { rule: 'period_end', lag_seconds: 4 * HOUR, basis: 'measured', url: 'https://community-api.coinmetrics.io', statement: 'The free tier stamped the 16 Nov 2026 values as published at 02:37 UTC on 17 Nov; four hours after the UTC day ends is the margin used here.' },
+  revision: { behavior: 'revised', basis: 'measured', url: 'https://community-api.coinmetrics.io', statement: 'Exchange figures follow the addresses currently attributed to exchanges, so history is restated as labels change (the 2011 rows carried a 2026 status time); the point-in-time versions need a paid plan.' } };
+const coinmetrics = (symbol, metric, name, units) => ({ kind: 'rate', source: 'coinmetrics', symbol, name, units, ...COINMETRICS, read: async (r, a) => {
+  const got = await r.coinmetrics({ asset: 'btc', metrics: [metric], limit: Math.min(Math.max(a.days, 1), 5000) });
+  return { kind: 'price_series', source: 'Coin Metrics Community API', venue: 'coinmetrics', symbol, name, interval: '1d', unit: units, rows: got.rows.map(x => ({ time: Math.floor(Date.parse(x.time) / 1000), close: x.values[metric] })).filter(x => Number.isFinite(x.close)).sort((x, y) => x.time - y.time),
+    note: `Coin Metrics ${metric}, free tier: restated as exchange address labels change, so not what was known on the day. Community data is licensed for non-commercial use.` }; } });
+
 const NO_SPOT = metal => `No free source of daily spot ${metal} history was found (2026-11-18: Yahoo has no spot symbol, LBMA and Stooq refuse automated reads). ${metal === 'gold' ? 'GOLD_FUT' : 'SILVER_FUT'} is the COMEX front-month future, which is not spot.`;
 const MONTHLY = (observed, url) => ({ rule: 'period_end', lag_seconds: 31 * 86400, basis: 'assumed', url, statement: `Release dates vary by month and are not recorded here (${observed}); a value counts from 31 days after its month ends.` });
 
@@ -114,6 +147,15 @@ export const CATALOG = Object.freeze({
   BTC_SUPPLY_3Y_PLUS: bitview('BTC_SUPPLY_3Y_PLUS', 'Bitcoin supply last active 3+ years ago', 'percent of circulating supply', (r, a) => oldSupply(r, a, 3)),
   BTC_SUPPLY_5Y_PLUS: bitview('BTC_SUPPLY_5Y_PLUS', 'Bitcoin supply last active 5+ years ago', 'percent of circulating supply', (r, a) => oldSupply(r, a, 5)),
   BTC_RVOL_1Y: bitview('BTC_RVOL_1Y', 'Bitcoin one-year realized volatility', 'percent, annualized', realizedVol),
+  BTC_DELTA_CAP: bitview('BTC_DELTA_CAP', 'Bitcoin delta cap', 'USD', deltaCap),
+  BTC_ETF_VOLUME: { kind: 'rate', source: 'yahoo', symbol: 'BTC_ETF_VOLUME', name: 'US spot bitcoin ETF dollar volume', units: 'USD traded per day', observation: 'bar', publication: BAR, revision: UNKNOWN_REVISION, derived: `sum over ${ETF_FUNDS.length} funds of shares traded x close`, read: etfVolume },
+  BTC_ETF_NET_FLOW: { kind: 'rate', source: 'tftc', symbol: 'BTC_ETF_NET_FLOW', name: 'US spot bitcoin ETF net flow', units: 'USD per day', observation: 'point',
+    publication: { rule: 'next_weekday', utc_seconds: 14 * HOUR, basis: 'reported', url: 'https://www.tftc.io/bitcoin-etf-flows/methodology', statement: 'ETF flows are reported the business day after their session and the tracker syncs at 02:00 and 10:00 UTC; counted from 14:00 UTC on the next weekday. A US holiday can make that a day early.' },
+    revision: { behavior: 'revised', basis: 'reported', url: 'https://www.tftc.io/bitcoin-etf-flows/methodology', statement: 'The tracker says the latest session can change and that it picks up revisions only for recent sessions.' }, read: (r, a) => r.tftc({ days: a.days }) },
+  BTC_EXCHANGE_INFLOW: coinmetrics('BTC_EXCHANGE_INFLOW', 'FlowInExNtv', 'Bitcoin sent to exchanges', 'BTC per day'),
+  BTC_EXCHANGE_OUTFLOW: coinmetrics('BTC_EXCHANGE_OUTFLOW', 'FlowOutExNtv', 'Bitcoin withdrawn from exchanges', 'BTC per day'),
+  BTC_EXCHANGE_BALANCE: coinmetrics('BTC_EXCHANGE_BALANCE', 'SplyExNtv', 'Bitcoin held on exchanges', 'BTC'),
+  BTC_AD_LINE: { kind: 'rate', source: 'coinbase', symbol: 'BTC_AD_LINE', name: 'Bitcoin accumulation/distribution line (Coinbase BTC-USD)', units: 'BTC, cumulative from the first bar read', observation: 'bar', publication: BAR, revision: FINAL_ASSUMED, derived: 'Chaikin accumulation/distribution over daily bars', read: adLine },
 });
 
 // Other names people use for a catalog series, and the provider symbols themselves.
@@ -163,6 +205,8 @@ export const catalogList = () => Object.entries(CATALOG).map(([asset, e]) => ({ 
 // Words people use for a series that its name does not hold, so the desk's search finds it.
 const WORDS = { DE10Y: 'German Bund 10y government bond yield', DE2Y: 'German Schatz 2y 2-year government bond yield', DE10Y2Y: 'German Bund curve slope 10y 2y 2-year government bond yield spread', SX5E: 'Euro Stoxx 50 eurozone equity index level',
   V2TX: 'VSTOXX implied volatility index level', WTI: 'crude oil price barrel', GOLD_FUT: 'gold price ounce', SILVER_FUT: 'silver price ounce', XAUUSD: 'spot gold price XAU', XAGUSD: 'spot silver price XAG',
+  BTC_DELTA_CAP: 'bitcoin on-chain realized cap minus average cap valuation', BTC_ETF_VOLUME: 'bitcoin spot ETF trading volume IBIT FBTC aggregate', BTC_ETF_NET_FLOW: 'bitcoin spot ETF net flows inflows outflows IBIT aggregate',
+  BTC_EXCHANGE_INFLOW: 'bitcoin on-chain exchange inflow deposits', BTC_EXCHANGE_OUTFLOW: 'bitcoin on-chain exchange outflow withdrawals', BTC_EXCHANGE_BALANCE: 'bitcoin on-chain exchange balance reserve supply on exchanges', BTC_AD_LINE: 'bitcoin spot accumulation distribution line Chaikin volume',
   BTC_SUPPLY_3Y_PLUS: 'bitcoin on-chain dormant supply not moved 3 years hodl share', BTC_SUPPLY_5Y_PLUS: 'bitcoin on-chain dormant supply not moved 5 years hodl share', BTC_RVOL_1Y: 'bitcoin realised volatility 1y 365 day' };
 /** One search entry per named series: what it is, the words people use for it, and the get_series call that reads it. */
 export const catalogSearch = () => Object.entries(CATALOG).map(([asset, e]) => ({ type: 'series', id: asset, title: `${asset}: ${e.name}`,
