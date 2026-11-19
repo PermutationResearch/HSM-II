@@ -274,7 +274,7 @@ test('a study never sees a bar that has not closed, and the same stored data giv
   assert.equal(live.data.units, 'USD');
   assert.equal((await jobs.settled(desk.backfill({ asset: 'BTC', days: 400 }).job.id)).status, 'done');
   const research = createSeriesResearch({ load: a => desk.load(a), db: desk.db, now: () => NOW }), tool = name => research.tools().find(x => x.name === name).handler;
-  const run = async () => JSON.stringify([await tool('series_rule_search')({ series_id: 'crypto:coinbase:BTC-USD:1d' }), await tool('series_backtest')({ series_id: 'crypto:coinbase:BTC-USD:1d', rule: [{ feature: 'rsi_14', op: '<=', value: 40 }] })]);
+  const run = async () => JSON.stringify([await tool('series_rule_search')({ series_id: 'crypto:coinbase:BTC-USD:1d', objective: 'lift' }), await tool('series_backtest')({ series_id: 'crypto:coinbase:BTC-USD:1d', rule: [{ feature: 'rsi_14', op: '<=', value: 40 }] })]);
   const one = await run(), two = await run();
   assert.equal(two, one, 'two runs over the pinned series are byte-identical');
   const search = JSON.parse(one)[0];

@@ -16,6 +16,8 @@ import { catalogList, catalogSearch, describe, guessKind, lookup, pointInTime } 
 import { contentHash, periodEnd, stamp, usable } from './point-in-time.mjs';
 
 export { guessKind };
+// The named series a model can ask for by asset, said once in get_series; FRED ids are named there already.
+const NAMED = catalogList().filter(e => e.source !== 'fred' && !e.unavailable).map(e => `${e.asset} (${e.name.replace(/^Germany: /, 'German ').replace(/ \(.*$/, '')})`).join(', ');
 const BUSINESS_DAYS = new Set(['fx', 'rate', 'equity']);
 export const SERIES_KINDS = Object.freeze(['crypto', 'perp', 'fx', 'rate', 'equity']);
 
@@ -200,9 +202,9 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     return { kind: 'export', series_id, format, path: file, rows: rows.length, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex'), note: 'Written in the workspace home with owner-only permissions; the provider\'s terms still apply to the data.' };
   }
 
-  const assetArgs = { asset: { type: 'string', maxLength: 32, description: 'BTC, BTC-USD, USD/JPY, DGS10, AAPL, xyz:GOLD' }, kind: { type: 'string', enum: SERIES_KINDS }, interval: { type: 'string', enum: ['1h', '4h', '1d', '1wk'] }, days: { type: 'integer', minimum: 1, maximum: 3650 }, source: { type: 'string', enum: ['coinbase', 'binance'] } };
+  const assetArgs = { asset: { type: 'string', maxLength: 32, description: 'BTC, BTC-USD, USD/JPY, DGS10, AAPL, xyz:GOLD, or a named series such as DE10Y' }, kind: { type: 'string', enum: SERIES_KINDS }, interval: { type: 'string', enum: ['1h', '4h', '1d', '1wk'] }, days: { type: 'integer', minimum: 1, maximum: 3650 }, source: { type: 'string', enum: ['coinbase', 'binance'] } };
   const tools = () => [
-    { name: 'get_series', description: 'Read one price or rate series from its source: crypto spot (Coinbase, or Binance), Hyperliquid perps, FX (ECB reference rates), rates and macro (FRED: DGS10, DGS2, DFF, CPIAUCSL) or equities (Yahoo). Returns the rows and a summary (first, last, change, high, low). kind is guessed when omitted.', inputSchema: { type: 'object', properties: assetArgs, required: ['asset'], additionalProperties: false }, handler: getSeries },
+    { name: 'get_series', description: `Read one price or rate series from its source: crypto spot (Coinbase, or Binance), Hyperliquid perps, FX (ECB reference rates), rates and macro (FRED: DGS10, DGS2, DFF, CPIAUCSL) or equities (Yahoo). Named series are read by asset: ${NAMED}. Returns the rows, each with the time its value was first public, a summary (first, last, change, high, low) and what the data is (units, publication, revisions). kind is guessed when omitted.`, inputSchema: { type: 'object', properties: assetArgs, required: ['asset'], additionalProperties: false }, handler: getSeries },
     { name: 'backfill_series', description: 'Store a series in the workspace for later studies, exports and quality checks: starts a background job that reads up to `days` (only what is missing if stored already). Use when the person asks to keep, backfill or build up history.', inputSchema: { type: 'object', properties: assetArgs, required: ['asset'], additionalProperties: false }, handler: backfill },
     { name: 'series_status', description: 'List stored series (rows, first and last time, age) and recent backfill jobs.', inputSchema: { type: 'object', properties: { series_id: { type: 'string', maxLength: 120 } }, additionalProperties: false }, handler: status },
     { name: 'quality_check', description: 'Check a stored series (series_id) or a live one (asset, kind) for gaps, unordered or duplicate rows, invalid values, inconsistent OHLC, outlier moves and staleness, with a verdict: ok, warnings or bad.', inputSchema: { type: 'object', properties: { series_id: { type: 'string', maxLength: 120 }, ...assetArgs }, additionalProperties: false }, handler: qualityCheck },

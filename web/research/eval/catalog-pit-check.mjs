@@ -49,7 +49,7 @@ async function harness(root) {
     out.value_a_study_sees_after_a_revision_from_4_1_to_4_3 = (await desk.load({ series_id: 'rate:fred:CPIAUCSL:1d' })).rows.at(-1).close;
     await jobs.settled(desk.backfill({ asset: 'BTC', days: 400 }).job.id);
     const research = createSeriesResearch({ load: a => desk.load(a), db: desk.db, now: () => clock }), tool = name => research.tools().find(t => t.name === name).handler;
-    const run = async () => JSON.stringify([await tool('series_rule_search')({ series_id: 'crypto:coinbase:BTC-USD:1d' }), await tool('series_backtest')({ series_id: 'crypto:coinbase:BTC-USD:1d', rule: [{ feature: 'rsi_14', op: '<=', value: 40 }] })]);
+    const run = async () => JSON.stringify([await tool('series_rule_search')({ series_id: 'crypto:coinbase:BTC-USD:1d', objective: 'lift' }), await tool('series_backtest')({ series_id: 'crypto:coinbase:BTC-USD:1d', rule: [{ feature: 'rsi_14', op: '<=', value: 40 }] })]);
     const one = await run(), two = await run();
     out.two_runs_over_stored_data_byte_identical = one === two;
     out.result_names_its_data_hash = JSON.parse(one)[0].data?.content_hash ?? '(no hash)';
