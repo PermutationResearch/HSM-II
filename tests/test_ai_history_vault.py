@@ -211,9 +211,11 @@ case "$1" in
     ;;
 esac
 echo "$*" >> "$FAKE_HDIUTIL_LOG"
+if [ "$1" = image ]; then shift; fi  # `diskutil image attach` is answered like `hdiutil attach`
 case "$1" in
   attach)
-    case " $* " in *" -stdinpass "*)
+    if [ -n "$FAKE_ATTACH_SLOW" ]; then sleep 5; fi
+    case " $* " in *" --stdinpass "*)
       cat > "$FAKE_HDIUTIL_LOG.stdin"  # every byte given is the passphrase, as with the real tool
       if [ ! -s "$FAKE_HDIUTIL_LOG.stdin" ]; then echo "hdiutil: attach failed - Authentication error" >&2; exit 1; fi;;
     esac
@@ -277,7 +279,7 @@ class VaultImageFixture(unittest.TestCase):
         self.security, self.security_log = base / "security", base / "security.log"
         self.security.write_text(FAKE_SECURITY, encoding="utf-8")
         self.security.chmod(0o755)
-        self.keychain_entry = ("--passphrase-item", ENTRY, "--security", str(self.security))
+        self.keychain_entry = ("--passphrase-item", ENTRY, "--security", str(self.security), "--diskutil", str(self.hdiutil))
         self.env = {"FAKE_HDIUTIL_LOG": str(self.log), "FAKE_STORE": str(self.store), "FAKE_MOUNT": str(self.mount),
                     "FAKE_IMAGE": str(self.image), "FAKE_SECURITY_LOG": str(self.security_log),
                     "FAKE_PASSPHRASE": PASSPHRASE}
@@ -340,9 +342,9 @@ class VaultImageTests(VaultImageFixture):
     def test_a_keychain_entry_unlocks_the_image_and_its_secret_reaches_only_hdiutil(self):
         status, out, err = self.capture(*self.keychain_entry)
         self.assertEqual(status, 0, err)
-        self.assertEqual(self.calls(), [f"attach -nobrowse -stdinpass {self.image}", f"detach {self.mount}"])
+        self.assertEqual(self.calls(), [f"image attach --stdinpass --nobrowse {self.image}", f"detach {self.mount}"])
         self.assertEqual(Path(f"{self.log}.stdin").read_bytes(), PASSPHRASE.encode(),
-                         "hdiutil takes every byte as the passphrase, so the newline `security -w` adds must be gone")
+                         "the newline `security -w` adds is not part of the passphrase and must be gone")
         self.assertEqual(self.security_calls(), [f"find-generic-password -s {ENTRY}", f"find-generic-password -w -s {ENTRY}"])
         for text in (out, err, self.log.read_text()):
             self.assertNotIn(PASSPHRASE, text, "the passphrase appeared in output or in an argument")
@@ -369,6 +371,13 @@ class VaultImageTests(VaultImageFixture):
         self.assertEqual(status, 2)
         self.assertIn("Authentication error", json.loads(err)["error"])
         self.assertNotIn(PASSPHRASE, err, "the rejected passphrase is not echoed")
+
+    def test_an_attach_that_outlasts_the_timeout_after_the_passphrase_is_not_blamed_on_the_keychain(self):
+        status, _, err = self.capture(*self.keychain_entry, "--mount-timeout", "1", env={"FAKE_ATTACH_SLOW": "1"})
+        self.assertEqual(status, 2)
+        error = json.loads(err)["error"]
+        self.assertIn("did not finish within 1.0s after the passphrase was handed over", error)
+        self.assertNotIn("keychain prompt", error, "the keychain entry was read; the attach itself was slow")
 
     def test_an_image_stuck_attached_with_nothing_mounted_is_detached_and_attached_again(self):
         status, out, err = self.capture(env={"FAKE_STUCK_ATTACH": "1"})
@@ -462,7 +471,7 @@ class WithVaultTests(VaultImageFixture):
     def test_a_keychain_entry_unlocks_the_image_for_the_command(self):
         status, _, err = self.run_with(*self.sees_vault(), options=self.keychain_entry)
         self.assertEqual(status, 0, err)
-        self.assertEqual(self.calls(), [f"attach -nobrowse -stdinpass {self.image}", f"detach {self.mount}"])
+        self.assertEqual(self.calls(), [f"image attach --stdinpass --nobrowse {self.image}", f"detach {self.mount}"])
         self.assertEqual(Path(f"{self.log}.stdin").read_bytes(), PASSPHRASE.encode())
 
     def test_the_command_exit_status_is_returned_and_the_vault_still_detached(self):

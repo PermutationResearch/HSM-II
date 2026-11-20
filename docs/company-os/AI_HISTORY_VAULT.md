@@ -100,8 +100,8 @@ macOS may ask to allow Python access to a removable volume on the first run.
 The job keeps failing until that is allowed.
 
 The job passes `--image /Volumes/LaCie/AI-History-Vault.sparsebundle`. If the vault
-is not mounted at 03:30, `capture` attaches that image with `hdiutil attach
--nobrowse`, captures, and detaches it again. A vault you mounted yourself is left
+is not mounted at 03:30, `capture` attaches that image, captures, and detaches it
+again. A vault you mounted yourself is left
 mounted. Exit 2 with a clear error covers the LaCie not being connected and an
 image that holds no vault, which is detached again. If the detach itself fails,
 the capture still counts and the log carries a warning; the vault simply stays
@@ -117,24 +117,31 @@ security add-generic-password -U -s com.hsmii.ai-history-vault -a ai-history-vau
 The job passes `--passphrase-item com.hsmii.ai-history-vault`. The script first
 asks whether the entry exists, which reads no secret, and fails with that command
 in the error when it does not. It then runs `security find-generic-password -w`,
-`tr -d '\n'` and `hdiutil attach -stdinpass` as one pipeline. The script never
-reads the pipes, so the passphrase reaches no argument, log line, or memory of
-the script. `tr` drops the newline `security -w` adds: `hdiutil` takes every byte
-it is given as the passphrase and answers "Authentication error" with the newline
-left in. `-T /usr/bin/security` lets that tool read the entry without a prompt; a
-prompt nobody answers ends after `--mount-timeout` seconds (default 120) with an
-error in the log. To change the passphrase, run the same command again.
+`tr -d '\n'` and `diskutil image attach --stdinpass --nobrowse` as one pipeline.
+The script never reads the pipes, so the passphrase reaches no argument, log
+line, or memory of the script. `tr` drops the newline `security -w` adds, which
+is not part of the passphrase. `-T /usr/bin/security` lets that tool read the
+entry without a prompt; a prompt nobody answers ends after `--mount-timeout`
+seconds (default 120) with an error in the log. To change the passphrase, run
+the same command again.
+
+The pipeline ends in `diskutil image attach`, not `hdiutil attach`, because of
+what `hdiutil` does to this image. Its `diskimages-helper` first walks the whole
+APFS container for free-space information. On the 130 GB vault with the LaCie
+busy, that walk was still running after 24 minutes, long past the timeout
+(2026-11-20). `diskutil image attach` needs macOS 15 or later.
 
 Without `--passphrase-item`, `hdiutil` has to find the passphrase by itself. Do
 not rely on that: on macOS 26.5, ticking "Remember password in my keychain" in
 the dialog saved no keychain entry, and the unattended attach timed out
 (2026-11-20).
 
-An attach that times out on a passphrase prompt can leave its `diskimages-helper`
-process running with the image's lock held. Until that helper exits, every attach
+An `hdiutil attach` that times out can leave its `diskimages-helper` process
+running with the image's lock held, still walking the container. Until that helper exits, every attach
 of the image, `open` included, fails with "Resource temporarily unavailable" while
 `hdiutil info` lists nothing attached. `lsof +d /Volumes/LaCie/AI-History-Vault.sparsebundle`
-names the helper; ending that one process frees the image (seen 2026-11-20).
+names the helper; ending that one process frees the image, and it took `kill -9`
+(seen 2026-11-20).
 
 When the LaCie drops off and comes back, the image can be left attached with no
 volume mounted. Every later `hdiutil attach` then fails with "no mountable file
