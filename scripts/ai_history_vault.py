@@ -19,8 +19,10 @@ Commands:
   adopt     catalog files a trusted writer already placed inside the vault
   snapshot  consistent copy of a live SQLite database into db-snapshots/
   capture   ingest the live Claude Code and Codex folders, snapshot changed Codex DBs.
-            With --image, an unmounted vault is attached from its disk image first (the
-            passphrase must be in the keychain; nothing is ever typed) and detached after.
+            With --image, an unmounted vault is attached from its disk image first and
+            detached after. Nothing is ever typed: with --passphrase-item NAME the passphrase
+            is piped from that keychain entry straight into hdiutil; without it, hdiutil must
+            find the passphrase in the keychain by itself.
             An image left attached with no volume mounted is detached and attached again.
             A lock left by a capture that is gone is cleared.
   verify    re-hash every catalogued file
@@ -53,6 +55,8 @@ CODEX_ROLLOUT = re.compile(r"^rollout-(\d{4})-(\d{2})-(\d{2})T.*\.jsonl(?:\.zst)
 TIMESTAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]{10,40})"')
 CHUNK = 1024 * 1024
 DEFAULT_LIMIT = 40 * 1024 * 1024  # bytes per second; the LaCie drops off USB when flooded
+SECURITY = "/usr/bin/security"
+STRIP_NEWLINE = ("/usr/bin/tr", "-d", "\n")  # `security -w` ends the secret with a newline; hdiutil would take it as part of the passphrase
 
 
 class VaultError(Exception):
@@ -429,10 +433,46 @@ def stuck_attachment(image, hdiutil="hdiutil", timeout=30):
     return None
 
 
-def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
+def keychain_setup(item):
+    """The command the owner runs once, in a terminal, to store the passphrase. It prompts for it."""
+    return f"security add-generic-password -U -s {item} -a ai-history-vault -T {SECURITY} -w"
+
+
+def _run_attach(image, hdiutil, timeout, passphrase_item, security):
+    """Run `hdiutil attach`. With a keychain entry, its secret flows `security` -> `tr` -> `hdiutil -stdinpass`
+    through pipes this process never reads, so it reaches no argument, log, or memory of ours."""
+    if not passphrase_item:
+        return subprocess.run([hdiutil, "attach", "-nobrowse", str(image)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout)
+    lookup = [security, "find-generic-password", "-s", passphrase_item]  # without -w this reads attributes only
+    found = subprocess.run(lookup, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    if found.returncode:
+        raise VaultError(f"no keychain entry named {passphrase_item}; create it once in a terminal with: "
+                         f"{keychain_setup(passphrase_item)}")
+    reader = subprocess.Popen([*lookup[:2], "-w", *lookup[2:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL)
+    strip = subprocess.Popen(STRIP_NEWLINE, stdin=reader.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    reader.stdout.close()
+    try:
+        proc = subprocess.run([hdiutil, "attach", "-nobrowse", "-stdinpass", str(image)], stdin=strip.stdout,
+                              capture_output=True, text=True, timeout=timeout)
+    finally:
+        strip.stdout.close()
+        for helper in (reader, strip):
+            if helper.poll() is None:
+                helper.kill()
+            helper.wait()
+    if proc.returncode and reader.returncode:
+        raise VaultError(f"could not read keychain entry {passphrase_item} (security exited {reader.returncode}); "
+                         f"store it again with: {keychain_setup(passphrase_item)}")
+    return proc
+
+
+def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120, passphrase_item=None, security=SECURITY):
     """Attach the vault's disk image when the vault is not mounted. Returns the mount point attached, or
     None when the vault was already mounted. The passphrase must come from the keychain: stdin is closed,
-    and a prompt nobody answers ends at the timeout."""
+    and a prompt nobody answers ends at the timeout. `passphrase_item` names the keychain entry to pipe
+    into hdiutil; without it hdiutil has to find the passphrase by itself."""
     if (Path(vault_root) / MARKER).is_file():
         return None
     image = Path(image)
@@ -448,13 +488,16 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
         print(json.dumps({"ok": True, "at": now(), "note": f"{image} was attached as {stuck} with no volume mounted; detached it to attach again"}),
               file=sys.stderr)
     try:
-        proc = subprocess.run([hdiutil, "attach", "-nobrowse", str(image)], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=timeout)
+        proc = _run_attach(image, hdiutil, timeout, passphrase_item, security)
     except subprocess.TimeoutExpired:
-        raise VaultError(f"attaching {image} timed out after {timeout}s; is its passphrase in the keychain? "
-                         "Open the image once and tick \"Remember password in my keychain\".") from None
+        if passphrase_item:
+            raise VaultError(f"attaching {image} timed out after {timeout}s reading keychain entry {passphrase_item}; "
+                             f"a keychain prompt nobody answered means {SECURITY} is not allowed to read it. "
+                             f"Store it again with: {keychain_setup(passphrase_item)}") from None
+        raise VaultError(f"attaching {image} timed out after {timeout}s waiting for a passphrase; store it as a "
+                         "keychain entry and pass --passphrase-item (docs/company-os/AI_HISTORY_VAULT.md)") from None
     except OSError as error:
-        raise VaultError(f"could not run {hdiutil}: {error}") from None
+        raise VaultError(f"could not run {hdiutil} or {security}: {error}") from None
     if proc.returncode:
         raise VaultError(f"could not attach {image}: {(proc.stderr or proc.stdout).strip()[-300:]}")
     mounted = _mount_point(proc.stdout, vault_root)
@@ -549,13 +592,14 @@ def main(argv=None):
     capture_command.add_argument("--claude-projects", default=str(Path.home() / ".claude/projects"))
     capture_command.add_argument("--codex-home", default=str(Path.home() / ".codex"))
     capture_command.add_argument("--image", help="the vault's disk image, attached first when the vault is not mounted")
-    capture_command.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
-    capture_command.add_argument("--mount-timeout", type=float, default=120, help="seconds to wait for the attach")
     commands.add_parser("verify")
     with_command = commands.add_parser("with", help="run a command with the vault mounted: with --image IMAGE -- CMD ...")
     with_command.add_argument("--image", required=True, help="the vault's disk image, attached when the vault is not mounted")
-    with_command.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
-    with_command.add_argument("--mount-timeout", type=float, default=120, help="seconds to wait for the attach")
+    for attaching in (capture_command, with_command):
+        attaching.add_argument("--passphrase-item", help="keychain entry (service name) whose secret unlocks the image")
+        attaching.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
+        attaching.add_argument("--security", default=SECURITY, help=argparse.SUPPRESS)
+        attaching.add_argument("--mount-timeout", type=float, default=120, help="seconds to wait for the attach")
     with_command.add_argument("cmd", nargs=argparse.REMAINDER, help="the command, after --")
     args = parser.parse_args(argv)
 
@@ -569,7 +613,8 @@ def main(argv=None):
             raise VaultError("give the command to run after --")
         attached = None
         if args.command in ("capture", "with") and args.image:
-            attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout)
+            attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout, args.passphrase_item,
+                                    args.security)
         try:
             if args.command == "with":
                 return subprocess.run(command, stdin=subprocess.DEVNULL).returncode

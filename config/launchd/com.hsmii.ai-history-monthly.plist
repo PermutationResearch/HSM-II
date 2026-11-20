@@ -12,6 +12,8 @@
     <string>with</string>
     <string>--image</string>
     <string>/Volumes/LaCie/AI-History-Vault.sparsebundle</string>
+    <string>--passphrase-item</string>
+    <string>com.hsmii.ai-history-vault</string>
     <string>--</string>
     <string>/bin/sh</string>
     <string>__HOME__/.hsmii/bin/ai-history-monthly.sh</string>

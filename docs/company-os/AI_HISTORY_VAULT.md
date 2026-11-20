@@ -19,11 +19,13 @@ Encryption matters because raw transcripts contain unredacted credentials.
 ```bash
 hdiutil create -size 400g -type SPARSEBUNDLE -fs APFS -volname "AI History Vault" \
   -encryption AES-256 /Volumes/LaCie/AI-History-Vault.sparsebundle
-open /Volumes/LaCie/AI-History-Vault.sparsebundle   # passphrase dialog; "Remember in keychain" for unattended capture
+open /Volumes/LaCie/AI-History-Vault.sparsebundle   # passphrase dialog
 hdiutil isencrypted /Volumes/LaCie/AI-History-Vault.sparsebundle   # expect: encrypted: YES
 ```
 
-The owner types the passphrase. Tools and agents never handle it.
+The owner types the passphrase. Agents never see or type it. For unattended runs
+the owner stores it once in a login-keychain entry (see Daily capture), and the
+script pipes that entry straight into `hdiutil`.
 
 ## Layout
 
@@ -100,13 +102,33 @@ The job keeps failing until that is allowed.
 The job passes `--image /Volumes/LaCie/AI-History-Vault.sparsebundle`. If the vault
 is not mounted at 03:30, `capture` attaches that image with `hdiutil attach
 -nobrowse`, captures, and detaches it again. A vault you mounted yourself is left
-mounted. The passphrase must be in the login keychain (tick "Remember password in
-my keychain" when you first open the image). The script never types or reads a
-passphrase: stdin is closed, and a prompt nobody answers ends after
-`--mount-timeout` seconds (default 120) with an error in the log. Exit 2 with a
-clear error also covers the LaCie not being connected and an image that holds no
-vault, which is detached again. If the detach itself fails, the capture still
-counts and the log carries a warning; the vault simply stays mounted.
+mounted. Exit 2 with a clear error covers the LaCie not being connected and an
+image that holds no vault, which is detached again. If the detach itself fails,
+the capture still counts and the log carries a warning; the vault simply stays
+mounted.
+
+The passphrase comes from a keychain entry the owner creates once, in a terminal.
+The command prompts for the passphrase twice and echoes nothing:
+
+```bash
+security add-generic-password -U -s com.hsmii.ai-history-vault -a ai-history-vault -T /usr/bin/security -w
+```
+
+The job passes `--passphrase-item com.hsmii.ai-history-vault`. The script first
+asks whether the entry exists, which reads no secret, and fails with that command
+in the error when it does not. It then runs `security find-generic-password -w`,
+`tr -d '\n'` and `hdiutil attach -stdinpass` as one pipeline. The script never
+reads the pipes, so the passphrase reaches no argument, log line, or memory of
+the script. `tr` drops the newline `security -w` adds: `hdiutil` takes every byte
+it is given as the passphrase and answers "Authentication error" with the newline
+left in. `-T /usr/bin/security` lets that tool read the entry without a prompt; a
+prompt nobody answers ends after `--mount-timeout` seconds (default 120) with an
+error in the log. To change the passphrase, run the same command again.
+
+Without `--passphrase-item`, `hdiutil` has to find the passphrase by itself. Do
+not rely on that: on macOS 26.5, ticking "Remember password in my keychain" in
+the dialog saved no keychain entry, and the unattended attach timed out
+(2026-11-20).
 
 When the LaCie drops off and comes back, the image can be left attached with no
 volume mounted. Every later `hdiutil attach` then fails with "no mountable file
@@ -127,8 +149,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.hsmii.ai-history-vau
 ```
 
 `with --image IMAGE -- CMD ...` runs any command with the vault mounted, the same
-way: it attaches the image if the vault is not mounted, runs the command with
-stdin closed, detaches only what it attached, and exits with the command's status.
+way: it attaches the image if the vault is not mounted (with `--passphrase-item`,
+from the same keychain entry), runs the command with stdin closed, detaches only
+what it attached, and exits with the command's status.
 
 ## Monthly rebuild and missed skills
 

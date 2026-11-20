@@ -213,6 +213,10 @@ esac
 echo "$*" >> "$FAKE_HDIUTIL_LOG"
 case "$1" in
   attach)
+    case " $* " in *" -stdinpass "*)
+      cat > "$FAKE_HDIUTIL_LOG.stdin"  # every byte given is the passphrase, as with the real tool
+      if [ ! -s "$FAKE_HDIUTIL_LOG.stdin" ]; then echo "hdiutil: attach failed - Authentication error" >&2; exit 1; fi;;
+    esac
     if [ -n "$FAKE_STUCK_ATTACH" ] && [ ! -e "$FAKE_HDIUTIL_LOG.unstuck" ]; then
       echo "hdiutil: attach failed - no mountable file systems" >&2; exit 1
     fi
@@ -231,9 +235,25 @@ case "$1" in
 esac
 """
 
+FAKE_SECURITY = """#!/bin/sh
+# Stands in for /usr/bin/security. `find-generic-password -s NAME` says whether the entry exists; with -w it
+# prints the entry's secret followed by a newline, as the real tool does.
+echo "$*" >> "$FAKE_SECURITY_LOG"
+if [ -n "$FAKE_NO_ENTRY" ]; then echo "security: The specified item could not be found in the keychain." >&2; exit 44; fi
+case " $* " in
+  *" -w "*)
+    if [ -n "$FAKE_READ_DENIED" ]; then echo "security: User interaction is not allowed." >&2; exit 36; fi
+    printf '%s\\n' "$FAKE_PASSPHRASE"
+    ;;
+esac
+"""
+ENTRY = "test.ai-history-vault"
+PASSPHRASE = "correct horse " + "battery staple"  # a made-up value, with a space so truncation would show
+
 
 class VaultImageFixture(unittest.TestCase):
-    """A vault store, its disk image, and a fake hdiutil that mounts the store when it attaches the image."""
+    """A vault store, its disk image, a fake hdiutil that mounts the store when it attaches the image, and a
+    fake security tool that holds one keychain entry."""
 
     @classmethod
     def setUpClass(cls):
@@ -254,11 +274,19 @@ class VaultImageFixture(unittest.TestCase):
         self.hdiutil, self.log = base / "hdiutil", base / "hdiutil.log"
         self.hdiutil.write_text(FAKE_HDIUTIL, encoding="utf-8")
         self.hdiutil.chmod(0o755)
+        self.security, self.security_log = base / "security", base / "security.log"
+        self.security.write_text(FAKE_SECURITY, encoding="utf-8")
+        self.security.chmod(0o755)
+        self.keychain_entry = ("--passphrase-item", ENTRY, "--security", str(self.security))
         self.env = {"FAKE_HDIUTIL_LOG": str(self.log), "FAKE_STORE": str(self.store), "FAKE_MOUNT": str(self.mount),
-                    "FAKE_IMAGE": str(self.image)}
+                    "FAKE_IMAGE": str(self.image), "FAKE_SECURITY_LOG": str(self.security_log),
+                    "FAKE_PASSPHRASE": PASSPHRASE}
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def security_calls(self):
+        return self.security_log.read_text().splitlines() if self.security_log.exists() else []
 
 
 class VaultImageTests(VaultImageFixture):
@@ -308,6 +336,39 @@ class VaultImageTests(VaultImageFixture):
         self.assertEqual(status, 2)
         self.assertIn("no vault appeared", json.loads(err)["error"])
         self.assertEqual(self.calls()[-1], f"detach {self.mount}", "an image that held no vault is not left attached")
+
+    def test_a_keychain_entry_unlocks_the_image_and_its_secret_reaches_only_hdiutil(self):
+        status, out, err = self.capture(*self.keychain_entry)
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.calls(), [f"attach -nobrowse -stdinpass {self.image}", f"detach {self.mount}"])
+        self.assertEqual(Path(f"{self.log}.stdin").read_bytes(), PASSPHRASE.encode(),
+                         "hdiutil takes every byte as the passphrase, so the newline `security -w` adds must be gone")
+        self.assertEqual(self.security_calls(), [f"find-generic-password -s {ENTRY}", f"find-generic-password -w -s {ENTRY}"])
+        for text in (out, err, self.log.read_text()):
+            self.assertNotIn(PASSPHRASE, text, "the passphrase appeared in output or in an argument")
+        self.assertTrue(json.loads(out)["attached"])
+
+    def test_a_missing_keychain_entry_fails_before_attaching_and_says_how_to_create_it(self):
+        status, _, err = self.capture(*self.keychain_entry, env={"FAKE_NO_ENTRY": "1"})
+        self.assertEqual(status, 2)
+        self.assertEqual(self.calls(), [], "nothing is attached without a passphrase to give")
+        self.assertEqual(self.security_calls(), [f"find-generic-password -s {ENTRY}"],
+                         "the secret is not asked for when the entry is missing")
+        error = json.loads(err)["error"]
+        self.assertIn(f"no keychain entry named {ENTRY}", error)
+        self.assertIn(f"security add-generic-password -U -s {ENTRY}", error)
+
+    def test_a_keychain_entry_that_cannot_be_read_fails_naming_the_entry(self):
+        status, _, err = self.capture(*self.keychain_entry, env={"FAKE_READ_DENIED": "1"})
+        self.assertEqual(status, 2)
+        self.assertIn(f"could not read keychain entry {ENTRY}", json.loads(err)["error"])
+        self.assertFalse(self.mount.exists(), "nothing is mounted without the passphrase")
+
+    def test_a_wrong_passphrase_in_the_keychain_entry_fails_as_a_failed_attach(self):
+        status, _, err = self.capture(*self.keychain_entry, env={"FAKE_ATTACH_FAIL": "1"})
+        self.assertEqual(status, 2)
+        self.assertIn("Authentication error", json.loads(err)["error"])
+        self.assertNotIn(PASSPHRASE, err, "the rejected passphrase is not echoed")
 
     def test_an_image_stuck_attached_with_nothing_mounted_is_detached_and_attached_again(self):
         status, out, err = self.capture(env={"FAKE_STUCK_ATTACH": "1"})
@@ -380,9 +441,10 @@ class VaultImageTests(VaultImageFixture):
 class WithVaultTests(VaultImageFixture):
     """with --image -- CMD: run another command with the vault mounted, then detach what was attached."""
 
-    def run_with(self, *command, env=None):
+    def run_with(self, *command, env=None, options=()):
         out, err = io.StringIO(), io.StringIO()
-        args = ["--vault", str(self.mount), "with", "--image", str(self.image), "--hdiutil", str(self.hdiutil), "--", *command]
+        args = ["--vault", str(self.mount), "with", "--image", str(self.image), "--hdiutil", str(self.hdiutil), *options,
+                "--", *command]
         with mock.patch.dict(os.environ, {**self.env, **(env or {})}), redirect_stdout(out), redirect_stderr(err):
             status = self.module.main(args)
         return status, out.getvalue(), err.getvalue()
@@ -396,6 +458,12 @@ class WithVaultTests(VaultImageFixture):
         self.assertEqual(status, 0, "the command saw the vault mounted")
         self.assertEqual(self.calls(), [f"attach -nobrowse {self.image}", f"detach {self.mount}"])
         self.assertFalse(self.mount.exists())
+
+    def test_a_keychain_entry_unlocks_the_image_for_the_command(self):
+        status, _, err = self.run_with(*self.sees_vault(), options=self.keychain_entry)
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.calls(), [f"attach -nobrowse -stdinpass {self.image}", f"detach {self.mount}"])
+        self.assertEqual(Path(f"{self.log}.stdin").read_bytes(), PASSPHRASE.encode())
 
     def test_the_command_exit_status_is_returned_and_the_vault_still_detached(self):
         status, _, _ = self.run_with(*self.sees_vault(exit_code=3))
