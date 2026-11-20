@@ -68,7 +68,15 @@ python3 scripts/ai_history_vault.py --vault "$V" verify
 `capture` ingests the live Claude Code and Codex folders and snapshots each
 `~/.codex/thread_history_*.sqlite` whose size or mtime changed since its last
 snapshot. It exits `2` with a message when the vault is not mounted, and holds
-`.capture.lock` so two captures cannot overlap.
+`.capture.lock` so two captures cannot overlap. The lock records the capture's
+process, host, and start time. A capture that crashes, is killed, or loses the
+vault's drive leaves the lock behind; the next capture clears it when that
+process no longer exists on this machine or the lock is more than 12 hours old,
+and reports `stale_lock_cleared` in its counts. A lock held by a running capture
+is left alone.
+
+Every line the script prints carries `at`, the UTC time it was written, so the
+log shows which night each result belongs to.
 
 ## Daily capture
 
@@ -99,6 +107,13 @@ passphrase: stdin is closed, and a prompt nobody answers ends after
 clear error also covers the LaCie not being connected and an image that holds no
 vault, which is detached again. If the detach itself fails, the capture still
 counts and the log carries a warning; the vault simply stays mounted.
+
+When the LaCie drops off and comes back, the image can be left attached with no
+volume mounted. Every later `hdiutil attach` then fails with "no mountable file
+systems" or hangs until the timeout. `capture` and `with` ask `hdiutil info` for
+that state first, detach the image (never forced), and attach it again. The log
+carries a note naming the device. Attaching again needs the passphrase from the
+keychain like any other attach.
 
 After pulling a newer script, refresh the installed copy and the LaunchAgent:
 

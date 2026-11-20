@@ -21,6 +21,8 @@ Commands:
   capture   ingest the live Claude Code and Codex folders, snapshot changed Codex DBs.
             With --image, an unmounted vault is attached from its disk image first (the
             passphrase must be in the keychain; nothing is ever typed) and detached after.
+            An image left attached with no volume mounted is detached and attached again.
+            A lock left by a capture that is gone is cleared.
   verify    re-hash every catalogued file
 """
 
@@ -29,7 +31,9 @@ import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -38,10 +42,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
+from xml.parsers.expat import ExpatError
 
 MARKER = ".ai-history-vault"
 CATALOG = "CATALOG.json"
 LOCK = ".capture.lock"
+LOCK_MAX_AGE = 12 * 3600  # seconds; a capture takes minutes, so an older lock belongs to nothing still running
 LAYOUT = ("raw/claude-code/projects", "raw/codex/sessions", "db-snapshots", "exports", "derived", "agent-me/receipts")
 CODEX_ROLLOUT = re.compile(r"^rollout-(\d{4})-(\d{2})-(\d{2})T.*\.jsonl(?:\.zst)?$")  # Codex compresses older rollouts
 TIMESTAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]{10,40})"')
@@ -401,6 +407,28 @@ def detach_image(mounted, hdiutil="hdiutil", timeout=120):
     return proc.returncode == 0, (proc.stderr or proc.stdout).strip()[-300:]
 
 
+def stuck_attachment(image, hdiutil="hdiutil", timeout=30):
+    """The whole-disk device of `image` when it is attached but none of its volumes is mounted, else None.
+    That is how an image is left when its drive drops off and comes back: every later attach fails or
+    hangs until it is detached. The question is advisory, so any failure to ask means None."""
+    try:
+        proc = subprocess.run([hdiutil, "info", "-plist"], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        images = plistlib.loads(proc.stdout).get("images", []) if proc.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, plistlib.InvalidFileException, ExpatError, ValueError, AttributeError):
+        return None
+    wanted = os.path.realpath(image)
+    for entry in images:
+        if os.path.realpath(str(entry.get("image-path", ""))) != wanted:
+            continue
+        entities = entry.get("system-entities", [])
+        if any(entity.get("mount-point") for entity in entities):
+            return None
+        devices = [entity for entity in entities if entity.get("dev-entry")]
+        whole = [entity for entity in devices if entity.get("content-hint") == "GUID_partition_scheme"] or devices
+        return min((entity["dev-entry"] for entity in whole), key=lambda device: (len(device), device), default=None)
+    return None
+
+
 def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
     """Attach the vault's disk image when the vault is not mounted. Returns the mount point attached, or
     None when the vault was already mounted. The passphrase must come from the keychain: stdin is closed,
@@ -410,11 +438,21 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
     image = Path(image)
     if not image.exists():
         raise VaultError(f"vault image {image} not found; is its drive connected?")
+    for _ in range(4):  # the same image can be left attached more than once
+        stuck = stuck_attachment(image, hdiutil)
+        if not stuck:
+            break
+        ok, message = detach_image(stuck, hdiutil)
+        if not ok:
+            raise VaultError(f"{image} is attached as {stuck} with no volume mounted, and detaching it failed: {message}")
+        print(json.dumps({"ok": True, "at": now(), "note": f"{image} was attached as {stuck} with no volume mounted; detached it to attach again"}),
+              file=sys.stderr)
     try:
         proc = subprocess.run([hdiutil, "attach", "-nobrowse", str(image)], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise VaultError(f"attaching {image} timed out after {timeout}s; is its passphrase in the keychain?") from None
+        raise VaultError(f"attaching {image} timed out after {timeout}s; is its passphrase in the keychain? "
+                         "Open the image once and tick \"Remember password in my keychain\".") from None
     except OSError as error:
         raise VaultError(f"could not run {hdiutil}: {error}") from None
     if proc.returncode:
@@ -429,13 +467,51 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
     return mounted
 
 
+def lock_holder(lock):
+    """Who may still be running the capture that wrote `lock`, or None when nothing can be: the lock is
+    gone, older than LOCK_MAX_AGE, or names a process on this machine that no longer exists. A crash, a
+    kill, or the vault's drive dropping off mid-capture all leave the lock behind."""
+    try:
+        age = time.time() - lock.stat().st_mtime
+        text = lock.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "an unreadable lock"
+    if age > LOCK_MAX_AGE:
+        return None
+    try:
+        owner = json.loads(text) if text.strip() else {}
+    except ValueError:
+        owner = {}
+    pid, host = owner.get("pid") if isinstance(owner, dict) else None, owner.get("host") if isinstance(owner, dict) else None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return f"an unnamed process, lock written {int(age // 60)} min ago"
+    if host == socket.gethostname():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass
+    return f"pid {pid} on {host}, started {owner.get('started')}"
+
+
 def capture(vault, claude_projects, codex_home):
     lock = vault.root / LOCK
-    try:
-        descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError as error:
-        raise VaultError(f"another capture holds {lock}; remove it if no capture is running") from error
-    os.close(descriptor)
+    for attempt in (1, 2):
+        try:
+            descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError as error:
+            holder = lock_holder(lock)
+            if holder or attempt == 2:
+                raise VaultError(f"another capture ({holder or 'just started'}) holds {lock}; it is cleared by the next "
+                                 f"capture once that process is gone, or after {LOCK_MAX_AGE // 3600} hours") from error
+            lock.unlink(missing_ok=True)
+            vault.counts["stale_lock_cleared"] = vault.counts.get("stale_lock_cleared", 0) + 1
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump({"pid": os.getpid(), "host": socket.gethostname(), "started": now()}, handle)
     try:
         if Path(claude_projects).is_dir():
             vault.ingest("claude-code", claude_projects, "live:claude-code")
@@ -502,10 +578,10 @@ def main(argv=None):
             if attached:
                 ok, message = detach_image(attached, args.hdiutil)
                 if not ok:
-                    print(json.dumps({"ok": True, "warning": f"{args.command} finished, but could not detach {attached}: {message}"}),
+                    print(json.dumps({"ok": True, "at": now(), "warning": f"{args.command} finished, but could not detach {attached}: {message}"}),
                           file=sys.stderr)
     except VaultError as error:
-        print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
+        print(json.dumps({"ok": False, "at": now(), "error": str(error)}), file=sys.stderr)
         return 2
 
 
@@ -526,13 +602,13 @@ def _run(args, attached):
             problems = vault.verify()
             print(json.dumps({"ok": not problems, "files": len(vault.catalog["files"]), "problems": problems}, sort_keys=True))
             return 0 if not problems else 1
-        result = {"ok": True, "command": args.command, "counts": vault.counts, "files": len(vault.catalog["files"])}
+        result = {"ok": True, "at": now(), "command": args.command, "counts": vault.counts, "files": len(vault.catalog["files"])}
         if args.command == "capture":
             result["attached"] = bool(attached)
         print(json.dumps(result, sort_keys=True))
         return 0
     except VaultError as error:
-        print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
+        print(json.dumps({"ok": False, "at": now(), "error": str(error)}), file=sys.stderr)
         return 2
 
 

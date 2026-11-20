@@ -2,8 +2,10 @@ import importlib.util
 import io
 import json
 import os
+import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -188,19 +190,41 @@ class AiHistoryVaultTests(unittest.TestCase):
         self.assertEqual(len(copies), 1, "an unchanged database is not copied twice")
         copy = sqlite3.connect(self.vault / copies[0])
         self.assertEqual(copy.execute("select count(*) from turns").fetchone()[0], 2)
+        copy.close()  # an unclosed handle is reported on stderr during a later test, in the middle of its output
         connection.close()
 
 
 
 FAKE_HDIUTIL = """#!/bin/sh
+# `info` is a read-only question, so only attach and detach are logged as calls.
+case "$1" in
+  info)
+    echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>images</key><array>'
+    if [ -n "$FAKE_STUCK_ATTACH" ] && [ ! -e "$FAKE_HDIUTIL_LOG.unstuck" ]; then
+      echo "<dict><key>image-path</key><string>$FAKE_IMAGE</string><key>system-entities</key><array>"
+      echo '<dict><key>content-hint</key><string>Apple_APFS</string><key>dev-entry</key><string>/dev/disk10</string></dict>'
+      echo '<dict><key>content-hint</key><string>GUID_partition_scheme</string><key>dev-entry</key><string>/dev/disk7</string></dict>'
+      echo '</array></dict>'
+    fi
+    echo '</array></dict></plist>'
+    exit 0
+    ;;
+esac
 echo "$*" >> "$FAKE_HDIUTIL_LOG"
 case "$1" in
   attach)
+    if [ -n "$FAKE_STUCK_ATTACH" ] && [ ! -e "$FAKE_HDIUTIL_LOG.unstuck" ]; then
+      echo "hdiutil: attach failed - no mountable file systems" >&2; exit 1
+    fi
     if [ -n "$FAKE_ATTACH_FAIL" ]; then echo "hdiutil: attach failed - Authentication error" >&2; exit 1; fi
     if [ -z "$FAKE_ATTACH_EMPTY" ]; then mkdir -p "$(dirname "$FAKE_MOUNT")" && mv "$FAKE_STORE" "$FAKE_MOUNT"; fi
     printf '/dev/disk9s1\t41504653-0000-11AA-AA11-0030654\t%s\n' "$FAKE_MOUNT"
     ;;
   detach)
+    if [ "$2" = "/dev/disk7" ]; then
+      if [ -n "$FAKE_DETACH_BUSY" ]; then echo "hdiutil: couldn't eject \\"disk7\\" - Resource busy" >&2; exit 16; fi
+      : > "$FAKE_HDIUTIL_LOG.unstuck"; echo '"disk7" ejected.'; exit 0
+    fi
     if [ -d "$FAKE_MOUNT" ]; then mv "$FAKE_MOUNT" "$FAKE_STORE"; fi
     echo '"disk9" ejected.'
     ;;
@@ -230,7 +254,8 @@ class VaultImageFixture(unittest.TestCase):
         self.hdiutil, self.log = base / "hdiutil", base / "hdiutil.log"
         self.hdiutil.write_text(FAKE_HDIUTIL, encoding="utf-8")
         self.hdiutil.chmod(0o755)
-        self.env = {"FAKE_HDIUTIL_LOG": str(self.log), "FAKE_STORE": str(self.store), "FAKE_MOUNT": str(self.mount)}
+        self.env = {"FAKE_HDIUTIL_LOG": str(self.log), "FAKE_STORE": str(self.store), "FAKE_MOUNT": str(self.mount),
+                    "FAKE_IMAGE": str(self.image)}
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -283,6 +308,73 @@ class VaultImageTests(VaultImageFixture):
         self.assertEqual(status, 2)
         self.assertIn("no vault appeared", json.loads(err)["error"])
         self.assertEqual(self.calls()[-1], f"detach {self.mount}", "an image that held no vault is not left attached")
+
+    def test_an_image_stuck_attached_with_nothing_mounted_is_detached_and_attached_again(self):
+        status, out, err = self.capture(env={"FAKE_STUCK_ATTACH": "1"})
+        self.assertEqual(status, 0, f"a stuck attachment stopped the capture: {err}")
+        self.assertEqual(
+            self.calls(),
+            ["detach /dev/disk7", f"attach -nobrowse {self.image}", f"detach {self.mount}"],
+            "the whole-disk device is detached before the image is attached again",
+        )
+        self.assertTrue(json.loads(out)["attached"])
+        self.assertIn("with no volume mounted", err, "the log says what was recovered")
+
+    def test_a_stuck_attachment_that_will_not_detach_fails_naming_the_device(self):
+        status, _, err = self.capture(env={"FAKE_STUCK_ATTACH": "1", "FAKE_DETACH_BUSY": "1"})
+        self.assertEqual(status, 2)
+        error = json.loads(err)["error"]
+        self.assertIn("/dev/disk7", error)
+        self.assertIn("Resource busy", error)
+        self.assertEqual(self.calls(), ["detach /dev/disk7"], "nothing is attached over a stuck attachment")
+
+    def write_lock(self, text, age_seconds=0):
+        lock = self.store / ".capture.lock"
+        lock.write_text(text, encoding="utf-8")
+        if age_seconds:
+            stamp = lock.stat().st_mtime - age_seconds
+            os.utime(lock, (stamp, stamp))
+        return lock
+
+    def dead_pid(self):
+        finished = subprocess.Popen([sys.executable, "-c", "pass"])
+        finished.wait()
+        return finished.pid
+
+    def test_a_lock_left_by_a_capture_that_is_gone_is_cleared(self):
+        self.write_lock(json.dumps({"pid": self.dead_pid(), "host": socket.gethostname(), "started": "2026-11-15T08:30:00+00:00"}))
+        status, out, err = self.capture()
+        self.assertEqual(status, 0, f"a dead capture's lock blocked this one: {err}")
+        self.assertEqual(json.loads(out)["counts"].get("stale_lock_cleared"), 1)
+        self.assertFalse((self.store / ".capture.lock").exists(), "the lock is released after the capture")
+
+    def test_an_old_lock_that_names_no_owner_is_cleared(self):
+        self.write_lock("", age_seconds=13 * 3600)
+        status, out, err = self.capture()
+        self.assertEqual(status, 0, f"a days-old lock blocked the capture: {err}")
+        self.assertEqual(json.loads(out)["counts"].get("stale_lock_cleared"), 1)
+
+    def test_a_lock_held_by_a_running_capture_refuses_and_is_left_alone(self):
+        text = json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "started": "2026-11-20T08:30:00+00:00"})
+        self.write_lock(text)
+        status, _, err = self.capture()
+        self.assertEqual(status, 2, "a second capture ran beside a live one")
+        self.assertIn(f"pid {os.getpid()}", json.loads(err)["error"])
+        self.assertEqual((self.store / ".capture.lock").read_text(), text, "a live capture's lock is not touched")
+        catalog = json.loads((self.store / "CATALOG.json").read_text())["files"]
+        self.assertEqual(catalog, {}, "nothing is captured while another capture holds the lock")
+
+    def test_a_recent_lock_that_names_no_owner_refuses(self):
+        self.write_lock("", age_seconds=600)
+        status, _, err = self.capture()
+        self.assertEqual(status, 2, "a recent lock of unknown origin may belong to a running capture")
+        self.assertIn("another capture", json.loads(err)["error"])
+
+    def test_every_log_line_says_when_it_was_written(self):
+        _, out, _ = self.capture()
+        self.assertRegex(json.loads(out)["at"], r"^20\d\d-\d\d-\d\dT")
+        _, _, err = self.capture(image=self.image.parent / "unplugged.sparsebundle")
+        self.assertRegex(json.loads(err)["at"], r"^20\d\d-\d\d-\d\dT")
 
 
 class WithVaultTests(VaultImageFixture):
