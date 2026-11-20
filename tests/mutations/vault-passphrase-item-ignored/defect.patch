@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 17f9851ca..87788abb2 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -613,7 +613,7 @@ def main(argv=None):
+             raise VaultError("give the command to run after --")
+         attached = None
+         if args.command in ("capture", "with") and args.image:
+-            attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout, args.passphrase_item,
++            attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout, None,
+                                     args.security)
+         try:
+             if args.command == "with":

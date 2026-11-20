@@ -1,11 +1,11 @@
 diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
-index 4d1cca026..05373dce2 100644
+index 17f9851ca..a21c1a736 100644
 --- a/scripts/ai_history_vault.py
 +++ b/scripts/ai_history_vault.py
-@@ -405,8 +405,6 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
-     """Attach the vault's disk image when the vault is not mounted. Returns the mount point attached, or
+@@ -473,8 +473,6 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120, passphrase_i
      None when the vault was already mounted. The passphrase must come from the keychain: stdin is closed,
-     and a prompt nobody answers ends at the timeout."""
+     and a prompt nobody answers ends at the timeout. `passphrase_item` names the keychain entry to pipe
+     into hdiutil; without it hdiutil has to find the passphrase by itself."""
 -    if (Path(vault_root) / MARKER).is_file():
 -        return None
      image = Path(image)

@@ -1,7 +1,9 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 17f9851ca..1255c8c23 100644
 --- a/scripts/ai_history_vault.py
 +++ b/scripts/ai_history_vault.py
-@@ -496,7 +496,8 @@
-             attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout)
+@@ -617,7 +617,8 @@ def main(argv=None):
+                                     args.security)
          try:
              if args.command == "with":
 -                return subprocess.run(command, stdin=subprocess.DEVNULL).returncode

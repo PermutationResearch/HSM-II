@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 17f9851ca..627fc9ddf 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -446,7 +446,7 @@ def _run_attach(image, hdiutil, timeout, passphrase_item, security):
+                               capture_output=True, text=True, timeout=timeout)
+     lookup = [security, "find-generic-password", "-s", passphrase_item]  # without -w this reads attributes only
+     found = subprocess.run(lookup, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+-    if found.returncode:
++    if False:
+         raise VaultError(f"no keychain entry named {passphrase_item}; create it once in a terminal with: "
+                          f"{keychain_setup(passphrase_item)}")
+     reader = subprocess.Popen([*lookup[:2], "-w", *lookup[2:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
