@@ -1,8 +1,8 @@
 diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
-index 6b8e5038a..e21cd61f7 100644
+index 5e03fc629..c95b1383d 100644
 --- a/scripts/ai_conversation_corpus.py
 +++ b/scripts/ai_conversation_corpus.py
-@@ -145,7 +145,7 @@ def luhn_valid(text):
+@@ -170,7 +170,7 @@ def luhn_valid(text):
          if index % 2 == 1:
              digit = digit * 2 - 9 if digit > 4 else digit * 2
          total += digit
@@ -10,4 +10,4 @@ index 6b8e5038a..e21cd61f7 100644
 +    return True
  
  
- # (label, pattern, accept). A match is redacted only when accept is None or returns true.
+ # A number or code may follow a JSON-escaped newline or tab, where the "n" or "t"

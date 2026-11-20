@@ -1,8 +1,8 @@
 diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
-index 6b8e5038a..a8fc3fde9 100644
+index 5e03fc629..f00beed40 100644
 --- a/scripts/ai_conversation_corpus.py
 +++ b/scripts/ai_conversation_corpus.py
-@@ -131,7 +131,7 @@ HAS_DIGIT = re.compile(r"[0-9]")
+@@ -156,7 +156,7 @@ HAS_DIGIT = re.compile(r"[0-9]")
  
  def email_is_personal(address):
      local, _, domain = address.lower().rpartition("@")

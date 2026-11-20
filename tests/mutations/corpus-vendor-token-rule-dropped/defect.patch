@@ -1,5 +1,5 @@
 diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
-index 6b8e5038a..d4310b226 100644
+index 5e03fc629..ecccef1b5 100644
 --- a/scripts/ai_conversation_corpus.py
 +++ b/scripts/ai_conversation_corpus.py
 @@ -100,7 +100,7 @@ SECRET_PATTERNS = (
