@@ -1,8 +1,8 @@
 diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
-index 755f722..4b7e45a 100644
+index 75a591ca2..75b82c03f 100644
 --- a/scripts/ai_history_vault.py
 +++ b/scripts/ai_history_vault.py
-@@ -499,7 +499,7 @@ def main(argv=None):
+@@ -575,7 +575,7 @@ def main(argv=None):
                  return subprocess.run(command, stdin=subprocess.DEVNULL).returncode
              return _run(args, attached)
          finally:
@@ -10,4 +10,4 @@ index 755f722..4b7e45a 100644
 +            if False:
                  ok, message = detach_image(attached, args.hdiutil)
                  if not ok:
-                     print(json.dumps({"ok": True, "warning": f"{args.command} finished, but could not detach {attached}: {message}"}),
+                     print(json.dumps({"ok": True, "at": now(), "warning": f"{args.command} finished, but could not detach {attached}: {message}"}),

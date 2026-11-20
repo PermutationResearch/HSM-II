@@ -323,10 +323,10 @@ class VaultImageTests(VaultImageFixture):
     def test_a_stuck_attachment_that_will_not_detach_fails_naming_the_device(self):
         status, _, err = self.capture(env={"FAKE_STUCK_ATTACH": "1", "FAKE_DETACH_BUSY": "1"})
         self.assertEqual(status, 2)
-        error = json.loads(err)["error"]
+        self.assertEqual(self.calls(), ["detach /dev/disk7"], "nothing is attached over a stuck attachment")
+        error = json.loads(err.splitlines()[-1])["error"]
         self.assertIn("/dev/disk7", error)
         self.assertIn("Resource busy", error)
-        self.assertEqual(self.calls(), ["detach /dev/disk7"], "nothing is attached over a stuck attachment")
 
     def write_lock(self, text, age_seconds=0):
         lock = self.store / ".capture.lock"
