@@ -122,7 +122,7 @@ The script never reads the pipes, so the passphrase reaches no argument, log
 line, or memory of the script. `tr` drops the newline `security -w` adds, which
 is not part of the passphrase. `-T /usr/bin/security` lets that tool read the
 entry without a prompt; a prompt nobody answers ends after `--mount-timeout`
-seconds (default 120) with an error in the log. To change the passphrase, run
+seconds (default 300) with an error in the log. To change the passphrase, run
 the same command again.
 
 The pipeline ends in `diskutil image attach`, not `hdiutil attach`, because of
@@ -130,6 +130,12 @@ what `hdiutil` does to this image. Its `diskimages-helper` first walks the whole
 APFS container for free-space information. On the 130 GB vault with the LaCie
 busy, that walk was still running after 24 minutes, long past the timeout
 (2026-11-20). `diskutil image attach` needs macOS 15 or later.
+
+The script watches for the vault itself, not only for the attach command to
+return. With the LaCie busy, `diskutil image attach` mounted the vault 70 seconds
+after it started and had still not returned 50 seconds later. Once the vault is
+mounted the command gets 15 more seconds; after that the script ends it, logs a
+note, and goes on. The vault stays mounted when that command is ended.
 
 Without `--passphrase-item`, `hdiutil` has to find the passphrase by itself. Do
 not rely on that: on macOS 26.5, ticking "Remember password in my keychain" in

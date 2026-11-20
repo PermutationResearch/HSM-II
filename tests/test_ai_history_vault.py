@@ -214,7 +214,7 @@ echo "$*" >> "$FAKE_HDIUTIL_LOG"
 if [ "$1" = image ]; then shift; fi  # `diskutil image attach` is answered like `hdiutil attach`
 case "$1" in
   attach)
-    if [ -n "$FAKE_ATTACH_SLOW" ]; then sleep 5; fi
+    if [ -n "$FAKE_ATTACH_SLOW" ]; then sleep 2; fi
     case " $* " in *" --stdinpass "*)
       cat > "$FAKE_HDIUTIL_LOG.stdin"  # every byte given is the passphrase, as with the real tool
       if [ ! -s "$FAKE_HDIUTIL_LOG.stdin" ]; then echo "hdiutil: attach failed - Authentication error" >&2; exit 1; fi;;
@@ -225,6 +225,7 @@ case "$1" in
     if [ -n "$FAKE_ATTACH_FAIL" ]; then echo "hdiutil: attach failed - Authentication error" >&2; exit 1; fi
     if [ -z "$FAKE_ATTACH_EMPTY" ]; then mkdir -p "$(dirname "$FAKE_MOUNT")" && mv "$FAKE_STORE" "$FAKE_MOUNT"; fi
     printf '/dev/disk9s1\t41504653-0000-11AA-AA11-0030654\t%s\n' "$FAKE_MOUNT"
+    if [ -n "$FAKE_ATTACH_LINGERS" ]; then sleep 2; fi  # mounted, but the command does not return yet
     ;;
   detach)
     if [ "$2" = "/dev/disk7" ]; then
@@ -376,8 +377,18 @@ class VaultImageTests(VaultImageFixture):
         status, _, err = self.capture(*self.keychain_entry, "--mount-timeout", "1", env={"FAKE_ATTACH_SLOW": "1"})
         self.assertEqual(status, 2)
         error = json.loads(err)["error"]
-        self.assertIn("did not finish within 1.0s after the passphrase was handed over", error)
+        self.assertIn("did not mount the vault within 1.0s after the passphrase was handed over", error)
         self.assertNotIn("keychain prompt", error, "the keychain entry was read; the attach itself was slow")
+
+    def test_an_attach_command_that_lingers_after_mounting_is_ended_and_the_capture_goes_on(self):
+        with mock.patch.object(self.module, "ATTACH_GRACE", 0.2):
+            status, out, err = self.capture(*self.keychain_entry, env={"FAKE_ATTACH_LINGERS": "1"})
+        self.assertEqual(status, 0, "a mounted vault is captured even when the attach command has not returned")
+        self.assertIn("had not returned", json.loads(err.splitlines()[0])["note"])
+        self.assertTrue(json.loads(out)["attached"])
+        self.assertEqual(self.calls()[-1], f"detach {self.mount}", "what was attached is still detached afterwards")
+        catalog = json.loads((self.store / "CATALOG.json").read_text())["files"]
+        self.assertTrue(any(path.endswith("s.jsonl") for path in catalog), "the session was captured into the vault")
 
     def test_an_image_stuck_attached_with_nothing_mounted_is_detached_and_attached_again(self):
         status, out, err = self.capture(env={"FAKE_STUCK_ATTACH": "1"})
