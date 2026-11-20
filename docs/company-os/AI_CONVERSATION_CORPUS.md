@@ -111,6 +111,18 @@ Raw provider identifiers and absolute home paths are not retained. Credential
 keys and common token/value shapes follow the Company OS redaction contract and
 are replaced before persistence. Symlink inputs are refused.
 
+The same pass replaces vendor token shapes (payment, model-provider, registry,
+chat-bot, and JWT forms), private-key blocks even when the output was cut
+before the END line, and any value stored under a name that ends in a
+credential word such as `token`, `secret`, `password`, `api_key`, or
+`private_key`. It also replaces email addresses, North American phone numbers,
+Canadian postal codes, and card and SIN numbers that carry a valid check digit.
+Machine and placeholder addresses such as `git@github.com` and
+`user@example.com` are kept.
+
+Names, street addresses, and free-text personal details are not detected. An
+artifact built before a rule was added fails `verify` until it is rebuilt.
+
 ## Read-only semantic index and quality mining
 
 `scripts/ai_corpus_semantic_index.py` exposes one deep module through four

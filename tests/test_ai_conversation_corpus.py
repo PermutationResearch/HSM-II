@@ -83,6 +83,191 @@ class ConversationCorpusTests(unittest.TestCase):
                 )
                 self.assertEqual(report.total, 0)
 
+    def test_redacts_vendor_token_shapes(self):
+        # Every sample is assembled at runtime so no token-shaped literal is committed.
+        body = "aB3dE6gH9jK2mN5pQ8sT1vW4xZ7cF0hL" * 3
+        hexes = "0123456789abcdef" * 4
+        samples = {
+            "stripe_key": [
+                "sk_" + "live_" + body[:28],
+                "rk_" + "live_" + body[:28],
+                "sk_" + "test_" + body[:28],
+                "whsec" + "_" + body[:32],
+            ],
+            "huggingface_token": ["hf" + "_" + body[:34]],
+            "replicate_token": ["r8" + "_" + body[:37]],
+            "groq_key": ["gsk" + "_" + body[:52]],
+            "xai_key": ["xai" + "-" + body[:60]],
+            "perplexity_key": ["pplx" + "-" + body[:48]],
+            "npm_token": ["npm" + "_" + body[:36]],
+            "sendgrid_key": ["SG" + "." + body[:22] + "." + body[:43]],
+            "supabase_token": ["sbp" + "_" + hexes[:40]],
+            "google_oauth_token": ["ya29" + "." + body[:60]],
+            "telegram_bot_token": ["1234567890" + ":AA" + body[:33]],
+            "jwt": [self._unsigned_jwt({"role": "service_role", "ref": body[:20]})],
+        }
+        for label, values in samples.items():
+            for value in values:
+                with self.subTest(label=label, prefix=value[:6]):
+                    report = self.module.RedactionReport()
+                    redacted = self.module.redact_text("output was {} here".format(value), report)
+                    self.assertEqual(
+                        redacted,
+                        "output was [redacted:{}] here".format(label),
+                        "vendor token survived redaction",
+                    )
+                    self.assertEqual(report.as_dict(), {label: 1})
+                    self.assertEqual(self.module.scan_text(redacted), {})
+
+    @staticmethod
+    def _unsigned_jwt(claims):
+        import base64
+
+        def segment(value):
+            raw = json.dumps(value, separators=(",", ":")).encode("utf-8")
+            return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+        return ".".join(
+            (segment({"alg": "HS256", "typ": "JWT"}), segment(claims), "s1gNaTuRe" * 5)
+        )
+
+    def test_redacts_private_key_block_that_was_cut_before_its_end_marker(self):
+        header = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
+        footer = "-----END OPENSSH " + "PRIVATE KEY-----"
+        body = ["b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE" + str(index) * 12 for index in range(3)]
+        cases = {
+            "\n".join([header] + body + [footer]): "[redacted:private_key]",
+            "\n".join([header] + body) + "\n[output truncated]": "[redacted:private_key]\n[output truncated]",
+            "\\n".join([header] + body) + '\\n" }': '[redacted:private_key]\\n" }',
+            header + " is the first line of a key file": (
+                "[redacted:private_key] is the first line of a key file"
+            ),
+        }
+        for text, expected in cases.items():
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    self.module.redact_text(text, self.module.RedactionReport()),
+                    expected,
+                    "private key material survived redaction",
+                )
+
+    def test_redacts_private_key_assignments_and_escaped_json_credentials(self):
+        hex_key = "0x" + "9f3c1e7a" * 8
+        fake_secret = "abcdefgh" + "12345678"
+        cases = {
+            "PRIVATE_KEY={}".format(hex_key): "PRIVATE_KEY=[redacted]",
+            'wallet_private_key: "{}"'.format(hex_key): 'wallet_private_key: "[redacted]"',
+            '{{\\"client_secret\\": \\"{}\\"}}'.format(fake_secret): (
+                '{\\"client_secret\\": \\"[redacted]\\"}'
+            ),
+            '\\"GITHUB_TOKEN\\":\\"{}\\",\\"n\\":1'.format(fake_secret): (
+                '\\"GITHUB_TOKEN\\":\\"[redacted]\\",\\"n\\":1'
+            ),
+        }
+        for text, expected in cases.items():
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    self.module.redact_text(text, self.module.RedactionReport()),
+                    expected,
+                    "credential value survived redaction",
+                )
+
+    def test_redacts_values_stored_under_credential_named_keys(self):
+        fake_secret = "abcdefgh" + "12345678"
+        report = self.module.RedactionReport()
+        value = self.module.redact_value(
+            {
+                "token": fake_secret,
+                "OPENROUTER_API_KEY": fake_secret,
+                "env": {"HF_TOKEN": fake_secret, "walletPrivateKey": fake_secret},
+                "max_tokens": 4096,
+                "token_count": 42,
+                "tokens": [1, 2],
+                "tokenizer": "cl100k_base",
+            },
+            report,
+        )
+        self.assertEqual(
+            value,
+            {
+                "token": "[redacted]",
+                "OPENROUTER_API_KEY": "[redacted]",
+                "env": {"HF_TOKEN": "[redacted]", "walletPrivateKey": "[redacted]"},
+                "max_tokens": 4096,
+                "token_count": 42,
+                "tokens": [1, 2],
+                "tokenizer": "cl100k_base",
+            },
+            "a value under a credential-named key was kept, or a plain setting was redacted",
+        )
+        self.assertEqual(report.as_dict(), {"sensitive_key": 4})
+
+    @staticmethod
+    def _with_luhn_check_digit(prefix):
+        for digit in "0123456789":
+            candidate = prefix + digit
+            total = 0
+            for index, character in enumerate(reversed(candidate)):
+                number = int(character)
+                if index % 2 == 1:
+                    number = number * 2 - 9 if number > 4 else number * 2
+                total += number
+            if total % 10 == 0:
+                return candidate
+        raise AssertionError("no check digit for {}".format(prefix))
+
+    def test_redacts_personal_contact_details_and_identity_numbers(self):
+        sin = self._with_luhn_check_digit("27346158")
+        card = self._with_luhn_check_digit("453201511283036")
+        cases = {
+            "write to jane.tenant@gmail.com today": ("write to [redacted:email] today", "email"),
+            "<m.tremblay+bail@videotron.ca>": ("<[redacted:email]>", "email"),
+            "call 514-632-8841 now": ("call [redacted:phone] now", "phone"),
+            "cell (438) 221-9034.": ("cell [redacted:phone].", "phone"),
+            "tel: +1 450.661.2207": ("tel: [redacted:phone]", "phone"),
+            "unit 4, H2X 1Y4, Montreal": ("unit 4, [redacted:postal_code], Montreal", "postal_code"),
+            "code postal j4b-5e9": ("code postal [redacted:postal_code]", "postal_code"),
+            "NAS {} {} {}".format(sin[:3], sin[3:6], sin[6:]): ("NAS [redacted:sin]", "sin"),
+            "card {} {} {} {}".format(card[:4], card[4:8], card[8:12], card[12:]): (
+                "card [redacted:card_number]",
+                "card_number",
+            ),
+            "pan={}".format(card): ("pan=[redacted:card_number]", "card_number"),
+        }
+        for text, (expected, label) in cases.items():
+            with self.subTest(label=label, expected=expected):
+                report = self.module.RedactionReport()
+                redacted = self.module.redact_text(text, report)
+                self.assertEqual(redacted, expected, "personal info survived redaction")
+                self.assertEqual(report.as_dict(), {label: 1})
+                self.assertEqual(self.module.scan_text(redacted), {})
+
+    def test_keeps_text_that_only_resembles_personal_info(self):
+        sin = self._with_luhn_check_digit("27346158")
+        wrong_sin = sin[:8] + str((int(sin[8]) + 1) % 10)
+        card = self._with_luhn_check_digit("453201511283036")
+        wrong_card = card[:15] + str((int(card[15]) + 1) % 10)
+        for text in (
+            "git clone git@github.com:example/repo.git",
+            "Co-authored-by: Bot <noreply@anthropic.com>",
+            "docs use user@example.com",
+            "ssh admin@host.docker.internal",
+            'srcset="icon@2x.png 2x"',
+            "npm install react@18.3.1 && pip install a@b",
+            "background: #E0E0E0; color: #A1B2C3",
+            "at 2026-09-11T10:22:33.123Z took 1757586153123 ms",
+            "range 100-200-3000x and build 2.514-632-8841",
+            "NAS {} {} {}".format(wrong_sin[:3], wrong_sin[3:6], wrong_sin[6:]),
+            "card {} {} {} {}".format(wrong_card[:4], wrong_card[4:8], wrong_card[8:12], wrong_card[12:]),
+            "sha 4e3b1c9a7f2d4b1a8c6e0f3a5d7b9c1e2f4a6b8c",
+        ):
+            with self.subTest(text=text):
+                report = self.module.RedactionReport()
+                self.assertEqual(
+                    self.module.redact_text(text, report), text, "ordinary text was redacted"
+                )
+                self.assertEqual(report.total, 0)
+
     def test_chatgpt_uses_active_branch_and_hashes_identifiers(self):
         export = [
             {

@@ -2,8 +2,9 @@
 """Normalize local AI conversation exports into private, redacted JSONL.
 
 The output is deliberately an untrusted corpus artifact, not Company OS memory.
-Every event retains provider provenance while credential-shaped values and local
-home paths are redacted before the record is written.
+Every event retains provider provenance while credential-shaped values, personal
+contact details, identity numbers and local home paths are redacted before the
+record is written.
 """
 
 import argparse
@@ -47,12 +48,23 @@ SENSITIVE_KEYS = {
     "webhooksecret",
 }
 
+# A name ends in one of these words when its value is a credential. The text rule
+# and the dictionary-key rule share it so they cannot drift apart.
+CREDENTIAL_NAME = (
+    r"(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|private[_-]?key"
+    r"|token|secret|password|passwd)"
+)
+CREDENTIAL_KEY_NAME = re.compile(r"(?i)" + CREDENTIAL_NAME + r"$")
+
 SECRET_PATTERNS = (
     (
         "private_key",
+        # Tool output is often cut before the END line. Without one, take the header
+        # and the base64 lines after it (newlines may be JSON-escaped).
         re.compile(
-            r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----.*?"
-            r"-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----",
+            r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+            r"(?:.*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+            r"|(?:(?:\\[nr]|\s)+[A-Za-z0-9+/=]{16,})*)",
             re.DOTALL,
         ),
     ),
@@ -63,9 +75,11 @@ SECRET_PATTERNS = (
     (
         "credential_assignment",
         re.compile(
-            r"(?i)\b(\w*(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|token|secret|password|passwd))"
-            r"([\"']?\s*[:=]\s*)([\"']?)(?!\[redacted(?::[a-z_]+)?\])"
-            r"([^\s\"',}\]]{8,})"
+            # Quotes may be backslash-escaped when the text is JSON inside a string;
+            # the value stops before an escaped closing quote.
+            r"(?i)\b(\w*" + CREDENTIAL_NAME + r")"
+            r"((?:\\*[\"'])?\s*[:=]\s*)((?:\\*[\"'])?)(?!\[redacted(?::[a-z_]+)?\])"
+            r"((?:[^\s\"',}\]\\]|\\(?![\"'])){8,})"
         ),
     ),
     (
@@ -84,6 +98,93 @@ SECRET_PATTERNS = (
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
     ("google_api_key", re.compile(r"\bAIza[A-Za-z0-9_-]{30,}\b")),
     ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
+    (
+        "stripe_key",
+        re.compile(r"\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{24,})\b"),
+    ),
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
+    ("replicate_token", re.compile(r"\br8_[A-Za-z0-9]{30,}\b")),
+    ("groq_key", re.compile(r"\bgsk_[A-Za-z0-9]{40,}\b")),
+    ("xai_key", re.compile(r"\bxai-[A-Za-z0-9]{40,}\b")),
+    ("perplexity_key", re.compile(r"\bpplx-[A-Za-z0-9]{40,}\b")),
+    ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
+    ("sendgrid_key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
+    (
+        "supabase_token",
+        re.compile(r"\b(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})\b"),
+    ),
+    ("google_oauth_token", re.compile(r"\bya29\.[A-Za-z0-9_-]{30,}")),
+    ("telegram_bot_token", re.compile(r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}\b")),
+    (
+        "jwt",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{16,}\.eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"),
+    ),
+)
+
+# Addresses that name a machine, a placeholder or a file, not a person.
+EMAIL_KEPT_LOCAL_PARTS = {"git", "noreply", "no-reply"}
+EMAIL_KEPT_DOMAINS = {"example.com", "example.org", "example.net"}
+EMAIL_KEPT_DOMAIN_SUFFIXES = (".local", ".internal", ".test", ".example", ".invalid", ".localhost")
+EMAIL_FILE_SUFFIXES = {"png", "jpg", "jpeg", "gif", "svg", "webp", "pdf", "js", "ts", "py", "json", "md"}
+HAS_DIGIT = re.compile(r"[0-9]")
+
+
+def email_is_personal(address):
+    local, _, domain = address.lower().rpartition("@")
+    if local in EMAIL_KEPT_LOCAL_PARTS or domain in EMAIL_KEPT_DOMAINS:
+        return False
+    if domain.endswith(EMAIL_KEPT_DOMAIN_SUFFIXES):
+        return False
+    return domain.rsplit(".", 1)[-1] not in EMAIL_FILE_SUFFIXES
+
+
+def luhn_valid(text):
+    total = 0
+    for index, character in enumerate(reversed([c for c in text if c.isdigit()])):
+        digit = int(character)
+        if index % 2 == 1:
+            digit = digit * 2 - 9 if digit > 4 else digit * 2
+        total += digit
+    return total % 10 == 0
+
+
+# (label, pattern, accept). A match is redacted only when accept is None or returns true.
+# Card and SIN shapes need a valid check digit, so most plain numbers are left alone.
+PERSONAL_PATTERNS = (
+    (
+        "email",
+        re.compile(
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+"
+            r"(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,10}\b"
+        ),
+        email_is_personal,
+    ),
+    (
+        "card_number",
+        re.compile(
+            r"(?<![0-9A-Za-z])(?:[3-6][0-9]{3}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}"
+            r"|4[0-9]{15}|5[1-5][0-9]{14})(?![0-9A-Za-z])"
+        ),
+        luhn_valid,
+    ),
+    (
+        "phone",
+        re.compile(
+            r"(?<![\w.+-])(?:\+?1[ .-]?)?\(?[2-9][0-9]{2}\)?[ .-][0-9]{3}[ .-][0-9]{4}(?![\w-])"
+        ),
+        None,
+    ),
+    (
+        "sin",
+        re.compile(r"(?<![\w-])[1-79][0-9]{2}[ -][0-9]{3}[ -][0-9]{3}(?![\w-])"),
+        luhn_valid,
+    ),
+    (
+        "postal_code",
+        # The separator is required: without it, hex colours such as E0E0E0 match.
+        re.compile(r"(?i)\b[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTV-Z][ -][0-9][ABCEGHJ-NPRSTV-Z][0-9]\b"),
+        None,
+    ),
 )
 
 
@@ -116,7 +217,7 @@ def key_is_sensitive(key):
         return True
     if compact.startswith("authorization"):
         return True
-    return False
+    return bool(CREDENTIAL_KEY_NAME.search(str(key)))
 
 
 def redact_text(value, report, home_path=None):
@@ -143,7 +244,28 @@ def redact_text(value, report, home_path=None):
                 report.add(label, count)
         if redacted == before:
             break
-    return redacted
+    return redact_personal(redacted, report)
+
+
+def redact_personal(text, report):
+    if "@" not in text and not HAS_DIGIT.search(text):
+        return text
+    for label, pattern, accept in PERSONAL_PATTERNS:
+        if label == "email" and "@" not in text:
+            continue
+        hits = 0
+
+        def replace(match):
+            nonlocal hits
+            if accept is not None and not accept(match.group(0)):
+                return match.group(0)
+            hits += 1
+            return "[redacted:{}]".format(label)
+
+        text = pattern.sub(replace, text)
+        if hits:
+            report.add(label, hits)
+    return text
 
 
 def redact_value(value, report, home_path=None):
