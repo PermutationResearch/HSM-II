@@ -105,6 +105,13 @@ class ConversationCorpusTests(unittest.TestCase):
             "google_oauth_token": ["ya29" + "." + body[:60]],
             "telegram_bot_token": ["1234567890" + ":AA" + body[:33]],
             "jwt": [self._unsigned_jwt({"role": "service_role", "ref": body[:20]})],
+            # Older rules, listed so a wrong skip hint cannot silently disable one.
+            "openai_key": ["sk" + "-" + body[:40]],
+            "github_token": ["ghp" + "_" + body[:36], "github" + "_pat_" + body[:40]],
+            "aws_access_key": ["AKIA" + "Q7ZK2M9XB4T6WN8P", "ASIA" + "Q7ZK2M9XB4T6WN8P"],
+            "slack_token": ["xoxb" + "-" + "123456789012-" + body[:24]],
+            "google_api_key": ["AIza" + body[:35]],
+            "gitlab_token": ["glpat" + "-" + body[:24]],
         }
         for label, values in samples.items():
             for value in values:
@@ -222,6 +229,17 @@ class ConversationCorpusTests(unittest.TestCase):
         cases = {
             "write to jane.tenant@gmail.com today": ("write to [redacted:email] today", "email"),
             "<m.tremblay+bail@videotron.ca>": ("<[redacted:email]>", "email"),
+            "Message-ID: <{}@mail.gmail.com>".format("CAF7x" * 16): (
+                "Message-ID: <[redacted:email]>",
+                "email",
+            ),
+            "ssh ops@build.corp.internal": ("ssh [redacted:email]", "email"),
+            "T.514-632-8841 / C.+438 221 9034": ("T.[redacted:phone] / C.+[redacted:phone]", "phone"),
+            'line one\\n514-632-8841\\nline three': (
+                'line one\\n[redacted:phone]\\nline three',
+                "phone",
+            ),
+            'addr\\nH2X 1Y4': ('addr\\n[redacted:postal_code]', "postal_code"),
             "call 514-632-8841 now": ("call [redacted:phone] now", "phone"),
             "cell (438) 221-9034.": ("cell [redacted:phone].", "phone"),
             "tel: +1 450.661.2207": ("tel: [redacted:phone]", "phone"),
@@ -239,7 +257,7 @@ class ConversationCorpusTests(unittest.TestCase):
                 report = self.module.RedactionReport()
                 redacted = self.module.redact_text(text, report)
                 self.assertEqual(redacted, expected, "personal info survived redaction")
-                self.assertEqual(report.as_dict(), {label: 1})
+                self.assertEqual(report.as_dict(), {label: redacted.count("[redacted:")})
                 self.assertEqual(self.module.scan_text(redacted), {})
 
     def test_keeps_text_that_only_resembles_personal_info(self):
@@ -251,12 +269,12 @@ class ConversationCorpusTests(unittest.TestCase):
             "git clone git@github.com:example/repo.git",
             "Co-authored-by: Bot <noreply@anthropic.com>",
             "docs use user@example.com",
-            "ssh admin@host.docker.internal",
+            "ssh admin@printer.local",
             'srcset="icon@2x.png 2x"',
             "npm install react@18.3.1 && pip install a@b",
             "background: #E0E0E0; color: #A1B2C3",
             "at 2026-09-11T10:22:33.123Z took 1757586153123 ms",
-            "range 100-200-3000x and build 2.514-632-8841",
+            "range 100-200-3000x and id 7-514-632-8841",
             "NAS {} {} {}".format(wrong_sin[:3], wrong_sin[3:6], wrong_sin[6:]),
             "card {} {} {} {}".format(wrong_card[:4], wrong_card[4:8], wrong_card[8:12], wrong_card[12:]),
             "sha 4e3b1c9a7f2d4b1a8c6e0f3a5d7b9c1e2f4a6b8c",

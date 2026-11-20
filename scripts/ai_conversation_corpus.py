@@ -121,10 +121,35 @@ SECRET_PATTERNS = (
     ),
 )
 
+# A literal every match of the rule must contain. A rule whose literals are all
+# absent is skipped, which keeps the many prefix-shaped rules cheap on long text.
+PATTERN_HINTS = {
+    "private_key": ("PRIVATE KEY",),
+    "url_credentials": ("://",),
+    "openai_key": ("sk-",),
+    "github_token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+    "aws_access_key": ("AKIA", "ASIA"),
+    "slack_token": ("xox",),
+    "google_api_key": ("AIza",),
+    "gitlab_token": ("glpat-",),
+    "stripe_key": ("k_live_", "k_test_", "whsec_"),
+    "huggingface_token": ("hf_",),
+    "replicate_token": ("r8_",),
+    "groq_key": ("gsk_",),
+    "xai_key": ("xai-",),
+    "perplexity_key": ("pplx-",),
+    "npm_token": ("npm_",),
+    "sendgrid_key": ("SG.",),
+    "supabase_token": ("sbp_", "sb_secret_"),
+    "google_oauth_token": ("ya29.",),
+    "telegram_bot_token": (":AA",),
+    "jwt": ("eyJ",),
+}
+
 # Addresses that name a machine, a placeholder or a file, not a person.
 EMAIL_KEPT_LOCAL_PARTS = {"git", "noreply", "no-reply"}
 EMAIL_KEPT_DOMAINS = {"example.com", "example.org", "example.net"}
-EMAIL_KEPT_DOMAIN_SUFFIXES = (".local", ".internal", ".test", ".example", ".invalid", ".localhost")
+EMAIL_KEPT_DOMAIN_SUFFIXES = (".local", ".test", ".example", ".invalid", ".localhost")
 EMAIL_FILE_SUFFIXES = {"png", "jpg", "jpeg", "gif", "svg", "webp", "pdf", "js", "ts", "py", "json", "md"}
 HAS_DIGIT = re.compile(r"[0-9]")
 
@@ -148,13 +173,17 @@ def luhn_valid(text):
     return total % 10 == 0
 
 
+# A number or code may follow a JSON-escaped newline or tab, where the "n" or "t"
+# would otherwise read as the preceding word character.
+AFTER_ESCAPED_SPACE = r"(?<=\\[nrt])"
+
 # (label, pattern, accept). A match is redacted only when accept is None or returns true.
 # Card and SIN shapes need a valid check digit, so most plain numbers are left alone.
 PERSONAL_PATTERNS = (
     (
         "email",
         re.compile(
-            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+"
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+"
             r"(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,10}\b"
         ),
         email_is_personal,
@@ -162,7 +191,8 @@ PERSONAL_PATTERNS = (
     (
         "card_number",
         re.compile(
-            r"(?<![0-9A-Za-z])(?:[3-6][0-9]{3}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}"
+            r"(?:(?<![0-9A-Za-z])|" + AFTER_ESCAPED_SPACE + r")"
+            r"(?:[3-6][0-9]{3}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}"
             r"|4[0-9]{15}|5[1-5][0-9]{14})(?![0-9A-Za-z])"
         ),
         luhn_valid,
@@ -170,19 +200,26 @@ PERSONAL_PATTERNS = (
     (
         "phone",
         re.compile(
-            r"(?<![\w.+-])(?:\+?1[ .-]?)?\(?[2-9][0-9]{2}\)?[ .-][0-9]{3}[ .-][0-9]{4}(?![\w-])"
+            r"(?:(?<![\w-])|" + AFTER_ESCAPED_SPACE + r")"
+            r"(?:\+?1[ .-]?)?\(?[2-9][0-9]{2}\)?[ .-][0-9]{3}[ .-][0-9]{4}(?![\w-])"
         ),
         None,
     ),
     (
         "sin",
-        re.compile(r"(?<![\w-])[1-79][0-9]{2}[ -][0-9]{3}[ -][0-9]{3}(?![\w-])"),
+        re.compile(
+            r"(?:(?<![\w-])|" + AFTER_ESCAPED_SPACE + r")"
+            r"[1-79][0-9]{2}[ -][0-9]{3}[ -][0-9]{3}(?![\w-])"
+        ),
         luhn_valid,
     ),
     (
         "postal_code",
         # The separator is required: without it, hex colours such as E0E0E0 match.
-        re.compile(r"(?i)\b[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTV-Z][ -][0-9][ABCEGHJ-NPRSTV-Z][0-9]\b"),
+        re.compile(
+            r"(?i)(?:\b|" + AFTER_ESCAPED_SPACE + r")"
+            r"[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTV-Z][ -][0-9][ABCEGHJ-NPRSTV-Z][0-9]\b"
+        ),
         None,
     ),
 )
@@ -232,6 +269,9 @@ def redact_text(value, report, home_path=None):
     for _pass in range(4):
         before = redacted
         for label, pattern in SECRET_PATTERNS:
+            hints = PATTERN_HINTS.get(label)
+            if hints and not any(hint in redacted for hint in hints):
+                continue
             if label == "bearer_token":
                 redacted, count = pattern.subn(r"\1[redacted]", redacted)
             elif label == "credential_assignment":
