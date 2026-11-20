@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 6b8e5038a..30fec27b3 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -217,7 +217,7 @@ def key_is_sensitive(key):
+         return True
+     if compact.startswith("authorization"):
+         return True
+-    return bool(CREDENTIAL_KEY_NAME.search(str(key)))
++    return False
+ 
+ 
+ def redact_text(value, report, home_path=None):

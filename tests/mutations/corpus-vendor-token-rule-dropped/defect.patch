@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 6b8e5038a..d4310b226 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -100,7 +100,7 @@ SECRET_PATTERNS = (
+     ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
+     (
+         "stripe_key",
+-        re.compile(r"\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{24,})\b"),
++        re.compile(r"\b(?:whsec_[A-Za-z0-9]{24,})\b"),
+     ),
+     ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
+     ("replicate_token", re.compile(r"\br8_[A-Za-z0-9]{30,}\b")),

@@ -1,13 +1,13 @@
 diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
-index e23f265e7..bfc528ca3 100644
+index 6b8e5038a..eee578b49 100644
 --- a/scripts/ai_conversation_corpus.py
 +++ b/scripts/ai_conversation_corpus.py
-@@ -63,7 +63,7 @@ SECRET_PATTERNS = (
-     (
-         "credential_assignment",
+@@ -77,7 +77,7 @@ SECRET_PATTERNS = (
          re.compile(
--            r"(?i)\b(\w*(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|token|secret|password|passwd))"
-+            r"(?i)\b(\w*(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|token|secret|password|passwd)\w*)"
-             r"([\"']?\s*[:=]\s*)([\"']?)(?!\[redacted(?::[a-z_]+)?\])"
-             r"([^\s\"',}\]]{8,})"
+             # Quotes may be backslash-escaped when the text is JSON inside a string;
+             # the value stops before an escaped closing quote.
+-            r"(?i)\b(\w*" + CREDENTIAL_NAME + r")"
++            r"(?i)\b(\w*" + CREDENTIAL_NAME + r"\w*)"
+             r"((?:\\*[\"'])?\s*[:=]\s*)((?:\\*[\"'])?)(?!\[redacted(?::[a-z_]+)?\])"
+             r"((?:[^\s\"',}\]\\]|\\(?![\"'])){8,})"
          ),

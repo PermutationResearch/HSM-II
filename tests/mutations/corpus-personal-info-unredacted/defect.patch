@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 6b8e5038a..a886d1b58 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -244,7 +244,7 @@ def redact_text(value, report, home_path=None):
+                 report.add(label, count)
+         if redacted == before:
+             break
+-    return redact_personal(redacted, report)
++    return redacted
+ 
+ 
+ def redact_personal(text, report):

@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 6b8e5038a..05ae03dc8 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -64,7 +64,7 @@ SECRET_PATTERNS = (
+         re.compile(
+             r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+             r"(?:.*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+-            r"|(?:(?:\\[nr]|\s)+[A-Za-z0-9+/=]{16,})*)",
++            r")",
+             re.DOTALL,
+         ),
+     ),

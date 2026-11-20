@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 6b8e5038a..05eed637a 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -78,7 +78,7 @@ SECRET_PATTERNS = (
+             # Quotes may be backslash-escaped when the text is JSON inside a string;
+             # the value stops before an escaped closing quote.
+             r"(?i)\b(\w*" + CREDENTIAL_NAME + r")"
+-            r"((?:\\*[\"'])?\s*[:=]\s*)((?:\\*[\"'])?)(?!\[redacted(?::[a-z_]+)?\])"
++            r"([\"']?\s*[:=]\s*)([\"']?)(?!\[redacted(?::[a-z_]+)?\])"
+             r"((?:[^\s\"',}\]\\]|\\(?![\"'])){8,})"
+         ),
+     ),
