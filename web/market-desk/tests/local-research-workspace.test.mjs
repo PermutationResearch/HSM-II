@@ -40,7 +40,7 @@ try{
  // The second Codex account appears in the provider menu once its login folder holds a login, without a restart.
  assert.ok(!(await (await fetch(url)).text()).includes('data-provider="codex2"'),'no second account offered before it is signed in');
  mkdirSync(join(dir,'codex-home-2'),{recursive:true});writeFileSync(join(dir,'codex-home-2','auth.json'),'{}');
- { const page=await (await fetch(url)).text();assert.ok(page.includes('<option value="codex2">Codex · second account</option>')&&page.includes('data-provider="codex2"'),'the second account is offered once signed in'); }
+ { const page=await (await fetch(url)).text();assert.ok(page.includes('<option value="codex2">Model C</option>')&&page.includes('data-provider="codex2"'),'the second account is offered once signed in'); }
  assert.equal((await fetch(origin+'/wrong/')).status,404,'private workspace requires its capability URL');
  // The invalidation stream uses the same private root and rejects a foreign browser origin.
  assert.equal((await fetch(origin+'/wrong/workspace-events')).status,404);
