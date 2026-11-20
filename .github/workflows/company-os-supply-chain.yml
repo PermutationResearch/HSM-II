@@ -1,14 +1,9 @@
 name: Company OS supply chain
 
 on:
+  merge_group:
   push:
     branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - ".github/workflows/company-os-supply-chain.yml"
-      - "Cargo.lock"
-      - "web/company-console/package-lock.json"
-      - "config/company-os-vulnerability-exceptions.v1.json"
-      - "scripts/company-os-supply-chain-gate.mjs"
   pull_request:
     paths:
       - ".github/workflows/company-os-supply-chain.yml"
@@ -23,20 +18,28 @@ on:
 permissions:
   contents: read
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: company-os-supply-chain-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   vulnerability-admission:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        uses: ./.github/actions/cargo-tool
+        with:
+          crate: cargo-audit
+          version: "0.22.1"
       - name: Audit the Rust lockfile
         run: cargo audit --json > cargo-audit.json || true
       - name: Audit Console production dependencies

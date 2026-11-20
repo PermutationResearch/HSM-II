@@ -21,7 +21,7 @@ export PATH="${_std_path}:${PATH:-}"
 
 NEXT_CLI="$ROOT/node_modules/next/dist/bin/next"
 if [[ ! -f "$NEXT_CLI" ]]; then
-  echo "run-next-with-path.sh: missing $NEXT_CLI — run npm install in web/company-console" >&2
+  echo "run-next-with-path.sh: missing $NEXT_CLI — run bun install --frozen-lockfile in web/company-console" >&2
   exit 1
 fi
 
@@ -29,9 +29,10 @@ fi
 # Generated third-party bundles are artifacts; authored source remains linted.
 case "${1:-}" in
   build|dev)
-    # esbuild is a build-time dependency even when NODE_ENV is production.
-    npm --prefix "$ROOT/../../integrations/company-os-openui" ci --include=dev --no-audit --no-fund
-    npm --prefix "$ROOT/../../integrations/company-os-openui" run build
+    # Bun includes dev dependencies unless --production is passed, so esbuild
+    # remains available while preserving the caller's NODE_ENV for installers.
+    bun --cwd "$ROOT/../../integrations/company-os-openui" install --frozen-lockfile
+    bun --cwd "$ROOT/../../integrations/company-os-openui" run build
     ;;
 esac
 if [[ "${1:-}" == "dev" || "${1:-}" == "build" ]]; then

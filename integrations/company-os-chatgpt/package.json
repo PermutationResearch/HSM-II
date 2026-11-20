@@ -8,12 +8,13 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.28.0",
     "@modelcontextprotocol/ext-apps": "^1.0.1",
+    "@modelcontextprotocol/sdk": "^1.28.0",
     "@openai/mcp-extensions": "0.1.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"
-  }
+  },
+  "packageManager": "bun@1.4.4"
 }

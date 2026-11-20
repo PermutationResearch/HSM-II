@@ -25,6 +25,10 @@ done
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES
 
+# shellcheck source=scripts/local-tool-path.sh
+. "$(dirname "$0")/local-tool-path.sh"
+hsm_local_tool_path pre-commit bun
+
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
 
@@ -80,13 +84,14 @@ step() { printf '\n== %s\n' "$1"; }
 
 step "pre-commit hooks on files changed since $base_ref"
 sh scripts/check-before-commit.sh --range "$base" || status=1
+node scripts/check-format.mjs --base "$base" || status=1
 
 step "gitleaks on commits since $base_ref"
 gitleaks git --log-opts="$base..HEAD" --redact --no-banner || status=1
 
-if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console)" ]; then
-  step "console typecheck (tsc --noEmit)"
-  (cd web/company-console && node node_modules/typescript/bin/tsc --noEmit) || status=1
+if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console .bun-version)" ]; then
+  step "console typecheck (bun check)"
+  (cd web/company-console && bun check --no-script) || status=1
 fi
 
 # A console test that npm test does not run is not coverage. The allowlist of
@@ -145,13 +150,38 @@ for service_dir in services/*/; do
   service=${service_dir%/}
   [ -f "$service/tsconfig.json" ] || continue
   [ -n "$(git diff --name-only "$base" HEAD -- "$service")" ] || continue
-  step "$service typecheck (tsc --noEmit)"
-  if [ ! -f "$service/node_modules/typescript/bin/tsc" ]; then
-    printf '%s has no node_modules. Install it: npm --prefix %s ci\n' "$service" "$service" >&2
+  manager=$(node - "$service" <<'NODE'
+const { existsSync, readFileSync } = require('node:fs');
+const directory = process.argv[2];
+try {
+  const pkg = JSON.parse(readFileSync(`${directory}/package.json`, 'utf8'));
+  if (typeof pkg.scripts?.typecheck !== 'string' || !pkg.scripts.typecheck.trim()) {
+    throw new Error('a package-owned typecheck script is required');
+  }
+  if (pkg.packageManager && !/^(bun|npm)@/.test(pkg.packageManager)) {
+    throw new Error(`unsupported package manager ${pkg.packageManager}`);
+  }
+  const has = (name) => existsSync(`${directory}/${name}`);
+  const bunOnlyLock = (has('bun.lock') || has('bun.lockb')) &&
+    !has('package-lock.json') && !has('npm-shrinkwrap.json');
+  console.log(pkg.packageManager?.startsWith('bun@') || (!pkg.packageManager && bunOnlyLock) ? 'bun' : 'npm');
+} catch (error) {
+  console.error(`${directory}: ${error.message}`);
+  process.exitCode = 1;
+}
+NODE
+  ) || { status=1; continue; }
+  step "$service typecheck ($manager run typecheck)"
+  if [ ! -d "$service/node_modules" ]; then
+    if [ "$manager" = bun ]; then
+      printf '%s has no node_modules. Install it: bun --cwd %s install --frozen-lockfile\n' "$service" "$service" >&2
+    else
+      printf '%s has no node_modules. Install it: npm --prefix %s ci\n' "$service" "$service" >&2
+    fi
     status=1
     continue
   fi
-  (cd "$service" && node node_modules/typescript/bin/tsc --noEmit) || status=1
+  (cd "$service" && "$manager" run typecheck) || status=1
 done
 
 # The research chat's package tests (about 15 s), when the branch touched it.
