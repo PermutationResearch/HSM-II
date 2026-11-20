@@ -100,6 +100,81 @@ that time. The key is only as confined as the guest: on a host that is not a
 measured SNP guest the signature proves nothing about hardware. This has been
 tested with synthetic quotes only.
 
+### Public key record on Solana
+
+`owned-snp-record.mjs` publishes which launch measurement an answer key is bound
+to, so a reader can check a signed answer without the guest's cooperation. A
+record has two parts:
+
+- A record file (`owned-snp.key-record.v1`): the measurement, the answer key,
+  the raw hardware evidence (attestation, challenge, TLS key hash) and
+  `valid_until`.
+- One Solana transaction to the SPL Memo program whose memo reads
+  `owned-snp.key-record.v1 code=<measurement> key=<answer key, base58>
+  until=<seconds> record=<SHA-256 of the record file's fields>`. Any block
+  explorer shows that line and the block time; no wallet is needed to read it.
+
+The chain does not check the hardware quote. AMD reports are signed with ECDSA
+P-384, for which Solana has no native verification, so an on-chain check would
+need a different chip or a proof system. What the chain adds is narrower:
+
+- The record cannot be changed after publication, and the block time says when
+  it appeared.
+- The quote's challenge is a finalized blockhash, and the publishing
+  transaction must use that same blockhash as its recent blockhash. Validators
+  accept a blockhash for about 150 blocks (measured on devnet, 2026-11-19), so
+  the evidence cannot be much older than the transaction, and it is the chain
+  that enforces this, not the publisher.
+
+Trust comes from the evidence in the record file. `verifyPublishedOwnedSnpKeyRecord`
+reads the finalized transaction, requires the memo and blockhash to match the
+record file, runs the hardware verifier again under the reader's own
+measurement and TCB policy, and caps `valid_until`, which is only the
+publisher's claim, at the reader's `maxValiditySeconds` from the block time.
+Who paid for the transaction is not part of what a reader trusts.
+`verifyAnswerWithKeyRecord` then traces a signed answer to that verdict: same
+key, matching text, valid signature, signed before the record expired.
+
+Limits. A reader takes its RPC node's word for the transaction; one who does
+not trust a single node asks several. A record cannot be revoked, only left to
+expire, so keep validity short. The answer key lives in gateway memory, so a
+gateway restart needs a new record. The record file must be handed out with
+the transaction id; the memo alone is not enough to re-check the hardware.
+
+`solana-memo.mjs` builds and reads the one transaction with Node built-ins and
+no Solana SDK. Its byte layout was checked against the devnet validator by
+read-only simulation on 2026-11-19: a correctly signed transaction from an
+unfunded key was refused only for fees, a corrupted signature was refused as a
+signature failure, and with a funded fee payer the memo program ran and logged
+the record line using 107,234 of the default 200,000 compute units for a
+262-byte memo. Set `SOLANA_RPC_ORACLE` when running
+`tests/owned-snp-record.test.mjs` to repeat the signature half of that check.
+The tests use a simulated ledger and synthetic quotes.
+
+One trial record was published to devnet on 2026-11-20 with the operator
+command and a throwaway fee payer, then re-checked with `verify` and used to
+trace a signed answer: transaction
+`DdjGfrLtP5NN6x7qbT9m5dApewTvfBEb96qqB1jJs91yTPY9K5VtvYo5ZFgv2y3bjSVZDE3EPLP788iq79ryLmK`,
+slot 524171181, fee 5,000 lamports, 107,541 compute units. It shows that the
+transaction format, sending, finality and read-back work on a public cluster.
+It shows nothing about hardware: the quote was synthetic and a stand-in
+verifier accepted it. Nothing has been sent to mainnet.
+
+`owned-snp-record-cli.mjs` is the operator command. `publish` sends one
+transaction and costs the fee payer a network fee; `verify <signature>` only
+reads. Both take these trusted local environment settings:
+
+- `OWN_SNP_MEASUREMENT`, `OWN_SNP_MINIMUM_TCB`, `OWN_SNP_MINIMUM_LAUNCH_TCB`:
+  the policy.
+- `OWN_SNP_VERIFIER_BINARY`: absolute path to the built verifier.
+- `OWN_SNP_RECORD_FILE`: absolute path of the record file. `publish` writes it
+  and refuses to overwrite one; `verify` reads it.
+- `SOLANA_RPC_URL`: an HTTPS JSON-RPC endpoint.
+- `publish` only: `OWN_SNP_ORIGIN` and `OWN_SNP_CA_FILE` for the guest,
+  `OWN_SNP_RECORD_VALIDITY_SECONDS`, and `SOLANA_KEYPAIR_FILE`, an absolute
+  path to a Solana keypair file not accessible to group or others.
+- `verify` only: `OWN_SNP_RECORD_MAX_VALIDITY_SECONDS`.
+
 The optional `owned-snp/cmd/quote` program obtains the report from an SNP guest.
 It accepts only a nonce as JSON on standard input and derives the key hash from
 the locally configured `--cert` path; the caller cannot supply a key hash in
