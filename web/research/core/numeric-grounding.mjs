@@ -151,10 +151,19 @@ export function numeralsIn(text) {
 const MAX_MEASURED = 200_000;
 const DECIMAL_STRING = /^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/;
 
+// Spelled-out quantities a visual may name when the matching field was measured
+// this turn. Each entry ties one field to one verbatim phrase; the phrase match
+// keeps an unrelated "half" (price = 0.5) from being accepted. Add a row here
+// for a new scenario instead of changing the check.
+const SPELLED_ALLOWED = Object.freeze([
+  { field: 'queue_ahead_fraction', value: 0.5, phrase: /\bhalf the displayed queue ahead\b/i },
+]);
+
 /** The numbers this turn's research tools returned, and the person typed. */
 export function createMeasuredValues() {
   const values = [];
-  let sorted = null, queueHalf = false;
+  const spelled = new Set();
+  let sorted = null;
   const push = value => {
     if (values.length >= MAX_MEASURED || !Number.isFinite(value)) return;
     values.push(value);
@@ -170,7 +179,7 @@ export function createMeasuredValues() {
         else if (/^[a-z][a-z_]*_\d+$/i.test(value)) push(+value.split('_').pop());
         else if (value.length <= 4000) for (const n of numeralsIn(value)) push(n.value * n.scale);
       } else if (value && typeof value === 'object' && depth < 16) {
-        if(value.queue_ahead_fraction===0.5)queueHalf=true;
+        for (const s of SPELLED_ALLOWED) if (value[s.field] === s.value) spelled.add(s.phrase);
         for (const item of Array.isArray(value) ? value : Object.values(value)) stack.push([item, depth + 1]);
       }
     }
@@ -197,7 +206,7 @@ export function createMeasuredValues() {
     const tolerance = Math.abs(target) * fraction;
     return near(target, tolerance) || near(-target, tolerance);
   }
-  return { add, addText, has, within, get queueHalf() { return queueHalf; }, get size() { return values.length; } };
+  return { add, addText, has, within, get spelledAllowed() { return [...spelled]; }, get size() { return values.length; } };
 }
 
 const decimalsOf = value => {
@@ -349,7 +358,8 @@ export function visualProblem(name, args, measured) {
   } else return null;
   const problems = [];
   if (refusals.length) problems.push(`it contains ${[...new Set(refusals)].join(', ')}`);
-  if (read.words.some(word => spelledQuantity(name==='visualize_data' && measured.queueHalf ? word.replace(/\bhalf the displayed queue ahead\b/gi, 'the measured partial queue scenario') : word))) problems.push('it spells out a number in words, which cannot be checked against tool results');
+  const spelledAllowed = name === 'visualize_data' ? measured.spelledAllowed : [];
+  if (read.words.some(word => spelledQuantity(word) && !spelledAllowed.some(re => re.test(word)))) problems.push('it spells out a number in words, which cannot be checked against tool results');
   const missing = unmeasured(read.figures, measured);
   if (missing.length) problems.push(`it shows numbers no research tool returned in this turn: ${missing.join(', ')}`);
   if (!problems.length) return null;
