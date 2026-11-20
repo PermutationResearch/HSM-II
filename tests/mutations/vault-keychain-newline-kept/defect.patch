@@ -1,11 +1,11 @@
 diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
-index d9c3eec46..416883c28 100644
+index c23b5a8e8..9405a4bb9 100644
 --- a/scripts/ai_history_vault.py
 +++ b/scripts/ai_history_vault.py
-@@ -57,7 +57,7 @@ CHUNK = 1024 * 1024
- DEFAULT_LIMIT = 40 * 1024 * 1024  # bytes per second; the LaCie drops off USB when flooded
+@@ -58,7 +58,7 @@ DEFAULT_LIMIT = 40 * 1024 * 1024  # bytes per second; the LaCie drops off USB wh
  SECURITY = "/usr/bin/security"
  DISKUTIL = "/usr/sbin/diskutil"
+ ATTACH_GRACE = 15  # seconds an attach command gets to return once the vault is visibly mounted
 -STRIP_NEWLINE = ("/usr/bin/tr", "-d", "\n")  # `security -w` ends the secret with a newline, which is not part of the passphrase
 +STRIP_NEWLINE = ("/bin/cat",)  # `security -w` ends the secret with a newline, which is not part of the passphrase
  

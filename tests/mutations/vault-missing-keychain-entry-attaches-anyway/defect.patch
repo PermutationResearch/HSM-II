@@ -1,9 +1,9 @@
 diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
-index d9c3eec46..e7261f991 100644
+index c23b5a8e8..8fac87bf2 100644
 --- a/scripts/ai_history_vault.py
 +++ b/scripts/ai_history_vault.py
-@@ -454,7 +454,7 @@ def _run_attach(image, hdiutil, timeout, passphrase_item, security, diskutil):
-                              "keychain entry and pass --passphrase-item (docs/company-os/AI_HISTORY_VAULT.md)") from None
+@@ -478,7 +478,7 @@ def _run_attach(image, vault_root, hdiutil, timeout, passphrase_item, security,
+         return result
      lookup = [security, "find-generic-password", "-s", passphrase_item]  # without -w this reads attributes only
      found = subprocess.run(lookup, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 -    if found.returncode:
