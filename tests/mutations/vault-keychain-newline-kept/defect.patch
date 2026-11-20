@@ -1,13 +1,13 @@
 diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
-index 17f9851ca..837a3c271 100644
+index d9c3eec46..416883c28 100644
 --- a/scripts/ai_history_vault.py
 +++ b/scripts/ai_history_vault.py
-@@ -56,7 +56,7 @@ TIMESTAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]{10,40})"')
- CHUNK = 1024 * 1024
+@@ -57,7 +57,7 @@ CHUNK = 1024 * 1024
  DEFAULT_LIMIT = 40 * 1024 * 1024  # bytes per second; the LaCie drops off USB when flooded
  SECURITY = "/usr/bin/security"
--STRIP_NEWLINE = ("/usr/bin/tr", "-d", "\n")  # `security -w` ends the secret with a newline; hdiutil would take it as part of the passphrase
-+STRIP_NEWLINE = ("/bin/cat",)  # `security -w` ends the secret with a newline; hdiutil would take it as part of the passphrase
+ DISKUTIL = "/usr/sbin/diskutil"
+-STRIP_NEWLINE = ("/usr/bin/tr", "-d", "\n")  # `security -w` ends the secret with a newline, which is not part of the passphrase
++STRIP_NEWLINE = ("/bin/cat",)  # `security -w` ends the secret with a newline, which is not part of the passphrase
  
  
  class VaultError(Exception):

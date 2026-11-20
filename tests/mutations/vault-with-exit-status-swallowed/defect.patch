@@ -1,9 +1,9 @@
 diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
-index 17f9851ca..1255c8c23 100644
+index d9c3eec46..974f10d9d 100644
 --- a/scripts/ai_history_vault.py
 +++ b/scripts/ai_history_vault.py
-@@ -617,7 +617,8 @@ def main(argv=None):
-                                     args.security)
+@@ -631,7 +631,8 @@ def main(argv=None):
+                                     args.security, args.diskutil)
          try:
              if args.command == "with":
 -                return subprocess.run(command, stdin=subprocess.DEVNULL).returncode

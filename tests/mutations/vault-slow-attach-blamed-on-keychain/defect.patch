@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index d9c3eec46..0ed4d6ca9 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -474,7 +474,7 @@ def _run_attach(image, hdiutil, timeout, passphrase_item, security, diskutil):
+             if helper.poll() is None:
+                 helper.kill()
+             helper.wait()
+-    if timed_out and read is None:
++    if timed_out:
+         raise VaultError(f"attaching {image} timed out after {timeout}s reading keychain entry {passphrase_item}; "
+                          f"a keychain prompt nobody answered means {SECURITY} is not allowed to read it. "
+                          f"Store it again with: {keychain_setup(passphrase_item)}")
