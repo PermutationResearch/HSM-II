@@ -130,6 +130,12 @@ not rely on that: on macOS 26.5, ticking "Remember password in my keychain" in
 the dialog saved no keychain entry, and the unattended attach timed out
 (2026-11-20).
 
+An attach that times out on a passphrase prompt can leave its `diskimages-helper`
+process running with the image's lock held. Until that helper exits, every attach
+of the image, `open` included, fails with "Resource temporarily unavailable" while
+`hdiutil info` lists nothing attached. `lsof +d /Volumes/LaCie/AI-History-Vault.sparsebundle`
+names the helper; ending that one process frees the image (seen 2026-11-20).
+
 When the LaCie drops off and comes back, the image can be left attached with no
 volume mounted. Every later `hdiutil attach` then fails with "no mountable file
 systems" or hangs until the timeout. `capture` and `with` ask `hdiutil info` for
