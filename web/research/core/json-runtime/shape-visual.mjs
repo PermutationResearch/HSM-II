@@ -5,6 +5,7 @@
 // product's rows; only the rows and column names change. One module serves both sides: visualize_data builds a visual
 // from an evidence handle on the server, and the client (through research-registry, window.researchShape) draws a
 // result that has no card of its own. Pure: no DOM, no Node built-ins.
+import { axisFor } from './axis-scale.mjs';
 const TIME = /^(time|timestamp|ts|t|at|date|observed_at|decision_at|created_at|end_date|expiry|period|settlement_time|cutoff)$/i;
 // Another *_ts, *_time, *_at or *_date column is a stamp: neither a measure nor the axis (2026-11-12: last_ts was offered
 // as a measure chip; drawing rows along it would turn a market list into a line).
@@ -32,6 +33,9 @@ const isRecords = v => Array.isArray(v) && v.length >= 2 && v.slice(0, 5).every(
 const mixedSecurities = rows => ['symbol', 'ticker', 'instrument', 'instrument_id', 'security_id'].some(key => new Set(rows.map(r => r?.[key]).filter(v => v != null && v !== '')).size > 1);
 const mixedVenues = rows => ['venue', 'exchange', 'market_id', 'pair'].some(key => new Set(rows.map(r => r?.[key]).filter(v => typeof v === 'string' && v)).size > 1);
 const distinctAxis = (rows, col, isTime) => { const values=rows.map(row=>isTime?seconds(col.get(row)):col.get(row)); return values.every(Number.isFinite) && new Set(values).size === values.length; };
+
+// A scatter names its axes after the columns drawn, with the unit their names and values say (2026-11-21).
+const scatterAxes = (x, y, points, rows) => ({ x_axis: axisFor(x.key, points.map(p => p.x), rows), y_axis: axisFor(y.key, points.map(p => p.y), rows) });
 
 /** The largest array of records in a payload (to depth 3), with its dotted path. */
 export function shapeRecords(payload) {
@@ -112,7 +116,7 @@ export function shapeOf(rows, { measure, columns } = {}) {
   if (order && rows.some(r=>!Number.isFinite(pick.get(r)))) return table();
   if (order) return { shape: 'series', ...describe, measure: pick.key, visual: { kind: 'time_series', rows: sorted.slice(-MAX_ROWS).map(r => ({ label: time ? stamp(at(r)) : `${order.key} ${order.get(r)}`, ...(time ? { at: at(r) } : {}), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
   const x = measures.find(c => c.key === 'x'), y = measures.find(c => c.key === 'y');
-  if (x && y && (measure == null || measure === 'x/y')) return { shape: 'relationship', ...describe, measure: 'x/y', visual: { kind: 'scatter', rows: rows.slice(0, MAX_ROWS).map((r, i) => ({ label: name(r, i).slice(0, 140), x: x.get(r), y: y.get(r) })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y)) } };
+  if (x && y && (measure == null || measure === 'x/y')) { const points = rows.slice(0, MAX_ROWS).map((r, i) => ({ label: name(r, i).slice(0, 140), x: x.get(r), y: y.get(r) })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y)); return { shape: 'relationship', ...describe, measure: 'x/y', visual: { kind: 'scatter', ...scatterAxes(x, y, points, rows), rows: points } }; }
   if (labels.length && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: rows.map((r, i) => ({ label: name(r, i).slice(0, 140), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
   const values = rows.map(pick.get).filter(Number.isFinite);
   if (values.length >= MIN_DISTRIBUTION) {
@@ -177,7 +181,7 @@ function requestedVisual(rows, kind, measure, columns) {
     return {kind,rows:data.slice(0, ['time_series','area','stacked_area'].includes(kind)?1000:100)};
   }
   if (kind === 'table') { const before=byName('before'),after=byName('after'); if(!before||!after) return shapeOf(rows,{measure:'__table',columns}).visual; return {kind,rows:rows.slice(0,1000).map((r,i)=>({label:name(r,i),before:n(before,r),after:n(after,r)}))}; }
-  if (['scatter','scatter_3d','surface_3d'].includes(kind)) {if(!x||!y||(kind!=='scatter'&&!z)) fail(); return {kind,rows:rows.slice(0,100).map((r,i)=>({label:name(r,i),x:n(x,r),y:n(y,r),...(kind!=='scatter'?{z:n(z,r)}:{})}))};}
+  if (['scatter','scatter_3d','surface_3d'].includes(kind)) {if(!x||!y||(kind!=='scatter'&&!z)) fail(); const points=rows.slice(0,100).map((r,i)=>({label:name(r,i),x:n(x,r),y:n(y,r),...(kind!=='scatter'?{z:n(z,r)}:{})})); return {kind,...(kind==='scatter'?scatterAxes(x,y,points,rows):{}),rows:points};}
   if (kind === 'data_grid') return shapeOf(rows,{measure:'__table',columns}).visual;
   if (kind === 'histogram') {if(!val) fail(); const vals=rows.map(r=>n(val,r)); if(vals.some(v=>v===undefined)||vals.length<2) fail(); const lo=Math.min(...vals),hi=Math.max(...vals),w=(hi-lo)/BINS||1, bins=Array.from({length:BINS},(_,i)=>({label:`${Number((lo+i*w).toPrecision(3))}–${Number((lo+(i+1)*w).toPrecision(3))}${displayUnit(val.key)==='%'?'%':''}`,value:0})); for(const v of vals) bins[Math.min(BINS-1,Math.floor((v-lo)/w))].value++; return {kind,rows:bins}; }
   if (kind === 'candlestick') {const shaped=shapeOf(rows,{measure:'candles',columns}); if(shaped.visual.kind!=='candlestick') fail();return shaped.visual;}

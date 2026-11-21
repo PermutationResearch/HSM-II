@@ -4,7 +4,7 @@
 // history) with made-up values.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVisualTool, validateVisual } from '../core/json-runtime/visual-catalog.mjs';
+import { createVisualTool, validateVisual, visualSpecStream } from '../core/json-runtime/visual-catalog.mjs';
 import { shapeOf, shapeRecords, shapeGaps, evidenceVisual, suggestMeasure } from '../core/json-runtime/shape-visual.mjs';
 
 const day = Date.parse('2026-08-01T00:00:00Z') / 1000;
@@ -164,4 +164,20 @@ test('question-specific measure selection only picks an unambiguous recorded col
   assert.equal(suggestMeasure(rows,'Which has the highest volume?'), 'volume');
   assert.equal(suggestMeasure(rows,'Compare prices and volume'), null);
   assert.equal(suggestMeasure(rows,'What are the latest results?'), null);
+});
+
+// A scatter names its axes (2026-11-21, owner: "Most traded prediction markets: price vs liquidity" had no axis names
+// or units). The rows keep a zoomed top-markets list's layout: title, liquidity in dollars and a nested lead price.
+test('a scatter carries axis names and units from the drawn columns, through the contract and the stream', async () => {
+  const items = ['Fed cut in December?', 'Bitcoin above $150k?', 'Ballon d\'Or 2026'].map((title, i) => ({ rank: i + 1, title, liquidity: [62737895, 1750, 27600000][i], lead: { outcome: 'Yes', price: [0.963, 0.0015, 0.45][i] } }));
+  stored.ev_00000000000000b9 = { tool: 'zoom_evidence', payload: { kind: 'evidence_zoom', items } };
+  const v = await draw({ evidence_id: 'ev_00000000000000b9', path: 'items', kind: 'scatter', columns: ['title', 'lead.price', 'liquidity'] });
+  assert.deepEqual(v.x_axis, { label: 'Lead price', format: 'probability' });
+  assert.deepEqual(v.y_axis, { label: 'Liquidity', format: 'usd' });
+  assert.deepEqual(v.rows.map(r => r.label), items.map(r => r.title), 'points keep the market names');
+  const root = [...visualSpecStream({ ...v, source: 'Fixture' })].at(-1).elements.root.props;
+  assert.deepEqual([root.x_axis, root.y_axis], [v.x_axis, v.y_axis], 'the streamed card keeps the axes');
+  const auto = shapeOf([{ label: 'a', x: 1, y: 2 }, { label: 'b', x: 3, y: 1 }]).visual;
+  assert.deepEqual([auto.x_axis, auto.y_axis], [{ format: 'number' }, { format: 'number' }], 'bare x and y name nothing');
+  assert.equal(validateVisual({ ...v, source: 'Fixture', x_axis: { format: 'dollars' } }), null, 'an unknown format is refused');
 });
