@@ -21,6 +21,8 @@ export { guessKind };
 const NAMED = catalogList().filter(e => e.source !== 'fred' && !e.unavailable).map(e => `${e.asset} (${e.name.replace(/^Germany: /, 'German ').replace(/ \(.*$/, '')})`).join(', ');
 const BUSINESS_DAYS = new Set(['fx', 'rate', 'equity']);
 export const SERIES_KINDS = Object.freeze(['crypto', 'perp', 'fx', 'rate', 'equity']);
+/** Days a late-published series may trail today before a read says so (catalog entries with `fresher`). */
+const STALE_DAYS = 2;
 
 /** Gaps, order, value and freshness problems in a series, judged against its own typical step. */
 export function qualityReport(rows, { kind = 'crypto', now = Date.now() } = {}) {
@@ -95,9 +97,18 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     else { r = await readers.yahoo({ symbol: a, interval, days }).catch(error => { throw new Error(`${error.message}. series_status lists the catalog of named series (rates, indexes, commodities, on-chain).`); }); src = 'yahoo'; }
     const rows = (r.rows || []).map(x => ({ time: x.time, open: x.open ?? null, high: x.high ?? null, low: x.low ?? null, close: x.close, volume: x.volume ?? null })).filter(x => Number.isFinite(x.time) && Number.isFinite(x.close));
     const symbol = r.symbol || r.coin || a.toUpperCase(), iv = ['fx', 'rate'].includes(k) ? '1d' : interval;
-    return { kind: k, source: src, symbol, interval: iv, id: `${k}:${src}:${symbol}:${iv}`, name: r.name ?? entry?.name ?? null, provider: r.source ?? src, note: r.note ?? null, rows,
+    return { kind: k, source: src, symbol, interval: iv, id: `${k}:${src}:${symbol}:${iv}`, name: r.name ?? entry?.name ?? null, provider: r.source ?? src, note: r.note ?? null, rows, stale: staleness(entry, rows),
       observed_at:r.observed_at??null,source_as_of:r.source_as_of??r.last_time??null,currency:r.currency??null,cache:r.cache??null,
       meta: describe({ source: src, symbol, currency: r.currency, unit: r.unit }), fetched_at: seconds(), payload_hash: r.payload_sha256 ?? null };
+  }
+  /** A catalog entry whose provider publishes late opts in with `fresher` (a current sibling's symbol, or null when there
+   *  is none). When its newest row is more than STALE_DAYS old the read says how old, and which series to use for today's
+   *  market (2026-11-21: Thalex's skew file ran 13 days behind and an answer leaned on it). */
+  function staleness(entry, rows) {
+    const last = rows.at(-1)?.time;
+    if (!entry || !('fresher' in entry) || !Number.isFinite(last)) return null;
+    const behind = Math.floor((now() / 1000 - last) / 86400);
+    return behind > STALE_DAYS ? { days_behind: behind, last_day: new Date(last * 1000).toISOString().slice(0, 10), use_instead: entry.fresher } : null;
   }
   /** A live read's rows with their availability times, and what the read says about its data. */
   function stamped(s) {
@@ -111,7 +122,8 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     const s = await fetchSeries(args), stored = db.prepare('SELECT rows, last_time FROM series WHERE id=?').get(s.id), { rows, data } = stamped(s);
     return { kind: 'price_series', series_id: s.id, series_kind: s.kind, source: s.provider, venue: s.source, symbol: s.symbol, name: s.name, interval: s.interval, observed_at:s.observed_at,source_as_of:s.source_as_of,currency:s.currency,cache:s.cache,units:{prices:s.meta.units,volume:'provider units',time:'Unix seconds'},
       rows: rows.map(({ ends_at: _ends, ...row }) => row), summary: summary(s.rows), data,
-      stored: stored ? { rows: stored.rows, last_time: stored.last_time } : null, note: s.note };
+      stored: stored ? { rows: stored.rows, last_time: stored.last_time } : null, stale: s.stale,
+      note: s.stale ? `${s.note ? `${s.note} ` : ''}The newest row is ${s.stale.last_day}, ${s.stale.days_behind} days ago${s.stale.use_instead ? `; for the current reading use ${s.stale.use_instead}` : '; no current series replaces it'}.` : s.note };
   }
 
   function store(s) {

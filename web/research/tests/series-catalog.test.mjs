@@ -361,6 +361,35 @@ test('on-chain valuation series and the long Bitcoin price are named; ETF volume
   for (const asset of ['BTC_CLOSE', 'BTC_MARKET_CAP', 'BTC_MVRV', 'BTC_STH_MVRV', 'BTC_LTH_MVRV', 'BTC_MVRV_MEDIAN', 'BTC_MVRV_Z']) assert.ok(desk.catalogSearch().some(e => e.id === asset && /bitcoin/i.test(e.detail)), `${asset} is findable by the words people use`);
 });
 
+test('a Thalex skew file that runs days behind says so and names the current Deribit series', async t => {
+  const at = (d, h) => utc(2026, 11, d, h);
+  const thalex = async () => ({ source: 'Thalex published skew history cache (thalextech.github.io)', source_through: at(8, 6), rows: [
+    { time: at(7, 23), tenor_days: 30, call_iv: 0.38, put_iv: 0.44 }, { time: at(8, 5), tenor_days: 30, call_iv: 0.375, put_iv: 0.416 }, { time: at(8, 5), tenor_days: 90, call_iv: 0.40, put_iv: 0.43 }] });
+  const { desk: late } = deskWith(t, { thalex }, { now: () => at(21, 6) * 1000 });
+  const skew = await late.getSeries({ asset: 'BTC_SKEW_25D_1M', days: 400 });
+  assert.deepEqual(skew.stale, { days_behind: 13, last_day: '2026-11-08', use_instead: 'BTC_SKEW_DERIBIT_25D_1M' }, 'thirteen days behind, with the current sibling');
+  assert.match(skew.note, /The newest row is 2026-11-08, 13 days ago; for the current reading use BTC_SKEW_DERIBIT_25D_1M\./);
+  const longer = await late.getSeries({ asset: 'BTC_SKEW_25D_3M', days: 400 });
+  assert.equal(longer.stale.use_instead, null, 'the 90-day tenor has no current sibling, and says so');
+  assert.match(longer.note, /no current series replaces it/);
+  const { desk: fresh } = deskWith(t, { thalex }, { now: () => at(9, 12) * 1000 });
+  assert.equal((await fresh.getSeries({ asset: 'BTC_SKEW_25D_1M', days: 400 })).stale, null, 'a file a day behind is not flagged');
+});
+
+test('Thalex skew days rebuilt after the published file reach today, and the note says how they were made', async t => {
+  const at = (d, h) => utc(2026, 11, d, h);
+  const thalex = async () => ({ source: 'Thalex published skew history cache (thalextech.github.io), later days rebuilt from Thalex public option marks', source_through: at(8, 6), rebuilt_from: at(9, 0), rebuilt_through: at(21, 6), rows: [
+    { time: at(8, 5), tenor_days: 30, call_iv: 0.375, put_iv: 0.416 }, { time: at(9, 0), tenor_days: 30, call_iv: 0.38, put_iv: 0.43, rebuilt: true }, { time: at(21, 6), tenor_days: 30, call_iv: 0.40, put_iv: 0.42, rebuilt: true }] });
+  const { desk } = deskWith(t, { thalex }, { now: () => at(21, 7) * 1000 });
+  const skew = await desk.getSeries({ asset: 'BTC_SKEW_25D_1M', days: 400 });
+  assert.deepEqual(skew.rows.map(r => [new Date(r.time * 1000).toISOString().slice(0, 10), r.close]), [['2026-11-08', -5], ['2026-11-21', -2]], 'the rebuilt 23:00 bar of 8 Nov wins that day over the file\'s 05:00 reading; today is the latest hour');
+  assert.equal(skew.stale, null, 'current rows: no staleness note');
+  assert.match(skew.note, /Days from 2026-11-08 to 2026-11-21 are not in the file and are rebuilt here from Thalex's hourly option marks/);
+  assert.match(skew.note, /BTCUSD index standing in for the expiry's forward/);
+  const { desk: down } = deskWith(t, { thalex: async () => ({ source: 'Thalex published skew history cache (thalextech.github.io)', source_through: at(8, 6), rebuilt_from: null, rebuilt_through: null, rebuild_error: 'Thalex returned HTTP 503', rows: [{ time: at(8, 5), tenor_days: 30, call_iv: 0.375, put_iv: 0.416 }] }) }, { now: () => at(21, 7) * 1000 });
+  assert.match((await down.getSeries({ asset: 'BTC_SKEW_25D_1M', days: 400 })).note, /could not be rebuilt from Thalex's option marks \(Thalex returned HTTP 503\)[\s\S]*for the current reading use BTC_SKEW_DERIBIT_25D_1M/);
+});
+
 test('options skew from Thalex\'s published history is a named daily series: call IV minus put IV, the last reading of each UTC day', async t => {
   const at = (d, h) => utc(2026, 11, d, h), asked = [];
   const { desk } = deskWith(t, { thalex: async a => { asked.push(a); return { source: 'Thalex published skew history cache (thalextech.github.io)', source_through: at(8, 22), rows: [

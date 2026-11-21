@@ -72,7 +72,8 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   (the agent loop returns it from `cardEnvelope`). The chat lets an answer cite at most 48 numbers of a result, level by
   level, names on its key-word list first (`core/grounded-numbers.mjs`, part of the critic: do not edit it to fix this),
   so keep the card under 48 numbers with the figures an answer quotes at the top level, and never put curves in it. Options skew history is the `BTC_SKEW_*` series,
-  read through `sources/thalex` `skewHistory` (the published file the host's `thalex_volatility_history` also reads);
+  read through `sources/thalex` `skewHistory` (the published file the host's `thalex_volatility_history` also reads, and after it,
+  days rebuilt from Thalex's hourly option marks, marked `rebuilt`);
   funding, basis, open interest and ETF balances are `BTC_FUNDING_*`, `BTC_BASIS_3M`, `BTC_OI_*` and `BTC_ETF_BALANCE`.
   Still without history here (measured 2026-11-19): liquidations (OKX returns today's orders only; Bitfinex has raw
   events for one venue), miner balance, IBIT options, skew below 15 delta or before 2025-11, and spot silver.

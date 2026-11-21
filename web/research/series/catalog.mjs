@@ -109,17 +109,25 @@ async function mvrvZ(r, a) {
   return { ...bitviewHead('BTC_MVRV_Z', 'Bitcoin MVRV Z-score', 'standard deviations', 'Derived here: market cap minus realized cap, divided by the standard deviation of Bitview\'s daily market cap from its first priced day to the day of the value, so each value uses only days up to its own.'), rows: rows.slice(-a.days) };
 }
 
-/** Call IV minus put IV at one delta and tenor, from Thalex's published history: the last reading of each UTC day. */
+const isoDay = t => new Date(t * 1000).toISOString().slice(0, 10);
+/** What a Thalex skew read says about the days rebuilt after the published file, or why none were. */
+const rebuiltNote = got => (got.rebuilt_from ? ` Days from ${isoDay(got.rebuilt_from - 1)} to ${isoDay(got.rebuilt_through - 1)} are not in the file and are rebuilt here from Thalex's hourly option marks: each listed option is placed on its expiry's smile by the Black-76 delta of its own closing mark IV, with the BTCUSD index standing in for the expiry's forward (the historical API gives no forward), the smile is read at the delta between strikes (never beyond them) and the tenor between the expiries on either side in total variance, at the day's last full hour (today's latest). So they can differ from what Thalex later publishes for those days.`
+  : got.rebuild_error ? ` The days after the file could not be rebuilt from Thalex's option marks (${got.rebuild_error}).` : '');
+/** Call IV minus put IV at one delta and tenor, from Thalex's published history and, after it, rebuilt from Thalex's hourly option marks: the last reading of each UTC day. */
 function thalexSkew(delta, tenor, label) {
   const symbol = `BTC_SKEW_${delta}D_${label}`, name = `Bitcoin ${delta}-delta skew at ${tenor} days: call IV minus put IV (Thalex)`, units = 'percentage points of implied volatility';
-  return { kind: 'rate', source: 'thalex', symbol, name, units, observation: 'point', revision: UNKNOWN_REVISION, derived: 'call IV minus put IV, the last reading of each UTC day',
-    publication: SAME_DAY('assumed', 'An implied volatility is observable in the market when its hourly bar closes; counted from the end of its UTC day. Thalex publishes the history file later, so the newest days can be missing from it.'),
+  // Thalex publishes this file days late (on 2026-11-21 it ran to 2026-11-08); the reader rebuilds the days after it from
+  // Thalex's own hourly marks. If that rebuild fails the rows stop at the file, and a 30-day series names the current
+  // Deribit one rebuilt from trades, which a read of a stale file points to; the 90-day tenor has no such sibling.
+  const fresher = tenor === 30 ? `BTC_SKEW_DERIBIT_${delta}D_1M` : null;
+  return { kind: 'rate', source: 'thalex', symbol, name, units, observation: 'point', revision: UNKNOWN_REVISION, derived: 'call IV minus put IV, the last reading of each UTC day', fresher,
+    publication: SAME_DAY('assumed', 'An implied volatility is observable in the market when its hourly bar closes; counted from the end of its UTC day. Thalex publishes the history file later; the days after it are rebuilt here from Thalex\'s hourly option marks.'),
     read: async (r, a) => {
       const got = await r.thalex({ underlying: 'BTC', delta }), last = new Map();
       // A bar that closes at midnight belongs to the day it covered.
       for (const x of got.rows) if (x.tenor_days === tenor) last.set(Math.floor((x.time - 1) / 86400) * 86400, Math.round((x.call_iv - x.put_iv) * 1e6) / 1e4);
       return { kind: 'price_series', source: got.source, venue: 'thalex', symbol, name, interval: '1d', unit: units, rows: [...last].sort((x, y) => x[0] - y[0]).map(([time, close]) => ({ time, close })).slice(-a.days),
-        note: `Derived here: ${delta}-delta call IV minus put IV at the ${tenor}-day tenor, the last reading of each UTC day. Thalex publishes deltas 15, 25 and 35 only, and the file ${got.source_through ? `ran to ${new Date(got.source_through * 1000).toISOString().slice(0, 10)} when read` : 'does not say how far it runs'}.` };
+        note: `Derived here: ${delta}-delta call IV minus put IV at the ${tenor}-day tenor, the last reading of each UTC day. Thalex publishes deltas 15, 25 and 35 only, and the file ${got.source_through ? `ran to ${isoDay(got.source_through)} when read` : 'does not say how far it runs'}.${rebuiltNote(got)}` };
     } };
 }
 
