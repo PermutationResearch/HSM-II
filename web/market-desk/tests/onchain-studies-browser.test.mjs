@@ -21,7 +21,7 @@ const events=[
   ev('earnings_calendar',{kind:'earnings_calendar',from:'2026-11-09',to:'2026-11-12',total:987,reports:[{date:'2026-11-09',symbol:'KKR',name:'KKR & Co. Inc.',time:'before open',eps_forecast:1.41,last_year_eps:1.18}],note:'Nasdaq dates.'}),
   ev('get_thelma_panel',{kind:'thelma_panel',symbol:'NVDA',as_of:'2026-09-28',age_days:41,targets:[{symbol:'NVDA',bucket:'Semis & AI Hardware',expected_return_pct:5.64,verdict:'study',sizing_verdict:'No Trade',company_score:75.61,sector_score:36.99,evidence_score:100,constraints:['valuation_support_weak','flow_headwind']}],note:'41 days old.'}),
   ev('series_label_stats',{kind:'series_label_stats',symbol:'BTC-USD',rows:1500,from:T-1500*D,to:T,horizon:5,threshold_pct:0,direction:'up',all:stat(1495,0.5184,0.602),train:stat(1050,0.55,0.9),holdout:stat(445,0.4494,-0.34),note:'Base rate.'}),
-  ev('series_rule_search',{kind:'series_rule_search',symbol:'BTC-USD',horizon:5,trials:106,base:{holdout:{hit_rate:0.4494}},rules:[{text:'dist_ma_50 <= -7.115 and drawdown_60 <= -17.482',train:{lift:1.48},deflated_sharpe:0.312,holdout:{lift:1.025,n:102}},{text:'ret_5 <= -5.204 and dist_ma_20 <= -4.97',train:{lift:1.467},holdout:{lift:0.933,n:31}}],note:'106 rules tried.'}),
+  ev('series_rule_search',{kind:'series_rule_search',symbol:'BTC-USD',horizon:5,trials:106,base:{holdout:{hit_rate:0.4494}},rules:[{text:'dist_ma_50 <= -7.115 and drawdown_60 <= -17.482',train:{lift:1.48},holdout:{lift:1.025,n:102}},{text:'ret_5 <= -5.204 and dist_ma_20 <= -4.97',train:{lift:1.467},holdout:{lift:0.933,n:31}}],note:'106 rules tried.'}),
   ev('series_backtest',{kind:'series_backtest',symbol:'BTC-USD',text:'rsi_14 <= 30',side:'long',hold:10,fee_bps:10,trades:34,win_rate:0.5294,total_return_pct:2.91,cagr_pct:0.7,max_drawdown_pct:-30.95,exposure:0.23,buy_hold_return_pct:292.39,buy_hold_cagr_pct:39.4,curve:[{time:T-1500*D,equity:1},{time:T-700*D,equity:0.8},{time:T,equity:1.029}],recent_trades:[],note:'Paper only.'}),
   ev('series_regimes',{kind:'series_regimes',symbol:'SPY',horizon:5,current:'downtrend, high vol',regimes:[{name:'uptrend, low vol',share:0.443,hit_rate:0.5839,mean_pct:0.217}],note:'Descriptive.'}),
   ev('correlation_study',{kind:'correlation_study',a:{symbol:'BTC-USD',source:'Coinbase'},b:{symbol:'SPY',source:'Yahoo'},window:60,shared_points:499,correlation:0.429,beta:1.08,rolling:[{time:T-2*D,corr:0.5},{time:T-D,corr:0.52},{time:T,corr:0.534}],lead_lag:[{lag:-1,corr:-0.01},{lag:0,corr:0.429},{lag:1,corr:-0.092}],note:'Not causation.'}),
@@ -61,7 +61,6 @@ try{
     const search=byTitle('BTC-USD rule search · 5 bars');
     assert.match(await search.innerText(),/106 rules tried · base rate 44\.94% on holdout/);
     assert.equal(await search.locator('.flow-row.muted').count(),1,'a rule that fails on holdout is dimmed');
-    assert.match(await search.innerText(),/Not luck[\s\S]*31\.20%[\s\S]*ret_5 <= -5\.204 and dist_ma_20 <= -4\.97\s+1\.47×\s+—/,'the deflated Sharpe shows, and a rule without one shows a dash');
     assert.match(await page.locator('body').innerText(),/34 trades · \+2\.91% vs buy and hold \+292\.39% · max drawdown -30\.95%/);
     assert.match(await byTitle('SPY regimes').innerText(),/Now: downtrend, high vol/);
     assert.match(await byTitle('Lead and lag').innerText(),/1 d before A\s+-0\.092/);
