@@ -2475,6 +2475,79 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "large_trades",
+   "family": "card",
+   "purpose": "Large on-chain swaps as a list: dollar size first with a bar, buy or sell, what changed hands at what price, and when.",
+   "renderer": "largeTradesCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "chain",
+     "rows",
+     "rows[].amount",
+     "rows[].canonicality",
+     "rows[].is_stock",
+     "rows[].price_usd",
+     "rows[].quote_symbol",
+     "rows[].side",
+     "rows[].symbol",
+     "rows[].token",
+     "rows[].ts",
+     "rows[].tx",
+     "rows[].usd",
+     "rows[].wallet",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "large_trades",
+    "source": "Robinhood Trenches desk collector",
+    "chain": "robinhood",
+    "rows": [
+     {
+      "ts": 1795239574,
+      "tx": "0x9b447a5269f4ffaf9f141727b62226b0cf1249af6d0773cb8525255771bb39d4",
+      "side": "buy",
+      "usd": 18622.05,
+      "amount": 143.575,
+      "price_usd": 129.7025,
+      "token": "0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec",
+      "symbol": "NVDA",
+      "is_stock": true,
+      "quote_symbol": "AI",
+      "wallet": "0x4337ff6cefe4eccf4420d6628396704f2d62c43f",
+      "canonicality": "finalized"
+     },
+     {
+      "ts": 1795248857,
+      "tx": "0x5803c6b8bc04aa15e3817c53c65808c3fac3656a15f7dec943b2066f4a0c115d",
+      "side": "sell",
+      "usd": 11334.28,
+      "amount": 121336001.31,
+      "price_usd": 0.00009341,
+      "token": "0xac550525a6e93a400e41afa1b6dfdc27bb916251",
+      "symbol": "win",
+      "is_stock": false,
+      "quote_symbol": "WETH",
+      "wallet": "0x9d9cac2908caf488452c2ba639cdfce6a4e6c9f8",
+      "canonicality": "finalized"
+     }
+    ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "launcher",
    "family": "card",
    "purpose": "Results of a desk-wide search: matching watches, ideas, pins and other held items with detail.",
@@ -2901,6 +2974,71 @@ export const RENDERER_CATALOG = {
      "Polymarket volume is delayed"
     ],
     "note": "Live reads from public venues at the time shown."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "meteora_pools",
+   "family": "card",
+   "purpose": "Meteora DLMM pools as a list: the pair, TVL drawn against the largest, 24 h volume, fees and the fee tier.",
+   "renderer": "meteoraPoolsCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "filters",
+     "filters.query",
+     "metric_units",
+     "rows",
+     "rows[].base_fee_pct",
+     "rows[].bin_step",
+     "rows[].fees_24h",
+     "rows[].pair",
+     "rows[].pool_address",
+     "rows[].tvl",
+     "rows[].volume_24h",
+     "source",
+     "total_matching_pools"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "meteora_pools",
+    "source": "Meteora DLMM Data API",
+    "metric_units": "provider units not independently established",
+    "total_matching_pools": 676,
+    "filters": {
+     "query": "BONK"
+    },
+    "rows": [
+     {
+      "pool_address": "31p1hptjhFo6ZD8oBqkfutNXQKGGPyi7YcEAfsyKW777",
+      "pair": "Bonk-USDC",
+      "tvl": 176014.52,
+      "volume_24h": 34585.63,
+      "fees_24h": 69.6,
+      "base_fee_pct": 0.2,
+      "bin_step": 80
+     },
+     {
+      "pool_address": "AtcGozT6i1GR3wJAjVwRwmt7qbHqZrBUqKs2DcMAKoVe",
+      "pair": "Bonk-SOL",
+      "tvl": 46171.26,
+      "volume_24h": 12386.06,
+      "fees_24h": 24.8,
+      "base_fee_pct": 0.2,
+      "bin_step": 100
+     }
+    ]
    },
    "example_from": "renderer-docs"
   },
@@ -6455,6 +6593,57 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "ticker_headlines",
+   "family": "card",
+   "purpose": "A ticker's latest headlines as a list: each links to its article, with its summary, publisher and age.",
+   "renderer": "headlinesCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "rows",
+     "rows[].headline",
+     "rows[].published_at",
+     "rows[].publisher_host",
+     "rows[].summary",
+     "rows[].url",
+     "source",
+     "symbol"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted"
+   ],
+   "example": {
+    "kind": "ticker_headlines",
+    "source": "Yahoo Finance headline RSS",
+    "symbol": "AAPL",
+    "rows": [
+     {
+      "headline": "Apple suppliers ramp up holiday production",
+      "summary": "Assemblers in Asia add shifts ahead of the holiday quarter.",
+      "published_at": "2026-11-21T06:32:47.000Z",
+      "url": "https://example.com/apple-suppliers",
+      "publisher_host": "www.example.com"
+     },
+     {
+      "headline": "What analysts expect from Apple's next quarter",
+      "summary": "Estimates cluster around services growth.",
+      "published_at": "2026-11-20T18:13:09.000Z",
+      "url": "https://example.com/apple-quarter",
+      "publisher_host": "example.com"
+     }
+    ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "token_holders",
    "family": "card",
    "purpose": "Largest holders found among a token's recent receivers, with balance and share of supply.",
@@ -6504,6 +6693,68 @@ export const RENDERER_CATALOG = {
      }
     ],
     "note": "Only addresses seen receiving were checked."
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "trading_halts",
+   "family": "card",
+   "purpose": "An exchange's current trading halts: symbol and company, halted or resumed, the reason, and the halt time in ET.",
+   "renderer": "haltsCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "rows",
+     "rows[].halt_date",
+     "rows[].halt_time_et",
+     "rows[].halted_at",
+     "rows[].name",
+     "rows[].reason",
+     "rows[].reason_code",
+     "rows[].resumption_trade_at",
+     "rows[].status",
+     "rows[].symbol",
+     "source"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "trading_halts",
+    "source": "Nasdaq Trader trade halts RSS",
+    "rows": [
+     {
+      "symbol": "CYAB",
+      "name": "Cyabra, Inc. CS",
+      "reason_code": "T1",
+      "reason": "Halt - News Pending",
+      "halted_at": "2026-11-21T00:50:00.000Z",
+      "halt_date": "2026-11-20",
+      "halt_time_et": "19:50:00.000",
+      "resumption_trade_at": null,
+      "status": "halted"
+     },
+     {
+      "symbol": "AEI",
+      "name": "Alset Inc.",
+      "reason_code": "LUDP",
+      "reason": "Volatility Trading Pause",
+      "halted_at": "2026-11-20T20:10:00.000Z",
+      "halt_date": "2026-11-20",
+      "halt_time_et": "15:10:00.000",
+      "resumption_trade_at": "2026-11-20T20:15:00.000Z",
+      "status": "resumed"
+     }
+    ]
    },
    "example_from": "renderer-docs"
   },
@@ -8063,7 +8314,12 @@ export const RENDERER_CATALOG = {
     ],
     "optional": [
      "rows[].size",
-     "trend"
+     "trend",
+     "x_axis",
+     "x_axis.label",
+     "y_axis",
+     "y_axis.format",
+     "y_axis.label"
     ]
    },
    "tokens": [
@@ -8079,6 +8335,13 @@ export const RENDERER_CATALOG = {
     "title": "Liquidity and modeled return",
     "unit": "%",
     "trend": true,
+    "x_axis": {
+     "label": "Liquidity (USD m)"
+    },
+    "y_axis": {
+     "label": "Modeled return",
+     "format": "percent"
+    },
     "rows": [
      {
       "label": "A",

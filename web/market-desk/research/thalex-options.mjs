@@ -217,7 +217,7 @@ export function thalexTools(thalex, { now = () => Date.now(), deribit = null, hi
     const wanted = legs.filter(l => Number.isFinite(l.strike) && l.expiry).map(l => list.find(i => i.underlying === ul && i.type === 'option' && i.expiry_date === l.expiry && i.strike_price === l.strike && i.option_type === l.type)?.instrument_name).filter(Boolean);
     const chain = await chainFor(venue, ul, wanted), resolved = legs.map(l => resolveLeg(chain, l)), spot = chain[0].index;
     const a = payoffAnalysis(resolved, spot), net = resolved.reduce((s, l) => s + l.sign * l.qty * l.mark, 0);
-    return head('options_payoff', ul, { index: round(spot, 2), quote_kind: 'mark', units: { premium: 'USD', pnl: 'USD', strike: 'USD', quantity: coin(ul) }, first_expiry: resolved.reduce((a2, l) => (l.T < a2.T ? l : a2)).expiry,
+    return head('options_payoff', ul, { index: round(spot, 2), expiries: chain.map(x => x.expiry), quote_kind: 'mark', units: { premium: 'USD', pnl: 'USD', strike: 'USD', quantity: coin(ul) }, first_expiry: resolved.reduce((a2, l) => (l.T < a2.T ? l : a2)).expiry,
       // Bid, ask and open interest where the venue reports them (2026-11-11): the mark alone cannot say whether a
       // position is executable or how deep it is. Null is a missing reading, never zero.
       legs: resolved.map(l => ({ instrument: l.name, type: l.type, strike: l.strike, ...(l.requested_strike ? { requested_strike: l.requested_strike } : {}), expiry: l.expiry, side: l.side, quantity: l.qty, mark: round(l.mark, 2), bid: round(l.bid, 2), ask: round(l.ask, 2), open_interest: l.open_interest ?? null, volume: l.volume ?? null, iv: round(l.iv, 4), iv_pct: pct(l.iv), delta: round(black(l.type, l.forward, l.strike, l.T, l.iv).delta, 4) })),

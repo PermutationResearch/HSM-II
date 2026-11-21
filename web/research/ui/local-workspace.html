@@ -186,7 +186,11 @@
 :root[data-theme=light]:not([data-visual-theme]) .visual-card iframe{background:transparent}
 .visual-card .visual-note{padding-left:0;padding-right:0}
 /* A sized scatter point keeps the radius its size gives it; translucent so overlapping bubbles stay readable. */
-.catalog-visual .plot-point.sized{fill-opacity:.55;stroke:var(--vt-accent,#b69ae5);stroke-width:1}.catalog-visual .chart-end-halo{opacity:.12}.catalog-visual .chart-end-dot{stroke-width:2.5}.catalog-visual .chart-callout rect{rx:5px;ry:5px;stroke-opacity:.35}.catalog-visual .chart-callout text{font-size:10.5px;font-weight:600}.catalog-visual .chart-hero strong{font-size:26px;letter-spacing:-.025em}.catalog-visual .chart-hero-since{color:var(--vt-muted,#8e8a94);font-size:12px}.catalog-visual .catalog-head h3{font-size:14px;font-weight:600;letter-spacing:-.01em}.catalog-visual .catalog-hist-bar{background:var(--vt-series2,#8b9fd3);border-radius:3px 3px 0 0;transition:filter .12s}.catalog-visual .catalog-hist-bar:hover,.catalog-visual .catalog-hist-bar:focus{filter:brightness(1.15)}.catalog-visual .catalog-hist-value{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}.catalog-visual .catalog-hist-label{font-size:10.5px;color:var(--vt-muted,#8e8a94)}.catalog-visual .catalog-hist-plot,.catalog-visual .catalog-histogram{border-bottom-color:var(--vt-grid,rgba(255,255,255,.12))}.catalog-visual .catalog-hist-column{grid-template-rows:150px auto}.catalog-visual .catalog-hist-plot{flex-direction:column;justify-content:flex-end;align-items:stretch;height:150px}.catalog-visual .catalog-hist-plot .catalog-hist-value{display:block;text-align:center;line-height:16px;margin-bottom:4px}.catalog-visual .catalog-hist-plot .catalog-hist-bar{flex:none}.catalog-visual .catalog-bar-track.positive-only{height:6px;border-radius:3px;background:var(--vt-grid,rgba(255,255,255,.07))}.catalog-visual .catalog-bar-track .catalog-bar-fill{background:var(--vt-accent,#b69ae5);border-radius:3px}.catalog-visual .catalog-bar-track .catalog-bar-fill.negative{background:var(--vt-down,#f87171)}.catalog-visual .catalog-value{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.catalog-visual .heat-cell{border-radius:3px}.catalog-visual .catalog-caption,.catalog-visual .catalog-source{font-size:11px;color:var(--vt-muted,#8e8a94)}.catalog-visual .catalog-source{border-top-color:var(--vt-grid,rgba(255,255,255,.07))}.catalog-visual .research-metrics dd{font-size:16px;letter-spacing:-.01em}.catalog-example-label{font-size:9.5px;letter-spacing:.08em}
+.catalog-visual .plot-point.sized{fill-opacity:.55;stroke:var(--vt-accent,#b69ae5);stroke-width:1}
+/* Scatter (2026-11-21): plain points a little larger than the crisp 3 px of a line's dots; axis titles and the names of the largest points read heavier than ticks and keep .plot-label's colors, light pairs included. */
+.catalog-visual .plot-point.scatter-point:not(.dense):not(.sized){r:4.5px}
+.catalog-visual .plot-axis-title{font-weight:600}
+.catalog-visual .plot-point-label{font-weight:600}.catalog-visual .chart-end-halo{opacity:.12}.catalog-visual .chart-end-dot{stroke-width:2.5}.catalog-visual .chart-callout rect{rx:5px;ry:5px;stroke-opacity:.35}.catalog-visual .chart-callout text{font-size:10.5px;font-weight:600}.catalog-visual .chart-hero strong{font-size:26px;letter-spacing:-.025em}.catalog-visual .chart-hero-since{color:var(--vt-muted,#8e8a94);font-size:12px}.catalog-visual .catalog-head h3{font-size:14px;font-weight:600;letter-spacing:-.01em}.catalog-visual .catalog-hist-bar{background:var(--vt-series2,#8b9fd3);border-radius:3px 3px 0 0;transition:filter .12s}.catalog-visual .catalog-hist-bar:hover,.catalog-visual .catalog-hist-bar:focus{filter:brightness(1.15)}.catalog-visual .catalog-hist-value{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}.catalog-visual .catalog-hist-label{font-size:10.5px;color:var(--vt-muted,#8e8a94)}.catalog-visual .catalog-hist-plot,.catalog-visual .catalog-histogram{border-bottom-color:var(--vt-grid,rgba(255,255,255,.12))}.catalog-visual .catalog-hist-column{grid-template-rows:150px auto}.catalog-visual .catalog-hist-plot{flex-direction:column;justify-content:flex-end;align-items:stretch;height:150px}.catalog-visual .catalog-hist-plot .catalog-hist-value{display:block;text-align:center;line-height:16px;margin-bottom:4px}.catalog-visual .catalog-hist-plot .catalog-hist-bar{flex:none}.catalog-visual .catalog-bar-track.positive-only{height:6px;border-radius:3px;background:var(--vt-grid,rgba(255,255,255,.07))}.catalog-visual .catalog-bar-track .catalog-bar-fill{background:var(--vt-accent,#b69ae5);border-radius:3px}.catalog-visual .catalog-bar-track .catalog-bar-fill.negative{background:var(--vt-down,#f87171)}.catalog-visual .catalog-value{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.catalog-visual .heat-cell{border-radius:3px}.catalog-visual .catalog-caption,.catalog-visual .catalog-source{font-size:11px;color:var(--vt-muted,#8e8a94)}.catalog-visual .catalog-source{border-top-color:var(--vt-grid,rgba(255,255,255,.07))}.catalog-visual .research-metrics dd{font-size:16px;letter-spacing:-.01em}.catalog-example-label{font-size:9.5px;letter-spacing:.08em}
 /* Streaming and cited figures (2026-11-08): a draft number is a quiet placeholder until the checked answer replaces the draft; a cited figure's source card flashes when the figure is clicked. */.draft-num{display:inline-block;width:2.4ch;height:.82em;margin:0 1px;border-radius:3px;vertical-align:-.06em;background:linear-gradient(90deg,rgba(255,255,255,.08),rgba(255,255,255,.18),rgba(255,255,255,.08));background-size:200% 100%;animation:draft-num 1.2s linear infinite}:root[data-theme=light] .draft-num{background:linear-gradient(90deg,rgba(0,0,0,.06),rgba(0,0,0,.14),rgba(0,0,0,.06));background-size:200% 100%}@keyframes draft-num{to{background-position:-200% 0}}@media (prefers-reduced-motion:reduce){.draft-num{animation:none}}.cited{cursor:pointer}.hover-card .hover-title-tight{margin:2px 0 6px}.cited-source{animation:cited-source 1.4s ease-out}@keyframes cited-source{0%,30%{box-shadow:0 0 0 2px var(--vt-accent,#b69ae5);border-radius:8px}100%{box-shadow:0 0 0 2px transparent}}
 
 /* Light surfaces (2026-11-08): the app's light mode with Desk visuals, or the Light visual theme in either mode. Colors
@@ -832,7 +836,8 @@
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s1,.xy-dot.s1,.xy-legend i.s1){stroke:#2f8a7a;background:#2f8a7a;fill:#2f8a7a}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s2,.xy-dot.s2,.xy-legend i.s2){stroke:#b26d2c;background:#b26d2c;fill:#b26d2c}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s3,.xy-dot.s3,.xy-legend i.s3){stroke:#b44a66;background:#b44a66;fill:#b44a66}
-:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) :is(.xy-line.s0,.xy-line.s1,.xy-line.s2,.xy-line.s3){fill:none}
+/* polyline matches the colour rule's specificity (its :is() counts .xy-legend i.sN), so a light-theme line is never filled. */
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) polyline:is(.xy-line.s0,.xy-line.s1,.xy-line.s2,.xy-line.s3){fill:none}
 :is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .options-card .market-kicker{color:#625c68}
 
 /* Bitcoin chain metric search (2026-11-09): one row per metric, available or the reason it is not. */
@@ -1083,9 +1088,9 @@
 .replay-table-source{margin:0;padding:9px 12px;border-top:1px solid var(--visual-border,#45434a);font-size:12px;color:var(--visual-muted,#a6a2ac)}
 @media(max-width:760px){.replay-workbench .workbench-form{grid-template-columns:repeat(2,minmax(0,1fr))}.replay-workbench .workbench-form button{width:100%}}
 .comparison-subject{width:min(100%,480px);margin:4px 0;padding:7px 10px;border:1px solid #555;border-radius:8px;background:var(--panel);color:var(--shell-fg)}.comparison-controls{display:flex;align-items:center;gap:8px;margin-left:8px}.comparison-controls select{max-width:145px;background:var(--panel);color:var(--shell-fg);border:1px solid #555;border-radius:12px;padding:5px}.comparison-inspect-label{font-size:11px;line-height:1.2;max-width:120px}.model-opinion{border-top:1px solid var(--flat-rule,#444);padding-top:8px;margin-top:10px}.model-opinion h4{margin:0;font-size:12px}.model-opinion p{white-space:pre-wrap;line-height:1.5}@media(max-width:700px){.comparison-controls{gap:3px}.comparison-controls select{max-width:95px}.comparison-inspect-label{max-width:85px;font-size:10px}}
-</style></head><body><div class="app"><aside class="sidebar" id="research-sidebar" aria-label="Conversation navigation"><div class="sidebar-header"><div class="brand"><span>✳</span> &nbsp;Research</div><button class="panel-button" id="hide-sidebar" type="button" aria-label="Hide sidebar" title="Hide sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg></button></div><button class="new-chat" id="new-chat" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8"/><path d="M16.4 3.6a2 2 0 0 1 2.9 2.9L7.5 18.3 4 19.2l.9-3.5Z"/></svg><span>New chat</span></button><div class="thread-label">Recent</div><div id="threads"></div><div id="sidebar-resize" class="sidebar-resize" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="400" aria-valuenow="272" tabindex="0" title="Drag to resize sidebar"></div></aside><button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close sidebar" hidden></button><main class="main"><header class="top"><button class="panel-button" id="show-sidebar" type="button" aria-label="Show sidebar" title="Show sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m4-11 3 3-3 3"/></svg></button><strong>Research</strong><details class="workspace-menu"><summary aria-label="Research tools" title="Research tools">Tools <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="workspace-popover"><button id="visual-examples" type="button"><span>Visual examples</span><small>Open the illustrative visual gallery in this chat</small></button><button id="compact-context" type="button"><span>Compact context</span><small>Reduce saved conversation context</small></button><p id="compact-status" role="status" style="margin:4px 8px;color:var(--visual-muted,#aaa);font-size:11px;line-height:1.4" hidden></p><button id="chart-style" type="button" aria-pressed="true"><span>Chart style <em id="chart-style-state">Rich</em></span><small>Rich: fills, glow, labelled high, low and latest. Plain: a single flat line.</small></button><button id="visual-theme" type="button" aria-haspopup="dialog"><span>Visual theme <em id="visual-theme-state">Desk</em></span><small>Colors for charts, books and ladders, from Pinechart's palettes</small></button><button id="registry-inspector" type="button" aria-pressed="false"><span>Stream inspector <em id="inspector-state">Off</em></span><small>Show generated specs, state and stream events</small></button></div></details><span id="inspector-indicator" class="inspector-indicator" hidden>Inspector on</span><div class="provider-control"><select id="research-provider" aria-label="Research model" hidden><option value="codex">Model A</option><option value="claude">Model B</option></select><button id="provider-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="provider-options" aria-label="Research model: Model A"><span id="provider-label">Model A</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="provider-options" class="provider-options" role="listbox" aria-label="Research model" hidden><button type="button" role="option" data-provider="codex" aria-selected="true">Model A <span aria-hidden="true">✓</span></button><button type="button" role="option" data-provider="claude" aria-selected="false">Model B <span aria-hidden="true">✓</span></button></div></div><button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme">☼</button></header><div class="scroll" id="scroll"><div class="chat" id="messages" aria-live="polite"><div class="welcome" id="welcome"><h1>What are we looking into?</h1><p>Ask about a market, an event, or a strategy. Research and evidence will appear here as they come in.</p></div></div></div><div class="composer-wrap"><div class="composer"><div class="suggestions" id="suggestions"><button data-q="Check unemployment markets on Polymarket and show me the macro board.">Unemployment &amp; markets</button><button data-q="Show me the BTC order book.">BTC order book</button><button data-q="Review my saved paper signals.">Paper signals</button></div><div class="attachment-status" id="attachment-status" hidden></div><form class="form" id="ask"><input id="pdf-file" type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif" multiple hidden><button id="attach-pdf" type="button" aria-label="Attach a PDF or images" title="Attach a PDF or images"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12.5 14.5 6a3 3 0 0 1 4.2 4.2l-8.5 8.5a5 5 0 0 1-7.1-7.1L12 2.7"/></svg></button><textarea id="question" aria-label="Research question" placeholder="Ask a research question…" rows="1" maxlength="2000"></textarea><button id="stop-research" type="button" aria-label="Stop research" title="Stop research" hidden>Stop</button><button id="send" type="submit" aria-label="Send" title="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></form><p class="hint" id="composer-hint">Research tools · hypothetical scenarios · no brokerage connection · <span id="context-usage" class="context-usage" aria-live="polite">Input usage unavailable</span></p></div></div></main></div><style id="research-desk-styles">
+</style></head><body><div class="app"><aside class="sidebar" id="research-sidebar" aria-label="Conversation navigation"><div class="sidebar-header"><div class="brand"><span>✳</span> &nbsp;Research</div><button class="panel-button" id="hide-sidebar" type="button" aria-label="Hide sidebar" title="Hide sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg></button></div><button class="new-chat" id="new-chat" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 21h8"/><path d="m15 5 4 4"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg><span>New chat</span></button><div class="thread-label">Recent</div><div id="threads"></div><div id="sidebar-resize" class="sidebar-resize" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="400" aria-valuenow="272" tabindex="0" title="Drag to resize sidebar"></div></aside><button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close sidebar" hidden></button><main class="main"><header class="top"><button class="panel-button" id="show-sidebar" type="button" aria-label="Show sidebar" title="Show sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m4-11 3 3-3 3"/></svg></button><strong>Research</strong><details class="workspace-menu"><summary aria-label="Research tools" title="Research tools">Tools <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="workspace-popover"><button id="visual-examples" type="button"><span>Visual examples</span><small>Open the illustrative visual gallery in this chat</small></button><button id="compact-context" type="button"><span>Compact context</span><small>Reduce saved conversation context</small></button><p id="compact-status" role="status" style="margin:4px 8px;color:var(--visual-muted,#aaa);font-size:11px;line-height:1.4" hidden></p><button id="chart-style" type="button" aria-pressed="true"><span>Chart style <em id="chart-style-state">Rich</em></span><small>Rich: fills, glow, labelled high, low and latest. Plain: a single flat line.</small></button><button id="visual-theme" type="button" aria-haspopup="dialog"><span>Visual theme <em id="visual-theme-state">Desk</em></span><small>Colors for charts, books and ladders, from Pinechart's palettes</small></button><button id="registry-inspector" type="button" aria-pressed="false"><span>Stream inspector <em id="inspector-state">Off</em></span><small>Show generated specs, state and stream events</small></button></div></details><span id="inspector-indicator" class="inspector-indicator" hidden>Inspector on</span><div class="provider-control"><select id="research-provider" aria-label="Research model" hidden><option value="codex">Model A</option><option value="claude">Model B</option></select><button id="provider-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="provider-options" aria-label="Research model: Model A"><span id="provider-label">Model A</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="provider-options" class="provider-options" role="listbox" aria-label="Research model" hidden><button type="button" role="option" data-provider="codex" aria-selected="true">Model A <span aria-hidden="true">✓</span></button><button type="button" role="option" data-provider="claude" aria-selected="false">Model B <span aria-hidden="true">✓</span></button></div></div><button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme">☼</button></header><div class="scroll" id="scroll"><div class="chat" id="messages" aria-live="polite"><div class="welcome" id="welcome"><h1>What are we looking into?</h1><p>Ask about a market, an event, or a strategy. Research and evidence will appear here as they come in.</p></div></div></div><div class="composer-wrap"><div class="composer"><div class="composer-strip"><span class="hint" id="composer-hint">Research tools · hypothetical scenarios · no brokerage connection</span><span id="context-usage" class="context-usage" aria-live="polite">Input usage unavailable</span></div><div class="attachment-status" id="attachment-status" hidden></div><form class="form" id="ask"><input id="pdf-file" type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif" multiple hidden><textarea id="question" aria-label="Research question" placeholder="Ask a research question…" rows="1" maxlength="2000"></textarea><div class="form-actions"><button id="attach-pdf" type="button" aria-label="Attach a PDF or images" title="Attach a PDF or images"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12.5 14.5 6a3 3 0 0 1 4.2 4.2l-8.5 8.5a5 5 0 0 1-7.1-7.1L12 2.7"/></svg><span>Attach</span></button><span class="form-actions-end"><button id="stop-research" type="button" aria-label="Stop research" title="Stop research" hidden>Stop</button><button id="send" type="submit" aria-label="Send" title="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></span></div></form></div><div class="suggestions" id="suggestions"><button data-q="Check unemployment markets on Polymarket and show me the macro board.">Unemployment &amp; markets</button><button data-q="Show me the BTC order book.">BTC order book</button><button data-q="Review my saved paper signals.">Paper signals</button></div></div></main></div><style id="research-desk-styles">
 /* Research desk: compact session chrome, a quiet transcript, and a persistent evidence inspector. */
-:root{--desk-bg:#161719;--desk-panel:#1b1c1f;--desk-inset:#202226;--desk-line:#303237;--desk-fg:#e8e9eb;--desk-muted:#a1a5ad;--desk-accent:#c5ced8;--shell:var(--desk-bg);--shell-fg:var(--desk-fg);--chrome:#121315;--panel:var(--desk-panel);--subtle:var(--desk-muted);--visual-accent:var(--desk-accent)}
+:root{--desk-bg:#0a0a0a;--desk-panel:#1b1c1f;--desk-inset:#202226;--desk-line:#303237;--desk-fg:#e8e9eb;--desk-muted:#a1a5ad;--desk-accent:#c5ced8;--shell:var(--desk-bg);--shell-fg:var(--desk-fg);--chrome:#121315;--panel:var(--desk-panel);--subtle:var(--desk-muted);--visual-accent:var(--desk-accent)}
 :root[data-theme=light]{--desk-bg:#fafaf9;--desk-panel:#f2f3f1;--desk-inset:#e8ebe7;--desk-line:#d9ddd7;--desk-fg:#242824;--desk-muted:#626a63;--desk-accent:#435a4a;--shell:var(--desk-bg);--shell-fg:var(--desk-fg);--chrome:#f0f2ee;--panel:var(--desk-panel);--subtle:var(--desk-muted);--visual-accent:var(--desk-accent)}
 .app .sidebar{background:var(--chrome);border-color:var(--desk-line);padding-top:17px}
 .app .panel-button{color:var(--desk-muted)}
@@ -1105,6 +1110,9 @@
 .desk-layout .chat{max-width:760px;width:100%;margin:0 auto;padding:30px clamp(18px,3vw,42px)}
 .desk-layout .user{background:var(--desk-inset);border:1px solid var(--desk-line);border-radius:10px;padding:12px 15px;font-size:13px;line-height:1.65;margin:0 0 24px auto;max-width:92%}
 .desk-layout .user:not(:first-child){margin-top:34px}
+/* Inside a prompt row the bubble fills its column, so the copy icon sits right under the bubble's left edge
+   instead of 24px lower and left of it (2026-11-21). */
+.desk-layout .user-turn .user{margin:0;max-width:100%}
 .desk-layout .timeline{max-width:none;margin:0;padding:0;border:0;color:var(--desk-fg)}
 .desk-layout .timeline::before,.desk-layout .timeline::after{display:none}
 .desk-layout .chat>.work-label{font:11px/1.5 "Obel Mono",ui-monospace,monospace;color:var(--desk-muted);margin:0 0 10px;text-transform:none}
@@ -1237,6 +1245,191 @@
 :root[data-theme=light] .usage-track{stroke:#d7d7d5}:root[data-theme=light] .usage-fill{stroke:#15803d}
 :root[data-theme=light] .context-usage[data-level=mid] .usage-fill{stroke:#a16207}:root[data-theme=light] .context-usage[data-level=high] .usage-fill{stroke:#b3261e}
 @media(prefers-reduced-motion:reduce){.desk-layout .desk-fold-summary::after{transition:none}}
+/* Private-chat restyle (2026-11-21): composer, tool trace, source cards and reply actions. Light pairs follow each rule. */
+:root{--pc-panel:#111111;--pc-line:#242424;--pc-line-strong:#3a3a3a;--pc-field:#0f0f0f;--pc-invert:#ededed;--pc-on-invert:#0a0a0a;--pc-muted:#8f8f8f;--pc-chip:#262626;--pc-chip-hover:#303030;--pc-rail:#404040;--pc-rail-fail:#9f1239}
+:root[data-theme=light]{--pc-panel:#fafafa;--pc-line:#e5e5e5;--pc-line-strong:#c9c9c9;--pc-field:#ffffff;--pc-invert:#0a0a0a;--pc-on-invert:#ffffff;--pc-muted:#6b6b6b;--pc-chip:#f0f0f0;--pc-chip-hover:#e6e6e6;--pc-rail:#d4d4d4;--pc-rail-fail:#fda4af}
+.desk-layout .composer{max-width:760px;margin:0 auto;padding:4px;border:1px solid var(--pc-line);border-radius:16px;background:var(--pc-panel)}
+.desk-layout .composer-strip{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:30px;padding:4px 10px 6px;font-size:12px;color:var(--pc-muted)}
+.desk-layout .composer-strip .hint{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:1.4;color:var(--pc-muted)}
+.desk-layout .composer-strip .context-usage{flex:none;margin-left:auto;font-size:12px;color:var(--pc-muted)}
+:root[data-theme=light] .desk-layout .composer-strip .hint,:root[data-theme=light] .desk-layout .composer-strip .context-usage{color:var(--pc-muted)}
+.desk-layout .composer .attachment-status{padding:0 10px 6px}
+.desk-layout .composer .form{display:flex;flex-direction:column;align-items:stretch;gap:4px;min-height:0;padding:6px 6px 6px 14px;border:1px solid var(--pc-line-strong);border-radius:12px;background:var(--pc-field)}
+.desk-layout .composer .form:focus-within{border-color:var(--pc-muted);box-shadow:none}
+.desk-layout .composer .form #question{flex:none;width:100%;min-height:32px;max-height:200px;margin:0;padding:6px 0;border:0;border-radius:0;background:transparent;color:var(--desk-fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;resize:none;box-shadow:none;outline:none}
+.desk-layout .composer .form-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}
+.desk-layout .composer .form-actions-end{display:flex;align-items:center;gap:8px;margin-left:auto}
+.desk-layout .composer .form #attach-pdf{display:inline-flex;align-items:center;gap:6px;width:auto;min-width:0;height:30px;padding:0 12px 0 10px;border:1px solid var(--pc-line);border-radius:999px;background:transparent;color:var(--pc-muted);font-size:12px;font-weight:400;align-self:center}
+.desk-layout .composer .form #attach-pdf:hover{background:var(--pc-chip);color:var(--desk-fg)}
+.desk-layout .composer .form #attach-pdf svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.desk-layout .composer .form #send{display:grid;place-items:center;width:32px;height:32px;min-width:32px;padding:0;border:0;border-radius:8px;background:var(--pc-invert);color:var(--pc-on-invert);align-self:center}
+.desk-layout .composer .form #send:disabled{opacity:.35;background:var(--pc-invert);color:var(--pc-on-invert)}
+.desk-layout .composer .form #send svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.desk-layout .composer .form #stop-research{height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--pc-line-strong);background:var(--pc-chip);color:var(--desk-fg);font-size:12px}
+.desk-layout .composer .form #stop-research:hover{background:var(--pc-chip-hover)}
+@media(pointer:coarse){.desk-layout .composer .form #attach-pdf{height:44px}.desk-layout .composer .form #send{width:44px;height:44px;min-width:44px}.desk-layout .composer .form #stop-research{height:44px}}
+.desk-layout .suggestions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;max-width:760px;margin:16px auto 0}
+.desk-layout .suggestions button{height:32px;padding:0 14px;border:0;border-radius:999px;background:var(--pc-chip);color:var(--desk-fg);font-size:13px;line-height:1}
+.desk-layout .suggestions button:hover{background:var(--pc-chip-hover);color:var(--desk-fg)}
+:root[data-theme=light] .desk-layout .suggestions button{background:var(--pc-chip);border:0;color:var(--desk-fg)}
+:root[data-theme=light] .desk-layout .suggestions button:hover{background:var(--pc-chip-hover);border:0;color:var(--desk-fg)}
+.desk-layout .desk-activity-group>.desk-fold-summary{gap:6px;font-size:12px;color:var(--pc-muted)}
+.desk-layout .desk-activity-group>.desk-fold-summary::after,.desk-layout .desk-fold-icons{display:none}
+.desk-fold-chevron{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}
+.desk-activity-group:not([open])>.desk-fold-summary .desk-fold-chevron{transform:rotate(-90deg)}
+:root[data-theme=light] .desk-layout .desk-activity-group>.desk-fold-summary{color:var(--pc-muted)}
+.desk-activity-group .work-row{--rail:var(--pc-rail);position:relative;margin:0}
+.desk-activity-group .work-row[data-status=failed]{--rail:var(--pc-rail-fail)}
+.desk-activity-group .work-row>.work-head{position:relative;height:32px;min-height:32px;padding:0 0 0 56px;gap:8px;font-size:12px;line-height:1.35;color:var(--pc-muted)}
+.desk-activity-group .work-row>.work-head>.work-dot{display:none}
+.desk-activity-group .work-row>.work-head .work-label{font-size:12px;font-weight:500;color:var(--pc-muted);flex:none;max-width:60%}
+.desk-activity-group .work-row>.work-head .work-state{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:400;color:var(--desk-fg);opacity:.85}
+.desk-activity-group .work-row[data-status=failed]>.work-head .work-state{color:#f07a8a;opacity:1}
+:root[data-theme=light] .desk-activity-group .work-row[data-status=failed]>.work-head .work-state{color:#b3261e}
+.desk-activity-group .work-row>.work-head .work-time{flex:none;font-size:11px;color:var(--pc-muted)}
+.tool-rail{position:absolute;left:0;top:0;width:28px;height:32px;overflow:visible;pointer-events:none}
+.tool-rail path{stroke:var(--rail)}
+.tool-icon{position:absolute;left:32px;top:8px;display:grid;place-items:center;width:16px;height:16px;color:var(--pc-muted)}
+.tool-icon svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.desk-activity-group .work-row[data-status=running] .tool-icon svg{display:none}
+.desk-activity-group .work-row[data-status=running] .tool-icon::after{content:'';width:14px;height:14px;box-sizing:border-box;border:1.5px solid var(--pc-line-strong);border-top-color:var(--desk-fg);border-radius:50%;animation:research-spin .8s linear infinite}
+.desk-activity-group .work-row>.work-body{margin:0;padding:0 0 8px 56px}
+.desk-activity-group .work-row.has-next>.work-body{background:linear-gradient(var(--rail),var(--rail)) 12px 0/1px 100% no-repeat}
+@media(prefers-reduced-motion:reduce){.desk-fold-chevron{transition:none}.desk-activity-group .work-row[data-status=running] .tool-icon::after{animation:none}}
+.source-cards{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.source-card{display:inline-flex;align-items:center;gap:6px;max-width:260px;min-width:0;padding:4px 8px;border:1px solid var(--pc-line);border-radius:6px;font-size:12px;line-height:1.4;color:var(--desk-fg);text-decoration:none}
+.source-card:hover{border-color:var(--pc-line-strong)}
+.source-card:focus-visible{outline:2px solid var(--visual-accent,#a98be0);outline-offset:1px}
+.source-card-num{flex:none;font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--pc-muted)}
+.source-card-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.source-card-host{flex:none;color:var(--pc-muted)}
+.answer-feedback .reply-action{display:inline-grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--pc-muted)}
+.answer-feedback .reply-action svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.answer-feedback .reply-action:hover,.answer-feedback .reply-action:focus-visible{background:var(--pc-chip);color:var(--desk-fg)}
+
+/* Sidebar matched to the private chat's (2026-11-21): its font, colours, label spacing, rows and their states. */
+.app .sidebar{--pc-side-fg:#e8e9eb;--pc-side-item:#cfcad0;--pc-side-icon:#827d84;--pc-side-muted:#a1a5ad;--pc-side-hover:rgba(255,255,255,.05);--pc-side-active:rgba(255,255,255,.086);font-family:"Geist","Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+:root[data-theme=light] .app .sidebar{--pc-side-fg:#1f1f1f;--pc-side-item:#2e2e2e;--pc-side-icon:#777;--pc-side-muted:#666;--pc-side-hover:rgba(0,0,0,.043);--pc-side-active:rgba(0,0,0,.075)}
+.app .sidebar :is(.brand,.new-chat,.thread,.thread-label,.thread-rename){font-family:inherit}
+.app .sidebar .brand{color:var(--pc-side-fg);line-height:20px}
+.app .sidebar .new-chat{color:var(--pc-side-fg)}
+.app .sidebar .new-chat svg{color:var(--pc-side-icon)}
+.app .sidebar .new-chat:hover{background:var(--pc-side-hover)}
+.app .sidebar .thread-label{padding:6px 8px 4px;line-height:1.55;color:var(--pc-side-muted)}
+.app .sidebar .thread{padding:0 30px 0 12px;color:var(--pc-side-item)}
+.app .sidebar .thread svg{color:var(--pc-side-icon)}
+.app .sidebar .thread:hover{background:var(--pc-side-hover);color:var(--pc-side-fg)}
+.app .sidebar .thread.selected{background:var(--pc-side-active);color:var(--pc-side-fg)}
+.app .sidebar .thread.selected svg{color:var(--pc-side-icon)}
+.app .sidebar .thread-more{color:var(--pc-side-icon)}
+.app .sidebar :is(.thread-more:hover,.thread-more[aria-expanded=true]){background:var(--pc-side-hover);color:var(--pc-side-fg)}
+.app .sidebar .panel-button{color:var(--pc-side-muted)}
+.app .sidebar .panel-button:hover{background:var(--pc-side-hover);color:var(--pc-side-fg)}
+/* No rule under the top bar or above the composer, as in the private chat (2026-11-21). */
+.app .main>.top{border-bottom-color:transparent}
+.desk-layout .composer-wrap.composer-wrap{border-top-color:transparent}
+
+/* Tools menu (2026-11-21): it opens from the right edge of its button, which sits at the right of the top bar, so it
+   stays on screen; the Compare picker is a Kokonut-style select (chat-workspace.js customSelect). */
+.top .workspace-menu .workspace-popover{left:auto;right:0}
+.workspace-popover .comparison-controls.comparison-controls{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin:4px 0 0;padding:8px 8px 4px;border-top:1px solid var(--visual-border,#343238)}
+.workspace-popover .comparison-controls .comparison-inspect-label{font-size:12px;max-width:none}
+:root[data-theme=light] .workspace-popover .comparison-controls.comparison-controls{border-top-color:#e2e1df}
+/* Item names read brighter than their descriptions (2026-11-21); an older rule had dimmed them in dark mode. */
+.top .workspace-menu .workspace-popover button>span{color:#edecef}
+:root[data-theme=light] .top .workspace-menu .workspace-popover button>span{color:#1f1f1f}
+/* The Kokonut UI-style select (chat-workspace.js customSelect): Compare and the visual theme. ".pick" leads each
+   selector so these beat the menu's and dialog's own button rules. */
+.pick{position:relative;font-weight:400}
+.pick-native.pick-native{position:absolute;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}
+.pick .pick-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:34px;padding:0 10px 0 12px;font:inherit;font-size:13px;font-weight:500;text-align:left;color:#ededed;background:rgba(255,255,255,.03);border:1px solid #3a3a3a;border-radius:8px;cursor:pointer;transition:background .15s,border-color .15s}
+.pick .pick-trigger:hover{background:rgba(255,255,255,.06)}
+.pick.open .pick-trigger{border-color:#5a5a5a}
+.pick .pick-trigger span{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:inherit}
+.pick .pick-trigger svg{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:#8f8f8f;transition:transform .2s cubic-bezier(.2,.8,.2,1)}
+.pick.open .pick-trigger svg{transform:rotate(180deg)}
+.pick .pick-options{position:fixed;z-index:1000;overflow-y:auto;padding:4px;background:#161618;border:1px solid #3a3a3a;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.4);transform-origin:top;animation:pick-in .16s cubic-bezier(.2,.8,.2,1)}
+.pick .pick-options.up{transform-origin:bottom}
+@keyframes pick-in{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.pick .pick-options{animation:none}.pick .pick-trigger svg{transition:none}}
+.pick .pick-group{padding:8px 10px 4px;font-size:11px;font-weight:500;letter-spacing:.03em;color:#8f8f8f}
+.pick .pick-option{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:32px;margin:0;padding:0 8px 0 10px;font:inherit;font-size:13px;font-weight:400;text-align:left;color:#ededed;background:none;border:0;border-radius:6px;cursor:pointer}
+.pick .pick-option span{display:block;font-size:13px;color:inherit}
+.pick :is(.pick-option:hover,.pick-option:focus-visible){background:rgba(255,255,255,.07);outline:none}
+.pick .pick-option:disabled{opacity:.4;cursor:default;background:none}
+.pick .pick-option svg{flex:none;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:0}
+.pick .pick-option[aria-selected=true] svg{opacity:1}
+:root[data-theme=light] .pick .pick-trigger{color:#1f1f1f;background:#fff;border-color:#d7d7d5}
+:root[data-theme=light] .pick .pick-trigger:hover{background:#f6f6f5}
+:root[data-theme=light] .pick.open .pick-trigger{border-color:#a8a8a6}
+:root[data-theme=light] .pick .pick-trigger svg{color:#666}
+:root[data-theme=light] .pick .pick-options{background:#fff;border-color:#e2e1df;box-shadow:0 12px 32px rgba(0,0,0,.12)}
+:root[data-theme=light] .pick .pick-group{color:#666}
+:root[data-theme=light] .pick .pick-option{color:#1f1f1f}
+:root[data-theme=light] .pick :is(.pick-option:hover,.pick-option:focus-visible){background:rgba(0,0,0,.05)}
+/* The copied check under a prompt reads the right way round (2026-11-21); only the copy icon is mirrored. */
+.user-copy.copied svg{transform:none}
+/* Workbench forms: crisp dev-tool controls (zinc tokens as in kokonut-labs/kokonutui and shadcn, read 2026-11-21, kept
+   flat on purpose): 32px fields with 6px corners, square two-way toggles, legs split by hairlines, muted labels.
+   Colors come from the visual theme or the desk. */
+.tool-workbench:not(.replay-workbench) .workbench-form{--wb-fg:var(--vt-fg,var(--desk-fg,#e8e9eb));--wb-muted:var(--vt-muted,var(--desk-muted,#a1a5ad));--wb-line:var(--vt-grid,var(--desk-line,#303237));--wb-bg:var(--vt-bg,var(--desk-bg,#0a0a0a));--wb-tint:color-mix(in srgb,var(--wb-fg) 5%,transparent);display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px 10px;align-items:end}
+.tool-workbench:not(.replay-workbench) .workbench-form label{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:12px;font-weight:500;color:var(--wb-muted)}
+.tool-workbench:not(.replay-workbench) .workbench-form :is(input,select,textarea){box-sizing:border-box;width:100%;max-width:none;min-width:0;height:32px;padding:0 10px;border:1px solid var(--wb-line);border-radius:6px;background-color:var(--wb-bg);color:var(--wb-fg);font:inherit;font-size:13px;font-weight:400;font-variant-numeric:tabular-nums;transition:border-color .12s}
+.tool-workbench:not(.replay-workbench) .workbench-form textarea{height:auto;min-height:72px;padding:7px 10px}
+.tool-workbench:not(.replay-workbench) .workbench-form select{padding-right:32px;background-position:calc(100% - 10px) 50%}
+.tool-workbench:not(.replay-workbench) .workbench-form :is(input,select,textarea):hover{border-color:color-mix(in srgb,var(--wb-fg) 22%,var(--wb-line))}
+.tool-workbench:not(.replay-workbench) .workbench-form :is(input,select,textarea):focus-visible{outline:none;border-color:color-mix(in srgb,var(--wb-fg) 55%,var(--wb-line));box-shadow:0 0 0 1px color-mix(in srgb,var(--wb-fg) 55%,var(--wb-line))}
+.tool-workbench:not(.replay-workbench) .workbench-form input[type=number]{-moz-appearance:textfield;appearance:textfield}
+.tool-workbench:not(.replay-workbench) .workbench-form input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-toggle{display:inline-flex;align-self:flex-start;max-width:100%;height:32px;box-sizing:border-box;padding:2px;gap:2px;border:1px solid var(--wb-line);border-radius:6px;background:transparent}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-toggle button{flex:0 0 auto;min-width:44px;max-width:none;width:auto;min-height:0;height:100%;margin:0;padding:0 8px;border:0;border-radius:4px!important;background:transparent;color:var(--wb-muted);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:color .12s,background-color .12s}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-toggle button:hover{color:var(--wb-fg);background:transparent}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-toggle button[aria-pressed=true]{background:color-mix(in srgb,var(--wb-fg) 11%,transparent);color:var(--wb-fg)}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-toggle button:focus-visible{outline:1px solid color-mix(in srgb,var(--wb-fg) 55%,transparent);outline-offset:-1px}
+.tool-workbench:not(.replay-workbench) .workbench-form :is(.workbench-run,.workbench-add){grid-column:1/-1;justify-self:start;align-self:start;min-height:0;height:32px;margin:0;padding:0 12px;border-radius:6px!important;font-size:13px;font-weight:500}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-run{margin-top:4px;border:1px solid var(--wb-fg);background:var(--wb-fg);color:var(--wb-bg)}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-run:hover{opacity:.88;background:var(--wb-fg)}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-add{margin-top:2px;border:1px solid var(--wb-line);background:transparent;color:var(--wb-fg)}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-add:hover{background:var(--wb-tint);border-color:color-mix(in srgb,var(--wb-fg) 22%,var(--wb-line))}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-array{grid-column:1/-1;min-width:0;margin:2px 0 0;padding:0;border:0}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-array legend{padding:0;margin:0 0 4px;font-size:12px;font-weight:500;color:var(--wb-muted)}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-array-list{display:grid;gap:0;counter-reset:wb-item;border-top:1px solid var(--wb-line)}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-array-row{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:30px 0 12px;border:0;border-bottom:1px solid var(--wb-line);border-radius:0;background:transparent;counter-increment:wb-item}
+.tool-workbench:not(.replay-workbench) .simulator-editor .workbench-array-row{grid-template-columns:minmax(0,1fr) minmax(80px,120px)}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-array-row::before{content:attr(data-item) " " counter(wb-item);position:absolute;top:10px;left:0;font-size:10.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--wb-muted)}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-remove{position:absolute;top:6px;right:0;display:grid;place-items:center;width:22px;height:22px;min-height:0;margin:0;padding:0;border:0;border-radius:4px!important;background:transparent;color:var(--wb-muted);font-size:15px;line-height:1;cursor:pointer}
+.tool-workbench:not(.replay-workbench) .workbench-form .workbench-remove:hover,.tool-workbench:not(.replay-workbench) .workbench-form .workbench-remove:focus-visible{background:var(--wb-tint);color:var(--wb-fg);outline:none}
+@media (max-width:430px){.tool-workbench:not(.replay-workbench) .workbench-form .workbench-array-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+:root[data-theme=light]:not([data-visual-theme]) .tool-workbench:not(.replay-workbench) .workbench-form :is(label,.workbench-array legend,.workbench-remove){color:var(--wb-muted)}
+/* Feed cards (large trades, headlines): rows read as rows, the key figure first; flat, hairline-separated. */
+.feed-card{--feed-fg:var(--vt-fg,var(--desk-fg,#e8e9eb));--feed-muted:var(--vt-muted,var(--desk-muted,#a1a5ad));--feed-line:var(--vt-grid,var(--desk-line,#303237))}
+.feed-card .feed-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
+.feed-card .feed-head h3{margin:0}
+.feed-card .feed-source{font-size:12px;color:var(--feed-muted)}
+.feed-card .feed-list{display:grid;margin-top:10px;border-top:1px solid var(--feed-line)}
+.feed-card .feed-row{position:relative;padding:10px 0 9px;border-bottom:1px solid var(--feed-line);font-variant-numeric:tabular-nums}
+.feed-card .feed-meta{margin-top:3px;font-size:12.5px;color:var(--feed-muted)}
+.trade-row{--trade-color:var(--vt-up,#3fb68b)}
+.trade-row.sell{--trade-color:var(--vt-down,#e5636b)}
+.trade-row::after{content:"";position:absolute;left:0;bottom:-1px;height:2px;width:calc(var(--size,0)*100%);background:var(--trade-color)}
+.trade-top{display:flex;align-items:baseline;gap:8px}
+.trade-side{min-width:34px;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;text-align:center;color:var(--feed-fg);border:1px solid var(--trade-color);background:color-mix(in srgb,var(--trade-color) 16%,transparent)}
+.trade-symbol{font-size:14px;color:var(--feed-fg)}
+.trade-tag{font-size:11px;color:var(--feed-muted);border:1px solid var(--feed-line);border-radius:4px;padding:0 5px}
+.trade-usd{margin-left:auto;font-size:16px;font-weight:600;color:var(--feed-fg)}
+.trade-row .feed-meta{color:var(--feed-fg)}
+.pool-row{--trade-color:var(--vt-accent,var(--desk-accent,#c5ced8))}
+.halt-row{--trade-color:var(--vt-down,#e5636b)}
+.halt-row.resumed{--trade-color:var(--vt-up,#3fb68b)}
+.halt-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--feed-muted)}
+.explorer-link{color:inherit;text-decoration:none}
+.explorer-link:hover{text-decoration:underline}
+.trade-ids{margin-top:2px;font-size:11.5px;color:var(--feed-muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.headline-title{display:block;font-size:14.5px;font-weight:600;line-height:1.35;color:var(--feed-fg);text-decoration:none}
+a.headline-title:hover{text-decoration:underline}
+.headline-summary{margin:3px 0 0;font-size:13px;line-height:1.4;color:var(--feed-muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .trade-row{--trade-color:var(--vt-up,#17734f)}
+:is(:root[data-theme=light]:not([data-visual-theme]),:root[data-visual-theme=light]) .trade-row.sell{--trade-color:var(--vt-down,#b42a2a)}
 </style>
 <script id="research-desk-controller">
 /* Keep evidence in the conversation so its interactive controls stay mounted. */
@@ -1265,6 +1458,20 @@
      text.className='desk-fold-text';text.textContent=`Used ${tools.length} tool${tools.length===1?'':'s'}`;summary.append(icons,text);
      if(failed){const note=document.createElement('span');note.className='desk-fold-failed';note.textContent=`${failed} failed`;summary.append(note);}
      if(total>=100){const time=document.createElement('span');time.className='desk-fold-time';time.textContent=duration(total);summary.append(time);}
+     // Private-chat trace (2026-11-21): a chevron before the summary and, per row, one rail SVG plus the tool's icon.
+     const chevron=document.createElementNS(SVG,'svg'),chevronPath=document.createElementNS(SVG,'path');chevron.setAttribute('class','desk-fold-chevron');chevron.setAttribute('viewBox','0 0 24 24');chevron.setAttribute('aria-hidden','true');chevronPath.setAttribute('d','m6 9 6 6 6-6');chevron.append(chevronPath);summary.prepend(chevron);
+     for(const holder of [group,...group.querySelectorAll(':scope>.work-fold>.work-body')]){
+     const rows=[...holder.children].filter(node=>node.classList.contains('work-row'));
+     rows.forEach((row,index)=>{
+       const head=row.querySelector(':scope>summary');if(!head||head.querySelector('.tool-rail'))return;
+       const more=index<rows.length-1,rail=document.createElementNS(SVG,'svg'),line=document.createElementNS(SVG,'path');
+       rail.setAttribute('class','tool-rail');rail.setAttribute('viewBox','0 0 28 32');rail.setAttribute('width','28');rail.setAttribute('height','32');rail.setAttribute('aria-hidden','true');
+       line.setAttribute('d',`M12.5 ${index===0?-10:0}V10A6 6 0 0 0 18.5 16H28${more?'M12.5 10V32':''}`);line.setAttribute('fill','none');line.setAttribute('stroke-width','1');rail.append(line);
+       const icon=document.createElement('span');icon.className='tool-icon';icon.setAttribute('aria-hidden','true');
+       const art=document.createElementNS(SVG,'svg');art.setAttribute('viewBox','0 0 24 24');for(const d of KIND_PATHS[toolKind(row.classList.contains('work-fold')?'':row.dataset.label||'')]){const path=document.createElementNS(SVG,'path');path.setAttribute('d',d);art.append(path);}icon.append(art);
+       row.classList.toggle('has-next',more);head.prepend(rail,icon);
+     });
+     }
      group.querySelector(':scope>summary')?.replaceWith(summary);
    };
   window.researchDesk={
