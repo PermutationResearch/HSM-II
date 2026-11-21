@@ -39,7 +39,7 @@ export function createCodeRunner({ runTool, readOnlyTools, now = () => Date.now(
         const text = JSON.stringify(result.value ?? null), truncated = text.length > 20_000;
         resolve({ kind: 'code_run', ok: result.ok, error: result.error ?? null, result: truncated ? text.slice(0, 20_000) : result.value ?? null, truncated, logs: logs.slice(0, 50), receipts, elapsed_ms: now() - started,
           budget: { timeout_ms: wall, max_calls: calls, calls_used: receipts.length },
-          note: 'Computed by model-written code over read-only tool results; each tool call is listed in receipts with its arguments and size. The code ran in an isolated Node process with no file access; check the receipts before relying on the result.' });
+          note: result.ok && result.value == null ? 'The program returned no value, so nothing it computed can be cited: return the figures from the function body.' : 'Computed by model-written code over read-only tool results; each tool call is listed in receipts with its arguments and size. The code ran in an isolated Node process with no file access; check the receipts before relying on the result.' });
       };
       const timer = setTimeout(() => finish({ ok: false, error: `stopped after ${wall} ms (time budget)` }), wall);
       const onAbort = () => finish({ ok: false, error: 'cancelled' });

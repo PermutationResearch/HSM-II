@@ -35,3 +35,34 @@ test('a path from the card view the model saw zooms in a later turn; a path in n
   assert.equal(JSON.stringify(min).includes('-0.5'), true, 'the zoom returns the minimum the model was shown');
   assert.match(String(missing.error), /nothing at nowhere: no nowhere \(fields: kind/);
 });
+
+// The catalog's `shown` note joins what the model reads (2026-11-11), but not the stored result. A follow-up on the
+// most traded prediction markets zoomed `shown` and got "nothing at shown: no shown (fields: kind, observed_at,
+// polymarket, kalshi, note, result_meta)" (2026-11-21). It now reads the note the model saw; a path in neither view
+// still fails.
+test('a zoom into `shown` reads the card note the model saw', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'zoom-shown-')), store = createEvidenceStore({ home });
+  t.after(() => { store.close(); rmSync(home, { recursive: true, force: true }); });
+  const venue = (unit, title, price) => ({ unit, observed_at: 1795240000, age_seconds: 0, scanned_markets: 40,
+    events: [{ rank: 1, title, volume_24h: 1200000, liquidity: 3400000, lead: { outcome: 'Yes', price } }] });
+  const TOP = { kind: 'prediction_top', observed_at: 1795240000, polymarket: venue('usd', 'Fed cut in December?', 0.41),
+    kalshi: venue('contracts', 'Fed cut in December?', 0.44), note: 'Fixture.', result_meta: { as_of: '2026-11-21T12:00:00Z' } };
+  const shown = name => (name === 'top_prediction_markets' ? { card: 'prediction_top', purpose: 'Both ranked lists side by side', fields: 'polymarket.events, kalshi.events' } : null);
+  const tools = [{ name: 'top_prediction_markets', description: 'Fixture.', inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: () => TOP }, ...store.tools()];
+  const turn = async calls => { let seen; const script = [{ content: '', tool_calls: calls }];
+    await runAgentTurn({ question: 'What are the most traded prediction markets?', toolMap: false, tools, evidenceStore: store, shown, emit: () => {},
+      modelCall: async ({ messages }) => { seen = messages; return script.shift() ?? { content: 'Done.' }; } });
+    return seen.filter(m => m.role === 'tool').map(m => JSON.parse(m.content)); };
+  const [top] = await turn([{ function: { name: 'top_prediction_markets', arguments: {} } }]);
+  assert.equal(top.shown?.card, 'prediction_top', 'fixture: the model reads the card note');
+  assert.equal('shown' in store.get(top.evidence_id).payload, false, 'fixture: the stored result has no shown field');
+  const [note, card, missing] = await turn([
+    { function: { name: 'zoom_evidence', arguments: { evidence_id: top.evidence_id, path: 'shown' } } },
+    { function: { name: 'zoom_evidence', arguments: { evidence_id: top.evidence_id, path: 'shown.card' } } },
+    { function: { name: 'zoom_evidence', arguments: { evidence_id: top.evidence_id, path: 'shown.nowhere' } } }]);
+  assert.equal(note.error, undefined, `zooming shown succeeds: ${note.error}`);
+  assert.equal(JSON.stringify(note).includes('Both ranked lists side by side'), true, 'it returns the note the model saw');
+  assert.equal(card.error, undefined, `zooming shown.card succeeds: ${card.error}`);
+  assert.equal(JSON.stringify(card).includes('prediction_top'), true);
+  assert.match(String(missing.error), /nothing at shown\.nowhere/);
+});

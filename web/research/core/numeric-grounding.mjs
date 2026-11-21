@@ -60,6 +60,7 @@ const NOT_A_FIGURE = [
   new RegExp(String.raw`\b(?:FY\s?|Q[1-4]\s+|year\s+|in\s+|since\s+|during\s+|until\s+|before\s+|by\s+|after\s+|for\s+|of\s+|the\s+)${YEAR}\b(?![.,]\d|\s*%)`, 'gi'), // a year in context
   /\bQ[1-4]\b/gi,
   /\b24(?:-hour|h)\b/gi,
+  /(?:√|\bsqrt|\bsquare root of)\s*\(?\s*(?:365|360|252|52|12)\s*\)?/gi, // an annualization constant
 ];
 // Names whose digits are part of the name, not a figure.
 const NAMES = /\b(?:S&P\s?500|[Vv]\d{1,2}(?:\.\d+)?|[A-Za-z][\w.]*(?:-[\w.]+)*-\d{1,2}[A-Z]{3}\d{2,4}\b(?:-[\w.]+)*|ERC-?\d+|GPT-\d+(?:\.\d+)?|10-[KQ]|8-K|Layer\s?[123]|Web[23]|L[123]|H100|A100|x402|1INCH|HIP-4|Black-76|(?:10|25)-?d(?:elta)?|BTC_USDC_PERP)\b|\b0x[0-9a-z]+(?:(?:…|\.{2,3})[0-9a-f]+)?\b|\b[1-9A-HJ-NP-Za-km-z]{32,44}\b|\b[a-z_]+\d\w*/gi;

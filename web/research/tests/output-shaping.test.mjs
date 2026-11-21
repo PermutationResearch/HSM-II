@@ -122,3 +122,16 @@ test('flow_state: over budget the model still reads the metrics, the profile and
   const page = store.tools()[0].handler({ evidence_id: id, path: 'rows', offset: 40, limit: 20 });
   assert.equal(page.items.length, 8);
 });
+
+test('a program that returns nothing is told so, instead of leaving only its run counters to cite', async t => {
+  // The 2026-11-21 benchmark: a backtest program computed returns but returned nothing; the answer then cited
+  // budget.max_calls and budget.calls_used as "the strategy returned 1 versus 1".
+  const store = createEvidenceStore({ home: temp(t) });
+  t.after(() => store.close());
+  const runner = createCodeRunner({ evidence: store, readOnlyTools: () => ['get_series'], runTool: async () => ({ kind: 'price_series', rows: rows(5) }) });
+  const silent = await runner.runCode({ code: "const a = await tool('get_series', {asset:'BTC'}); const total = a.rows.length;" });
+  assert.equal(silent.result, null);
+  assert.match(silent.note, /returned no value, so nothing it computed can be cited/);
+  const answered = await runner.runCode({ code: "return 7;" });
+  assert.doesNotMatch(answered.note, /returned no value/, 'a program that returns keeps the usual note');
+});

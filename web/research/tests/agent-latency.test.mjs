@@ -45,6 +45,16 @@ test('a source past its deadline is reported to the model and the turn goes on',
 
 const load = { tool_calls: [{ id: 'l', function: { name: 'load_tools', arguments: { groups: ['perps', 'prediction'], why: 'w' } } }] };
 
+test('a light step that answers in prose is redone at standard effort even when the loader asked for mechanical', async t => {
+  // The 2026-11-21 benchmark: "Show the BTC order book depth on Backpack" loaded its group at mechanical effort, the
+  // light step answered without a tool, and the redo ran at mechanical too and answered without a tool again.
+  const lightLoad = { tool_calls: [{ id: 'l', function: { name: 'load_tools', arguments: { groups: ['perps'], why: 'simple lookup', effort: 'mechanical' } } }] };
+  const { calls } = await turn({ question: 'Show BTC funding', tools: [fastFunding], sourceCalls: sources(t), replies: [lightLoad, { content: 'The tool is not available.', tool_calls: [] }, { content: 'Funding is calm.', tool_calls: [] }] });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].effort, 'mechanical', 'the light step after loading');
+  assert.equal(calls[2].effort, 'standard', 'the redo of its prose answer never runs below standard');
+});
+
 test('once groups are loaded and before a tool runs, a step uses the mechanical effort; synthesis keeps the standard one', async t => {
   const open = await turn({ question: 'Look into this for me', tools: [slowSearch(5), fastFunding], sourceCalls: sources(t), replies: [load, twoReads, { content: 'Funding is calm.', tool_calls: [] }] });
   assert.deepEqual(open.calls.map(c => c.effort), ['standard', 'mechanical', 'standard'], 'an open first step, which may answer outright, keeps its effort');
@@ -72,12 +82,15 @@ test('an answer streams with its figures masked, keeps identifiers, and is not c
   assert.ok(events.findIndex(e => e.type === 'answer') > events.findLastIndex(e => e.type === 'answer_preview'));
 });
 
-test('a draft that turns into tool calls is cleared before the tools run', async t => {
+test('no draft shows before a tool has run; the answer written from the tools streams', async t => {
   const events = [];let step = 0;
   await runAgentTurn({ question: 'Is BTC funding rich?', tools: [fastFunding], sourceCalls: sources(t), emit: e => events.push(e),
-    modelCall: async (_, { onDelta }) => { if (step++ === 0) { onDelta('{"content":"Let me check funding"'); return { content: 'Let me check funding', tool_calls: [{ id: 'f', function: { name: 'get_funding', arguments: {} } }] }; } return { content: 'Funding is calm.', tool_calls: [] }; } });
-  const clear = events.findIndex(e => e.type === 'preview_clear'), tool = events.findIndex(e => e.type === 'tool_timing');
-  assert.ok(clear >= 0 && clear < tool, 'the stale draft goes before the tool cards appear');
+    modelCall: async (_, { onDelta }) => { if (step++ === 0) { onDelta('{"content":"Probably fine, funding looks normal"'); return { content: 'Probably fine, funding looks normal', tool_calls: [{ id: 'f', function: { name: 'get_funding', arguments: {} } }] }; }
+      for (const c of JSON.stringify({ content: 'Funding is calm.', tool_calls: [] })) onDelta(c); return { content: 'Funding is calm.', tool_calls: [] }; } });
+  const tool = events.findIndex(e => e.type === 'tool_timing'), previews = events.map((e, i) => [e, i]).filter(([e]) => e.type === 'answer_preview');
+  assert.ok(tool >= 0, 'the tool ran');
+  assert.ok(previews.every(([, i]) => i > tool), 'text from a step that ends in tool calls never shows as an answer');
+  assert.equal(previews.at(-1)?.[0].text, 'Funding is calm.', 'the answer after the tools still streams');
 });
 
 test('a draft with {{value}} references keeps streaming; a spelled-out quantity waits for the check', async t => {

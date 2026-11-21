@@ -5,6 +5,8 @@ export function createNumericReferences() {
   // Bound traversal; prioritize prices and other key figures in the 48 references shown.
   const PRIORITY=/(?:price|px|mid|bid|ask|close|open|high|low|return|pct|percent|bps|pnl|total|change|basis|spread|rate|value|net|in_usd|out_usd|volume|notional|open_interest|tvl|apy|apr|size|balance|amount|usd)[^.\[]*$/i;
   const BOOKKEEPING=/(?:_at|_ms|_ts|timestamp|age_seconds|epoch|scanned_[a-z_]+|rank|_id|^id|^at)$/i;
+  // How a tool ran (run_code's call budget, receipts, logs) is never a cited figure: a null result once left only these.
+  const RUN_META=/(?:^|\.)(?:budget|receipts|logs)(?:[.[]|$)/;
   function add(tool,payload){
     const candidates=[];let visited=0,order=0;
     const levels=[[[payload,'',0]]];
@@ -12,10 +14,10 @@ export function createNumericReferences() {
       const queue=levels[level];
       for(let i=0;i<queue.length&&visited<1000;i++,visited++){
         const [value,path,depth,dated]=queue[i];
-        if(depth>6)continue;
+        if(depth>6||RUN_META.test(path))continue;
         if(tool==='list_hip4_wallet_maker_markets'&&/^markets\[\d+\]\.coin$/.test(path)&&typeof value==='string'&&/^#[0-9]+$/.test(value)){candidates.push({value,path,level,order:order++});continue;}
         if(typeof value==='number'&&Number.isFinite(value)&&path){const field=path.slice(path.lastIndexOf('.')+1).replace(/\[\d+\]$/,'');candidates.push({value,path,level,order:order++,key:PRIORITY.test(path)&&!BOOKKEEPING.test(field),bookkeeping:BOOKKEEPING.test(field),dated});continue;}
-        const id=/^[a-z][a-z_]*_(\d+)$/i.exec(value);if(id&&path)candidates.push({value:+id[1],path,level,order:order++});
+        const id=typeof value==='string'&&/^[a-z][a-z_]*_(\d+)$/i.exec(value);if(id&&path)candidates.push({value:+id[1],path,level,order:order++});
         if(!value||typeof value!=='object')continue;
         if(Array.isArray(value)){
           const count=Math.min(value.length,20),last=value.length-1;

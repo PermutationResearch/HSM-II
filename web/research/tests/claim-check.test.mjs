@@ -283,3 +283,33 @@ test('a subtraction that states its result keeps its minus and is checked, not r
   const range = await checkClaims(`It traded ${tok('riskPerShare')} - ${tok('entry')} all day.`, { refs });
   assert.match(range.text, /4 \(run_code: result\.riskPerShare\) to 50 \(run_code: result\.entry\)/, 'a dash with no result is still a range');
 });
+
+test('a tool result holding database rows (objects with no prototype) is referenced, not a crash', () => {
+  // The 2026-11-21 benchmark: market_pulse returned node:sqlite rows; testing them for an id with a regular expression
+  // converted them to text and threw "Cannot convert object to primitive value", failing the whole turn.
+  const row = fields => Object.assign(Object.create(null), fields);
+  const refs = createNumericReferences();
+  let references;
+  assert.doesNotThrow(() => { references = refs.add('market_pulse', { desk: row({ active_watches: 1, latest_alert: row({ message: 'ETH funding turns negative', at: 1795190552 }) }) }); });
+  assert.ok(references.some(r => r.path === 'desk.active_watches' && r.value === 1), 'the row\'s figures are still referenced');
+});
+
+test("how a tool ran (run_code's budget, receipts, logs) is never offered as a figure to cite", () => {
+  // The 2026-11-21 benchmark: with run_code's result null, budget.max_calls and budget.calls_used were the only
+  // references, and an answer cited them as the strategy's and buy-and-hold's returns.
+  const run = result => ({ kind: 'code_run', ok: true, result, elapsed_ms: 292, logs: [{ n: 3 }], receipts: [{ n: 1, ms: 244, bytes: 6589 }], budget: { timeout_ms: 60000, max_calls: 1, calls_used: 1 } });
+  const empty = createNumericReferences().add('run_code', run(null));
+  assert.equal(empty.filter(r => /^(budget|receipts|logs)(\.|\[)/.test(r.path)).length, 0, `run counters offered: ${JSON.stringify(empty.map(r => r.path))}`);
+  const computed = createNumericReferences().add('run_code', run({ strategy_return_pct: -0.29, buy_hold_return_pct: 2.38 }));
+  assert.ok(computed.some(r => r.path === 'result.strategy_return_pct' && r.value === -0.29), 'computed figures are still citable');
+  assert.ok(!computed.some(r => r.path.startsWith('budget')), 'and the budget never is');
+});
+
+test('an annualization constant under a square root is not a figure to cite', async () => {
+  // The 2026-11-21 benchmark: "Annualized volatility = daily volatility × √365" read "× √(unverified figure)".
+  const { hasNumericClaim } = await import('../core/numeric-grounding.mjs');
+  for (const text of ['Annualized volatility = daily volatility × √365.', 'It was annualized by sqrt(252).', 'Scaled by the square root of 365.', 'Multiply by √(12) for monthly data.'])
+    assert.equal(hasNumericClaim(text), false, text);
+  for (const text of ['BTC fell 365 dollars.', 'There were 252 trading days with gains.', 'A √2 move.'])
+    assert.equal(hasNumericClaim(text), true, `${text}: still a figure outside an annualizing square root`);
+});
