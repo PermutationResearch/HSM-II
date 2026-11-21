@@ -1209,6 +1209,34 @@
 @media(max-width:680px){.research-figure .catalog-head{flex-wrap:wrap;gap:10px;padding:12px}.research-figure .figure-heading{flex-basis:100%}.research-figure .figure-actions{margin-left:auto}.figure-content{padding:12px 10px 6px}.figure-source{padding:12px}.research-figure .catalog-source{padding:8px 12px 12px!important}.catalog-visual.research-figure.is-expanded{inset:0;border-radius:0!important}.research-figure.is-expanded .figure-content,.research-figure.is-expanded .figure-source{padding:12px}}
 @media(pointer:coarse){.research-figure .figure-action,.research-figure .catalog-expand{height:44px;min-width:44px}.research-figure .catalog-expand{width:44px}}
 @media(max-width:480px){.research-figure .plot-label{font-size:18px!important}.research-figure .plot-time-label.intermediate{display:none}.research-figure .plot-line{vector-effect:non-scaling-stroke}}
+/* "Used N tools" fold (2026-11-21): icon stack, count, failures, total time, chevron. */
+.desk-layout .desk-activity-group>.desk-fold-summary{display:flex;align-items:center;gap:8px;padding:6px 0;list-style:none;cursor:pointer;font:12px/1.4 "Obel Mono",ui-monospace,monospace;color:var(--desk-muted,var(--muted,#a6a1ac))}
+.desk-layout .desk-fold-summary::-webkit-details-marker{display:none}
+.desk-layout .desk-fold-summary::after{content:'›';display:inline-block;transition:transform .15s}
+.desk-layout .desk-activity-group[open]>.desk-fold-summary::after{transform:rotate(90deg)}
+.desk-layout .desk-fold-summary:hover .desk-fold-text{color:var(--desk-fg,var(--shell-fg,#ece9ed))}
+.desk-fold-icons{display:inline-flex}
+.desk-fold-icon{display:grid;place-items:center;width:20px;height:20px;margin-left:-6px;border-radius:50%;box-shadow:0 0 0 2px var(--desk-bg,var(--shell,#161719))}
+.desk-fold-icon:first-child{margin-left:0}
+.desk-fold-icon{position:relative}.desk-fold-icon:nth-child(1){z-index:3}.desk-fold-icon:nth-child(2){z-index:2}.desk-fold-icon:nth-child(3){z-index:1}
+.desk-fold-icon svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.desk-fold-icon.is-search{background:#0c2a3d;color:#7cc4f5}.desk-fold-icon.is-read{background:#2a1f45;color:#c4a8f5}
+.desk-fold-icon.is-code{background:#123222;color:#5fd39a}.desk-fold-icon.is-other{background:#26262b;color:#b0acb4}
+.desk-fold-time{font-variant-numeric:tabular-nums}.desk-fold-failed{color:#f07a8a}
+:root[data-theme=light] .desk-layout .desk-activity-group>.desk-fold-summary{color:#555}
+:root[data-theme=light] .desk-layout .desk-fold-summary:hover .desk-fold-text{color:#1c1c1c}
+:root[data-theme=light] .desk-fold-icon{box-shadow:0 0 0 2px var(--desk-bg,#f7f7f6)}
+:root[data-theme=light] .desk-fold-icon.is-search{background:#e0f2fe;color:#0369a1}:root[data-theme=light] .desk-fold-icon.is-read{background:#ede9fe;color:#6d28d9}
+:root[data-theme=light] .desk-fold-icon.is-code{background:#dcfce7;color:#15803d}:root[data-theme=light] .desk-fold-icon.is-other{background:#f1f1f0;color:#555}
+:root[data-theme=light] .desk-fold-failed{color:#b3261e}
+/* Input usage ring beside the composer (2026-11-21). */
+.context-usage{display:inline-flex;align-items:center;gap:6px;vertical-align:middle}
+.usage-ring{width:14px;height:14px;flex:none;transform:rotate(-90deg)}.usage-ring circle{fill:none;stroke-width:2.5}
+.usage-track{stroke:var(--desk-line,#34343a)}.usage-fill{stroke:#5fd39a;stroke-linecap:round}
+.context-usage[data-level=mid] .usage-fill{stroke:#f2cc60}.context-usage[data-level=high] .usage-fill{stroke:#f07a8a}
+:root[data-theme=light] .usage-track{stroke:#d7d7d5}:root[data-theme=light] .usage-fill{stroke:#15803d}
+:root[data-theme=light] .context-usage[data-level=mid] .usage-fill{stroke:#a16207}:root[data-theme=light] .context-usage[data-level=high] .usage-fill{stroke:#b3261e}
+@media(prefers-reduced-motion:reduce){.desk-layout .desk-fold-summary::after{transition:none}}
 </style>
 <script id="research-desk-controller">
 /* Keep evidence in the conversation so its interactive controls stay mounted. */
@@ -1218,6 +1246,27 @@
   layout.className='desk-layout';conversation.className='desk-conversation';conversation.setAttribute('aria-label','Research conversation');
   conversation.append(main.querySelector('#scroll'),main.querySelector('.composer-wrap'));layout.append(conversation);main.append(layout);app.classList.add('desk-evidence-hidden');
   const title=chat=>{const label=header.querySelector('strong');label.textContent=chat?.title||'Research';label.title=chat?.title||'Research';};
+   // "Used N tools" (2026-11-21, after Kokonut's tool-call fold): an icon per kind of tool, the count, failures and the
+   // total time. The rows keep their own details inside the fold.
+   const SVG='http://www.w3.org/2000/svg';
+   const toolKind=label=>/search|news|web|launcher|find/i.test(label)?'search':/run[_ ]code|code|python|shell/i.test(label)?'code':/read|get|fetch|load|file|pdf|page|series|history/i.test(label)?'read':'other';
+   const KIND_PATHS={search:['m21 21-4.3-4.3','M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16'],read:['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z','M14 2v4a2 2 0 0 0 2 2h4'],code:['m4 17 6-6-6-6','M12 19h8'],other:['M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z']};
+   const kindIcon=kind=>{const span=document.createElement('span');span.className=`desk-fold-icon is-${kind}`;const svg=document.createElementNS(SVG,'svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');for(const d of KIND_PATHS[kind]){const path=document.createElementNS(SVG,'path');path.setAttribute('d',d);svg.append(path);}span.append(svg);return span;};
+   const duration=ms=>ms<1000?`${Math.round(ms)} ms`:ms<60000?`${(ms/1000).toFixed(1)} s`:`${Math.floor(ms/60000)} min ${Math.round(ms%60000/1000)} s`;
+   const foldSummary=group=>{
+     // A group that is only one "N steps" fold would open to a second fold; its rows move up instead.
+     const top=[...group.children].filter(node=>node.classList.contains('work-row'));
+     if(top.length===1&&top[0].classList.contains('work-fold')){const body=top[0].querySelector(':scope>.work-body');if(body)top[0].replaceWith(...body.children);}
+     const tools=[...group.querySelectorAll('.work-row')].filter(row=>!row.classList.contains('work-fold'));
+     const kinds=[...new Set(tools.map(row=>toolKind(row.dataset.label||'')))].slice(0,3);
+     const total=tools.reduce((sum,row)=>sum+(Number.isFinite(row._ms)?row._ms:0),0),failed=tools.filter(row=>row.dataset.status==='failed').length;
+     const summary=document.createElement('summary'),icons=document.createElement('span'),text=document.createElement('span');
+     summary.className='desk-fold-summary';icons.className='desk-fold-icons';icons.append(...kinds.map(kindIcon));
+     text.className='desk-fold-text';text.textContent=`Used ${tools.length} tool${tools.length===1?'':'s'}`;summary.append(icons,text);
+     if(failed){const note=document.createElement('span');note.className='desk-fold-failed';note.textContent=`${failed} failed`;summary.append(note);}
+     if(total>=100){const time=document.createElement('span');time.className='desk-fold-time';time.textContent=duration(total);summary.append(time);}
+     group.querySelector(':scope>summary')?.replaceWith(summary);
+   };
   window.researchDesk={
     reset(chat){title(chat);},
     begin(feed,turn,chat){feed._deskTurn=turn;title(chat);},
@@ -1234,7 +1283,8 @@
     finish(feed){
       const rows=[...feed.children].filter(node=>node.classList.contains('work-row'));if(!rows.length)return;
       feed.querySelector('.tool-count')?.remove();let group=null;
-      for(const row of rows){if(!group||row.previousElementSibling!==group){group=document.createElement('details');group.className='desk-activity-group';const summary=document.createElement('summary');summary.textContent='Research activity';group.append(summary);row.before(group);}row.open=false;group.append(row);const n=group.querySelectorAll('.work-row').length;group.querySelector('summary').textContent=`${n} tool call${n===1?'':'s'} · details`;}
+      for(const row of rows){if(!group||row.previousElementSibling!==group){group=document.createElement('details');group.className='desk-activity-group';group.append(document.createElement('summary'));row.before(group);}row.open=false;group.append(row);}
+      for(const each of feed.querySelectorAll(':scope>.desk-activity-group'))foldSummary(each);
     }
   };
   window.researchDesk.reset(null);
