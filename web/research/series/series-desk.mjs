@@ -14,6 +14,7 @@ import { median } from './series-compute.mjs';
 import { round } from '../core/lifecycle.mjs';
 import { catalogList, catalogSearch, describe, guessKind, lookup, pointInTime } from './catalog.mjs';
 import { contentHash, periodEnd, stamp, usable } from './point-in-time.mjs';
+import { ideaSearch } from './ideas.mjs';
 
 export { guessKind };
 // The named series a model can ask for by asset, said once in get_series; FRED ids are named there already.
@@ -226,5 +227,6 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     const s = await fetchSeries({ days: 1825, ...live }), { ready, data } = stamped(s);
     return { series_id: s.id, kind: s.kind, symbol: s.symbol, interval: s.interval, source: s.provider, stored: false, rows: ready, data };
   }
-  return { tools, getSeries, backfill, status, qualityCheck, exportData, load, catalogSearch, db, close: () => db.close() };
+  // The launcher's series entries: the named catalog, then the strategy ideas a backtest can start from.
+  return { tools, getSeries, backfill, status, qualityCheck, exportData, load, catalogSearch: () => [...catalogSearch(), ...ideaSearch()], db, close: () => db.close() };
 }
