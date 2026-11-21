@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { backtest, correlation, features, labelStats, regimes, ruleSearch, scoreRule } from '../core/series-compute.mjs';
+import { backtest, correlation, deflatedSharpe, features, labelStats, regimes, ruleSearch, scoreRule } from '../core/series-compute.mjs';
 import { createSeriesResearch } from '../core/series-research.mjs';
 
 const D = 86400;
@@ -42,6 +42,35 @@ test('scoring the planted rule shows lift on holdout; the search finds a ret_5 r
   assert.ok(r.trials > 40);
   assert.ok(r.rules[0].holdout.lift > 1, 'the best train rule holds up on holdout here');
   assert.ok(r.rules.some(x => x.rule.some(c => c.feature === 'ret_5' || c.feature === 'ret_1' || c.feature === 'rsi_14')));
+});
+
+test('the deflated Sharpe reproduces the worked example in Bailey and López de Prado (2014)', () => {
+  // Annualized Sharpe 2.5 over 1,250 daily returns, skew -3, kurtosis 10, 100 trials whose annualized Sharpes vary by 0.5.
+  const d = deflatedSharpe({ sharpe: 2.5 / Math.sqrt(250), n: 1250, skew: -3, kurt: 10, trials: 100, variance: 0.5 / 250 });
+  assert.ok(Math.abs(d.expected_max_sharpe - 0.1132) < 1e-4, `benchmark ${d.expected_max_sharpe}`);
+  assert.ok(Math.abs(d.probability - 0.9004) < 1e-3, `probability ${d.probability}`);
+});
+
+// A seeded random walk with 1% daily noise; `effect` plants a five-bar drop followed by a five-bar rebound every 20 bars.
+function noisy(seed, effect, n = 1200) {
+  let s = seed;
+  const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; }, gauss = () => Math.sqrt(-2 * Math.log(rnd())) * Math.cos(2 * Math.PI * rnd());
+  const rows = [{ time: 0, close: 100 }];
+  for (let k = 1; rows.length < n; k += 1) {
+    const cycle = k % 20, drift = effect * (cycle >= 1 && cycle <= 5 ? -1 : cycle >= 6 && cycle <= 10 ? 1 : 0);
+    rows.push({ time: rows.length * D, close: rows.at(-1).close * (1 + drift + 0.01 * gauss()) });
+  }
+  return rows;
+}
+
+test('the rule search deflates train Sharpe by every rule it tried: noise stays below its benchmark, a real rebound clears it', () => {
+  for (const seed of [7, 11, 13, 17]) {
+    const noise = ruleSearch(noisy(seed, 0));
+    for (const r of noise.rules) assert.ok(r.deflated_sharpe === null || r.deflated_sharpe < 0.9, `seed ${seed}: noise rule ${r.text} scored ${r.deflated_sharpe} (Sharpe ${r.train_sharpe} vs ${r.noise_best_sharpe})`);
+    const real = ruleSearch(noisy(seed, 0.012)).rules[0];
+    assert.ok(real.deflated_sharpe > 0.95 && real.train_sharpe > real.noise_best_sharpe, `seed ${seed}: planted rule ${real.text} scored ${real.deflated_sharpe}`);
+    assert.ok(real.train_trades >= 20, 'trades are counted one per horizon, without overlap');
+  }
 });
 
 test('the backtest enters at the close after the signal bar and never overlaps positions', () => {

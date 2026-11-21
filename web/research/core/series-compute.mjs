@@ -47,6 +47,34 @@ function stats(outcomes, threshold, direction) {
 }
 const splitAt = n => Math.floor(n * 0.7);
 
+// Standard normal CDF (Abramowitz-Stegun 7.1.26) and its inverse (Acklam), for the deflated Sharpe ratio.
+const ncdf = x => { const t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2), e = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * Math.exp(-x * x / 2); return x >= 0 ? 1 - e / 2 : e / 2; };
+const poly = (cs, x) => cs.reduce((a, c) => a * x + c, 0);
+function ninv(p) {
+  const tail = q => poly([-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783], q) / poly([7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416, 1], q);
+  if (p < 0.02425) return tail(Math.sqrt(-2 * Math.log(p)));
+  if (p > 0.97575) return -tail(Math.sqrt(-2 * Math.log(1 - p)));
+  const q = p - 0.5, r = q * q;
+  return q * poly([-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.383577518672690e2, -3.066479806614716e1, 2.506628277459239], r) / poly([-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1, 1], r);
+}
+/** Deflated Sharpe ratio (Bailey and López de Prado, 2014): the probability that a per-period Sharpe measured on
+ *  `n` returns with this skew and raw kurtosis beats the best Sharpe expected from `trials` tries of pure noise,
+ *  whose Sharpes vary across tries with `variance`. Returns that benchmark too. */
+export function deflatedSharpe({ sharpe, n, skew = 0, kurt = 3, trials, variance }) {
+  const g = 0.5772156649, expectedMax = trials > 1 && variance > 0 ? Math.sqrt(variance) * ((1 - g) * ninv(1 - 1 / trials) + g * ninv(1 - 1 / (trials * Math.E))) : 0;
+  const spread = 1 - skew * sharpe + (kurt - 1) / 4 * sharpe ** 2;
+  return { expected_max_sharpe: expectedMax, probability: Number.isFinite(sharpe) && n > 1 && spread > 0 ? ncdf((sharpe - expectedMax) * Math.sqrt(n - 1) / Math.sqrt(spread)) : null };
+}
+// Sharpe of the outcomes where a rule fires, taking one outcome per `horizon` bars so samples do not overlap.
+function fireSharpe(f, fwd, conds, to, horizon, sign) {
+  const xs = [];
+  for (let i = 0; i < to; ) if (Number.isFinite(fwd[i]) && fires(f[i], conds)) { xs.push(sign * fwd[i]); i += horizon; } else i += 1;
+  const m = mean(xs), s = stdev(xs);
+  if (!(s > 0)) return { n: xs.length, sharpe: null };
+  const z = xs.map(x => (x - m) / s);
+  return { n: xs.length, sharpe: m / s, skew: mean(z.map(v => v ** 3)), kurt: mean(z.map(v => v ** 4)) };
+}
+
 export function labelStats(rows, { horizon = 5, threshold_pct = 0, direction = 'up' } = {}) {
   const fwd = forward(rows, horizon), cut = splitAt(rows.length);
   return { horizon, threshold_pct, direction, all: stats(fwd, threshold_pct, direction), train: stats(fwd.slice(0, cut), threshold_pct, direction), holdout: stats(fwd.slice(cut), threshold_pct, direction) };
@@ -76,7 +104,14 @@ export function ruleSearch(rows, { horizon = 5, threshold_pct = 0, direction = '
   const best = scoredSingles.slice(0, 12);
   for (let i = 0; i < best.length; i += 1) for (let j = i + 1; j < best.length; j += 1) if (best[i].rule[0].feature !== best[j].rule[0].feature) pairs.push(score([best[i].rule[0], best[j].rule[0]]));
   const all = [...scoredSingles, ...pairs].filter(r => r.train.n >= minFires).sort((a, b) => rank(b) - rank(a));
-  return { horizon, threshold_pct, direction, trials: singles.length + pairs.length, min_train_fires: minFires, base: labelStats(rows, { horizon, threshold_pct, direction }), rules: all.slice(0, Math.min(Math.max(top, 1), 10)) };
+  // Deflate each shown rule's train Sharpe by every rule tried. The noise spread is 1/(n-1), what a Sharpe estimate
+  // varies by when nothing is there; the spread across tried rules would grow with any real signal they share.
+  const fwd = forward(rows, horizon), trainEnd = Math.max(0, cut - horizon), sign = direction === 'down' ? -1 : 1, trials = singles.length + pairs.length;
+  const shown = all.slice(0, Math.min(Math.max(top, 1), 10)).map(r => {
+    const s = fireSharpe(f, fwd, r.rule, trainEnd, horizon, sign), d = deflatedSharpe({ ...s, trials, variance: s.n > 1 ? 1 / (s.n - 1) : 0 });
+    return { ...r, train_sharpe: round(s.sharpe, 3), train_trades: s.n, noise_best_sharpe: round(d.expected_max_sharpe, 3), deflated_sharpe: round(d.probability, 3) };
+  });
+  return { horizon, threshold_pct, direction, trials, min_train_fires: minFires, base: labelStats(rows, { horizon, threshold_pct, direction }), rules: shown };
 }
 
 /** Enter at the next bar's close after a signal, hold `hold` bars, no overlap; fees per side in basis points. */
