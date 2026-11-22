@@ -2,9 +2,9 @@
   "version": 1,
   "scope": "standalone research MCP tools/list; excludes workspace-only and per-turn tools",
   "encoding": "UTF-8 JSON",
-  "tool_count": 226,
-  "bytes": 165223,
-  "sha256": "119d7c0dedf3a2bc48e3a07ffbea880a8b8c2a008923e67283e59e9f434f2cd1",
+  "tool_count": 228,
+  "bytes": 167210,
+  "sha256": "8eaeb8735f2ddfbf7c5acfc1bc92df2f38c9f8ac2ca3a1c251ae602fcbb3c65e",
   "tools": [
     {
       "name": "list_hip4_wallet_maker_markets",
@@ -677,6 +677,11 @@
       "sha256": "8d4a95eba8d05720f65281d2f5d1951b8a5a1ac9fd05123b6cc3a5c28af446f8"
     },
     {
+      "name": "liquidation_history",
+      "bytes": 918,
+      "sha256": "458db69149b6123b75543b7452d48d442d13bf04d4fa38d9e8b1a216e4e3e098"
+    },
+    {
       "name": "search_coingecko_coins",
       "bytes": 517,
       "sha256": "8ae7c83bd687c11f81613a4c7ac346161588ad97e17aae5888c6cff9bac41cb1"
@@ -730,6 +735,11 @@
       "name": "get_trading_halts",
       "bytes": 922,
       "sha256": "4ccd1f3e3c5b40c861d0ff6441675627543ad9fa1990e112beb6abbb71dec845"
+    },
+    {
+      "name": "thelma_positioning",
+      "bytes": 1075,
+      "sha256": "24355d7ce8b45f75103994e6cfb12c011d0753dabdf334a710c0065fcbc8cd3a"
     },
     {
       "name": "get_truth_social_posts",
@@ -803,8 +813,8 @@
     },
     {
       "name": "get_liquidations",
-      "bytes": 564,
-      "sha256": "d9e918df418ac77a443e7c72e734f20e28408d06656bb9528bbac154bcc0cea1"
+      "bytes": 556,
+      "sha256": "1d6e79d457176620b5d6d16b114e7baa452eb70339de5224d8506b42c8162dc4"
     },
     {
       "name": "watch_feed",
