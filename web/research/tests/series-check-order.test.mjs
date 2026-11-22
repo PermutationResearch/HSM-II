@@ -298,3 +298,49 @@ test('an install copies the reviewed commit and pins the key; without root its f
   assert.match(install(sha, join(h.dir, 'other.pub'), '--prefix', prefix, '--node', process.execPath).stderr, /pins another key/);
   assert.equal(readFileSync(join(prefix, 'allowed_signers'), 'utf8'), `owner namespaces="hsm-research-adopt" ${sk.type} ${sk.b64}\n`);
 });
+
+// One-step adoption (2026-11-22): `adopt-spec.mjs <id> --adopt` checks the candidate, signs its hash with the owner's
+// key (Touch ID with the Secure Enclave key; a file key here) and verifies the signature against the pinned key before
+// it stores anything, since adoptions are append-only.
+const ADOPT = new URL('../series/adopt-spec.mjs', import.meta.url).pathname;
+const adopt = (h, ...flags) => spawnSync(process.execPath, [ADOPT, h.frozen.id, '--adopt', '--home', h.dir, ...flags, '--allowed-signers', h.allowed], { encoding: 'utf8' });
+const adoptions = h => h.db.prepare('SELECT COUNT(*) AS n FROM adoptions').get().n;
+
+test('one command signs a graded candidate with the owner key and adopts it, and the checker passes the adoption', async t => {
+  const h = await home(t, { adopt: false });
+  const run = adopt(h, '--key', h.owner.file, '--provider', 'none');
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, new RegExp(`^Adopted ${h.frozen.id}`));
+  assert.equal(h.row().status, 'adopted');
+  const v = h.verdict();
+  assert.deepEqual([v.verdict, v.reasons], ['PASS', []]);
+});
+
+test('a signature by another key, made here or brought with --signature, is refused and nothing is stored', async t => {
+  const h = await home(t, { adopt: false }), other = key(h.dir, 'other');
+  const signed = adopt(h, '--key', other.file, '--provider', 'none');
+  assert.equal(signed.status, 1, signed.stdout);
+  assert.match(signed.stderr, /does not verify against .* nothing was stored/);
+  writeFileSync(join(h.dir, 'other.sig'), sign(h.dir, other, h.frozen.id));
+  const brought = adopt(h, '--signature', join(h.dir, 'other.sig'));
+  assert.equal(brought.status, 1, brought.stdout);
+  assert.match(brought.stderr, /does not verify against/);
+  assert.deepEqual([adoptions(h), h.row().status], [0, 'graded']);
+});
+
+test('a candidate that cannot be adopted is refused before anything asks for Touch ID', async t => {
+  const h = await home(t, { adopt: false, grade: false });
+  const run = adopt(h, '--key', join(h.dir, 'no-such-key'), '--provider', 'none');
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, /no grade other than pending/);
+  assert.doesNotMatch(run.stderr, /Touch ID|Signing/);
+});
+
+test('with no pinned key to verify against, nothing is signed or stored', async t => {
+  const h = await home(t, { adopt: false });
+  const run = adopt(h, '--allowed-signers', join(h.dir, 'missing'), '--key', h.owner.file, '--provider', 'none');
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, /No pinned public key at .*missing/);
+  assert.doesNotMatch(run.stderr, /Signing/);
+  assert.equal(adoptions(h), 0);
+});
