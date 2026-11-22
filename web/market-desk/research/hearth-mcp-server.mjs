@@ -27,7 +27,7 @@ import { pathToFileURL } from 'node:url';
 import { createMcpHttpHandler } from '../agent-mcp.mjs';
 import { deskHome } from '../desk-home.mjs';
 import { createVenueCompare, modelEnvelope } from '../../research/core/venue-compare.mjs';
-import { createProviders } from '../../research/core/providers.mjs';
+import { createProviders, API_PROVIDERS } from '../../research/models/providers.mjs';
 import { codexStreamingModelCall, claudeStreamingModelCall } from '../../research/core/streaming-models.mjs';
 import { createModelComparisonService, sentinelFromEnv, sentinelReputationFromEnv } from './model-comparison-service.mjs';
 
@@ -223,7 +223,7 @@ async function main() {
   const host = process.env.HEARTH_RESEARCH_MCP_HOST ?? '127.0.0.1';
   const venueCompare = createVenueCompare({ home });
   const api = createProviders(), ready = new Set();
-  for (const name of ['anthropic', 'openai', 'ollama']) if ((await api.configured(name)).ok) ready.add(name);
+  for (const name of API_PROVIDERS) if ((await api.configured(name)).ok) ready.add(name);
   const codexHome2 = process.env.RESEARCH_CODEX_HOME_2 || join(home, 'codex-home-2');
   const calls = { codex: codexStreamingModelCall, 'codex-sol': (input, options) => codexStreamingModelCall(input, { ...options, modelOverride: 'gpt-6.1-sol' }), 'codex-luna': (input, options) => codexStreamingModelCall(input, { ...options, modelOverride: 'gpt-6-luna' }), codex2: (input, options) => codexStreamingModelCall(input, { ...options, codexHome: codexHome2 }), claude: claudeStreamingModelCall, ...api.calls };
   const modelComparison = createModelComparisonService({ calls, available: name => name === 'codex2' ? existsSync(join(codexHome2, 'auth.json')) : ['codex', 'codex-sol', 'codex-luna', 'claude'].includes(name) || ready.has(name), inspector: sentinelFromEnv(), reputationLookup: sentinelReputationFromEnv() });

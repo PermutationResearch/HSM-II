@@ -29,7 +29,8 @@ test('a saved key makes its provider ready at once, answers a question, and neve
     const status = async () => (await fetch(url + 'provider-status')).json(), of = (s, id) => s.providers.find(p => p.id === id);
 
     const before = await status();
-    assert.deepEqual(before.providers.map(p => [p.id, p.ready]), [['codex', false], ['claude', false], ['anthropic', false], ['openai', false], ['ollama', false]], 'a machine with no subscription tool and no key has nothing ready');
+    assert.deepEqual(before.providers.map(p => [p.id, p.ready]), [['codex', false], ['claude', false], ['anthropic', false], ['openai', false], ['gpt', false], ['grok', false], ['ollama', false]], 'a machine with no subscription tool and no key has nothing ready');
+    assert.deepEqual([of(before, 'grok').why, of(before, 'grok').key, of(before, 'grok').defaults], ['Needs a key', 'none', { model: 'grok-4.7' }], 'the xAI API asks only for a key and shows its default model');
     assert.match(of(before, 'codex').why, /command was not found on this computer/);
     assert.equal(of(before, 'openai').key, 'none');
     assert.equal(before.default, 'codex', 'with nothing ready the old default stands');
@@ -51,6 +52,9 @@ test('a saved key makes its provider ready at once, answers a question, and neve
     const claude = of(await (await post('provider-settings', { provider: 'anthropic', key: TEST_KEY })).json(), 'anthropic');
     assert.equal(claude.key, 'stored');
     if (!claude.ready) assert.match(claude.why, /@anthropic-ai\/sdk/, 'without the SDK package the reason names it');
+    // Cleared before asking: with the SDK installed the Claude API would be ready and first in order, and the test key
+    // would go to Anthropic.
+    await post('provider-settings-clear', { provider: 'anthropic' });
 
     // A question with no provider named goes to the key provider, with the key in the header.
     const asked = await post('ask', { thread_id: '5b0c6e0e-1d1c-4c58-9f0f-0b6d7f3a2c11', question: 'Anything to report?' }), events = (await asked.text()).trim().split('\n').map(JSON.parse);
@@ -61,7 +65,6 @@ test('a saved key makes its provider ready at once, answers a question, and neve
     // Removing it takes effect at once, and nothing under the home folder still holds the key.
     const cleared = await (await post('provider-settings-clear', { provider: 'openai' })).json();
     assert.equal(of(cleared, 'openai').ready, false); assert.equal(of(cleared, 'openai').key, 'none');
-    await post('provider-settings-clear', { provider: 'anthropic' });
     const holds = (folder, depth = 0) => readdirSync(folder, { withFileTypes: true }).some(e => { const p = join(folder, e.name); if (e.isDirectory()) return depth < 3 && holds(p, depth + 1); try { return e.isFile() && readFileSync(p).includes(TEST_KEY); } catch { return false; } });
     assert.equal(holds(dir), false, 'no file left in the home folder, databases included, contains the key');
   } finally { child.kill('SIGTERM'); if (child.exitCode === null) await once(child, 'exit'); model.close(); rmSync(dir, { recursive: true, force: true }); }

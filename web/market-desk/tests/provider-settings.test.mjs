@@ -34,6 +34,17 @@ test('a saved key reaches the provider calls and nothing else: not the settings 
   assert.deepEqual(settings.describe('anthropic'), { key: 'none', fields: {} });
 });
 
+test('the OpenAI and xAI APIs need only a key; the model is optional and the description shows its default', t => {
+  const { settings } = setup(t);
+  assert.throws(() => settings.save('grok', {}), /Enter the key/);
+  settings.save('gpt', { key: TEST_KEY });
+  assert.equal(settings.overlay().OPENAI_API_KEY, TEST_KEY);
+  assert.equal(settings.overlay().RESEARCH_GPT_MODEL, undefined, 'no model saved, so the provider default applies');
+  assert.deepEqual(settings.describe('gpt'), { key: 'stored', fields: { model: '' }, defaults: { model: 'gpt-6.2-sol' } });
+  settings.save('gpt', { model: 'gpt-other' });
+  assert.equal(settings.overlay().RESEARCH_GPT_MODEL, 'gpt-other', 'a chosen model is kept, and the stored key still counts');
+});
+
 test('an OpenAI-compatible server needs its address and model; its key is optional and kept apart from them', t => {
   const { home, settings } = setup(t);
   assert.throws(() => settings.save('openai', { key: TEST_KEY }), /also needs its base url/);
@@ -51,7 +62,7 @@ test('a key that is not one printable line is refused, and so is an unknown prov
   const { settings, secrets } = setup(t);
   for (const bad of ['short', 'has a space in the key', 'line\nbreak-0123456789', 12345678, 'x'.repeat(401)]) assert.throws(() => settings.save('anthropic', { key: bad }), /one line of 8 to 400 characters/, String(bad).slice(0, 20));
   assert.throws(() => settings.save('anthropic', {}), /Enter the key/);
-  assert.throws(() => settings.save('codex', { key: TEST_KEY }), /Choose Claude API or OpenAI-compatible/);
+  assert.throws(() => settings.save('codex', { key: TEST_KEY }), /Choose one of: Claude API, OpenAI-compatible, OpenAI API, xAI API \(Grok\)/);
   assert.equal(secrets.get(KEY_PROVIDERS.anthropic.secret), null, 'nothing was stored');
 });
 

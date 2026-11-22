@@ -7,13 +7,26 @@
 //   openai     any OpenAI-compatible chat-completions server: RESEARCH_OPENAI_BASE_URL, RESEARCH_OPENAI_MODEL, and
 //              RESEARCH_OPENAI_API_KEY when the server needs one.
 //   ollama     a local Ollama: RESEARCH_OLLAMA_MODEL, RESEARCH_OLLAMA_URL (default http://127.0.0.1:11434).
+//   gpt, grok  OpenAI's and xAI's own APIs on a person's key (owner, 2026-11-22: bring your own key, or we host). Both
+//              speak the Responses API (POST /v1/responses), because on 2026-11-22 OpenAI's docs said its current
+//              flagships call tools only there and xAI's called Chat Completions its legacy endpoint. Keys
+//              OPENAI_API_KEY / XAI_API_KEY; model RESEARCH_GPT_MODEL / RESEARCH_GROK_MODEL, defaults read from their
+//              model pages that day. `store: false`, so neither provider keeps the conversation.
+// Moved out of core/ on 2026-11-22 so core stays under its byte ceiling; core imports it.
 // The agent's messages name a tool result by tool_name, not by call id; the converters give each requested call an id
 // and pair results with calls in order, so every API sees results tied to the calls that asked for them.
 
 export const PROVIDER_INFO = Object.freeze({
   codex: { label: 'Codex', kind: 'subscription' }, codex2: { label: 'Codex (second account)', kind: 'subscription' }, claude: { label: 'Claude', kind: 'subscription' },
-  anthropic: { label: 'Claude API', kind: 'api' }, openai: { label: 'OpenAI-compatible', kind: 'api' }, ollama: { label: 'Ollama (local)', kind: 'local' },
+  anthropic: { label: 'Claude API', kind: 'api' }, openai: { label: 'OpenAI-compatible', kind: 'api' },
+  gpt: { label: 'OpenAI API', kind: 'api', base: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY', modelEnv: 'RESEARCH_GPT_MODEL', model: 'gpt-6.2-sol' },
+  grok: { label: 'xAI API (Grok)', kind: 'api', base: 'https://api.x.ai/v1', keyEnv: 'XAI_API_KEY', modelEnv: 'RESEARCH_GROK_MODEL', model: 'grok-4.7' },
+  ollama: { label: 'Ollama (local)', kind: 'local' },
 });
+/** The providers a host offers once their settings are present: every one that is not a subscription login. */
+export const API_PROVIDERS = Object.freeze(Object.keys(PROVIDER_INFO).filter(name => PROVIDER_INFO[name].kind !== 'subscription'));
+// Responses API reasoning effort tops out at high on both providers' docs (2026-11-22).
+const REASONING = Object.freeze({ low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' });
 const json = v => (typeof v === 'string' ? v : JSON.stringify(v ?? {}));
 const parseArgs = v => { if (v && typeof v === 'object') return v; try { const o = JSON.parse(v || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; } };
 
@@ -60,6 +73,23 @@ export function fromAnthropic(response) {
   const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('');
   return { role: 'assistant', content: text, tool_calls: response.content.filter(b => b.type === 'tool_use').map(b => ({ function: { name: b.name, arguments: b.input ?? {} } })), ...(response.stop_reason ? {_stop: response.stop_reason} : {}) };
 }
+/** A Responses API request: the chat messages as input items, calls and results paired by call id, nothing stored. */
+export function toResponsesRequest({ messages, tools }, { model, effort }) {
+  const input = toOpenAIMessages(messages).flatMap(m => (m.role === 'assistant'
+    ? [...(m.content ? [{ role: 'assistant', content: m.content }] : []), ...(m.tool_calls || []).map(c => ({ type: 'function_call', call_id: c.id, name: c.function.name, arguments: c.function.arguments }))]
+    : m.role === 'tool' ? [{ type: 'function_call_output', call_id: m.tool_call_id, output: m.content }] : [{ role: m.role, content: m.content }]));
+  // strict is off because the desk's tool schemas do not list every property as required, which strict mode demands.
+  return { model, input, store: false, reasoning: { effort: REASONING[effort] ?? 'medium' },
+    ...(tools?.length ? { tools: tools.map(t => ({ type: 'function', name: t.function.name, description: t.function.description || '', parameters: t.function.parameters || { type: 'object', properties: {} }, strict: false })), tool_choice: 'auto' } : {}) };
+}
+
+export function fromResponses(body) {
+  const out = Array.isArray(body?.output) ? body.output : [], parts = out.filter(o => o?.type === 'message').flatMap(o => (Array.isArray(o.content) ? o.content : []));
+  const text = parts.filter(c => c.type === 'output_text').map(c => c.text).join(''), refusal = parts.find(c => c.type === 'refusal');
+  if (!text && refusal) throw new Error(`The model declined this request: ${String(refusal.refusal ?? '').slice(0, 200)}`);
+  const stop = body?.status === 'incomplete' ? body.incomplete_details?.reason || 'incomplete' : null;
+  return { role: 'assistant', content: text, tool_calls: out.filter(o => o?.type === 'function_call').map(o => ({ function: { name: o.name, arguments: parseArgs(o.arguments) } })), ...(stop ? { _stop: stop } : {}) };
+}
 const fromChatMessage = (m, stop) => ({ role: 'assistant', content: m?.content || '', tool_calls: (m?.tool_calls || []).map(c => ({ function: { name: c.function?.name, arguments: parseArgs(c.function?.arguments) } })), ...(stop ? {_stop: stop} : {}) });
 
 export function createProviders({ env = process.env, fetchImpl = fetch, loadAnthropic = () => import('@anthropic-ai/sdk') } = {}) {
@@ -70,6 +100,19 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
     catch (e) { sdkError = e; throw new Error('The Claude API provider needs @anthropic-ai/sdk installed beside the research desk (npm install @anthropic-ai/sdk); it is not bundled'); }
   }
   const effortFor = options => (['low', 'medium', 'high', 'xhigh', 'max'].includes(options?.effort) ? options.effort : 'medium');
+
+  async function responses(name, input, options = {}) {
+    const p = PROVIDER_INFO[name], key = env[p.keyEnv];
+    if (!key) throw new Error(`${p.label} needs a key: save one under API keys, or set ${p.keyEnv}`);
+    const response = await fetchImpl(`${p.base}/responses`, { method: 'POST', signal: options.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify(toResponsesRequest(input, { model: env[p.modelEnv] || p.model, effort: effortFor(options) })) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(`${p.label} returned HTTP ${response.status}: ${String(typeof body.error === 'string' ? body.error : body.error?.message || '').slice(0, 200)}`);
+    if (body.usage) options.onUsage?.({ provider: name, input_tokens: body.usage.input_tokens, output_tokens: body.usage.output_tokens });
+    const reply = fromResponses(body);
+    if (reply.content) options.onDelta?.(reply.content);
+    return reply;
+  }
 
   const calls = {
     async anthropic(input, options = {}) {
@@ -96,6 +139,8 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
       if (reply.content) options.onDelta?.(reply.content);
       return reply;
     },
+    gpt: (input, options) => responses('gpt', input, options),
+    grok: (input, options) => responses('grok', input, options),
     async ollama(input, options = {}) {
       if (!env.RESEARCH_OLLAMA_MODEL) throw new Error('Set RESEARCH_OLLAMA_MODEL for the Ollama provider');
       const base = String(env.RESEARCH_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
@@ -119,6 +164,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
       return env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_PROFILE || env.RESEARCH_ANTHROPIC_ENABLE === '1' ? { ok: true } : { ok: false, why: 'No Anthropic credential in the environment (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_PROFILE; RESEARCH_ANTHROPIC_ENABLE=1 when an `ant auth login` profile is the default)' };
     }
     if (name === 'openai') return env.RESEARCH_OPENAI_BASE_URL && env.RESEARCH_OPENAI_MODEL ? { ok: true } : { ok: false, why: 'Set RESEARCH_OPENAI_BASE_URL and RESEARCH_OPENAI_MODEL' };
+    if (PROVIDER_INFO[name]?.base) return env[PROVIDER_INFO[name].keyEnv] ? { ok: true } : { ok: false, why: `Needs a key (${PROVIDER_INFO[name].keyEnv})` };
     if (name === 'ollama') return env.RESEARCH_OLLAMA_MODEL ? { ok: true } : { ok: false, why: 'Set RESEARCH_OLLAMA_MODEL (and RESEARCH_OLLAMA_URL if not on 127.0.0.1:11434)' };
     return { ok: false, why: 'not an API provider' };
   }

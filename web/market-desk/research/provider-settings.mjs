@@ -7,14 +7,19 @@
 // A variable set in the environment always wins over a stored value, so an owner's own setup is not overridden.
 import { accessSync, chmodSync, constants, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { PROVIDER_INFO } from '../../research/models/providers.mjs';
 
 /** The providers a person sets up with a key, and where each value goes. */
 export const KEY_PROVIDERS = Object.freeze({
   anthropic: { label: 'Claude API', secret: 'anthropic-api-key', keyEnv: 'ANTHROPIC_API_KEY', fields: {} },
   openai: { label: 'OpenAI-compatible', secret: 'openai-api-key', keyEnv: 'RESEARCH_OPENAI_API_KEY', fields: { base_url: 'RESEARCH_OPENAI_BASE_URL', model: 'RESEARCH_OPENAI_MODEL' } },
+  // OpenAI's and xAI's own APIs (2026-11-22): only a key is needed; the model is optional, with the provider module's default.
+  ...Object.fromEntries(['gpt', 'grok'].map(id => [id, { label: PROVIDER_INFO[id].label, secret: `${id}-api-key`, keyEnv: PROVIDER_INFO[id].keyEnv, fields: { model: PROVIDER_INFO[id].modelEnv }, defaults: { model: PROVIDER_INFO[id].model } }])),
 });
+// A key provider whose only required setting is its key: saving it without one, when none is stored, is refused.
+const KEY_ONLY = new Set(['anthropic', 'gpt', 'grok']);
 /** Tried in this order when nothing was chosen: what the person already signed in to, then keys, then a local model. */
-export const PROVIDER_ORDER = Object.freeze(['codex', 'claude', 'anthropic', 'openai', 'ollama']);
+export const PROVIDER_ORDER = Object.freeze(['codex', 'claude', 'anthropic', 'openai', 'gpt', 'grok', 'ollama']);
 
 const KEY = /^[\x21-\x7e]{8,400}$/;
 const cleanText = (value, max) => (typeof value === 'string' && value.trim() && value.trim().length <= max && !/[\x00-\x1f\x7f]/.test(value) ? value.trim() : null);
@@ -47,7 +52,7 @@ export function createProviderSettings({ home, secrets, env = process.env }) {
     if (!keys.has(id)) { let key = null; try { key = secrets.get(KEY_PROVIDERS[id].secret)?.key ?? null; } catch { key = null; } keys.set(id, typeof key === 'string' && KEY.test(key) ? key : null); }
     return keys.get(id);
   };
-  const known = id => { if (!Object.hasOwn(KEY_PROVIDERS, id)) throw new Error('Choose Claude API or OpenAI-compatible'); return KEY_PROVIDERS[id]; };
+  const known = id => { if (!Object.hasOwn(KEY_PROVIDERS, id)) throw new Error(`Choose one of: ${Object.values(KEY_PROVIDERS).map(p => p.label).join(', ')}`); return KEY_PROVIDERS[id]; };
 
   /** Saves a provider's key and settings. A field left out keeps its stored value; the key is never echoed back. */
   function save(id, { key, ...fields } = {}) {
@@ -58,13 +63,13 @@ export function createProviderSettings({ home, secrets, env = process.env }) {
       if (!value) throw new Error(name === 'base_url' ? 'Enter the server address as http:// or https://, without a user name or password' : `Enter a ${name} of up to 120 characters`);
       next[name] = value;
     }
-    for (const name of Object.keys(provider.fields)) if (!next[name] && !env[provider.fields[name]]) throw new Error(`${provider.label} also needs its ${name.replace('_', ' ')}`);
+    for (const name of Object.keys(provider.fields)) if (!next[name] && !env[provider.fields[name]] && !provider.defaults?.[name]) throw new Error(`${provider.label} also needs its ${name.replace('_', ' ')}`);
     if (key !== undefined) {
       if (typeof key !== 'string' || !KEY.test(key.trim())) throw new Error('Enter the key as one line of 8 to 400 characters, with no spaces');
       // The store's own error can quote the command it ran; say only that the save failed.
       try { secrets.set(provider.secret, { key: key.trim() }); } catch { throw new Error('The key could not be saved to this computer\'s secret store from the running desk'); }
       keys.set(id, key.trim());
-    } else if (id === 'anthropic' && !storedKey(id) && !env[provider.keyEnv]) throw new Error('Enter the key');
+    } else if (KEY_ONLY.has(id) && !storedKey(id) && !env[provider.keyEnv]) throw new Error('Enter the key');
     write({ ...settings, [id]: next });
   }
 
@@ -88,7 +93,7 @@ export function createProviderSettings({ home, secrets, env = process.env }) {
   /** What the page may know about a key provider: where its values come from, never the key. */
   function describe(id) {
     const provider = known(id), settings = read()[id] ?? {};
-    return { key: env[provider.keyEnv] ? 'environment' : storedKey(id) ? 'stored' : 'none', fields: Object.fromEntries(Object.entries(provider.fields).map(([name, variable]) => [name, env[variable] || settings[name] || ''])) };
+    return { key: env[provider.keyEnv] ? 'environment' : storedKey(id) ? 'stored' : 'none', fields: Object.fromEntries(Object.entries(provider.fields).map(([name, variable]) => [name, env[variable] || settings[name] || ''])), ...(provider.defaults ? { defaults: provider.defaults } : {}) };
   }
 
   // Read once and kept in memory: this is asked on every call that names no provider, including the wake of a

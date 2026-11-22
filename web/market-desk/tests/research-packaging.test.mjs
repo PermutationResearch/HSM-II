@@ -11,7 +11,7 @@ import { readManifests, renderIndex } from '../../research/core/build-source-ind
 import { SOURCE_MANIFESTS } from '../../research/sources/index.mjs';
 import { GROUPS, groupOf } from '../../research/core/tool-map.mjs';
 import { researchHome, ensureHome } from '../../research/core/research-home.mjs';
-import { createProviders, toOpenAIMessages, toAnthropicRequest, fromAnthropic } from '../../research/core/providers.mjs';
+import { createProviders, toOpenAIMessages, toAnthropicRequest, fromAnthropic, toResponsesRequest } from '../../research/models/providers.mjs';
 import { createProviderRouter } from '../research/provider-fallback.mjs';
 import { runDoctor } from '../../research/core/doctor.mjs';
 import { createResearchDesk } from '../../research/core/index.mjs';
@@ -70,7 +70,7 @@ test('the library entry imports only package files, Node built-ins and its two d
   const { files, bare } = graph(join(CORE, 'index.mjs'));
   assert.deepEqual(files.filter(f => !f.startsWith(PKG)), [], 'nothing outside web/research/');
   assert.deepEqual(bare.sort(), ['@anthropic-ai/sdk', '@json-render/core', 'zod']);
-  assert.match(readFileSync(join(CORE, 'providers.mjs'), 'utf8'), /loadAnthropic = \(\) => import\('@anthropic-ai\/sdk'\)/, 'the SDK is a dynamic, optional import');
+  assert.match(readFileSync(join(PKG, 'models/providers.mjs'), 'utf8'), /loadAnthropic = \(\) => import\('@anthropic-ai\/sdk'\)/, 'the SDK is a dynamic, optional import');
 });
 
 test('footprint: exactly the declared dependencies, Node 24+, and the core stays within its byte budget', () => {
@@ -128,6 +128,35 @@ test('providers: the Claude API call uses the SDK with refusal fallbacks; OpenAI
   assert.deepEqual((await q.calls.ollama({ messages: [{ role: 'user', content: 'Q' }], tools: [] })).tool_calls, [{ function: { name: 'x', arguments: { a: 1 } } }]);
   assert.equal(calls[1][1].stream, false);
   await assert.rejects(createProviders({ env: {} }).calls.ollama({ messages: [] }), /Set RESEARCH_OLLAMA_MODEL/);
+});
+
+// OpenAI's and xAI's own APIs (2026-11-22): request and reply shapes follow their Responses API docs
+// (developers.openai.com/api/docs/guides/function-calling, docs.x.ai/docs/guides/function-calling, read 2026-11-22).
+test('providers: the OpenAI and xAI APIs speak the Responses API on a key, store nothing, and pair calls with results by id', async () => {
+  const messages = [{ role: 'system', content: 'S' }, { role: 'user', content: 'Q' }, { role: 'assistant', content: 'Looking.', tool_calls: [{ function: { name: 'a', arguments: { x: 1 } } }] }, { role: 'tool', tool_name: 'a', content: 'ra' }];
+  const tools = [{ type: 'function', function: { name: 'a', description: 'A', parameters: { type: 'object', properties: { x: { type: 'number' } } } } }];
+  const r = toResponsesRequest({ messages, tools }, { model: 'm', effort: 'max' });
+  assert.deepEqual(r.input, [{ role: 'system', content: 'S' }, { role: 'user', content: 'Q' }, { role: 'assistant', content: 'Looking.' },
+    { type: 'function_call', call_id: 'call_1', name: 'a', arguments: '{"x":1}' }, { type: 'function_call_output', call_id: 'call_1', output: 'ra' }]);
+  assert.deepEqual([r.store, r.reasoning.effort, r.tool_choice, r.tools[0].strict, r.tools[0].name], [false, 'high', 'auto', false, 'a'], 'nothing stored; max effort maps to high; strict off for schemas with optional fields');
+  const sent = [], usage = [];
+  const fetchImpl = async (url, init) => { sent.push([url, JSON.parse(init.body), init.headers.authorization]); return { ok: true, status: 200, json: async () => ({ status: 'completed', usage: { input_tokens: 12, output_tokens: 4 },
+    output: [{ type: 'reasoning', summary: [] }, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking.' }] }, { type: 'function_call', call_id: 'fc_1', name: 'get_series', arguments: '{"asset":"BTC"}' }] }) }; };
+  const p = createProviders({ env: { OPENAI_API_KEY: 'test-openai', XAI_API_KEY: 'test-xai', RESEARCH_GROK_MODEL: 'grok-test' }, fetchImpl });
+  const reply = await p.calls.gpt({ messages: [{ role: 'user', content: 'Q' }], tools }, { onUsage: u => usage.push(u) });
+  assert.deepEqual([reply.content, reply.tool_calls], ['Checking.', [{ function: { name: 'get_series', arguments: { asset: 'BTC' } } }]]);
+  assert.deepEqual(sent[0].slice(0, 1).concat(sent[0][1].model, sent[0][2]), ['https://api.openai.com/v1/responses', 'gpt-6.2-sol', 'Bearer test-openai']);
+  assert.deepEqual(usage, [{ provider: 'gpt', input_tokens: 12, output_tokens: 4 }]);
+  await p.calls.grok({ messages: [{ role: 'user', content: 'Q' }], tools: [] });
+  assert.deepEqual([sent[1][0], sent[1][1].model, sent[1][2], sent[1][1].tools], ['https://api.x.ai/v1/responses', 'grok-test', 'Bearer test-xai', undefined]);
+  const none = createProviders({ env: {}, fetchImpl });
+  assert.deepEqual(await none.configured('grok'), { ok: false, why: 'Needs a key (XAI_API_KEY)' });
+  await assert.rejects(none.calls.gpt({ messages: [] }), /OpenAI API needs a key/);
+  assert.equal(sent.length, 2, 'no request goes out without a key');
+  const refused = createProviders({ env: { OPENAI_API_KEY: 'k' }, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'No.' }] }] }) }) });
+  await assert.rejects(refused.calls.gpt({ messages: [] }), /declined this request: No\./);
+  const limited = createProviders({ env: { OPENAI_API_KEY: 'k' }, fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({ error: { message: 'You exceeded your current quota' } }) }) });
+  await assert.rejects(limited.calls.gpt({ messages: [] }), /HTTP 429: You exceeded your current quota/);
 });
 
 // Since 2026-11-18 the per-token Claude API takes a turn after a limit only where the host allows it (provider-fallback.test.mjs).

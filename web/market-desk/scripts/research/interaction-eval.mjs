@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { INTERACTION_CASES, runInteractionEval } from '../../../research/eval/interaction-eval.mjs';
 import { researchHome } from '../../../research/core/research-home.mjs';
 import { codexStreamingModelCall, claudeStreamingModelCall } from '../../../research/core/streaming-models.mjs';
-import { createProviders } from '../../../research/core/providers.mjs';
+import { createProviders } from '../../../research/models/providers.mjs';
 
 const at = (value, path) => String(path).split('.').filter(Boolean).reduce((here, key) => here == null ? undefined : here[/^\d+$/.test(key) ? Number(key) : key], value);
 const only = process.argv.includes('--only') ? new Set(process.argv[process.argv.indexOf('--only') + 1].split(',')) : null;

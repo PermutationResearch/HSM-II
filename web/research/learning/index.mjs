@@ -14,7 +14,7 @@ import { createDreaming } from './dream.mjs';
 import { createDeskState } from './desk-state.mjs';
 import { createFeedback } from './feedback.mjs';
 import { createReports } from './report.mjs';
-import { createProviders } from '../core/providers.mjs';
+import { createProviders } from '../models/providers.mjs';
 import { ROUTING_CASES, routeOnce } from '../eval/routing-eval.mjs';
 
 // Memory guidance by model capability: strong models get a light touch (over-scripting what earns a note weakens them);

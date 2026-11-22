@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { researchHome } from './research-home.mjs';
-import { createProviders, PROVIDER_INFO } from './providers.mjs';
+import { createProviders, PROVIDER_INFO, API_PROVIDERS } from '../models/providers.mjs';
 
 export async function runDoctor({ env = process.env, offline = false, home = researchHome(env), sourceCheck } = {}) {
   const checks = [];
@@ -40,7 +40,7 @@ export async function runDoctor({ env = process.env, offline = false, home = res
   const claude = spawnSync(env.RESEARCH_CLAUDE_BIN || 'claude', ['--version'], { encoding: 'utf8' });
   add('providers', 'Claude (subscription)', claude.status === 0 ? 'ok' : 'warn', claude.status === 0 ? claude.stdout.trim().slice(0, 60) : 'claude CLI not found', claude.status === 0 ? null : 'Install Claude Code and sign in.');
   const providers = createProviders({ env });
-  for (const name of ['anthropic', 'openai', 'ollama']) { const r = await providers.configured(name); add('providers', PROVIDER_INFO[name].label, r.ok ? 'ok' : 'info', r.ok ? 'set up' : 'not set up', r.ok ? null : r.why); }
+  for (const name of API_PROVIDERS) { const r = await providers.configured(name); add('providers', PROVIDER_INFO[name].label, r.ok ? 'ok' : 'info', r.ok ? 'set up' : 'not set up', r.ok ? null : r.why); }
 
   if (!offline) {
     const result = sourceCheck ? await sourceCheck() : await (async () => {

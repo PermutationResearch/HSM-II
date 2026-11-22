@@ -41,7 +41,7 @@ import {createResearchContextFiles} from './research-context-files.mjs';
 import {resolveHip4DatasetPath,resolveHip4NamedDatasets} from './source-paths.mjs';
 import {createVenueCompare} from '../../research/core/venue-compare.mjs';
 import {createDeskExtensions} from '../../research/core/desk-extensions.mjs';
-import {createProviders} from '../../research/core/providers.mjs';
+import {createProviders,API_PROVIDERS} from '../../research/models/providers.mjs';
 import {createSecretStore} from '../secret-store.mjs';import {KEY_PROVIDERS,createProviderSettings,defaultProvider,onPath} from './provider-settings.mjs';
 import {createRecallJudge} from '../../research/core/recall-judge.mjs';
 import {crossesThreshold} from '../../research/core/handoff.mjs';
@@ -88,11 +88,11 @@ const IDENTITY_RULE="Do not identify as a physical model or provider, and do not
 // The menu offers it whenever that folder holds a login, so signing in needs no restart.
 const codexHome2=process.env.RESEARCH_CODEX_HOME_2||join(home,'codex-home-2'),secondCodex=()=>existsSync(join(codexHome2,'auth.json'));
 // One router per server: a provider out of quota is skipped until its reset time, and a turn moves to the next one.
-// API providers (Claude API, OpenAI-compatible, Ollama) are offered once their settings are present (providers.mjs).
+// API providers (Claude API, OpenAI-compatible, OpenAI API, xAI API, Ollama) are offered once their settings are present (providers.mjs).
 // A person's own key, entered in the page (provider-settings.mjs, 2026-11-18). Saving one rebuilds the API providers,
 // so it takes effect without a restart. Under the test runner the secret store is a file: no test touches the Keychain.
 const providerSettings=createProviderSettings({home,secrets:createSecretStore({home,service:'research-chat',...(process.env.NODE_TEST_CONTEXT||process.env.RESEARCH_SECRET_STORE==='file'?{kind:'file'}:{})})});
-const API_NAMES=['anthropic','openai','ollama'];let apiProviders=null,apiReady=new Set(),apiWhy={};
+const API_NAMES=API_PROVIDERS;let apiProviders=null,apiReady=new Set(),apiWhy={};
 async function refreshProviders(){const next=createProviders({env:providerSettings.overlay()}),ready=new Set(),why={};for(const name of API_NAMES){const r=await next.configured(name);if(r.ok)ready.add(name);else why[name]=r.why}apiProviders=next;apiReady=ready;apiWhy=why}
 await refreshProviders();
 const providerCalls={codex:codexStreamingModelCall,codex2:(input,options)=>codexStreamingModelCall(input,{...options,codexHome:codexHome2}),'codex-sol':(input,options)=>codexStreamingModelCall(input,{...options,modelOverride:'gpt-6.1-sol'}),'codex-luna':(input,options)=>codexStreamingModelCall(input,{...options,modelOverride:'gpt-6-luna'}),claude:claudeStreamingModelCall,...Object.fromEntries(API_NAMES.map(name=>[name,(input,options)=>apiProviders.calls[name](input,options)]))};
@@ -105,7 +105,7 @@ const cliCommand={codex:()=>process.env.RESEARCH_CODEX_BIN||'codex',claude:()=>p
 const cliSeen=new Map(),cliPresent=name=>{const seen=cliSeen.get(name);if(seen&&Date.now()-seen.at<30_000)return seen.ok;const ok=onPath(cliCommand[name]());cliSeen.set(name,{ok,at:Date.now()});return ok};
 const providerReady=name=>Object.hasOwn(cliCommand,name)?cliPresent(name):name==='codex2'?secondCodex():apiReady.has(name);
 const deskProvider=()=>defaultProvider({ready:providerReady,remembered:providerSettings.remembered()});
-function providerStatus(){const info=apiProviders.info;return {default:deskProvider(),providers:['codex','claude',...API_NAMES].map(id=>({id,label:PROVIDER_NAMES[id],kind:info[id]?.kind??'api',ready:providerReady(id),...(providerReady(id)?{}:{why:Object.hasOwn(cliCommand,id)?`The ${cliCommand[id]()} command was not found on this computer`:id==='openai'?'Needs its server address and model':id==='anthropic'&&providerSettings.describe(id).key==='none'?'Needs a key':apiWhy[id]??'Not set up'}),...(Object.hasOwn(KEY_PROVIDERS,id)?providerSettings.describe(id):{})}))}}
+function providerStatus(){const info=apiProviders.info;return {default:deskProvider(),providers:['codex','claude',...API_NAMES].map(id=>({id,label:PROVIDER_NAMES[id],kind:info[id]?.kind??'api',ready:providerReady(id),...(providerReady(id)?{}:{why:Object.hasOwn(cliCommand,id)?`The ${cliCommand[id]()} command was not found on this computer`:id==='openai'?'Needs its server address and model':Object.hasOwn(KEY_PROVIDERS,id)&&providerSettings.describe(id).key==='none'?'Needs a key':apiWhy[id]??'Not set up'}),...(Object.hasOwn(KEY_PROVIDERS,id)?providerSettings.describe(id):{})}))}}
 let instantList=null;const instantTools=()=>instantList??=wrapSources([...tools,...desk.tools(),...researchCards.tools({})]);
 const compareModelsForDesk=createModelComparisonService({calls:providerCalls,available:providerAvailable,inspector:sentinelFromEnv(),reputationLookup:sentinelReputationFromEnv()});
 const withApiProviders=page=>{let text=String(page);for(const name of API_NAMES.filter(n=>apiReady.has(n)).reverse())text=text.replace('<option value="claude">Model B</option>',`<option value="claude">Model B</option><option value="${name}">${ROUTE_LABELS[name]}</option>`).replace(/(<button type="button" role="option" data-provider="claude"[^>]*>Model B <span[^<]*<\/span><\/button>)/,`$1<button type="button" role="option" data-provider="${name}" aria-selected="false">${ROUTE_LABELS[name]} <span aria-hidden="true">✓</span></button>`);return text};

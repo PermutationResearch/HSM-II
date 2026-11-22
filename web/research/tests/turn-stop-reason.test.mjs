@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {runAgentTurn} from '../core/local-research-agent.mjs';
-import {fromAnthropic, createProviders} from '../core/providers.mjs';
+import {fromAnthropic, createProviders} from '../models/providers.mjs';
 import {meterModelCall} from '../latency/model-calls.mjs';
 import {createTurnBudget} from '../latency/turn-budget.mjs';
 import {createTurnTraces} from '../learning/turn-traces.mjs';
@@ -46,7 +46,7 @@ test('time-budget forcing is retained even when the model returns a checked answ
   assert.equal(h.traces.get(trace.id).stop_reason, 'budget_exhausted');
 });
 
-for (const provider of ['anthropic', 'openai', 'ollama']) {
+for (const provider of ['anthropic', 'openai', 'gpt', 'ollama']) {
   test(`${provider}: reported output truncation cannot become a finished answer or tool call`, async t => {
     const h = harness(t), trace = h.traces.begin({question: 'Explain the observations.'});
     let call;
@@ -55,8 +55,10 @@ for (const provider of ['anthropic', 'openai', 'ollama']) {
       const message = {content: 'Unfinished answer.', tool_calls: [{function: {name: 'fixture', arguments: '{}'}}]};
       const body = provider === 'openai'
         ? {choices: [{finish_reason: 'length', message}]}
-        : {done_reason: 'length', message};
-      const providers = createProviders({env: {RESEARCH_OPENAI_BASE_URL: 'http://fixture.invalid', RESEARCH_OPENAI_MODEL: 'fixture', RESEARCH_OLLAMA_MODEL: 'fixture'},
+        : provider === 'gpt'
+          ? {status: 'incomplete', incomplete_details: {reason: 'max_output_tokens'}, output: [{type: 'message', content: [{type: 'output_text', text: 'Unfinished answer.'}]}, {type: 'function_call', call_id: 'c', name: 'fixture', arguments: '{}'}]}
+          : {done_reason: 'length', message};
+      const providers = createProviders({env: {RESEARCH_OPENAI_BASE_URL: 'http://fixture.invalid', RESEARCH_OPENAI_MODEL: 'fixture', RESEARCH_OLLAMA_MODEL: 'fixture', OPENAI_API_KEY: 'fixture'},
         fetchImpl: async () => ({ok: true, json: async () => body})});
       call = providers.calls[provider];
     }

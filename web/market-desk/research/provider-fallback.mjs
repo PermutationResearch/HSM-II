@@ -3,15 +3,17 @@
 // signed-in provider instead of failing, and says so. A usage limit is remembered until the reset time the provider
 // gave (or an hour), so later turns go straight to a provider that can answer. Only quota and rate-limit failures move
 // a turn; any other error is the provider's answer and is reported as it is.
-export const PROVIDER_NAMES = Object.freeze({ codex: 'Codex', codex2: 'Codex (second account)', claude: 'Claude', anthropic: 'Claude API', openai: 'OpenAI-compatible', ollama: 'Ollama (local)' });
+import { API_PROVIDERS, PROVIDER_INFO } from '../../research/models/providers.mjs';
+
+export const PROVIDER_NAMES = Object.freeze({ codex: 'Codex', codex2: 'Codex (second account)', claude: 'Claude', anthropic: 'Claude API', openai: 'OpenAI-compatible', gpt: 'OpenAI API', grok: 'xAI API (Grok)', ollama: 'Ollama (local)' });
 // What the page calls each route (owner, 2026-11-20): the reader never sees a provider's name, so the picker and the
 // usage-limit notice use these. PROVIDER_NAMES stays for operator diagnostics that never reach the page.
-export const ROUTE_LABELS = Object.freeze({ codex: 'Model A', claude: 'Model B', codex2: 'Model C', anthropic: 'Model D', openai: 'Model E', ollama: 'Local model' });
+export const ROUTE_LABELS = Object.freeze({ codex: 'Model A', claude: 'Model B', codex2: 'Model C', anthropic: 'Model D', openai: 'Model E', gpt: 'Model F', grok: 'Model G', ollama: 'Local model' });
 // A local model has no quota to run out of, so it never hands a turn to a cloud provider by itself.
-const FALLBACKS = Object.freeze({ codex: ['codex2', 'claude', 'anthropic'], codex2: ['codex', 'claude', 'anthropic'], claude: ['codex2', 'codex', 'anthropic'], anthropic: ['claude', 'codex', 'codex2'], openai: ['codex', 'codex2', 'claude'], ollama: [] });
+const FALLBACKS = Object.freeze({ codex: ['codex2', 'claude', 'anthropic'], codex2: ['codex', 'claude', 'anthropic'], claude: ['codex2', 'codex', 'anthropic'], anthropic: ['claude', 'codex', 'codex2'], openai: ['codex', 'codex2', 'claude'], gpt: ['codex', 'codex2', 'claude'], grok: ['codex', 'codex2', 'claude'], ollama: [] });
 // Billed per token on the person's own API key. A turn starts on one only when the person chose it; a quota error
 // moves a turn onto one only where the host allows it (`meteredFallback`, off by default since 2026-11-18).
-const METERED = new Set(['anthropic', 'openai']);
+const METERED = new Set(API_PROVIDERS.filter(name => PROVIDER_INFO[name].kind === 'api'));
 const LIMIT = /usage limit|rate limit|quota|too many requests|credit balance|out of credits/i;
 
 export const isQuotaError = error => LIMIT.test(String(error?.message ?? error ?? ''));

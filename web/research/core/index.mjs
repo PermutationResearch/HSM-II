@@ -6,7 +6,7 @@ import { ensureHome, researchHome } from './research-home.mjs';
 import { createDeskExtensions } from './desk-extensions.mjs';
 import { sourceTools } from './source-tools.mjs';
 import { runAgentTurn } from './local-research-agent.mjs';
-import { createProviders } from './providers.mjs';
+import { createProviders } from '../models/providers.mjs';
 import { createRecallJudge } from './recall-judge.mjs';
 import { createMarketData } from '../sources/market-data/market-data.mjs';
 import { createHyperliquidCandles } from '../sources/hyperliquid-candles/hyperliquid-candles.mjs';
@@ -29,7 +29,7 @@ import { createNasdaqCalendar } from '../sources/nasdaq-calendar/nasdaq-calendar
 import { createThelma } from '../sources/thelma/thelma.mjs';
 
 export { researchHome } from './research-home.mjs';
-export { PROVIDER_INFO } from './providers.mjs';
+export { PROVIDER_INFO } from '../models/providers.mjs';
 
 /**
  * @param {object} [options]
@@ -49,7 +49,7 @@ export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, h
   const providers = createProviders({ env, fetchImpl });
   const tools = () => [...host(), ...desk.tools()];
 
-  /** One research turn. Pass modelCall({messages, tools}) or provider ('anthropic', 'openai', 'ollama'). */
+  /** One research turn. Pass modelCall({messages, tools}) or provider (one of API_PROVIDERS). */
   async function ask(question, { modelCall, provider, emit = () => {}, history = [], signal, streamRules = [] } = {}) {
     const call = modelCall ?? providers.calls[provider];
     if (!call) throw new Error('ask needs a modelCall or a provider: anthropic, openai or ollama');
