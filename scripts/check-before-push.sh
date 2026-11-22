@@ -59,9 +59,12 @@ if [ "$target_sha" != "$(git rev-parse --verify --quiet 'HEAD^{commit}')" ]; the
       'check-before-push: Merge origin/main into it to get them. Do not use --no-verify.' >&2
     exit 0
   fi
-  # Typechecks need installed packages, which a fresh worktree lacks. Borrow
-  # this checkout's, one package at a time.
-  for package_dir in web/company-console/ services/*/; do
+  # Typechecks and test suites need installed packages, which a fresh worktree
+  # lacks. Borrow this checkout's, one package at a time: the console, every
+  # service, and every folder with a tracked package.json, so a nested package
+  # such as web/research/core/json-runtime is found too.
+  packages=$(git -C "$tree" ls-files -- '*package.json' | sed -n 's#/package\.json$##p')
+  for package_dir in web/company-console/ services/*/ $packages; do
     package=${package_dir%/}
     if [ -d "$root/$package/node_modules" ] && [ -d "$tree/$package" ] &&
       [ ! -e "$tree/$package/node_modules" ]; then
