@@ -6533,6 +6533,303 @@ export const RENDERER_CATALOG = {
    "example_from": "renderer-docs"
   },
   {
+   "kind": "thelma_flow",
+   "family": "card",
+   "purpose": "FINRA off-exchange flow from THELMA: the market's buy/sell lean and the most bought and sold stocks, or one stock.",
+   "renderer": "thelmaFlowCard",
+   "fields": {
+    "required": [
+     "kind",
+     "rule.label",
+     "rule.buy",
+     "rule.sell",
+     "themes[].most_bought[].symbol",
+     "themes[].most_sold[].symbol"
+    ],
+    "optional": [
+     "market",
+     "market.dix_dollar_pct",
+     "market.dpi_pct",
+     "market.signal",
+     "mode",
+     "most_bought",
+     "most_bought[].buy_ratio",
+     "most_bought[].dollar_volume",
+     "most_bought[].dpi_pct",
+     "most_bought[].five_day_pct",
+     "most_bought[].last_price",
+     "most_bought[].signal",
+     "most_bought[].symbol",
+     "most_sold",
+     "most_sold[].buy_ratio",
+     "most_sold[].dollar_volume",
+     "most_sold[].dpi_pct",
+     "most_sold[].five_day_pct",
+     "most_sold[].last_price",
+     "most_sold[].signal",
+     "most_sold[].symbol",
+     "note",
+     "period_end",
+     "period_start",
+     "pool",
+     "rule",
+     "themes",
+     "themes[].label",
+     "themes[].most_bought",
+     "themes[].most_bought[].dpi_pct",
+     "themes[].most_sold",
+     "themes[].most_sold[].dpi_pct"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "thelma_flow",
+    "mode": "market",
+    "period_start": "2026-11-09",
+    "period_end": "2026-11-20",
+    "rule": {
+     "label": "SqueezeMetrics DPI",
+     "buy": "DPI ≥ 45%",
+     "sell": "DPI < 35%"
+    },
+    "note": "FINRA Reg SHO TRF volume: short volume is the buy-side proxy (dealers shorting to fill buyers), the rest the sell proxy; short-exempt volume excluded. A lean, not a forecast.",
+    "pool": "the 100 most traded names",
+    "market": {
+     "dpi_pct": 48.81,
+     "dix_dollar_pct": 45.75,
+     "signal": "Bearish"
+    },
+    "most_bought": [
+     {
+      "symbol": "AMD",
+      "signal": "Buy",
+      "dpi_pct": 62.39,
+      "buy_ratio": 1.6588,
+      "dollar_volume": 84263389427.55,
+      "five_day_pct": -20.535142757649428
+     },
+     {
+      "symbol": "SPY",
+      "signal": "Buy",
+      "dpi_pct": 49.81,
+      "buy_ratio": 0.9926,
+      "dollar_volume": 102503732767.14,
+      "five_day_pct": -8.558134334142586
+     }
+    ],
+    "most_sold": [
+     {
+      "symbol": "NVDA",
+      "signal": "Sell",
+      "dpi_pct": 31.87,
+      "buy_ratio": 0.4678,
+      "dollar_volume": 193658388628.77,
+      "five_day_pct": -22.916798234871592
+     },
+     {
+      "symbol": "MU",
+      "signal": "Sell",
+      "dpi_pct": 31.91,
+      "buy_ratio": 0.4686,
+      "dollar_volume": 78190576558.32,
+      "five_day_pct": -23.61526748590065
+     }
+    ],
+    "themes": [
+     {
+      "label": "Volatility ETPs",
+      "most_bought": [
+       {
+        "symbol": "UVIX",
+        "dpi_pct": 32.15
+       },
+       {
+        "symbol": "UVXY",
+        "dpi_pct": 47.9
+       }
+      ],
+      "most_sold": [
+       {
+        "symbol": "UVIX",
+        "dpi_pct": 32.15
+       },
+       {
+        "symbol": "UVXY",
+        "dpi_pct": 47.9
+       }
+      ]
+     }
+    ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "thelma_funds",
+   "family": "card",
+   "purpose": "13F holdings of THELMA's tracked funds: shared names, one stock's holders with weights, or one fund's filed positions.",
+   "renderer": "thelmaFundsCard",
+   "fields": {
+    "required": [
+     "kind",
+     "symbol",
+     "rows[].fund"
+    ],
+    "optional": [
+     "as_of",
+     "call_holders",
+     "covered",
+     "fund",
+     "funds_holding",
+     "funds_with_calls",
+     "funds_with_puts",
+     "latest_filings",
+     "mode",
+     "note",
+     "put_holders",
+     "query",
+     "rows",
+     "rows[].rank",
+     "rows[].report_date",
+     "rows[].value_usd",
+     "rows[].weight_pct",
+     "value_usd"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "thelma_funds",
+    "mode": "stock",
+    "symbol": "NVDA",
+    "covered": true,
+    "as_of": "2026-11-20",
+    "funds_holding": 37,
+    "value_usd": 37192421121,
+    "funds_with_puts": 6,
+    "funds_with_calls": 8,
+    "note": "13F filings are quarterly, due 45 days after the quarter, long US positions as filed; values are as reported, not today's. Funds whose latest filing THELMA holds cover different quarters (funds_by_report_date), so shared counts mix quarters.",
+    "put_holders": [
+     "Citadel Advisors LLC",
+     "Jane Street Group, LLC"
+    ],
+    "call_holders": [
+     "Pinnbrook Capital Management LP",
+     "Citadel Advisors LLC"
+    ],
+    "rows": [
+     {
+      "fund": "Arrowstreet Capital, Limited Partnership",
+      "report_date": "2026-09-30",
+      "rank": 3,
+      "weight_pct": 3.22,
+      "value_usd": 7515318490
+     },
+     {
+      "fund": "Jane Street Group, LLC",
+      "report_date": "2026-09-30",
+      "rank": 2,
+      "weight_pct": 5.08,
+      "value_usd": 5441553620.999999
+     }
+    ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
+   "kind": "thelma_insiders",
+   "family": "card",
+   "purpose": "SEC Form 4 insider buys and sells from THELMA, newest first: who, the size, shares and price, and the filing.",
+   "renderer": "thelmaInsidersCard",
+   "fields": {
+    "required": [
+     "kind"
+    ],
+    "optional": [
+     "as_of",
+     "buys",
+     "issuers_checked",
+     "lookback_days",
+     "note",
+     "rows",
+     "rows[].date",
+     "rows[].direction",
+     "rows[].filing_url",
+     "rows[].open_market",
+     "rows[].owner",
+     "rows[].price",
+     "rows[].role",
+     "rows[].shares",
+     "rows[].symbol",
+     "rows[].value_usd",
+     "sells",
+     "source",
+     "symbol"
+    ]
+   },
+   "tokens": [
+    "--vt-accent",
+    "--vt-bg",
+    "--vt-down",
+    "--vt-fg",
+    "--vt-grid",
+    "--vt-muted",
+    "--vt-up"
+   ],
+   "example": {
+    "kind": "thelma_insiders",
+    "symbol": "AVGO",
+    "source": "THELMA pipeline lane files (SEC Form 4)",
+    "as_of": "2026-11-20",
+    "buys": 0,
+    "sells": 12,
+    "issuers_checked": 45,
+    "lookback_days": 120,
+    "note": "Checked 45/45 SEC issuers; found 19 buy-side and 285 sell-side Form 4 transactions. THELMA checks Form 4 filings for its own watch universe only, so a stock outside it shows no rows.",
+    "rows": [
+     {
+      "date": "2026-09-23",
+      "symbol": "AVGO",
+      "owner": "SAMUELI HENRY",
+      "role": "Director",
+      "direction": "sell",
+      "open_market": true,
+      "shares": 230031,
+      "price": 355.5,
+      "value_usd": 81776020.5,
+      "filing_url": "https://www.sec.gov/Archives/edgar/data/1730168/000110465926110983/0001104659-26-110983-index.html"
+     },
+     {
+      "date": "2026-09-23",
+      "symbol": "AVGO",
+      "owner": "SAMUELI HENRY",
+      "role": "Director",
+      "direction": "sell",
+      "open_market": true,
+      "shares": 186809,
+      "price": 354.71,
+      "value_usd": 66263020.38999999,
+      "filing_url": "https://www.sec.gov/Archives/edgar/data/1730168/000110465926110983/0001104659-26-110983-index.html"
+     }
+    ]
+   },
+   "example_from": "renderer-docs"
+  },
+  {
    "kind": "thelma_panel",
    "family": "card",
    "purpose": "THELMA model targets per stock: expected return, verdicts and company, sector and evidence scores.",

@@ -47,7 +47,7 @@ const AUTHORED = Object.freeze([
     not: 'Robinhood Chain transfers, holders or raw swaps (onchain)', key: ['fomo_tape', 'trenches_market', 'pumpfun_token'], gate: 'PnL is matched trades only', returns: 'tokens, traders, trails, pump.fun coins',
     tools: [] },
   { id: 'equities', title: 'Equities',
-    ask: 'earnings, fundamentals, dividends, THELMA targets, volatility, Toraniko factors and residuals',
+    ask: 'earnings, fundamentals, dividends, volatility, THELMA targets, 13F holders, insiders, dark-pool flow, Toraniko factors',
     not: 'stock prices (series)', key: ['earnings_calendar', 'get_thelma_panel'], gate: 'state snapshot age', returns: 'equity research',
     tools: ['get_volatility', 'get_fundamentals', 'toraniko_snapshot', 'toraniko_factor_history', 'toraniko_replay', 'toraniko_stock_history_candidate', 'toraniko_archived_price_vintages'] },
   { id: 'prediction', title: 'Prediction-market prices',

@@ -101,6 +101,12 @@ export const ROUTING_CASES = Object.freeze([
   c('activity', 'Are active addresses on Bitcoin rising?', ['onchain'], ['onchain_metrics']),
   c('earnings', 'Who reports earnings this week?', ['equities'], ['earnings_calendar']),
   c('thelma', 'What does THELMA say about NVDA?', ['equities'], ['get_thelma_panel']),
+  // THELMA positioning (2026-11-21): 13F fund holdings, one fund's filing, Form 4 insiders and off-exchange flow.
+  c('thelma-funds-stock', 'Which hedge funds hold NVDA, and how many of them report puts on it?', ['equities'], ['thelma_positioning']),
+  c('thelma-fund', 'What are Druckenmiller\'s biggest positions in his latest 13F?', ['equities'], ['thelma_positioning']),
+  c('thelma-insiders', 'Have insiders been buying or selling AVGO stock lately?', ['equities'], ['thelma_positioning']),
+  c('thelma-flow-market', 'Which stocks are big investors buying and selling right now in off-exchange (dark pool) flow?', ['equities'], ['thelma_positioning']),
+  c('thelma-flow', 'What is dark-pool flow saying about AMD stock this week?', ['equities'], ['thelma_positioning']),
   c('odds-fed', 'What are the odds of a Fed cut in December on Kalshi?', ['prediction'], ['search_kalshi']),
   c('top-markets', 'What are the most traded prediction markets right now?', ['prediction'], ['top_prediction_markets']),
   c('resolving', 'Which prediction markets resolve in the next two days?', ['prediction'], ['resolution_calendar']),

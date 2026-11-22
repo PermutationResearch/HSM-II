@@ -9,7 +9,7 @@ export const EXAMPLES = Object.freeze({
   markets: ['Show me the BTC order book', 'Chart the ETH/BTC ratio over the last 90 days', 'Show me the macro board'],
   options: ['What are the most interesting option strategies on ETH right now?', 'Price an ETH iron condor expiring in about three weeks'],
   perps: ['Is funding crazy anywhere right now?', 'Compare BTC funding on Hyperliquid, Bybit and Binance', 'What were the biggest BTC liquidations today?'],
-  equities: ['How volatile is NVDA right now?', 'How big a move should I expect in Apple over the next month?', "What was Microsoft's revenue last quarter?"],
+  equities: ['How volatile is NVDA right now?', 'Which hedge funds hold NVDA?', 'What is dark-pool flow buying and selling right now?', "What was Microsoft's revenue last quarter?"],
   series: ["How much of AMD's drop this quarter is just the market?"],
   trenches: ['What was the hottest meme on Robinhood in the last 24h?', 'What are the fomo traders buying right now?', 'What just graduated on pump.fun?'],
   onchain: ['How much NVDA can I sell on Robinhood Chain without moving the price?'],

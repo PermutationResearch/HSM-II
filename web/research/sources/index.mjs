@@ -4,10 +4,11 @@ import { createTools as source1 } from './espn/espn.mjs';
 import { createTools as source2 } from './london-strategic-edge/london-strategic-edge.mjs';
 import { createTools as source3 } from './meteora/meteora.mjs';
 import { createTools as source4 } from './nasdaq-halts/nasdaq-halts.mjs';
-import { createTools as source5 } from './truth-archive/truth-archive.mjs';
-import { createTools as source6 } from './yahoo-headlines/yahoo-headlines.mjs';
-import { createTools as source7 } from './yfinance/yfinance.mjs';
-export const SOURCE_FACTORIES = Object.freeze([source0, source1, source2, source3, source4, source5, source6, source7]);
+import { createTools as source5 } from './thelma/thelma.mjs';
+import { createTools as source6 } from './truth-archive/truth-archive.mjs';
+import { createTools as source7 } from './yahoo-headlines/yahoo-headlines.mjs';
+import { createTools as source8 } from './yfinance/yfinance.mjs';
+export const SOURCE_FACTORIES = Object.freeze([source0, source1, source2, source3, source4, source5, source6, source7, source8]);
 export const SOURCE_MANIFESTS = Object.freeze([
  {
   "id": "aave",
@@ -1016,11 +1017,17 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "name": "get_thelma_panel",
     "group": "equities",
     "label": "Reading THELMA model targets"
+   },
+   {
+    "name": "thelma_positioning",
+    "group": "equities",
+    "label": "Reading THELMA fund, flow and insider data"
    }
   ],
   "feeds": [],
-  "limits": "the site republished on 2026-11-09 after serving 2026-09-28 data; with localDir the reader also reads the pipeline's newer local build",
-  "terms": ""
+  "limits": "the site republished on 2026-11-09 after serving 2026-09-28 data; with localDir the reader also reads the pipeline's newer local build; funds (13F) and flow are read only from the pipeline's lane files on a host that passes them (Pro views on the site); insiders fall back to the public view",
+  "terms": "",
+  "factory": "createTools"
  },
  {
   "id": "top-markets",

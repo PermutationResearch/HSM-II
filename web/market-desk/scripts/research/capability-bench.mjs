@@ -41,6 +41,11 @@ export const CASES = [
   { id: 'trenches-large', group: 'trenches', question: 'Show the latest large trades in Robinhood Chain stock tokens.', tools: ['large_trades', 'fomo_tape'] },
   { id: 'equities-vol', group: 'equities', question: "What is NVDA's volatility forecast?", tools: ['get_volatility'] },
   { id: 'equities-earnings', group: 'equities', question: "Show this week's earnings calendar.", tools: ['earnings_calendar'] },
+  { id: 'thelma-funds', group: 'equities', question: 'Which hedge funds hold NVDA, and how many of them report puts on it?', tools: ['thelma_positioning'], visual: true },
+  { id: 'thelma-fund', group: 'equities', question: "What are Druckenmiller's biggest positions in his latest 13F?", tools: ['thelma_positioning'], visual: true },
+  { id: 'thelma-insiders', group: 'equities', question: 'Have insiders been buying or selling AVGO stock lately?', tools: ['thelma_positioning'], visual: true },
+  { id: 'thelma-flow-market', group: 'equities', question: 'Which stocks are big investors buying and selling right now in off-exchange (dark pool) flow?', tools: ['thelma_positioning'], visual: true },
+  { id: 'thelma-flow', group: 'equities', question: 'What is dark-pool flow saying about AMD stock this week?', tools: ['thelma_positioning'], visual: true },
   { id: 'prediction-top', group: 'prediction', question: 'What are the most traded prediction markets right now?', tools: ['top_prediction_markets'] },
   { id: 'prediction-fed', group: 'prediction', question: 'Compare Polymarket and Kalshi odds on the next Fed rate decision.', tools: ['compare_prediction_venues', 'search_polymarket', 'search_kalshi'] },
   { id: 'prediction-sports', group: 'prediction', question: "Show today's NBA scoreboard.", tools: ['get_sports_scoreboard'] },
@@ -59,7 +64,8 @@ export const CASES = [
 
 const VISUAL_EVENTS = new Set(['ui_spec', 'visual_data', 'html_render', 'mcp_app', 'asset_comparison', 'book', 'market', 'macro', 'scenario']);
 // A result whose kind has a card renderer is drawn by the chat page from the evidence itself (e.g. series_backtest).
-const CARD_KINDS = new Set(Object.keys(RENDERER_CATALOG.renderers));
+// The catalog lists renderers as an array of entries, each naming its kind (2026-11-21: Object.keys gave indexes).
+const CARD_KINDS = new Set(RENDERER_CATALOG.renderers.map(r => r.kind));
 
 function home() {
   return process.env.RESEARCH_HOME || process.env.MARKET_DESK_HOME || join(homedir(), '.market-desk');

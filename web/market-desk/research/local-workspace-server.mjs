@@ -76,7 +76,7 @@ const paths={hip4WalletMakerCatalog:process.env.HIP4_WALLET_MAKER_CATALOG || joi
 // RESEARCH_FLOW_UNIVERSE size it).
 const flowBinance=createBinance(),flowScreener=createFlowScreener({home,flow:createPinechartFlow({project:paths.pineProject,binance:flowBinance}),binance:flowBinance,interval:process.env.RESEARCH_FLOW_INTERVAL||'5m',size:Number(process.env.RESEARCH_FLOW_UNIVERSE)||250});
 const yfinance=createYfinanceReader({home}),yahoo=createYahooChart();
-const macro=createMacroBoard(), kalshiRanking=createKalshiRanking(), tools=researchTools(jobs,paths,{sourceContext:{yfinanceRead:yfinance.read},macroBoard:macro,kalshiRanking,flowTools:flowScreener.tools}), html=readFileSync(new URL('../../research/ui/local-workspace.html',import.meta.url));
+const macro=createMacroBoard(), kalshiRanking=createKalshiRanking(), tools=researchTools(jobs,paths,{sourceContext:{yfinanceRead:yfinance.read,thelmaArtifacts:process.env.THELMA_ARTIFACTS||join(process.env.HOME,'alloiq-replica/data/artifacts'),thelmaLocalDir:process.env.THELMA_LOCAL_DATA||join(process.env.HOME,'alloiq-replica/public/data')},macroBoard:macro,kalshiRanking,flowTools:flowScreener.tools}), html=readFileSync(new URL('../../research/ui/local-workspace.html',import.meta.url));
 const venueCompare=createVenueCompare({home}),sourceCalls=createSourceCalls({home,tools:SOURCE_MANIFESTS.flatMap(m=>m.tools.map(t=>t.name))}),desk=createDeskExtensions({home,yahoo,hedgeRead:sourceCalls.hedgeRead,hostTools:()=>tools,cards:()=>researchCards,extensions:flowScreener.deskExtensions()});
 // The learning layer: versioned policy, turn traces, the gated improvement loop and the judge's labeled decisions.
 const harnessCode=workspaceCodeVersion(),harnessSettings=harnessCode.settings,defaults=deskDefaults();

@@ -10,9 +10,15 @@
       "name": "get_thelma_panel",
       "group": "equities",
       "label": "Reading THELMA model targets"
+    },
+    {
+      "name": "thelma_positioning",
+      "group": "equities",
+      "label": "Reading THELMA fund, flow and insider data"
     }
   ],
   "feeds": [],
-  "limits": "the site republished on 2026-11-09 after serving 2026-09-28 data; with localDir the reader also reads the pipeline's newer local build",
-  "terms": ""
+  "limits": "the site republished on 2026-11-09 after serving 2026-09-28 data; with localDir the reader also reads the pipeline's newer local build; funds (13F) and flow are read only from the pipeline's lane files on a host that passes them (Pro views on the site); insiders fall back to the public view",
+  "terms": "",
+  "factory": "createTools"
 }

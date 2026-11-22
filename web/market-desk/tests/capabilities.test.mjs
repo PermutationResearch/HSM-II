@@ -11,7 +11,7 @@ test('every area with examples comes from the tool map, and the rest are listed 
   assert.deepEqual(r.areas.map(a => a.id).sort(), Object.keys(EXAMPLES).filter(id => GROUPS.some(g => g.id === id)).sort(), 'no example area missing from the map');
   assert.equal(r.areas.length + r.also.length, GROUPS.length, 'every group appears once');
   const equities = r.areas.find(a => a.id === 'equities');
-  assert.match(equities.covers, /volatility, Toraniko factors and residuals/);
+  assert.match(equities.covers, /13F holders, insiders, dark-pool flow, Toraniko factors/);
   assert.ok(equities.examples.includes('How volatile is NVDA right now?'));
   assert.ok(r.areas.find(a => a.id === 'perps').examples.some(q => /Bybit/.test(q)));
 });
