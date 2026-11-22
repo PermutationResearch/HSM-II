@@ -81,5 +81,14 @@ if(process.argv.includes('app-server')){
  assert.equal(split.claude.scope,'cumulative request input, including cached tokens');
  const plain=[];await claudeStreamingModelCall({messages:[],tools:[]},{command:bin,onDelta(){},onUsage:x=>plain.push(x)});
  assert.equal(plain[0].input_tokens,88);assert.equal(plain[0].scope,'provider-reported input; cache counts unavailable');assert.ok(!Number.isFinite(plain[0].cached_input_tokens),'no cache count is made up');
+ // Claude Code asks for 1-hour cache writes (2x input) on a subscription by default; the desk asks for 5-minute ones
+ // (1.25x), since a turn's calls come seconds apart. An owner's own FORCE_PROMPT_CACHING_5M value is left alone.
+ const ttl=join(dir,'ttl');
+ await writeFile(ttl,`#!/usr/bin/env node
+process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',structured_output:{content:String(process.env.FORCE_PROMPT_CACHING_5M),tool_calls:[]},usage:{input_tokens:1,output_tokens:1}})));
+`);await chmod(ttl,0o755);
+ const asks=async()=>(await claudeStreamingModelCall({messages:[],tools:[]},{command:ttl,onDelta(){},onUsage(){}})).content;
+ assert.equal(await asks(),'1','the Claude app is started with 5-minute cache writes');
+ process.env.FORCE_PROMPT_CACHING_5M='0';try{assert.equal(await asks(),'0','an owner setting wins')}finally{delete process.env.FORCE_PROMPT_CACHING_5M}
  console.log('Codex and Claude streaming: incremental events and final schema passed');
 } finally {await rm(dir,{recursive:true,force:true})}

@@ -95,7 +95,9 @@ test('providers: tool results pair with the calls that asked for them, for both 
   assert.deepEqual([o[3].tool_call_id, o[4].tool_call_id], ['call_1', 'call_2']);
   assert.equal(o[6].role, 'user', 'a result with no open call becomes a note');
   const a = toAnthropicRequest({ messages, tools: [{ type: 'function', function: { name: 'a', description: 'A', parameters: { type: 'object', properties: {} } } }] }, { model: 'claude-opus-5-5', effort: 'medium' });
-  assert.equal(a.system, 'S');
+  // 5-minute prompt caching: a marker on the shared prefix (tools + system) and automatic caching of the tail, no 1-hour TTL.
+  assert.deepEqual(a.system, [{ type: 'text', text: 'S', cache_control: { type: 'ephemeral' } }]);
+  assert.deepEqual(a.cache_control, { type: 'ephemeral' });
   assert.deepEqual(a.messages.map(m => m.role), ['user', 'assistant', 'user']);
   assert.deepEqual(a.messages[2].content.map(b => b.type), ['tool_result', 'tool_result', 'text', 'text'], 'all results of a step in one user message, later notes after them');
   assert.equal(a.messages[2].content[0].tool_use_id, a.messages[1].content[0].id);
@@ -106,9 +108,11 @@ test('providers: tool results pair with the calls that asked for them, for both 
 
 test('providers: the Claude API call uses the SDK with refusal fallbacks; OpenAI-compatible and Ollama speak their wire formats; missing setup says what to do', async () => {
   const sent = [], built = [];
-  class FakeAnthropic { constructor(options) { built.push(options); this.beta = { messages: { create: async body => { sent.push(body); return { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 't1', name: 'get_series', input: { asset: 'BTC' } }], usage: { input_tokens: 10, output_tokens: 5 } }; } } }; } }
+  class FakeAnthropic { constructor(options) { built.push(options); this.beta = { messages: { create: async body => { sent.push(body); return { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 't1', name: 'get_series', input: { asset: 'BTC' } }], usage: { input_tokens: 10, cache_read_input_tokens: 700, cache_creation_input_tokens: 90, output_tokens: 5 } }; } } }; } }
   const p = createProviders({ env: { ANTHROPIC_API_KEY: 'k' }, loadAnthropic: async () => ({ default: FakeAnthropic }) });
-  const reply = await p.calls.anthropic({ messages: [{ role: 'user', content: 'Q' }], tools: [] });
+  const usage = [], reply = await p.calls.anthropic({ messages: [{ role: 'user', content: 'Q' }], tools: [] }, { onUsage: u => usage.push(u) });
+  // The cost log sees the whole request with its cache split (the API's input_tokens is only the uncached part).
+  assert.deepEqual(usage, [{ provider: 'anthropic', model: 'claude-opus-5-5', input_tokens: 800, cached_input_tokens: 700, cache_write_input_tokens: 90, output_tokens: 5 }]);
   assert.deepEqual(reply.tool_calls, [{ function: { name: 'get_series', arguments: { asset: 'BTC' } } }]);
   assert.deepEqual([sent[0].model, sent[0].fallbacks, sent[0].betas, sent[0].output_config.effort], ['claude-opus-5-5', 'default', ['server-side-fallback-2026-07-01'], 'medium']);
   assert.deepEqual(await p.configured('anthropic'), { ok: true });

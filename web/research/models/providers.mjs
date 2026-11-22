@@ -64,7 +64,10 @@ export function toAnthropicRequest({ messages, tools }, { model, effort }) {
     } else push('user', { type: 'text', text: m.role === 'system' ? `Operator note: ${m.content}` : String(m.content ?? '') });
   }
   if (turns[0]?.role !== 'user') turns.unshift({ role: 'user', content: [{ type: 'text', text: '(conversation continues)' }] });
-  return { model, max_tokens: 16000, output_config: { effort }, ...(system.length ? { system: system.join('\n\n') } : {}), messages: turns,
+  // Prompt caching on the 5-minute TTL (no `ttl`: writes cost 1.25x input, against 2x for 1 hour; a turn's calls come
+  // seconds apart). One marker ends the shared tools + system prefix; the top-level field caches the growing tail.
+  return { model, max_tokens: 16000, output_config: { effort }, cache_control: { type: 'ephemeral' },
+    ...(system.length ? { system: [{ type: 'text', text: system.join('\n\n'), cache_control: { type: 'ephemeral' } }] } : {}), messages: turns,
     ...(tools?.length ? { tools: tools.map(t => ({ name: t.function.name, description: t.function.description || '', input_schema: t.function.parameters || { type: 'object', properties: {} } })) } : {}) };
 }
 
@@ -122,7 +125,9 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
       // category instead of stopping. Set RESEARCH_ANTHROPIC_FALLBACKS=0 to turn it off.
       const fallback = env.RESEARCH_ANTHROPIC_FALLBACKS === '0' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
       const response = await client.beta.messages.create({ ...body, ...fallback }, { signal: options.signal });
-      if (response.usage) options.onUsage?.({ provider: 'anthropic', input_tokens: response.usage.input_tokens, output_tokens: response.usage.output_tokens });
+      const u = response.usage, read = u?.cache_read_input_tokens ?? 0, wrote = u?.cache_creation_input_tokens ?? 0;
+      // input_tokens counts only the uncached part; the record's input is the whole request, as for the Claude app.
+      if (u) options.onUsage?.({ provider: 'anthropic', model: response.model ?? body.model, input_tokens: u.input_tokens + read + wrote, cached_input_tokens: read, cache_write_input_tokens: wrote, output_tokens: u.output_tokens });
       const reply = fromAnthropic(response);
       if (reply.content) options.onDelta?.(reply.content);
       return reply;
