@@ -211,6 +211,9 @@ test('a frozen spec is graded only when the bars it was frozen on read back unch
 
   // A spec frozen before pins were kept cannot be checked, and says so.
   const old = db.prepare('SELECT * FROM hypotheses WHERE id=?').get(frozen.id), { pins: _pins, ...legacy } = JSON.parse(old.spec);
+  // The database takes a hypothesis only from a spec preregistered at or before its freeze (order-rules.mjs); a home
+  // from before the register keeps its old rows, which this stands in for.
+  db.prepare('INSERT INTO preregistrations (spec_sha256, spec, registered_at) VALUES (?, ?, ?)').run('11111111-2222-4333-8444-555555555555', JSON.stringify(legacy), old.frozen_at);
   db.prepare('INSERT INTO hypotheses (id, statement, spec, frozen_at, data_end, in_sample) VALUES (?, ?, ?, ?, ?, ?)').run('11111111-2222-4333-8444-555555555555', old.statement, JSON.stringify(legacy), old.frozen_at, old.data_end, old.in_sample);
   const unverified = await tool('grade_hypothesis')({ id: '11111111-2222-4333-8444-555555555555' });
   assert.deepEqual([unverified.status, unverified.data_check], ['graded', 'unverified_legacy']);

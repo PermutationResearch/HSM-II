@@ -6,6 +6,7 @@ import { FEATURES, MIN_ROWS, backtest, checkRule, correlation, describeRule, fea
 import { round, schema } from '../core/lifecycle.mjs';
 import { CHANGES, CHECKS, FINDER_VERSION, OBJECTIVES, TRANSFORMS, buyAndHold, candidateId, checkConditions, checkCosts, createFrame, curve, describeConditions, guard, judge, kpis, returns, search, windows } from './finder.mjs';
 import { seedOf } from './guardrails.mjs';
+import { orderRules, recordGrade } from './order-rules.mjs';
 import { FILL, VIEW_LABELS, checkPins, createRegister, daysFor, pinOf } from './register.mjs';
 import { SERIES_KINDS } from './series-desk.mjs';
 
@@ -16,6 +17,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   // The register (register.mjs): specs hashed before their data is read, every rule judged on a series, and the bars
   // a frozen spec was chosen on.
   const register = createRegister({ db, now });
+  orderRules(db);   // the experiment order, enforced by the database (order-rules.mjs)
   async function rowsFor(args, min = MIN_ROWS) {
     const s = await load(args);
     if (s.rows.length < min) throw new Error(`${s.series_id} has ${s.rows.length} rows; studies need at least ${min} (thin data). Backfill more history or use a longer days.`);
@@ -149,6 +151,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const result = { kind: 'hypothesis_grade', spec: 'candidate', id: h.id, statement: h.statement, series_id: set.traded.series_id, rule: describeConditions(conditions, set.traded.symbol), candidate_id: spec.candidate_id, frozen_at: Math.floor(h.frozen_at / 1000), data_end: h.data_end, status, adopted: h.adopted_at !== null, data_check,
       out_of_sample: since, buy_hold: after.length ? buyAndHold(bars, after, costs.side) : null, in_sample: JSON.parse(h.in_sample), firing_today: run.pos.length ? set.frame.signal(conditions).at(-1) === true : false,
       note: `Only bars after the freeze count (after ${new Date(h.data_end * 1000).toISOString().slice(0, 10)}); pending until 30 bars and 3 trades. These bars were never seen when the rule was chosen. ${h.adopted_at === null ? `Still a candidate. ${NOT_A_STRATEGY}` : 'Adopted by the owner.'}${data_check === 'verified' ? '' : UNVERIFIED}${caution(set)}` };
+    recordGrade(db, { id: h.id, rows: after.map(j => bars[j]), status, at: now() });
     db.prepare('UPDATE hypotheses SET last_grade=?, graded_at=? WHERE id=?').run(JSON.stringify({ status, out_of_sample: since }), now(), h.id);
     return result;
   }
@@ -182,6 +185,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
       out_of_sample: { bars: after.length, fires: fired.length, hit_rate: round(rate), base_rate: round(base), lift: rate !== null && base ? round(rate / base, 3) : null, z: round(z, 2), mean_pct: round(fired.length ? fired.reduce((n, i) => n + fwd[i], 0) / fired.length : null, 3) },
       in_sample: JSON.parse(h.in_sample), status, data_check, min_samples: spec.min_samples,
       note: `Only bars after the freeze and data_end with a complete ${spec.horizon}-bar outcome count; each outcome is delayed by one full bar interval. Where provider availability times are recorded they must be no later than grading; missing publication and revision times cannot establish point-in-time availability. Supported means the out-of-sample hit rate beats the base rate with z above 1.64 (one-sided 5%) on at least ${spec.min_samples} fires; overlapping outcomes overstate that confidence.${data_check === 'verified' ? '' : UNVERIFIED}` };
+    recordGrade(db, { id: h.id, rows: after.map(i => s.rows[i]), status, at: now() });
     db.prepare('UPDATE hypotheses SET last_grade=?, graded_at=? WHERE id=?').run(JSON.stringify({ status, out_of_sample: result.out_of_sample }), now(), h.id);
     return result;
   }

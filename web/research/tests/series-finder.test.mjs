@@ -310,14 +310,18 @@ test('a candidate becomes a strategy only through a frozen spec the owner adopts
   for (const x of research.tools().filter(x => ['list_hypotheses', 'grade_hypothesis', 'freeze_hypothesis'].includes(x.name))) await x.handler(x.name === 'freeze_hypothesis' ? { statement: 'another frozen candidate spec', asset: 'BTC', rule } : { id: frozen.id });
   assert.equal(db.prepare('SELECT COUNT(*) n FROM hypotheses WHERE adopted_at IS NOT NULL').get().n, 0, 'after every tool has run, nothing is adopted');
   assert.deepEqual((await tool('list_hypotheses')({})).hypotheses.map(h => h.status), ['frozen candidate', 'frozen candidate']);
-  // The owner's command.
+  // The owner's command, with the owner's SSH signature over the spec hash (series/check-order.mjs verifies it).
+  const SIGNED = '-----BEGIN SSH SIGNATURE-----\nfixture\n-----END SSH SIGNATURE-----\n';
   assert.equal(candidateSpecs(db).length, 2);
-  const adopted = adoptSpec(db, frozen.id, () => clock);
+  assert.throws(() => adoptSpec(db, frozen.id, 'not a signature', () => clock), /needs an SSH signature/);
+  const ungraded = candidateSpecs(db).find(h => h.id !== frozen.id);
+  assert.throws(() => adoptSpec(db, ungraded.id, SIGNED, () => clock), /no grade other than pending/, 'a candidate never graded is not adopted');
+  const adopted = adoptSpec(db, frozen.id, SIGNED, () => clock);
   assert.equal(adopted.adopted_at, new Date(clock).toISOString());
-  assert.throws(() => adoptSpec(db, frozen.id), /already adopted/);
-  assert.throws(() => adoptSpec(db, 'missing'), /No frozen spec/);
+  assert.throws(() => adoptSpec(db, frozen.id, SIGNED), /already adopted/);
+  assert.throws(() => adoptSpec(db, 'missing', SIGNED), /No frozen spec/);
   const plain = await tool('freeze_hypothesis')({ statement: 'An older hit-rate hypothesis', asset: 'BTC', rule: [{ feature: 'rsi_14', op: '<=', value: 30 }] });
-  assert.throws(() => adoptSpec(db, plain.id), /hit-rate hypothesis, not a candidate spec/);
+  assert.throws(() => adoptSpec(db, plain.id, SIGNED), /hit-rate hypothesis, not a candidate spec/);
   const listed = (await tool('list_hypotheses')({})).hypotheses.find(h => h.id === frozen.id);
   assert.deepEqual([listed.status, listed.spec, listed.candidate_id], ['adopted strategy', 'candidate', frozen.candidate_id]);
   assert.match((await tool('grade_hypothesis')({ id: frozen.id })).note, /Adopted by the owner/);
