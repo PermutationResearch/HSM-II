@@ -48,11 +48,13 @@ test('selecting any idea gives series_backtest a rule it runs as given, and ever
   const load = async () => ({ series_id: data.series_id, kind: 'crypto', symbol: 'BTC-USD', interval: '1d', source: 'fixture', stored: false, rows, data });
   const research = createSeriesResearch({ load, db, now: () => (START + 1000 * DAY) * 1000 }), backtest = research.tools().find(x => x.name === 'series_backtest').handler;
   const launcher = launcherFromDesk(t), ids = new Set();
+  let judged = 0;
   for (const hit of launcher.search({ query: 'strategy idea', limit: 40 }).results) {
     const r = await backtest({ asset: 'BTC', ...hit.action.args });
     assert.deepEqual([r.kind, r.label, r.side], ['series_backtest', 'candidate', hit.action.args.side], `${hit.id} runs as a candidate backtest on its own side`);
     assert.ok(r.trades >= 1, `${hit.id} trades at least once on 900 bars of swings (${r.trades})`);
-    assert.equal(r.trials, 1, 'one idea run alone is one trial');
+    // The register counts every rule judged on a traded series once, across calls: each idea adds one trial.
+    assert.equal(r.trials, ++judged, `${hit.id} adds one trial to the running count`);
     ids.add(r.id);
   }
   assert.equal(ids.size, IDEAS.length, 'each idea is a different candidate');

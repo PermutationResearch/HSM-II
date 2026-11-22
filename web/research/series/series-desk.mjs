@@ -15,6 +15,7 @@ import { round } from '../core/lifecycle.mjs';
 import { catalogList, catalogSearch, describe, guessKind, lookup, pointInTime } from './catalog.mjs';
 import { contentHash, periodEnd, stamp, usable } from './point-in-time.mjs';
 import { ideaSearch } from './ideas.mjs';
+import { createViews } from './register.mjs';
 
 export { guessKind };
 // The named series a model can ask for by asset, said once in get_series; FRED ids are named there already.
@@ -64,6 +65,8 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
   for (const [column, type] of [['units', 'TEXT'], ['content_hash', 'TEXT'], ['fetched_at', 'INTEGER']]) addColumn('series', column, type);
   for (const [column, type] of [['first_seen_at', 'INTEGER'], ['first_close', 'REAL'], ['revisions', 'INTEGER NOT NULL DEFAULT 0'], ['fetch_id', 'INTEGER']]) addColumn('series_rows', column, type);
   const seconds = () => Math.floor(now() / 1000);
+  // Every read of a series is recorded with its range (register.mjs): a window read before a spec is frozen is not a clean test of it.
+  const views = createViews({ db, now });
   const timing = (meta, interval) => ({ publication: meta.publication, observation: meta.observation, frequency: meta.frequency, interval });
   /** What a result says about the data it used: where it is from, its units, when it was read, how it is published and revised, and a hash of the rows. */
   const dataOf = ({ id, provider, meta, rows, asOf, payloadHash = null, capturedFrom = null, held = 0 }) => ({ series_id: id, source: provider, units: meta.units, as_of: asOf, rows: rows.length, content_hash: contentHash(rows), ...(payloadHash ? { payload_hash: payloadHash } : {}),
@@ -109,6 +112,7 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
 
   async function getSeries(args = {}) {
     const s = await fetchSeries(args), stored = db.prepare('SELECT rows, last_time FROM series WHERE id=?').get(s.id), { rows, data } = stamped(s);
+    views.record(s.id, rows);
     return { kind: 'price_series', series_id: s.id, series_kind: s.kind, source: s.provider, venue: s.source, symbol: s.symbol, name: s.name, interval: s.interval, observed_at:s.observed_at,source_as_of:s.source_as_of,currency:s.currency,cache:s.cache,units:{prices:s.meta.units,volume:'provider units',time:'Unix seconds'},
       rows: rows.map(({ ends_at: _ends, ...row }) => row), summary: summary(s.rows), data,
       stored: stored ? { rows: stored.rows, last_time: stored.last_time } : null, note: s.note };
@@ -193,6 +197,7 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
     const hashes = new Map(db.prepare('SELECT id, content_hash, fetched_at FROM series_fetches WHERE series_id=?').all(series_id).map(f => [f.id, f]));
     const rows = all.filter(r => (!Number.isFinite(from) || r.time >= from) && (!Number.isFinite(to) || r.time <= to)).map(r => ({ time: r.time, open: r.open, high: r.high, low: r.low, close: latest.get(r.time), volume: r.volume,
       first_close: r.first_close, available_at: r.available_at, first_seen_at: r.first_seen_at, as_of: hashes.get(r.fetch_id)?.fetched_at ?? null, revisions: r.revisions, content_hash: hashes.get(r.fetch_id)?.content_hash ?? null }));
+    views.record(series_id, rows);
     const dir = join(home, 'exports'), quote = v => `"${String(v ?? '').replace(/"/g, '""')}"`, lag = about.publication.rule === 'period_end' ? `period_end+${about.publication.lag_seconds}s` : about.publication.rule;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const body = format === 'csv' ? ['time,date,open,high,low,close,volume,series_id,source,units,as_of,available_at,first_seen_at,first_close,revisions,publication,revision,content_hash',
@@ -223,8 +228,9 @@ export function createSeriesDesk({ home, readers, jobs, fredIds = [], now = () =
       if (gap > 0) await fetchSeries({ ...live, days: Math.min(gap + 2, 90), patient: true }).then(store).catch(() => {});
       series_id = id;
     }
-    if (series_id) { const { meta, ready, data } = storedPointInTime(series_id, seconds()); return { series_id, kind: meta.kind, symbol: meta.symbol, interval: meta.interval, source: meta.provider, stored: true, rows: ready, data }; }
+    if (series_id) { const { meta, ready, data } = storedPointInTime(series_id, seconds()); views.record(series_id, ready); return { series_id, kind: meta.kind, symbol: meta.symbol, interval: meta.interval, source: meta.provider, stored: true, rows: ready, data }; }
     const s = await fetchSeries({ days: 1825, ...live }), { ready, data } = stamped(s);
+    views.record(s.id, ready);
     return { series_id: s.id, kind: s.kind, symbol: s.symbol, interval: s.interval, source: s.provider, stored: false, rows: ready, data };
   }
   // The launcher's series entries: the named catalog, then the strategy ideas a backtest can start from.
