@@ -36,7 +36,7 @@ import {createTurnBudget,budgetNotice} from '../../research/latency/turn-budget.
 import {comparisonPdf,illustrativeComparison} from '../../research/core/comparison-pdf.mjs';
 import {createPdfReportTool,renderPdfReport} from '../../research/core/pdf-report.mjs';
 import {extractPdfText} from './pdf-extract.mjs';
-import {createChatMemory} from './chat-memory.mjs';import {createResearchCards} from '../../research/core/research-cards.mjs';import {createProviderRouter,PROVIDER_NAMES,ROUTE_LABELS} from './provider-fallback.mjs';import {deskDefaults} from './desk-defaults.mjs';import {runInstant,withInstantRuns} from './instant-lookup.mjs';import {recordCrashes} from './crash-record.mjs';import {createKalshiRanking} from '../../research/sources/top-markets/top-markets.mjs';
+import {createChatMemory} from './chat-memory.mjs';import {createResearchCards} from '../../research/core/research-cards.mjs';import {createProviderRouter,PROVIDER_NAMES,ROUTE_LABELS} from './provider-fallback.mjs';import {deskDefaults} from './desk-defaults.mjs';import {runInstant,withInstantRuns,sourceTitle} from './instant-lookup.mjs';import {plainLookup,plainSummary} from './plain-lookup.mjs';import {recordCrashes} from './crash-record.mjs';import {createKalshiRanking} from '../../research/sources/top-markets/top-markets.mjs';
 import {createResearchContextFiles} from './research-context-files.mjs';
 import {resolveHip4DatasetPath,resolveHip4NamedDatasets} from './source-paths.mjs';
 import {createVenueCompare} from '../../research/core/venue-compare.mjs';
@@ -276,12 +276,19 @@ const server=createServer(async(req,res)=>{
     // A direct read from the launcher: no model call (instant-lookup.mjs). Saved to the conversation when it exists
     // and is idle; a new conversation shows the card and keeps the result as evidence only.
     if(req.url===root+'/lookup'){
-      if(typeof body.name!=='string'||(body.args!==undefined&&(!body.args||typeof body.args!=='object'||Array.isArray(body.args))))throw Error('A tool name and its arguments are required');
+      // A question (plain-lookup.mjs) names its own read; one that is not a plain lookup, or whose read fails, answers
+      // matched:false so the page asks the model instead.
+      const asked=typeof body.question==='string',plain=asked?plainLookup(body.question):null;
+      if(asked&&!plain){res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({matched:false}));return;}
+      const name=plain?plain.name:body.name,args=plain?plain.args:body.args;
+      if(typeof name!=='string'||(args!==undefined&&(!args||typeof args!=='object'||Array.isArray(args))))throw Error('A tool name and its arguments are required');
       const known=typeof body.thread_id==='string'&&chatMemory.list({activeIds:activeChats}).threads.some(thread=>thread.id===body.thread_id);
       if(known&&activeChats.has(body.thread_id))throw Error('Wait for the current research request to finish');
-      const memory=known?chatMemory.open(body.thread_id):null,before=memory?.log.length,result=await runInstant({tools:instantTools(),name:body.name,args:body.args??{},evidence:desk.evidence,threadId:known?body.thread_id:null});let journaled=false;
-      if(memory&&!activeChats.has(body.thread_id)&&memory.log.length===before){try{memory.append([{kind:'user',text:`Lookup: ${result.name.replace(/_/g,' ')}`},{kind:'tool',text:JSON.stringify({name:result.name,args:result.args,payload:result.data})},{kind:'talk',text:'Read without a model call.'}]);journaled=true}catch{/* The card is still shown, with its unsaved status. */}}
-      res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({...result,journaled}));return;
+      const memory=known?chatMemory.open(body.thread_id):null,before=memory?.log.length;let result;
+      try{result=await runInstant({tools:instantTools(),name,args:args??{},evidence:desk.evidence,threadId:known?body.thread_id:null})}catch(error){if(!plain)throw error;res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({matched:false,reason:String(error.message).slice(0,300)}));return;}
+      let journaled=false;
+      if(memory&&!activeChats.has(body.thread_id)&&memory.log.length===before){try{memory.append([{kind:'user',text:plain?body.question.trim().slice(0,500):`Lookup: ${result.name.replace(/_/g,' ')}`},{kind:'tool',text:JSON.stringify({name:result.name,args:result.args,payload:result.data})},{kind:'talk',text:'Read without a model call.'}]);journaled=true}catch{/* The card is still shown, with its unsaved status. */}}
+      res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({...result,journaled,source:typeof result.data?.source==='string'?result.data.source.slice(0,120):sourceTitle(result.name),...(plain?{matched:true,kind:plain.kind,summary:plainSummary(plain,result.data)}:{})}));return;
     }
     if(req.url===root+'/quick'){const options={unemployment:['search_polymarket',{query:'unemployment',limit:3}],btc:['get_backpack_depth',{symbol:'BTC_USDC'}],signals:['workspace_monitor_status',{}]},entry=Object.hasOwn(options,body.action)?options[body.action]:null;if(!entry)throw Error('Unknown quick lookup');const tool=tools.find(t=>t.name===entry[0]),data=await tool.handler(entry[1]);res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({name:entry[0],data}));return;}
     if(req.url===root+'/session-writeback'){const row=sessionStore.get(body.turn_id);if(!row||row.session_id!==body.thread_id)throw Error('Session turn not found');const receipt=sessionStore.writeback(row.id);res.writeHead(receipt?200:404,{'Content-Type':'application/json'}).end(JSON.stringify(receipt??{error:'Write-back has not been recorded for this turn'}));return;}

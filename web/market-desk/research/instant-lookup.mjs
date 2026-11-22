@@ -47,6 +47,9 @@ export function withInstantRuns(search, tools, limit = search.results.length) {
   return { ...search, results: [...hits.filter(hit => hit.run), ...hits.filter(hit => !hit.run)].slice(0, limit) };
 }
 
+/** The title of the source a direct read comes from, for the line under its card. */
+export const sourceTitle = name => sourceManifest(name)?.title ?? null;
+
 /**
  * Runs one direct read. Throws with a message a person can act on when the tool cannot run this way or its arguments
  * do not fit. `evidence` is the desk's evidence store; a result it cannot keep is still returned, without a handle.
