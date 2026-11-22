@@ -71,7 +71,7 @@ test('a code run\'s calls nest in its row, nothing stays loading, repeats count 
     assert.ok(after.fold.some(t => /^Reading part of an earlier result · ×4/.test(t)), `four repeated reads are one row with a count (${after.fold})`);
     assert.ok(after.top.some(t => /^4 steps/.test(t)) && after.fold.length === 4, `the plumbing (the reads and three other steps) folds into one line (${after.top})`);
     assert.deepEqual(after.top.slice(0, 2).map(t => t.split(' · ')[0]), ['Ranking the most traded prediction markets', 'Running the analysis code'], 'rows that did visible work stay in place');
-    assert.ok(/\$15\.32B/.test(after.answer) && /\$1\.69M/.test(after.answer) && /\$73760\.50/.test(after.answer), `large figures read as K/M/B while prices keep their digits (${after.answer})`);
+    assert.ok(/\$15\.32B/.test(after.answer) && /\$1\.69M/.test(after.answer) && /\$73,760\.50/.test(after.answer), `large figures read as K/M/B while prices keep their digits, grouped from 1,000 (8c1797e33) (${after.answer})`);
     assert.ok(!/get_funding/.test(after.answer) && after.cited === '0.0013' && /0\.0013% per hour/.test(after.answer), `a bold cited figure shows as the figure (${after.answer})`);
   } finally { await browser.close(); server.close(); }
 });

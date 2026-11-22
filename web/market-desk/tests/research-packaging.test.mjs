@@ -83,7 +83,9 @@ test('footprint: exactly the declared dependencies, Node 24+, and the core stays
   const { files } = graph(join(CORE, 'index.mjs'));
   const bytes = files.reduce((n, f) => n + statSync(f).size, 0);
   // Measured 2026-11-08 at about 820 KB over ~95 files. A budget, not a hope: growth past it is a decision.
-  assert.ok(bytes < 1_000_000, `library graph is ${Math.round(bytes / 1024)} KB`);
+  // Raised 2026-11-22 by owner decision: 1,033 KB over 102 files after the Thalex, Deribit, Coinalyze and BGeometrics
+  // sources, the OpenAI/xAI/Claude key providers and the larger series catalog. About 40 KB of headroom left.
+  assert.ok(bytes < 1_100_000, `library graph is ${Math.round(bytes / 1024)} KB`);
   assert.ok(files.length < 130, `library graph has ${files.length} files`);
 });
 
