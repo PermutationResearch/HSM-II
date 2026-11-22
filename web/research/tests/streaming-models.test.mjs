@@ -27,6 +27,16 @@ process.stdin.resume();process.stdin.on('end',()=>{const out=e=>console.log(JSON
  // The agent passes tools in OpenAI shape (2026-11-11: the bare {name} shape here hid that recovery never fired).
  const asked=await claudeStreamingModelCall({messages:[],tools:[{type:'function',function:{name:'search_kalshi'}}]},{command:direct,onDelta(){},onUsage(){}});
  assert.deepEqual(asked,{content:'',tool_calls:[{function:{name:'search_kalshi',arguments:{query:'KXFEDDECISION'}}}]});
+ // Stopping at that call skips the result event; usage still comes from the streamed message (2026-11-22: 30 of the
+ // desk's Claude step calls logged no tokens this way).
+ const metered=join(dir,'metered');
+ await writeFile(metered,`#!/usr/bin/env node
+process.stdin.resume();process.stdin.on('end',()=>{const out=e=>console.log(JSON.stringify({type:'stream_event',event:e}));out({type:'message_start',message:{model:'fixture-claude-model',usage:{input_tokens:5,cache_read_input_tokens:60,cache_creation_input_tokens:20,output_tokens:1}}});out({type:'content_block_start',index:0,content_block:{type:'tool_use',name:'search_kalshi',input:{}}});out({type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'{"query":"KXFED"}'}});out({type:'content_block_stop',index:0});out({type:'message_delta',delta:{stop_reason:'tool_use'},usage:{output_tokens:42}});out({type:'message_stop'});setTimeout(()=>{},5000)});
+`);await chmod(metered,0o755);
+ const seen=[],toolCall=await claudeStreamingModelCall({messages:[],tools:[{type:'function',function:{name:'search_kalshi'}}]},{command:metered,onDelta(){},onUsage:u=>seen.push(u)});
+ assert.equal(toolCall.tool_calls[0].function.name,'search_kalshi');
+ assert.equal(seen.length,1,'a direct tool call reports its usage once');
+ assert.deepEqual([seen[0].model,seen[0].input_tokens,seen[0].cached_input_tokens,seen[0].cache_write_input_tokens,seen[0].output_tokens],['fixture-claude-model',85,60,20,42]);
  // Or it puts one call at the top of its structured reply instead of inside tool_calls.
  const flat=join(dir,'flat');
  await writeFile(flat,`#!/usr/bin/env node
