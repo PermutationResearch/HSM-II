@@ -48,6 +48,8 @@ try{
   assert.equal(await paxg.locator('strong').innerText(),'curve-set','a fully borrowed market shows no fake rate');
   assert.equal(await card.getByText(/297995/).count(),0,'the curve rate is not printed as a market rate');
   assert.match(await paxg.innerText(),/\$27\.22B/,'sizes reach B');
-  const delta=page.locator('.chart-delta').first();await delta.waitFor();
+  // Funding opens as bars (2026-11-22); the latest-value headline with its change belongs to the line view.
+  const fundingChart=page.locator('.catalog-visual').filter({hasText:/funding/i}).first();await fundingChart.getByRole('button',{name:'Line',exact:true}).click();
+  const delta=fundingChart.locator('.chart-delta').first();await delta.waitFor();
   assert.equal(await delta.innerText(),'−8.8 pp','a rate changes in points, not a percent of a percent');
 }finally{await browser?.close();server.close()}

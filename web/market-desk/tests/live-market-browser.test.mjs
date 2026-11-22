@@ -42,7 +42,10 @@ try{
     assert.equal(await tradesCard.locator('.flow-row.sell').count(),4,'sell rows are marked');
     const share=await tradesCard.locator('.flow-split-bar .buy').evaluate(e=>e.style.width);assert.equal(share,'66.7%');
     const funding=page.locator('.funding-card');
-    assert.equal(await funding.locator('polyline.plot-line').count(),1,'hourly funding drawn as one annualized line');
+    // Funding opens as bars (owner, 2026-11-22): one bar per payment, annualized; Line stays one click away.
+    assert.deepEqual([await funding.locator('rect.plot-bar').count(),await funding.locator('polyline.plot-line').count()],[4,0],'hourly funding drawn as one annualized bar per payment');
+    await funding.getByRole('button',{name:'Line',exact:true}).click();
+    assert.equal(await funding.locator('polyline.plot-line').count(),1,'and as one line when the reader picks Line');
     assert.match(await funding.innerText(),/Mean 10\.95% a year over 4 payments/);
     assert.match(await funding.locator('.flow-table.funding').innerText(),/Binance\s+0\.0054%\s+8 h\s+5\.94%/);
     const oi=page.locator('.card').filter({has:page.getByRole('heading',{name:/BTC open interest$/})});
