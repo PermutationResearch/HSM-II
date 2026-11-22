@@ -58,6 +58,14 @@ This folder is the desk's side of the research chat:
   provider uses `deskProvider()`, never a hard-coded `'codex'`. Checks: `node --test tests/provider-settings.test.mjs
   tests/research-provider-settings-integration.test.mjs` and `node tests/provider-keys-browser.test.mjs`.
 
+- plans people already pay for (owner, 2026-11-22): "ready" means the Codex or Claude app reports signed in
+  (`cli-login.mjs` `createLoginWatch`), and "Connect" in the page starts the app's own sign-in through `/sign-in`
+  (`createSignIn`): Codex waits for its browser step, Claude reads the code its sign-in page shows from standard input.
+  The apps keep their own credentials; never read, copy or log them, and never start a sign-in for an app that is
+  already signed in (it would switch accounts). `stop()` cancels a waiting sign-in so the desk can exit. Tests use shell
+  stand-ins, never the real apps. Checks: `node --test tests/cli-login.test.mjs tests/provider-login-integration.test.mjs`,
+  `node tests/plan-sign-in-browser.test.mjs` and `node tests/plain-lookup-browser.test.mjs`.
+
 - the sources as an MCP server for other assistants (owner, 2026-11-18): `source-mcp-server.mjs` (stdio; standard
   output carries MCP messages only), `source-mcp.mjs` (three tools over the instant-lookup gate plus each manifest's
   declared access) and `mcp-usage-log.mjs`. Keep the surface small: a new source appears through `find_sources`, never

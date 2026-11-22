@@ -13,7 +13,7 @@ const registry = await readFile(new URL('../../research/core/json-runtime/resear
 const BOOK = { kind: 'backpack_book', source: 'Backpack public depth', symbol: 'ETH_USDC', observed_at: 1795366262, best_bid: 1720, best_ask: 1720.5, bids: [[1720, 3]], asks: [[1720.5, 2]] };
 const lookups = [], modelRequests = []; let signedIn = false;
 const providers = () => ({ default: 'codex', providers: [
-  { id: 'codex', label: 'Codex', kind: 'subscription', ready: signedIn, ...(signedIn ? {} : { why: 'Not signed in: run "codex login" in a terminal, then check again' }), sign_in: { command: 'codex login', installed: true } },
+  { id: 'codex', label: 'Codex', kind: 'subscription', ready: signedIn, ...(signedIn ? {} : { why: 'Not signed in: connect it here, or run "codex login" in a terminal' }), sign_in: { command: 'codex login', installed: true } },
   { id: 'claude', label: 'Claude', kind: 'subscription', ready: false, why: 'The claude command was not found on this computer', sign_in: { command: 'claude auth login', installed: false } },
   { id: 'anthropic', label: 'Claude API', kind: 'api', ready: false, why: 'Needs a key', key: 'none', fields: {} }] });
 const server = createServer(async (req, res) => {
@@ -43,7 +43,7 @@ try {
   assert.deepEqual(await panel.locator('code').allInnerTexts(), ['codex login'], 'only an installed plan app is offered for sign-in');
   assert.deepEqual(await examples(), ['BTC price', 'ETH order book', 'SOL funding'], 'the examples are ones that work now');
   await panel.getByRole('button', { name: 'Paste an API key' }).click();
-  const keys = page.getByRole('dialog', { name: 'API keys' });
+  const keys = page.getByRole('dialog', { name: 'Connect a model' });
   await keys.waitFor();
   assert.deepEqual(await keys.locator('.sign-in-list code').allInnerTexts(), ['codex login'], 'the key dialog shows the same sign-in');
   await page.keyboard.press('Escape');

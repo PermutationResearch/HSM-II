@@ -37,7 +37,7 @@ try {
   browser = await chromium.launch(launchOptions({ headless: true }));
   const page = await (await browser.newContext({ viewport: { width: 1100, height: 900 } })).newPage(); page.setDefaultTimeout(6000);
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  const trigger = page.locator('#provider-trigger'), dialog = page.getByRole('dialog', { name: 'API keys' });
+  const trigger = page.locator('#provider-trigger'), dialog = page.getByRole('dialog', { name: 'Connect a model' });
   await page.locator('#provider-label', { hasText: 'Add a key' }).waitFor();
   assert.equal(await page.locator('#provider-options [role=option]').count(), 0, 'providers that cannot run here are not offered');
 
@@ -75,7 +75,7 @@ try {
   assert.equal(asks[0]?.provider, 'openai', 'the question is sent to the key provider');
 
   // Removing the key takes the provider out of the picker.
-  await trigger.click(); await page.getByRole('button', { name: 'API keys…' }).click(); await dialog.waitFor();
+  await trigger.click(); await page.getByRole('button', { name: 'Connect a model…' }).click(); await dialog.waitFor();
   await dialog.getByRole('form', { name: 'OpenAI-compatible' }).getByRole('button', { name: 'Remove' }).click();
   await page.locator('#provider-label', { hasText: 'Add a key' }).waitFor();
   assert.equal(await page.locator('#provider-options [data-provider=openai]').count(), 0);
