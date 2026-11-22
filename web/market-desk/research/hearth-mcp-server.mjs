@@ -28,7 +28,7 @@ import { createMcpHttpHandler } from '../agent-mcp.mjs';
 import { deskHome } from '../desk-home.mjs';
 import { createVenueCompare, modelEnvelope } from '../../research/core/venue-compare.mjs';
 import { createProviders, API_PROVIDERS } from '../../research/models/providers.mjs';
-import { codexStreamingModelCall, claudeStreamingModelCall } from '../../research/core/streaming-models.mjs';
+import { codexStreamingModelCall, claudeStreamingModelCall } from '../../research/models/streaming-models.mjs';
 import { createModelComparisonService, sentinelFromEnv, sentinelReputationFromEnv } from './model-comparison-service.mjs';
 
 export const HEARTH_MCP_PATH = '/mcp';

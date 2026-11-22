@@ -1,6 +1,7 @@
 // Connect a plan from the page (owner, 2026-11-22: "clicking on a button … opens the thing of Claude or Codex so people
 // can connect, and then it remembers this account"). Each installed plan app has a Connect button; Claude's row takes the
 // code its sign-in page shows and keeps a refusal on screen; Codex's row updates by itself once its sign-in comes back;
+// Grok's row shows the code its device sign-in asks to confirm and also updates by itself;
 // the dialog then names the connected account. The plans sit inside the dialog's padding, not against its edge.
 // Fixture server standing in for the desk's /sign-in and provider status; real client.
 import assert from 'node:assert/strict';
@@ -11,15 +12,17 @@ import { chromium, launchOptions } from './playwright-env.mjs';
 const html = await readFile(new URL('../../research/ui/local-workspace.html', import.meta.url), 'utf8');
 const chat = await readFile(new URL('../../research/ui/chat-workspace.js', import.meta.url), 'utf8');
 const registry = await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js', import.meta.url), 'utf8');
-const LINKS = { codex: 'https://auth.example.test/oauth/authorize?client=codex', claude: 'https://claude.example.test/oauth/authorize?client=claude' };
-const plan = { codex: { ready: false, pending: null, account: null, polls: 0 }, claude: { ready: false, pending: null, account: null } };
+const LINKS = { codex: 'https://auth.example.test/oauth/authorize?client=codex', claude: 'https://claude.example.test/oauth/authorize?client=claude', 'grok-cli': 'https://accounts.example.test/oauth2/device?user_code=WXYZ-2345' };
+const NAMES = { codex: 'Codex', claude: 'Claude', 'grok-cli': 'Grok' }, COMMANDS = { codex: 'codex login', claude: 'claude auth login', 'grok-cli': 'grok login' };
+const plan = { codex: { ready: false, pending: null, account: null, polls: 0 }, claude: { ready: false, pending: null, account: null }, 'grok-cli': { ready: false, pending: null, account: null, polls: 0 } };
 const calls = [];
 const status = () => {
-  // Codex's browser step "comes back" on the second status read after it started.
+  // Codex's browser step "comes back", and Grok's code is confirmed, on the second status read after each started.
   if (plan.codex.pending && ++plan.codex.polls >= 2) Object.assign(plan.codex, { ready: true, pending: null, account: { plan: 'ChatGPT' } });
+  if (plan['grok-cli'].pending && ++plan['grok-cli'].polls >= 2) Object.assign(plan['grok-cli'], { ready: true, pending: null });
   return { default: 'codex', providers: [
-    ...['codex', 'claude'].map(id => ({ id, label: id === 'codex' ? 'Codex' : 'Claude', kind: 'subscription', ready: plan[id].ready, ...(plan[id].ready ? {} : { why: 'Not signed in' }),
-      sign_in: { command: id === 'codex' ? 'codex login' : 'claude auth login', installed: true, ...(plan[id].pending ? { pending: plan[id].pending } : {}), ...(plan[id].account ? { account: plan[id].account } : {}) } })),
+    ...['codex', 'claude', 'grok-cli'].map(id => ({ id, label: NAMES[id], kind: 'subscription', ready: plan[id].ready, ...(plan[id].ready ? {} : { why: 'Not signed in' }),
+      sign_in: { command: COMMANDS[id], installed: true, ...(plan[id].pending ? { pending: plan[id].pending } : {}), ...(plan[id].account ? { account: plan[id].account } : {}) } })),
     { id: 'anthropic', label: 'Claude API', kind: 'api', ready: false, why: 'Needs a key', key: 'none', fields: {} }] };
 };
 const server = createServer(async (req, res) => {
@@ -38,7 +41,7 @@ const server = createServer(async (req, res) => {
       Object.assign(p, { ready: true, account: { email: 'owner@example.test', plan: 'max' } });
       return json({ finished: true, ok: true, message: 'Signed in', ready: true });
     }
-    p.pending = { url: LINKS[body.provider], needs_code: body.provider === 'claude' };
+    p.pending = { url: LINKS[body.provider], needs_code: body.provider === 'claude', ...(body.provider === 'grok-cli' ? { user_code: 'WXYZ-2345' } : {}) };
     return json({ ...p.pending, ready: false });
   }
   if (req.url === '/' || req.url.startsWith('/?')) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(html); }
@@ -81,8 +84,16 @@ try {
   assert.equal(await row('codex').getByRole('link', { name: 'Open the sign-in page' }).getAttribute('href'), LINKS.codex);
   await row('codex').getByText('Connected · ChatGPT').waitFor();
 
+  // Grok's device sign-in: the row shows the code to confirm on its page, then connects by itself.
+  await row('grok-cli').getByRole('button', { name: 'Connect Grok' }).click();
+  await row('grok-cli').getByText('Open the sign-in page and confirm this code there. This updates by itself.').waitFor();
+  assert.equal(await row('grok-cli').locator('.plan-user-code').innerText(), 'WXYZ-2345');
+  assert.equal(await row('grok-cli').getByRole('link', { name: 'Open the sign-in page' }).getAttribute('href'), LINKS['grok-cli']);
+  assert.equal(await row('grok-cli').getByRole('textbox').count(), 0, 'nothing to paste for Grok');
+  await row('grok-cli').getByText('Connected', { exact: true }).waitFor();
+
   // The plans sit inside the dialog's padding.
   const gap = await page.evaluate(() => { const panel = document.querySelector('.provider-keys-panel').getBoundingClientRect(), list = document.querySelector('.provider-keys-panel .sign-in-list').getBoundingClientRect(); return Math.round(list.left - panel.left); });
   assert.ok(gap >= 12, `the plans are ${gap}px from the dialog's edge`);
-  console.log('plans: Connect opens each app\'s sign-in, Claude takes its code, Codex updates by itself, and the dialog names who is connected');
+  console.log('plans: Connect opens each app\'s sign-in, Claude takes its code, Codex and Grok update by themselves, and the dialog names who is connected');
 } finally { await browser?.close(); server.close(); }

@@ -25,7 +25,18 @@ test('each app\'s own status decides; until it answers the state is unknown', as
   assert.equal(await watch.refresh('claude'), 'signed_out');
   assert.equal(await createLoginWatch({ command: () => codexOut }).refresh('codex'), 'signed_out');
   assert.equal(await createLoginWatch({ command: () => claudeOddZero }).refresh('claude'), 'signed_out', 'Claude saying loggedIn false is believed even on exit 0');
-  assert.deepEqual(SIGN_IN, { codex: 'codex login', claude: 'claude auth login' });
+  assert.deepEqual(SIGN_IN, { codex: 'codex login', claude: 'claude auth login', 'grok-cli': 'grok login' });
+});
+
+// The Grok app has no status command: `grok models` printed "You are not authenticated." and exited 0 on a signed-out
+// home (2026-11-22). That line marks signed out; the same listing without it counts as signed in, with an API key
+// kept away from the check as the desk's calls keep it away from the app.
+test('Grok is signed out when its model list says it is not authenticated, even on exit 0', async () => {
+  const grok = app('grok', '[ "$1" = "models" ] || exit 9; [ -n "$XAI_API_KEY" ] && exit 4; [ -f "$0.in" ] || echo "You are not authenticated."; printf "\\nDefault model: grok-4.6\\n"');
+  const watch = createLoginWatch({ command: () => grok, env: { ...process.env, XAI_API_KEY: 'xai-test' } });
+  assert.equal(await watch.refresh('grok-cli'), 'signed_out');
+  writeFileSync(`${grok}.in`, '');
+  assert.equal(await watch.refresh('grok-cli'), 'signed_in');
 });
 
 test('an app that cannot be asked is unknown, never signed out, and the plan check ignores an API key', async () => {

@@ -19,7 +19,7 @@ export const KEY_PROVIDERS = Object.freeze({
 // A key provider whose only required setting is its key: saving it without one, when none is stored, is refused.
 const KEY_ONLY = new Set(['anthropic', 'gpt', 'grok']);
 /** Tried in this order when nothing was chosen: what the person already signed in to, then keys, then a local model. */
-export const PROVIDER_ORDER = Object.freeze(['codex', 'claude', 'anthropic', 'openai', 'gpt', 'grok', 'ollama']);
+export const PROVIDER_ORDER = Object.freeze(['codex', 'claude', 'grok-cli', 'anthropic', 'openai', 'gpt', 'grok', 'ollama']);
 
 const KEY = /^[\x21-\x7e]{8,400}$/;
 const cleanText = (value, max) => (typeof value === 'string' && value.trim() && value.trim().length <= max && !/[\x00-\x1f\x7f]/.test(value) ? value.trim() : null);

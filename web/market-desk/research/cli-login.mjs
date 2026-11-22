@@ -7,9 +7,13 @@
 import { execFile, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 
-const STATUS = { codex: ['login', 'status'], claude: ['auth', 'status', '--json'] };
+// The Grok app has no status command; `grok models` prints "You are not authenticated." when signed out and still exits
+// 0 (checked 2026-11-22 on a signed-out home). The signed-in wording was not seen, so only that line marks signed out.
+const STATUS = { codex: ['login', 'status'], claude: ['auth', 'status', '--json'], 'grok-cli': ['models'] };
 /** What a person runs in a terminal to sign each app in. */
-export const SIGN_IN = Object.freeze({ codex: 'codex login', claude: 'claude auth login' });
+export const SIGN_IN = Object.freeze({ codex: 'codex login', claude: 'claude auth login', 'grok-cli': 'grok login' });
+// The desk's plan calls drop the API keys so they use the plan; the checks and sign-ins must see the same.
+const planEnv = env => { const childEnv = { ...env }; delete childEnv.ANTHROPIC_API_KEY; delete childEnv.XAI_API_KEY; return childEnv; };
 
 /**
  * `command(name)` is the program to run for 'codex' or 'claude'. `state(name)` returns 'signed_in', 'signed_out' or
@@ -20,11 +24,10 @@ export function createLoginWatch({ command, env = process.env, ttlMs = 60_000, t
   function refresh(name) {
     if (!Object.hasOwn(STATUS, name)) return Promise.resolve('unknown');
     if (running.has(name)) return running.get(name);
-    // The desk's Claude calls drop ANTHROPIC_API_KEY so they use the plan, not the key; the check must see the same.
-    const childEnv = { ...env }; delete childEnv.ANTHROPIC_API_KEY;
-    const check = new Promise(resolve => execFile(command(name), STATUS[name], { env: childEnv, cwd: tmpdir(), timeout: timeoutMs }, (error, stdout) => {
+    const check = new Promise(resolve => execFile(command(name), STATUS[name], { env: planEnv(env), cwd: tmpdir(), timeout: timeoutMs }, (error, stdout) => {
       let state = !error ? 'signed_in' : typeof error.code === 'number' && !error.killed ? 'signed_out' : 'unknown', account = null;
       if (state === 'signed_in' && name === 'claude') { try { const d = JSON.parse(stdout); if (d.loggedIn === false) state = 'signed_out'; else account = { email: d.email ?? null, plan: d.subscriptionType ?? null }; } catch { /* exit code stands */ } }
+      if (state === 'signed_in' && name === 'grok-cli' && /not authenticated/i.test(stdout)) state = 'signed_out';
       if (state === 'signed_in' && name === 'codex') account = { plan: /using (.+)$/m.exec(String(stdout).trim())?.[1] ?? null };
       seen.set(name, { state, account, at: now() }); running.delete(name); resolve(state);
     }));
@@ -45,8 +48,10 @@ export function createLoginWatch({ command, env = process.env, ttlMs = 60_000, t
 // own sign-in, the same command a person would run, and the app keeps the credentials where it always does; the desk
 // never sees them. Checked that day without a terminal: `codex login` prints its sign-in link and waits on
 // localhost:1455 for the browser to come back, then exits 0; `claude auth login` prints its link, then reads the code
-// the sign-in page shows from standard input and exits 0, or 1 with "Login failed: …" for a bad code.
-const LOGIN = { codex: ['login'], claude: ['auth', 'login', '--claudeai'] };
+// the sign-in page shows from standard input and exits 0, or 1 with "Login failed: …" for a bad code. `grok login
+// --device-auth` prints a link that carries a short code (…/device?user_code=XXXX-XXXX) and waits until that code is
+// confirmed on the page; it opens no browser and no local port, so it suits a desk the browser may not share.
+const LOGIN = { codex: ['login'], claude: ['auth', 'login', '--claudeai'], 'grok-cli': ['login', '--device-auth'] };
 const LINK = /https:\/\/[^\s"'<>]+/;
 
 /**
@@ -58,13 +63,13 @@ const LINK = /https:\/\/[^\s"'<>]+/;
  */
 export function createSignIn({ command, env = process.env, linkMs = 20_000, waitMs = 600_000, codeMs = 30_000, onExit = () => {} }) {
   const live = new Map();
-  const view = name => ({ url: live.get(name).url, needs_code: name === 'claude' });
+  const userCode = url => { try { return new URL(url).searchParams.get('user_code'); } catch { return null; } };
+  const view = name => ({ url: live.get(name).url, needs_code: name === 'claude', ...(userCode(live.get(name).url) ? { user_code: userCode(live.get(name).url) } : {}) });
   const lastLine = text => String(text).trim().split('\n').filter(Boolean).at(-1)?.slice(0, 300) ?? '';
   function start(name) {
     if (!Object.hasOwn(LOGIN, name)) return Promise.reject(Error('This app has no sign-in here'));
     if (live.has(name)) return live.get(name).ready;
-    const childEnv = { ...env }; delete childEnv.ANTHROPIC_API_KEY;
-    const child = spawn(command(name), LOGIN[name], { env: childEnv, cwd: tmpdir(), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command(name), LOGIN[name], { env: planEnv(env), cwd: tmpdir(), stdio: ['pipe', 'pipe', 'pipe'] });
     const entry = { child, url: null, output: '' };
     live.set(name, entry);
     const limit = setTimeout(() => child.kill('SIGTERM'), waitMs); limit.unref?.();

@@ -1,6 +1,6 @@
 // Compare table encodings against the same recorded market rows and deterministic answers.
 import {readFileSync,writeFileSync} from 'node:fs';
-import {codexStreamingModelCall} from '../core/streaming-models.mjs';
+import {codexStreamingModelCall} from '../models/streaming-models.mjs';
 import {compactTable} from '../core/json-runtime/compact-table.mjs';
 const [input,output]=process.argv.slice(2);if(!input||!output)throw new Error('Usage: node compact-replay.mjs FIXTURES OUTPUT');
 const cases=JSON.parse(readFileSync(input,'utf8')),results=[];

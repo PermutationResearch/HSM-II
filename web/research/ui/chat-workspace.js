@@ -2153,7 +2153,7 @@ function reconcileProviders(state){if(!Array.isArray(state?.providers))return;pr
 const LOOKUP_EXAMPLES=[['BTC price','BTC price'],['ETH order book','ETH order book'],['SOL funding','SOL funding']];let modelExamples=null;
 // Plans you already pay for (owner, 2026-11-22: "clicking on a button … opens the thing of Claude or Codex so people can
 // connect, and then it remembers"). "Connect" asks the desk to start the app's own sign-in (/sign-in); the page then
-// links its sign-in page, takes the code Claude's page shows, and once the app reports signed in the row says who is
+// links its sign-in page, takes the code Claude's page shows, shows the code Grok's page asks to confirm, and once the app reports signed in the row says who is
 // connected. The app keeps the credentials where it always does. Rows render from the provider status alone, so a
 // pending sign-in survives a redraw; only a sign-in that needs no code is polled, so typing a code is never redrawn away.
 let signInPoll=null;const planNotes=new Map();
@@ -2162,7 +2162,7 @@ async function signInCall(provider,body){try{const r=await fetch(new URL('sign-i
 function planRow(p){const s=p.sign_in,row=el('div',null,'plan-row'),head=el('div',null,'plan-head'),note=el('small',null,'plan-note');row.dataset.provider=p.id;note.setAttribute('role','status');note.textContent=planNotes.get(p.id)??'';planNotes.delete(p.id);head.append(el('strong',p.label));
  if(p.ready){head.append(el('span',[s.account?.email?`Connected as ${s.account.email}`:'Connected',planLabel(p)].filter(Boolean).join(' · '),'plan-connected'));row.append(head);return row}
  if(s.pending){head.append(el('span','Waiting for the sign-in…','plan-wait'));const steps=el('div',null,'plan-steps'),link=el('a','Open the sign-in page','plan-link'),cancel=el('button','Cancel','plan-cancel');link.href=s.pending.url;link.target='_blank';link.rel='noopener noreferrer';cancel.type='button';
-  steps.append(el('small',s.pending.needs_code?'Sign in on the page that opened, then paste the code it shows here.':'Finish signing in on the page that opened. This updates by itself.'),link);
+  steps.append(el('small',s.pending.needs_code?'Sign in on the page that opened, then paste the code it shows here.':s.pending.user_code?'Open the sign-in page and confirm this code there. This updates by itself.':'Finish signing in on the page that opened. This updates by itself.'),...(s.pending.user_code?[el('code',s.pending.user_code,'plan-user-code')]:[]),link);
   if(s.pending.needs_code){const form=el('form',null,'plan-code'),input=el('input'),finish=el('button','Finish');input.name='code';input.placeholder='Paste the code from the sign-in page';input.autocomplete='off';input.spellcheck=false;input.setAttribute('aria-label',`${p.label} sign-in code`);finish.type='submit';form.append(input,finish);steps.append(form);
    form.addEventListener('submit',async e=>{e.preventDefault();finish.disabled=true;note.textContent='Checking the code…';const r=await signInCall(p.id,{action:'code',code:input.value});finish.disabled=false;note.textContent=r.error||(!r.finished?'Still signing in…':r.ok?'Connected.':r.message);if(r.finished){if(!r.ok)planNotes.set(p.id,r.message);await refreshPlans()}})}
   cancel.addEventListener('click',async()=>{cancel.disabled=true;await signInCall(p.id,{action:'cancel'});setTimeout(refreshPlans,300)});steps.append(cancel,note);row.append(head,steps);return row}

@@ -20,7 +20,7 @@ test('a saved key makes its provider ready at once, answers a question, and neve
   const model = createServer(async (req, res) => { let b = ''; for await (const c of req) b += c; seen.push({ path: req.url, authorization: req.headers.authorization, model: JSON.parse(b).model });
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify({ content: 'Nothing to report.', tool_calls: [] }) } }], usage: { prompt_tokens: 10, completion_tokens: 3 } })); });
   await new Promise(r => model.listen(0, '127.0.0.1', r));
-  const env = { ...process.env, RESEARCH_HOME: dir, MARKET_DESK_HOME: dir, MARKET_DESK_RESEARCH_STORE: join(dir, 'fixture.sqlite'), RESEARCH_WORKSPACE_PORT: '0', IRONFLOW_HIP4_RESEARCH_DATASET: '', RESEARCH_CODEX_BIN: join(dir, 'no-such-codex'), RESEARCH_CLAUDE_BIN: join(dir, 'no-such-claude') };
+  const env = { ...process.env, RESEARCH_HOME: dir, MARKET_DESK_HOME: dir, MARKET_DESK_RESEARCH_STORE: join(dir, 'fixture.sqlite'), RESEARCH_WORKSPACE_PORT: '0', IRONFLOW_HIP4_RESEARCH_DATASET: '', RESEARCH_CODEX_BIN: join(dir, 'no-such-codex'), RESEARCH_CLAUDE_BIN: join(dir, 'no-such-claude'), RESEARCH_GROK_BIN: join(dir, 'no-such-grok') };
   for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_PROFILE', 'RESEARCH_ANTHROPIC_ENABLE', 'RESEARCH_OPENAI_API_KEY', 'RESEARCH_OPENAI_BASE_URL', 'RESEARCH_OPENAI_MODEL', 'RESEARCH_OLLAMA_MODEL', 'RESEARCH_MEMORY_PROVIDER', 'RESEARCH_LOOP_PROVIDER']) delete env[name];
   const child = spawn(process.execPath, [SERVER], { cwd: new URL('..', import.meta.url), env, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
@@ -29,7 +29,7 @@ test('a saved key makes its provider ready at once, answers a question, and neve
     const status = async () => (await fetch(url + 'provider-status')).json(), of = (s, id) => s.providers.find(p => p.id === id);
 
     const before = await status();
-    assert.deepEqual(before.providers.map(p => [p.id, p.ready]), [['codex', false], ['claude', false], ['anthropic', false], ['openai', false], ['gpt', false], ['grok', false], ['ollama', false]], 'a machine with no subscription tool and no key has nothing ready');
+    assert.deepEqual(before.providers.map(p => [p.id, p.ready]), [['codex', false], ['claude', false], ['grok-cli', false], ['anthropic', false], ['openai', false], ['gpt', false], ['grok', false], ['ollama', false]], 'a machine with no subscription tool and no key has nothing ready');
     assert.deepEqual([of(before, 'grok').why, of(before, 'grok').key, of(before, 'grok').defaults], ['Needs a key', 'none', { model: 'grok-4.7' }], 'the xAI API asks only for a key and shows its default model');
     assert.match(of(before, 'codex').why, /command was not found on this computer/);
     assert.equal(of(before, 'openai').key, 'none');

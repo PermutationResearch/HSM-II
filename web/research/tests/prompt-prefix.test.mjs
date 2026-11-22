@@ -3,7 +3,7 @@
 // for its whole input. This pins the property, not the wording.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { promptFor } from '../core/streaming-models.mjs';
+import { promptFor } from '../models/streaming-models.mjs';
 
 test('a changed tool list sits after the conversation, so the message prefix survives', () => {
   const messages = [{ role: 'user', content: 'price a BTC 95000 call' }];

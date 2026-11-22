@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { researchHome } from '../../../research/core/research-home.mjs';
 import { runAgentTurn } from '../../../research/core/local-research-agent.mjs';
 import { codeVersion } from '../../../research/learning/code-version.mjs';
-import { codexStreamingModelCall, claudeStreamingModelCall } from '../../../research/core/streaming-models.mjs';
+import { codexStreamingModelCall, claudeStreamingModelCall } from '../../../research/models/streaming-models.mjs';
 import { createProviders } from '../../../research/models/providers.mjs';
 
 const argv = process.argv.slice(2), flag = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };

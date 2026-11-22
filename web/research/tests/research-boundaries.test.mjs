@@ -58,8 +58,9 @@ test('no captures, dumps or Python files ship in the package', () => {
 // Measured at extraction (2026-11-08): core 549 KB without json-runtime/, above the brief's ~300 KB target. The ceiling
 // stops growth; lower it as core shrinks, never raise it. 2026-11-18: the series store, computations and studies moved
 // to series/ (core 518 KB), so the ceiling came down from 560 to 520. 2026-11-22: the model providers moved to models/
-// (core 509 KB), so it came down to 510.
+// (core 509 KB), so it came down to 510. Later that day the Codex and Claude CLI adapters (streaming-models.mjs) moved to
+// models/ too, beside the new Grok one (core 498 KB), so it came down to 500.
 test('core stays under its footprint ceiling', () => {
   const size = files.filter(f => f.startsWith(join(PKG, 'core/')) && !f.includes('/json-runtime/') && /\.(m?js|json)$/.test(f)).reduce((a, f) => a + statSync(f).size, 0);
-  assert.ok(size < 510 * 1024, `core is ${Math.round(size / 1024)} KB`);
+  assert.ok(size < 500 * 1024, `core is ${Math.round(size / 1024)} KB`);
 });

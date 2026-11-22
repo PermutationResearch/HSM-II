@@ -9,7 +9,7 @@ import {createResearchJobs} from '../research-jobs.mjs';
 import {researchTools} from '../research-mcp.mjs';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
-import {codexStreamingModelCall} from '../../research/core/streaming-models.mjs';
+import {codexStreamingModelCall} from '../../research/models/streaming-models.mjs';
 const {createChatMemory}=await import(process.env.CHAT_MEMORY_MODULE||'../research/chat-memory.mjs');
 
 test('saved threshold experiment reopens its fold evidence in chat',async()=>{

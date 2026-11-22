@@ -195,7 +195,7 @@ test('the doctor reports the home, its stores and permissions, providers and sou
   mkdirSync(home, { mode: 0o755 });
   writeFileSync(join(home, 'x.sqlite'), '');
   const sourceCheck = async () => ({ sources: [{ source: 'kalshi', status: 'ok', ms: 120 }, { source: 'okx', status: 'failed', ms: 10, error: 'HTTP 503' }] });
-  const bad = await runDoctor({ home, env: { RESEARCH_CODEX_BIN: '/nonexistent/codex', RESEARCH_CLAUDE_BIN: '/nonexistent/claude' }, sourceCheck });
+  const bad = await runDoctor({ home, env: { RESEARCH_CODEX_BIN: '/nonexistent/codex', RESEARCH_CLAUDE_BIN: '/nonexistent/claude', RESEARCH_GROK_BIN: '/nonexistent/grok' }, sourceCheck });
   assert.equal(bad.ok, false);
   assert.match(bad.checks.find(c => c.name === 'Research home').fix, /chmod 700/);
   assert.equal(bad.checks.find(c => c.name === 'okx').status, 'warn');

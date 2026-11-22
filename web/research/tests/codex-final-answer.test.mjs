@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { codexStreamingModelCall } from '../core/streaming-models.mjs';
+import { codexStreamingModelCall } from '../models/streaming-models.mjs';
 
 const answer = JSON.stringify({ content: '', tool_calls: [{ name: 'search_kalshi', arguments_json: '{"query":"Fed cut"}' }] });
 function fakeCodex(t, commentary, finalText = answer) {

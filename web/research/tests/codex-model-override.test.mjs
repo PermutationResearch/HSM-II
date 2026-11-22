@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { codexStreamingModelCall } from '../core/streaming-models.mjs';
+import { codexStreamingModelCall } from '../models/streaming-models.mjs';
 
 test('passes the requested model to the Codex thread', async t => {
  const dir=mkdtempSync(join(tmpdir(),'codex-model-')); t.after(()=>rmSync(dir,{recursive:true,force:true})); const bin=join(dir,'codex');

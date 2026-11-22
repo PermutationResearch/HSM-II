@@ -6,7 +6,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgentTurn } from '../core/local-research-agent.mjs';
-import { codexStreamingModelCall, claudeStreamingModelCall } from '../core/streaming-models.mjs';
+import { codexStreamingModelCall, claudeStreamingModelCall } from '../models/streaming-models.mjs';
 import { loadToolsDefinition } from '../core/tool-map.mjs';
 
 const tool = name => ({ name, description: `${name}.`, inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: () => ({ kind: 'x', ok: true }) });

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, chmod, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeStreamingModelCall, codexStreamingModelCall } from '../core/streaming-models.mjs';
+import { claudeStreamingModelCall, codexStreamingModelCall } from '../models/streaming-models.mjs';
 import { runAgentTurn } from '../core/local-research-agent.mjs';
 import { createNumericReferences } from '../core/grounded-numbers.mjs';
 import { checkClaims, PARTIAL_ANSWER } from '../core/claim-check.mjs';

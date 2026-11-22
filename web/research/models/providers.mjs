@@ -17,7 +17,7 @@
 // and pair results with calls in order, so every API sees results tied to the calls that asked for them.
 
 export const PROVIDER_INFO = Object.freeze({
-  codex: { label: 'Codex', kind: 'subscription' }, codex2: { label: 'Codex (second account)', kind: 'subscription' }, claude: { label: 'Claude', kind: 'subscription' },
+  codex: { label: 'Codex', kind: 'subscription' }, codex2: { label: 'Codex (second account)', kind: 'subscription' }, claude: { label: 'Claude', kind: 'subscription' }, 'grok-cli': { label: 'Grok', kind: 'subscription' },
   anthropic: { label: 'Claude API', kind: 'api' }, openai: { label: 'OpenAI-compatible', kind: 'api' },
   gpt: { label: 'OpenAI API', kind: 'api', base: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY', modelEnv: 'RESEARCH_GPT_MODEL', model: 'gpt-6.2-sol' },
   grok: { label: 'xAI API (Grok)', kind: 'api', base: 'https://api.x.ai/v1', keyEnv: 'XAI_API_KEY', modelEnv: 'RESEARCH_GROK_MODEL', model: 'grok-4.7' },

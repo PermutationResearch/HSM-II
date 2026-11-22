@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,chmod,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codexStreamingModelCall,claudeStreamingModelCall} from '../core/streaming-models.mjs';
+import {codexStreamingModelCall,claudeStreamingModelCall} from '../models/streaming-models.mjs';
 const dir=await mkdtemp(join(tmpdir(),'research-stream-test-'));
 try {
  const bin=join(dir,'provider');
