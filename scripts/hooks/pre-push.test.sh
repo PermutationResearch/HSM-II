@@ -93,4 +93,23 @@ bare=$(g -C "$repo" config --get core.bare)
 g -C "$repo" worktree remove --force "$WORK/wt"
 [ "$bare" = false ] || fail "a pushed branch's test suite rewrote the repository config: core.bare=$bare"
 
+# A pushed branch whose checks need a nested package's installed dependencies
+# (as web/research/core/json-runtime's tests do) gets this checkout's, like the
+# console and services. On 2026-11-22 a research branch pushed from another
+# worktree failed: "The research package dependencies are not installed".
+g -C "$repo" checkout -q -b nested main
+mkdir -p "$repo/web/app/core/runtime"
+printf '{}\n' > "$repo/web/app/core/runtime/package.json"
+awk '{ print } /^cd "\$root" \|\| exit 1$/ { print "[ -e web/app/core/runtime/node_modules/installed ] || { echo \"nested: dependencies not installed\" >&2; exit 1; }" }' \
+  "$repo/scripts/check-before-push.sh" > "$WORK/check.nested"
+grep -q 'nested: dependencies not installed' "$WORK/check.nested" || fail 'the nested guard was not added to the branch check'
+cp "$WORK/check.nested" "$repo/scripts/check-before-push.sh"
+g -C "$repo" add -A && g -C "$repo" commit -q -m nested
+mkdir -p "$repo/web/app/core/runtime/node_modules"
+: > "$repo/web/app/core/runtime/node_modules/installed"
+g -C "$repo" checkout -q clean
+g -C "$repo" push -q origin nested 2> "$WORK/nested.err" \
+  || fail "a nested package's installed dependencies were not lent to the pushed branch: $(cat "$WORK/nested.err")"
+ls "$WORK/tmp" | grep -q '^hsm-push-check' && fail "the push check left its temporary worktree: $(ls "$WORK/tmp")"
+
 printf '%s\n' 'pre-push pushed-ref regression passed'
