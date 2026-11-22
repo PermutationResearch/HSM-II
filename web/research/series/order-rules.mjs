@@ -2,7 +2,7 @@
 // freeze, owner adopts. The database refuses anything else, whoever writes it; series/check-order.mjs replays the rows
 // for what was written before these rules or around them.
 //
-//   hypotheses   status moves only frozen -> graded -> adopted; the frozen fields never change; no row is deleted; a
+//   hypotheses   status moves only frozen -> graded (by a grade other than pending) -> adopted; the frozen fields never change; no row is deleted; a
 //                row is inserted only for a spec preregistered at or before its freeze.
 //   grades       one append-only row per grade: its first counted bar is never before the freeze's data_end. A grade
 //                other than pending moves a frozen hypothesis to graded.
@@ -38,8 +38,9 @@ export function orderRules(db) {
     ${refuse('hypotheses_frozen', 'hypotheses', `NEW.id IS NOT OLD.id OR NEW.statement IS NOT OLD.statement OR NEW.spec IS NOT OLD.spec
       OR NEW.frozen_at IS NOT OLD.frozen_at OR NEW.data_end IS NOT OLD.data_end OR NEW.in_sample IS NOT OLD.in_sample`,
       'a frozen hypothesis cannot change; a changed rule is a new spec, preregistered and frozen again')}
-    ${refuse('hypotheses_forward', 'hypotheses', `NEW.status IS NOT OLD.status AND NOT ((OLD.status = 'frozen' AND NEW.status = 'graded')
-      OR (OLD.status = 'graded' AND NEW.status = 'adopted'))`, 'a hypothesis moves only frozen, graded, adopted')}
+    ${refuse('hypotheses_forward', 'hypotheses', `NEW.status IS NOT OLD.status AND NOT ((OLD.status = 'frozen' AND NEW.status = 'graded'
+      AND EXISTS (SELECT 1 FROM grades WHERE hypothesis_id = NEW.id AND status IS NOT 'pending'))
+      OR (OLD.status = 'graded' AND NEW.status = 'adopted'))`, 'a hypothesis moves only frozen, graded (by a grade), adopted')}
     ${refuse('hypotheses_adopted_by_adoption', 'hypotheses', `(NEW.status IS NOT OLD.status OR NEW.adopted_at IS NOT OLD.adopted_at)
       AND (NEW.status = 'adopted' OR NEW.adopted_at IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM adoptions WHERE hypothesis_id = NEW.id AND at = NEW.adopted_at)`,

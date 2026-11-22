@@ -79,9 +79,16 @@ test('a threshold changed after results come in is refused: a changed rule is a 
   for (const [column, value] of [['data_end', row().data_end + DAY], ['frozen_at', 1], ['in_sample', '{}'], ['statement', 'another claim']]) refused(db, `UPDATE hypotheses SET ${column}=? WHERE id=?`, [value, frozen.id], /cannot change/);
 });
 
+test('only a grade other than pending makes a hypothesis graded', async t => {
+  const { db, row } = await graded(t);
+  db.prepare('INSERT INTO preregistrations (spec_sha256, spec, registered_at) VALUES (?, ?, ?)').run('b'.repeat(64), row().spec, row().frozen_at);
+  db.prepare('INSERT INTO hypotheses (id, statement, spec, frozen_at, data_end, in_sample) VALUES (?, ?, ?, ?, ?, ?)').run('b'.repeat(64), row().statement, row().spec, row().frozen_at, row().data_end, row().in_sample);
+  refused(db, "UPDATE hypotheses SET status='graded' WHERE id=?", ['b'.repeat(64)], /graded \(by a grade\)/);
+});
+
 test('status only moves forward, and no row of the order is deleted or rewritten', async t => {
   const { db, frozen, state } = await graded(t);
-  refused(db, "UPDATE hypotheses SET status='frozen' WHERE id=?", [frozen.id], /moves only frozen, graded, adopted/);
+  refused(db, "UPDATE hypotheses SET status='frozen' WHERE id=?", [frozen.id], /moves only frozen, graded \(by a grade\), adopted/);
   adoptSpec(db, frozen.id, SIGNED, () => state.clock);
   refused(db, 'UPDATE hypotheses SET adopted_at=NULL WHERE id=?', [frozen.id], /never changed or taken back/);
   refused(db, 'UPDATE hypotheses SET adopted_at=? WHERE id=?', [state.clock + 7, frozen.id], /never changed or taken back/);
