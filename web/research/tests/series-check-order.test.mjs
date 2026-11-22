@@ -156,6 +156,16 @@ test('a dropped or changed trigger fails the rules', async t => {
   assert.ok(rules.some(r => /trigger adoptions_fixed is missing/.test(r)) && rules.some(r => /trigger grades_kept differs/.test(r)), rules.join('; '));
 });
 
+test('a home that code from before the order last opened fails the rules in one line saying they were never installed', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE hypotheses (id TEXT PRIMARY KEY, statement TEXT, spec TEXT, frozen_at INTEGER, data_end INTEGER, in_sample TEXT)');
+  const r = checkOrder(db);
+  db.close();
+  assert.equal(r.rules.length, 1, r.rules.join('\n'));
+  assert.match(r.rules[0], /^the order's rules were never installed here: none of its \d+ triggers and no grades or adoptions table/);
+  assert.deepEqual(r.hypotheses, []);
+});
+
 test('a hypothesis frozen before the register is listed as legacy, not failed', async t => {
   const h = await home(t, { adopt: false });
   h.drop('hypotheses_preregistered');

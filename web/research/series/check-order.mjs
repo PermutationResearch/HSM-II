@@ -86,9 +86,15 @@ export function checkOrder(db, { allowedSigners = null, identity = 'owner' } = {
   const has = name => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
   const rules = [];
   const actual = new Map(db.prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger'").all().map(t => [t.name, t.sql]));
-  for (const [name, sql] of expectedTriggers()) {
-    if (!actual.has(name)) rules.push(`trigger ${name} is missing: rows written since it went may break the order`);
-    else if (actual.get(name) !== sql) rules.push(`trigger ${name} differs from the current code's`);
+  const expected = expectedTriggers();
+  if (![...expected.keys()].some(name => actual.has(name)) && !has('grades') && !has('adoptions')) {
+    // A home last opened by code from before the order: nothing was dropped, nothing was ever there.
+    rules.push(`the order's rules were never installed here: none of its ${expected.size} triggers and no grades or adoptions table; code from before them last opened this home, and nothing in it stops a writer`);
+  } else {
+    for (const [name, sql] of expected) {
+      if (!actual.has(name)) rules.push(`trigger ${name} is missing: rows written without it may break the order`);
+      else if (actual.get(name) !== sql) rules.push(`trigger ${name} differs from the current code's`);
+    }
   }
   const prereg = has('preregistrations') ? db.prepare('SELECT * FROM preregistrations WHERE spec_sha256=?') : null;
   const grades = has('grades') ? db.prepare('SELECT * FROM grades WHERE hypothesis_id=? ORDER BY id') : null;
