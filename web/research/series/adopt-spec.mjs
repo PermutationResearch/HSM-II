@@ -52,7 +52,7 @@ if (isMain) {
     if (!db.prepare('PRAGMA table_info(hypotheses)').all().some(c => c.name === 'adopted_at')) throw new Error('This research home has no frozen candidate specs yet');
     withRules(db);
     if (!id) { const all = candidateSpecs(db); console.log(all.length ? all.map(h => `${h.adopted_at ? 'adopted ' : 'frozen  '} ${h.id}  ${h.spec.candidate_id}  ${h.statement}`).join('\n') : 'No frozen candidate specs.'); }
-    else if (!args.includes('--adopt')) { const h = candidateSpecs(db).find(x => x.id === id); if (!h) throw new Error(`No frozen candidate spec ${id}`); console.log(JSON.stringify(h, null, 1)); console.log(`\nStill a candidate. To adopt it, sign its hash (${id}, no newline) with ssh-keygen -Y sign -n ${ADOPT_NAMESPACE}, then: node web/research/series/adopt-spec.mjs ${id} --adopt --signature <file.sig>`); }
+    else if (!args.includes('--adopt')) { const h = candidateSpecs(db).find(x => x.id === id); if (!h) throw new Error(`No frozen candidate spec ${id}`); console.log(JSON.stringify(h, null, 1)); console.log(`\nStill a candidate. To adopt it, sign its hash with your signing key (a touch on the key), then store the signature:\n  printf %s ${id} | ssh-keygen -Y sign -n ${ADOPT_NAMESPACE} -f <your key> > adopt.sig\n  node web/research/series/adopt-spec.mjs ${id} --adopt --signature adopt.sig`); }
     else { const sig = args.indexOf('--signature'); if (sig < 0 || !args[sig + 1]) throw new Error('--adopt needs --signature <file>: the SSH signature over the spec hash'); const h = adoptSpec(db, id, readFileSync(args[sig + 1], 'utf8')); console.log(`Adopted ${h.id} (${h.spec.candidate_id}) at ${h.adopted_at}: ${h.statement}`); }
   } catch (error) { console.error(error.message); process.exitCode = 1; } finally { db.close(); }
 }

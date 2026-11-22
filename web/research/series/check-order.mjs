@@ -4,20 +4,27 @@
 // against the owner's pinned public key. The authoritative copy is the one the owner installs where agents cannot
 // write; this one is the reviewed source. It prints its own hash so the two can be compared.
 //
-//   node web/research/series/check-order.mjs <series.sqlite> [--allowed-signers <file>] [--identity owner]
+//   node web/research/series/check-order.mjs <series.sqlite> [--allowed-signers <file>] [--identity owner] [--require-pinned]
+//
+// With no --allowed-signers it uses the pinned key at /usr/local/share/hsm-research-order/allowed_signers when there
+// is one. --require-pinned (what the installed `check-order` wrapper passes) also checks that nothing this run trusts
+// can be changed by the user running it, which is every agent working as the owner: the checker and every module
+// beside it, the allowed_signers file, node and ssh-keygen, with each folder above them, must be root-owned and not
+// writable by group or others. Anything else is NOT PINNED, exit 4 if nothing failed.
 //
 // PASS        a hypothesis whose rows keep the order
 // FAIL        a row that breaks it, named; exit 1
 // LEGACY      frozen before the register, or graded before grades were recorded: listed, not failed
 // UNVERIFIED  an adoption whose signature was not checked (no --allowed-signers); exit 3 if nothing failed
+// NOT PINNED  with --require-pinned, a file this run trusts that the user can change; exit 4 if nothing failed
 //
 // An adoption with no signature fails even if it predates the rules: the rows cannot tell it from one written
 // around them.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson } from '../core/evidence-snapshot.mjs';
@@ -26,6 +33,10 @@ import { createSeriesResearch } from './series-research.mjs';
 import { ADOPT_NAMESPACE } from './adopt-spec.mjs';
 
 const DAY = 86400;
+/** Where the owner installs the checker and the pinned key (series/../scripts/install-order-checker.sh). */
+export const PINNED_DIR = '/usr/local/share/hsm-research-order';
+// By absolute path: a PATH lookup would let anything earlier on PATH answer for it.
+const SSH_KEYGEN = '/usr/bin/ssh-keygen';
 const fileHash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
 // The fields a frozen spec shares with its preregistration: a change to any of them is a new experiment.
@@ -47,9 +58,27 @@ function verified(signature, hash, allowedSigners, identity) {
   const dir = mkdtempSync(join(tmpdir(), 'check-order-'));
   try {
     writeFileSync(join(dir, 'sig'), signature);
-    const run = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', allowedSigners, '-I', identity, '-n', ADOPT_NAMESPACE, '-s', join(dir, 'sig')], { input: hash, encoding: 'utf8' });
+    const run = spawnSync(SSH_KEYGEN, ['-Y', 'verify', '-f', allowedSigners, '-I', identity, '-n', ADOPT_NAMESPACE, '-s', join(dir, 'sig')], { input: hash, encoding: 'utf8' });
     return run.status === 0;
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** Why `path` is not pinned: [] when it, every folder above it and (with `tree`) everything under it is root-owned
+ * and not writable by group or others, so a process running as an ordinary user cannot change what it holds. */
+export function unpinned(path, { tree = false } = {}) {
+  let real;
+  try { real = realpathSync(path); } catch { return [`${path} does not exist`]; }
+  const problems = [];
+  const judge = p => {
+    const s = lstatSync(p);
+    if (s.uid !== 0) problems.push(`${p} is owned by uid ${s.uid}, not root`);
+    else if (s.mode & 0o022) problems.push(`${p} is writable by group or others`);
+    return s;
+  };
+  for (let p = dirname(real); ; p = dirname(p)) { judge(p); if (p === dirname(p)) break; }
+  const walk = p => { const s = judge(p); if (tree && s.isDirectory()) for (const name of readdirSync(p)) walk(join(p, name)); };
+  walk(real);
+  return problems;
 }
 
 /** Every finding for one database: { rules: [...], hypotheses: [{ id, verdict, reasons }] }. */
@@ -118,16 +147,28 @@ const isMain = (() => { try { return realpathSync(process.argv[1] ?? '') === rea
 if (isMain) {
   const args = process.argv.slice(2), flag = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
   const file = args.find((a, i) => !a.startsWith('--') && !['--allowed-signers', '--identity'].includes(args[i - 1]));
-  if (!file) { console.error('usage: check-order.mjs <series.sqlite> [--allowed-signers <file>] [--identity owner]'); process.exit(2); }
-  const allowedSigners = flag('--allowed-signers'), identity = flag('--identity') ?? 'owner';
-  console.log(`check-order.mjs sha256 ${fileHash(fileURLToPath(import.meta.url))}`);
+  if (!file) { console.error('usage: check-order.mjs <series.sqlite> [--allowed-signers <file>] [--identity owner] [--require-pinned]'); process.exit(2); }
+  const pinnedKey = join(PINNED_DIR, 'allowed_signers');
+  const allowedSigners = flag('--allowed-signers') ?? (existsSync(pinnedKey) ? pinnedKey : null), identity = flag('--identity') ?? 'owner';
+  const self = fileURLToPath(import.meta.url);
+  console.log(`check-order.mjs sha256 ${fileHash(self)}`);
   console.log(`database ${file} sha256 ${fileHash(file)}`);
   console.log(allowedSigners ? `allowed_signers ${allowedSigners} sha256 ${fileHash(allowedSigners)}` : 'allowed_signers none: adoption signatures are UNVERIFIED');
+  let notPinned = false;
+  if (args.includes('--require-pinned')) {
+    // The checker's whole package (web/research), since it imports modules from across it.
+    const trusted = [['checker', dirname(dirname(self)), true], ['allowed_signers', allowedSigners, false], ['node', process.execPath, false], ['ssh-keygen', SSH_KEYGEN, false]];
+    for (const [what, path, tree] of trusted) {
+      const problems = path ? unpinned(path, { tree }) : ['none given and none installed'];
+      notPinned ||= problems.length > 0;
+      console.log(problems.length ? `NOT PINNED  ${what} ${path ?? ''}\n${problems.slice(0, 5).map(p => `      ${p}`).join('\n')}${problems.length > 5 ? `\n      and ${problems.length - 5} more` : ''}` : `PINNED      ${what} ${realpathSync(path)}`);
+    }
+  }
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const { rules, hypotheses } = checkOrder(db, { allowedSigners, identity });
     console.log(rules.length ? `FAIL  rules\n${rules.map(r => `      ${r}`).join('\n')}` : 'PASS  rules: every trigger of the order is installed as the current code writes it');
     for (const h of hypotheses) console.log(`${h.verdict.padEnd(10)}${h.id}${h.reasons.length ? `\n${h.reasons.map(r => `      ${r}`).join('\n')}` : ''}`);
-    process.exitCode = rules.length || hypotheses.some(h => h.verdict === 'FAIL') ? 1 : hypotheses.some(h => h.verdict === 'UNVERIFIED') ? 3 : 0;
+    process.exitCode = rules.length || hypotheses.some(h => h.verdict === 'FAIL') ? 1 : notPinned ? 4 : hypotheses.some(h => h.verdict === 'UNVERIFIED') ? 3 : 0;
   } finally { db.close(); }
 }

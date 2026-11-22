@@ -4,13 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { transform } from '../series/finder.mjs';
 import { adoptSpec } from '../series/adopt-spec.mjs';
-import { checkOrder } from '../series/check-order.mjs';
+import { checkOrder, unpinned } from '../series/check-order.mjs';
 import { stamp } from '../series/point-in-time.mjs';
 import { specHash } from '../series/register.mjs';
 import { createSeriesResearch } from '../series/series-research.mjs';
@@ -208,3 +208,83 @@ test('an adopted hit-rate hypothesis fails', async t => {
   failsWith(h.check().hypotheses.find(x => x.id === plain.id), /a hit-rate hypothesis was adopted/);
 });
 
+
+// Step 3 (2026-11-22): the pinned key and the installed checker. The owner installs them root-owned with
+// scripts/install-order-checker.sh; these tests run without root, so they see the "not pinned" side of every check
+// and the root side only on files the system already owns.
+const CLI = new URL('../series/check-order.mjs', import.meta.url).pathname;
+const INSTALL = new URL('../scripts/install-order-checker.sh', import.meta.url).pathname;
+const REPO = execFileSync('git', ['-C', new URL('.', import.meta.url).pathname, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+
+test('a file is pinned only when root owns it and every folder above it, unwritable by group or others', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'allowed_signers'), 'x\n');
+  assert.ok(unpinned(join(dir, 'allowed_signers')).some(p => /allowed_signers is owned by uid \d+, not root/.test(p)));
+  assert.deepEqual(unpinned(join(dir, 'missing')), [`${join(dir, 'missing')} does not exist`]);
+  if (existsSync('/usr/bin/ssh-keygen') && process.getuid() !== 0) assert.deepEqual(unpinned('/usr/bin/ssh-keygen'), []);
+});
+
+test('with --require-pinned a checker the user can change is NOT PINNED, exit 4, and a failure still exits 1', async t => {
+  const h = await home(t), file = join(h.dir, 'series.sqlite');
+  const run = () => spawnSync(process.execPath, [CLI, file, '--allowed-signers', h.allowed, '--require-pinned'], { encoding: 'utf8' });
+  const good = run();
+  assert.equal(good.status, 4, good.stdout + good.stderr);
+  assert.match(good.stdout, /NOT PINNED  checker .*\n {6}.* not root/);
+  assert.match(good.stdout, /NOT PINNED  allowed_signers /);
+  assert.match(good.stdout, new RegExp(`PASS {6}${h.frozen.id}`));
+  h.drop('grades_after_freeze');
+  assert.equal(run().status, 1);
+});
+
+test('a fake ssh-keygen earlier on PATH cannot vouch for a signature', async t => {
+  const h = await home(t, { adopt: false }), other = key(h.dir, 'other'), bin = join(h.dir, 'bin');
+  adoptSpec(h.db, h.frozen.id, sign(h.dir, other, h.frozen.id), () => h.state.clock);
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'ssh-keygen'), '#!/bin/sh\nexit 0\n');
+  chmodSync(join(bin, 'ssh-keygen'), 0o755);
+  const run = spawnSync(process.execPath, [CLI, join(h.dir, 'series.sqlite'), '--allowed-signers', h.allowed], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout, /does not verify for owner/);
+});
+
+/** A hardware-key public line (sk-ssh-ed25519): the type, a 32-byte point and the application, as OpenSSH writes it. */
+function skKey(fill) {
+  const str = b => { const n = Buffer.alloc(4); n.writeUInt32BE(b.length); return Buffer.concat([n, b]); };
+  const blob = Buffer.concat([str(Buffer.from('sk-ssh-ed25519@openssh.com')), str(Buffer.alloc(32, fill)), str(Buffer.from('ssh:'))]);
+  return { type: 'sk-ssh-ed25519@openssh.com', b64: blob.toString('base64'), line: `sk-ssh-ed25519@openssh.com ${blob.toString('base64')} fixture` };
+}
+/** The commit to install: the working tree's tracked files as a commit (git stash create stores nothing), else HEAD. */
+const commit = () => execFileSync('git', ['-C', REPO, 'stash', 'create'], { encoding: 'utf8' }).trim() || execFileSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const install = (...args) => spawnSync('bash', [INSTALL, ...args], { encoding: 'utf8' });
+
+test('the install refuses a signing key kept in a file, and the default place without root', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'install-')), fileKey = key(dir, 'owner');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const refused = install('HEAD', `${fileKey.file}.pub`, '--prefix', join(dir, 'p'), '--node', process.execPath);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /is a ssh-ed25519 key, kept in a file: any program running as you could sign with it/);
+  assert.equal(existsSync(join(dir, 'p', 'allowed_signers')), false);
+  writeFileSync(join(dir, 'sk.pub'), `${skKey(7).line}\n`);
+  if (process.getuid() !== 0) assert.match(install('HEAD', join(dir, 'sk.pub')).stderr, /run it with sudo/);
+});
+
+test('an install copies the reviewed commit and pins the key; without root its files are NOT PINNED, and nothing is overwritten', async t => {
+  const h = await home(t, { adopt: false }), prefix = join(h.dir, 'prefix'), sha = commit(), sk = skKey(7);
+  writeFileSync(join(h.dir, 'sk.pub'), `${sk.line}\n`);
+  const first = install(sha, join(h.dir, 'sk.pub'), '--prefix', prefix, '--node', process.execPath);
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /not root: these files are yours/);
+  assert.equal(readFileSync(join(prefix, 'allowed_signers'), 'utf8'), `owner namespaces="hsm-research-adopt" ${sk.type} ${sk.b64}\n`);
+  assert.equal(readlinkSync(join(prefix, 'current')), `releases/${sha}`);
+  assert.equal(readFileSync(join(prefix, 'releases', sha, 'web/research/series/check-order.mjs'), 'utf8'), execFileSync('git', ['-C', REPO, 'show', `${sha}:web/research/series/check-order.mjs`], { encoding: 'utf8' }));
+  const checked = spawnSync(join(prefix, 'check-order'), [join(h.dir, 'series.sqlite')], { encoding: 'utf8' });
+  assert.equal(checked.status, 4, checked.stdout + checked.stderr);
+  assert.match(checked.stdout, new RegExp(`allowed_signers ${join(realpathSync(prefix), 'allowed_signers')} sha256`));
+  assert.match(checked.stdout, /NOT PINNED  checker .*releases/);
+  assert.match(checked.stdout, new RegExp(`PASS {6}${h.frozen.id}`));
+  assert.match(install(sha, join(h.dir, 'sk.pub'), '--prefix', prefix, '--node', process.execPath).stderr, /is already installed; remove it by hand/);
+  writeFileSync(join(h.dir, 'other.pub'), `${skKey(9).line}\n`);
+  assert.match(install(sha, join(h.dir, 'other.pub'), '--prefix', prefix, '--node', process.execPath).stderr, /pins another key/);
+  assert.equal(readFileSync(join(prefix, 'allowed_signers'), 'utf8'), `owner namespaces="hsm-research-adopt" ${sk.type} ${sk.b64}\n`);
+});
