@@ -76,3 +76,12 @@ test('a time series the model asks for gets the same bars, and the pair never sh
   const prices = evidenceVisual({ evidence_id: 'ev_t', tool: 'quotes', payload: { rows: rows.map(r => ({ time: r.time, price_usd: r.long_usd + 1 })) }, kind: 'time_series' });
   assert.equal(prices.style, undefined, 'a price asked for as a time series stays a line');
 });
+
+// Owner, 2026-11-22: funding is paid per interval and swings around zero, so it is drawn as bars by default, rate or
+// not; the reader can still switch to a line or an area.
+test('funding draws as bars by default, whether shaped or asked for, and a plain rate stays a line', () => {
+  const t0 = 1795300000, rows = [0, 1, 2].map(i => ({ time: t0 + i * 28800, funding_rate: [0.0001, -0.00004, 0.00007][i], interest_rate: [4.1, 4.2, 4.15][i] }));
+  assert.deepEqual([shapeOf(rows, { measure: 'funding_rate' }).visual.style, shapeOf(rows, { measure: 'interest_rate' }).visual.style], ['bars', undefined]);
+  const asked = evidenceVisual({ evidence_id: 'ev_f', tool: 'get_funding', payload: { rows }, kind: 'time_series', measure: 'funding_rate' });
+  assert.equal(asked.style, 'bars');
+});

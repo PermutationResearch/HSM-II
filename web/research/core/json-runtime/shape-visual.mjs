@@ -25,6 +25,8 @@ const MAX_ROWS = 1000, MAX_COLUMNS = 12, MAX_COMPARED = 60, MIN_DISTRIBUTION = 2
 const FLOW = /liquidat|volume|notional|inflow|outflow|net_?flow|(^|_)(long|short|buy|sell)_(usd|notional|qty|size|count)$|(^|_)(count|trades)$/i;
 const LEVEL = /price|close|open_interest|balance|tvl|supply|cap|rate|pct|yield|ratio/i;
 const flowLike = key => FLOW.test(key) && !LEVEL.test(key);
+// Funding is paid per interval and swings around zero, so it reads as bars too (owner, 2026-11-22), rate or not.
+const barLike = key => flowLike(key) || /funding/i.test(key);
 const pairOf = measures => { for (const c of measures) { const m = /^(long|buy)_(.+)$/.exec(c.key), other = m && measures.find(d => d.key === `${m[1] === 'long' ? 'short' : 'sell'}_${m[2]}`); if (other && flowLike(c.key)) return [c.key, other.key]; } return null; };
 
 /** Unix seconds from a number (seconds or milliseconds) or an ISO date string; NaN otherwise. */
@@ -123,7 +125,7 @@ export function shapeOf(rows, { measure, columns } = {}) {
   const pair = time && (measure == null || measure === '__pair') && pairOf(measures), paired = pair && pairedTimeSeries(rows, pair[0], pair[1]);
   if (paired) return { shape: 'paired', ...describe, measure: '__pair', visual: { ...paired, style: 'bars', rows: paired.rows.slice(-MAX_ROWS) } };
   if (order && rows.some(r=>!Number.isFinite(pick.get(r)))) return table();
-  if (order) return { shape: 'series', ...describe, measure: pick.key, visual: { kind: 'time_series', ...(time && flowLike(pick.key) ? { style: 'bars' } : {}), rows: sorted.slice(-MAX_ROWS).map(r => ({ label: time ? stamp(at(r)) : `${order.key} ${order.get(r)}`, ...(time ? { at: at(r) } : {}), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
+  if (order) return { shape: 'series', ...describe, measure: pick.key, visual: { kind: 'time_series', ...(time && barLike(pick.key) ? { style: 'bars' } : {}), rows: sorted.slice(-MAX_ROWS).map(r => ({ label: time ? stamp(at(r)) : `${order.key} ${order.get(r)}`, ...(time ? { at: at(r) } : {}), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
   const x = measures.find(c => c.key === 'x'), y = measures.find(c => c.key === 'y');
   if (x && y && (measure == null || measure === 'x/y')) { const points = rows.slice(0, MAX_ROWS).map((r, i) => ({ label: name(r, i).slice(0, 140), x: x.get(r), y: y.get(r) })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y)); return { shape: 'relationship', ...describe, measure: 'x/y', visual: { kind: 'scatter', ...scatterAxes(x, y, points, rows), rows: points } }; }
   if (labels.length && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: rows.map((r, i) => ({ label: name(r, i).slice(0, 140), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
@@ -220,7 +222,7 @@ export function evidenceVisual({ evidence_id, tool, payload, path, measure, colu
   const drawn = replayPair || (kind ? requestedVisual(found.rows, kind, measure, columns) : s.visual);
   // A time series the model asked for gets bars by the same rule as one chosen by shape: every drawn column an amount per interval.
   const keys = drawn.series_names ? drawn.series_names.map(n => n.replaceAll(' ', '_')) : columns?.length ? columns : [measure || s.measure];
-  if (drawn.kind === 'time_series' && !drawn.style && !replayPair && keys.length && keys.every(k => k && flowLike(k))) drawn.style = 'bars';
+  if (drawn.kind === 'time_series' && !drawn.style && !replayPair && keys.length && keys.every(k => k && barLike(k))) drawn.style = 'bars';
   return {
     ...drawn,
     title: String(title || `${tool} · ${s.measure && !['candles', 'x/y', '__pair'].includes(s.measure) ? s.measure : found.path}`).slice(0, 120),
