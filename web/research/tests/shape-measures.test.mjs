@@ -2,7 +2,7 @@
 // the default measure is the telling one (a price, value or volume), not the first column.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shapeOf } from '../core/json-runtime/shape-visual.mjs';
+import { shapeOf, evidenceVisual } from '../core/json-runtime/shape-visual.mjs';
 
 const markets = ['AAPL', 'NVDA', 'TSLA'].map((symbol, i) => ({ symbol, is_stock: 1, holders: [120, 340, 90][i], price_usd: [227.1, 186.4, 402.3][i] }));
 
@@ -50,4 +50,29 @@ test('distinct token snapshots compare symbols instead of charting creation date
 test('a single token history may use created_at as its time axis', () => {
   const rows=[{symbol:'AAA',created_at:'2026-11-10T00:00:00Z',price_usd:1},{symbol:'AAA',created_at:'2026-11-11T00:00:00Z',price_usd:2}];
   assert.equal(shapeOf(rows).shape,'series');
+});
+
+// Owner, 2026-11-22: liquidations drawn as a line read like a price. Amounts per interval are bars; levels stay lines.
+test('liquidations per bar draw as paired long/short bars, volume as bars, and a price as a line', () => {
+  const t0 = 1795300000, liq = [0, 1, 2].map(i => ({ time: t0 + i * 3600, long_usd: [5, 0, 9][i], short_usd: [2, 7, 1][i] }));
+  const paired = shapeOf(liq);
+  assert.equal(paired.shape, 'paired');
+  assert.deepEqual([paired.visual.kind, paired.visual.style, paired.visual.series_names], ['time_series', 'bars', ['long usd', 'short usd']]);
+  assert.deepEqual(paired.visual.rows.map(r => [r.value, r.after]), [[5, 2], [0, 7], [9, 1]]);
+  const one = shapeOf(liq, { measure: 'short_usd' });
+  assert.deepEqual([one.shape, one.visual.style], ['series', 'bars'], 'one side alone is still bars');
+  const volume = shapeOf([0, 1, 2].map(i => ({ time: t0 + i * 86400, volume: [3, 8, 4][i] })));
+  assert.equal(volume.visual.style, 'bars');
+  const price = shapeOf([0, 1, 2].map(i => ({ time: t0 + i * 86400, price_usd: [3, 8, 4][i], open_interest_usd: [1, 2, 3][i] })));
+  assert.deepEqual([price.shape, price.visual.style], ['series', undefined], 'a price is a level, drawn as a line');
+});
+
+test('a time series the model asks for gets the same bars, and the pair never shows "__pair" as its unit', () => {
+  const t0 = 1795300000, rows = [0, 1, 2].map(i => ({ time: t0 + i * 3600, long_usd: [5, 0, 9][i], short_usd: [2, 7, 1][i] }));
+  const asked = evidenceVisual({ evidence_id: 'ev_t', tool: 'liquidation_history', payload: { rows }, kind: 'time_series', columns: ['long_usd', 'short_usd'] });
+  assert.deepEqual([asked.kind, asked.style, asked.series_names], ['time_series', 'bars', ['long usd', 'short usd']]);
+  const shaped = evidenceVisual({ evidence_id: 'ev_t', tool: 'liquidation_history', payload: { rows } });
+  assert.deepEqual([shaped.style, shaped.unit], ['bars', '']);
+  const prices = evidenceVisual({ evidence_id: 'ev_t', tool: 'quotes', payload: { rows: rows.map(r => ({ time: r.time, price_usd: r.long_usd + 1 })) }, kind: 'time_series' });
+  assert.equal(prices.style, undefined, 'a price asked for as a time series stays a line');
 });

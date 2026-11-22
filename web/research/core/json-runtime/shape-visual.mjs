@@ -19,6 +19,13 @@ const ID = /(^|_)(id|rank|chain_id|address|ticker|token_id|market_id|cusip)$/i;
 // the column with the most distinct values.
 const FLAG = /^(is|has|can|was)_/i, PRIMARY = /(^|_)(price|close|last|value|mark|usd|volume|market_cap|mcap|tvl|change|return|rate|pct|apr|apy)(_|$)/i;
 const MAX_ROWS = 1000, MAX_COLUMNS = 12, MAX_COMPARED = 60, MIN_DISTRIBUTION = 20, BINS = 12;
+// Bars for amounts per interval (owner, 2026-11-22: liquidations drawn as a line read like a price). A sum per bar such as
+// liquidations, volume or flow is drawn as bars; a level (a price, open interest, a balance) stays a line. A long/short
+// or buy/sell pair over time is drawn as paired bars on one chart.
+const FLOW = /liquidat|volume|notional|inflow|outflow|net_?flow|(^|_)(long|short|buy|sell)_(usd|notional|qty|size|count)$|(^|_)(count|trades)$/i;
+const LEVEL = /price|close|open_interest|balance|tvl|supply|cap|rate|pct|yield|ratio/i;
+const flowLike = key => FLOW.test(key) && !LEVEL.test(key);
+const pairOf = measures => { for (const c of measures) { const m = /^(long|buy)_(.+)$/.exec(c.key), other = m && measures.find(d => d.key === `${m[1] === 'long' ? 'short' : 'sell'}_${m[2]}`); if (other && flowLike(c.key)) return [c.key, other.key]; } return null; };
 
 /** Unix seconds from a number (seconds or milliseconds) or an ISO date string; NaN otherwise. */
 export function seconds(v) {
@@ -113,8 +120,10 @@ export function shapeOf(rows, { measure, columns } = {}) {
   if (time && ohlc.every(Boolean) && (measure == null || measure === 'candles') && rows.some(r=>ohlc.some(c=>!Number.isFinite(c.get(r))))) return table();
   if (time && ohlc.every(Boolean) && (measure == null || measure === 'candles'))
     return { shape: 'candles', ...describe, measure: 'candles', visual: { kind: 'candlestick', rows: sorted.slice(-MAX_ROWS).map(r => ({ label: stamp(at(r)), at: at(r), open: ohlc[0].get(r), high: ohlc[1].get(r), low: ohlc[2].get(r), close: ohlc[3].get(r) })).filter(r => [r.open, r.high, r.low, r.close].every(Number.isFinite)) } };
+  const pair = time && (measure == null || measure === '__pair') && pairOf(measures), paired = pair && pairedTimeSeries(rows, pair[0], pair[1]);
+  if (paired) return { shape: 'paired', ...describe, measure: '__pair', visual: { ...paired, style: 'bars', rows: paired.rows.slice(-MAX_ROWS) } };
   if (order && rows.some(r=>!Number.isFinite(pick.get(r)))) return table();
-  if (order) return { shape: 'series', ...describe, measure: pick.key, visual: { kind: 'time_series', rows: sorted.slice(-MAX_ROWS).map(r => ({ label: time ? stamp(at(r)) : `${order.key} ${order.get(r)}`, ...(time ? { at: at(r) } : {}), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
+  if (order) return { shape: 'series', ...describe, measure: pick.key, visual: { kind: 'time_series', ...(time && flowLike(pick.key) ? { style: 'bars' } : {}), rows: sorted.slice(-MAX_ROWS).map(r => ({ label: time ? stamp(at(r)) : `${order.key} ${order.get(r)}`, ...(time ? { at: at(r) } : {}), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
   const x = measures.find(c => c.key === 'x'), y = measures.find(c => c.key === 'y');
   if (x && y && (measure == null || measure === 'x/y')) { const points = rows.slice(0, MAX_ROWS).map((r, i) => ({ label: name(r, i).slice(0, 140), x: x.get(r), y: y.get(r) })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y)); return { shape: 'relationship', ...describe, measure: 'x/y', visual: { kind: 'scatter', ...scatterAxes(x, y, points, rows), rows: points } }; }
   if (labels.length && rows.length <= MAX_COMPARED) return { shape: 'comparison', ...describe, measure: pick.key, visual: { kind: 'bar', rows: rows.map((r, i) => ({ label: name(r, i).slice(0, 140), value: pick.get(r) })).filter(r => Number.isFinite(r.value)) } };
@@ -208,14 +217,18 @@ export function evidenceVisual({ evidence_id, tool, payload, path, measure, colu
   if (measure && measure !== '__table' && s.measure !== measure && !(s.shape === 'table' && s.measures.includes(measure)) && !['candles', 'x/y'].includes(measure)) throw new Error(`${measure} is not a numeric column at ${found.path}; columns: ${s.measures.join(', ') || 'none'}`);
   const observed = seconds(payload?.observed_at ?? payload?.as_of ?? payload?.evaluated_at);
   const gaps = shapeGaps(payload, found);
+  const drawn = replayPair || (kind ? requestedVisual(found.rows, kind, measure, columns) : s.visual);
+  // A time series the model asked for gets bars by the same rule as one chosen by shape: every drawn column an amount per interval.
+  const keys = drawn.series_names ? drawn.series_names.map(n => n.replaceAll(' ', '_')) : columns?.length ? columns : [measure || s.measure];
+  if (drawn.kind === 'time_series' && !drawn.style && !replayPair && keys.length && keys.every(k => k && flowLike(k))) drawn.style = 'bars';
   return {
-    ...(replayPair || (kind ? requestedVisual(found.rows, kind, measure, columns) : s.visual)),
-    title: String(title || `${tool} · ${s.measure && !['candles', 'x/y'].includes(s.measure) ? s.measure : found.path}`).slice(0, 120),
+    ...drawn,
+    title: String(title || `${tool} · ${s.measure && !['candles', 'x/y', '__pair'].includes(s.measure) ? s.measure : found.path}`).slice(0, 120),
     source: `${payload?.source || tool} · ${found.rows.length} rows at ${found.path} · evidence ${evidence_id}`.slice(0, 500),
     ...(summary ? { summary: String(summary).slice(0, 600) } : {}),
     ...(Array.isArray(suggestions) && suggestions.length ? { suggestions: suggestions.slice(0, 3) } : {}),
     ...(Number.isFinite(observed) ? { observed_at: `${stamp(observed)} UTC` } : {}),
-    unit: (kind === 'histogram' || (!kind && s.visual.kind === 'histogram')) ? 'observations' : s.measure && !['candles', 'x/y'].includes(s.measure) ? displayUnit(s.measure.slice(0, 40)) : '',
+    unit: (kind === 'histogram' || (!kind && s.visual.kind === 'histogram')) ? 'observations' : s.measure && !['candles', 'x/y', '__pair'].includes(s.measure) ? displayUnit(s.measure.slice(0, 40)) : '',
     ...(gaps.length ? { assumptions: gaps.join(' · ').slice(0, 500) } : {}),
     shape: s.shape, measures: s.measures, evidence_id, path: found.path,
   };
