@@ -42,6 +42,7 @@ import { createDexscreener } from '../sources/dexscreener/dexscreener.mjs';
 import { createDefillamaProtocols } from '../sources/defillama-protocols/defillama-protocols.mjs';
 import { createNasdaqCalendar } from '../sources/nasdaq-calendar/nasdaq-calendar.mjs';
 import { createThelma } from '../sources/thelma/thelma.mjs';
+import { createCoinalyze } from '../sources/coinalyze/coinalyze.mjs';
 import { createBundesbank } from '../sources/bundesbank/bundesbank.mjs';
 import { createStoxx } from '../sources/stoxx/stoxx.mjs';
 import { createBitview } from '../sources/bitview/bitview.mjs';
@@ -64,7 +65,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
   const r = { fetchImpl, now };
   const coinbase = createCoinbase(r), binance = createBinance(r), ecb = createFrankfurter(r), fred = createFred(r), hyperliquid = createHyperliquidCandles(r);
   const hlPerps = createHyperliquidPerps(r), backpack = createBackpackPerps(r), okx = createOkxLiquidations(r), kalshi = createKalshi(r), marketData = createMarketData(), aave = createAave(r), morpho = createMorpho(r), gamma = createPolymarketGamma(r);
-  const rhChain = createRobinhoodChain(r), desk = createDeskMcp({ fetchImpl }), solana = createSolanaToken(r), dex = createDexscreener(r), llama = createDefillamaProtocols(r), nasdaq = createNasdaqCalendar(r), thelma = createThelma(r), bundesbank = createBundesbank(r), stoxx = createStoxx(r), bitview = createBitview(r);
+  const rhChain = createRobinhoodChain(r), desk = createDeskMcp({ fetchImpl }), solana = createSolanaToken(r), dex = createDexscreener(r), llama = createDefillamaProtocols(r), nasdaq = createNasdaqCalendar(r), thelma = createThelma(r), coinalyze = createCoinalyze(r), bundesbank = createBundesbank(r), stoxx = createStoxx(r), bitview = createBitview(r);
 
   const jobs = createJobRunner({ home, now });
   const evidence = createEvidenceStore({ home, now });
@@ -72,7 +73,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
   const bgeometrics = createBgeometrics(r);   // one instance: it keeps each file for an hour (10 requests an hour, keyless)
   const series = createSeriesDesk({ home, jobs, now, hedgeRead, fredIds: Object.keys(FRED_NAMES),
     readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a),
-      bundesbank: a => bundesbank.series(a), stoxx: a => stoxx.series(a), bitview: (names, days) => bitview.daily(names, days), thalex: a => createThalex(r).skewHistory(a), funding: a => createCexFunding(r).funding(a), deribit: a => deribit.dailyCloses(a), deribit_skew: a => deribit.optionSkew(a), bybit: a => createCexFunding(r).openInterest(a), bgeometrics: a => bgeometrics.daily(a), tftc: a => createTftcEtfFlows(r).flows(a), coinmetrics: a => marketData.coinMetrics(a) } });
+      bundesbank: a => bundesbank.series(a), stoxx: a => stoxx.series(a), bitview: (names, days) => bitview.daily(names, days), thalex: a => createThalex(r).skewHistory(a), funding: a => createCexFunding(r).funding(a), deribit: a => deribit.dailyCloses(a), deribit_skew: a => deribit.optionSkew(a), bybit: a => createCexFunding(r).openInterest(a), bgeometrics: a => bgeometrics.daily(a), tftc: a => createTftcEtfFlows(r).flows(a), coinmetrics: a => marketData.coinMetrics(a), coinalyze: a => coinalyze.liquidations(a) } });
   const research = createSeriesResearch({ load: a => series.load(a), db: series.db, now });
 
   let own = [];

@@ -74,9 +74,12 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   so keep the card under 48 numbers with the figures an answer quotes at the top level, and never put curves in it. Options skew history is the `BTC_SKEW_*` series,
   read through `sources/thalex` `skewHistory` (the published file the host's `thalex_volatility_history` also reads, and after it,
   days rebuilt from Thalex's hourly option marks, marked `rebuilt`);
-  funding, basis, open interest and ETF balances are `BTC_FUNDING_*`, `BTC_BASIS_3M`, `BTC_OI_*` and `BTC_ETF_BALANCE`.
-  Still without history here (measured 2026-11-19): liquidations (OKX returns today's orders only; Bitfinex has raw
-  events for one venue), miner balance, IBIT options, skew below 15 delta or before 2025-11, and spot silver.
+  funding, basis, open interest and ETF balances are `BTC_FUNDING_*`, `BTC_BASIS_3M`, `BTC_OI_*` and `BTC_ETF_BALANCE`;
+  daily liquidations on the Binance, Bybit and OKX perpetuals are `BTC_LIQ_LONG` and `BTC_LIQ_SHORT` (2026-11-21,
+  `sources/coinalyze`, a free key in `secrets/coinalyze-api-key` under the research home, 40 calls a minute).
+  Still without history here (measured 2026-11-19, liquidations 2026-11-21): Hyperliquid liquidations (Coinalyze lists
+  its markets but returns no liquidation bars; Hyperliquid's API is per wallet), miner balance, IBIT options, skew below
+  15 delta or before 2025-11, and spot silver.
   `sources/bgeometrics` allows a keyless client 10 requests an hour, so it keeps each file for an hour: share one instance.
   A series that costs about a request a day to rebuild (the `BTC_SKEW_DERIBIT_*` family, from Deribit option trades)
   sets `stored_history` on its entry: a live read is held to a few weeks, `backfill_series` reads the years (`patient`),

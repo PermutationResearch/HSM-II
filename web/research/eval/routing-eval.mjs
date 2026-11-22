@@ -13,7 +13,10 @@ const c = (id, question, groups, tools, controls = {}) => ({ id, question, group
 export const ROUTING_CASES = Object.freeze([
   c('funding-venues', 'What is BTC funding right now on Hyperliquid versus Binance and Bybit?', ['perps'], ['get_funding']),
   c('oi-eth', 'How much open interest is there on ETH perps?', ['perps'], ['get_open_interest']),
-  c('liquidations', 'Were there big long liquidations on BTC in the last hour?', ['perps'], ['get_liquidations']),
+  c('liquidations', 'Were there big long liquidations on BTC in the last hour?', ['perps'], ['get_liquidations', 'liquidation_history']),
+  // Coinalyze liquidations (2026-11-21): liquidations per bar across venues, and their history.
+  c('venue-liquidations', 'How much in ETH longs got liquidated on Binance and Bybit over the past day?', ['perps'], ['liquidation_history']),
+  c('liq-history', 'Chart daily BTC liquidations across all exchanges over the past year', ['perps', 'series'], ['liquidation_history', 'get_series']),
   c('aggressor-flow', 'Are buyers or sellers hitting the SOL perp book right now?', ['perps'], ['get_trades']),
   // Order flow over bars (2026-11-08): the flow group must take these without pulling the perps tape question above.
   c('flow-pressure', 'Is there real buying pressure on SOL on 5-minute bars? Show me delta, CVD and the value area.', ['flow'], ['flow_state']),

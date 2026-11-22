@@ -224,6 +224,15 @@ const bybitOi = (symbol, category, name, units) => ({ kind: 'rate', source: 'byb
   publication: SAME_DAY('assumed', 'Bybit stamps each daily reading at 00:00 UTC; counted from the end of that UTC day, which is late by up to a day.'),
   read: async (r, a) => ({ ...(await r.bybit({ category, days: a.days })), symbol, name, note: `Bybit's open interest in its ${category === 'linear' ? 'USDT-margined BTCUSDT' : 'coin-margined BTCUSD'} perpetual, one reading a day. One venue, not the market.` }) });
 
+/** Liquidations per UTC day from Coinalyze (2026-11-21): longs or shorts liquidated on the Binance, Bybit and OKX BTC perpetuals, in USD. Coinalyze has no Hyperliquid liquidations. */
+const LIQ_VENUES = 'binance,bybit,okx';
+const btcLiquidations = (symbol, side, name) => ({ kind: 'rate', source: 'coinalyze', symbol, name, units: 'USD per day', observation: 'point', revision: UNKNOWN_REVISION,
+  publication: { rule: 'period_end', lag_seconds: HOUR, basis: 'assumed', url: 'https://api.coinalyze.net/v1/doc/', statement: 'Coinalyze states no publication delay for its daily bars; a day counts from one hour after its UTC day ends.' },
+  read: async (r, a) => { const got = await r.coinalyze({ coin: 'BTC', venue: LIQ_VENUES, interval: 'daily', hours: Math.max(a.days, 1) * 24 }), today = Math.floor(got.observed_at / 86400) * 86400;
+    if (got.covered === false) throw new Error(got.note);
+    return { kind: 'price_series', source: 'Coinalyze', venue: 'coinalyze', symbol, name, interval: '1d', unit: 'USD', rows: (got.rows ?? []).filter(x => x.time < today && Number.isFinite(x[side])).map(x => ({ time: x.time, close: x[side] })),
+      note: `${side === 'long_usd' ? 'Longs' : 'Shorts'} liquidated per UTC day on the BTC perpetuals of ${got.venue}, summed, in USD, from Coinalyze (at most two markets a venue, USDT-margined first); the day still running is left out. Not the whole market; Hyperliquid is not included (Coinalyze publishes no liquidations for it). Data: Coinalyze (coinalyze.net).` }; } });
+
 const NO_SPOT = metal => `No free source of daily spot ${metal} history was found (2026-11-18: Yahoo has no spot symbol, LBMA and Stooq refuse automated reads). ${metal === 'gold' ? 'GOLD_FUT' : 'SILVER_FUT'} is the COMEX front-month future, which is not spot.${metal === 'gold' ? ' GOLD_PAXG is a gold-backed token that trades every day and tracks spot with a small basis.' : ''}`;
 const MONTHLY = (observed, url) => ({ rule: 'period_end', lag_seconds: 31 * 86400, basis: 'assumed', url, statement: `Release dates vary by month and are not recorded here (${observed}); a value counts from 31 days after its month ends.` });
 
@@ -283,6 +292,7 @@ export const CATALOG = Object.freeze({
     read: (r, a) => r.binance({ symbol: 'PAXG', interval: a.interval, days: a.days }) },
   BTC_BASIS_3M: { kind: 'rate', source: 'deribit', symbol: 'BTC_BASIS_3M', name: 'Bitcoin futures 3-month annualized basis (Deribit)', units: 'percent per year', observation: 'point', revision: FINAL_ASSUMED, derived: 'quarterly futures over the perpetual, annualized and read at 90 days',
     publication: SAME_DAY('measured', 'Deribit\'s daily bar closes at 08:00 UTC (read on 19 Nov 2026); a value is dated on the UTC day of that close and counted from the end of that day.'), read: basis3m },
+  BTC_LIQ_LONG: btcLiquidations('BTC_LIQ_LONG', 'long_usd', 'Bitcoin longs liquidated per day, Binance + Bybit + OKX perpetuals'), BTC_LIQ_SHORT: btcLiquidations('BTC_LIQ_SHORT', 'short_usd', 'Bitcoin shorts liquidated per day, Binance + Bybit + OKX perpetuals'),
   BTC_FUNDING_BINANCE: perpFunding('BTC_FUNDING_BINANCE', 'binance', 'Binance BTCUSDT'), BTC_FUNDING_BYBIT: perpFunding('BTC_FUNDING_BYBIT', 'bybit', 'Bybit BTCUSDT'),
   BTC_EXCHANGE_INFLOW: coinmetrics('BTC_EXCHANGE_INFLOW', 'FlowInExNtv', 'Bitcoin sent to exchanges', 'BTC per day'),
   BTC_EXCHANGE_OUTFLOW: coinmetrics('BTC_EXCHANGE_OUTFLOW', 'FlowOutExNtv', 'Bitcoin withdrawn from exchanges', 'BTC per day'),
@@ -344,6 +354,7 @@ const WORDS = { DE10Y: 'German Bund 10y government bond yield', DE2Y: 'German Sc
   BTC_MVRV_MEDIAN: 'bitcoin on-chain MVRV median realized price', BTC_MVRV_Z: 'bitcoin on-chain MVRV Z-score zscore valuation',
   BTC_BASIS_3M: 'bitcoin futures basis 3 month annualized premium contango term structure carry', BTC_ETF_BALANCE: 'bitcoin spot ETF balances holdings total BTC held IBIT', BTC_OI_FUTURES: 'bitcoin futures open interest OI aggregate all exchanges',
   BTC_OI_BYBIT_LINEAR: 'bitcoin perp open interest OI cash-margined stablecoin USDT Bybit', BTC_OI_BYBIT_INVERSE: 'bitcoin perp open interest OI crypto-margined coin-margined inverse Bybit', GOLD_PAXG: 'gold spot proxy XAU PAXG token price daily',
+  BTC_LIQ_LONG: 'bitcoin long liquidations liquidated longs daily history Binance Bybit OKX', BTC_LIQ_SHORT: 'bitcoin short liquidations liquidated shorts squeeze daily history Binance Bybit OKX',
   BTC_FUNDING_BINANCE: 'bitcoin perp perpetual funding rate history Binance carry', BTC_FUNDING_BYBIT: 'bitcoin perp perpetual funding rate history Bybit carry',
   ...Object.fromEntries(['BTC_SKEW_15D_1M', 'BTC_SKEW_25D_1M', 'BTC_SKEW_35D_1M', 'BTC_SKEW_25D_3M'].map(k => [k, 'bitcoin options skew risk reversal call put implied volatility delta history'])),
   ...Object.fromEntries([5, 10, 15, 20, 25, 35].map(delta => [`BTC_SKEW_DERIBIT_${delta}D_1M`, `bitcoin options skew ${delta} delta call put C/P risk reversal implied volatility long history since 2019`])) };
