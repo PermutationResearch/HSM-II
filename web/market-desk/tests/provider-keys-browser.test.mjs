@@ -15,7 +15,7 @@ const state = { openai: { key: 'none', fields: { base_url: '', model: '' } }, an
 const status = () => { const ready = id => id === 'openai' && state.openai.key === 'stored'; return { default: ready('openai') ? 'openai' : 'codex', providers: [
   { id: 'codex', label: 'Codex', kind: 'subscription', ready: false, why: 'The codex command was not found on this computer' },
   { id: 'claude', label: 'Claude', kind: 'subscription', ready: false, why: 'The claude command was not found on this computer' },
-  { id: 'anthropic', label: 'Claude API', kind: 'api', ready: false, why: 'The Claude API provider needs @anthropic-ai/sdk installed', key: state.anthropic.key, fields: {} },
+  { id: 'anthropic', label: 'Claude API', kind: 'api', ready: false, why: 'Needs a key', key: state.anthropic.key, fields: {} },
   { id: 'openai', label: 'OpenAI-compatible', kind: 'api', ready: ready('openai'), ...(ready('openai') ? {} : { why: 'Set the server address and model' }), key: state.openai.key, fields: state.openai.fields }] }; };
 const saves = [], asks = [];
 const server = createServer(async (req, res) => {
@@ -48,7 +48,7 @@ try {
   const openai = dialog.getByRole('form', { name: 'OpenAI-compatible' }), key = openai.locator('[name=key]');
   assert.equal(await key.getAttribute('type'), 'password', 'the key is typed into a password field');
   assert.match(await openai.locator('small').first().innerText(), /Set the server address and model\. No key saved\./);
-  assert.match(await dialog.getByRole('form', { name: 'Claude API' }).locator('small').first().innerText(), /@anthropic-ai\/sdk/, 'what is missing is said in the form');
+  assert.match(await dialog.getByRole('form', { name: 'Claude API' }).locator('small').first().innerText(), /Needs a key/, 'what is missing is said in the form');
 
   // A refused save keeps the form open and says why.
   await key.fill(TEST_KEY); await key.press('Enter');

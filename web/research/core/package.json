@@ -2,7 +2,7 @@
   "name": "research-core",
   "version": "0.1.0",
   "private": true,
-  "description": "The research desk harness: agent loop, tool map, playbooks, research tools, studies, watches, evidence handles and the run store, with all state in one home. It reads the data sources in ../sources and has no runtime dependencies of its own; the visual catalog in json-runtime/ needs @json-render/core and zod, and the Claude API SDK is optional.",
+  "description": "The research desk harness: agent loop, tool map, playbooks, research tools, studies, watches, evidence handles and the run store, with all state in one home. It reads the data sources in ../sources and has no runtime dependencies of its own; the visual catalog in json-runtime/ needs @json-render/core and zod.",
   "type": "module",
   "exports": {
     ".": "./index.mjs"
@@ -21,13 +21,5 @@
   "dependencies": {
     "@json-render/core": "0.22.0",
     "zod": "4.3.6"
-  },
-  "peerDependenciesMeta": {
-    "@anthropic-ai/sdk": {
-      "optional": true
-    }
-  },
-  "peerDependencies": {
-    "@anthropic-ai/sdk": "*"
   }
 }

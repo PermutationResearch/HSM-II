@@ -66,18 +66,17 @@ function graph(entry) {
   return { files: [...seen], bare: [...bare] };
 }
 
-test('the library entry imports only package files, Node built-ins and its two declared packages (the Claude API SDK is optional, loaded on demand)', () => {
+test('the library entry imports only package files, Node built-ins and its two declared packages (the Claude API is called with fetch, no SDK)', () => {
   const { files, bare } = graph(join(CORE, 'index.mjs'));
   assert.deepEqual(files.filter(f => !f.startsWith(PKG)), [], 'nothing outside web/research/');
-  assert.deepEqual(bare.sort(), ['@anthropic-ai/sdk', '@json-render/core', 'zod']);
-  assert.match(readFileSync(join(PKG, 'models/providers.mjs'), 'utf8'), /loadAnthropic = \(\) => import\('@anthropic-ai\/sdk'\)/, 'the SDK is a dynamic, optional import');
+  assert.deepEqual(bare.sort(), ['@json-render/core', 'zod']);
 });
 
 test('footprint: exactly the declared dependencies, Node 24+, and the core stays within its byte budget', () => {
   const pkg = JSON.parse(readFileSync(join(CORE, 'package.json'), 'utf8'));
   const { bare } = graph(join(CORE, 'index.mjs'));
-  assert.deepEqual(Object.keys(pkg.dependencies).sort(), bare.filter(b => b !== '@anthropic-ai/sdk').sort(), 'every runtime import is declared, and nothing more');
-  assert.ok(pkg.peerDependenciesMeta['@anthropic-ai/sdk'].optional);
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), bare.sort(), 'every runtime import is declared, and nothing more');
+  assert.equal(pkg.peerDependencies, undefined, 'no optional package either');
   assert.equal(pkg.engines.node, '>=24');
   assert.equal(pkg.exports['.'], './index.mjs');
   const { files } = graph(join(CORE, 'index.mjs'));
@@ -113,23 +112,19 @@ test('providers: tool results pair with the calls that asked for them, for both 
   assert.throws(() => fromAnthropic({ stop_reason: 'refusal', stop_details: { category: 'cyber' }, content: [] }), /declined this request \(cyber\)/);
 });
 
-test('providers: the Claude API call uses the SDK with refusal fallbacks; OpenAI-compatible and Ollama speak their wire formats; missing setup says what to do', async () => {
-  const sent = [], built = [];
-  class FakeAnthropic { constructor(options) { built.push(options); this.beta = { messages: { create: async body => { sent.push(body); return { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 't1', name: 'get_series', input: { asset: 'BTC' } }], usage: { input_tokens: 10, cache_read_input_tokens: 700, cache_creation_input_tokens: 90, output_tokens: 5 } }; } } }; } }
-  const p = createProviders({ env: { ANTHROPIC_API_KEY: 'k' }, loadAnthropic: async () => ({ default: FakeAnthropic }) });
+test('providers: the Claude API call sends refusal fallbacks and reports cache use; OpenAI-compatible and Ollama speak their wire formats; missing setup says what to do', async () => {
+  const sent = [];
+  const claudeFetch = async (url, init) => { sent.push({ url, headers: init.headers, body: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ model: 'claude-opus-5-5', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 't1', name: 'get_series', input: { asset: 'BTC' } }], usage: { input_tokens: 10, cache_read_input_tokens: 700, cache_creation_input_tokens: 90, output_tokens: 5 } }) }; };
+  const p = createProviders({ env: { ANTHROPIC_API_KEY: 'k' }, fetchImpl: claudeFetch });
   const usage = [], reply = await p.calls.anthropic({ messages: [{ role: 'user', content: 'Q' }], tools: [] }, { onUsage: u => usage.push(u) });
   // The cost log sees the whole request with its cache split (the API's input_tokens is only the uncached part).
   assert.deepEqual(usage, [{ provider: 'anthropic', model: 'claude-opus-5-5', input_tokens: 800, cached_input_tokens: 700, cache_write_input_tokens: 90, output_tokens: 5 }]);
   assert.deepEqual(reply.tool_calls, [{ function: { name: 'get_series', arguments: { asset: 'BTC' } } }]);
-  assert.deepEqual([sent[0].model, sent[0].fallbacks, sent[0].betas, sent[0].output_config.effort], ['claude-opus-5-5', 'default', ['server-side-fallback-2026-07-01'], 'medium']);
+  assert.deepEqual([sent[0].body.model, sent[0].body.fallbacks, sent[0].headers['anthropic-beta'], sent[0].body.output_config.effort], ['claude-opus-5-5', 'default', 'server-side-fallback-2026-07-01', 'medium']);
   assert.deepEqual(await p.configured('anthropic'), { ok: true });
-  // A key the host supplies (a person's own, read from the secret store) reaches the client; the SDK itself only reads
-  // the process environment. With no key in the settings the client is built bare, so a token or profile still resolves.
-  assert.deepEqual(built, [{ apiKey: 'k' }]);
-  await createProviders({ env: { ANTHROPIC_AUTH_TOKEN: 't' }, loadAnthropic: async () => ({ default: FakeAnthropic }) }).calls.anthropic({ messages: [{ role: 'user', content: 'Q' }], tools: [] });
-  assert.deepEqual(built.at(-1), {});
-  const missing = createProviders({ env: {}, loadAnthropic: async () => { throw Object.assign(new Error('nope'), { code: 'ERR_MODULE_NOT_FOUND' }); } });
-  assert.match((await missing.configured('anthropic')).why, /npm install @anthropic-ai\/sdk/);
+  await createProviders({ env: { ANTHROPIC_API_KEY: 'k', RESEARCH_ANTHROPIC_FALLBACKS: '0' }, fetchImpl: claudeFetch }).calls.anthropic({ messages: [{ role: 'user', content: 'Q' }], tools: [] });
+  assert.deepEqual([sent[1].body.fallbacks, sent[1].headers['anthropic-beta']], [undefined, undefined], 'RESEARCH_ANTHROPIC_FALLBACKS=0 turns the fallback off');
+  assert.deepEqual(await createProviders({ env: {} }).configured('anthropic'), { ok: false, why: 'Needs a key (ANTHROPIC_API_KEY)' });
   const calls = [];
   const fetchImpl = async (url, init) => { calls.push([url, JSON.parse(init.body), init.headers]); return { ok: true, status: 200, json: async () => url.includes('/api/chat') ? { message: { content: '', tool_calls: [{ function: { name: 'x', arguments: { a: 1 } } }] }, prompt_eval_count: 3, eval_count: 2 } : { choices: [{ message: { content: 'Hi', tool_calls: [{ id: 'c', function: { name: 'y', arguments: '{"b":2}' } }] } }] } }; };
   const q = createProviders({ env: { RESEARCH_OPENAI_BASE_URL: 'http://llm.local/v1/', RESEARCH_OPENAI_MODEL: 'm', RESEARCH_OPENAI_API_KEY: 's', RESEARCH_OLLAMA_MODEL: 'qwen' }, fetchImpl });
