@@ -2,8 +2,8 @@
 
 Adopted 2026-11-08 by the owner for agent build sessions (Claude Code, Codex) in this shared checkout. Each
 session works in its own copy-on-write checkout. Its work reaches the real tree only through a reviewed `diff` and
-a three-way `apply`. Evidence: the spike report `claudedocs/2026-11-08-ovnfs-spike.md` in the main checkout
-(`claudedocs/` is gitignored on `main`).
+a three-way `apply`. Evidence: the spike report `claudedocs/2026-11-08-ovnfs-spike.md` (round 3 covers this
+repository).
 
 ovnfs isolates files, not processes. It is not a sandbox: a process in a checkout can still read and write any
 absolute path. It replaces none of the repo's other rules.
@@ -20,11 +20,12 @@ state directory whose `admin.sock` path exceeds 104 bytes kills the daemon at st
 ## Session workflow
 
 1. **Open** from the repo root, after dependencies are installed:
-   - `cd "$(ovnfs new --name <session>)"` gives a working-tree checkout. Use this for `web/research/` and
-     `web/market-desk/research/`: they are untracked, so a `--rev` checkout would not contain them.
-   - `ovnfs new --rev HEAD --name <session>` is for work that will be committed to tracked files. A
-     working-tree checkout inherits every other session's uncommitted edits, and `git commit -a` inside it
-     commits them too.
+   - `cd "$(ovnfs new --rev HEAD --name <session>)"` is the default: a checkout of the committed tree, for work
+     that will be committed. `web/research/` and `web/market-desk/research/` are tracked (since 2026-11-22), so
+     it contains them.
+   - `cd "$(ovnfs new --name <session>)"` gives a working-tree checkout. Use it only when the work needs
+     uncommitted files from the real tree: it inherits every other session's uncommitted edits, and
+     `git commit -a` inside it commits them too.
    - Files added to the real tree after a checkout opens (for example a fresh `node_modules`) never appear in
      it. Open a new checkout instead.
 2. **Work and test inside the checkout.** Tests run at the same speed as in the real tree (desk-tools 2.0–2.3 s
@@ -39,6 +40,9 @@ state directory whose `admin.sock` path exceeds 104 bytes kills the daemon at st
 
 ## Rules
 
+- **Rust builds:** use a worktree slot instead (`scripts/worktree-slots.sh`, root `AGENTS.md`): each slot keeps
+  its own warm `target/`. In an ovnfs checkout `target/` is a built-in `cache` path, not a private build
+  directory.
 - **Daemon:** never `kill -9` it, and stop it only with `ovnfs stop` or `ovnfs restart`. A write about a second
   old was lost when the daemon was killed; a clean restart kept everything.
 - **Beads:** `br` mutations run in the real tree only. `.beads` is `local` in checkouts: readable, but writes
@@ -50,7 +54,7 @@ state directory whose `admin.sock` path exceeds 104 bytes kills the daemon at st
 
 ## Not yet verified
 
-- Codex (`codex exec`, seatbelt sandbox) inside a checkout. Its account hit its usage limit until 2026-11-12.
+- Codex (`codex exec`, seatbelt sandbox) inside a checkout: never run.
 - Long interactive sessions and file watchers over NFS.
 
 Round-trip check before adopting a new version: open two checkouts, edit a different file in each, `diff`, apply
