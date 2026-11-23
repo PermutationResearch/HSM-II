@@ -76,5 +76,11 @@ This folder is the desk's side of the research chat:
   address, and keep delete-by-install working. Checks: `node --test tests/source-mcp.test.mjs
   tests/source-mcp-server.test.mjs tests/usage-ingest.test.mjs`.
 
+- the start command (2026-11-23): `bash scripts/research-chat-up.sh [--port N]` checks Node 24+, installs
+  `web/research/core/json-runtime` from its lockfile when missing or stale, refuses a taken port, then `exec`s this
+  server from `web/market-desk` on port 4319 by default. It never sets `RESEARCH_OWNER_DESK`. The person-facing guide
+  is `web/research/README.md`; keep both in step with the server's path and start line. Check:
+  `node --test tests/research-chat-up.test.mjs`.
+
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.
