@@ -58,3 +58,33 @@ test('a failed Grok turn says why, in the app\'s own words', async () => {
 test('a picture is refused before the app starts', async () => {
   await assert.rejects(grokStreamingModelCall({ messages: [], tools: [], images: [{ media_type: 'image/png', data: 'AA==' }] }, { command: join(dir, 'missing') }), /Grok here does not read pictures yet/);
 });
+
+// The routing effort reaches the app (2026-11-23): before this, a lookup step on grok-4.7 spent 50 s and 3,236 output
+// tokens choosing three calls, and at low effort 11 s and 419. The app accepts low, medium, high and xhigh; a word it
+// does not know would fail the call, so only the desk's three levels are passed.
+test('the desk\'s effort goes to Grok as --reasoning-effort, and a word Grok does not take is left out', async () => {
+  const bin = await standIn('grok-effort', `out({type:'result',subtype:'success',is_error:false,result:'{"content":"ok","tool_calls":[]}',structured_output:{content:'ok',tool_calls:[]},usage:{input_tokens:1,output_tokens:1}});`);
+  const flagFor = async effort => {
+    await grokStreamingModelCall({ messages: [], tools: [] }, { command: bin, effort });
+    const { argv } = JSON.parse(await readFile(seenFile, 'utf8'));
+    return argv.includes('--reasoning-effort') ? argv[argv.indexOf('--reasoning-effort') + 1] : null;
+  };
+  assert.equal(await flagFor('low'), 'low');
+  assert.equal(await flagFor('high'), 'high');
+  assert.equal(await flagFor(undefined), null, 'no effort, no flag: the app chooses');
+  assert.equal(await flagFor('mechanical'), null, 'a routing tag is not an effort level the app knows');
+});
+
+// A Grok call may run 240 s (2026-11-23): an answer call sent with no effort was still running when the shared 120 s
+// limit stopped it. The clock here is fake, so the test does not wait four minutes.
+test('a Grok call is stopped after 240 s, not 120 s', async t => {
+  const bin = await standIn('grok-hangs', 'setInterval(() => {}, 1000);');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let outcome = 'pending';
+  const call = grokStreamingModelCall({ messages: [], tools: [] }, { command: bin }).then(() => { outcome = 'answered'; }, e => { outcome = e.message; });
+  const settle = () => new Promise(r => setImmediate(r));
+  t.mock.timers.tick(120_001); await settle();
+  assert.equal(outcome, 'pending', 'still running past the 120 s other apps get');
+  t.mock.timers.tick(120_000); await call;
+  assert.equal(outcome, 'Grok timed out');
+});
