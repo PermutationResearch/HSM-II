@@ -102,7 +102,7 @@ export function createHearthResearchServer({ venueCompare, modelComparison = nul
   const compare = {
     name: 'compare_venue_prices',
     title: 'Compare BTC across venues',
-    description: 'Read Backpack and Hyperliquid BTC perpetual prices and Polymarket markets in one bounded batch, save pinned evidence, and return exact decimal figures with citations and a commit receipt. Read-only: places no orders. Quote figures exactly as given in figures_decimal.',
+    description: 'Read Backpack and Hyperliquid BTC perpetual prices and Polymarket markets in one bounded batch, save pinned evidence, and return exact decimal figures with citations and a commit receipt. Read-only: places no orders. Quote figures exactly as given in figures_decimal.\nUse for BTC prices or spreads across Backpack, Hyperliquid and Polymarket now. Pass question; optional polymarket_query, caller_thread.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -144,7 +144,7 @@ export function createHearthResearchServer({ venueCompare, modelComparison = nul
   const verify = {
     name: 'verify_research_run',
     title: 'Verify a saved research run',
-    description: 'Reopen a saved research run from its pinned evidence snapshots, recompute it, and report whether the calculation and its receipt reproduce. Makes no network requests.',
+    description: 'Reopen a saved research run from its pinned evidence snapshots, recompute it, and report whether the calculation and its receipt reproduce. Makes no network requests.\nUse to check a run compare_venue_prices saved before citing it again. Pass run_id from its receipt.',
     inputSchema: { type: 'object', properties: { run_id: { type: 'string', pattern: RUN_ID } }, required: ['run_id'], additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     handler({ run_id }) {
@@ -169,7 +169,7 @@ export function createHearthResearchServer({ venueCompare, modelComparison = nul
     tools: [compare, verify, ...(modelComparison ? [{
       name: 'compare_model_perspectives',
       title: 'Compare model perspectives',
-      description: 'Send the supplied question and optional context to the explicitly selected model providers. No research sources are fetched; results are unverified opinions. Optional Sentinel inspection sends the supplied context to the configured Sentinel service.',
+      description: 'Send the supplied question and optional context to the explicitly selected model providers. No research sources are fetched; results are unverified opinions. Optional Sentinel inspection sends the supplied context to the configured Sentinel service.\nUse for a second opinion from other models, not for market data. Pass question and 2 or 3 providers; optional context.',
       inputSchema: { type: 'object', properties: { question: { type: 'string', minLength: 1, maxLength: 2000 }, context: { type: 'string', maxLength: 15000 }, providers: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'string' } }, inspect: { type: 'boolean' }, reputationSubject: { type: 'string', maxLength: 200 }, requireVerified: { type: 'boolean', description: 'Refuse routes without verified confidential transport; Sentinel and local storage are separate trust boundaries.' } }, required: ['question', 'providers'], additionalProperties: false },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       handler: async args => { const { context, ...result } = await modelComparison({ ...args, signal: requestSignal.getStore() }); return result; },

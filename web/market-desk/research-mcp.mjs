@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { deskHome, resolveStorePath } from './desk-home.mjs';
 import { createResearchJobs } from './research-jobs.mjs';
-import { handleMcpMessage } from './agent-mcp.mjs';
 import { loadDataset } from './research/common-data.mjs';
 import { reviewForward, compareRuleOverlap } from './research/common-engine.mjs';
 import { createMarketData } from '../research/sources/market-data/market-data.mjs';
@@ -94,6 +93,7 @@ import { readThelmaPipelineHealth } from './research/thelma-pipeline-health.mjs'
 import { readDailyForecast } from '../research/sources/daily-forecast/daily-forecast.mjs';
 import { createUiCatalogTool } from '../research/ui/catalog.mjs';
 import { SOURCE_MANIFESTS } from '../research/sources/index.mjs';
+import { createStarterSession } from './research/mcp-starter.mjs';
 
 const object = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const id = { type: 'string', maxLength: 100 };
@@ -733,14 +733,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const root = fileURLToPath(new URL('.', import.meta.url));
   const jobs = createResearchJobs({ dbPath: join(deskHome(), 'research.sqlite'), storePath: process.env.MARKET_DESK_RESEARCH_STORE || resolveStorePath({ root }) });
   const datasetPaths = { hip4WalletMakerCatalog:process.env.HIP4_WALLET_MAKER_CATALOG || join(deskHome(),'hip4-wallet-maker-catalog.json'),hip4WalletMakerRecording:process.env.HIP4_WALLET_MAKER_RECORDING,hip4WalletMakerShards:process.env.HIP4_WALLET_MAKER_SHARDS?.split(':').filter(Boolean),hip4WalletReader:process.env.HIP4_WALLET_PARQUET_READER,hip4WalletL4Directory:process.env.HIP4_WALLET_L4_DIR || join(process.env.PINECHART_PAPER_DIR || join(process.env.HOME,'.pinechart'),'hip4-recordings'), pineMakerRecordings:process.env.PINECHART_MAKER_RECORDINGS || join(deskHome(),'pinechart-maker-recordings'), pineProject:process.env.PINECHART_RESEARCH_PROJECT || join(process.env.HOME,'pinechart'), trenches: process.env.MARKET_DESK_RESEARCH_STORE || resolveStorePath({ root }), pinechart: process.env.PINECHART_RESEARCH_STUDY, pineShadow: join(process.env.PINECHART_PAPER_DIR || join(process.env.HOME,'.pinechart'),'hip4-shadow'), thelma: process.env.THELMA_RESEARCH_LEDGER, thelmaOutcomes: process.env.THELMA_RESEARCH_OUTCOMES || join(deskHome(),'thelma-outcomes.json'), ironflow_hip4: resolveHip4DatasetPath({home:deskHome()}), get ironflow_datasets(){return resolveHip4NamedDatasets({home:deskHome()})} };
-  const server = { tools: researchTools(jobs, datasetPaths), resources:researchResources(), serverInfo: { name: 'local-research-workspace', version: '2' }, instructions: 'Private local research only. Results are modeled, exploratory and never orders.' };
+  const session = createStarterSession(researchTools(jobs, datasetPaths), { all: process.env.RESEARCH_MCP_TOOLS === 'all' });
+  const server = { resources:researchResources(), serverInfo: { name: 'local-research-workspace', version: '2' }, instructions: `Private local research only. Results are modeled, exploratory and never orders. ${session.instructions}`.trim() };
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const pending=new Set();
   for await (const line of input) {
     const task=(async()=>{let reply;
-      try { reply = await handleMcpMessage(JSON.parse(line), server); }
-      catch { reply = { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }; }
-      if (reply) process.stdout.write(JSON.stringify(reply) + '\n');
+      try { reply = await session.handle(JSON.parse(line), server); }
+      catch { reply = [{ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }]; }
+      for (const out of reply) process.stdout.write(JSON.stringify(out) + '\n');
     })();
     pending.add(task);task.finally(()=>pending.delete(task));
   }

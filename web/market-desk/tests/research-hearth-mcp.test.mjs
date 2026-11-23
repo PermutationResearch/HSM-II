@@ -64,6 +64,10 @@ test('initialize echoes the offered version and only the two research tools are 
   assert.equal(init.result.protocolVersion, '2025-06-18');
   const list = await rpc('tools/list', {});
   assert.deepEqual(list.result.tools.map(tool => tool.name), ['compare_venue_prices', 'verify_research_run']);
+  for (const tool of list.result.tools) assert.match(tool.description.split('\n').at(-1), /^Use (for|to) .+\. Pass .+/, `${tool.name} ends with a when/what-to-pass hint`);
+  const withModels = await handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, createHearthResearchServer({ venueCompare: {}, modelComparison: async () => ({}) }));
+  const models = withModels.result.tools.find(tool => tool.name === 'compare_model_perspectives');
+  assert.match(models.description.split('\n').at(-1), /^Use for .+\. Pass question and 2 or 3 providers/);
 });
 
 test('a comparison returns a saved receipt that matches its envelope and records the Hearth thread', async t => {
