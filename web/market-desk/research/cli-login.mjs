@@ -7,8 +7,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 
-// The Grok app has no status command; `grok models` prints "You are not authenticated." when signed out and still exits
-// 0 (checked 2026-11-22 on a signed-out home). The signed-in wording was not seen, so only that line marks signed out.
+// The Grok app has no status command; `grok models` exits 0 either way and says which on its first line: "You are not
+// authenticated." signed out, "You are logged in with grok.com." signed in (both seen 2026-11-22 on the owner's Mac, Grok
+// 1.0.30). A listing with neither line is unknown, so changed wording never reads as signed in.
 const STATUS = { codex: ['login', 'status'], claude: ['auth', 'status', '--json'], 'grok-cli': ['models'] };
 /** What a person runs in a terminal to sign each app in. */
 export const SIGN_IN = Object.freeze({ codex: 'codex login', claude: 'claude auth login', 'grok-cli': 'grok login' });
@@ -27,7 +28,7 @@ export function createLoginWatch({ command, env = process.env, ttlMs = 60_000, t
     const check = new Promise(resolve => execFile(command(name), STATUS[name], { env: planEnv(env), cwd: tmpdir(), timeout: timeoutMs }, (error, stdout) => {
       let state = !error ? 'signed_in' : typeof error.code === 'number' && !error.killed ? 'signed_out' : 'unknown', account = null;
       if (state === 'signed_in' && name === 'claude') { try { const d = JSON.parse(stdout); if (d.loggedIn === false) state = 'signed_out'; else account = { email: d.email ?? null, plan: d.subscriptionType ?? null }; } catch { /* exit code stands */ } }
-      if (state === 'signed_in' && name === 'grok-cli' && /not authenticated/i.test(stdout)) state = 'signed_out';
+      if (state === 'signed_in' && name === 'grok-cli') state = /not authenticated/i.test(stdout) ? 'signed_out' : /\blogged in\b/i.test(stdout) ? 'signed_in' : 'unknown';
       if (state === 'signed_in' && name === 'codex') account = { plan: /using (.+)$/m.exec(String(stdout).trim())?.[1] ?? null };
       seen.set(name, { state, account, at: now() }); running.delete(name); resolve(state);
     }));

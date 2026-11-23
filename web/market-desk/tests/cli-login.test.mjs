@@ -28,15 +28,17 @@ test('each app\'s own status decides; until it answers the state is unknown', as
   assert.deepEqual(SIGN_IN, { codex: 'codex login', claude: 'claude auth login', 'grok-cli': 'grok login' });
 });
 
-// The Grok app has no status command: `grok models` printed "You are not authenticated." and exited 0 on a signed-out
-// home (2026-11-22). That line marks signed out; the same listing without it counts as signed in, with an API key
-// kept away from the check as the desk's calls keep it away from the app.
-test('Grok is signed out when its model list says it is not authenticated, even on exit 0', async () => {
-  const grok = app('grok', '[ "$1" = "models" ] || exit 9; [ -n "$XAI_API_KEY" ] && exit 4; [ -f "$0.in" ] || echo "You are not authenticated."; printf "\\nDefault model: grok-4.6\\n"');
+// The Grok app has no status command: `grok models` exits 0 either way, opening with "You are not authenticated." signed
+// out and "You are logged in with grok.com." signed in (both seen on the owner's Mac, 2026-11-22). Only those lines
+// decide; a listing with neither is unknown. An API key is kept away from the check as the desk's calls keep it away.
+test('Grok\'s model list says whether it is signed in, and a listing that says neither is unknown', async () => {
+  const grok = app('grok', '[ "$1" = "models" ] || exit 9; [ -n "$XAI_API_KEY" ] && exit 4; if [ -f "$0.in" ]; then echo "You are logged in with grok.com."; elif [ ! -f "$0.odd" ]; then echo "You are not authenticated."; fi; printf "\\nDefault model: grok-4.7\\n"');
   const watch = createLoginWatch({ command: () => grok, env: { ...process.env, XAI_API_KEY: 'xai-test' } });
   assert.equal(await watch.refresh('grok-cli'), 'signed_out');
   writeFileSync(`${grok}.in`, '');
   assert.equal(await watch.refresh('grok-cli'), 'signed_in');
+  rmSync(`${grok}.in`); writeFileSync(`${grok}.odd`, '');
+  assert.equal(await watch.refresh('grok-cli'), 'unknown', 'a model list without either line is not taken as signed in');
 });
 
 test('an app that cannot be asked is unknown, never signed out, and the plan check ignores an API key', async () => {

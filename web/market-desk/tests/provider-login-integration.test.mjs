@@ -12,9 +12,10 @@ const SERVER = process.env.RESEARCH_SERVER_SCRIPT || new URL('../research/local-
 
 test('a signed-out plan app is not ready, names its sign-in, and a check again sees the sign-in', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'research-login-')), flag = join(dir, 'signed-in');
-  const app = name => { const file = join(dir, name); writeFileSync(file, `#!/bin/sh\n[ -f ${JSON.stringify(flag)} ] && { echo '{"loggedIn": true}'; exit 0; }\necho '{"loggedIn": false}'; exit 1\n`); chmodSync(file, 0o700); return file; };
+  // Grok's model list exits 0 either way and says which on its first line, as the real app did on 2026-11-22.
+  const app = (name, [inside, outside, exit] = ['{"loggedIn": true}', '{"loggedIn": false}', 1]) => { const file = join(dir, name); writeFileSync(file, `#!/bin/sh\n[ -f ${JSON.stringify(flag)} ] && { echo '${inside}'; exit 0; }\necho '${outside}'; exit ${exit}\n`); chmodSync(file, 0o700); return file; };
   const child = spawn(process.execPath, [SERVER], { cwd: new URL('..', import.meta.url),
-    env: { ...process.env, RESEARCH_HOME: dir, MARKET_DESK_HOME: dir, MARKET_DESK_RESEARCH_STORE: join(dir, 'fixture.sqlite'), RESEARCH_CODEX_BIN: app('codex'), RESEARCH_CLAUDE_BIN: app('claude'), RESEARCH_GROK_BIN: app('grok'), RESEARCH_LOGIN_CHECK: '1', RESEARCH_WORKSPACE_PORT: '0', IRONFLOW_HIP4_RESEARCH_DATASET: '', ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', XAI_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    env: { ...process.env, RESEARCH_HOME: dir, MARKET_DESK_HOME: dir, MARKET_DESK_RESEARCH_STORE: join(dir, 'fixture.sqlite'), RESEARCH_CODEX_BIN: app('codex'), RESEARCH_CLAUDE_BIN: app('claude'), RESEARCH_GROK_BIN: app('grok', ['You are logged in with grok.com.', 'You are not authenticated.', 0]), RESEARCH_LOGIN_CHECK: '1', RESEARCH_WORKSPACE_PORT: '0', IRONFLOW_HIP4_RESEARCH_DATASET: '', ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', XAI_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
     let url, output = ''; for await (const chunk of child.stdout) { output += chunk; url = output.match(/http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\//)?.[0]; if (url) break; } assert.ok(url, 'fixture: the server started');
     const status = async (query = '') => Object.fromEntries((await (await fetch(`${url}provider-status${query}`)).json()).providers.map(p => [p.id, p]));
@@ -49,10 +50,10 @@ esac; exit 9`);
   "auth status --json") [ -f ${JSON.stringify(claudeFlag)} ] && { echo '{"loggedIn": true, "email": "owner@example.test", "subscriptionType": "max"}'; exit 0; }; echo '{"loggedIn": false}'; exit 1;;
   "auth login --claudeai") echo "If the browser didn't open, visit: https://claude.example.test/oauth/authorize?client=claude"; printf 'Paste code here if prompted > '; read code; [ "$code" = "good#state" ] && { touch ${JSON.stringify(claudeFlag)}; echo "Login successful."; exit 0; }; echo "Login failed: Request failed with status code 400"; exit 1;;
 esac; exit 9`);
-  // Grok: `grok models` says it is not authenticated (exit 0) until signed in; the device sign-in prints its link and code
+  // Grok: `grok models` exits 0 and says it is not authenticated until signed in, then that it is logged in; the device sign-in prints its link and code
   // on standard error like the real app did; a headless turn prints the Messages stream with the structured answer.
   const grok = script('grok', `case "$*" in
-  "models") [ -f ${JSON.stringify(grokFlag)} ] || echo "You are not authenticated."; echo "Default model: grok-4.6"; exit 0;;
+  "models") if [ -f ${JSON.stringify(grokFlag)} ]; then echo "You are logged in with grok.com."; else echo "You are not authenticated."; fi; echo "Default model: grok-4.7"; exit 0;;
   "login --device-auth") printf '\\nTo sign in, open this URL in your browser:\\n\\n  https://accounts.example.test/oauth2/device?user_code=WXYZ-2345\\n\\nConfirm this code in your browser:\\n\\n  WXYZ-2345\\n' >&2; sleep 1; touch ${JSON.stringify(grokFlag)}; exit 0;;
   *--prompt-file*) echo '{"type":"system","subtype":"init","model":"grok-4.6"}'; echo '{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"content":"Grok answered from its plan.","tool_calls":[]},"usage":{"input_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":3}}'; exit 0;;
 esac; exit 9`);
