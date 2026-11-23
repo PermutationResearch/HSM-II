@@ -96,6 +96,8 @@ test("one read-only formatter receives only eligible committed changes with exac
     "tests/fixtures/malformed.json": "not valid json\n",
     "docs/company-os/evidence/snapshot.json": "bytes\n",
     "web/company-console/app/lib/generated/client.ts": "generated\n",
+    "web/research/core/dense.mjs": "export const a=1;\n",
+    "web/market-desk/tests/dense.test.mjs": "export const b=2;\n",
     "ARCHITECTURE.generated.md": "generated\n",
     "package-lock.json": "{}\n",
     "pnpm-lock.yaml": "lockfileVersion: 1\n",
