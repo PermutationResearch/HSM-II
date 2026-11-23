@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 5e03fc629..c96a6834e 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -218,7 +218,7 @@ PERSONAL_PATTERNS = (
+         # The separator is required: without it, hex colours such as E0E0E0 match.
+         re.compile(
+             r"(?i)(?:\b|" + AFTER_ESCAPED_SPACE + r")"
+-            r"[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTV-Z][ -][0-9][ABCEGHJ-NPRSTV-Z][0-9]\b"
++            r"[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTV-Z][ -]?[0-9][ABCEGHJ-NPRSTV-Z][0-9]\b"
+         ),
+         None,
+     ),

@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 75a591ca2..970feeb8e 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -505,7 +505,7 @@ def capture(vault, claude_projects, codex_home):
+             break
+         except FileExistsError as error:
+             holder = lock_holder(lock)
+-            if holder or attempt == 2:
++            if attempt == 2:
+                 raise VaultError(f"another capture ({holder or 'just started'}) holds {lock}; it is cleared by the next "
+                                  f"capture once that process is gone, or after {LOCK_MAX_AGE // 3600} hours") from error
+             lock.unlink(missing_ok=True)

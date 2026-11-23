@@ -32,7 +32,12 @@ carry role `harness`: every user turn in a subagent thread
 (`session_meta.source.subagent`, which includes the approval reviewer), and
 every block Codex injects into a top-level user turn (`<environment_context>`,
 `# AGENTS.md instructions`, `# Files mentioned`, `<skill>`, and similar).
-Re-normalize earlier Codex artifacts before owner-only use.
+Re-normalize earlier Codex artifacts before owner-only use. Since adapter version 5,
+every user message of a Claude Code session that ran in a system temp folder (`/tmp`,
+`/private/tmp`, `/var/folders`, by its first recorded `cwd` or else its project folder
+name) carries role `unverified_user`. Those are scripted `claude -p` runs, such as
+evaluations replaying the owner's prompts; started from inside the Claude desktop app
+they record the desktop's entrypoint, so the folder is the only sign.
 
 ## Normalize locally
 
@@ -113,6 +118,18 @@ Each JSONL record uses `hsm.ai_conversation.v1` and contains:
 Raw provider identifiers and absolute home paths are not retained. Credential
 keys and common token/value shapes follow the Company OS redaction contract and
 are replaced before persistence. Symlink inputs are refused.
+
+The same pass replaces vendor token shapes (payment, model-provider, registry,
+chat-bot, and JWT forms), private-key blocks even when the output was cut
+before the END line, and any value stored under a name that ends in a
+credential word such as `token`, `secret`, `password`, `api_key`, or
+`private_key`. It also replaces email addresses, North American phone numbers,
+Canadian postal codes, and card and SIN numbers that carry a valid check digit.
+Machine and placeholder addresses such as `git@github.com` and
+`user@example.com` are kept.
+
+Names, street addresses, and free-text personal details are not detected. An
+artifact built before a rule was added fails `verify` until it is rebuilt.
 
 ## Read-only semantic index and quality mining
 

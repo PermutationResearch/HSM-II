@@ -19,8 +19,12 @@ Commands:
   adopt     catalog files a trusted writer already placed inside the vault
   snapshot  consistent copy of a live SQLite database into db-snapshots/
   capture   ingest the live Claude Code and Codex folders, snapshot changed Codex DBs.
-            With --image, an unmounted vault is attached from its disk image first (the
-            passphrase must be in the keychain; nothing is ever typed) and detached after.
+            With --image, an unmounted vault is attached from its disk image first and
+            detached after. Nothing is ever typed: with --passphrase-item NAME the passphrase
+            is piped from that keychain entry straight into `diskutil image attach`; without
+            it, hdiutil must find the passphrase in the keychain by itself.
+            An image left attached with no volume mounted is detached and attached again.
+            A lock left by a capture that is gone is cleared.
   verify    re-hash every catalogued file
 """
 
@@ -29,7 +33,9 @@ import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -38,15 +44,21 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
+from xml.parsers.expat import ExpatError
 
 MARKER = ".ai-history-vault"
 CATALOG = "CATALOG.json"
 LOCK = ".capture.lock"
+LOCK_MAX_AGE = 12 * 3600  # seconds; a capture takes minutes, so an older lock belongs to nothing still running
 LAYOUT = ("raw/claude-code/projects", "raw/codex/sessions", "db-snapshots", "exports", "derived", "agent-me/receipts")
 CODEX_ROLLOUT = re.compile(r"^rollout-(\d{4})-(\d{2})-(\d{2})T.*\.jsonl(?:\.zst)?$")  # Codex compresses older rollouts
 TIMESTAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]{10,40})"')
 CHUNK = 1024 * 1024
 DEFAULT_LIMIT = 40 * 1024 * 1024  # bytes per second; the LaCie drops off USB when flooded
+SECURITY = "/usr/bin/security"
+DISKUTIL = "/usr/sbin/diskutil"
+ATTACH_GRACE = 15  # seconds an attach command gets to return once the vault is visibly mounted
+STRIP_NEWLINE = ("/usr/bin/tr", "-d", "\n")  # `security -w` ends the secret with a newline, which is not part of the passphrase
 
 
 class VaultError(Exception):
@@ -401,25 +413,132 @@ def detach_image(mounted, hdiutil="hdiutil", timeout=120):
     return proc.returncode == 0, (proc.stderr or proc.stdout).strip()[-300:]
 
 
-def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
+def stuck_attachment(image, hdiutil="hdiutil", timeout=30):
+    """The whole-disk device of `image` when it is attached but none of its volumes is mounted, else None.
+    That is how an image is left when its drive drops off and comes back: every later attach fails or
+    hangs until it is detached. The question is advisory, so any failure to ask means None."""
+    try:
+        proc = subprocess.run([hdiutil, "info", "-plist"], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        images = plistlib.loads(proc.stdout).get("images", []) if proc.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, plistlib.InvalidFileException, ExpatError, ValueError, AttributeError):
+        return None
+    wanted = os.path.realpath(image)
+    for entry in images:
+        if os.path.realpath(str(entry.get("image-path", ""))) != wanted:
+            continue
+        entities = entry.get("system-entities", [])
+        if any(entity.get("mount-point") for entity in entities):
+            return None
+        devices = [entity for entity in entities if entity.get("dev-entry")]
+        whole = [entity for entity in devices if entity.get("content-hint") == "GUID_partition_scheme"] or devices
+        return min((entity["dev-entry"] for entity in whole), key=lambda device: (len(device), device), default=None)
+    return None
+
+
+def keychain_setup(item):
+    """The command the owner runs once, in a terminal, to store the passphrase. It prompts for it."""
+    return f"security add-generic-password -U -s {item} -a ai-history-vault -T {SECURITY} -w"
+
+
+def _await_attach(proc, vault_root, timeout):
+    """Wait for an attach command: (returncode, stdout, stderr, ended). returncode is None when the timeout
+    passed with no vault mounted. A command still running ATTACH_GRACE seconds after the vault is mounted is
+    ended and counted as attached (ended=True): on a busy drive `diskutil image attach` mounted the vault and
+    then had not returned 50 s later."""
+    deadline = time.monotonic() + timeout
+    mounted_at = None
+    while True:
+        try:
+            out, err = proc.communicate(timeout=0.5)
+            return proc.returncode, out, err, False
+        except subprocess.TimeoutExpired:
+            pass
+        moment = time.monotonic()
+        if mounted_at is None and (Path(vault_root) / MARKER).is_file():
+            mounted_at = moment
+        if moment > deadline or (mounted_at is not None and moment - mounted_at > ATTACH_GRACE):
+            proc.kill()
+            proc.communicate()
+            return (None if mounted_at is None else 0), "", "", mounted_at is not None
+
+
+def _run_attach(image, vault_root, hdiutil, timeout, passphrase_item, security, diskutil):
+    """Attach the image: (returncode, stdout, stderr, ended) as _await_attach gives them. With a keychain entry,
+    its secret flows `security` -> `tr` -> `diskutil image attach --stdinpass` through pipes this process never
+    reads, so it reaches no argument, log, or memory of ours. `diskutil image attach` is used there because
+    `hdiutil attach` first scans the whole image for free space in a helper process: minutes on a large image
+    on a slow drive, and the helper outlives a timeout with the image locked."""
+    piped = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+    if not passphrase_item:
+        proc = subprocess.Popen([hdiutil, "attach", "-nobrowse", str(image)], stdin=subprocess.DEVNULL, **piped)
+        result = _await_attach(proc, vault_root, timeout)
+        if result[0] is None:
+            raise VaultError(f"attaching {image} timed out after {timeout}s waiting for a passphrase; store it as a "
+                             "keychain entry and pass --passphrase-item (docs/company-os/AI_HISTORY_VAULT.md)")
+        return result
+    lookup = [security, "find-generic-password", "-s", passphrase_item]  # without -w this reads attributes only
+    found = subprocess.run(lookup, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    if found.returncode:
+        raise VaultError(f"no keychain entry named {passphrase_item}; create it once in a terminal with: "
+                         f"{keychain_setup(passphrase_item)}")
+    reader = subprocess.Popen([*lookup[:2], "-w", *lookup[2:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL)
+    strip = subprocess.Popen(STRIP_NEWLINE, stdin=reader.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    reader.stdout.close()
+    try:
+        proc = subprocess.Popen([diskutil, "image", "attach", "--stdinpass", "--nobrowse", str(image)],
+                                stdin=strip.stdout, **piped)
+        result = _await_attach(proc, vault_root, timeout)
+    finally:
+        strip.stdout.close()
+        read = reader.poll()  # None while `security` is still waiting, which only a keychain prompt explains
+        for helper in (reader, strip):
+            if helper.poll() is None:
+                helper.kill()
+            helper.wait()
+    if result[0] is None and read is None:
+        raise VaultError(f"attaching {image} timed out after {timeout}s reading keychain entry {passphrase_item}; "
+                         f"a keychain prompt nobody answered means {SECURITY} is not allowed to read it. "
+                         f"Store it again with: {keychain_setup(passphrase_item)}")
+    if result[0] is None:
+        raise VaultError(f"attaching {image} did not mount the vault within {timeout}s after the passphrase was "
+                         "handed over; is its drive busy? Raise --mount-timeout if it is only slow")
+    if result[0] and read:
+        raise VaultError(f"could not read keychain entry {passphrase_item} (security exited {read}); "
+                         f"store it again with: {keychain_setup(passphrase_item)}")
+    return result
+
+
+def attach_image(image, vault_root, hdiutil="hdiutil", timeout=300, passphrase_item=None, security=SECURITY,
+                 diskutil=DISKUTIL):
     """Attach the vault's disk image when the vault is not mounted. Returns the mount point attached, or
     None when the vault was already mounted. The passphrase must come from the keychain: stdin is closed,
-    and a prompt nobody answers ends at the timeout."""
+    and a prompt nobody answers ends at the timeout. `passphrase_item` names the keychain entry to pipe
+    into `diskutil image attach`; without it hdiutil has to find the passphrase by itself."""
     if (Path(vault_root) / MARKER).is_file():
         return None
     image = Path(image)
     if not image.exists():
         raise VaultError(f"vault image {image} not found; is its drive connected?")
+    for _ in range(4):  # the same image can be left attached more than once
+        stuck = stuck_attachment(image, hdiutil)
+        if not stuck:
+            break
+        ok, message = detach_image(stuck, hdiutil)
+        if not ok:
+            raise VaultError(f"{image} is attached as {stuck} with no volume mounted, and detaching it failed: {message}")
+        print(json.dumps({"ok": True, "at": now(), "note": f"{image} was attached as {stuck} with no volume mounted; detached it to attach again"}),
+              file=sys.stderr)
     try:
-        proc = subprocess.run([hdiutil, "attach", "-nobrowse", str(image)], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise VaultError(f"attaching {image} timed out after {timeout}s; is its passphrase in the keychain?") from None
+        code, out, err, ended = _run_attach(image, vault_root, hdiutil, timeout, passphrase_item, security, diskutil)
     except OSError as error:
-        raise VaultError(f"could not run {hdiutil}: {error}") from None
-    if proc.returncode:
-        raise VaultError(f"could not attach {image}: {(proc.stderr or proc.stdout).strip()[-300:]}")
-    mounted = _mount_point(proc.stdout, vault_root)
+        raise VaultError(f"could not run {hdiutil}, {diskutil} or {security}: {error}") from None
+    if code:
+        raise VaultError(f"could not attach {image}: {(err or out).strip()[-300:]}")
+    if ended:
+        print(json.dumps({"ok": True, "at": now(), "note": f"the attach command had not returned {ATTACH_GRACE}s after "
+                          f"the vault mounted at {vault_root}; it was ended and the run goes on"}), file=sys.stderr)
+    mounted = _mount_point(out, vault_root)
     deadline = time.monotonic() + timeout
     while not (Path(vault_root) / MARKER).is_file():
         if time.monotonic() > deadline:
@@ -429,13 +548,51 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
     return mounted
 
 
+def lock_holder(lock):
+    """Who may still be running the capture that wrote `lock`, or None when nothing can be: the lock is
+    gone, older than LOCK_MAX_AGE, or names a process on this machine that no longer exists. A crash, a
+    kill, or the vault's drive dropping off mid-capture all leave the lock behind."""
+    try:
+        age = time.time() - lock.stat().st_mtime
+        text = lock.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "an unreadable lock"
+    if age > LOCK_MAX_AGE:
+        return None
+    try:
+        owner = json.loads(text) if text.strip() else {}
+    except ValueError:
+        owner = {}
+    pid, host = owner.get("pid") if isinstance(owner, dict) else None, owner.get("host") if isinstance(owner, dict) else None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return f"an unnamed process, lock written {int(age // 60)} min ago"
+    if host == socket.gethostname():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass
+    return f"pid {pid} on {host}, started {owner.get('started')}"
+
+
 def capture(vault, claude_projects, codex_home):
     lock = vault.root / LOCK
-    try:
-        descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError as error:
-        raise VaultError(f"another capture holds {lock}; remove it if no capture is running") from error
-    os.close(descriptor)
+    for attempt in (1, 2):
+        try:
+            descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError as error:
+            holder = lock_holder(lock)
+            if holder or attempt == 2:
+                raise VaultError(f"another capture ({holder or 'just started'}) holds {lock}; it is cleared by the next "
+                                 f"capture once that process is gone, or after {LOCK_MAX_AGE // 3600} hours") from error
+            lock.unlink(missing_ok=True)
+            vault.counts["stale_lock_cleared"] = vault.counts.get("stale_lock_cleared", 0) + 1
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump({"pid": os.getpid(), "host": socket.gethostname(), "started": now()}, handle)
     try:
         if Path(claude_projects).is_dir():
             vault.ingest("claude-code", claude_projects, "live:claude-code")
@@ -473,13 +630,15 @@ def main(argv=None):
     capture_command.add_argument("--claude-projects", default=str(Path.home() / ".claude/projects"))
     capture_command.add_argument("--codex-home", default=str(Path.home() / ".codex"))
     capture_command.add_argument("--image", help="the vault's disk image, attached first when the vault is not mounted")
-    capture_command.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
-    capture_command.add_argument("--mount-timeout", type=float, default=120, help="seconds to wait for the attach")
     commands.add_parser("verify")
     with_command = commands.add_parser("with", help="run a command with the vault mounted: with --image IMAGE -- CMD ...")
     with_command.add_argument("--image", required=True, help="the vault's disk image, attached when the vault is not mounted")
-    with_command.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
-    with_command.add_argument("--mount-timeout", type=float, default=120, help="seconds to wait for the attach")
+    for attaching in (capture_command, with_command):
+        attaching.add_argument("--passphrase-item", help="keychain entry (service name) whose secret unlocks the image")
+        attaching.add_argument("--hdiutil", default="hdiutil", help=argparse.SUPPRESS)
+        attaching.add_argument("--security", default=SECURITY, help=argparse.SUPPRESS)
+        attaching.add_argument("--diskutil", default=DISKUTIL, help=argparse.SUPPRESS)
+        attaching.add_argument("--mount-timeout", type=float, default=300, help="seconds to wait for the attach")
     with_command.add_argument("cmd", nargs=argparse.REMAINDER, help="the command, after --")
     args = parser.parse_args(argv)
 
@@ -493,7 +652,8 @@ def main(argv=None):
             raise VaultError("give the command to run after --")
         attached = None
         if args.command in ("capture", "with") and args.image:
-            attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout)
+            attached = attach_image(args.image, args.vault, args.hdiutil, args.mount_timeout, args.passphrase_item,
+                                    args.security, args.diskutil)
         try:
             if args.command == "with":
                 return subprocess.run(command, stdin=subprocess.DEVNULL).returncode
@@ -502,10 +662,10 @@ def main(argv=None):
             if attached:
                 ok, message = detach_image(attached, args.hdiutil)
                 if not ok:
-                    print(json.dumps({"ok": True, "warning": f"{args.command} finished, but could not detach {attached}: {message}"}),
+                    print(json.dumps({"ok": True, "at": now(), "warning": f"{args.command} finished, but could not detach {attached}: {message}"}),
                           file=sys.stderr)
     except VaultError as error:
-        print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
+        print(json.dumps({"ok": False, "at": now(), "error": str(error)}), file=sys.stderr)
         return 2
 
 
@@ -526,13 +686,13 @@ def _run(args, attached):
             problems = vault.verify()
             print(json.dumps({"ok": not problems, "files": len(vault.catalog["files"]), "problems": problems}, sort_keys=True))
             return 0 if not problems else 1
-        result = {"ok": True, "command": args.command, "counts": vault.counts, "files": len(vault.catalog["files"])}
+        result = {"ok": True, "at": now(), "command": args.command, "counts": vault.counts, "files": len(vault.catalog["files"])}
         if args.command == "capture":
             result["attached"] = bool(attached)
         print(json.dumps(result, sort_keys=True))
         return 0
     except VaultError as error:
-        print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
+        print(json.dumps({"ok": False, "at": now(), "error": str(error)}), file=sys.stderr)
         return 2
 
 

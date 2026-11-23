@@ -19,6 +19,9 @@ absolute paths or credential-shaped strings.
 
 ## Current blockers
 
+- Retained artifacts predate the 2026-11-19 redaction rules (vendor tokens,
+  JWTs, cut-off private-key blocks, credential-named keys, personal contact
+  details). They must be re-normalized and re-verified.
 - Representative adapter-fidelity sampling is not retained.
 - Licensing, proprietary-code, personal-data, third-party-content, and
   retention-rights review is incomplete.

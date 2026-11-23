@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 5e03fc629..f00beed40 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -156,7 +156,7 @@ HAS_DIGIT = re.compile(r"[0-9]")
+ 
+ def email_is_personal(address):
+     local, _, domain = address.lower().rpartition("@")
+-    if local in EMAIL_KEPT_LOCAL_PARTS or domain in EMAIL_KEPT_DOMAINS:
++    if domain in EMAIL_KEPT_DOMAINS:
+         return False
+     if domain.endswith(EMAIL_KEPT_DOMAIN_SUFFIXES):
+         return False

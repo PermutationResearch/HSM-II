@@ -1,0 +1,1 @@
+python3 -m unittest tests.test_ai_history_vault.VaultImageTests.test_a_missing_keychain_entry_fails_before_attaching_and_says_how_to_create_it
