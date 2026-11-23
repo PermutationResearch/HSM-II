@@ -1,0 +1,18 @@
+{
+  "schema": "research-source/v1",
+  "id": "solana-token",
+  "title": "Solana RPC",
+  "module": "./solana-token.mjs",
+  "provider": "https://api.mainnet-beta.solana.com",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "solana_token",
+      "group": "onchain",
+      "label": "Checking the Solana token"
+    }
+  ],
+  "feeds": [],
+  "limits": "getTokenLargestAccounts is rate-limited hard",
+  "terms": ""
+}

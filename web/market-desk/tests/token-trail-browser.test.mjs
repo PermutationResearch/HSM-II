@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 
 const root = new URL('../', import.meta.url);
 const fixtures = Object.fromEntries(await Promise.all(['status', 'overview', 'tape', 'closed', 'traders', 'tokens', 'flow', 'radar'].map(async name => [name, JSON.parse(await readFile(new URL(`data/${name}.json`, root)))])));
 const token = `0x${'2'.repeat(40)}`, wallet = `0x${'a'.repeat(40)}`, tx = `0x${'1'.repeat(64)}`;
 fixtures.flow.at(-1).token = token;
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE } : {}) });
+const browser = await chromium.launch(launchOptions({ headless: true, ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE } : {}) }));
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors = [];

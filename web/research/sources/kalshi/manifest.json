@@ -1,0 +1,32 @@
+{
+  "schema": "research-source/v1",
+  "id": "kalshi",
+  "title": "Kalshi",
+  "module": "./kalshi.mjs",
+  "provider": "https://api.elections.kalshi.com/trade-api/v2",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "search_kalshi",
+      "group": "prediction"
+    },
+    {
+      "name": "get_kalshi_book",
+      "group": "prediction"
+    },
+    {
+      "name": "get_kalshi_history",
+      "group": "prediction"
+    }
+  ],
+  "feeds": [
+    "compare_prediction_venues",
+    "resolution_calendar",
+    "divergence_scan",
+    "liquidity_check",
+    "study_kalshi_calibration",
+    "create_watch"
+  ],
+  "limits": "429 retried twice",
+  "terms": ""
+}

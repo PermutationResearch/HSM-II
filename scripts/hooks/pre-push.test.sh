@@ -28,11 +28,15 @@ mkdir -p "$repo/.githooks" "$repo/scripts/meta-harness" "$repo/services/demo/nod
 cp "$HOOK" "$repo/.githooks/pre-push"
 chmod 755 "$repo/.githooks/pre-push"
 cp "$CHECK" "$repo/scripts/check-before-push.sh"
+cp "$ROOT/scripts/check-format.mjs" "$repo/scripts/check-format.mjs"
+cp "$ROOT/scripts/local-tool-path.sh" "$repo/scripts/local-tool-path.sh"
 cp "$ROOT/scripts/service-tests.sh" "$repo/scripts/service-tests.sh"
+cp "$ROOT/scripts/service-tests.mjs" "$repo/scripts/service-tests.mjs"
 printf '#!/bin/sh\nexit 0\n' > "$repo/scripts/check-before-commit.sh"
 : > "$repo/scripts/meta-harness/replay_golden_trajectories.py"
 printf 'node_modules/\n' > "$repo/.gitignore"
 printf '{}\n' > "$repo/services/demo/tsconfig.json"
+printf '{"scripts":{"typecheck":"node node_modules/typescript/bin/tsc --noEmit"}}\n' > "$repo/services/demo/package.json"
 printf 'export const ok = 1;\n' > "$repo/services/demo/index.ts"
 cat > "$repo/services/demo/node_modules/typescript/bin/tsc" <<'JS'
 if (require("fs").existsSync("BROKEN")) {
@@ -70,7 +74,11 @@ g -C "$WORK/remote.git" rev-parse --verify --quiet refs/heads/broken >/dev/null 
 
 # The temporary worktrees are gone afterwards.
 [ "$(g -C "$repo" worktree list | wc -l)" = "$worktrees_before" ] || fail "a temporary worktree was left: $(g -C "$repo" worktree list)"
-[ -z "$(ls -A "$WORK/tmp")" ] || fail "temporary files were left: $(ls -A "$WORK/tmp")"
+# Runtime tools may populate TMPDIR with their own caches. The push checker
+# must remove every directory in its own namespace, in addition to its worktree.
+if compgen -G "$WORK/tmp/hsm-push-check.*" >/dev/null; then
+  fail "temporary push-check files were left: $(ls -A "$WORK/tmp")"
+fi
 
 # Deleting a remote branch has no commit to check.
 g -C "$repo" checkout -q broken
@@ -83,7 +91,7 @@ grep -q 'checking' "$WORK/delete.err" && fail "a deletion ran checks: $(cat "$WO
 # the shared config and broke every checkout.
 g -C "$repo" checkout -q -b probe main
 mkdir -p "$repo/services/gitprobe"
-printf '{"scripts":{"test":"sh probe.sh"}}\n' > "$repo/services/gitprobe/package.json"
+printf '{\n  "scripts": {\n    "test": "sh probe.sh"\n  }\n}\n' > "$repo/services/gitprobe/package.json"
 printf 'scratch=$(mktemp -d)\n(cd "$scratch" && git init -q)\nrm -rf "$scratch"\n' > "$repo/services/gitprobe/probe.sh"
 g -C "$repo" add -A && g -C "$repo" commit -q -m probe
 g -C "$repo" checkout -q broken
@@ -92,5 +100,24 @@ g -C "$WORK/wt" push -q origin probe 2> "$WORK/probe.err" || fail "the probe bra
 bare=$(g -C "$repo" config --get core.bare)
 g -C "$repo" worktree remove --force "$WORK/wt"
 [ "$bare" = false ] || fail "a pushed branch's test suite rewrote the repository config: core.bare=$bare"
+
+# A pushed branch whose checks need a nested package's installed dependencies
+# (as web/research/core/json-runtime's tests do) gets this checkout's, like the
+# console and services. On 2026-11-22 a research branch pushed from another
+# worktree failed: "The research package dependencies are not installed".
+g -C "$repo" checkout -q -b nested main
+mkdir -p "$repo/web/app/core/runtime"
+printf '{}\n' > "$repo/web/app/core/runtime/package.json"
+awk '{ print } /^cd "\$root" \|\| exit 1$/ { print "[ -e web/app/core/runtime/node_modules/installed ] || { echo \"nested: dependencies not installed\" >&2; exit 1; }" }' \
+  "$repo/scripts/check-before-push.sh" > "$WORK/check.nested"
+grep -q 'nested: dependencies not installed' "$WORK/check.nested" || fail 'the nested guard was not added to the branch check'
+cp "$WORK/check.nested" "$repo/scripts/check-before-push.sh"
+g -C "$repo" add -A && g -C "$repo" commit -q -m nested
+mkdir -p "$repo/web/app/core/runtime/node_modules"
+: > "$repo/web/app/core/runtime/node_modules/installed"
+g -C "$repo" checkout -q clean
+g -C "$repo" push -q origin nested 2> "$WORK/nested.err" \
+  || fail "a nested package's installed dependencies were not lent to the pushed branch: $(cat "$WORK/nested.err")"
+ls "$WORK/tmp" | grep -q '^hsm-push-check' && fail "the push check left its temporary worktree: $(ls "$WORK/tmp")"
 
 printf '%s\n' 'pre-push pushed-ref regression passed'

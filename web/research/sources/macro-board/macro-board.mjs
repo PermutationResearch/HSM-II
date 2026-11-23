@@ -1,0 +1,10 @@
+// Public Hyperliquid perpetual market contexts; mark/mid prices are not spot quotes.
+const instruments=[['S&P 500','xyz:SP500','xyz'],['Gold','xyz:GOLD','xyz'],['Silver','xyz:SILVER','xyz'],['Copper','xyz:COPPER','xyz'],['Natural gas','xyz:NATGAS','xyz'],['Brent oil','xyz:BRENTOIL','xyz'],['EUR','xyz:EUR','xyz'],['JPY','xyz:JPY','xyz'],['TLT','xyz:TLT','xyz'],['Bitcoin','BTC',''],['Ether','ETH',''],['Solana','SOL','']];
+export function createMacroBoard({fetchImpl=fetch,now=()=>Date.now()}={}) {
+ let cached=null;
+ return async function macroBoard(){if(cached&&now()-cached.time<30000)return cached.value;
+ const feeds=await Promise.allSettled(['xyz',''].map(async dex=>{const r=await fetchImpl('https://api.hyperliquid.xyz/info',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({type:'metaAndAssetCtxs',dex}),signal:AbortSignal.timeout(8000)});if(!r.ok)throw new Error(`HTTP ${r.status}`);const d=await r.json();if(!Array.isArray(d)||!Array.isArray(d[0]?.universe)||!Array.isArray(d[1]))throw new Error('Invalid market response');return new Map(d[0].universe.map((u,i)=>[u.name,d[1][i]]));}));
+ const numeric=x=>{if(x===null||x===undefined||x==='')return null;const n=Number(x);return Number.isFinite(n)&&n>0?n:null;};
+ const quotes=instruments.map(([label,symbol,dex])=>{const feed=feeds[dex==='xyz'?0:1];if(feed.status==='rejected')return {label,symbol,status:'unavailable',price:null,change_pct:null};const c=feed.value.get(symbol),price=numeric(c?.midPx)||numeric(c?.markPx),previous=numeric(c?.prevDayPx);return {label,symbol,status:price?'available':'unavailable',price,price_basis:numeric(c?.midPx)?'mid':'mark',change_pct:price&&previous?(price/previous-1)*100:null,funding:c?.funding!==''&&c?.funding!=null&&Number.isFinite(Number(c.funding))?Number(c.funding):null};});
+ const value={source:'Hyperliquid public perpetual market contexts',observed_at:Math.floor(now()/1000),quotes,note:'Perpetual mid or mark prices, not cash-market indices or guaranteed executable quotes. Change compares with the provider previous-day price.'};cached={time:now(),value};return value;};
+}

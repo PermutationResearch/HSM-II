@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright";
+import { chromium, launchOptions } from './playwright-env.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), "stock-screener-"));
 const address = "0x980dcf6766fa79f5cf0c4aadb3ab477ff15a9619";
@@ -39,7 +39,7 @@ try {
   assert.equal(payload.rows[0].oracle_usd, null, "unknown reference price remains null");
   assert.equal(payload.stock_buyers.schema, "stock-buyers/v1", "stock API includes a separately qualified repeat-buyer screen");
 
-  browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
+  browser = await chromium.launch(launchOptions({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) }));
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));

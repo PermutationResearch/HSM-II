@@ -1,0 +1,12 @@
+{
+  "name": "@research/model-comparison",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./model-comparison.mjs",
+    "./sentinel": "./sentinel-inspection.mjs",
+    "./tinfoil": "./tinfoil.mjs"
+  },
+  "peerDependencies": { "tinfoil": "1.4.0" },
+  "peerDependenciesMeta": { "tinfoil": { "optional": true } }
+}

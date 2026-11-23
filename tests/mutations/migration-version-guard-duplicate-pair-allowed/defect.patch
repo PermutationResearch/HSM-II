@@ -1,0 +1,13 @@
+diff --git a/scripts/migration-version-guard.mjs b/scripts/migration-version-guard.mjs
+index ead4981c7..1be22135b 100755
+--- a/scripts/migration-version-guard.mjs
++++ b/scripts/migration-version-guard.mjs
+@@ -40,7 +40,7 @@ export function duplicateVersions(fileNames) {
+     if (!byVersion.has(version)) byVersion.set(version, [])
+     byVersion.get(version).push(name)
+   }
+-  return new Map([...byVersion].filter(([, names]) => names.length > 1))
++  return new Map([...byVersion].filter(([, names]) => names.length > 2))
+ }
+ 
+ function stagedMigrationNames(cwd) {

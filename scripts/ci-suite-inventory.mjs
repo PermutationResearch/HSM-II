@@ -1,0 +1,384 @@
+#!/usr/bin/env node
+// Tracked entrypoints, not an assertion-coverage claim. No install, retry,
+// selection fallback or allowlist exclusion occurs when a suite is run.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, posix, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const exclusions = [
+  ["vendor/", "vendored upstream source; its own upstream suite is not a product entrypoint"],
+  ["third_party/", "vendored upstream source; its own upstream suite is not a product entrypoint"],
+  ["tools/perps-arb-scanner/contracts/lib/", "vendored Solidity libraries, including forge-std"],
+  ["fixtures/", "test input copies, not authored test entrypoints"],
+  ["tests/fixtures/", "test input copies, not authored test entrypoints"],
+  ["scripts/fixtures/", "test input copies, not authored test entrypoints"],
+  ["docs/company-os/evidence/", "recorded evidence snapshots, not current executable test sources"],
+];
+// Forwarding Node's test-child marker makes nested `node --test` skip its files
+// and return success. Each selected suite must start a real runner.
+const cleanEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) => !key.startsWith("GIT_") && key !== "NODE_TEST_CONTEXT",
+  ),
+);
+const rootDefault = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const jsTest = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const pythonTest = /(?:^|\/)test_[^/]+\.py$/;
+const unittestRunner = `import sys, unittest
+suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
+if suite.countTestCases() == 0:
+    print("ci-suite-inventory: Python suite selected zero tests", file=sys.stderr)
+    sys.exit(66)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+if result.skipped:
+    print("ci-suite-inventory: skipped Python tests are not full-suite evidence", file=sys.stderr)
+sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)`;
+
+function git(root, args) {
+  const result = spawnSync("git", args, { cwd: root, env: cleanEnv, encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(result.stderr.trim() || "git discovery failed");
+  return result.stdout;
+}
+
+function inventory(root) {
+  const tracked = git(root, ["ls-files", "-z"]).split("\0").filter(Boolean).sort();
+  const trackedSet = new Set(tracked);
+  const excluded = [];
+  const canonical = tracked.filter((path) => {
+    const match = exclusions.find(([prefix]) => path.startsWith(prefix));
+    if (match && (path.endsWith("package.json") || jsTest.test(path) || pythonTest.test(path))) {
+      excluded.push({ path, reason: match[1] });
+    }
+    return !match;
+  });
+  const suites = [];
+  const gaps = [
+    "Package test scripts are declared entrypoints; file reachability is checked separately only for Company Console.",
+  ];
+  const packages = canonical.filter(
+    (path) => path === "package.json" || path.endsWith("/package.json"),
+  );
+  for (const manifest of packages) {
+    const pkg = JSON.parse(readFileSync(join(root, manifest), "utf8"));
+    if (typeof pkg.scripts?.test !== "string" || !pkg.scripts.test.trim()) continue;
+    const cwd = posix.dirname(manifest);
+    const bunLock = ["bun.lock", "bun.lockb"]
+      .map((name) => posix.join(cwd, name))
+      .find((path) => trackedSet.has(path));
+    const runner =
+      pkg.packageManager?.startsWith("bun@") || (!pkg.packageManager && bunLock) ? "bun" : "npm";
+    const lockfile =
+      (runner === "bun" ? ["bun.lock", "bun.lockb"] : ["package-lock.json", "npm-shrinkwrap.json"])
+        .map((name) => posix.join(cwd, name))
+        .find((path) => trackedSet.has(path)) ?? null;
+    const dependencies = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).sort();
+    if (dependencies.length && !lockfile)
+      gaps.push(`${cwd}: dependencies have no tracked lockfile for a frozen install`);
+    suites.push({
+      id: `package:${cwd}`,
+      kind: "package",
+      runner,
+      cwd,
+      args: runner === "bun" ? ["run", "test"] : ["test"],
+      inputs: [manifest],
+      requirements: {
+        dependencies,
+        lockfile,
+        install: dependencies.length
+          ? runner === "bun"
+            ? "bun install --frozen-lockfile"
+            : "npm ci"
+          : null,
+      },
+    });
+  }
+
+  const nodeGroups = new Map();
+  for (const path of canonical.filter(
+    (path) => path.startsWith("scripts/") && path.endsWith(".test.mjs"),
+  )) {
+    const cwd = posix.dirname(path);
+    if (!nodeGroups.has(cwd)) nodeGroups.set(cwd, []);
+    nodeGroups.get(cwd).push(path);
+  }
+  for (const [directory, files] of nodeGroups) {
+    suites.push({
+      id: `node:${directory}`,
+      kind: "node",
+      runner: "node",
+      cwd: ".",
+      args: ["--test", ...files],
+      inputs: files,
+      requirements: {
+        notes: [
+          "Node 24; individual tests may require installed product dependencies and local toolchains",
+        ],
+      },
+    });
+  }
+
+  const consoleDir = "web/company-console";
+  if (canonical.includes(`${consoleDir}/package.json`)) {
+    const guard = "scripts/console-orphan-tests.mjs";
+    if (!trackedSet.has(guard)) throw new Error("console test reachability guard is missing");
+    const result = spawnSync(
+      process.execPath,
+      [join(root, guard), "--list", "--package", join(root, consoleDir)],
+      {
+        cwd: root,
+        env: cleanEnv,
+        encoding: "utf8",
+      },
+    );
+    if (result.error) throw result.error;
+    if (result.status !== 0)
+      throw new Error(result.stderr.trim() || "console test reachability discovery failed");
+    const orphans = result.stdout.trim().split(/\r?\n/).filter(Boolean).sort();
+    for (const path of orphans) {
+      if (!trackedSet.has(`${consoleDir}/${path}`) || !jsTest.test(path)) {
+        throw new Error(`console guard returned an untracked or invalid test: ${path}`);
+      }
+    }
+    if (orphans.length)
+      suites.push({
+        id: "node:console-orphans",
+        kind: "node",
+        runner: "node",
+        cwd: consoleDir,
+        args: [
+          "--experimental-strip-types",
+          "--import",
+          "./scripts/register-tsx.mjs",
+          "--test",
+          ...orphans,
+        ],
+        inputs: orphans.map((path) => `${consoleDir}/${path}`),
+        requirements: {
+          notes: [
+            "Console dependencies, including sucrase and the existing TypeScript/TSX resolver; browser tests require Playwright browsers",
+          ],
+        },
+      });
+  }
+
+  const pythonGroups = new Map();
+  for (const path of canonical.filter((path) => pythonTest.test(path))) {
+    const directory = posix.dirname(path);
+    const source = readFileSync(join(root, path), "utf8");
+    const framework = /^(?:import unittest\b|from unittest\b)/m.test(source)
+      ? "unittest"
+      : "pytest";
+    const key = `${directory}:${framework}`;
+    if (!pythonGroups.has(key)) pythonGroups.set(key, { directory, framework, files: [] });
+    pythonGroups.get(key).files.push(path);
+  }
+  for (const [id, { directory, framework, files }] of pythonGroups) {
+    const requirements = canonical.filter(
+      (path) =>
+        /(?:^|\/)requirements[^/]*\.txt$/.test(path) &&
+        (posix.dirname(path) === "." ||
+          directory === posix.dirname(path) ||
+          directory.startsWith(`${posix.dirname(path)}/`)),
+    );
+    const notes = [
+      "Python dependencies beyond nearby requirements files require import/runtime validation",
+    ];
+    if (framework === "pytest") notes.push("pytest");
+    const scenario = directory.startsWith("eval/harbor-tasks/");
+    if (scenario)
+      notes.push(
+        "Harbor task execution artifacts under /app; not a standalone repository unit suite",
+      );
+    suites.push({
+      id: `python:${id}`,
+      kind: "python",
+      runner: "python3",
+      cwd: directory,
+      profile: scenario ? "scenario" : "full",
+      args:
+        framework === "unittest"
+          ? ["-c", unittestRunner, ...files.map((path) => posix.basename(path, ".py"))]
+          : ["-m", "pytest", ...files.map((path) => posix.basename(path))],
+      inputs: files,
+      requirements: {
+        files: requirements,
+        additionalPackages: [
+          ...(framework === "pytest" ? ["pytest"] : []),
+          ...(directory === "tests" ? ["jsonschema", "pyarrow"] : []),
+        ],
+        notes,
+      },
+    });
+  }
+
+  if (canonical.includes("Cargo.toml")) {
+    const wrapped = trackedSet.has("scripts/cargo-reliable.sh");
+    suites.push({
+      id: "rust:workspace",
+      kind: "rust",
+      runner: wrapped ? "bash" : "cargo",
+      cwd: ".",
+      args: [
+        ...(wrapped ? ["scripts/cargo-reliable.sh"] : []),
+        "test",
+        "--workspace",
+        "--locked",
+        "--",
+        "--include-ignored",
+      ],
+      inputs: ["Cargo.toml", ...(trackedSet.has("Cargo.lock") ? ["Cargo.lock"] : [])],
+      requirements: {
+        notes: [
+          "Pinned Rust toolchains, native build dependencies and PostgreSQL/pgvector for database suites; optional feature profiles remain separate gates",
+        ],
+      },
+    });
+  }
+  const packageDirs = suites.filter(({ kind }) => kind === "package").map(({ cwd }) => cwd);
+  const standalone = canonical.filter(
+    (path) =>
+      jsTest.test(path) &&
+      !suites.some(({ inputs }) => inputs.includes(path)) &&
+      !packageDirs.some((directory) => directory === "." || path.startsWith(`${directory}/`)),
+  );
+  const extraGroups = new Map();
+  const unassignedJavaScriptTests = [];
+  for (const path of standalone) {
+    const source = readFileSync(join(root, path), "utf8");
+    const runner = /["']bun:test["']/.test(source)
+      ? "bun"
+      : /["']node:test["']/.test(source) && !path.endsWith(".tsx")
+        ? "node"
+        : null;
+    if (!runner) {
+      unassignedJavaScriptTests.push(path);
+      continue;
+    }
+    let cwd = posix.dirname(path);
+    while (
+      cwd !== "." &&
+      !trackedSet.has(`${cwd}/package.json`) &&
+      !trackedSet.has(`${cwd}/SKILL.md`)
+    )
+      cwd = posix.dirname(cwd);
+    const id = `${runner}:${posix.dirname(path)}`;
+    if (!extraGroups.has(id)) extraGroups.set(id, { runner, cwd, inputs: [] });
+    extraGroups.get(id).inputs.push(path);
+  }
+  for (const [id, { runner, cwd, inputs }] of extraGroups) {
+    const args = runner === "bun" ? ["test"] : ["--experimental-strip-types", "--test"];
+    const notes = [
+      "Runner identified from the authored test's explicit node:test or bun:test import; success is not assumed",
+    ];
+    if (cwd === "skills/anatomy")
+      notes.push(
+        "Chrome plus esbuild, react and react-dom on NODE_PATH; browser/React fixtures run from the skill root",
+      );
+    const manifest = packages.find((path) => posix.dirname(path) === cwd);
+    const pkg = manifest ? JSON.parse(readFileSync(join(root, manifest), "utf8")) : {};
+    suites.push({
+      id,
+      kind: runner,
+      runner,
+      cwd,
+      args: [
+        ...args,
+        ...inputs.map((path) => `${runner === "bun" ? "./" : ""}${posix.relative(cwd, path)}`),
+      ],
+      inputs,
+      requirements: {
+        manifest: manifest ?? null,
+        dependencies: Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).sort(),
+        notes,
+      },
+    });
+  }
+  suites.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  for (const suite of suites) suite.profile ??= "full";
+  if (unassignedJavaScriptTests.length)
+    gaps.push(
+      "Authored JavaScript tests outside detected suite entrypoints need an explicit runner; see unassignedJavaScriptTests.",
+    );
+  const profiles = Object.fromEntries(
+    ["full", "scenario"].map((name) => [
+      name,
+      suites.filter(({ profile }) => profile === name).map(({ id }) => id),
+    ]),
+  );
+  return {
+    schema: "hsm.ci-suite-inventory.v1",
+    suites,
+    profiles,
+    excluded,
+    gaps,
+    unassignedJavaScriptTests,
+    coverage:
+      "Tracked entrypoints and named test files only; not proof that every assertion, feature profile or runtime-specific scenario executed.",
+  };
+}
+
+function main(argv) {
+  const mode = argv.shift() ?? "list";
+  let root = rootDefault;
+  let selected;
+  while (argv.length) {
+    const option = argv.shift();
+    if (option === "--root" && argv[0]) root = resolve(argv.shift());
+    else if (option === "--suite" && argv[0]) selected = argv.shift();
+    else throw new Error(`unknown or missing argument: ${option}`);
+  }
+  if (!["list", "run"].includes(mode)) throw new Error(`unknown command: ${mode}`);
+  if (mode === "run" && !selected?.trim()) throw new Error("run requires a nonempty --suite ID");
+  const result = inventory(root);
+  if (mode === "list") {
+    if (selected !== undefined) throw new Error("--suite is only valid with run");
+    console.log(JSON.stringify(result, null, 2));
+    return 0;
+  }
+  const suite = result.suites.find(({ id }) => id === selected);
+  if (!suite || suite.inputs.length === 0)
+    throw new Error(`suite has no tracked selection: ${selected}`);
+  const reported = suite.kind === "bun" || (suite.kind === "python" && suite.args[1] === "pytest");
+  const temporary = reported ? mkdtempSync(join(tmpdir(), "hsm-ci-test-report-")) : null;
+  try {
+    const args = [...suite.args];
+    const report = temporary && join(temporary, "results.xml");
+    if (suite.kind === "bun") {
+      const seed = process.env.CI_TEST_SEED ?? "1";
+      if (!/^\d+$/.test(seed)) throw new Error("CI_TEST_SEED must be an unsigned integer");
+      args.push(
+        "--randomize",
+        `--seed=${seed}`,
+        "--reporter=junit",
+        `--reporter-outfile=${report}`,
+      );
+    } else if (reported) args.push(`--junitxml=${report}`);
+    const child = spawnSync(suite.runner, args, {
+      cwd: join(root, suite.cwd),
+      env: cleanEnv,
+      stdio: "inherit",
+    });
+    if (child.error) throw child.error;
+    if (child.status !== 0) return child.status ?? 1;
+    if (!reported) return 0;
+    const verification = spawnSync(
+      "python3",
+      [join(dirname(fileURLToPath(import.meta.url)), "ci-test-report.py"), report],
+      { env: cleanEnv, stdio: "inherit" },
+    );
+    if (verification.error) throw verification.error;
+    return verification.status ?? 1;
+  } finally {
+    if (temporary) rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  console.error(`ci-suite-inventory: ${error.message}`);
+  process.exitCode = 2;
+}

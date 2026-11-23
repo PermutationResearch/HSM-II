@@ -27,6 +27,10 @@
         <h1>Stock Screener</h1>
         <p>Money flow first, then the live dashboard, the live stock tape and the screener. Find intraday movers, compare activity and size a position within your risk budget.</p>
       </header>
+      <section class="research-evidence" aria-labelledby="research-evidence-title">
+        <div class="research-evidence-head"><div><span class="research-eyebrow">PAPER RESEARCH / PUBLIC EVIDENCE</span><h2 id="research-evidence-title">Signal evidence</h2></div><span id="research-status" class="research-status" role="status">Loading report</span></div>
+        <div id="research-content"><p class="research-note">Checking the latest research report…</p></div>
+      </section>
       <div class="stock-view-tabs" role="tablist" aria-label="Stock views">
         <button type="button" role="tab" id="stock-view-flow" aria-controls="stock-flow-view" aria-selected="true">Money flow</button>
         <button type="button" role="tab" id="stock-view-pulse" aria-controls="stock-pulse-view" aria-selected="false" tabindex="-1">Live dashboard</button>
@@ -186,6 +190,7 @@
 </ul></nav>
 <script src="/shell.js"></script>
 <script type="module" src="/stocks.js"></script>
+<script type="module" src="/research-card.js"></script>
 <script type="module" src="/stock-tape.js"></script>
 <script type="module" src="/stock-pulse.js"></script>
 <script type="module" src="/stock-flow.js"></script>

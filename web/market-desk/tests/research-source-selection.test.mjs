@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadDataset } from '../research/common-data.mjs';
+import { resolveHip4DatasetPath, resolveHip4NamedDatasets } from '../research/source-paths.mjs';
+const dir=mkdtempSync(join(tmpdir(),'research-source-'));
+try {
+  const thelma=join(dir,'thelma.json'),pinechart=join(dir,'pine.json');
+  writeFileSync(thelma,JSON.stringify({decisions:[{symbol:'NVDA'},{symbol:'AAPL'}]}));
+  writeFileSync(pinechart,JSON.stringify({schema:'hip4-regime-study/v1',rows:[{marketId:1},{marketId:2}]}));
+  assert.deepEqual(loadDataset('thelma',{symbol:'nvda'},{thelma}).rows.map(x=>x.entity),['NVDA']);
+  assert.deepEqual(loadDataset('pinechart',{market_id:2},{pinechart}).rows.map(x=>x.entity),['2']);
+  assert.throws(()=>loadDataset('thelma',{benchmark:'SPY'},{thelma}),/benchmark selection is unavailable/);
+  assert.throws(()=>loadDataset('pinechart',{market_id:'2'},{pinechart}),/Invalid Pinechart market ID/);
+  const extra=join(dir,'ironflow-hip4-source-eth_9970.json');writeFileSync(extra,'{}');
+  writeFileSync(join(dir,'ironflow-hip4-source-default.json'),'{}');
+  assert.deepEqual(resolveHip4NamedDatasets({home:dir}),{eth_9970:extra},'discover operator-named sources without replacing default');
+  const defaultHip4=join(dir,'ironflow-hip4-research-dataset.json');
+  assert.equal(resolveHip4DatasetPath({home:dir,env:{}}),undefined,'an absent dataset is not configured');
+  writeFileSync(defaultHip4,'{}');assert.equal(resolveHip4DatasetPath({home:dir,env:{}}),defaultHip4,'an operator-installed sample is found');
+  const qualifiedHip4=join(dir,'ironflow-hip4-qualified-dataset.json');writeFileSync(qualifiedHip4,'{}');assert.equal(resolveHip4DatasetPath({home:dir,env:{}}),qualifiedHip4,'qualified intake takes precedence while legacy file is retained');
+  const flowHip4=join(dir,'ironflow-hip4-flow-dataset.json');writeFileSync(flowHip4,'{}');assert.equal(resolveHip4DatasetPath({home:dir,env:{}}),flowHip4,'contract-qualified flow intake takes precedence while older files are retained');
+  assert.equal(resolveHip4DatasetPath({home:dir,env:{IRONFLOW_HIP4_RESEARCH_DATASET:'/explicit/path'}}),'/explicit/path','explicit configuration wins');
+  const candles=join(dir,'ironflow-hip4-ohlc-dataset.json');
+  const base={schema:'research-dataset/v1',product:'ironflow_hip4',provenance:{coin:'#1',sha256:'source'},source_coverage:{coin:'#1',shard_rows:1},features:[{id:'last_trade_price',unit:'USDC per contract'}],rows:[{entity:'#1',at:60,facts:{last_trade_price:{value:0.5,available_at:60,source:'fills'}},outcome:{value:null}}],outcome:{unit:'pct'},costs:{source:'none'}};
+  const enhanced=structuredClone(base);enhanced.features.push(...['open_trade_price','high_trade_price','low_trade_price'].map(id=>({id,unit:'USDC per contract'})));for(const id of ['open_trade_price','high_trade_price','low_trade_price']) enhanced.rows[0].facts[id]={value:0.5,available_at:60,source:'fills'};
+  writeFileSync(flowHip4,JSON.stringify(base));writeFileSync(candles,JSON.stringify(enhanced));
+  assert.equal(resolveHip4DatasetPath({home:dir,env:{}}),candles,'compatible candles extend the active archive');
+  assert.equal(resolveHip4DatasetPath({home:dir,env:{IRONFLOW_HIP4_RESEARCH_DATASET:'/explicit/path'}}),'/explicit/path');
+  delete enhanced.rows[0].facts.open_trade_price;writeFileSync(candles,JSON.stringify(enhanced));
+  assert.equal(resolveHip4DatasetPath({home:dir,env:{}}),flowHip4,'feature definitions without candle facts do not qualify');
+  enhanced.rows[0].facts.open_trade_price={value:0.5,available_at:60,source:'fills'};
+  enhanced.rows[0].facts.last_trade_price.value=0.6;writeFileSync(candles,JSON.stringify(enhanced));
+  assert.equal(resolveHip4DatasetPath({home:dir,env:{}}),flowHip4,'changed retained observations must not replace the archive');
+  writeFileSync(candles,'invalid');assert.equal(resolveHip4DatasetPath({home:dir,env:{}}),flowHip4,'malformed optional candles preserve the archive');
+} finally {rmSync(dir,{recursive:true,force:true});}
+console.log('Research source selection passed');

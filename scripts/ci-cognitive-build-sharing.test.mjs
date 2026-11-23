@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const workflowPath =
+  process.env.HSM_CI_COGNITIVE_WORKFLOW ??
+  fileURLToPath(new URL("../.github/workflows/ci-cognitive-infra.yml", import.meta.url));
+const source = readFileSync(workflowPath, "utf8");
+const parsed = spawnSync(
+  process.env.HSM_CI_BUN ?? "bun",
+  [
+    "-e",
+    "console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(process.argv[1]).text())))",
+    workflowPath,
+  ],
+  { encoding: "utf8" },
+);
+assert.equal(parsed.status, 0, parsed.stderr);
+const workflow = JSON.parse(parsed.stdout);
+const jobs = workflow.jobs;
+const producers = ["cognitive-build-features", "cognitive-build-default"];
+const consumers = ["smoke-offline", "smoke-provider-matrix", "context-benchmark"];
+const bounded = [...producers, "canonical-chat", ...consumers];
+const required = [...producers, "canonical-chat", "provider-credentials", ...consumers];
+const budgetExpression = "${{ github.event_name == 'pull_request' && '60' || '150' }}";
+const needs = (job) => (typeof job.needs === "string" ? [job.needs] : (job.needs ?? []));
+const commands = (job) =>
+  job.steps
+    .filter((step) => step.run)
+    .map((step) => step.run)
+    .join("\n");
+const stepNamed = (job, name) => {
+  const step = job.steps.find((candidate) => candidate.name === name);
+  assert.ok(step, `missing public workflow step ${name}`);
+  return step;
+};
+function temporary(t) {
+  const directory = mkdtempSync(join(tmpdir(), "ci-cognitive-sharing-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+function shell(command, env = {}, cwd) {
+  const clean = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("GIT_") && !["NODE_OPTIONS", "NODE_TEST_CONTEXT"].includes(name),
+    ),
+  );
+  const result = spawnSync(
+    "bash",
+    ["-euo", "pipefail", "-c", command.replaceAll(budgetExpression, "60")],
+    { cwd, env: { ...clean, ...env }, encoding: "utf8" },
+  );
+  assert.ifError(result.error);
+  return result;
+}
+
+test("both exact Cargo feature compositions are parallel required producers", () => {
+  for (const id of producers) {
+    assert.ok(jobs[id], `missing compile producer ${id}`);
+    assert.deepEqual(needs(jobs[id]), [], `${id} must not serialize the other compile variant`);
+    assert.match(jobs[id]["runs-on"], /vars\.CI_RUNNER_LINUX_8_CORE/);
+    assert.equal(jobs[id].if, undefined, `${id} cannot skip a revision`);
+  }
+  const expanded = commands(jobs[producers[0]]);
+  const standard = commands(jobs[producers[1]]);
+  assert.match(
+    expanded,
+    /cargo build[^\n]*--locked[^\n]*--features ollama-provider,tui-surfaces[^\n]*--bin hsm-eval --bin hsm_trace2skill/,
+  );
+  assert.match(standard, /cargo build[^\n]*--locked[^\n]*--bin hsm-eval --bin hsm_trace2skill/);
+  assert.doesNotMatch(standard, /--features|--no-default-features|--release/);
+  assert.match(
+    standard,
+    /cargo-reliable\.sh test --locked --test ci_smoke_world_fixture -- --include-ignored/,
+  );
+  for (const id of producers) {
+    const cache = jobs[id].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    assert.equal(cache.with["save-if"], "${{ github.ref == 'refs/heads/main' }}");
+    assert.equal(cache.with["cache-on-failure"], true);
+    assert.ok(
+      cache.with["shared-key"].includes(id.endsWith("features") ? "ollama-tui" : "default"),
+    );
+  }
+});
+
+test("the producer actually seals a current-run executable tar after the synthetic fixture command", (t) => {
+  const root = temporary(t);
+  const scripts = join(root, "scripts");
+  const bin = join(root, "bin");
+  const runner = join(root, "runner");
+  for (const path of [scripts, bin, runner]) mkdirSync(path);
+  writeFileSync(join(root, ".gitignore"), "target/\nrunner/\ntrace\n");
+  for (const name of ["ci-budget.mjs", "ci-cognitive-artifact.mjs"])
+    writeFileSync(join(scripts, name), readFileSync(new URL(`./${name}`, import.meta.url)));
+  writeFileSync(join(scripts, "cargo-reliable.sh"), 'exec cargo "$@"\n');
+  writeFileSync(
+    join(bin, "cargo"),
+    `#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+with open('trace','a') as f: f.write(' '.join(sys.argv[1:])+'\\n')
+if sys.argv[1]=='test': Path(os.environ['HSM_SMOKE_WORLD_FIXTURE_OUT']).write_text('opaque fixture produced by external Rust seam')
+if sys.argv[1]=='build':
+    Path('target/debug').mkdir(parents=True, exist_ok=True)
+    for name in ['hsm-eval','hsm_trace2skill']:
+        p=Path('target/debug')/name; p.write_text('#!/bin/sh\\nexit 0\\n'); p.chmod(0o755)
+`,
+  );
+  chmodSync(join(bin, "cargo"), 0o755);
+  const gitEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+  );
+  const git = (...args) => execFileSync("git", args, { cwd: root, env: gitEnv, encoding: "utf8" });
+  git("init", "-q");
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-qm",
+    "source",
+  );
+  const revision = git("rev-parse", "HEAD").trim();
+  const job = jobs["cognitive-build-default"];
+  const fixture = stepNamed(
+    job,
+    "Bootstrap, reload and apply a synthetic World through the actual CLI",
+  );
+  assert.equal(
+    fixture.env.HSM_SMOKE_WORLD_FIXTURE_OUT,
+    "${{ runner.temp }}/cognitive-default/world.bincode",
+  );
+  const build = stepNamed(
+    job,
+    "Build default-feature runtime binaries and seal the current-run payload",
+  );
+  const result = shell(
+    `${fixture.run}\n${build.run}`,
+    {
+      PATH: `${bin}:${process.env.PATH}`,
+      RUNNER_TEMP: runner,
+      HSM_SMOKE_WORLD_FIXTURE_OUT: join(runner, "cognitive-default/world.bincode"),
+      GITHUB_SHA: revision,
+      GITHUB_RUN_ID: "42",
+      GITHUB_RUN_ATTEMPT: "1",
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      CI_COGNITIVE_TOOLCHAIN: "rustc fixture",
+      CI_COGNITIVE_TARGET: "x86_64-unknown-linux-gnu",
+    },
+    root,
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(readFileSync(join(root, "trace"), "utf8").trim().split("\n"), [
+    "test --locked --test ci_smoke_world_fixture -- --include-ignored",
+    "build -q --locked -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill",
+  ]);
+  const archive = execFileSync("tar", ["-tvf", join(runner, "cognitive-default.tar")], {
+    encoding: "utf8",
+  });
+  assert.match(archive, /rwx[^\n]*hsm-eval/);
+  const manifest = JSON.parse(readFileSync(join(runner, "cognitive-default/manifest.json")));
+  assert.equal(manifest.revision, revision);
+  assert.equal(manifest.run, "42");
+  assert.equal(manifest.attempt, "1");
+  assert.equal(manifest.toolchain, "rustc fixture");
+  assert.equal(manifest.target, "x86_64-unknown-linux-gnu");
+  assert.equal(manifest.platform, "Linux/X64");
+  assert.equal(manifest.profile, "dev");
+  assert.deepEqual(manifest.features, ["default"]);
+  assert.equal(job.outputs.toolchain, "${{ steps.toolchain.outputs.rustc }}");
+  assert.equal(job.outputs.target, "${{ steps.toolchain.outputs.target }}");
+  const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(
+    upload.with.name,
+    "cognitive-default-${{ github.run_id }}-${{ github.run_attempt }}",
+  );
+  assert.equal(upload.with["if-no-files-found"], "error");
+});
+
+test("all eight runtime lanes consume only the same current-run default payload", () => {
+  assert.deepEqual(jobs["smoke-provider-matrix"].strategy.matrix.provider, [
+    "openai",
+    "anthropic",
+    "xai",
+    "openrouter",
+    "ollama",
+  ]);
+  assert.deepEqual(jobs["context-benchmark"].strategy.matrix.provider, ["openai", "anthropic"]);
+  for (const id of consumers) {
+    const job = jobs[id];
+    assert.deepEqual(needs(job), ["cognitive-build-default"]);
+    assert.equal(job.if, undefined);
+    assert.equal(job["continue-on-error"], undefined);
+    if (job.strategy) assert.equal(job.strategy["fail-fast"], false);
+    assert.match(
+      stepNamed(job, "Restore executable modes from the current-run payload").run,
+      /echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=\$RUNNER_TEMP\/cognitive-default" >> "\$GITHUB_ENV"/,
+    );
+    assert.equal(
+      job.env.CI_COGNITIVE_TOOLCHAIN,
+      "${{ needs.cognitive-build-default.outputs.toolchain }}",
+    );
+    assert.equal(
+      job.env.CI_COGNITIVE_TARGET,
+      "${{ needs.cognitive-build-default.outputs.target }}",
+    );
+    const download = job.steps.find((step) => step.uses?.startsWith("actions/download-artifact@"));
+    assert.equal(
+      download.with.name,
+      "cognitive-default-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
+    assert.equal(download.with["run-id"], undefined, "never fetch another run's binary");
+    assert.ok(job.steps.every((step) => !/rust-toolchain|rust-cache/.test(step.uses ?? "")));
+    assert.doesNotMatch(
+      commands(job),
+      /\bcargo\s|cargo-reliable|SMOKE_CHAT=1|continue-on-error|--changed|--affected/,
+    );
+    assert.match(commands(job), /tar --no-same-owner -xf/);
+  }
+});
+
+test("canonical chat executes both maintained whole-target suites and propagates failure", (t) => {
+  const job = jobs["canonical-chat"];
+  assert.deepEqual(needs(job), []);
+  const command = stepNamed(job, "Maintained runtime conformance and real CLI-process chat").run;
+  const root = temporary(t);
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(
+    join(root, "scripts/ci-budget.mjs"),
+    readFileSync(new URL("./ci-budget.mjs", import.meta.url)),
+  );
+  writeFileSync(
+    join(root, "scripts/cargo-reliable.sh"),
+    'echo "$*" >> "$TRACE"\nexit "${CASE_EXIT:-0}"\n',
+  );
+  const trace = join(root, "trace");
+  const result = shell(command, { TRACE: trace }, root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readFileSync(trace, "utf8").trim().split("\n"), [
+    "test --locked -p hsm-agent-runtime --test conformance -- --include-ignored",
+    "test --locked -p hsm-agent-cli --test headless_streaming_json -- --include-ignored",
+  ]);
+  const failure = shell(command, { TRACE: trace, CASE_EXIT: "17" }, root);
+  assert.equal(failure.status, 17, failure.stderr);
+  assert.equal(
+    readFileSync(trace, "utf8").trim().split("\n").length,
+    3,
+    "one failed invocation, no retry",
+  );
+});
+
+test("cheap credential preflight runs independently and refuses every absent selected key", () => {
+  const job = jobs["provider-credentials"];
+  assert.deepEqual(needs(job), []);
+  assert.equal(job.if, undefined);
+  assert.equal(job.strategy["fail-fast"], false);
+  const keys = [
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OLLAMA_URL",
+  ];
+  assert.deepEqual(job.strategy.matrix.provider, [
+    "openai",
+    "anthropic",
+    "xai",
+    "openrouter",
+    "ollama",
+  ]);
+  const empty = Object.fromEntries(keys.map((key) => [key, ""]));
+  for (const [index, provider] of job.strategy.matrix.provider.entries()) {
+    const command = job.steps[0].run.replaceAll("${{ matrix.provider }}", provider);
+    assert.notEqual(shell(command, empty).status, 0, `${provider} missing credential was green`);
+    assert.equal(shell(command, { ...empty, [keys[index]]: "fixture-key" }).status, 0);
+  }
+});
+
+test("always aggregate refuses any failed, cancelled, skipped or empty prerequisite", () => {
+  const job = jobs["cognitive-runtime-gate"];
+  assert.equal(job.if, "always()");
+  assert.deepEqual([...needs(job)].sort(), [...required].sort());
+  const env = Object.fromEntries(
+    Object.entries(job.env).map(([name, expression]) => {
+      assert.ok(
+        required.some((id) => expression === `\${{ needs.${id}.result }}`),
+        expression,
+      );
+      return [name, "success"];
+    }),
+  );
+  assert.equal(Object.keys(env).length, required.length);
+  const command = job.steps[0].run;
+  assert.equal(shell(command, env).status, 0);
+  for (const name of Object.keys(env))
+    for (const result of ["failure", "cancelled", "skipped", ""]) {
+      assert.notEqual(
+        shell(command, { ...env, [name]: result }).status,
+        0,
+        `${name}=${result} must stay red`,
+      );
+    }
+});
+
+test("all six setup/running budgets count complete elapsed time with strict boundaries", (t) => {
+  const root = temporary(t);
+  const date = join(root, "date");
+  writeFileSync(date, "#!/bin/sh\necho 1000\n");
+  chmodSync(date, 0o755);
+  for (const id of bounded) {
+    const job = jobs[id];
+    assert.equal(job["timeout-minutes"], 3, id);
+    const setup = stepNamed(job, "Enforce complete setup budget").run;
+    const running = stepNamed(job, "Enforce total running budget").run;
+    for (const elapsed of [29, 30, 31]) {
+      const result = shell(setup, {
+        PATH: `${root}:${process.env.PATH}`,
+        CI_SETUP_STARTED: String(1000 - elapsed),
+        GITHUB_ENV: join(root, "env"),
+      });
+      assert.equal(result.status === 0, elapsed < 30, `${id} setup ${elapsed}`);
+    }
+    for (const elapsed of [149, 150, 151]) {
+      const result = shell(running, {
+        PATH: `${root}:${process.env.PATH}`,
+        CI_RUNNING_STARTED: String(1000 - elapsed),
+      });
+      assert.equal(result.status === 0, elapsed < 150, `${id} running ${elapsed}`);
+    }
+    assert.ok(
+      job.steps.some((step) => /ci-budget\.mjs --seconds (150|\$\{\{)/.test(step.run ?? "")),
+      id,
+    );
+  }
+  for (const id of ["canonical-chat", ...consumers])
+    assert.ok(commands(jobs[id]).includes(budgetExpression), id);
+});
+
+test("actual job-start clocks refuse missing/failed/incomplete API evidence without retry", (t) => {
+  assert.equal(workflow.permissions.actions, "read");
+  const root = temporary(t);
+  const preload = join(root, "fetch.mjs");
+  writeFileSync(
+    preload,
+    `import { appendFileSync } from 'node:fs';
+globalThis.fetch = async () => { appendFileSync(process.env.TRACE, 'request\\n'); return { ok: process.env.RESPONSE === 'ok', status: 403, json: async () => ({ total_count: Number(process.env.COUNT), jobs: process.env.COUNT === '0' ? [] : [{ name: process.env.CI_JOB_NAME, status: 'in_progress', started_at: '2026-11-17T00:00:00Z' }] }) }; };
+`,
+  );
+  for (const id of bounded) {
+    const job = jobs[id];
+    const clock = job.steps[0];
+    assert.equal(clock.name, "Start setup clock from the actual job start");
+    assert.equal(clock.env.CI_JOB_NAME, job.name);
+    for (const [response, count, passes] of [
+      ["ok", "1", true],
+      ["error", "1", false],
+      ["ok", "0", false],
+      ["ok", "101", false],
+    ]) {
+      const trace = join(root, `${id}-${response}-${count}`);
+      const githubEnv = `${trace}.env`;
+      const child = spawnSync("bash", ["-euo", "pipefail", "-c", clock.run], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          NODE_OPTIONS: `--import=${preload}`,
+          TRACE: trace,
+          RESPONSE: response,
+          COUNT: count,
+          CI_JOB_NAME: job.name,
+          GITHUB_ENV: githubEnv,
+        },
+      });
+      assert.equal(child.status === 0, passes, `${id}: ${child.stderr}`);
+      assert.equal(readFileSync(trace, "utf8"), "request\n");
+      if (passes)
+        assert.match(
+          readFileSync(githubEnv, "utf8"),
+          /CI_SETUP_STARTED=1794873600\nHSM_CARGO_TEST_JOBS=\d+\nCARGO_BUILD_JOBS=\d+\n/,
+        );
+    }
+  }
+});
+
+test("full-event routing and unrelated validation lanes are preserved", () => {
+  assert.ok("merge_group" in workflow.on);
+  assert.ok("pull_request" in workflow.on);
+  assert.ok(workflow.on.push.branches.includes("main"));
+  assert.equal(workflow.on.push.paths, undefined);
+  assert.ok(source.includes("github.run_id || github.ref"));
+  for (const id of [
+    "clippy",
+    "workspace-compile",
+    "lib-tests",
+    "minimal-native-agent",
+    "runtime-baseline",
+    "asupersync-candidate",
+    "nightly-lbug",
+  ])
+    assert.ok(jobs[id], id);
+  assert.match(commands(jobs["nightly-lbug"]), /--no-default-features --features lbug,full/);
+});

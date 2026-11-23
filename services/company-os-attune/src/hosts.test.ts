@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile as execFileCallback, spawn } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { type ChildProcess, execFile as execFileCallback, spawn } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -15,6 +15,30 @@ const tasksManagerLauncher = path.resolve(
   "scripts",
   "chatgpt-tasks-manager-launcher.sh",
 );
+
+// A copy of /bin/sleep is SIGKILLed at launch by macOS launch constraints, so the
+// fake host runs the real /bin/sleep under its own path as argv[0]: ps then shows
+// the command line the launcher matches against HSM_CODEX_BINARY.
+async function writeFakeHost(file: string): Promise<void> {
+  await writeFile(file, `#!/bin/bash\nexec -a "$0" /bin/sleep "$@"\n`);
+  await chmod(file, 0o755);
+}
+
+async function startFakeHost(file: string): Promise<ChildProcess> {
+  const running = spawn(file, ["30"], { stdio: "ignore" });
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const { stdout } = await execFile("/bin/ps", [
+      "-o",
+      "command=",
+      "-p",
+      String(running.pid),
+    ]).catch(() => ({ stdout: "" }));
+    if (stdout.trim() === `${file} 30`) return running;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  running.kill("SIGTERM");
+  throw new Error(`fake host ${file} never appeared in ps`);
+}
 
 async function readEventually(file: string): Promise<string> {
   let error: unknown;
@@ -97,7 +121,7 @@ test("the Dock launcher explains a missing CDP endpoint without stopping ChatGPT
   const fakeDialog = path.join(scratch, "osascript");
   const marker = path.join(scratch, "open-args");
   const dialogMarker = path.join(scratch, "dialog-args");
-  await copyFile("/bin/sleep", fakeBinary);
+  await writeFakeHost(fakeBinary);
   await writeFile(fakeOpen, `#!/bin/bash\nprintf '%s\\n' "$*" >"$HSM_TEST_MARKER"\n`);
   await writeFile(
     fakeDialog,
@@ -105,12 +129,14 @@ test("the Dock launcher explains a missing CDP endpoint without stopping ChatGPT
   );
   await chmod(fakeOpen, 0o755);
   await chmod(fakeDialog, 0o755);
-  const running = spawn(fakeBinary, ["30"], { stdio: "ignore" });
+  const running = await startFakeHost(fakeBinary);
   context.after(() => running.kill("SIGTERM"));
 
   await execFile("/bin/bash", [tasksManagerLauncher], {
     env: {
       ...process.env,
+      HSM_ATTUNE_ROOT: path.join(scratch, "attune"),
+      HSM_ATTUNE_LOG_FILE: path.join(scratch, "attune.log"),
       HSM_CODEX_BINARY: fakeBinary,
       HSM_OPEN_BINARY: fakeOpen,
       HSM_DIALOG_BINARY: fakeDialog,
@@ -135,7 +161,7 @@ test("the Dock launcher relaunches only after explicit Tasks Manager confirmatio
   const launchMarker = path.join(scratch, "launch-mode");
   const supervisorMarker = path.join(scratch, "supervisor-started");
   await mkdir(scripts, { recursive: true });
-  await copyFile("/bin/sleep", fakeBinary);
+  await writeFakeHost(fakeBinary);
   await writeFile(
     fakeDialog,
     `#!/bin/bash
@@ -167,7 +193,7 @@ printf '%s\\n' "$HSM_ATTUNE_LAUNCH_ONLY" >"$HSM_TEST_LAUNCH_MARKER"
   await chmod(fakeDialog, 0o755);
   await chmod(path.join(scripts, "attune-codex.sh"), 0o755);
   await chmod(path.join(scripts, "codex-kanban-supervisor.sh"), 0o755);
-  const running = spawn(fakeBinary, ["30"], { stdio: "ignore" });
+  const running = await startFakeHost(fakeBinary);
   context.after(() => running.kill("SIGTERM"));
 
   await execFile("/bin/bash", [tasksManagerLauncher], {
@@ -197,7 +223,7 @@ test("the Dock launcher cold-starts through verified launch-only mode", async ()
   const launchMarker = path.join(scratch, "launch-mode");
   const supervisorMarker = path.join(scratch, "supervisor-started");
   await mkdir(scripts, { recursive: true });
-  await copyFile("/bin/sleep", fakeBinary);
+  await writeFakeHost(fakeBinary);
   await writeFile(
     path.join(scripts, "attune-codex.sh"),
     `#!/bin/bash\nprintf '%s\\n' "$HSM_ATTUNE_LAUNCH_ONLY" >"$HSM_TEST_LAUNCH_MARKER"\n`,

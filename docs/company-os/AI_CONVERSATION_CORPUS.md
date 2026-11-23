@@ -21,7 +21,10 @@ and attachment-marker events. Since adapter version 2, text Claude Code stores
 as a `user` row without the owner typing it (skill bodies and caveats, compaction
 summaries, task notifications, system reminders, local command output, and
 interrupt markers) carries role `harness`, so owner-only consumers skip it.
-Re-normalize version 1 Claude Code artifacts before owner-only use. Codex emits
+Re-normalize version 1 Claude Code artifacts before owner-only use. Codex reads
+`rollout-*.jsonl` and the `rollout-*.jsonl.zst` files Codex compresses older
+sessions into; the compressed ones need Python 3.14+ (`compression.zstd`), and
+their provenance digest is the compressed file's. Codex emits
 user/provider messages and modern `response_item` tool calls/results while
 recording omitted duplicate projections, reasoning records, and telemetry
 classes in provenance. Since adapter version 4, two kinds of Codex user text

@@ -1,0 +1,56 @@
+{
+  "schema": "research-source/v1",
+  "id": "market-data",
+  "title": "Polymarket, Backpack, Coin Metrics",
+  "module": "./market-data.mjs",
+  "provider": "several public APIs",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "search_polymarket",
+      "group": "prediction",
+      "label": "Checking Polymarket"
+    },
+    {
+      "name": "get_polymarket_book",
+      "group": "prediction",
+      "label": "Reading Polymarket order book"
+    },
+    {
+      "name": "get_polymarket_price_history",
+      "group": "prediction",
+      "label": "Reading Polymarket price history"
+    },
+    {
+      "name": "get_backpack_depth",
+      "group": "markets",
+      "label": "Reading the Backpack order book"
+    },
+    {
+      "name": "describe_free_crypto_metrics",
+      "group": "markets",
+      "label": "Reading crypto metric definitions"
+    },
+    {
+      "name": "list_free_crypto_metrics",
+      "group": "markets",
+      "label": "Finding available crypto metrics"
+    },
+    {
+      "name": "get_free_crypto_metrics",
+      "group": "markets",
+      "label": "Reading Coin Metrics"
+    },
+    {
+      "name": "get_free_chain_tvl",
+      "group": "markets",
+      "label": "Reading chain TVL"
+    }
+  ],
+  "feeds": [
+    "onchain_metrics",
+    "liquidity_check"
+  ],
+  "limits": "",
+  "terms": "Coin Metrics Community data is non-commercial"
+}

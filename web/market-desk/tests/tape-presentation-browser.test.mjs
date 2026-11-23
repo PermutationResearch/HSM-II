@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 
 const root = new URL('../', import.meta.url);
 const names = ['status', 'overview', 'tape', 'closed', 'traders', 'tokens', 'flow', 'radar'];
@@ -22,7 +22,7 @@ data.tape = [
   { ...base, id: 'real-sale', symbol: 'REALSALE', side: 'sell', usd: 50000, origin: 'rhtrenches-public', flags: ['spam'] },
   { ...base, id: 'unproved-transfer', symbol: 'UNPROVED', side: 'buy', usd: 50000, origin: 'live-rpc', flags: ['not a real buy (transferred)'] },
 ];
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch(launchOptions({ headless: true }));
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];

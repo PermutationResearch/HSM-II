@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {archiveShardPlan} from '../research/ironflow-replay-batch.mjs';
+const entry=(day)=>({rfilename:`data/fills/${day}.parquet`,size:10,lfs:{sha256:'a'.repeat(64)}});
+const inventory={siblings:[entry('2026-10-10'),entry('2026-10-11')]};
+const start={type:'start',source:'0xArchive',requestedStart:Date.parse('2026-10-10T06:00:00Z'),market:{id:7,expiry:Date.parse('2026-10-11T06:00:00Z')}};
+assert.deepEqual(archiveShardPlan('archive-7.jsonl',start,inventory).shards.map(s=>s.day),['2026-10-10','2026-10-11']);
+assert.throws(()=>archiveShardPlan('archive-8.jsonl',start,inventory),/identity/);
+assert.throws(()=>archiveShardPlan('archive-7.jsonl',start,{siblings:[inventory.siblings[0]]}),/Missing/);
+assert.throws(()=>archiveShardPlan('archive-7.jsonl',start,{siblings:[...inventory.siblings,inventory.siblings[0]]}),/invalid/);
+assert.throws(()=>archiveShardPlan('archive-7.jsonl',{...start,market:{...start.market,expiry:Date.parse('2026-10-13T06:00:00Z')}},inventory),/two/);
+console.log('Ironflow archive batch planning: identity, day coverage and inventory checks passed');

@@ -13,6 +13,10 @@
 # write files, so here that means another session saved a file mid-run. Those
 # runs are retried; a real failure is reported at once.
 
+# shellcheck source=scripts/local-tool-path.sh
+. "$(dirname "$0")/local-tool-path.sh"
+hsm_local_tool_path pre-commit bun
+
 if ! command -v pre-commit >/dev/null 2>&1; then
   printf '%s\n' '[pre-commit] pre-commit is not installed, so commit checks cannot run.' \
     '  Install it: uv tool install pre-commit && brew install gitleaks' \
@@ -47,20 +51,29 @@ fi
 color=never
 [ -t 1 ] && color=always
 
+# Only the hooks that checked something are shown: a research commit lists research and
+# all-project checks, not every Company OS hook as Skipped. The rest are counted.
+show() {
+  grep -v 'no files to check' "$log"
+  skipped=$(grep -c 'no files to check' "$log")
+  [ "$skipped" -gt 0 ] && printf '(%s hooks for other projects or file types had nothing to check)\n' "$skipped"
+  return 0
+}
+
 attempt=1
 while :; do
   xargs -0 pre-commit run --color "$color" --files <"$list" >"$log" 2>&1
   status=$?
   if [ "$status" -eq 0 ]; then
-    cat "$log"
+    show
     exit 0
   fi
   if grep -q 'exit code:' "$log" || ! grep -q 'files were modified by this hook' "$log"; then
-    cat "$log"
+    show
     exit 1
   fi
   if [ "$attempt" -ge 3 ]; then
-    cat "$log"
+    show
     printf '%s\n' '[pre-commit] Files kept changing during all 3 runs, so another session is still writing.' \
       '  No hook reported a problem. Re-run when that session is idle.' >&2
     exit 1

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 import { buildTraderAccounting } from '../trader-accounting.mjs';
 
 const root = new URL('../', import.meta.url);
@@ -19,7 +19,7 @@ let dashboard = { ...fixtures, status, ...report, accounting: report, large: [],
 dashboard.overview.last_5m = { buys: 0, sells: 0, volume: 0 };
 dashboard.tape = [fill(7, 'buy', null, 100)].map((row) => ({ ...row, pool_verified: false, canonicality: 'unconfirmed' }));
 let requests = 0;
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch(launchOptions({ headless: true }));
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
@@ -36,7 +36,10 @@ try {
     return route.fulfill({ body: await readFile(new URL(path, root)), contentType: path.endsWith('.js') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : 'text/html' });
   });
   await page.goto('http://history.test/', { waitUntil: 'networkidle' });
-  assert.match(await page.locator('#tape-body td').first().evaluate((node) => getComputedStyle(node).fontFamily), /Mono|monospace/i, 'Terminal table text must use a monospace face inside the Win98 frame');
+  // The tape re-renders on a timer, so a cell read through a locator can be replaced mid-read, and a removed element
+  // reports an empty font (seen 2026-11-18 in two of four full runs). Read it in one step from a cell still on the page.
+  const face = await page.waitForFunction(() => { const cell = document.querySelector('#tape-body td'); return (cell?.isConnected && getComputedStyle(cell).fontFamily) || null; }, null, { timeout: 8000 }).then(handle => handle.jsonValue());
+  assert.match(face, /Mono|monospace/i, 'Terminal table text must use a monospace face inside the Win98 frame');
   assert.match(await page.locator('#tape-filter').evaluate((node) => getComputedStyle(node).fontFamily), /Mono|monospace/i);
   assert.doesNotMatch(await page.locator('#tape-window .title-bar-text').evaluate((node) => getComputedStyle(node).fontFamily), /Mono|monospace/i, 'The exterior keeps its Windows typography');
   assert.equal(await page.locator('#live-activity').count(), 1, 'Live swaps need their own activity summary independent of confirmed wallet accounting');
