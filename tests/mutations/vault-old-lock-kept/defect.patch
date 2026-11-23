@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 75a591ca2..648e42ec0 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -479,7 +479,7 @@ def lock_holder(lock):
+     except OSError:
+         return "an unreadable lock"
+     if age > LOCK_MAX_AGE:
+-        return None
++        pass
+     try:
+         owner = json.loads(text) if text.strip() else {}
+     except ValueError:

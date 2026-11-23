@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 75a591ca2..3e68abc5f 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -443,7 +443,7 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
+         if not stuck:
+             break
+         ok, message = detach_image(stuck, hdiutil)
+-        if not ok:
++        if False:
+             raise VaultError(f"{image} is attached as {stuck} with no volume mounted, and detaching it failed: {message}")
+         print(json.dumps({"ok": True, "at": now(), "note": f"{image} was attached as {stuck} with no volume mounted; detached it to attach again"}),
+               file=sys.stderr)
