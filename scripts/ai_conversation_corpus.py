@@ -20,7 +20,7 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = "hsm.ai_conversation.v1"
-ADAPTER_VERSION = "5"
+ADAPTER_VERSION = "6"
 REDACTED = "[redacted]"
 UNTRUSTED = "untrusted_corpus"
 
@@ -49,9 +49,11 @@ SENSITIVE_KEYS = {
 }
 
 # A name ends in one of these words when its value is a credential. The text rule
-# and the dictionary-key rule share it so they cannot drift apart.
+# and the dictionary-key rule share it so they cannot drift apart. A bare `_key`
+# ending is not here: primary_key, sort_key and cache_key are ordinary settings.
 CREDENTIAL_NAME = (
-    r"(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|private[_-]?key"
+    r"(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|private[_-]?key"
+    r"|(?:encryption|signing|master|session)[_-]?key|password[_-]?(?:hash|digest)"
     r"|token|secret|password|passwd)"
 )
 CREDENTIAL_KEY_NAME = re.compile(r"(?i)" + CREDENTIAL_NAME + r"$")

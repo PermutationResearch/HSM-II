@@ -67,6 +67,12 @@ class ConversationCorpusTests(unittest.TestCase):
             "DATABASE_PASSWORD={}": "DATABASE_PASSWORD=[redacted]",
             "STRIPE_API_KEY={}": "STRIPE_API_KEY=[redacted]",
             "AWS_SECRET_ACCESS_KEY={}": "AWS_SECRET_ACCESS_KEY=[redacted]",
+            "SECRET_KEY_BASE={}": "SECRET_KEY_BASE=[redacted]",
+            "ENCRYPTION_KEY={}": "ENCRYPTION_KEY=[redacted]",
+            "JWT_SIGNING_KEY={}": "JWT_SIGNING_KEY=[redacted]",
+            "RAILS_MASTER_KEY={}": "RAILS_MASTER_KEY=[redacted]",
+            "MY_PASSWORD_HASH={}": "MY_PASSWORD_HASH=[redacted]",
+            '{{"password_digest": "{}"}}': '{"password_digest": "[redacted]"}',
         }
         for template, expected in cases.items():
             with self.subTest(template=template):
@@ -81,6 +87,11 @@ class ConversationCorpusTests(unittest.TestCase):
             '"token_count": 123456789',
             "tokenizer=cl100k_base",
             "password_reset_url=https://example.com/reset",
+            "primary_key=customer_identifier",
+            "sort_key=created_at_desc",
+            "cache_key=prefix-12345678",
+            "public_key_path=/etc/ssl/certs/host.pem",
+            "encryption_key_id=alias/backups-2026",
         ):
             with self.subTest(text=text):
                 report = self.module.RedactionReport()
