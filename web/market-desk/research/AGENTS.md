@@ -76,5 +76,12 @@ This folder is the desk's side of the research chat:
   address, and keep delete-by-install working. Checks: `node --test tests/source-mcp.test.mjs
   tests/source-mcp-server.test.mjs tests/usage-ingest.test.mjs`.
 
+- the stdio research MCP's starter set (2026-11-23): `research-mcp.mjs` lists the tools in `mcp-starter.mjs`
+  `STARTER_HINTS` plus `load_tools`, which reuses the tool map's groups; a loaded group's tools get a generated hint.
+  Hints live in that module, never in `researchTools()` or the tool map, so the chat's routing text is unchanged. Choose
+  a starter tool from recorded turns or routing cases, only one that works without operator-configured data, and keep
+  the list under the test's byte ceiling. Checks: `node --test tests/research-mcp-starter.test.mjs
+  tests/research-hearth-mcp.test.mjs`.
+
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.
