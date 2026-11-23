@@ -21,16 +21,9 @@ name: Committed tree compiles
 # green compile gate passed the entire time the system was unrunnable.
 
 on:
+  merge_group:
   push:
     branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - "Cargo.lock"
-      - "migrations/**"
-      - "scripts/check-committed-tree-compiles.sh"
-      - "scripts/check-committed-tree-starts.sh"
-      - ".github/workflows/committed-tree-compiles.yml"
   pull_request:
     paths:
       - "**/*.rs"
@@ -39,20 +32,21 @@ on:
       - "migrations/**"
   workflow_dispatch:
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: committed-tree-${{ github.ref }}
-  cancel-in-progress: true
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   committed-tree-compiles:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # The check extracts the commit itself; history is only needed so the
-          # rev resolves.
-          fetch-depth: 1
+          filter: blob:none
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install stable
@@ -80,7 +74,7 @@ jobs:
     # failure the cheap gate catches would surface here as the same error after
     # several more minutes.
     needs: committed-tree-compiles
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 120
     services:
       postgres:
@@ -101,7 +95,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          filter: blob:none
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install stable

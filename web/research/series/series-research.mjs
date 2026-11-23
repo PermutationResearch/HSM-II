@@ -1,18 +1,23 @@
 // Series research tools (2026-11-08): base rates, rule scoring, a rule search, backtests, regimes and correlation over
 // any series the series desk can load, and hypotheses frozen with their rule and graded later only on data that
 // arrived after the freeze. Hypotheses live in the series database in the workspace home.
-import { randomUUID } from 'node:crypto';
 import { FEATURES, MIN_ROWS, backtest, checkRule, correlation, describeRule, features, fires, forward, labelStats, regimes, ruleSearch, scoreRule } from './series-compute.mjs';
 
 import { round, schema } from '../core/lifecycle.mjs';
 import { CHANGES, CHECKS, FINDER_VERSION, OBJECTIVES, TRANSFORMS, buyAndHold, candidateId, checkConditions, checkCosts, createFrame, curve, describeConditions, guard, judge, kpis, returns, search, windows } from './finder.mjs';
 import { seedOf } from './guardrails.mjs';
+import { orderRules, recordGrade } from './order-rules.mjs';
+import { FILL, VIEW_LABELS, checkPins, createRegister, daysFor, pinOf } from './register.mjs';
 import { SERIES_KINDS } from './series-desk.mjs';
 
 export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   db.exec(`CREATE TABLE IF NOT EXISTS hypotheses (id TEXT PRIMARY KEY, statement TEXT NOT NULL, spec TEXT NOT NULL, frozen_at INTEGER NOT NULL, data_end INTEGER NOT NULL, in_sample TEXT NOT NULL, last_grade TEXT, graded_at INTEGER)`);
   // adopted_at is written only by the owner's command (series/adopt-spec.mjs). Nothing in this module sets it.
   if (!db.prepare('PRAGMA table_info(hypotheses)').all().some(c => c.name === 'adopted_at')) db.exec('ALTER TABLE hypotheses ADD COLUMN adopted_at INTEGER');
+  // The register (register.mjs): specs hashed before their data is read, every rule judged on a series, and the bars
+  // a frozen spec was chosen on.
+  const register = createRegister({ db, now });
+  orderRules(db);   // the experiment order, enforced by the database (order-rules.mjs)
   async function rowsFor(args, min = MIN_ROWS) {
     const s = await load(args);
     if (s.rows.length < min) throw new Error(`${s.series_id} has ${s.rows.length} rows; studies need at least ${min} (thin data). Backfill more history or use a longer days.`);
@@ -24,7 +29,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   const overlap = h => (h > 1 ? `Outcomes over ${h} bars overlap from one bar to the next, so samples are not independent.` : '');
 
   async function seriesLabelStats(args = {}) { const s = await rowsFor(args); return { kind: 'series_label_stats', ...head(s), ...labelStats(s.rows, args), note: `Base rate of the forward move on every bar, split by time (first 70% train); training outcomes crossing into holdout are excluded. ${overlap(args.horizon ?? 5)}` }; }
-  async function seriesScoreRule(args = {}) { const s = await rowsFor(args); return { kind: 'series_rule_score', ...head(s), ...scoreRule(s.rows, args), note: `Hit rate when the rule fires against the base rate in the same period; lift = hit rate / base rate. Training outcomes crossing into holdout are excluded. ${overlap(args.horizon ?? 5)} Features use closes up to the bar; outcomes start after it.` }; }
+  async function seriesScoreRule(args = {}) { const s = await rowsFor(args); register.countTrials({ series_id: s.series_id, tool: 'series_score_rule', trials: 1, what: args }); return { kind: 'series_rule_score', ...head(s), ...scoreRule(s.rows, args), note: `Hit rate when the rule fires against the base rate in the same period; lift = hit rate / base rate. Training outcomes crossing into holdout are excluded. ${overlap(args.horizon ?? 5)} Features use closes up to the bar; outcomes start after it.` }; }
   // The candidate finder (finder.mjs): rules over transforms of the traded series and of other catalog series, each
   // read as of the traded bar's end. Every result is a candidate, with its training and test numbers side by side.
   const isSeriesId = name => SERIES_KINDS.includes(name.split(':')[0]) && name.split(':').length >= 4;
@@ -37,7 +42,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const about = d => (d ? { series_id: d.series_id, units: d.units, as_of: d.as_of, rows: d.rows, content_hash: d.content_hash, revision: d.revision.behavior, point_in_time: d.point_in_time.status } : null);
     // A candidate's id names the data its own conditions read: the traded series and the series those conditions name.
     const hashOf = new Map(others.map(o => [o.name, o.loaded.data?.content_hash])), hashes = conditions => [traded.data?.content_hash, ...new Set(conditions.map(c => c.series).filter(Boolean))].map((x, i) => (i ? hashOf.get(x) : x)).filter(Boolean);
-    return { traded, frame, hashes, signals: others.map(o => ({ name: o.name, ...about(o.loaded.data) })),
+    return { traded, frame, hashes, loaded: [traded, ...others.map(o => o.loaded)], signals: others.map(o => ({ name: o.name, ...about(o.loaded.data) })),
       not_point_in_time: [traded, ...others.map(o => o.loaded)].filter(x => ['no', 'unknown', 'from_capture'].includes(x.data?.point_in_time.status)).map(x => x.series_id) };
   }
   const caution = set => (set.not_point_in_time.length ? ` Not point-in-time: ${set.not_point_in_time.join(', ')} (the provider revises past values or does not say; a stored series keeps first-published values only from the day it was first stored), so history here may differ from what was known then.` : '');
@@ -57,7 +62,9 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     // A small curve for each shown candidate's card: 48 points over every bar, and the point where the out-of-sample window starts.
     const every = set.frame.bars.slice(1).map((_, i) => i), testFrom = set.frame.bars[found.used.test[0]].time;
     const spark = run => { const points = curve(set.frame.bars, run.r, every, costs.side, 48); return { from: points[0].time, to: points.at(-1).time, out_of_sample_from: points.findIndex(p => p.time >= testFrom), rule: points.map(p => round(p.equity, 3)), hold: points.map(p => round(p.buy_hold, 3)) }; };
-    const rules = found.candidates.map(c => { const id = idOf(c.conditions), checks = guard(c.run, found.used, { trials: found.trials, variance: found.trial_sharpe_variance, seed: seedOf(id) });
+    // The deflated Sharpe counts every rule judged on this series so far, not this search alone.
+    const tried = register.countTrials({ series_id: s.series_id, tool: 'series_rule_search', trials: found.trials, what: { code_version: FINDER_VERSION, series: [null, ...set.signals.map(x => x.name)], transforms: args.transforms ?? Object.keys(TRANSFORMS), window: args.window ?? 30, objective: args.objective ?? 'sharpe', cleaning: args.cleaning ?? 'drop', costs, split: only(args, SPLIT_KEYS) } });
+    const rules = found.candidates.map(c => { const id = idOf(c.conditions), checks = guard(c.run, found.used, { trials: tried, variance: found.trial_sharpe_variance, seed: seedOf(id) });
       return { id, family: { id: `fam_${id.slice(5, 13)}`, members: c.family.members, also: c.family.also.map(x => describeConditions(x, s.symbol)) }, text: describeConditions(c.conditions, s.symbol), rule: c.conditions, train: c.train, validation: c.validation, holdout: c.test, out_of_sample: 'holdout', ...checks, firing_today: c.firing_today, spark: spark(c.run) }; });
     const best = rules[0], top = best ? Object.fromEntries(Object.entries({ id: best.id, text: best.text, firing_today: best.firing_today, ...headline({ train: best.train, validation: best.validation, holdout: best.holdout }, best, finalHold) }).map(([k, v]) => [`top_${k}`, v])) : {};
     // No clock in a candidate result: the same stored data must give the same bytes whenever it is run.
@@ -65,33 +72,37 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const { observed_at: _clock, data: about, ...base } = head(s);
     // What the model is given of this result (the reader sees the cards): the numbers an answer cites, first, and no curves.
     // The chat shows the model at most 48 citable numbers a result, top-level ones first, so the headline figures lead.
-    const model_card = { kind: 'series_rule_search', card_shown: 'candidate cards', note: SHOWN, label: 'candidates', trials: found.trials, families: found.families, ...top, eligible: found.eligible, objective: args.objective ?? 'sharpe', buy_hold_holdout_sharpe: finalHold.sharpe,
+    const model_card = { kind: 'series_rule_search', card_shown: 'candidate cards', note: SHOWN, label: 'candidates', trials: found.trials, cumulative_trials: tried, families: found.families, ...top, eligible: found.eligible, objective: args.objective ?? 'sharpe', buy_hold_holdout_sharpe: finalHold.sharpe,
       rules: rules.map(r => ({ id: r.id, text: r.text, firing_today: r.firing_today, near_duplicates: r.family.members - 1, ...headline({ train: r.train, validation: r.validation, holdout: r.holdout }, r) })),
       series_id: s.series_id, windows: split.described, costs, signals: set.signals.map(x => x.name), out_of_sample: 'holdout' };
-    return { kind: 'series_rule_search', ...base, label: 'candidates', objective: args.objective ?? 'sharpe', code_version: FINDER_VERSION, trials: found.trials, eligible: found.eligible, families: found.families, ...top, min_trades: found.min_trades,
+    return { kind: 'series_rule_search', ...base, label: 'candidates', objective: args.objective ?? 'sharpe', code_version: FINDER_VERSION, trials: found.trials, cumulative_trials: tried, eligible: found.eligible, families: found.families, ...top, min_trades: found.min_trades,
       searched: { series: [s.series_id, ...set.signals.map(x => x.name)], transforms: args.transforms ?? Object.keys(TRANSFORMS), window: args.window ?? 30, singles: found.singles, pairs: found.pairs },
       windows: split.described, costs, cleaning: found.cleaning, dropped_bars: found.dropped_bars, buy_hold: { train: held('train'), validation: held('validation'), holdout: held('test') }, guardrails: GUARDS,
       rules, signals: set.signals, latest_bar: s.rows.at(-1).time, model_card, data: about,
-      note: `Candidates, not strategies. ${found.trials} rules were tried; thresholds came from training, rules were ranked on validation, and only the holdout columns are out-of-sample. Near-duplicates are folded into ${found.families} families, each shown by its best member. ${NOT_A_STRATEGY} ${TIMING}${caution(set)}` };
+      note: `Candidates, not strategies. ${found.trials} rules were tried; thresholds came from training, rules were ranked on validation, and only the holdout columns are out-of-sample. Near-duplicates are folded into ${found.families} families, each shown by its best member. The deflated Sharpe counts the ${tried} rules judged on this series so far. ${NOT_A_STRATEGY} ${TIMING}${caution(set)}` };
   }
-  async function candidateBacktest(args) {
+  async function candidateRun(args) {
     const conditions = checkConditions(args.rule), set = await frameFor(args, conditions.map(c => c.series).filter(Boolean)), costs = checkCosts(args), split = windows(set.frame.bars, args), s = set.traded, bars = set.frame.bars;
     const j = judge(set.frame, conditions, costs, split), every = bars.slice(1).map((_, i) => i), whole = kpis(bars, j.r, j.pos, every), held = set_ => buyAndHold(bars, set_, costs.side), all = held(every), id = candidateId({ conditions, traded: s.series_id, costs, hashes: set.hashes(conditions) });
-    const trials = Number.isInteger(args.trials) && args.trials > 1 ? args.trials : 1, checks = guard(j, split, { trials, seed: seedOf(id) }), k = { train: j.train, validation: j.validation, holdout: j.test };
+    // Deflated for the larger of what the caller says the search tried and every rule judged on this series so far.
+    const cumulative = register.countTrials({ series_id: s.series_id, tool: 'series_backtest', trials: 1, what: { code_version: FINDER_VERSION, rule: conditions, costs, split: only(args, SPLIT_KEYS) } });
+    const trials = Math.max(Number.isInteger(args.trials) && args.trials > 1 ? args.trials : 1, cumulative), checks = guard(j, split, { trials, seed: seedOf(id) }), k = { train: j.train, validation: j.validation, holdout: j.test };
     const { observed_at: _clock, data: about, ...base } = head(s);
     const text = describeConditions(conditions, s.symbol), lead = headline(k, checks, held(split.test));
     // The terms and the whole-period numbers, written once: the result and the model's card both carry them.
     const terms = { position: 'while_true', side: costs.side, fee_bps: costs.fee_bps, slippage_bps: costs.slippage_bps, funding_bps_per_day: costs.funding_bps_per_day, borrow_bps_per_year: costs.borrow_bps_per_year };
     const totals = { trades: whole.trades, win_rate: whole.hit_rate, total_return_pct: whole.total_return_pct, cagr_pct: whole.return_per_year_pct, max_drawdown_pct: whole.max_drawdown_pct, exposure: round(whole.pct_time_active / 100, 3),
       buy_hold_return_pct: all.total_return_pct, buy_hold_cagr_pct: all.return_per_year_pct, sharpe: whole.sharpe, buy_hold_sharpe: all.sharpe, average_hold_bars: whole.average_hold_bars };
-    const model_card = { kind: 'series_backtest', card_shown: 'backtest chart and candidate card', note: SHOWN, label: 'candidate', text, ...totals, ...lead, trials, firing_today: j.firing_today, ...terms, rule: conditions, id, series_id: s.series_id, windows: split.described, out_of_sample: 'holdout', signals: set.signals.map(x => x.name) };
-    return { kind: 'series_backtest', ...base, label: 'candidate', id, code_version: FINDER_VERSION, rule: conditions, text, trials, ...lead, sharpe_ci95: checks.sharpe_ci95, firing_today: j.firing_today, ...terms, ...totals,
+    const model_card = { kind: 'series_backtest', card_shown: 'backtest chart and candidate card', note: SHOWN, label: 'candidate', text, ...totals, ...lead, trials, cumulative_trials: cumulative, firing_today: j.firing_today, ...terms, rule: conditions, id, series_id: s.series_id, windows: split.described, out_of_sample: 'holdout', signals: set.signals.map(x => x.name) };
+    const result = { kind: 'series_backtest', ...base, label: 'candidate', id, code_version: FINDER_VERSION, rule: conditions, text, trials, cumulative_trials: cumulative, ...lead, sharpe_ci95: checks.sharpe_ci95, firing_today: j.firing_today, ...terms, ...totals,
       kpis: { all: whole, train: j.train, validation: j.validation, holdout: j.test }, out_of_sample: 'holdout', buy_hold: { all, train: held(split.train), validation: held(split.validation), holdout: held(split.test) }, windows: split.described,
       guardrails: GUARDS, latest_bar: s.rows.at(-1).time, signals: set.signals, model_card, data: about, curve: curve(bars, j.r, every, costs.side),
-      note: `A candidate, not a strategy. ${trials > 1 ? `Deflated for ${trials} rules tried.` : 'Deflated for one rule: if this rule came out of a search, pass that search\'s trials so the deflated Sharpe counts them.'} ${NOT_A_STRATEGY} Paper only. ${TIMING} Funding and borrow are charged only as the rates given (${costs.funding_bps_per_day} bp a day, ${costs.borrow_bps_per_year} bp a year); no funding history is read. Out-of-sample is ${split.described.test_from} to ${split.described.test_to}.${caution(set)}` };
+      note: `A candidate, not a strategy. ${trials > 1 ? `Deflated for ${trials} rules tried (${cumulative} judged on this series so far).` : 'Deflated for one rule: if this rule came out of a search, pass that search\'s trials so the deflated Sharpe counts them.'} ${NOT_A_STRATEGY} Paper only. ${TIMING} Funding and borrow are charged only as the rates given (${costs.funding_bps_per_day} bp a day, ${costs.borrow_bps_per_year} bp a year); no funding history is read. Out-of-sample is ${split.described.test_from} to ${split.described.test_to}.${caution(set)}` };
+    return { result, set, split };
   }
-  async function seriesRuleSearch(args = {}) { if ((args.objective ?? 'sharpe') !== 'lift') return candidateSearch(args); const s = await rowsFor(args, 250); const r = ruleSearch(s.rows, args); return { kind: 'series_rule_search', ...head(s), ...r, note: `${r.trials} rules tried and ranked on train lift; read the holdout columns, not train, and expect the best of many to look better than it is. ${overlap(args.horizon ?? 5)}` }; }
-  async function seriesBacktest(args = {}) { if (Array.isArray(args.rule) && args.rule.some(c => c?.transform)) return candidateBacktest(args); const s = await rowsFor(args); return { kind: 'series_backtest', ...head(s), ...backtest(s.rows, args), note: 'Paper only: enters at the close of the bar after the signal\'s value was public (the next bar for market data), holds a fixed number of bars, no overlapping positions, fees each side as given; no slippage, funding or borrow costs. Past bars, not a forecast.' }; }
+  const candidateBacktest = async args => (await candidateRun(args)).result;
+  async function seriesRuleSearch(args = {}) { if ((args.objective ?? 'sharpe') !== 'lift') return candidateSearch(args); const s = await rowsFor(args, 250); const r = ruleSearch(s.rows, args); register.countTrials({ series_id: s.series_id, tool: 'series_rule_search:lift', trials: Math.max(1, r.trials), what: args }); return { kind: 'series_rule_search', ...head(s), ...r, note: `${r.trials} rules tried and ranked on train lift; read the holdout columns, not train, and expect the best of many to look better than it is. ${overlap(args.horizon ?? 5)}` }; }
+  async function seriesBacktest(args = {}) { if (Array.isArray(args.rule) && args.rule.some(c => c?.transform)) return candidateBacktest(args); const s = await rowsFor(args); register.countTrials({ series_id: s.series_id, tool: 'series_backtest:hold', trials: 1, what: args }); return { kind: 'series_backtest', ...head(s), ...backtest(s.rows, args), note: 'Paper only: enters at the close of the bar after the signal\'s value was public (the next bar for market data), holds a fixed number of bars, no overlapping positions, fees each side as given; no slippage, funding or borrow costs. Past bars, not a forecast.' }; }
   async function seriesRegimes(args = {}) { const s = await rowsFor(args); return { kind: 'series_regimes', ...head(s), ...regimes(s.rows, args), note: 'Regimes from the close against its 50-bar mean and 20-bar volatility against its median over the whole series (that median uses later data, so the labels are descriptive, not tradable).' }; }
   async function correlationStudy({ a, b, window = 30, days = 730 } = {}) {
     if (!a?.asset && !a?.series_id) throw new Error('a needs asset (and kind) or series_id');
@@ -106,35 +117,55 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   // still a candidate. Only the owner's command can mark it adopted; grading uses bars after the freeze alone.
   const SERIES_KEYS = ['asset', 'kind', 'interval', 'source', 'series_id', 'days'], SPLIT_KEYS = ['holdout_pct', 'validation_pct', 'test_from', 'test_to', 'train_from', 'exclude'];
   const only = (from, keys) => Object.fromEntries(keys.filter(k => from[k] !== undefined).map(k => [k, from[k]]));
+  // Freezing is pre-registration: the spec is checked, hashed and stored before any of its data is read, and its id
+  // is that hash. Then the backtest runs once, the bars it read are pinned, and each window the desk had already read
+  // is labelled. The same statement and spec again returns what was frozen, never a second run.
+  const statementOf = statement => { const text = String(statement ?? '').trim(); if (text.length < 10 || text.length > 500) throw new Error('statement must say the hypothesis in 10–500 characters'); return text; };
+  const REGISTERED = 'Its spec was hashed and stored before its data was read; the hash names the spec, it is not a signature.';
+  const stored = id => db.prepare('SELECT * FROM hypotheses WHERE id=?').get(id);
+  const again = h => { const spec = JSON.parse(h.spec), candidate = spec.type === 'candidate';
+    return { kind: 'hypothesis', ...(candidate ? { spec: 'candidate' } : {}), id: h.id, statement: h.statement, series_id: spec.series_id ?? spec.pins?.[0]?.series_id ?? null, rule: candidate ? describeConditions(spec.rule, spec.series_id) : describeRule(spec.rule), ...(candidate ? { candidate_id: spec.candidate_id } : {}), spec_sha256: h.id, registered_at: Math.floor(spec.registered_at / 1000), frozen_at: Math.floor(h.frozen_at / 1000), data_end: h.data_end, in_sample: JSON.parse(h.in_sample),
+      status: candidate ? (h.adopted_at === null ? 'frozen candidate' : 'adopted strategy') : 'frozen', ...(candidate ? { adopted: h.adopted_at !== null, fill: spec.fill, windows_viewed: spec.windows_viewed } : {}), already_frozen: true, note: 'This statement and spec were frozen before; nothing was run again and nothing changed.' }; };
   async function freezeCandidate({ statement, ...args }) {
-    const text = String(statement ?? '').trim();
-    if (text.length < 10 || text.length > 500) throw new Error('statement must say the hypothesis in 10–500 characters');
-    const back = await candidateBacktest(args), id = randomUUID(), costs = only(back, ['side', 'fee_bps', 'slippage_bps', 'funding_bps_per_day', 'borrow_bps_per_year']);
-    const saved = { type: 'candidate', candidate_id: back.id, code_version: back.code_version, series: only(args, SERIES_KEYS), series_id: back.series_id, rule: back.rule, costs, split: only(args, SPLIT_KEYS), windows: back.windows, trials: back.trials, data: [back.data?.content_hash, ...back.signals.map(x => x.content_hash)].filter(Boolean) };
+    const text = statementOf(statement), rule = checkConditions(args.rule), costs = checkCosts(args);
+    const { spec_sha256: id, registered_at } = register.register({ type: 'candidate', statement: text, code_version: FINDER_VERSION, fill: FILL, series: only(args, SERIES_KEYS), rule, costs, split: only(args, SPLIT_KEYS) });
+    if (stored(id)) return again(stored(id));
+    const mark = register.views.mark();   // views up to here were made before this spec's own data is read
+    const { result: back, set, split } = await candidateRun(args), bars = set.frame.bars, pins = set.loaded.map(pinOf);
+    const viewed = name => { const from = bars[split[name][0]].time, to = bars[split[name].at(-1) + 1].time; return pins.some(p => register.views.before(p.series_id, from, to, mark)) ? VIEW_LABELS.viewed : VIEW_LABELS.unviewed; };
+    const windows_viewed = { train: viewed('train'), validation: viewed('validation'), holdout: viewed('test') };
+    const saved = { type: 'candidate', candidate_id: back.id, code_version: back.code_version, fill: FILL, series: only(args, SERIES_KEYS), series_id: back.series_id, rule: back.rule, costs, split: only(args, SPLIT_KEYS), windows: back.windows, trials: back.trials, data: [back.data?.content_hash, ...back.signals.map(x => x.content_hash)].filter(Boolean), pins, registered_at, windows_viewed };
     const inSample = { train: back.kpis.train, validation: back.kpis.validation, holdout: back.kpis.holdout, deflated_sharpe: back.deflated_sharpe, sharpe_ci95: back.sharpe_ci95, random_entry_percentile: back.random_entry_percentile, clears_checks: back.clears_checks, trials: back.trials };
     db.prepare('INSERT INTO hypotheses (id, statement, spec, frozen_at, data_end, in_sample) VALUES (?, ?, ?, ?, ?, ?)').run(id, text, JSON.stringify(saved), now(), back.latest_bar, JSON.stringify(inSample));
-    return { kind: 'hypothesis', spec: 'candidate', id, statement: text, series_id: back.series_id, rule: back.text, candidate_id: back.id, frozen_at: Math.floor(now() / 1000), data_end: back.latest_bar, in_sample: inSample, status: 'frozen candidate', adopted: false,
-      note: `Frozen as written: the rule, its costs and its numbers cannot change. It is still a candidate. ${NOT_A_STRATEGY} The owner adopts it with: node web/research/series/adopt-spec.mjs ${id}. grade_hypothesis judges it only on bars after the freeze.` };
+    return { kind: 'hypothesis', spec: 'candidate', id, statement: text, series_id: back.series_id, rule: back.text, candidate_id: back.id, spec_sha256: id, registered_at: Math.floor(registered_at / 1000), frozen_at: Math.floor(now() / 1000), data_end: back.latest_bar, in_sample: inSample, status: 'frozen candidate', adopted: false, fill: FILL, windows_viewed,
+      note: `Frozen as written: the rule, its costs and its numbers cannot change. ${REGISTERED} A window marked ${VIEW_LABELS.viewed} had been read on this desk before the freeze, so its numbers are not a clean test; only bars after the freeze are. It is still a candidate. ${NOT_A_STRATEGY} The owner adopts it with: node web/research/series/adopt-spec.mjs ${id}. grade_hypothesis judges it only on bars after the freeze, and refuses if the bars it was frozen on have changed.` };
   }
+  // The bars a spec was frozen on, read again: the same bars, or no grade. A spec frozen before pins were kept cannot
+  // be checked, and says so.
+  const UNVERIFIED = ' Frozen before the bars a spec was chosen on were pinned, so its history cannot be checked against today\'s (unverified_legacy).';
+  const checked = (pins, loaded) => { if (!Array.isArray(pins)) return 'unverified_legacy'; checkPins(pins, loaded); return 'verified'; };
   async function gradeCandidate(h, spec) {
-    const conditions = checkConditions(spec.rule), costs = checkCosts(spec.costs), set = await frameFor({ days: 1825, ...spec.series }, conditions.map(c => c.series).filter(Boolean)), bars = set.frame.bars;
+    const conditions = checkConditions(spec.rule), costs = checkCosts(spec.costs), set = await frameFor({ ...spec.series, days: daysFor(spec.pins ?? [], spec.series.days ?? 1825, now()) }, conditions.map(c => c.series).filter(Boolean)), bars = set.frame.bars, data_check = checked(spec.pins, set.loaded);
     const run = returns(bars, set.frame.signal(conditions), costs), after = bars.slice(1).map((_, j) => j).filter(j => bars[j].time >= h.data_end), k = kpis(bars, run.r, run.pos, after);   // intervals that end after the last bar seen at the freeze
     const status = !k || after.length < 30 || k.trades < 3 ? 'pending' : 'graded', since = k ? { bars: k.bars, trades: k.trades, sharpe: k.sharpe, return_per_year_pct: k.return_per_year_pct, total_return_pct: k.total_return_pct, max_drawdown_pct: k.max_drawdown_pct, hit_rate: k.hit_rate, pct_time_active: k.pct_time_active } : { bars: 0, trades: 0 };
-    const result = { kind: 'hypothesis_grade', spec: 'candidate', id: h.id, statement: h.statement, series_id: set.traded.series_id, rule: describeConditions(conditions, set.traded.symbol), candidate_id: spec.candidate_id, frozen_at: Math.floor(h.frozen_at / 1000), data_end: h.data_end, status, adopted: h.adopted_at !== null,
+    const result = { kind: 'hypothesis_grade', spec: 'candidate', id: h.id, statement: h.statement, series_id: set.traded.series_id, rule: describeConditions(conditions, set.traded.symbol), candidate_id: spec.candidate_id, frozen_at: Math.floor(h.frozen_at / 1000), data_end: h.data_end, status, adopted: h.adopted_at !== null, data_check,
       out_of_sample: since, buy_hold: after.length ? buyAndHold(bars, after, costs.side) : null, in_sample: JSON.parse(h.in_sample), firing_today: run.pos.length ? set.frame.signal(conditions).at(-1) === true : false,
-      note: `Only bars after the freeze count (after ${new Date(h.data_end * 1000).toISOString().slice(0, 10)}); pending until 30 bars and 3 trades. These bars were never seen when the rule was chosen. ${h.adopted_at === null ? `Still a candidate. ${NOT_A_STRATEGY}` : 'Adopted by the owner.'}${caution(set)}` };
+      note: `Only bars after the freeze count (after ${new Date(h.data_end * 1000).toISOString().slice(0, 10)}); pending until 30 bars and 3 trades. These bars were never seen when the rule was chosen. ${h.adopted_at === null ? `Still a candidate. ${NOT_A_STRATEGY}` : 'Adopted by the owner.'}${data_check === 'verified' ? '' : UNVERIFIED}${caution(set)}` };
+    recordGrade(db, { id: h.id, rows: after.map(j => bars[j]), status, at: now() });
     db.prepare('UPDATE hypotheses SET last_grade=?, graded_at=? WHERE id=?').run(JSON.stringify({ status, out_of_sample: since }), now(), h.id);
     return result;
   }
   async function freeze({ statement, rule, horizon = 5, threshold_pct = 0, direction = 'up', min_samples = 20, ...spec } = {}) {
     if (Array.isArray(rule) && rule.some(c => c?.transform)) return freezeCandidate({ statement, rule, ...spec });
-    const text = String(statement ?? '').trim();
-    if (text.length < 10 || text.length > 500) throw new Error('statement must say the hypothesis in 10–500 characters');
-    const conds = checkRule(rule), s = await rowsFor(spec), inSample = scoreRule(s.rows, { rule: conds, horizon, threshold_pct, direction });
-    const id = randomUUID(), saved = { asset: spec.asset ?? null, kind: spec.kind ?? null, interval: spec.interval ?? '1d', source: spec.source ?? null, series_id: spec.series_id ?? null, rule: conds, horizon, threshold_pct, direction, min_samples };
-    db.prepare('INSERT INTO hypotheses (id, statement, spec, frozen_at, data_end, in_sample) VALUES (?, ?, ?, ?, ?, ?)').run(id, text, JSON.stringify(saved), now(), s.rows.at(-1).time, JSON.stringify({ train: inSample.train, holdout: inSample.holdout }));
-    return { kind: 'hypothesis', id, statement: text, series_id: s.series_id, rule: describeRule(conds), horizon, threshold_pct, direction, frozen_at: Math.floor(now() / 1000), data_end: s.rows.at(-1).time, in_sample: { train: inSample.train, holdout: inSample.holdout }, status: 'frozen',
-      note: 'Frozen as written: the rule and its in-sample numbers cannot change. grade_hypothesis judges it only on bars after the freeze and data_end whose outcome is complete.' };
+    const text = statementOf(statement), conds = checkRule(rule);
+    const saved = { asset: spec.asset ?? null, kind: spec.kind ?? null, interval: spec.interval ?? '1d', source: spec.source ?? null, series_id: spec.series_id ?? null, rule: conds, horizon, threshold_pct, direction, min_samples };
+    const { spec_sha256: id, registered_at } = register.register({ type: 'hit_rate', statement: text, ...saved, days: spec.days ?? null });
+    if (stored(id)) return again(stored(id));
+    const s = await rowsFor(spec), inSample = scoreRule(s.rows, { rule: conds, horizon, threshold_pct, direction });
+    register.countTrials({ series_id: s.series_id, tool: 'series_score_rule', trials: 1, what: { rule: conds, horizon, threshold_pct, direction } });
+    db.prepare('INSERT INTO hypotheses (id, statement, spec, frozen_at, data_end, in_sample) VALUES (?, ?, ?, ?, ?, ?)').run(id, text, JSON.stringify({ ...saved, pins: [pinOf(s)], registered_at }), now(), s.rows.at(-1).time, JSON.stringify({ train: inSample.train, holdout: inSample.holdout }));
+    return { kind: 'hypothesis', id, statement: text, series_id: s.series_id, rule: describeRule(conds), horizon, threshold_pct, direction, spec_sha256: id, registered_at: Math.floor(registered_at / 1000), frozen_at: Math.floor(now() / 1000), data_end: s.rows.at(-1).time, in_sample: { train: inSample.train, holdout: inSample.holdout }, status: 'frozen',
+      note: `Frozen as written: the rule and its in-sample numbers cannot change. ${REGISTERED} grade_hypothesis judges it only on bars after the freeze and data_end whose outcome is complete, and refuses if the bars it was frozen on have changed.` };
   }
 
   async function grade({ id } = {}) {
@@ -142,7 +173,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     if (!h) throw new Error('No such hypothesis; list_hypotheses shows them');
     const spec = JSON.parse(h.spec);
     if (spec.type === 'candidate') return gradeCandidate(h, spec);
-    const s = await load(spec.series_id ? { series_id: spec.series_id } : { asset: spec.asset, kind: spec.kind, interval: spec.interval, source: spec.source ?? undefined, days: 1825 });
+    const s = await load(spec.series_id ? { series_id: spec.series_id } : { asset: spec.asset, kind: spec.kind, interval: spec.interval, source: spec.source ?? undefined, days: daysFor(spec.pins ?? [], 1825, now()) }), data_check = checked(spec.pins, [s]);
     const intervalSeconds = { '1h': 3600, '4h': 14400, '1d': 86400, '1wk': 604800 }[s.interval ?? spec.interval];
     if (!intervalSeconds) throw new Error('Cannot grade without a known bar interval');
     const gradeTime = now() / 1000, f = features(s.rows), fwd = forward(s.rows, spec.horizon), after = s.rows.map((r, i) => i).filter(i => { const signal = s.rows[i], outcome = s.rows[i + spec.horizon]; return signal.time > Math.max(h.data_end, h.frozen_at / 1000) && outcome && Number.isFinite(fwd[i]) && outcome.time + intervalSeconds <= gradeTime && (!Number.isFinite(signal.available_at) || signal.available_at <= gradeTime) && (!Number.isFinite(outcome.available_at) || outcome.available_at <= gradeTime); });
@@ -152,8 +183,9 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const status = fired.length < spec.min_samples ? 'pending' : z === null ? 'inconclusive' : rate > base && z > 1.64 ? 'supported' : rate > base ? 'inconclusive' : 'not_supported';
     const result = { kind: 'hypothesis_grade', id: h.id, statement: h.statement, series_id: s.series_id, rule: describeRule(spec.rule), frozen_at: Math.floor(h.frozen_at / 1000), data_end: h.data_end, graded_at: Math.floor(now() / 1000),
       out_of_sample: { bars: after.length, fires: fired.length, hit_rate: round(rate), base_rate: round(base), lift: rate !== null && base ? round(rate / base, 3) : null, z: round(z, 2), mean_pct: round(fired.length ? fired.reduce((n, i) => n + fwd[i], 0) / fired.length : null, 3) },
-      in_sample: JSON.parse(h.in_sample), status, min_samples: spec.min_samples,
-      note: `Only bars after the freeze and data_end with a complete ${spec.horizon}-bar outcome count; each outcome is delayed by one full bar interval. Where provider availability times are recorded they must be no later than grading; missing publication and revision times cannot establish point-in-time availability. Supported means the out-of-sample hit rate beats the base rate with z above 1.64 (one-sided 5%) on at least ${spec.min_samples} fires; overlapping outcomes overstate that confidence.` };
+      in_sample: JSON.parse(h.in_sample), status, data_check, min_samples: spec.min_samples,
+      note: `Only bars after the freeze and data_end with a complete ${spec.horizon}-bar outcome count; each outcome is delayed by one full bar interval. Where provider availability times are recorded they must be no later than grading; missing publication and revision times cannot establish point-in-time availability. Supported means the out-of-sample hit rate beats the base rate with z above 1.64 (one-sided 5%) on at least ${spec.min_samples} fires; overlapping outcomes overstate that confidence.${data_check === 'verified' ? '' : UNVERIFIED}` };
+    recordGrade(db, { id: h.id, rows: after.map(i => s.rows[i]), status, at: now() });
     db.prepare('UPDATE hypotheses SET last_grade=?, graded_at=? WHERE id=?').run(JSON.stringify({ status, out_of_sample: result.out_of_sample }), now(), h.id);
     return result;
   }

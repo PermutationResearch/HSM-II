@@ -244,16 +244,22 @@ STOXX's conditions of use restrict storing historical index values without a lic
 
 Guardrails (`web/research/series/guardrails.mjs`), on every candidate shown:
 
-- **Trials.** Every rule judged is counted and shown.
+- **Trials.** Every rule judged is counted and shown. The count runs across calls: each rule judged on a traded series is kept in the series database, and `cumulative_trials` is every rule judged on that series so far. A repeat of the same rule or the same search adds nothing.
 - **Families.** Rules that nearly repeat a better one are folded into it: positions correlated above 0.9 over the bars the search saw, or the same transforms of the same series with every threshold within a tenth of that column's spread. Each family is shown by its best member, with how many it holds.
-- **Deflated Sharpe.** The chance the true Sharpe is above zero once the luckiest of all the rules tried is expected to look good by chance (Bailey and López de Prado, 2014). It uses the bars the search saw (training and validation), the trial count, and how much the rules' Sharpes varied. The raw trial count is used although many rules are alike, which errs towards doubt.
+- **Deflated Sharpe.** The chance the true Sharpe is above zero once the luckiest of all the rules tried is expected to look good by chance (Bailey and López de Prado, 2014). It uses the bars the search saw (training and validation), the cumulative trial count for the traded series, and how much the rules' Sharpes varied. A backtest uses the larger of that count and the `trials` passed to it. The raw trial count is used although many rules are alike, which errs towards doubt.
 - **95% interval.** A circular block bootstrap of the final window's bar returns, 1,000 resamples.
 - **Random entries.** Where the final-window Sharpe ranks among 500 strategies that hold the same blocks of bars at random times with the same costs.
 - **`clears_checks`** is true when the deflated Sharpe is at least 0.95, the interval's low end is above zero and the candidate beats at least 95% of random entries. A candidate that clears them is still a candidate. The random draws are seeded by the candidate id, so the same data gives the same numbers.
 
 Measured on 2026-11-18 over 60 seeded data sets of 1,200 bars (`eval/guardrail-check.mjs`): on pure noise, 8 searches of 60 produced a top rule with a held-out Sharpe above 1 and above buy and hold before the guardrails, and none cleared the checks with them. With a real planted effect, 38 of 60 still cleared.
 
-**From candidate to strategy.** `freeze_hypothesis` with a candidate rule stores a frozen spec: the rule, its costs, windows, trial count and the numbers seen at the freeze. `grade_hypothesis` then judges it only on bars after the freeze. It stays a candidate until the owner adopts it, by hand, with `node web/research/series/adopt-spec.mjs <id> --adopt` (without `--adopt` it shows the spec; with no id it lists them). No tool can adopt, and agents never run that command.
+**From candidate to strategy.** `freeze_hypothesis` registers the spec before it reads anything: the statement, rule, costs, split, series, code version and fill rule are hashed (SHA-256) and stored, and that hash is the frozen spec's id. The hash names the spec; it is not a signature. Only then is the backtest run and stored with its windows, trial count and numbers. The same statement and spec again returns what was frozen, with no second run.
+
+- **Viewed windows.** The series desk records the range of every read (a chart, a study, an export). `windows_viewed` labels the training, validation and holdout windows `CONTAMINATED` when any series the rule reads had been read over that range before the freeze, and `no recorded view` otherwise. Only reads through the series desk are recorded. Bars after the freeze are the only clean test.
+- **Pinned data.** The spec keeps, for each series it read, the range, the number of bars and a SHA-256 of them. `grade_hypothesis` reads those bars again and refuses to grade when they differ or can no longer all be read back (`data_check: verified` otherwise). A series read live can slide out of its source's history; a stored series (`backfill_series`) keeps it. A spec frozen before pins were kept grades with `data_check: unverified_legacy`.
+- **Fill.** A position is filled at the close of the bar after the signal (`fill: next_close`). A fill at the next open is not built yet.
+
+`grade_hypothesis` then judges it only on bars after the freeze. It stays a candidate until the owner adopts it, by hand, with `node web/research/series/adopt-spec.mjs <id> --adopt` (without `--adopt` it shows the spec; with no id it lists them). No tool can adopt, and agents never run that command.
 
 Checks: `node --test web/research/tests/series-finder.test.mjs web/research/tests/series-guardrails.test.mjs`; before against after, `node web/research/eval/finder-check.mjs --off <checkout without the finder>` and `node web/research/eval/guardrail-check.mjs --off <checkout without the guardrails>`.
 

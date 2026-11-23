@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Fails when a tracked test file in the Company Console is not run by its
-// `npm test` chain. A test that nothing runs is not coverage, and it reads as
+// package test script chain. A test that nothing runs is not coverage, and it reads as
 // coverage forever (tasks/lessons.md, "Remediation completed" needs a
 // reachable test).
 //
 // The chain is `pretest`, `test` and `posttest`, plus every script they reach
-// through `npm run <name>` or `npm test`, with that script's own pre/post
-// hooks. `npm --prefix <dir> ...` belongs to another package and is not
-// followed.
+// through `npm run <name>`, `npm test`, or `bun run <name>`, with that script's
+// own pre/post hooks. Commands targeting another package (`npm --prefix`,
+// `bun --cwd`) and Bun's built-in `bun test` are not package script edges.
 //
 // The allowlist holds the files that were already outside the chain when this
 // guard landed (2026-10-17). It may only shrink: an entry that is now run, or
@@ -28,6 +28,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const TEST_TOKEN = /(?<![\w./-])((?:\.\/)?[\w./-]+\.(?:test|spec)\.[cm]?[jt]sx?)(?![\w.-])/g;
 const NPM_SCRIPT = /\bnpm\s+(run-script|run|test|t)\b(?:\s+-{1,2}[\w-]+)*\s*([\w:.-]*)/g;
+const BUN_SCRIPT = /\bbun(?:\s+(?:--silent|-s))*\s+run(?:\s+(?:--silent|-s))*\s+([\w.][\w:.-]*)/g;
 
 function usage(message) {
   console.error(`console-orphan-tests: ${message}`);
@@ -61,6 +62,7 @@ function reachableTests(scripts) {
       for (const [, verb, target] of scripts[script].matchAll(NPM_SCRIPT)) {
         visit(verb === "test" || verb === "t" ? "test" : target);
       }
+      for (const [, target] of scripts[script].matchAll(BUN_SCRIPT)) visit(target);
     }
   };
   visit("test");
@@ -68,7 +70,10 @@ function reachableTests(scripts) {
 }
 
 function trackedTests(packageDir) {
-  const listing = execFileSync("git", ["ls-files", "-z", "--", "."], { cwd: packageDir, encoding: "utf8" });
+  const listing = execFileSync("git", ["ls-files", "-z", "--", "."], {
+    cwd: packageDir,
+    encoding: "utf8",
+  });
   return listing.split("\0").filter((path) => TEST_FILE.test(path));
 }
 
@@ -103,14 +108,16 @@ const stale = [...allowed].filter((path) => !orphans.includes(path)).sort();
 
 for (const path of unlisted) {
   console.error(
-    `${packageName}/${path}: not run by npm test. Add it to the test chain in ${packageName}/package.json, or delete it.`,
+    `${packageName}/${path}: not run by the package test script. Add it to the test chain in ${packageName}/package.json, or delete it.`,
   );
 }
 for (const path of stale) {
-  console.error(`${allowlistName}: remove ${path}; npm test runs it now, or it no longer exists.`);
+  console.error(
+    `${allowlistName}: remove ${path}; the package test script runs it now, or it no longer exists.`,
+  );
 }
 if (unlisted.length || stale.length) process.exit(1);
 console.log(
-  `console-orphan-tests: ${tests.length} tests, ${tests.length - orphans.length} run by npm test, ` +
+  `console-orphan-tests: ${tests.length} tests, ${tests.length - orphans.length} run by the package test script, ` +
     `${orphans.length} allowlisted outside it (the list may only shrink).`,
 );

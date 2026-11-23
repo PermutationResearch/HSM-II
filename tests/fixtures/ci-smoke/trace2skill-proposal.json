@@ -1,0 +1,5 @@
+{
+  "title": "CI smoke persisted Trace2Skill",
+  "principle": "Retain the synthetic trajectory's provenance across an actual persisted store reload.",
+  "trajectory_ids": ["ci-smoke-trajectory-1"]
+}

@@ -1,6 +1,6 @@
 // Check answer claims and visual figures against this turn's evidence.
 
-// --- spelled-out quantities ----------------------------------------------------
+// --- spelled-out quantities ---
 
 const UNITS = String.raw`(?:percent|per\s*cent|percentage\s+points?|pct|pp|bps|basis\s+points?|points?|times|fold|x|dollars?|usd[ct]?|cents?|btc|eth|sol|bitcoins?|ethers?|k|grand|bucks?|contracts?|shares?)`;
 const SMALL = 'zero|one|two|three|four|five|six|seven|eight|nine|ten';
@@ -44,7 +44,7 @@ export function spelledQuantity(text) {
   return SPELLED.some(pattern => pattern.test(folded));
 }
 
-// --- dates, times and names that are not figures --------------------------------
+// --- dates, times and names that are not figures ---
 
 const MONTH = String.raw`(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)`;
 const DAY = String.raw`(?:0?[1-9]|[12]\d|3[01])`;
@@ -113,7 +113,7 @@ export function unsupportedFigures(text, { allow } = {}) {
   return found;
 }
 
-// --- numerals in visual text -----------------------------------------------------
+// --- numerals in visual text ---
 
 /**
  * The numerals a reader would take as figures in `text`, each with the value
@@ -147,15 +147,22 @@ export function numeralsIn(text) {
   return found;
 }
 
-// --- measured values -----------------------------------------------------------
+// --- measured values ---
 
 const MAX_MEASURED = 200_000;
 const DECIMAL_STRING = /^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/;
 
+// Spelled-out phrases a visual may use when the field was measured this turn; the verbatim
+// phrase keeps an unrelated "half" (price = 0.5) out. Add a row, don't change the check.
+const SPELLED_ALLOWED = Object.freeze([
+  { field: 'queue_ahead_fraction', value: 0.5, phrase: /\bhalf the displayed queue ahead\b/i },
+]);
+
 /** The numbers this turn's research tools returned, and the person typed. */
 export function createMeasuredValues() {
   const values = [];
-  let sorted = null, queueHalf = false;
+  const spelled = new Set();
+  let sorted = null;
   const push = value => {
     if (values.length >= MAX_MEASURED || !Number.isFinite(value)) return;
     values.push(value);
@@ -171,7 +178,7 @@ export function createMeasuredValues() {
         else if (/^[a-z][a-z_]*_\d+$/i.test(value)) push(+value.split('_').pop());
         else if (value.length <= 4000) for (const n of numeralsIn(value)) push(n.value * n.scale);
       } else if (value && typeof value === 'object' && depth < 16) {
-        if(value.queue_ahead_fraction===0.5)queueHalf=true;
+        for (const s of SPELLED_ALLOWED) if (value[s.field] === s.value) spelled.add(s.phrase);
         for (const item of Array.isArray(value) ? value : Object.values(value)) stack.push([item, depth + 1]);
       }
     }
@@ -198,7 +205,7 @@ export function createMeasuredValues() {
     const tolerance = Math.abs(target) * fraction;
     return near(target, tolerance) || near(-target, tolerance);
   }
-  return { add, addText, has, within, get queueHalf() { return queueHalf; }, get size() { return values.length; } };
+  return { add, addText, has, within, get spelledAllowed() { return [...spelled]; }, get size() { return values.length; } };
 }
 
 const decimalsOf = value => {
@@ -249,7 +256,7 @@ function figuresInArguments(value, skipKeys, { percent = false } = {}) {
   return { figures, words };
 }
 
-// --- HTML as the browser shows it -------------------------------------------------
+// --- HTML as the browser shows it ---
 
 const NAMED = { nbsp: ' ', minus: '-', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", percnt: '%', dollar: '$', period: '.', comma: ',', num: '#', plus: '+', colon: ':' };
 const decodeEntities = text => text
@@ -350,7 +357,8 @@ export function visualProblem(name, args, measured) {
   } else return null;
   const problems = [];
   if (refusals.length) problems.push(`it contains ${[...new Set(refusals)].join(', ')}`);
-  if (read.words.some(word => spelledQuantity(name==='visualize_data' && measured.queueHalf ? word.replace(/\bhalf the displayed queue ahead\b/gi, 'the measured partial queue scenario') : word))) problems.push('it spells out a number in words, which cannot be checked against tool results');
+  const spelledAllowed = name === 'visualize_data' ? measured.spelledAllowed : [];
+  if (read.words.some(word => spelledQuantity(word) && !spelledAllowed.some(re => re.test(word)))) problems.push('it spells out a number in words, which cannot be checked against tool results');
   const missing = unmeasured(read.figures, measured);
   if (missing.length) problems.push(`it shows numbers no research tool returned in this turn: ${missing.join(', ')}`);
   if (!problems.length) return null;

@@ -20,6 +20,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# This benchmark measures fresh provider calls, including standalone use.
+# EvalCache::from_env disables replay for an explicitly empty cache directory.
+export HSM_LLM_MAX_RETRIES=0 HSM_EVAL_CACHE_DIR=""
+
 SUITE="${CONTEXT_SUITE:-memory}"
 LIMIT="${CONTEXT_LIMIT:-3}"
 OUT_DIR="${ROOT}/target/context_benchmark"
@@ -33,8 +37,19 @@ MAX_LATENCY_RATIO="${CONTEXT_MAX_LATENCY_RATIO:-1.80}"
 
 mkdir -p "$OUT_DIR"
 
+EVAL=(cargo run -q -p hyper-stigmergy --bin hsm-eval --)
+if [[ -n "${HSM_CI_COGNITIVE_ARTIFACT_DIR:-}" ]]; then
+  ARTIFACT_DIR="$(cd "$HSM_CI_COGNITIVE_ARTIFACT_DIR" && pwd)"
+  node "$ROOT/scripts/ci-cognitive-artifact.mjs" verify --directory "$ARTIFACT_DIR" \
+    --revision "${GITHUB_SHA:?prebuilt benchmark requires current source SHA}" --variant default \
+    --toolchain "${CI_COGNITIVE_TOOLCHAIN:?}" --target "${CI_COGNITIVE_TARGET:?}" \
+    --platform "${RUNNER_OS:?}/${RUNNER_ARCH:?}" \
+    --run-id "${GITHUB_RUN_ID:?}" --attempt "${GITHUB_RUN_ATTEMPT:?}"
+  EVAL=("$ARTIFACT_DIR/hsm-eval")
+fi
+
 echo "== context benchmark: suite=${SUITE} limit=${LIMIT}"
-cargo run -q -p hyper-stigmergy --bin hsm-eval -- \
+"${EVAL[@]}" \
   --suite "$SUITE" \
   --limit "$LIMIT" \
   --json "$OUT_JSON" \
@@ -68,6 +83,12 @@ lat_ratio = hsm_lat / base_lat
 print(f"keyword_delta={kw:+.4f} recall_delta={rec:+.4f} rubric_delta={rub:+.4f} latency_ratio={lat_ratio:.3f}")
 
 errors = []
+for side in ("baseline", "hsm"):
+    summary = report[side]
+    if summary["error_rate"] != 0:
+        errors.append(f"{side} error rate must be zero, got {summary['error_rate']}")
+    if summary["total_llm_calls"] <= 0:
+        errors.append(f"{side} must execute at least one LLM call")
 if kw < min_kw:
     errors.append(f"keyword delta {kw:+.4f} < min {min_kw:+.4f}")
 if rec < min_rec:

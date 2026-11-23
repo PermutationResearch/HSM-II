@@ -102,6 +102,21 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   command and agents never run it (use `adoptSpec` on a temporary database in tests only). No tool may write
   `adopted_at`. Checks: `node --test web/research/tests/series-guardrails.test.mjs web/research/tests/series-finder.test.mjs`
   and `node web/research/eval/guardrail-check.mjs --off <checkout without the guardrails>`.
+- **A spec is registered before its data is read, and what it was frozen on is kept** (owner, 2026-11-19).
+  `series/register.mjs` keeps four things in the series database, none of which a tool can take back. A frozen spec's id
+  is the SHA-256 of the spec as written (statement, rule, costs, split, series, code version, fill), stored before any
+  read: never load data ahead of `register.register`, and never go back to a random id. The hash names the spec; it is
+  not a signature and adopts nothing. Every rule judged on a traded series is counted once in `trial_ledger`
+  (`countTrials`), and the deflated Sharpe uses that running count, so a candidate result depends on the stored data
+  and on what was tried before it; a repeat of the same rule or search adds nothing, which keeps two identical runs
+  byte-identical. Count any new way of judging a rule there too, and never lower or delete a count. The series desk
+  records the range of every read (`viewed_windows`); a freeze labels each window read before it `CONTAMINATED`, from
+  views made before its own read. Only reads through the series desk are recorded, so `no recorded view` is not proof
+  that nobody saw the bars. A frozen spec keeps `pins` (range, row count and content hash of each series it read);
+  `grade_hypothesis` reads those bars again and throws when they differ or cannot all be read back, and a spec frozen
+  before pins grades as `unverified_legacy`. Never grade past a failed check. Positions are still filled at the next
+  close (`fill: next_close` in every spec); a fill at the next open is not built. Check:
+  `node --test web/research/tests/series-register.test.mjs`.
 - **New state goes in the research home, never in the repo tree.** Write under `RESEARCH_HOME`
   (`core/research-home.mjs`; it falls back to `MARKET_DESK_HOME`, then `~/.market-desk`), with `0600` files and `0700`
   folders. No captures, caches or databases beside the code.
