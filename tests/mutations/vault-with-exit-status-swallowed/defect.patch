@@ -1,0 +1,14 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index d9c3eec46..974f10d9d 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -631,7 +631,8 @@ def main(argv=None):
+                                     args.security, args.diskutil)
+         try:
+             if args.command == "with":
+-                return subprocess.run(command, stdin=subprocess.DEVNULL).returncode
++                subprocess.run(command, stdin=subprocess.DEVNULL)
++                return 0
+             return _run(args, attached)
+         finally:
+             if attached:

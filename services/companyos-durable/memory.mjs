@@ -1,7 +1,14 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Memory as MemoryCore } from "./memory-core.mjs";
-export { DEFAULT_LIMITS, PLACEHOLDER, FALLBACK_MARK, byteLength, cutBytes, capText } from "./memory-core.mjs";
+export {
+  DEFAULT_LIMITS,
+  PLACEHOLDER,
+  FALLBACK_MARK,
+  byteLength,
+  cutBytes,
+  capText,
+} from "./memory-core.mjs";
 
 // Node host factory; the memory algorithm has no host imports.
 export class Memory extends MemoryCore {
@@ -20,26 +27,43 @@ export class Memory extends MemoryCore {
         return row ? JSON.parse(row.value) : undefined;
       };
       // Messages without an entry (kind "world") are not projected from the conversation.
-      const last = db.prepare("SELECT kind, text, entry FROM messages WHERE entry IS NOT NULL ORDER BY i DESC LIMIT 1").get();
+      const last = db
+        .prepare(
+          "SELECT kind, text, entry FROM messages WHERE entry IS NOT NULL ORDER BY i DESC LIMIT 1",
+        )
+        .get();
       return {
-        projected: Number(meta("projected") ?? 0), anchor: meta("anchor"), origin: meta("origin"),
-        count: db.prepare("SELECT COUNT(*) AS n FROM messages WHERE entry IS NOT NULL").get().n, last,
+        projected: Number(meta("projected") ?? 0),
+        anchor: meta("anchor"),
+        origin: meta("origin"),
+        count: db.prepare("SELECT COUNT(*) AS n FROM messages WHERE entry IS NOT NULL").get().n,
+        last,
       };
-    } catch { return { unreadable: true }; }
-    finally { db?.close(); }
+    } catch {
+      return { unreadable: true };
+    } finally {
+      db?.close();
+    }
   }
 
-  static open(path, { summarize, judge, limits, onEvent, now, namespace } = {}) {
+  static open(path, { summarize, judge, limits, onEvent, now, namespace, codec } = {}) {
     const db = new DatabaseSync(path);
     try {
-      if (namespace !== undefined && !/^[a-zA-Z0-9_]+$/.test(namespace)) throw new Error("Invalid memory namespace.");
-      const scoped = namespace === undefined ? db : {
-        exec: sql => db.exec(scope(sql)),
-        prepare: sql => db.prepare(scope(sql)),
-        close: () => db.close(),
-      };
+      if (namespace !== undefined && !/^[a-zA-Z0-9_]+$/.test(namespace))
+        throw new Error("Invalid memory namespace.");
+      const scoped =
+        namespace === undefined
+          ? db
+          : {
+              exec: (sql) => db.exec(scope(sql)),
+              prepare: (sql) => db.prepare(scope(sql)),
+              close: () => db.close(),
+            };
       function scope(sql) {
-        return sql.replace(/\b(messages|nodes|turns|meta|keys)\b/g, table => `child_${namespace}_${table}`);
+        return sql.replace(
+          /\b(messages|nodes|turns|meta|keys)\b/g,
+          (table) => `child_${namespace}_${table}`,
+        );
       }
       db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       scoped.exec(`
@@ -52,8 +76,10 @@ export class Memory extends MemoryCore {
         CREATE TABLE IF NOT EXISTS turns (entry INTEGER PRIMARY KEY, parts TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS keys (key TEXT PRIMARY KEY, i INTEGER NOT NULL);`);
-      return new Memory(scoped, { summarize, judge, limits, onEvent, now });
-    } catch (error) { db.close(); throw error; }
+      return new Memory(scoped, { summarize, judge, limits, onEvent, now, codec });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
-
 }

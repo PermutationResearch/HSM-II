@@ -8,19 +8,29 @@
 # Do not run `pre-commit install`; it refuses while core.hooksPath is set.
 #
 # Setup, manual runs, and the pre-push gate: docs/LOCAL_CHECKS_AND_CI.md
+#
+# Each hook's name starts with the project it checks: [all], [company-os] or [research].
+# A hook runs only on its own project's files; scripts/check-before-commit.sh hides
+# hooks that had nothing to check and prints how many there were.
 exclude: ^(third_party/|vendor/)
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
       - id: check-merge-conflict
+        name: "[all] merge conflict markers"
       - id: check-case-conflict
+        name: "[all] case conflicts"
       - id: check-added-large-files
+        name: "[all] large files"
         args: [--maxkb=2048]
       - id: check-yaml
+        name: "[all] yaml"
         args: [--allow-multiple-documents, --unsafe]
       - id: check-toml
+        name: "[all] toml"
       - id: check-json
+        name: "[all] json"
         # JSONC files: comments and trailing commas are legal there.
         exclude: (^|/)(tsconfig[^/]*|jsconfig[^/]*|\.vscode/[^/]*|devcontainer)\.json$
 
@@ -30,49 +40,63 @@ repos:
       # Pyflakes rules only (undefined names, unused variables, bad imports).
       # Style is not enforced: most Python here predates any formatter.
       - id: ruff-check
+        name: "[all] ruff (python)"
         args: [--select, F, --no-fix, --output-format=concise]
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
+        name: "[all] shellcheck"
         args: [--severity=error]
 
   - repo: local
     hooks:
       - id: gitleaks
-        name: gitleaks (staged diff)
+        name: "[all] gitleaks (staged diff)"
         entry: gitleaks git --pre-commit --staged --redact --no-banner
         language: system
         pass_filenames: false
       - id: rustfmt
-        name: rustfmt (staged files only)
+        name: "[company-os] rustfmt (staged files only)"
         entry: scripts/hooks/rustfmt-staged.sh
         language: script
         types: [rust]
       - id: model-fallback-literals
-        name: no inline fallback model names (use model_config::defaults)
+        name: "[company-os] no inline fallback model names (use model_config::defaults)"
         entry: scripts/hooks/model-fallback-literals.py
         language: script
         files: ^(src|crates)/.*\.rs$
       - id: hand-rolled-token-estimate
-        name: no len()/4 token estimates (count with hsm_agent_context::TokenCounter)
+        name: "[company-os] no len()/4 token estimates (count with hsm_agent_context::TokenCounter)"
         entry: '(\.len\(\)|\.chars\(\)\.count\(\))\s*/\s*4\b'
         language: pygrep
         files: ^(src|crates)/.*\.rs$
       - id: ledger-column-guard
-        name: ledger-table column changes rebase their ledger in the same migration
+        name: "[company-os] ledger-table column changes rebase their ledger in the same migration"
         entry: node scripts/ledger-column-guard.mjs
         language: system
         files: ^migrations/.*\.sql$
       - id: agents-md-budget
-        name: root AGENTS.md stays within 60 lines
+        name: "[all] root AGENTS.md stays within 60 lines"
         entry: scripts/hooks/agents-md-budget.sh
         language: script
         files: ^AGENTS\.md$
         pass_filenames: false
       - id: console-oxlint
-        name: oxlint (web/company-console)
+        name: "[company-os] oxlint (web/company-console)"
         entry: scripts/hooks/console-oxlint.sh
         language: script
         files: ^web/company-console/.*\.(ts|tsx|js|jsx|mjs|cjs)$
+      - id: research-syntax
+        name: "[research] JavaScript parses (node --check)"
+        entry: scripts/hooks/node-syntax.sh
+        language: script
+        files: ^web/(research|market-desk/research)/.*\.(m?js)$
+        exclude: \.bundle\.js$
+      - id: research-boundaries
+        name: "[research] package lines: imports, sources, core size ceiling"
+        entry: node --test web/research/tests/research-boundaries.test.mjs
+        language: system
+        files: ^web/research/
+        pass_filenames: false

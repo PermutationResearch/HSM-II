@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Daily AI-history vault capture. Install per docs/company-os/AI_HISTORY_VAULT.md; replace __HOME__ and __PYTHON__ first. -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.hsmii.ai-history-vault-capture</string>
+  <key>ProgramArguments</key><array>
+    <string>__PYTHON__</string>
+    <string>-I</string>
+    <string>__HOME__/.hsmii/bin/ai_history_vault.py</string>
+    <string>--vault</string>
+    <string>/Volumes/AI History Vault</string>
+    <string>capture</string>
+    <string>--image</string>
+    <string>/Volumes/LaCie/AI-History-Vault.sparsebundle</string>
+    <string>--passphrase-item</string>
+    <string>com.hsmii.ai-history-vault</string>
+  </array>
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+  <key>StandardOutPath</key><string>__HOME__/.hsmii/logs/ai-history-vault-capture.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.hsmii/logs/ai-history-vault-capture.log</string>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+</dict></plist>

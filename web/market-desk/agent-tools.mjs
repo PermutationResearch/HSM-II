@@ -60,6 +60,36 @@ export function buildAgentTools(deps) {
     && deps.candleQuoteTokens().has(String(fill.quote_token ?? '').toLowerCase());
   const tools = [
     {
+      name: 'get_research_report', title: 'Public paper research report',
+      description: 'Read the deliberately exported aggregate paper-research report, including coverage, candidate rule and simulated costs. Does not access private journals or execute a research run.',
+      inputSchema: object(),
+      handler: () => deps.researchReport?.() ?? { status: 'unavailable', reason: 'No public research report has been exported.' },
+    },
+    {
+      name: 'check_research_data', title: 'Research data coverage',
+      description: 'Read coverage and unavailable features from the latest explicitly exported public research report; does not inspect the private journal.',
+      inputSchema: object(),
+      handler: () => { const r = deps.researchReport?.(); return r?.coverage ? { status: r.status, symbol: r.symbol, interval: r.interval, coverage: r.coverage, features: r.feature_coverage } : { status: 'unavailable' }; },
+    },
+    {
+      name: 'find_research_rules', title: 'Find exported research signals',
+      description: 'List up to ten candidate signals already calculated in the exported paper-research report, with training and holdout summaries; does not start a run.',
+      inputSchema: object({ limit: limitSchema(10, 10) }),
+      handler: ({ limit = 10 }) => { const r = deps.researchReport?.(); return r?.coverage ? { status: r.status, symbol: r.symbol, results: (r.catalog ?? []).slice(0, limit), note: r.method.limitations } : { status: 'unavailable', results: [] }; },
+    },
+    {
+      name: 'get_research_heuristics', title: 'Read research heuristics',
+      description: 'Return the selected exported rule and its evidence, forward monitoring state and baseline; no new backtest is performed.',
+      inputSchema: object(),
+      handler: () => { const r = deps.researchReport?.(); return r?.coverage ? { status: r.status, symbol: r.symbol, selection: r.selection, baseline: r.baseline, forward: r.forward } : { status: 'unavailable' }; },
+    },
+    {
+      name: 'score_research_rule', title: 'Read a scored candidate',
+      description: 'Return a candidate score already computed in the exported report by its numeric ID; it cannot evaluate arbitrary rules or access private data.',
+      inputSchema: object({ id: { type: 'integer', minimum: 0, maximum: 100, description: 'Candidate ID from find_research_rules; omit to use the selected candidate.' } }),
+      handler: ({ id }) => { const r = deps.researchReport?.(); if (!r?.coverage) return { status: 'unavailable' }; const c = id === undefined ? r.selection : (r.catalog ?? []).find(item => item.id === id); return c ? { status: r.status, symbol: r.symbol, candidate: c, note: r.method.limitations } : { status: 'not_found', candidate: null }; },
+    },
+    {
       name: 'get_chain_status', title: 'Chain and ingestion status',
       description: 'Robinhood Chain head, ingestion lag, capture coverage, finality watermarks and data-source health. Call first to judge how fresh every other answer is.',
       inputSchema: object(),

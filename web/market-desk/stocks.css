@@ -309,3 +309,17 @@ body { font: 12px/1.45 var(--ui); }
   #stock-flow-view .pulse-chart, #stock-pulse-view .pulse-chart { padding: 14px; }
   #stock-flow-view .pulse-charts, #stock-pulse-view .pulse-charts { grid-template-columns: minmax(0, 1fr); }
 }
+
+.research-evidence { margin: 0 0 18px; padding: 16px 18px; border: 1px solid #afc2c3; background: #f5f8f7; color: #1b333b; }
+.research-evidence-head { display: flex; align-items: start; justify-content: space-between; gap: 14px; border-bottom: 1px solid #c7d5d4; padding-bottom: 10px; }
+.research-evidence-head h2 { margin: 3px 0 0; color: #172f38; font-size: 20px; line-height: 1.2; }
+.research-eyebrow { color: #526e76; font: 700 10px "Fira Code", monospace; letter-spacing: .1em; }
+.research-status { padding: 4px 7px; background: #e7eeeb; color: #35545a; font-weight: 700; text-align: center; }
+.research-rule { margin: 14px 0 2px; font-size: 15px; font-weight: 700; }
+.research-note { color: #4c6268; margin: 8px 0; }
+.research-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 14px 0 10px; }
+.research-stats div { min-width: 0; border-top: 1px solid #c7d5d4; padding-top: 8px; }
+.research-stats dt { color: #4c6268; font-size: 11px; }
+.research-stats dd { margin: 4px 0 0; color: #172f38; font-size: 16px; font-weight: 700; }
+.research-detail { color: #4c6268; font-size: 11px; line-height: 1.5; }
+@media (max-width: 620px) { .research-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .research-evidence-head { flex-wrap: wrap; } }

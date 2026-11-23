@@ -135,8 +135,16 @@ export function entryGates({ store, at, config, symbol, weekend = false }) {
   if (!pool?.fresh) vetoes.push('pool state not fresh');
   else if (pool.value.oracle_paused) vetoes.push('token oraclePaused() = true (corporate action in progress)');
   if (!weekend && quote?.value.mid > 0 && quote.age_s <= L.quote_max_age_s && pool?.fresh) {
-    const gap = (pool.value.mid / quote.value.mid - 1) * 10_000;
-    if (Math.abs(gap) > L.max_pool_quote_gap_bps) vetoes.push(`pool ${gap.toFixed(0)} bps from Robinhood quote (limit ${L.max_pool_quote_gap_bps})`);
+    // A quote too wide to be a reference (after the extended session it can freeze lopsided, e.g.
+    // 237 bps) says nothing about the pool either way: veto it as such instead of reporting a gap.
+    const { bid, ask, mid } = quote.value;
+    const spread = bid > 0 && ask >= bid ? (ask - bid) / mid * 10_000 : null;
+    if (spread !== null && L.max_quote_spread_bps !== undefined && spread > L.max_quote_spread_bps) {
+      vetoes.push(`Robinhood quote too wide to compare: spread ${spread.toFixed(0)} bps (limit ${L.max_quote_spread_bps})`);
+    } else {
+      const gap = (pool.value.mid / quote.value.mid - 1) * 10_000;
+      if (Math.abs(gap) > L.max_pool_quote_gap_bps) vetoes.push(`pool ${gap.toFixed(0)} bps from Robinhood quote (limit ${L.max_pool_quote_gap_bps})`);
+    }
   }
   const t = config.signals.thelma_veto;
   if (t.enabled) {

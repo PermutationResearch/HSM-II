@@ -1,0 +1,63 @@
+name: Private desktop source
+description: Fetch the pinned desktop sources required by cross-repository contract tests.
+inputs:
+  token:
+    description: Contents-read access to PermutationResearch/company-os-desktop; supply CI_DESKTOP_READ_TOKEN.
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: require-token
+      shell: bash
+      env:
+        DESKTOP_READ_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        token="${DESKTOP_READ_TOKEN:-}"
+        if [[ -z "${token//[[:space:]]/}" ]]; then
+          echo "::error::CI_DESKTOP_READ_TOKEN is required with Contents-read access to PermutationResearch/company-os-desktop."
+          exit 1
+        fi
+    - id: checkout
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: PermutationResearch/company-os-desktop
+        ref: 154fd57be053111c59d7f13568e1f2fd4b74d2f6
+        path: external/company-os-desktop
+        token: ${{ inputs.token }}
+        filter: blob:none
+        fetch-depth: 0
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: |
+          /crates/engine/src/company_surfaces.rs
+          /crates/company-os-viewport/src/workflow_story.rs
+          /crates/engine/src/company_workflow_story.rs
+          /crates/ui/src/workflow_story.rs
+          /crates/ui/src/openui_visualization.rs
+    - id: verify
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        EXPECTED_DESKTOP_SHA: 154fd57be053111c59d7f13568e1f2fd4b74d2f6
+      run: |
+        set -euo pipefail
+        source=external/company-os-desktop
+        actual="$(git -C "$source" rev-parse HEAD)"
+        if [[ "$actual" != "$EXPECTED_DESKTOP_SHA" ]]; then
+          echo "::error::Desktop source HEAD is $actual; expected $EXPECTED_DESKTOP_SHA."
+          exit 1
+        fi
+        for file in \
+          crates/engine/src/company_surfaces.rs \
+          crates/company-os-viewport/src/workflow_story.rs \
+          crates/engine/src/company_workflow_story.rs \
+          crates/ui/src/workflow_story.rs \
+          crates/ui/src/openui_visualization.rs
+        do
+          if [[ ! -f "$source/$file" ]]; then
+            echo "::error::Pinned desktop source is missing required file: $file"
+            exit 1
+          fi
+        done
+        echo "Verified desktop source at $actual"

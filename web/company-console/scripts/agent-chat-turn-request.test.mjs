@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { resolve } from "node:path";
+import { createAgentChatTurnRunner } from "../app/lib/agent-chat-turn-runtime.ts";
+import { startWorkerExecute } from "../app/lib/worker-execute-start.ts";
 
 import {
   AGENT_CHAT_MAX_REQUEST_BYTES,
@@ -39,16 +41,15 @@ test("bounded AgentChat body reader accepts a body exactly at the byte limit", a
 
   const parsed = await readAgentChatRequestBody(request);
 
-  assert.equal(parsed?.padding?.length, AGENT_CHAT_MAX_REQUEST_BYTES - '{"padding":"'.length - '"}'.length);
+  assert.equal(
+    parsed?.padding?.length,
+    AGENT_CHAT_MAX_REQUEST_BYTES - '{"padding":"'.length - '"}'.length,
+  );
 });
 
 test("bounded AgentChat body reader cancels and rejects a chunked body one byte over", async () => {
   const raw = exactJsonBody(AGENT_CHAT_MAX_REQUEST_BYTES);
-  const { request } = chunkedRequest([
-    raw.slice(0, 17),
-    raw.slice(17),
-    "x",
-  ]);
+  const { request } = chunkedRequest([raw.slice(0, 17), raw.slice(17), "x"]);
 
   await assert.rejects(
     readAgentChatRequestBody(request),
@@ -87,6 +88,67 @@ test("AgentChat routes and worker/provider seams carry the request abort signal"
   assert.match(jsonRoute, /signal: req\.signal/);
   assert.match(streamRoute, /signal: req\.signal/);
   assert.match(streamServer, /signal,\s*\n\s*\}\);/);
-  assert.match(workerServer, /execute-worker[\s\S]{0,500}signal: params\.signal/);
   assert.match(workerServer, /pollWorkerTelemetry[\s\S]{0,500}signal: params\.signal/);
+
+  const controller = new AbortController();
+  const cancellation = new Error("operator cancelled this turn");
+  const started = Promise.withResolvers();
+  const requests = [];
+  const events = [];
+  const run = createAgentChatTurnRunner(async (request, write) => {
+    await startWorkerExecute({
+      upstream: "http://company-os.test",
+      companyId: request.companyId,
+      taskId: request.taskId,
+      runId: "run-1",
+      payload: { actor: request.persona },
+      signal: request.signal,
+      fetchImpl: async (url, init) => {
+        requests.push({ url, init });
+        started.resolve();
+        const signal = init?.signal;
+        if (!signal) throw new Error("worker request lost its abort signal");
+        return new Promise((_resolve, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    await write({ type: "done", ok: true, reply: "worker started" });
+  });
+  const completion = run(
+    {
+      companyId: "company-1",
+      taskId: "task-1",
+      persona: "operator",
+      notes: [],
+      signal: controller.signal,
+    },
+    async (event) => {
+      events.push(event);
+    },
+  );
+  try {
+    await Promise.race([
+      started.promise,
+      completion.then(() => {
+        throw new Error("turn ended before starting its worker request");
+      }),
+    ]);
+    controller.abort(cancellation);
+    const result = await completion;
+    assert.equal(requests.length, 1, "cancellation must not start another request");
+    assert.equal(requests[0].url, "http://company-os.test/api/company/tasks/task-1/execute-worker");
+    assert.equal(requests[0].init.signal, controller.signal);
+    assert.equal(result.state, "error");
+    assert.equal(result.event.message, cancellation.message);
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ["error"],
+      "cancellation cannot become optimistic completion",
+    );
+  } finally {
+    controller.abort(cancellation);
+    await completion;
+  }
 });

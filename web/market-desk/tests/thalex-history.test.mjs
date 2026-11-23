@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {thalexHistoryTools} from '../research/thalex-history.mjs';
+const start=1_700_000_000, name='BTC-27JUN25-105000-C', other='BTC-27JUN25-105000-P';
+const leg=(instrument,quantity)=>({instrument,quantity});
+const bars=(points)=>({instrument_type:'option',mark:points.map(([t,v])=>[t,v,v,v,v])});
+const data={[name]:bars([[start,10],[start+3600,15],[start+7200,13]]),[other]:bars([[start,7],[start+3600,5],[start+7200,9]])};
+const tool=()=>thalexHistoryTools({markHistory:async n=>data[n]},{now:()=> (start+20000)*1000})[0].handler;
+const args={legs:[leg(name,1),leg(other,-2)],from:start,to:start+10800,resolution:'1h'};
+test('historical combination uses aligned closed marks and signed quantities',async()=>{const r=await tool()(args);assert.deepEqual(r.rows.map(x=>x.mark_pnl_usd),[0,9,-1]);assert.equal(r.total_mark_pnl_usd,-1);assert.equal(r.rows[0].time,start+3600);assert.match(r.note,/not executable fills/)});
+test('mismatched bars remain missing and incomplete bars are excluded',async()=>{const t=thalexHistoryTools({markHistory:async n=>n===name?data[n]:bars([[start,7],[start+7200,9]])},{now:()=> (start+20000)*1000})[0].handler;const r=await t(args);assert.equal(r.aligned_bars,2);assert.equal(r.missing_aligned_intervals,1);await assert.rejects(t({...args,to:start+7200}),/Fewer than two/)});
+test('rejects duplicate legs, future dates and malformed contracts',async()=>{await assert.rejects(tool()({...args,legs:[leg(name,1),leg(name,2)]}),/distinct/);await assert.rejects(tool()({...args,to:start+40000}),/past time/);await assert.rejects(tool()({...args,legs:[leg('not-an-option',1)]}),/exact option/)});

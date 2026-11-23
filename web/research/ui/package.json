@@ -1,0 +1,13 @@
+{
+  "name": "research-ui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The research chat client. chat-workspace.js defines window.researchUI (render, mount, register) and the chat; local-workspace.html is the page a host serves with it, local-workspace-views.js its views, and mcp-app-host.bundle.js renders MCP apps inside the chat (built from mcp-app-host.mjs). catalog.mjs is the renderer catalog (CLI and the ui_catalog tool) over the generated renderer-catalog.mjs, whose written parts are renderer-docs.mjs. Prebuilt; nothing to install.",
+  "type": "module",
+  "exports": {
+    ".": "./chat-workspace.js",
+    "./page": "./local-workspace.html",
+    "./catalog": "./catalog.mjs"
+  },
+  "dependencies": {}
+}

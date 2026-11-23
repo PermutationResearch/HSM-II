@@ -20,7 +20,7 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = "hsm.ai_conversation.v1"
-ADAPTER_VERSION = "4"
+ADAPTER_VERSION = "5"
 REDACTED = "[redacted]"
 UNTRUSTED = "untrusted_corpus"
 
@@ -655,6 +655,36 @@ def jsonl_snapshot_reader(path, snapshot):
     )
 
 
+@contextmanager
+def zstd_snapshot_reader(path, snapshot):
+    """jsonl_snapshot_reader for a zstd-compressed JSONL file; digests the compressed bytes."""
+    try:
+        from compression import zstd
+    except ImportError as error:
+        raise RuntimeError("reading {} needs Python 3.14+ (compression.zstd)".format(path)) from error
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(str(path), flags)
+    with os.fdopen(descriptor, "rb") as raw_handle:
+        before = os.fstat(raw_handle.fileno())
+        compressed = raw_handle.read()
+        after = os.fstat(raw_handle.fileno())
+    snapshot.update(
+        {
+            "sha256": hashlib.sha256(compressed).hexdigest(),
+            "bytes_read": len(compressed),
+            "stable": (
+                before.st_dev == after.st_dev
+                and before.st_ino == after.st_ino
+                and before.st_size == after.st_size == len(compressed)
+                and before.st_mtime_ns == after.st_mtime_ns
+            ),
+        }
+    )
+    yield iter(zstd.decompress(compressed).decode("utf-8").splitlines(keepends=True))
+
+
 # Claude Code stores harness-generated text as "user" rows: skill bodies and
 # caveats (isMeta), compaction summaries, background-task results, system
 # reminders, local command output, and interrupt markers. None of it is
@@ -664,6 +694,21 @@ CLAUDE_CODE_HARNESS_TEXT = re.compile(
     r"\s*(?:<(?:task-notification|system-reminder|local-command-stdout|local-command-stderr|"
     r"local-command-caveat|bash-stdout|bash-stderr)>|\[Request interrupted by user)"
 )
+
+
+# A Claude Code session that ran in a system temp folder was a script's throwaway run,
+# such as an evaluation replaying the owner's prompts. A `claude -p` started from inside
+# the Claude desktop app records the desktop's entrypoint, so the folder is the only sign.
+# Claude Code names a project folder after its path with "/" and "." replaced by "-",
+# which is the fallback when no row records a cwd.
+TEMP_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
+TEMP_PROJECT_FOLDERS = tuple(root.rstrip("/").replace("/", "-") + "-" for root in TEMP_ROOTS)
+
+
+def claude_code_ran_in_temp_folder(cwd, project_folder):
+    if cwd:
+        return (str(cwd).rstrip("/") + "/").startswith(TEMP_ROOTS)
+    return project_folder.startswith(TEMP_PROJECT_FOLDERS)
 
 
 def claude_code_block_role(row, text):
@@ -683,6 +728,7 @@ def normalize_claude_code_file(path, report):
     created_at = None
     updated_at = None
     snapshot = {}
+    cwd = None
 
     with jsonl_snapshot_reader(path, snapshot) as handle:
         for line in handle:
@@ -696,6 +742,7 @@ def normalize_claude_code_file(path, report):
                 omitted[str(row_type or "unknown")] += 1
                 continue
             identifier = row.get("sessionId") or identifier
+            cwd = cwd or row.get("cwd")
             timestamp = row.get("timestamp")
             created_at = created_at or timestamp
             updated_at = timestamp or updated_at
@@ -764,6 +811,10 @@ def normalize_claude_code_file(path, report):
                     omitted["content_block:{}".format(block_type)] += 1
     if not events:
         return None
+    if claude_code_ran_in_temp_folder(cwd, path.parent.name):
+        for event in events:  # still kept and searchable, but never trusted as the owner's
+            if event["role"] == "user":
+                event["role"] = "unverified_user"
     return conversation_record(
         "claude-code",
         identifier,
@@ -842,8 +893,9 @@ def normalize_codex_file(path, report):
     created_at = None
     updated_at = None
     snapshot = {}
+    reader = zstd_snapshot_reader if path.name.endswith(".zst") else jsonl_snapshot_reader
 
-    with jsonl_snapshot_reader(path, snapshot) as handle:
+    with reader(path, snapshot) as handle:
         for line_number, line in enumerate(handle, 1):
             try:
                 row = json.loads(line)
@@ -856,11 +908,11 @@ def normalize_codex_file(path, report):
             created_at = created_at or timestamp
             updated_at = timestamp or updated_at
             if row_type == "session_meta":
-                session_meta = payload
-                created_at = payload.get("timestamp") or created_at
+                # The first session_meta describes this thread; later ones are
+                # replayed from the thread it forked from or was spawned by.
                 if subagent_thread is None:
-                    # The first session_meta describes this thread; later ones
-                    # can describe a thread it forked from.
+                    session_meta = payload
+                    created_at = payload.get("timestamp") or created_at
                     source = payload.get("source")
                     subagent_thread = isinstance(source, dict) and "subagent" in source
                 continue
@@ -969,7 +1021,11 @@ def normalize_codex_file(path, report):
 
 
 def normalize_codex(path, report):
-    for candidate in source_files(path, "rollout-*.jsonl"):
+    candidates = source_files(path, "rollout-*.jsonl")
+    if not path.is_file():
+        # Codex compresses older rollouts in place.
+        candidates = sorted(candidates + source_files(path, "rollout-*.jsonl.zst"))
+    for candidate in candidates:
         record = normalize_codex_file(candidate, report)
         if record:
             yield record

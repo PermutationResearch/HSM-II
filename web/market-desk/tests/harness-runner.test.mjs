@@ -1,9 +1,16 @@
 // End-to-end paper harness on a simulated Sunday: collectors (fake HTTP + fake RPC) -> store -> reopen signal ->
 // gates -> risk -> paper buy before 20:00 -> paper sell after the reopen -> report. No network.
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { readPublicResearch } from '../research-public.mjs';
 import { openHarnessStore } from '../harness-store.mjs';
 import { createHarness } from '../harness-runner.mjs';
 import { DEFAULT_HARNESS_CONFIG } from '../harness-config.mjs';
+import { createResearchJobs } from '../research-jobs.mjs';
+import { openResearchPitStore } from '../research-pit-store.mjs';
 import { ny, NVDA, poolState, futuresObs, poolObs } from './harness-fixtures.mjs';
 
 const config = { ...DEFAULT_HARNESS_CONFIG, pools: [{ symbol: 'NVDA', token: NVDA, venue: 'v3', pool: '0x' + 'ab'.repeat(20) }], futures_map: { NVDA: 'NQ=F' } };
@@ -43,11 +50,29 @@ const store = openHarnessStore(':memory:');
 // What the harness would have recorded on Friday before the primary market closed.
 store.record([futuresObs({ close: 100, at: ny('2026-09-18T17:00') }), poolObs({ mid: 200, at: ny('2026-09-18T19:59') })]);
 const logs = [];
-const harness = createHarness({ config, store, fetchImpl, rpc, now: () => clock, log: m => logs.push(m), paceMs: 0 });
+const reportDir = mkdtempSync(join(tmpdir(), 'harness-monitor-')), reportPath = join(reportDir, 'research.json');
+const researchArchive = openResearchPitStore(join(reportDir, 'pit.sqlite'));
+const catalogPath = join(reportDir, 'research.sqlite');
+const jobs = createResearchJobs({ dbPath: catalogPath, storePath: join(reportDir, 'unused.sqlite') });
+await jobs.close();
+const catalogDb = new DatabaseSync(catalogPath);
+catalogDb.prepare('INSERT INTO catalog (id,name,job_id,candidate,symbol,interval,saved_at) VALUES (?,?,?,?,?,?,?)').run('signal-1', 'Test', 'job-1', JSON.stringify({ id: 0, rule: { feature: 'pool_quote_gap_bps', op: '<=', value: 0 } }), 'NVDA', JSON.stringify({ from: clock - 10000, to: clock - 10 }), clock - 5);
+catalogDb.close();
+writeFileSync(reportPath, JSON.stringify({ schema: 'market-desk-research/v1', status: 'exploratory', symbol: 'NVDA', generated_at: clock - 1,
+  interval: { from: clock - 10000, to: clock - 2, split: clock - 3000, horizon_seconds: 3600 }, coverage: {}, baseline: { train: {}, holdout: {} },
+  selection: { rule: { feature: 'pool_quote_gap_bps', op: '<=', value: 0 }, train: {}, holdout: {} } }));
+const harness = createHarness({ config, store, fetchImpl, rpc, now: () => clock, log: m => logs.push(m), paceMs: 0, researchReportPath: reportPath, researchCatalogPath: catalogPath, researchArchive });
 
 // Sunday 18:30: futures +1% since Friday, DEX +0.2% over the weekend -> expected reopen jump +0.8% -> paper buy.
 let t = await harness.tick();
 assert.equal(t.session, 'weekend');
+assert.equal(readPublicResearch(reportPath, { now: clock }).forward.status, 'monitoring', 'the collection tick automatically starts a forward monitor');
+assert.ok(researchArchive.asOf('pool', 'NVDA', clock), 'a collection tick archives the observed pool');
+const checkCatalog = new DatabaseSync(catalogPath, { readOnly: true });
+const catalogState = checkCatalog.prepare('SELECT snapshot FROM catalog_forward WHERE catalog_id=?').get('signal-1');
+assert.ok(catalogState, 'a harness tick starts catalog monitoring');
+assert.equal(JSON.parse(catalogState.snapshot).checked, 0, 'historical observations are not counted');
+checkCatalog.close();
 const bought = t.results.find(r => r.side === 'buy');
 assert.equal(bought?.status, 'filled', JSON.stringify(t.results));
 assert.equal(Math.round(bought.fill.usd), 5000, '5% of $100k');
@@ -71,5 +96,6 @@ assert.equal(pnl.closed_trades, 1); assert.equal(pnl.wins, 1);
 assert.ok(Math.abs(report.equity - (100_000 + pnl.realized_usd)) < 1e-6, 'equity = cash after the round trip');
 assert.equal(report.decision_counts['sunday_reopen_futures/approved'], 2);
 assert.equal(report.fills.length, 2); assert.ok(report.fills.every(f => f.model === 'single-range-constant-L/v1'));
-store.close();
+researchArchive.close(); store.close();
+rmSync(reportDir, { recursive: true, force: true });
 console.log('harness-runner ok');

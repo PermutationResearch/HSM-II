@@ -1,0 +1,13 @@
+diff --git a/scripts/company-os-agentchat.sh b/scripts/company-os-agentchat.sh
+index 6adea5ad8..50e3fa392 100755
+--- a/scripts/company-os-agentchat.sh
++++ b/scripts/company-os-agentchat.sh
+@@ -211,7 +211,7 @@ web_ok() {
+ }
+ 
+ stack_healthy() {
+-  http_ok "$API_HEALTH_URL" && web_ok "$WEB_HEALTH_URL"
++  http_ok "$API_HEALTH_URL" && http_ok "$WEB_HEALTH_URL"
+ }
+ 
+ listener_pids() {

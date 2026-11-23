@@ -40,17 +40,22 @@ jobs:
       matrix:
         include:
           - platform: linux/amd64
-            runner: ubuntu-latest
+            runner: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
           - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+            runner: ${{ vars.CI_RUNNER_LINUX_ARM64 || 'ubuntu-24.04-arm' }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Resolve reproducible build metadata
         id: build_metadata
         shell: bash
-        run: echo "source_date_epoch=$(git show -s --format=%ct \"$GITHUB_SHA\")" >> "$GITHUB_OUTPUT"
+        run: |
+          source_date_epoch="$(git show -s --format=%ct "$GITHUB_SHA")"
+          echo "source_date_epoch=$source_date_epoch" >> "$GITHUB_OUTPUT"
 
       - name: Prepare platform pair
         run: echo "PLATFORM_PAIR=${{ matrix.platform }}" | tr '/' '-' >> "$GITHUB_ENV"
@@ -96,7 +101,7 @@ jobs:
 
   manifest:
     needs: [build]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       attestations: write
       contents: read
@@ -134,9 +139,15 @@ jobs:
       - name: Create manifest list
         working-directory: /tmp/digests
         run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<<"$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
+          manifest_args=()
+          tag_text="$(jq -r '.tags[]' <<<"$DOCKER_METADATA_OUTPUT_JSON")"
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then manifest_args+=(-t "$tag"); fi
+          done <<<"$tag_text"
+          for digest in *; do
+            manifest_args+=("${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:$digest")
+          done
+          docker buildx imagetools create "${manifest_args[@]}"
 
       - name: Resolve immutable manifest digest
         id: manifest_digest
@@ -188,12 +199,15 @@ jobs:
     # The install path is only "working" if a fresh machine can run it, so this
     # boots the published image exactly the way install.sh does.
     needs: [manifest]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -235,12 +249,15 @@ jobs:
     # Proves the exact image's isolation with a synthetic key. This does not
     # claim a paid provider request or completed native agent task.
     needs: [manifest]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Install the secured image with a synthetic provider credential
         env:
@@ -274,7 +291,7 @@ jobs:
     # the anonymous fresh-machine install contract above.
     needs: [smoke, secured-smoke]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
       id-token: write
@@ -283,6 +300,9 @@ jobs:
         working-directory: services/company-os-mcp-server
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

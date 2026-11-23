@@ -21,7 +21,10 @@ and attachment-marker events. Since adapter version 2, text Claude Code stores
 as a `user` row without the owner typing it (skill bodies and caveats, compaction
 summaries, task notifications, system reminders, local command output, and
 interrupt markers) carries role `harness`, so owner-only consumers skip it.
-Re-normalize version 1 Claude Code artifacts before owner-only use. Codex emits
+Re-normalize version 1 Claude Code artifacts before owner-only use. Codex reads
+`rollout-*.jsonl` and the `rollout-*.jsonl.zst` files Codex compresses older
+sessions into; the compressed ones need Python 3.14+ (`compression.zstd`), and
+their provenance digest is the compressed file's. Codex emits
 user/provider messages and modern `response_item` tool calls/results while
 recording omitted duplicate projections, reasoning records, and telemetry
 classes in provenance. Since adapter version 4, two kinds of Codex user text
@@ -29,7 +32,12 @@ carry role `harness`: every user turn in a subagent thread
 (`session_meta.source.subagent`, which includes the approval reviewer), and
 every block Codex injects into a top-level user turn (`<environment_context>`,
 `# AGENTS.md instructions`, `# Files mentioned`, `<skill>`, and similar).
-Re-normalize earlier Codex artifacts before owner-only use.
+Re-normalize earlier Codex artifacts before owner-only use. Since adapter version 5,
+every user message of a Claude Code session that ran in a system temp folder (`/tmp`,
+`/private/tmp`, `/var/folders`, by its first recorded `cwd` or else its project folder
+name) carries role `unverified_user`. Those are scripted `claude -p` runs, such as
+evaluations replaying the owner's prompts; started from inside the Claude desktop app
+they record the desktop's entrypoint, so the folder is the only sign.
 
 ## Normalize locally
 

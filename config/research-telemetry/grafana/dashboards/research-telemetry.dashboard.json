@@ -1,0 +1,388 @@
+{
+  "title": "Research \u2014 scaling, performance, network, tools",
+  "uid": "research-core",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "tags": ["research", "telemetry"],
+  "templating": {
+    "list": [
+      {
+        "name": "env",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "research-prometheus"
+        },
+        "query": "label_values(research_runs_started_total, env)",
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "tool",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "research-prometheus"
+        },
+        "query": "label_values(research_tool_calls_total, tool)",
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Scaling",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1
+    },
+    {
+      "type": "timeseries",
+      "title": "Runs started / min",
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (env) (rate(research_runs_started_total{env=~\"$env\"}[5m])) * 60",
+          "legendFormat": "{{env}}"
+        }
+      ],
+      "id": 2
+    },
+    {
+      "type": "timeseries",
+      "title": "Active runs \u00b7 queue depth \u00b7 workers",
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(research_runs_active{env=~\"$env\"})",
+          "legendFormat": "active runs"
+        },
+        {
+          "expr": "sum(research_queue_depth{env=~\"$env\"})",
+          "legendFormat": "queue"
+        },
+        {
+          "expr": "sum(research_workers{env=~\"$env\"})",
+          "legendFormat": "workers"
+        }
+      ],
+      "id": 3
+    },
+    {
+      "type": "timeseries",
+      "title": "Run duration p50 / p95",
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(research_run_duration_seconds_bucket{env=~\"$env\"}[10m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(research_run_duration_seconds_bucket{env=~\"$env\"}[10m])))",
+          "legendFormat": "p95"
+        }
+      ],
+      "id": 4
+    },
+    {
+      "type": "row",
+      "title": "Performance",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      },
+      "id": 5
+    },
+    {
+      "type": "timeseries",
+      "title": "HTTP latency p95 by route",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(research_http_request_duration_seconds_bucket{env=~\"$env\"}[5m])))",
+          "legendFormat": "{{route}}"
+        }
+      ],
+      "id": 6
+    },
+    {
+      "type": "timeseries",
+      "title": "HTTP errors (5xx) %",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * sum(rate(research_http_requests_total{env=~\"$env\",status=~\"5..\"}[5m])) / clamp_min(sum(rate(research_http_requests_total{env=~\"$env\"}[5m])), 1)",
+          "legendFormat": "5xx %"
+        }
+      ],
+      "id": 7
+    },
+    {
+      "type": "timeseries",
+      "title": "Process CPU \u00b7 RSS",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(process_cpu_seconds_total{env=~\"$env\",job=~\".*research.*\"}[1m]))",
+          "legendFormat": "cpu cores"
+        },
+        {
+          "expr": "sum(process_resident_memory_bytes{env=~\"$env\",job=~\".*research.*\"}) / 1e9",
+          "legendFormat": "rss GB"
+        }
+      ],
+      "id": 8
+    },
+    {
+      "type": "row",
+      "title": "Network",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "id": 9
+    },
+    {
+      "type": "timeseries",
+      "title": "Bytes / s by direction",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 18
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (direction) (rate(research_net_bytes_total{env=~\"$env\"}[5m]))",
+          "legendFormat": "{{direction}}"
+        }
+      ],
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Upstream requests / s by host",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 18
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (host) (rate(research_upstream_requests_total{env=~\"$env\"}[5m]))",
+          "legendFormat": "{{host}}"
+        }
+      ],
+      "id": 11
+    },
+    {
+      "type": "timeseries",
+      "title": "Upstream connect p95 by host",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 18
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, host) (rate(research_upstream_connect_seconds_bucket{env=~\"$env\"}[5m])))",
+          "legendFormat": "{{host}}"
+        }
+      ],
+      "id": 12
+    },
+    {
+      "type": "row",
+      "title": "Tool calling",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "id": 13
+    },
+    {
+      "type": "timeseries",
+      "title": "Calls / s by tool and status",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 27
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (tool, status) (rate(research_tool_calls_total{env=~\"$env\",tool=~\"$tool\"}[5m]))",
+          "legendFormat": "{{tool}} {{status}}"
+        }
+      ],
+      "id": 14
+    },
+    {
+      "type": "timeseries",
+      "title": "Tool latency p95",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 27
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, tool) (rate(research_tool_duration_seconds_bucket{env=~\"$env\",tool=~\"$tool\"}[5m])))",
+          "legendFormat": "{{tool}}"
+        }
+      ],
+      "id": 15
+    },
+    {
+      "type": "stat",
+      "title": "Tool failure rate",
+      "gridPos": {
+        "h": 8,
+        "w": 4,
+        "x": 16,
+        "y": 27
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": ["lastNotNull"]
+        },
+        "unit": "percent",
+        "colorMode": "value"
+      },
+      "targets": [
+        {
+          "expr": "100 * sum(rate(research_tool_calls_total{env=~\"$env\",tool=~\"$tool\",status=\"error\"}[15m])) / clamp_min(sum(rate(research_tool_calls_total{env=~\"$env\",tool=~\"$tool\"}[15m])), 1)",
+          "legendFormat": "fail %"
+        }
+      ],
+      "id": 16
+    },
+    {
+      "type": "timeseries",
+      "title": "Tokens / min by kind",
+      "gridPos": {
+        "h": 8,
+        "w": 4,
+        "x": 20,
+        "y": 27
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "research-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (kind) (rate(research_tokens_total{env=~\"$env\"}[5m])) * 60",
+          "legendFormat": "{{kind}}"
+        }
+      ],
+      "id": 17
+    }
+  ]
+}

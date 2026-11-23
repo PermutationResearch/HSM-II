@@ -1,31 +1,40 @@
 name: Company OS workflow pinning
 
 on:
+  merge_group:
   push:
     branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - ".github/workflows/**"
-      - "scripts/company-os-workflow-pinning.test.mjs"
   pull_request:
     paths:
       - ".github/workflows/**"
       - "scripts/company-os-workflow-pinning.test.mjs"
+      - "scripts/ci-provider-credentials.test.mjs"
+      - "scripts/ci-validation-events.test.mjs"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: company-os-workflow-pinning-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   immutable-actions:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       - name: Reject mutable third-party action references
         run: node --test scripts/company-os-workflow-pinning.test.mjs
+      - name: Missing provider credentials cannot report success
+        run: node --test scripts/ci-provider-credentials.test.mjs
+      - name: Main and merge queue validation cannot be filtered or cancelled
+        run: node --test scripts/ci-validation-events.test.mjs

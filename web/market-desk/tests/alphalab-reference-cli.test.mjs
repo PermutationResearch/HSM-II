@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+const cli = fileURLToPath(new URL('../research/alphalab-reference-cli.mjs', import.meta.url));
+const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+const help = run('--help');
+assert.equal(help.status, 0); assert.match(help.stdout, /Usage:/); assert.equal(help.stderr, '');
+const filtered = run('metrics', '--asset', 'BTC', '--query', 'mvrv', '--limit', '3', '--json');
+assert.equal(filtered.status, 0, filtered.stderr);
+const data = JSON.parse(filtered.stdout).data;
+assert.ok(data.total >= 3); assert.equal(data.rows.length, 3); assert.ok(data.rows.every(row => row.assets.includes('BTC')));
+const wrong = run('capabilities', '--asset', 'BTC');
+assert.equal(wrong.status, 2); assert.equal(wrong.stdout, ''); assert.match(wrong.stderr, /Invalid option/); assert.doesNotMatch(wrong.stderr, /\n\s+at /);
+console.log('Alpha Lab reference CLI: help, JSON and option errors passed');

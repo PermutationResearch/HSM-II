@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 75a591ca2..6f0df7bb7 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -491,7 +491,7 @@ def lock_holder(lock):
+         try:
+             os.kill(pid, 0)
+         except ProcessLookupError:
+-            return None
++            pass
+         except PermissionError:
+             pass
+     return f"pid {pid} on {host}, started {owner.get('started')}"

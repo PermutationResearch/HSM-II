@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {classifyArchiveRecording} from '../research/ironflow-replay-classify.mjs';
+const revision='a'.repeat(40),market={id:1,coin:'#10',expiry:86_401_000};
+const events=[{type:'start',time:1000,requestedStart:1000,market,source:'0xArchive'},{type:'trade',time:1200,market,trade:{time:1200,id:'1',side:'B',price:.5,size:2}},{type:'trade',time:86_400_100,market,trade:{time:86_400_100,id:'2',side:'A',price:.4,size:3}}];
+const shards=[{day:0,sha256:'b'.repeat(64),fills:[{coin:'#10',timestamp:new Date(1200),tid:1,crossed:true,dir:'Buy',side:'buy',price:.5,size:2}]},{day:86_400_000,sha256:'c'.repeat(64),fills:[{coin:'#10',timestamp:new Date(86_400_100),tid:2,crossed:true,dir:'Split Outcome',side:'sell',price:.4,size:3}]}];
+const result=classifyArchiveRecording({events,shards,revision});
+assert.equal(result.events.length,2);assert.equal(result.events[0].archiveTradeClassification,'direction-v1');assert.equal(result.provenance.excluded_splits,1);assert.equal(events[0].archiveTradeClassification,undefined);
+const extra=structuredClone(shards);extra[0].fills.push({...extra[0].fills[0],tid:9});
+assert.equal(classifyArchiveRecording({events,shards:extra,revision}).provenance.source_trade_identities_missing_from_recording,1);
+assert.throws(()=>classifyArchiveRecording({events,shards:shards.slice(0,1),revision}),/Missing UTC shard/);
+const conflicting=structuredClone(shards);conflicting[0].fills.push({...conflicting[0].fills[0],dir:'Split Outcome'});
+assert.throws(()=>classifyArchiveRecording({events,shards:conflicting,revision}),/ambiguous/);
+const wrong=structuredClone(shards);wrong[0].fills[0].price=.6;
+assert.throws(()=>classifyArchiveRecording({events,shards:wrong,revision}),/disagree/);
+assert.throws(()=>classifyArchiveRecording({events:[...events,events[1]],shards,revision}),/Duplicate/);
+console.log('Ironflow replay classification: full-day coverage, exact matching and fail-closed ambiguity passed');

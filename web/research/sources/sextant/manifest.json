@@ -1,0 +1,23 @@
+{
+  "schema": "research-source/v1",
+  "id": "sextant",
+  "title": "Sextant certified swap quotes",
+  "module": "./sextant.mjs",
+  "provider": "http://127.0.0.1:8899",
+  "auth": "local",
+  "tools": [
+    {
+      "name": "get_swap_quote",
+      "group": "onchain",
+      "label": "Pricing the swap at size with Sextant"
+    },
+    {
+      "name": "get_sextant_health",
+      "group": "onchain",
+      "label": "Checking the local Sextant solver"
+    }
+  ],
+  "feeds": [],
+  "limits": "one local Sextant process per chain (robinhood default); quote-only: a recipient is never sent, so no transaction is ever built",
+  "terms": "early software (released 2026-11-07, not yet the production solver); a quote is an executable-price estimate at one block, not a price guarantee"
+}

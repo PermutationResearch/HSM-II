@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index d9c3eec46..731df05a1 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -493,8 +493,6 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120, passphrase_i
+     None when the vault was already mounted. The passphrase must come from the keychain: stdin is closed,
+     and a prompt nobody answers ends at the timeout. `passphrase_item` names the keychain entry to pipe
+     into `diskutil image attach`; without it hdiutil has to find the passphrase by itself."""
+-    if (Path(vault_root) / MARKER).is_file():
+-        return None
+     image = Path(image)
+     if not image.exists():
+         raise VaultError(f"vault image {image} not found; is its drive connected?")

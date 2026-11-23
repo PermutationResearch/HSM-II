@@ -1,7 +1,7 @@
 # HSM-II — Company OS
 
 [![Rust](https://img.shields.io/badge/rust-2021-orange.svg)](https://rust-lang.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT with OpenAI/Anthropic rider](https://img.shields.io/badge/License-MIT%20%2B%20rider-blue.svg)](LICENSE)
 
 > **Agent work that leaves a governed record: evidence, approvals, spend, and memory the next run can reuse.**
 >

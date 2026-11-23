@@ -16,6 +16,7 @@ The map, the commands, and where this repo's rules are enforced. A rule here is 
 - Start Company OS: `bash scripts/company-os-up.sh`. Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`. Market-readiness gate: `bash scripts/company-os-market-readiness.sh`.
 - Console: `npm --prefix web/company-console run dev` (also `build`, `test`, `typecheck`).
 - Rust: `bash scripts/cargo-reliable.sh check --lib` and `test --lib`. Builds take turns machine-wide (`bash scripts/build-queue.sh status`); `bash scripts/install-rustc-queue-wrapper.sh --check` reports whether raw `cargo` joins the same queue.
+- Rust edit loop, for repeated focused work in `crates/`: `HSM_CARGO_ENGINE=ra-jit bash scripts/cargo-reliable.sh test -p <crate> --lib <filter>` (also `build`, `run`). Setup, fallback detection and ordinary-rustc verification: `docs/RUST_TEST_FEEDBACK.md`.
 - Rust worktree: `cd "$(bash scripts/worktree-slots.sh claim --new-branch <name>)"`, unset `CARGO_TARGET_DIR`/`HSM_CARGO_TARGET_DIR`, and `bash scripts/worktree-slots.sh release` once committed.
 - Local gate by hand (GitHub CI is billing-blocked): `bash scripts/check-before-commit.sh [paths]`, `bash scripts/check-before-push.sh [--rust]`. Runbook: `docs/LOCAL_CHECKS_AND_CI.md`.
 - Beads writes: `node scripts/br-governed.mjs <br args>`. Evidence gates: `node scripts/beads-verification-gates.mjs`. Rules: `docs/company-os/GOVERNED_BEADS_OPERATIONS.md`.
@@ -34,6 +35,7 @@ The map, the commands, and where this repo's rules are enforced. A rule here is 
 
 - Skills or tools: `docs/AGENT_SKILLS.md`, `skills/llm-tool-skill-reasoning/SKILL.md`
 - Work from several sessions, or migrations: `docs/company-os/SESSION_INTEGRATION.md`
+- Several agent sessions editing the main checkout at once (ovnfs checkouts, `diff`, `apply`): `docs/OVNFS_AGENT_CHECKOUTS.md`
 - Repo memory: `skills/para-memory-files/SKILL.md`. Codex Loop or PRD stories: `skills/codex-loop/SKILL.md`
 - The Remotion company ad: `.claude/skills/remotion-company-ad/SKILL.md`
 - Runtime, task ledger, memory, policy, DRI: `docs/company-os/world-model-and-intelligence.md`, `docs/company-os/intelligence-layer-dri-alignment.md`

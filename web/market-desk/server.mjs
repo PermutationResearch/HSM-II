@@ -51,6 +51,7 @@ import { publicFile, safeDecode, clientAddress, originConfigError, createStaticC
 import { composeStockBuyers, composeStocks } from "./stocks.mjs";
 import { repriceCapture } from "./reprice.mjs";
 import { buildAgentTools } from "./agent-tools.mjs";
+import { readPublicResearch } from "./research-public.mjs";
 import { createMcpHttpHandler } from "./agent-mcp.mjs";
 import { parsePlatformContracts, trackedEntries, watchAssets, balanceCalls, readBalances, composeTreasuryReport } from "./platform-contracts.mjs";
 
@@ -3218,6 +3219,7 @@ function memoized(key, compute) {
 }
 const liveCanonicality = (rows) => rows.map((row) => row.origin === "live-rpc" ? { ...row, canonicality: canonicality(row.block, finality.watermarks) } : row);
 const agentTools = buildAgentTools({
+  researchReport: () => readPublicResearch(process.env.MARKET_DESK_PUBLIC_RESEARCH || new URL("./runtime/research-public.json", import.meta.url)),
   status: () => statusPayload(true),
   stocks: () => memoized("stocks", () => stocksPayload()),
   stockTape: (source) => stockTapePayload(source),
@@ -3429,6 +3431,7 @@ async function handleRequest(request, response) {
     catch (error) { jsonResponse(response, { source: { name: "rhtrenches.com", url: "https://rhtrenches.com/" }, tape: [], stale: true, error: error.message }, 502, request); }
     return;
   }
+  if (url.pathname === "/api/research-report") { jsonResponse(response, readPublicResearch(process.env.MARKET_DESK_PUBLIC_RESEARCH || new URL("./runtime/research-public.json", import.meta.url)), 200, request); return; }
   if (url.pathname === "/api/dashboard") { await cachedJson(request, response, "dashboard", dashboardPayload); return; }
   if (url.pathname === "/api/accounting") { await cachedJson(request, response, "accounting", accountingPayload); return; }
   if (url.pathname.startsWith('/api/token-trail/')) {

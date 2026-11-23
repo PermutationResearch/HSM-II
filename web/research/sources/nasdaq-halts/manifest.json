@@ -1,0 +1,20 @@
+{
+  "schema": "research-source/v1",
+  "id": "nasdaq-halts",
+  "title": "Nasdaq Trader trade halts",
+  "module": "./nasdaq-halts.mjs",
+  "factory": "createTools",
+  "enabled": true,
+  "provider": "https://www.nasdaqtrader.com",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "get_trading_halts",
+      "group": "news",
+      "label": "Reading trading halts"
+    }
+  ],
+  "feeds": [],
+  "limits": "Public RSS feed with a one-minute ttl; no published rate limit. Current halts list only, not a history. Adapter: one request per call, 12-second timeout, 2 MiB cap, at most 100 halts returned.",
+  "terms": "https://www.nasdaqtrader.com/Trader.aspx?id=TradeHaltCodes"
+}
