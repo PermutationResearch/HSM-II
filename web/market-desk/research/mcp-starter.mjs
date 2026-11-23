@@ -4,7 +4,8 @@
 // and the loader's group enum come from the tool map unchanged; this module only decides what is listed.
 //
 // Listing is not permission: tools/call reaches every tool, listed or not, as in the chat.
-// RESEARCH_MCP_TOOLS=all lists everything, for a client that ignores notifications/tools/list_changed.
+// RESEARCH_MCP_TOOLS=all lists everything, for a client that ignores notifications/tools/list_changed. Claude Code
+// 2.1.220 refreshes on it; Codex 0.163 lists tools once per process and never again (both tried 2026-11-23).
 //
 // The starter set was chosen from 543 recorded chat turns (~/.market-desk/traces.sqlite, 2026-11-09 to 11-23), the
 // 113 routing-eval questions and the playbooks: one or two of the most used tools from each of the busiest groups,
@@ -50,7 +51,7 @@ export function createStarterSession(tools, { all = false } = {}) {
     handler: ({ groups: ids }) => {
       for (const id of ids) loaded.add(id);
       return { loaded: ids.map(id => { const { title, ask, not, gate, returns } = groups.find(g => g.id === id); return { id, title, ask, not, gate, returns, tools: groupLines(id, tools) }; }),
-        listed: listed().length, note: 'The tool list changed (notifications/tools/list_changed). Every tool can be called by name even before your client refreshes.' };
+        listed: listed().length, note: 'Sent notifications/tools/list_changed. If these tools do not appear in your tool list, your client does not refresh it (Codex 0.163 does not): the server must be restarted with RESEARCH_MCP_TOOLS=all to reach them.' };
     },
   };
   const starter = new Set(STARTER_TOOLS);
