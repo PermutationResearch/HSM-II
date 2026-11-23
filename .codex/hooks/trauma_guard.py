@@ -102,6 +102,9 @@ _INTERPRETER = r"(?:\S*/)?(?:(?:ba|z|da|k)?sh|python[\d.]*|node|deno|bun|ruby|pe
 _PIPE_TO_INTERPRETER = re.compile(r"\|\s*(?:\S+=\S+\s+)*" + _INTERPRETER + r"(?=\s|$)")
 _SHELL_NAME = r"(?:ba|z|da|k)?sh"
 _PIPE_TO_SHELL = re.compile(r"\|\s*(?:\S+=\S+\s+)*(?:\S*/)?" + _SHELL_NAME + r"(?=\s|$)")
+# A quoted string that is one plain shell word, and the key of a quoted assignment.
+_QUOTED_WORD = re.compile(r"[\w.,:/@%+=~-]+")
+_QUOTED_ASSIGNMENT = re.compile(r"[A-Za-z_][\w.-]*=")
 _DATA_FILE = re.compile(r"\.(?:md|markdown|txt|rst|json|jsonl|ya?ml|toml|csv|tsv|html|xml|log|patch|diff|sql|ini|cfg)$", re.IGNORECASE)
 
 
@@ -152,10 +155,15 @@ def shell_visible(command):
 
     Quoted strings become `_q_`, heredoc bodies and `#` comments are dropped, so a
     commit message or grep pattern that only mentions a command does not match it.
-    Code inside quotes stays visible: `$(...)` and backticks in double quotes, and the
-    script given to `sh -c` or `eval`. A heredoc fed to a shell stays visible too.
+    A quoted single word is still that word to the program (`"--no-verify"`), so it
+    stays, and so does the `key=` of a quoted assignment (`'core.hooksPath=/a b'`).
+    Code inside quotes stays visible: the script given to `sh -c` or `eval` in place,
+    and `$(...)` and backticks in double quotes as statements after the command, so a
+    heredoc message inside `"$(...)"` cannot split the command from its later flags.
+    A heredoc fed to a shell stays visible too.
     """
     out = []
+    deferred = []  # visible code of substitutions inside double quotes
     pending = []  # heredoc (delimiter, strip_tabs, mode) opened on the current line
     i, n = 0, len(command)
 
@@ -163,9 +171,13 @@ def shell_visible(command):
         if _EXEC_QUOTE.search("".join(out)):
             out.append(" ; " + shell_visible(content) + " ; ")
             return
-        out.append("_q_")
+        if _QUOTED_WORD.fullmatch(content):
+            out.append(content)
+        else:
+            assignment = _QUOTED_ASSIGNMENT.match(content)
+            out.append((assignment.group(0) if assignment else "") + "_q_")
         for sub in substitutions:
-            out.append(sub[:2] + shell_visible(sub[2:-1]) + sub[-1] if sub.startswith("$(") else sub)
+            deferred.append(shell_visible(sub[2:-1] if sub.startswith("$(") else sub[1:-1]))
 
     while i < n:
         ch = command[i]
@@ -226,7 +238,7 @@ def shell_visible(command):
         else:
             out.append(ch)
             i += 1
-    return "".join(out)
+    return "".join(out) + "".join("\n; " + code for code in deferred)
 
 
 def check_command(command, traumas, cwd=None):

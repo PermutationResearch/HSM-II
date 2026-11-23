@@ -141,6 +141,27 @@ class TraumaRuleTests(unittest.TestCase):
             ],
         )
 
+    def test_skip_hook_flags_after_a_heredoc_message_or_in_quoted_words_are_blocked(self):
+        # The usual commit idiom puts a heredoc inside "$(...)"; its newlines and quoted
+        # delimiter must not hide a flag that follows. A quoted single word is still that word.
+        self.assert_rule(
+            "trauma-skip-hooks-2026-10-17",
+            blocked=[
+                "git commit -m \"$(cat <<'EOF'\nsubject\n\nbody\nEOF\n)\" --no-verify",
+                "git commit -m \"$(cat <<'EOF'\nsubject\nEOF\n)\" -n",
+                'git -c "core.hooksPath=/dev/null" commit -m x',
+                "git -c 'core.hooksPath=/tmp/no hooks' commit -m x",
+                'git commit "--no-verify" -m x',
+                "git commit '-n' -m x",
+            ],
+            allowed=[
+                "git commit -m \"$(cat <<'EOF'\nsubject\n\nnever run git commit --no-verify\nEOF\n)\"",
+                'git commit -m "$(echo -n subject)"',
+                'git commit -m "$(printf %s subject)" --amend',
+                "git commit -m 'never pass -n here'",
+            ],
+        )
+
     def test_raw_br_in_executed_text_is_blocked_but_mentions_pass(self):
         self.assert_rule(
             "trauma-raw-br-mutation-2026-10-17",
@@ -148,6 +169,7 @@ class TraumaRuleTests(unittest.TestCase):
                 "bash -c 'br close hsm-1'",
                 'sh -c "cd .beads && br reopen hsm-1"',
                 'echo "$(br update hsm-1 --status closed)"',
+                'echo "`br close hsm-1`"',
                 "bash <<'EOF'\nbr close hsm-1\nEOF",
             ],
             allowed=[
