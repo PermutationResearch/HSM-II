@@ -87,6 +87,17 @@ test('a filing that reports values in thousands is shown in dollars and says so'
   assert.equal((await thelma.funds({ fund: 'altimeter' })).values_note, undefined, 'a fund filing in dollars is left as filed');
 });
 
+test('a fund filing in dollars stays in dollars when one price is stale or a stock has run up', async t => {
+  // The median decides: one broken price field (here a value per share near zero) or a big winner since filing
+  // must not multiply a whole fund's values by 1000.
+  const priced = (rank, symbol, value, reportPrice, currentPrice) => ({ ...position(rank, symbol, 0.2, value), latest_report_price: reportPrice, current_price: currentPrice });
+  const fundsFile = { manager_radar: { ...FUNDS.manager_radar, focus_managers: [...FUNDS.manager_radar.focus_managers, manager('tiger', 'Tiger Global Management', '2026-09-30', [
+    priced(1, 'META', 5e9, 600, 640), priced(2, 'MSFT', 3e9, 0.0004, 410), priced(3, 'SMCI', 2e9, 30, 290), priced(4, 'AMZN', 1e9, 190, 230)])] } };
+  const r = await createThelma({ now: () => NOW, artifactsDir: lanes(t, { '13f': fundsFile }) }).funds({ fund: 'tiger' });
+  assert.deepEqual(r.rows.map(x => x.value_usd), [5e9, 3e9, 2e9, 1e9], 'values were rescaled from one bad price');
+  assert.equal(r.values_note, undefined);
+});
+
 test('flow gives one stock\'s lean, or the market with the most bought, and states its rule', async t => {
   const thelma = createThelma({ now: () => NOW, artifactsDir: lanes(t) });
   const amd = await thelma.flow({ symbol: 'AMD' });

@@ -93,6 +93,8 @@ export function fromResponses(body) {
   const stop = body?.status === 'incomplete' ? body.incomplete_details?.reason || 'incomplete' : null;
   return { role: 'assistant', content: text, tool_calls: out.filter(o => o?.type === 'function_call').map(o => ({ function: { name: o.name, arguments: parseArgs(o.arguments) } })), ...(stop ? { _stop: stop } : {}) };
 }
+// OpenAI-style usage counts the whole input and names the cached part in a details object; an absent count is left out.
+const cachedPart = details => (Number.isFinite(details?.cached_tokens) ? { cached_input_tokens: details.cached_tokens } : {});
 const fromChatMessage = (m, stop) => ({ role: 'assistant', content: m?.content || '', tool_calls: (m?.tool_calls || []).map(c => ({ function: { name: c.function?.name, arguments: parseArgs(c.function?.arguments) } })), ...(stop ? {_stop: stop} : {}) });
 
 export function createProviders({ env = process.env, fetchImpl = fetch, loadAnthropic = () => import('@anthropic-ai/sdk') } = {}) {
@@ -111,7 +113,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
       body: JSON.stringify(toResponsesRequest(input, { model: env[p.modelEnv] || p.model, effort: effortFor(options) })) });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(`${p.label} returned HTTP ${response.status}: ${String(typeof body.error === 'string' ? body.error : body.error?.message || '').slice(0, 200)}`);
-    if (body.usage) options.onUsage?.({ provider: name, input_tokens: body.usage.input_tokens, output_tokens: body.usage.output_tokens });
+    if (body.usage) options.onUsage?.({ provider: name, input_tokens: body.usage.input_tokens, ...cachedPart(body.usage.input_tokens_details), output_tokens: body.usage.output_tokens });
     const reply = fromResponses(body);
     if (reply.content) options.onDelta?.(reply.content);
     return reply;
@@ -139,7 +141,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
         body: JSON.stringify({ model: env.RESEARCH_OPENAI_MODEL, messages: toOpenAIMessages(input.messages), ...(input.tools?.length ? { tools: input.tools, tool_choice: 'auto' } : {}) }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(`OpenAI-compatible server returned HTTP ${response.status}: ${String(body.error?.message || '').slice(0, 200)}`);
-      if (body.usage) options.onUsage?.({ provider: 'openai', input_tokens: body.usage.prompt_tokens, output_tokens: body.usage.completion_tokens });
+      if (body.usage) options.onUsage?.({ provider: 'openai', input_tokens: body.usage.prompt_tokens, ...cachedPart(body.usage.prompt_tokens_details), output_tokens: body.usage.completion_tokens });
       const reply = fromChatMessage(body.choices?.[0]?.message, body.choices?.[0]?.finish_reason);
       if (reply.content) options.onDelta?.(reply.content);
       return reply;

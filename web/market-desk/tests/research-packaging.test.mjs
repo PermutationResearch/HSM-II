@@ -170,6 +170,23 @@ test('providers: the OpenAI and xAI APIs speak the Responses API on a key, store
   await assert.rejects(limited.calls.gpt({ messages: [] }), /HTTP 429: You exceeded your current quota/);
 });
 
+// input_tokens stays the whole request, as for Claude; the cached part is the provider's own count
+// (Responses API usage.input_tokens_details.cached_tokens, Chat Completions usage.prompt_tokens_details.cached_tokens).
+test('providers: cached input reported by the OpenAI and xAI APIs and OpenAI-compatible servers is recorded', async () => {
+  const usage = [];
+  const reply = { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }] };
+  const responsesFetch = async () => ({ ok: true, status: 200, json: async () => ({ ...reply, usage: { input_tokens: 1200, input_tokens_details: { cached_tokens: 1024 }, output_tokens: 7 } }) });
+  const p = createProviders({ env: { OPENAI_API_KEY: 'k', XAI_API_KEY: 'k' }, fetchImpl: responsesFetch });
+  await p.calls.gpt({ messages: [{ role: 'user', content: 'Q' }] }, { onUsage: u => usage.push(u) });
+  await p.calls.grok({ messages: [{ role: 'user', content: 'Q' }] }, { onUsage: u => usage.push(u) });
+  const chatFetch = async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 900, prompt_tokens_details: { cached_tokens: 512 }, completion_tokens: 3 } }) });
+  await createProviders({ env: { RESEARCH_OPENAI_BASE_URL: 'http://llm.local/v1', RESEARCH_OPENAI_MODEL: 'm' }, fetchImpl: chatFetch }).calls.openai({ messages: [{ role: 'user', content: 'Q' }] }, { onUsage: u => usage.push(u) });
+  assert.deepEqual(usage, [
+    { provider: 'gpt', input_tokens: 1200, cached_input_tokens: 1024, output_tokens: 7 },
+    { provider: 'grok', input_tokens: 1200, cached_input_tokens: 1024, output_tokens: 7 },
+    { provider: 'openai', input_tokens: 900, cached_input_tokens: 512, output_tokens: 3 }], 'the cached part of the input was dropped');
+});
+
 // Since 2026-11-18 the per-token Claude API takes a turn after a limit only where the host allows it (provider-fallback.test.mjs).
 test('a local model never hands a turn to a cloud provider; the Claude API is a fallback for the subscriptions where the host allows it', async () => {
   const failing = async () => { throw new Error('You have hit your usage limit'); };
