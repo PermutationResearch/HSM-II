@@ -1,5 +1,9 @@
 //! Opt-in real-provider proof: natural-language chat creates and extends an application.
 //! No mocked model responses. Normal test runs ignore this network/spend acceptance.
+#[path = "support/application_kernel_chat_server.rs"]
+mod application_kernel_chat_server;
+
+use application_kernel_chat_server::ChildServer;
 use base64::Engine;
 use chrono::Duration;
 use hsm_api_contract::extension::{CapabilityGrant, EffectClass, ExtensionResourceScope};
@@ -14,7 +18,11 @@ use hyper_stigmergy::{
 };
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, types::Json as SqlxJson, ConnectOptions, PgPool};
-use std::{ffi::OsString, path::Path, time::Duration as Timeout};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::Duration as Timeout,
+};
 use tokio::{net::TcpListener, task::JoinHandle};
 use uuid::Uuid;
 const APP: &str = "customer-tracker";
@@ -50,13 +58,25 @@ struct Server {
     process: Option<std::process::Child>,
     _handoff: Option<(tempfile::NamedTempFile, tempfile::NamedTempFile)>,
 }
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct ChildServer {
-    database_url: String,
-    home: std::path::PathBuf,
-    ready_path: std::path::PathBuf,
+fn child_server_executable() -> PathBuf {
+    if let Some(executable) = std::env::var_os("CARGO_BIN_EXE_application_kernel_chat_test_server")
+        .or_else(|| {
+            option_env!("CARGO_BIN_EXE_application_kernel_chat_test_server").map(OsString::from)
+        })
+    {
+        return PathBuf::from(executable);
+    }
+    let executable = std::env::current_exe().expect("application proof test executable");
+    let profile = executable
+        .parent()
+        .and_then(Path::parent)
+        .expect("application proof Cargo profile directory");
+    profile.join("examples").join(format!(
+        "application_kernel_chat_test_server{}",
+        std::env::consts::EXE_SUFFIX
+    ))
 }
+
 impl Server {
     async fn start(pool: &PgPool, home: &Path) -> Self {
         if std::env::var("HSM_APPLICATION_PROCESS_RESTART").as_deref() == Ok("1")
@@ -71,20 +91,20 @@ impl Server {
                 ready_path: ready.path().to_path_buf(),
             };
             std::fs::write(handoff.path(), serde_json::to_vec(&config).unwrap()).unwrap();
-            let process = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--ignored",
-                    "--exact",
-                    "application_kernel_server_process",
-                    "--test-threads=1",
-                ])
+            let executable = child_server_executable();
+            let process = std::process::Command::new(&executable)
                 .env("HSM_APPLICATION_CHILD_SERVER_MODE", "1")
                 .env("HSM_APPLICATION_CHILD_SERVER_FILE", handoff.path())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
-                .expect("start application API OS process");
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "start application API OS process {}: {error}; build the application_kernel_chat_test_server example first",
+                        executable.display()
+                    )
+                });
             let mut server = Self {
                 base: String::new(),
                 task: None,
@@ -159,49 +179,6 @@ impl Drop for Server {
         }
         self.stop_process();
     }
-}
-
-/// Helper process entry point, selected exclusively by the parent proof binary.
-#[tokio::test]
-#[ignore = "Private child API server helper; not an independent acceptance test"]
-async fn application_kernel_server_process() {
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::env::var("HSM_APPLICATION_CHILD_SERVER_MODE").as_deref(),
-        Ok("1"),
-        "helper requires private parent handoff"
-    );
-    let path =
-        std::env::var_os("HSM_APPLICATION_CHILD_SERVER_FILE").expect("private server handoff");
-    let metadata = std::fs::symlink_metadata(&path).unwrap();
-    assert!(
-        metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.len() <= 64 * 1024
-            && metadata.permissions().mode() & 0o077 == 0,
-        "invalid private server handoff"
-    );
-    let config: ChildServer = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let database = reqwest::Url::parse(&config.database_url).unwrap();
-    assert!(
-        matches!(database.host_str(), Some("127.0.0.1" | "localhost")),
-        "child database must be isolated loopback PostgreSQL"
-    );
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect(&config.database_url)
-        .await
-        .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    std::env::set_var("HSM_COMPANY_API_BASE", &base);
-    let router = console_router(ConsoleState::new(config.home, Some(pool)));
-    std::fs::write(
-        config.ready_path,
-        json!({"base":base,"pid":std::process::id()}).to_string(),
-    )
-    .unwrap();
-    axum::serve(listener, router).await.unwrap();
 }
 
 async fn chat(

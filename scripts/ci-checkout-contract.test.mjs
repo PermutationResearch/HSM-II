@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+const directory =
+  process.env.HSM_CI_WORKFLOW_DIRECTORY ??
+  new URL("../.github/workflows/", import.meta.url).pathname;
+const files = readdirSync(directory)
+  .filter((name) => /\.ya?ml$/.test(name))
+  .sort();
+
+// Actions consume these public step inputs as strings. The repository uses
+// block mappings; reject unsupported mappings instead of silently defaulting.
+function actionInputs(source, action) {
+  const starts = [...source.matchAll(/^      - /gm)];
+  return starts.flatMap((start, index) => {
+    const step = source.slice(start.index, starts[index + 1]?.index ?? source.length);
+    const uses = step.match(/^\s*(?:- )?uses: ([^\s#]+)/m)?.[1];
+    if (!uses?.startsWith(`${action}@`)) return [];
+    const inputs = {};
+    const withLine = step.match(/^        with:(.*)$/m);
+    if (withLine) {
+      assert.equal(withLine[1].trim(), "", `${action}: use a supported block input mapping`);
+      const block = step.slice(withLine.index + withLine[0].length).split("\n");
+      for (const line of block) {
+        if (!line.trim() || line.trimStart().startsWith("#")) continue;
+        if (line.search(/\S/) < 10) break;
+        const entry = line.match(/^          ([\w-]+):\s*(.*?)\s*$/);
+        assert.ok(entry, `${action}: unsupported input line ${line}`);
+        assert.ok(!(entry[1] in inputs), `${action}: duplicate input ${entry[1]}`);
+        inputs[entry[1]] = entry[2].replace(/\s+#.*$/, "").replace(/^(["'])(.*)\1$/, "$2");
+      }
+    }
+    return [{ inputs, condition: step.match(/^(?:        |      - )if:\s*(.+)$/m)?.[1] }];
+  });
+}
+
+function resolve(value, github) {
+  if (value === undefined) return undefined;
+  const expression = value.match(/^\$\{\{\s*(.*?)\s*\}\}$/)?.[1];
+  const matrix = { suite: { kind: "rust", id: "rust:workspace" } };
+  return expression === undefined
+    ? value
+    : Function("github", "matrix", `return (${expression});`)(github, matrix);
+}
+
+for (const file of files) {
+  const source = readFileSync(join(directory, file), "utf8");
+  const checkouts = actionInputs(source, "actions/checkout");
+  test(`${file}: checkouts fetch complete commit history without historical blobs`, () => {
+    assert.ok(checkouts.length, "workflow must check out its source");
+    for (const { inputs } of checkouts) {
+      assert.equal(
+        Number(inputs["fetch-depth"] ?? 1),
+        0,
+        "changed-input and baseline checks need full history",
+      );
+      assert.equal(
+        inputs.filter,
+        "blob:none",
+        "full history must omit unrequested historical blobs",
+      );
+    }
+  });
+
+  const caches = actionInputs(source, "Swatinem/rust-cache");
+  if (caches.length) {
+    test(`${file}: Rust cache restores on PRs and only main can save, including after failure`, () => {
+      for (const { inputs, condition } of caches) {
+        // Pinned rust-cache defaults: save-if=true, cache-on-failure=false.
+        // Its post step runs on success OR cache-on-failure, then gates saving
+        // on save-if. Evaluate both gates for actual event/ref combinations.
+        for (const [event_name, ref, save] of [
+          ["push", "refs/heads/main", true],
+          ["schedule", "refs/heads/main", true],
+          ["workflow_dispatch", "refs/heads/main", true],
+          ["pull_request", "refs/pull/12/merge", false],
+          ["push", "refs/heads/feature", false],
+          ["merge_group", "refs/heads/gh-readonly-queue/main/pr-12", false],
+          ["push", "refs/tags/v1.0.0", false],
+        ]) {
+          const github = { event_name, ref };
+          const enabled =
+            condition === undefined
+              ? "true"
+              : resolve(condition.startsWith("${{") ? condition : `\${{ ${condition} }}`, github);
+          assert.equal(
+            String(enabled),
+            "true",
+            "Rust cache restore must remain available in Rust lanes",
+          );
+          for (const success of [true, false]) {
+            const postRuns =
+              success || String(resolve(inputs["cache-on-failure"] ?? "false", github)) === "true";
+            const saved =
+              postRuns && String(resolve(inputs["save-if"] ?? "true", github)) === "true";
+            assert.equal(
+              saved,
+              save,
+              `${event_name} ${ref} success=${success}: wrong cache save behavior`,
+            );
+          }
+        }
+      }
+    });
+  }
+}

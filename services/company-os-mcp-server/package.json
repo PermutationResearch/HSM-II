@@ -2,8 +2,13 @@
   "name": "@hsm/company-os-mcp-server",
   "version": "0.1.0",
   "description": "Company OS MCP server with stdio and authenticated Streamable HTTP transports",
-  "type": "module",
-  "main": "dist/mcp-server.js",
+  "bin": {
+    "company-os": "dist/company-os-cli.js",
+    "company-os-mcp-http": "dist/http-mcp-server.js",
+    "company-os-mcp-server": "dist/entrypoint.js",
+    "companyos": "dist/company-os-cli.js",
+    "cos": "dist/company-os-cli.js"
+  },
   "files": [
     "dist",
     "scripts",
@@ -11,12 +16,10 @@
     "!dist/**/*.test.js",
     "!dist/**/*.test.d.ts"
   ],
-  "bin": {
-    "company-os-mcp-server": "dist/entrypoint.js",
-    "company-os-mcp-http": "dist/http-mcp-server.js",
-    "company-os": "dist/company-os-cli.js",
-    "cos": "dist/company-os-cli.js",
-    "companyos": "dist/company-os-cli.js"
+  "type": "module",
+  "main": "dist/mcp-server.js",
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc && node scripts/copy-runtime-assets.mjs",
@@ -27,8 +30,8 @@
     "dev": "node --import tsx/esm src/mcp-server.ts",
     "dev:http": "node --import tsx/esm src/http-mcp-server.ts",
     "mcp": "node --import tsx/esm src/mcp-server.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test \"dist/**/*.test.js\""
+    "typecheck": "bun check --no-script",
+    "test": "bun run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.10.2",
@@ -44,7 +47,10 @@
   "engines": {
     "node": ">=20.0.0"
   },
-  "publishConfig": {
-    "access": "public"
-  }
+  "packageManager": "bun@1.4.4",
+  "trustedDependencies": [
+    "@google/genai",
+    "esbuild",
+    "protobufjs"
+  ]
 }

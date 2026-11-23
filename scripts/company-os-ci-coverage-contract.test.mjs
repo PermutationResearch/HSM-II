@@ -13,11 +13,14 @@ function topLevelWorkflowSection(source, heading, nextHeading) {
   return source.slice(start, end === -1 ? source.length : end);
 }
 
-test("Company OS path filters cover the workspace and desktop boundaries", () => {
+test("Company OS runs unfiltered on main and preserves PR boundary filters", () => {
   const workflow = read(".github/workflows/company-os.yml");
   const push = topLevelWorkflowSection(workflow, "  push", "  pull_request");
   const pullRequest = topLevelWorkflowSection(workflow, "  pull_request", "  workflow_dispatch");
-  for (const [name, section] of [["push", push], ["pull_request", pullRequest]]) {
+  assert.match(push, /branches: \[main[,\]]/, "main must trigger Company OS validation");
+  assert.doesNotMatch(push, /\bpaths(?:-ignore)?:/, "main changes must never be path-filtered");
+  assert.match(workflow, /^  merge_group:/m, "merge queue revisions need the same validation");
+  for (const [name, section] of [["pull_request", pullRequest]]) {
     for (const path of [
       "Cargo.toml",
       "Cargo.lock",
@@ -57,7 +60,15 @@ test("future DSL files trigger fail-closed validators", () => {
   const dispatcher = read("scripts/validate-sensitive-dsls.mjs");
   assert.match(workflow, /bash scripts\/install-sensitive-dsl-validators\.sh/);
   assert.match(workflow, /node scripts\/validate-sensitive-dsls\.mjs --all/);
-  for (const command of ["checkmake", "cmake-lint", "terraform", "helm", "kustomize", "kubeconform", "hsm-graphql-validate"]) {
+  for (const command of [
+    "checkmake",
+    "cmake-lint",
+    "terraform",
+    "helm",
+    "kustomize",
+    "kubeconform",
+    "hsm-graphql-validate",
+  ]) {
     assert.ok(dispatcher.includes(`\"${command}\"`), `dispatcher must invoke ${command}`);
   }
   assert.match(dispatcher, /required validator.*is not installed/);
@@ -74,7 +85,11 @@ test("future DSL files trigger fail-closed validators", () => {
 test("the unfiltered library test job runs against Postgres", () => {
   const workflow = read(".github/workflows/ci-cognitive-infra.yml");
   const job = topLevelWorkflowSection(workflow, "  lib-tests", "  minimal-native-agent");
-  assert.match(job, /run: cargo test --lib\s*$/m, "lib-tests must run the whole library suite, unfiltered");
+  assert.match(
+    job,
+    /run: cargo test --lib\s*$/m,
+    "lib-tests must run the whole library suite, unfiltered",
+  );
   assert.match(
     job,
     /image: pgvector\/pgvector:pg16/,
@@ -95,9 +110,20 @@ test("the unfiltered library test job runs against Postgres", () => {
 test("canonical workflows explicitly compile the workspace and native member", () => {
   const companyWorkflow = read(".github/workflows/company-os.yml");
   const cognitiveWorkflow = read(".github/workflows/ci-cognitive-infra.yml");
-  for (const [name, source] of [["Company OS", companyWorkflow], ["cognitive", cognitiveWorkflow]]) {
-    assert.match(source, /bash scripts\/cargo-reliable\.sh check --workspace --all-targets --locked/, `${name} workflow lost workspace coverage`);
-    assert.match(source, /bash scripts\/cargo-reliable\.sh check -p company_os_native --all-targets --locked/, `${name} workflow lost native coverage`);
+  for (const [name, source] of [
+    ["Company OS", companyWorkflow],
+    ["cognitive", cognitiveWorkflow],
+  ]) {
+    assert.match(
+      source,
+      /bash scripts\/cargo-reliable\.sh check --workspace --all-targets --locked/,
+      `${name} workflow lost workspace coverage`,
+    );
+    assert.match(
+      source,
+      /bash scripts\/cargo-reliable\.sh check -p company_os_native --all-targets --locked/,
+      `${name} workflow lost native coverage`,
+    );
   }
 });
 
@@ -106,8 +132,14 @@ test("desktop compile is lockfile-backed and headless", () => {
   assert.match(workflow, /web\/company-console-desktop\/package-lock\.json/);
   assert.match(workflow, /working-directory: web\/company-console-desktop\s+run: npm ci/);
   assert.match(workflow, /working-directory: web\/company-console-desktop\s+run: npm run compile/);
-  assert.match(read("web/company-console-desktop/package.json"), /"compile"\s*:\s*"tsc -p tsconfig\.json"/);
-  assert.ok(read("web/company-console-desktop/package-lock.json").length > 0, "desktop lockfile must be checked in");
+  assert.match(
+    read("web/company-console-desktop/package.json"),
+    /"compile"\s*:\s*"tsc -p tsconfig\.json"/,
+  );
+  assert.ok(
+    read("web/company-console-desktop/package-lock.json").length > 0,
+    "desktop lockfile must be checked in",
+  );
 });
 
 test("committed-tree proof checks every workspace target", () => {
@@ -125,8 +157,5 @@ test("Company OS CI rejects stale imported Hermes skill proof", () => {
 });
 
 test("Company OS CI rejects divergent portable skill mirrors", () => {
-  assert.match(
-    read(".github/workflows/company-os.yml"),
-    /node scripts\/check-skill-catalog\.mjs/,
-  );
+  assert.match(read(".github/workflows/company-os.yml"), /node scripts\/check-skill-catalog\.mjs/);
 });
