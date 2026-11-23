@@ -20,23 +20,17 @@
 //
 // An adoption with no signature fails even if it predates the rules: the rows cannot tell it from one written
 // around them.
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson } from '../core/evidence-snapshot.mjs';
 import { specHash, VIEW_LABELS } from './register.mjs';
 import { createSeriesResearch } from './series-research.mjs';
-import { ADOPT_NAMESPACE } from './adopt-spec.mjs';
+import { ADOPT_NAMESPACE, PINNED_DIR, SSH_KEYGEN, verifySignature } from './adopt-spec.mjs';
 
 const DAY = 86400;
-/** Where the owner installs the checker and the pinned key (series/../scripts/install-order-checker.sh). */
-export const PINNED_DIR = '/usr/local/share/hsm-research-order';
-// By absolute path: a PATH lookup would let anything earlier on PATH answer for it.
-const SSH_KEYGEN = '/usr/bin/ssh-keygen';
 const fileHash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
 // The fields a frozen spec shares with its preregistration: a change to any of them is a new experiment.
@@ -51,16 +45,6 @@ function expectedTriggers() {
     createSeriesResearch({ load: async () => { throw new Error('not read'); }, db: mem });
     return new Map(mem.prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger'").all().map(t => [t.name, t.sql]));
   } finally { mem.close(); }
-}
-
-/** Verify one SSH signature over the spec hash (no newline) in the adoption namespace. */
-function verified(signature, hash, allowedSigners, identity) {
-  const dir = mkdtempSync(join(tmpdir(), 'check-order-'));
-  try {
-    writeFileSync(join(dir, 'sig'), signature);
-    const run = spawnSync(SSH_KEYGEN, ['-Y', 'verify', '-f', allowedSigners, '-I', identity, '-n', ADOPT_NAMESPACE, '-s', join(dir, 'sig')], { input: hash, encoding: 'utf8' });
-    return run.status === 0;
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** Why `path` is not pinned: [] when it, every folder above it and (with `tree`) everything under it is root-owned
@@ -141,7 +125,7 @@ export function checkOrder(db, { allowedSigners = null, identity = 'owner' } = {
         if (counted.length && !counted.some(g => g.at <= a.at)) fail.push(`adoption at ${a.at} came before any grade other than pending`);
         if (!String(a.signature).startsWith('-----BEGIN SSH SIGNATURE-----')) fail.push('adoption row holds no SSH signature');
         else if (!allowedSigners) unverified.push('adoption signature not verified: no --allowed-signers');
-        else if (!verified(a.signature, h.id, allowedSigners, identity)) fail.push(`adoption signature does not verify for ${identity} over this spec hash in ${ADOPT_NAMESPACE}`);
+        else if (!verifySignature(a.signature, h.id, allowedSigners, identity)) fail.push(`adoption signature does not verify for ${identity} over this spec hash in ${ADOPT_NAMESPACE}`);
       }
     }
     hypotheses.push({ id: h.id, verdict: fail.length ? 'FAIL' : unverified.length ? 'UNVERIFIED' : legacy.length ? 'LEGACY' : 'PASS', reasons: [...fail, ...unverified, ...legacy] });
