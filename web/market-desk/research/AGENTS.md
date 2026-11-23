@@ -77,7 +77,9 @@ This folder is the desk's side of the research chat:
   tests/source-mcp-server.test.mjs tests/usage-ingest.test.mjs`.
 
 - the stdio research MCP's starter set (2026-11-23): `research-mcp.mjs` lists the tools in `mcp-starter.mjs`
-  `STARTER_HINTS` plus `load_tools`, which reuses the tool map's groups; a loaded group's tools get a generated hint.
+  `STARTER_HINTS` plus `load_tools`, which reuses the tool map's groups, and `call_tool`, for clients that never refresh
+  their list (Codex 0.163). `call_tool` is marked read-only and refuses any tool whose annotations are not; never widen
+  it to write tools, which would skip the client's approval. A loaded group's tools get a generated hint.
   Hints live in that module, never in `researchTools()` or the tool map, so the chat's routing text is unchanged. Choose
   a starter tool from recorded turns or routing cases, only one that works without operator-configured data, and keep
   the list under the test's byte ceiling. Checks: `node --test tests/research-mcp-starter.test.mjs

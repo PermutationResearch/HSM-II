@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { researchTools } from '../research-mcp.mjs';
 
-const STARTER = ['earnings_calendar', 'get_funding', 'get_hyperliquid_candles', 'get_macro_board', 'list_data_catalog', 'load_tools', 'open_research_workspace', 'option_chain', 'options_payoff', 'protocol_state', 'search_polymarket', 'top_prediction_markets'];
-const STARTER_BYTES_CEILING = 13_000; // measured 12,242 bytes for the tools array on 2026-11-23
+const STARTER = ['call_tool', 'earnings_calendar', 'get_funding', 'get_hyperliquid_candles', 'get_macro_board', 'list_data_catalog', 'load_tools', 'open_research_workspace', 'option_chain', 'options_payoff', 'protocol_state', 'search_polymarket', 'top_prediction_markets'];
+const STARTER_BYTES_CEILING = 13_500; // measured 12,946 bytes for the tools array on 2026-11-23, call_tool included
 
 function startServer(t, env = {}) {
   const home = mkdtempSync(join(tmpdir(), 'research-mcp-starter-'));
@@ -55,13 +55,36 @@ test('an unlisted tool is callable by name, and load_tools lists its group and n
   assert.equal(loaded.result.isError, false);
   const group = loaded.result.structuredContent.loaded[0];
   assert.equal(group.id, 'experiments');
-  assert.ok(group.ask && group.tools.some(line => line.startsWith('list_threshold_experiments: ')), 'the reply gives the group scope and tool lines');
+  assert.ok(group.ask && group.tools.some(line => line.startsWith('list_threshold_experiments: ') && line.endsWith(' Pass nothing.')), 'the reply gives the group scope and tool lines with what to pass');
   const after = await rpc('tools/list');
   assert.equal(notifications(), 1, 'one list_changed notification follows the load, before the next reply');
   const experiment = after.message.result.tools.find(tool => tool.name === 'list_threshold_experiments');
   assert.ok(experiment, 'the loaded group is listed');
   assert.equal(lastLine(experiment), 'Use for saved experiments questions. Pass nothing.');
   for (const tool of after.message.result.tools) assert.match(lastLine(tool), /^Use (for|to|when) .+\. (Pass|No argument)/, `${tool.name} has a hint`);
+});
+
+test('call_tool runs an unlisted tool with its argument check, for a client that never refreshes its list', async t => {
+  const { rpc, call, notifications } = startServer(t);
+  await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '0.163.0' } });
+  assert.ok(!names(await rpc('tools/list')).includes('list_threshold_experiments'));
+  const ran = await call('call_tool', { name: 'list_threshold_experiments', arguments: {} });
+  assert.equal(ran.result.isError, false);
+  assert.deepEqual(ran.result.structuredContent, { experiments: [] }, 'the reply is the tool\'s own reply');
+  const unknown = await call('call_tool', { name: 'no_such_tool' });
+  assert.equal(unknown.result.isError, true);
+  assert.match(unknown.result.content[0].text, /unknown tool "no_such_tool"; call load_tools/);
+  assert.equal((await call('call_tool', { name: 'call_tool', arguments: { name: 'get_macro_board' } })).result.isError, true, 'call_tool does not run itself');
+  const write = await call('call_tool', { name: 'save_threshold_experiment', arguments: {} });
+  assert.equal(write.result.isError, true);
+  assert.match(write.result.content[0].text, /saves or changes research state, so call_tool will not run it/, 'a tool that changes state keeps its client approval step');
+  const listed = (await rpc('tools/list')).message.result.tools.find(tool => tool.name === 'call_tool');
+  assert.equal(listed.annotations.readOnlyHint, true, 'call_tool is honestly read-only, so a client can run it without asking');
+  const bad = await call('call_tool', { name: 'protocol_state', arguments: { protocol: 'aave' } });
+  assert.equal(bad.result.isError, true);
+  assert.match(bad.result.content[0].text, /missing required argument "name"\. Pass name \(string\)\./, 'a bad call says what to pass');
+  await rpc('ping');
+  assert.equal(notifications(), 0, 'running a tool does not change the list');
 });
 
 test('loading every group lists every tool, and RESEARCH_MCP_TOOLS=all lists them all at once', async t => {
@@ -71,7 +94,7 @@ test('loading every group lists every tool, and RESEARCH_MCP_TOOLS=all lists the
   const loader = (await rpc('tools/list')).message.result.tools.find(tool => tool.name === 'load_tools');
   const groups = loader.inputSchema.properties.groups.items.enum;
   for (let i = 0; i < groups.length; i += 2) assert.equal((await call('load_tools', { groups: groups.slice(i, i + 2) })).result.isError, false);
-  assert.deepEqual(names(await rpc('tools/list')).filter(name => name !== 'load_tools'), all);
+  assert.deepEqual(names(await rpc('tools/list')).filter(name => !['load_tools', 'call_tool'].includes(name)), all);
   const everything = startServer(t, { RESEARCH_MCP_TOOLS: 'all' });
   const listed = await everything.rpc('tools/list');
   assert.deepEqual(names(listed), all);

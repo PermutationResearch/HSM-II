@@ -4,15 +4,17 @@
 // and the loader's group enum come from the tool map unchanged; this module only decides what is listed.
 //
 // Listing is not permission: tools/call reaches every tool, listed or not, as in the chat.
-// RESEARCH_MCP_TOOLS=all lists everything, for a client that ignores notifications/tools/list_changed. Claude Code
-// 2.1.220 refreshes on it; Codex 0.163 lists tools once per process and never again (both tried 2026-11-23).
+// Claude Code 2.1.220 refreshes on notifications/tools/list_changed; Codex 0.163 lists tools once per process and never
+// again (both tried 2026-11-23). For such a client the starter set includes call_tool, which runs a read-only tool by
+// name with the same argument check as tools/call. It refuses the 30 tools that save or change research state: Codex
+// asks approval for those, and a proxy marked read-only would skip it. RESEARCH_MCP_TOOLS=all lists everything instead.
 //
 // The starter set was chosen from 543 recorded chat turns (~/.market-desk/traces.sqlite, 2026-11-09 to 11-23), the
 // 113 routing-eval questions and the playbooks: one or two of the most used tools from each of the busiest groups,
 // limited to tools that work without operator-configured recordings. Hints are added here, never in the tool map
 // or in researchTools(), so the chat's routing text does not change.
 import { GROUPS, groupOf, groupLines, loadToolsDefinition, MAX_GROUPS_PER_LOAD } from '../../research/core/tool-map.mjs';
-import { handleMcpMessage } from '../../research/core/mcp-rpc.mjs';
+import { handleMcpMessage, validateArguments } from '../../research/core/mcp-rpc.mjs';
 
 /** Tool name → one line: when to use it and what to pass. Its keys are the starter set. */
 export const STARTER_HINTS = Object.freeze({
@@ -32,16 +34,17 @@ export const STARTER_TOOLS = Object.freeze(Object.keys(STARTER_HINTS));
 
 const fmt = (name, rule = {}) => `${name} (${rule.enum ? rule.enum.slice(0, 4).join('|') + (rule.enum.length > 4 ? '|…' : '') : rule.type || 'value'})`;
 /** A hint for a tool brought in by load_tools: its group, then what it needs. */
+const passText = tool => { const props = tool.inputSchema?.properties || {}, req = tool.inputSchema?.required || [];
+  return req.length ? `Pass ${req.map(n => fmt(n, props[n])).join(', ')}.` : Object.keys(props).length ? `No argument is required (optional: ${Object.keys(props).slice(0, 4).join(', ')}).` : 'Pass nothing.'; };
 function generatedHint(tool) {
-  const group = GROUPS.find(g => g.id === groupOf(tool.name)), props = tool.inputSchema?.properties || {}, req = tool.inputSchema?.required || [];
-  const pass = req.length ? `Pass ${req.map(n => fmt(n, props[n])).join(', ')}.` : Object.keys(props).length ? `No argument is required (optional: ${Object.keys(props).slice(0, 4).join(', ')}).` : 'Pass nothing.';
-  return `Use for ${group ? group.title.toLowerCase() : 'research'} questions. ${pass}`;
+  const group = GROUPS.find(g => g.id === groupOf(tool.name));
+  return `Use for ${group ? group.title.toLowerCase() : 'research'} questions. ${passText(tool)}`;
 }
 const withHint = tool => ({ ...tool, description: `${tool.description}\n${STARTER_HINTS[tool.name] ?? generatedHint(tool)}` });
 
 /** One client's view of `tools`: the starter set, load_tools and the groups it has loaded. */
 export function createStarterSession(tools, { all = false } = {}) {
-  const names = tools.map(t => t.name), loaded = new Set(), def = loadToolsDefinition(names);
+  const names = tools.map(t => t.name), byName = new Map(tools.map(t => [t.name, t])), loaded = new Set(), def = loadToolsDefinition(names);
   const groups = GROUPS.filter(g => def.inputSchema.properties.groups.items.enum.includes(g.id));
   const loader = {
     name: 'load_tools',
@@ -50,15 +53,29 @@ export function createStarterSession(tools, { all = false } = {}) {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     handler: ({ groups: ids }) => {
       for (const id of ids) loaded.add(id);
-      return { loaded: ids.map(id => { const { title, ask, not, gate, returns } = groups.find(g => g.id === id); return { id, title, ask, not, gate, returns, tools: groupLines(id, tools) }; }),
-        listed: listed().length, note: 'Sent notifications/tools/list_changed. If these tools do not appear in your tool list, your client does not refresh it (Codex 0.163 does not): the server must be restarted with RESEARCH_MCP_TOOLS=all to reach them.' };
+      return { loaded: ids.map(id => { const { title, ask, not, gate, returns } = groups.find(g => g.id === id); return { id, title, ask, not, gate, returns, tools: groupLines(id, tools).map(line => `${line} ${passText(byName.get(line.slice(0, line.indexOf(':'))))}`) }; }),
+        listed: listed().length, note: 'Sent notifications/tools/list_changed. If these tools do not appear in your tool list (Codex does not refresh it), run them with call_tool.' };
+    },
+  };
+  const caller = {
+    name: 'call_tool',
+    description: 'Run a read-only research tool by name with its arguments, for a tool load_tools listed that your client does not show (some clients, such as Codex, never refresh their tool list). Arguments are checked against that tool\'s inputs and the reply is that tool\'s reply. Tools that save or change research state are refused.\nUse when the tool you need is missing from your list. Pass name (list_threshold_experiments) and arguments (an object).',
+    inputSchema: { type: 'object', properties: { name: { type: 'string', pattern: '^[a-z0-9_]{1,64}$' }, arguments: { type: 'object' } }, required: ['name'], additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    handler: ({ name, arguments: args = {} }) => {
+      const tool = byName.get(name);
+      if (!tool) throw Error(`unknown tool "${name}"; call load_tools to see a group's tools`);
+      if (tool.annotations && tool.annotations.readOnlyHint !== true) throw Error(`${name} saves or changes research state, so call_tool will not run it without your client's approval step. Restart the server with RESEARCH_MCP_TOOLS=all to call it directly.`);
+      const problem = validateArguments(tool.inputSchema, args);
+      if (problem) throw Error(`${problem}. ${passText(tool)}`);
+      return tool.handler(args);
     },
   };
   const starter = new Set(STARTER_TOOLS);
-  const listed = () => all ? tools.map(withHint) : [loader, ...tools.filter(t => starter.has(t.name) || loaded.has(groupOf(t.name))).map(withHint)];
-  const callable = [loader, ...tools];
+  const listed = () => all ? tools.map(withHint) : [loader, caller, ...tools.filter(t => starter.has(t.name) || loaded.has(groupOf(t.name))).map(withHint)];
+  const callable = [loader, caller, ...tools];
   return {
-    instructions: all ? '' : `This server starts with ${STARTER_TOOLS.length} tools for common questions; call load_tools to list a group's tools. Groups:\n${groups.map(g => `${g.id}: ${g.ask}`).join('\n')}`,
+    instructions: all ? '' : `This server starts with ${STARTER_TOOLS.length + 2} tools for common questions; call load_tools to list a group's tools, and call_tool to run one your client does not show. Groups:\n${groups.map(g => `${g.id}: ${g.ask}`).join('\n')}`,
     /** Replies to one message; returns the messages to write, a list-changed notification after a group loads. */
     async handle(message, server) {
       const method = message?.method;
