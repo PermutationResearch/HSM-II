@@ -4176,9 +4176,7 @@ export const RENDERER_CATALOG = {
     "--vt-down",
     "--vt-fg",
     "--vt-grid",
-    "--vt-muted",
-    "--vt-on-accent",
-    "--vt-up"
+    "--vt-muted"
    ],
    "example": {
     "kind": "perp_funding",
@@ -6299,8 +6297,7 @@ export const RENDERER_CATALOG = {
     "--vt-down",
     "--vt-fg",
     "--vt-grid",
-    "--vt-muted",
-    "--vt-on-accent"
+    "--vt-muted"
    ],
    "example": {
     "kind": "thalex_funding",

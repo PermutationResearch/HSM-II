@@ -27,7 +27,11 @@ test('comparison controls send selected providers and display independent result
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.getByLabel('Research tools', { exact: true }).click();
-  await page.getByLabel('Compare with another provider').selectOption('claude');
+  // The provider picker is a button and listbox over a hidden select (2026-11-22); choose through what a person clicks.
+  await page.getByRole('button', { name: 'Compare with another provider' }).click();
+  const claude = (await page.locator('#comparison-provider option[value="claude"]').textContent()).trim();
+  await page.getByRole('listbox', { name: 'Compare with another provider' }).getByRole('option', { name: claude, exact: true }).click();
+  assert.equal(await page.locator('#comparison-provider').inputValue(), 'claude', 'the picker sets the comparison provider');
   await page.getByLabel('Sentinel reputation subject').fill('tool:example:search:v1');
   await page.getByLabel('Research question').fill('What is the outlook?');
   await page.getByRole('button', { name: 'Send' }).click();
