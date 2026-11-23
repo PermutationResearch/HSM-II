@@ -10,6 +10,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "ai_conversation_corpus.py"
 
+try:
+    from compression import zstd as _zstd  # noqa: F401  (Python 3.14+)
+    HAS_STDLIB_ZSTD = True
+except ImportError:
+    HAS_STDLIB_ZSTD = False
+
 
 def load_module():
     spec = importlib.util.spec_from_file_location("ai_conversation_corpus", MODULE_PATH)
@@ -301,6 +307,45 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertEqual(records[0]["events"][1]["metadata"]["tool_name"], "shell")
         self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
         self.assertTrue(records[0]["provenance"]["source_stable_at_read"])
+
+    @unittest.skipUnless(HAS_STDLIB_ZSTD, "needs Python 3.14+ compression.zstd")
+    def test_codex_reads_compressed_rollouts(self):
+        from compression import zstd
+
+        rows = [
+            {"type": "session_meta", "payload": {"id": "thread-zst", "source": "vscode"}},
+            {
+                "type": "response_item",
+                "timestamp": "2026-10-06T08:00:01Z",
+                "payload": {"type": "message", "id": "turn", "role": "user", "content": [{"type": "input_text", "text": "I prefer concise answers."}]},
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = Path(directory)
+            path = sessions / "rollout-2026-10-06T08-00-00-thread.jsonl.zst"
+            path.write_bytes(zstd.compress("".join(json.dumps(row) + "\n" for row in rows).encode()))
+            expected_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            records = list(self.module.normalize_source("codex", sessions, self.module.RedactionReport()))
+
+        self.assertEqual(len(records), 1, "a compressed rollout is a session like any other")
+        self.assertEqual([event["content"] for event in records[0]["events"]], ["I prefer concise answers."])
+        self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
+
+    def test_codex_forked_thread_keeps_its_own_identity(self):
+        rows = [
+            {"type": "session_meta", "payload": {"id": "child-thread", "source": "vscode", "forked_from_id": "parent-thread"}},
+            # A fork replays its parent's history, including the parent's session_meta.
+            {"type": "session_meta", "payload": {"id": "parent-thread", "source": "vscode"}},
+            {"type": "event_msg", "timestamp": "2026-01-01T00:00:01Z", "payload": {"type": "user_message", "message": "continue"}},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = Path(directory)
+            (sessions / "rollout-2026-01-01T00-00-00-child.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+            )
+            records = list(self.module.normalize_source("codex", sessions, self.module.RedactionReport()))
+
+        self.assertEqual(records[0]["conversation_id"], self.module.hash_ref("conv", "child-thread"))
 
     def test_codex_labels_subagent_threads_and_injected_context(self):
         def rollout(source, user_blocks):
