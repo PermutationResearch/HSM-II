@@ -116,9 +116,16 @@ function parseEmptyJsonBody(body) {
   try {
     parsed = JSON.parse(body);
   } catch {
-    throw Object.assign(new Error("request body must be an empty JSON object"), { statusCode: 400 });
+    throw Object.assign(new Error("request body must be an empty JSON object"), {
+      statusCode: 400,
+    });
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length > 0) {
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    Object.keys(parsed).length > 0
+  ) {
     throw Object.assign(new Error("recovery accepts no parameters"), { statusCode: 400 });
   }
   return parsed;
@@ -126,7 +133,14 @@ function parseEmptyJsonBody(body) {
 
 function requestDigest(operationId, before) {
   return createHash("sha256")
-    .update(JSON.stringify({ schema: HOST_RECOVERY_SCHEMA, action: RECOVERY_ACTION, operationId, before }))
+    .update(
+      JSON.stringify({
+        schema: HOST_RECOVERY_SCHEMA,
+        action: RECOVERY_ACTION,
+        operationId,
+        before,
+      }),
+    )
     .digest("hex");
 }
 
@@ -180,7 +194,14 @@ export function executeFixedCommand(
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
-      resolvePromise({ ok: false, code: null, signal: null, stdout: "", stderr: "", error: String(error) });
+      resolvePromise({
+        ok: false,
+        code: null,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        error: String(error),
+      });
       return;
     }
 
@@ -200,7 +221,13 @@ export function executeFixedCommand(
     timer = setTimeout(() => {
       timedOut = true;
       child.kill?.("SIGTERM");
-      void finish({ ok: false, code: null, signal: "SIGTERM", timedOut: true, error: "command timed out" });
+      void finish({
+        ok: false,
+        code: null,
+        signal: "SIGTERM",
+        timedOut: true,
+        error: "command timed out",
+      });
     }, timeoutMs);
 
     child.once?.("error", (error) => {
@@ -231,9 +258,10 @@ export function recoveryLaunchSpec(repositoryRoot) {
 }
 
 function launcherLockOwnerPath(apiPort, environment = process.env) {
-  const authHome = environment.HSM_COMPANY_OS_AUTH_HOME?.trim()
-    || environment.HSMII_HOME?.trim()
-    || join(homedir(), ".hsmii");
+  const authHome =
+    environment.HSM_COMPANY_OS_AUTH_HOME?.trim() ||
+    environment.HSMII_HOME?.trim() ||
+    join(homedir(), ".hsmii");
   return join(authHome, `company-os-${apiPort}.launcher.lock`, "owner.pid");
 }
 
@@ -286,7 +314,12 @@ export async function inspectLauncherOwner({
   };
 }
 
-function spawnRecoverySupervisor({ repositoryRoot, logPath, spawnImpl = spawn, env = process.env }) {
+function spawnRecoverySupervisor({
+  repositoryRoot,
+  logPath,
+  spawnImpl = spawn,
+  env = process.env,
+}) {
   const launcher = recoveryLaunchSpec(repositoryRoot);
   let logDescriptor;
   try {
@@ -434,22 +467,30 @@ export function createHostRecoveryController({
           });
         })
         .map(([port]) => Number(port));
-      return { available: true, configured: ports.length === Object.keys(expectedServe).length, ports };
+      return {
+        available: true,
+        configured: ports.length === Object.keys(expectedServe).length,
+        ports,
+      };
     } catch {
       return { available: false, configured: false, ports: [], error: "tailscale_status_invalid" };
     }
   }
 
   const serveStatus = serveStatusImpl ?? inspectServeStatus;
-  const launcherOwner = launcherOwnerImpl ?? (() => inspectLauncherOwner({
-    repositoryRoot,
-    apiPort,
-    environment,
-    spawnImpl,
-  }));
+  const launcherOwner =
+    launcherOwnerImpl ??
+    (() =>
+      inspectLauncherOwner({
+        repositoryRoot,
+        apiPort,
+        environment,
+        spawnImpl,
+      }));
 
   async function repairServe(before) {
-    if (!serveRepair || before.available && before.configured) return { before, after: before, repairedPorts: [] };
+    if (!serveRepair || (before.available && before.configured))
+      return { before, after: before, repairedPorts: [] };
 
     const repairedPorts = [];
     const initialPorts = new Set(before.ports);
@@ -457,7 +498,9 @@ export function createHostRecoveryController({
     // already configured. Repair the application handlers here; adding the
     // recovery handler is a one-time installation/admin action and cannot be
     // made reachable by this request if it is missing.
-    for (const [port, target] of Object.entries(expectedServe).filter(([port]) => Number(port) !== recoveryPort)) {
+    for (const [port, target] of Object.entries(expectedServe).filter(
+      ([port]) => Number(port) !== recoveryPort,
+    )) {
       if (initialPorts.has(Number(port))) continue;
       const result = await executeFixedCommand(
         "tailscale",
@@ -488,7 +531,11 @@ export function createHostRecoveryController({
       const repairedServe = await repairServe(serveBefore);
       if (before.healthy) {
         const tailnetReady = !serveRepair || repairedServe.after.configured;
-        const status = !tailnetReady ? "failed" : repairedServe.repairedPorts.length ? "recovered" : "already_healthy";
+        const status = !tailnetReady
+          ? "failed"
+          : repairedServe.repairedPorts.length
+            ? "recovered"
+            : "already_healthy";
         return {
           status,
           operation_id: operationId,
@@ -496,8 +543,16 @@ export function createHostRecoveryController({
           action: RECOVERY_ACTION,
           error: tailnetReady ? undefined : "tailscale_serve_not_configured",
           local: { before, after: before },
-          tailnet: { before: serveBefore, after: repairedServe.after, repaired_ports: repairedServe.repairedPorts },
-          verification: { local_console: true, agent_chat: true, request_digest: requestDigest(operationId, before) },
+          tailnet: {
+            before: serveBefore,
+            after: repairedServe.after,
+            repaired_ports: repairedServe.repairedPorts,
+          },
+          verification: {
+            local_console: true,
+            agent_chat: true,
+            request_digest: requestDigest(operationId, before),
+          },
         };
       }
 
@@ -524,7 +579,11 @@ export function createHostRecoveryController({
             schema: HOST_RECOVERY_SCHEMA,
             action: RECOVERY_ACTION,
             local: { before, after },
-            tailnet: { before: serveBefore, after: finalServe, repaired_ports: repairedServe.repairedPorts },
+            tailnet: {
+              before: serveBefore,
+              after: finalServe,
+              repaired_ports: repairedServe.repairedPorts,
+            },
             verification: {
               local_console: after.api.ok,
               agent_chat: after.workspace.ok,
@@ -554,8 +613,16 @@ export function createHostRecoveryController({
           action: RECOVERY_ACTION,
           error: "company_os_start_failed",
           local: { before, after: await localStatus() },
-          tailnet: { before: serveBefore, after: repairedServe.after, repaired_ports: repairedServe.repairedPorts },
-          verification: { local_console: false, agent_chat: false, request_digest: requestDigest(operationId, before) },
+          tailnet: {
+            before: serveBefore,
+            after: repairedServe.after,
+            repaired_ports: repairedServe.repairedPorts,
+          },
+          verification: {
+            local_console: false,
+            agent_chat: false,
+            request_digest: requestDigest(operationId, before),
+          },
         };
       }
 
@@ -574,7 +641,11 @@ export function createHostRecoveryController({
         schema: HOST_RECOVERY_SCHEMA,
         action: RECOVERY_ACTION,
         local: { before, after },
-        tailnet: { before: serveBefore, after: finalServe, repaired_ports: repairedServe.repairedPorts },
+        tailnet: {
+          before: serveBefore,
+          after: finalServe,
+          repaired_ports: repairedServe.repairedPorts,
+        },
         verification: {
           local_console: after.api.ok,
           agent_chat: after.workspace.ok,
@@ -621,7 +692,8 @@ export function capabilityDocument({ recoveryPort = DEFAULT_RECOVERY_PORT } = {}
         authentication: "Bearer token configured for the recovery service",
         input_schema: { type: "object", additionalProperties: false },
         effect: "fixed local recovery; no caller-supplied command or arguments",
-        operator_equivalent: "HSM_AGENTCHAT_STAY_RESIDENT=0 bash scripts/company-os-agentchat.sh --no-open",
+        operator_equivalent:
+          "HSM_AGENTCHAT_STAY_RESIDENT=0 bash scripts/company-os-agentchat.sh --no-open",
         verification: "local Console health and AgentChat runtime health",
       },
     ],
@@ -645,11 +717,18 @@ export function createHostRecoveryServer({
         return;
       }
       if (request.method === "GET" && path === "/healthz") {
-        jsonResponse(response, 200, { ok: true, schema: HOST_RECOVERY_SCHEMA, service: "company-os-host-recovery" });
+        jsonResponse(response, 200, {
+          ok: true,
+          schema: HOST_RECOVERY_SCHEMA,
+          service: "company-os-host-recovery",
+        });
         return;
       }
       if (request.method === "GET" && path === "/status") {
-        const [local, tailnet] = await Promise.all([controller.localStatus(), controller.serveStatus()]);
+        const [local, tailnet] = await Promise.all([
+          controller.localStatus(),
+          controller.serveStatus(),
+        ]);
         jsonResponse(response, 200, {
           schema: HOST_RECOVERY_SCHEMA,
           service: "company-os-host-recovery",
@@ -666,15 +745,21 @@ export function createHostRecoveryServer({
         }
         parseEmptyJsonBody(await readBody(request, maxBodyBytes));
         const result = await controller.recover();
-        const status = result.status === "recovered" || result.status === "already_healthy" ? 200 :
-          result.status === "in_progress" ? 202 : 502;
+        const status =
+          result.status === "recovered" || result.status === "already_healthy"
+            ? 200
+            : result.status === "in_progress"
+              ? 202
+              : 502;
         jsonResponse(response, status, result);
         return;
       }
       textResponse(response, 404, "not found\n");
     } catch (error) {
       const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
-      jsonResponse(response, status, { error: status === 500 ? "host_recovery_internal_error" : error.message });
+      jsonResponse(response, status, {
+        error: status === 500 ? "host_recovery_internal_error" : error.message,
+      });
     }
   });
 }
@@ -695,24 +780,43 @@ async function loadToken(tokenFile) {
 }
 
 export async function startFromEnvironment() {
-  const repositoryRoot = resolve(process.env.HSM_COMPANY_OS_RECOVERY_REPO ?? DEFAULT_REPOSITORY_ROOT);
-  const recoveryPort = configuredPort(process.env.HSM_COMPANY_OS_RECOVERY_PORT, DEFAULT_RECOVERY_PORT);
+  const repositoryRoot = resolve(
+    process.env.HSM_COMPANY_OS_RECOVERY_REPO ?? DEFAULT_REPOSITORY_ROOT,
+  );
+  const recoveryPort = configuredPort(
+    process.env.HSM_COMPANY_OS_RECOVERY_PORT,
+    DEFAULT_RECOVERY_PORT,
+  );
   const consolePort = configuredPort(process.env.HSM_COMPANY_CONSOLE_PORT, DEFAULT_CONSOLE_PORT);
   const apiPort = configuredPort(process.env.HSM_CONSOLE_PORT, DEFAULT_API_PORT);
   const tokenFile = process.env.HSM_COMPANY_OS_RECOVERY_TOKEN_FILE ?? DEFAULT_TOKEN_FILE;
   const token = await loadToken(tokenFile);
-  const authHome = process.env.HSM_COMPANY_OS_AUTH_HOME?.trim() || process.env.HSMII_HOME?.trim() || join(homedir(), ".hsmii");
-  const operatorSecret = (process.env.OPERATOR_SECRET || process.env.HSM_OPERATOR_SECRET)?.trim()
-    || await loadToken(process.env.HSM_OPERATOR_SECRET_FILE ?? join(authHome, "company-os-operator.secret"));
+  const authHome =
+    process.env.HSM_COMPANY_OS_AUTH_HOME?.trim() ||
+    process.env.HSMII_HOME?.trim() ||
+    join(homedir(), ".hsmii");
+  const operatorSecret =
+    (process.env.OPERATOR_SECRET || process.env.HSM_OPERATOR_SECRET)?.trim() ||
+    (await loadToken(
+      process.env.HSM_OPERATOR_SECRET_FILE ?? join(authHome, "company-os-operator.secret"),
+    ));
   const controller = createHostRecoveryController({
     repositoryRoot,
     recoveryPort,
     consolePort,
     apiPort,
     operatorSecret,
-    startTimeoutMs: positiveInteger(process.env.HSM_COMPANY_OS_RECOVERY_START_TIMEOUT_MS, DEFAULT_START_TIMEOUT_MS),
-    pollIntervalMs: positiveInteger(process.env.HSM_COMPANY_OS_RECOVERY_POLL_INTERVAL_MS, DEFAULT_POLL_INTERVAL_MS),
-    logPath: process.env.HSM_COMPANY_OS_RECOVERY_LOG ?? join(tmpdir(), "hsm-company-os-host-recovery-up.log"),
+    startTimeoutMs: positiveInteger(
+      process.env.HSM_COMPANY_OS_RECOVERY_START_TIMEOUT_MS,
+      DEFAULT_START_TIMEOUT_MS,
+    ),
+    pollIntervalMs: positiveInteger(
+      process.env.HSM_COMPANY_OS_RECOVERY_POLL_INTERVAL_MS,
+      DEFAULT_POLL_INTERVAL_MS,
+    ),
+    logPath:
+      process.env.HSM_COMPANY_OS_RECOVERY_LOG ??
+      join(tmpdir(), "hsm-company-os-host-recovery-up.log"),
     serveRepair: process.env.HSM_COMPANY_OS_RECOVERY_REPAIR_SERVE !== "0",
   });
   const server = createHostRecoveryServer({ token, controller, recoveryPort });
