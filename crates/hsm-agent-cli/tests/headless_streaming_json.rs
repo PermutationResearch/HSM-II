@@ -19,6 +19,16 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     (base_url, task)
 }
 
+async fn stop_server(server: tokio::task::JoinHandle<()>) {
+    server.abort();
+    if let Err(error) = server.await {
+        assert!(
+            error.is_cancelled(),
+            "fixture server failed before shutdown: {error}"
+        );
+    }
+}
+
 fn parse_lines(stdout: &[u8]) -> Vec<Value> {
     std::str::from_utf8(stdout)
         .expect("stdout UTF-8")
@@ -68,6 +78,7 @@ fn host_model_binding(model: &str) -> String {
 
 fn agent_command_for(model: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_hsm_agent"));
+    command.args(["--max-attempts", "1"]);
     command.env(
         "HSM_AGENT_VERIFIED_HOST_MODEL_BINDING",
         host_model_binding(model),
@@ -212,7 +223,7 @@ async fn process_streams_versioned_events_and_success_terminal() {
         .output()
         .await
         .unwrap();
-    server.abort();
+    stop_server(server).await;
 
     assert!(
         output.status.success(),
@@ -276,7 +287,7 @@ async fn provider_sse_delta_precedes_terminal_ndjson() {
         .output()
         .await
         .unwrap();
-    server.abort();
+    stop_server(server).await;
 
     assert!(
         output.status.success(),
@@ -346,7 +357,7 @@ async fn stdin_is_the_default_prompt_input() {
         .await
         .unwrap();
     let output = child.wait_with_output().await.unwrap();
-    server.abort();
+    stop_server(server).await;
 
     assert!(
         output.status.success(),
@@ -395,14 +406,12 @@ async fn canonical_binary_selects_anthropic_wire_adapter() {
             "claude-test",
             "--api-key-env",
             "HSM_TEST_ANTHROPIC_KEY",
-            "--max-attempts",
-            "1",
         ])
         .env("HSM_TEST_ANTHROPIC_KEY", "test-key")
         .output()
         .await
         .unwrap();
-    server.abort();
+    stop_server(server).await;
 
     assert!(
         output.status.success(),
@@ -437,13 +446,11 @@ async fn canonical_binary_selects_keyless_local_http_adapter() {
             &base_url,
             "--model",
             "local-test",
-            "--max-attempts",
-            "1",
         ])
         .output()
         .await
         .unwrap();
-    server.abort();
+    stop_server(server).await;
 
     assert!(
         output.status.success(),
@@ -507,7 +514,7 @@ async fn repeated_session_restores_turn_from_the_durable_provider_journal() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    server.abort();
+    stop_server(server).await;
 
     assert_eq!(
         *keys.lock().unwrap(),
@@ -585,7 +592,7 @@ async fn simultaneous_processes_allocate_unique_turns_and_preserve_json_lines() 
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    server.abort();
+    stop_server(server).await;
 
     let mut observed_keys = keys.lock().unwrap().clone();
     observed_keys.sort();
@@ -629,7 +636,7 @@ async fn process_emits_failure_terminal_and_nonzero_exit() {
         .output()
         .await
         .unwrap();
-    server.abort();
+    stop_server(server).await;
 
     assert!(!output.status.success());
     let events = parse_lines(&output.stdout);

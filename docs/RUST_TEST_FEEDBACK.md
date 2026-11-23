@@ -1,5 +1,108 @@
 # Rust test feedback
 
+## Prefer ra-jit for the focused edit loop
+
+For repeated edit → compile → run/test iterations in a small owning workspace
+crate, use the explicit ra-jit path through the existing resource wrapper:
+
+```bash
+HSM_CARGO_ENGINE=ra-jit bash scripts/cargo-reliable.sh test -p hsm-core --lib
+HSM_CARGO_ENGINE=ra-jit bash scripts/cargo-reliable.sh build -p hsm-core
+# For a package with a binary:
+# HSM_CARGO_ENGINE=ra-jit bash scripts/cargo-reliable.sh run -p <owning-crate> -- <args>
+```
+
+Install ra-jit's companion binaries together on `PATH`. The currently documented
+toolchain is Rust 1.99.0 with `rust-src`; use an installed matching toolchain, for
+example `RUSTUP_TOOLCHAIN=stable` only when `rustc +stable --version` reports 1.99.0.
+See the [upstream setup and compatibility guide](https://github.com/indexable-inc/ra-jit/blob/main/docs/cargo.md).
+The wrapper does not install tools or change global Cargo configuration.
+
+This mode requires exactly one named package under `crates/`. It enables
+incremental compilation with one compiler job, optimization/debug info off, and
+uses `target/ra-jit-dev` by default. `HSM_CARGO_TARGET_DIR` can select a different
+artifact volume; reuse it across iterations. The machine-wide build queue,
+free-disk floor/watchdog, linker compatibility wrapper, and zero-test rejection
+remain active. The dev watchdog polls every 0.1 s instead of the batch path's
+5 s, so wrapper overhead is still included in elapsed command time.
+It requests a 2 GiB daemon-worker eviction budget (`RA_JIT_MEMORY_MAX` overrides
+it). This is a startup setting for a new daemon, not a hard process RSS cap;
+check an existing daemon's budget with `ra-jit status`. Workers persist after
+the foreground queue slot and watchdog end. Use `ra-jit stop` when finished
+with the session and account for their memory alongside other builds.
+
+The first invocation builds through Cargo and loads the daemon in the background.
+Wait for readiness with `ra-jit status`; repeat the same command and look for
+`[ra-jit]` in its completion line. A Cargo fallback is valid compilation, but
+does not establish a JIT speedup. A library-only `build` may not exercise an
+executable: prefer actual tests or a runnable binary/example when validating it.
+Keep the checkout, target directory, feature flags and profile stable so the
+daemon can reuse its work.
+
+### How it helped — the dev loop
+
+The supplied results match the isolated Hearth OptChat executable benchmark:
+
+| Scenario | ra-jit | Plain Cargo | Speedup |
+| --- | ---: | ---: | ---: |
+| Warm rebuild (unchanged) | ~0.02 s | ~1.41 s | ~70× |
+| Edited crate rebuild | ~0.08 s | ~0.64 s | ~8× |
+| One-time daemon warm-up (supplied estimate) | ~40 s | — | Paid once per session |
+
+The win is the inner loop a developer repeats dozens of times a day. Reducing
+one iteration from 1.4 s to 0.02 s removes a noticeable pause, and it compounds.
+The warm-up estimate is separate from the measured warm rebuilds; it varies by
+workspace and is paid again when the daemon restarts or its build state reloads.
+These figures measure executable rebuilds, not this repository's test suite or
+this wrapper's end-to-end time. In the same benchmark, OptChat test commands were
+6.50 s versus Cargo's 5.26 s unchanged, and 8.52 s versus 14.92 s after edits.
+See the [full benchmark, resource costs and provenance](../claudedocs/2026-10-24-hearth-ra-jit-benchmark-01a16f58/README.md).
+
+### Verification still uses ordinary rustc
+
+The October 20 nightly also produced a reproducible Hearth runtime executable
+crash after a successful warm build. That result applies to the recorded asset;
+the installed `0.1.0` version is different and has not thereby been proven free
+of that failure. Validate changed behavior by executing it, and verify the
+owning package with ordinary rustc before treating JIT results as completion
+evidence. Explicitly bypass a globally enabled workspace wrapper:
+
+```bash
+RUSTC_WORKSPACE_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+  bash scripts/cargo-reliable.sh test -p hsm-core --lib
+RUSTC_WORKSPACE_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+  bash scripts/cargo-reliable.sh check -p hsm-core
+```
+
+Omit `HSM_CARGO_ENGINE=ra-jit` for these commands (or set it to `cargo` if exported
+in your shell). Root harnesses and batch verification keep their existing
+nonincremental policy. Stop using a compiler build for a workload if its warm
+binary differs from Cargo's behavior; retain a reproduction.
+
+### Local smoke evidence (2026-10-25)
+
+Rust 1.99.0, installed ra-jit
+`0.1.0-5faf3179-48a86a8-18e1af503dfec190`, package `hsm-core`, dedicated temporary
+target/daemon paths, and a 2 GiB worker budget:
+
+- `test --locked --offline -p hsm-core --lib` passed all 20 tests through the
+  warm JIT. The steady unchanged invocation reported `[ra-jit]` and 0.07 s for
+  its build, with 0.01 s reported by libtest. The first JIT invocation took
+  14.95 s; these single samples are smoke evidence, not a paired benchmark.
+- Ordinary rustc with workspace wrappers explicitly bypassed passed the same
+  20 tests using a separate target. No root suite or edited-source speed
+  comparison was run.
+- The initial offline attempt failed because `itoa v1.0.17` was uncached;
+  downloading the focused dependencies allowed compilation. Cargo builds
+  emitted a nonfatal `rust-objcopy` SIGABRT warning because the installed
+  toolchain could not locate `libLLVM.dylib`; the tests still ran and passed.
+- Wrapper shell tests passed, including JIT routing, incremental test mode,
+  package scope, disk refusal, nonzero exit propagation and empty-selection
+  rejection. The new routing assertion failed against the original wrapper
+  in a temporary copy, establishing the regression proof.
+
+## Existing focused feedback runner
+
 `cargo-reliable.sh clean --target <platform>` refuses to run without an explicit
 `--target-dir PATH`. A platform-only clean previously removed shared native
 artifacts too. Select the exact recoverable artifact subtree deliberately;
@@ -73,8 +176,9 @@ Cargo's artifact cache. Source edits still require rebuilding.
   work completion seams rather than waiting on real-time sleeps.
 
 The existing one-job build policy, disk watchdog, and macOS linker wrapper
-remain in force. Increasing jobs or enabling incremental state requires
-resource measurements: current policy documents prior disk/link failures.
+remain in force. The focused ra-jit mode above is the explicit incremental
+exception, with separate default artifacts; increasing batch jobs or enabling
+incremental state for the root harness still requires resource measurements.
 No full-suite speedup is claimed until a complete timed run proves it.
 
 ## Local setup evidence (2026-10-09)

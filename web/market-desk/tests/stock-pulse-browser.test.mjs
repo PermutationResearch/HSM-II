@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {chromium} from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 const root=new URL('../',import.meta.url),now=Math.floor(Date.now()/1000),token=a=>'0x'+a.repeat(40),tx=a=>'0x'+a.repeat(64);
 const counts=o=>({claimed:0,airdrop:0,received:0,sent:0,distributed:0,swap:0,other:0,...o});
 const bucket=(ts,c)=>({ts,counts:counts(c),usd:counts(Object.fromEntries(Object.entries(c).map(([k,v])=>[k,v*10]))),unpriced:0});
@@ -16,7 +16,7 @@ const pulse={schema:'stock-pulse/v1',chain_id:4663,generated_at:now,
  note:'Events are retained official-stock tape rows; USD values are estimates, never verified spending.'};
 const stockData={schema:'stocks/v1',chain_id:4663,generated_at:now,rows:[],coverage:{verified_contracts:0,observed_contracts:0},stock_buyers:{rows:[],coverage:{qualified_wallets:0}}};
 let pulseRequests=[],fail=false;
-const b=await chromium.launch();
+const b=await chromium.launch(launchOptions());
 try{
  const p=await b.newPage({viewport:{width:1400,height:900}});const errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.route('**/*',async route=>{
@@ -36,7 +36,7 @@ try{
  assert.equal(await p.locator('#stock-screener-view').isHidden(),true);assert.equal(await p.locator('#stock-tape-view').isHidden(),true);
  assert.equal(pulseRequests[0],'?hours=6','default window is six hours');
  const tiles=await p.locator('#stock-pulse-tiles').innerText();
- assert.match(tiles,/Tape events retained\s+9/);assert.match(tiles,/Claimed\s+5/);assert.match(tiles,/Airdropped\s+3/);assert.match(tiles,/\$90/);
+ assert.match(tiles,/Tape events retained\s+9/i);assert.match(tiles,/Claimed\s+5/i);assert.match(tiles,/Airdropped\s+3/i);assert.match(tiles,/\$90/);
  // stacked columns: legend lists only present series in fixed order, hit targets per interval, tooltip on hover and focus
  assert.deepEqual(await p.locator('#pulse-activity-legend li').allInnerTexts().then(a=>a.map(t=>t.split('\n')[0])),['Claimed','Airdrop','Received']);
  assert.ok(await p.locator('#pulse-activity-plot .pulse-hit').count()>=20,'a six-hour window draws one hit target per 15-minute interval');

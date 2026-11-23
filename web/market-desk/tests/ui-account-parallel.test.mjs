@@ -5,12 +5,12 @@
 // UI_ROOT (default: the repo) lets the red/green proof serve an older copy.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium, launchOptions } from './playwright-env.mjs';
 const root = process.env.UI_ROOT ? new URL(`file://${process.env.UI_ROOT.replace(/\/?$/, '/')}`) : new URL('../', import.meta.url);
 const wallet = '0x' + 'ab'.repeat(20), now = Math.floor(Date.now() / 1000);
 const config = { schema: 'account/v1', chain: { chain_id: 4663, name: 'Robinhood Chain', rpc_url: 'https://rpc.example/4663', explorer: 'https://robinhoodchain.blockscout.com' }, sign_in: 'available', sign_in_note: '', email_wallets: { enabled: true, provider: 'privy', app_id: 'app123456789', script: '/account-privy.js', note: 'Privy.' }, platform_token: null, participants: { participants: 1, email_wallets: 0, open_challenges: 0, session_ttl_seconds: 604800 }, domain: 'stocks.test' };
 const surface = "export function mount(el,c,cb){const b=document.createElement('button');b.id='fake-privy-login';b.textContent='Log in or sign up';el.append(b);return {unmount(){el.replaceChildren();}};}";
-const browser = await chromium.launch();
+const browser = await chromium.launch(launchOptions());
 async function scenario(name, session, run) {
   const page = await browser.newPage(), seen = { me: 0, bundle: 0 };
   let releaseBundle; const bundleHeld = new Promise((resolve) => { releaseBundle = resolve; });

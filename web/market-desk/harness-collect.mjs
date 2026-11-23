@@ -183,3 +183,21 @@ export async function discoverUsdgPool({ fetchImpl, token }) {
   const best = candidates[0];
   return best ? { pool: best.id, venue: best.id.length === 42 ? 'v3' : 'v4', token: token.toLowerCase(), reserve_usd: best.reserve } : null;
 }
+
+/** Save only fully priced, observed 15-minute flow after the live board has warmed up.
+ * Values are sampled-chain estimates, not verified purchases or complete market flow. */
+export async function collectStockFlow({ fetchImpl, now, source, pools }) {
+  const body = await fetchJson(fetchImpl, source, { timeoutMs: 2000 });
+  const fetched = now(), observed = body?.generated_at, since = body?.window?.collecting_since;
+  if (body?.schema !== 'stock-flow/v1' || body.chain_id !== 4663 || !Number.isFinite(observed) || !Number.isFinite(since)
+      || observed > fetched || fetched - observed > 120 || observed - since < 900 || !Array.isArray(body.stocks)) return [];
+  const tokens = new Map(pools.map(p => [String(p.token).toLowerCase(), p.symbol]));
+  return body.stocks.flatMap(row => {
+    const key = tokens.get(String(row.token).toLowerCase()), flow = row.live?.m15;
+    if (!key || row.symbol !== key || !flow || !Number.isFinite(flow.in_usd) || !Number.isFinite(flow.out_usd)
+        || !Number.isInteger(flow.legs) || flow.legs < 1 || flow.unpriced !== 0) return [];
+    return [{ source: 'market-desk/stocks/flow', kind: 'stock_flow_15m', key, observed_at: observed, fetched_at: fetched, max_age_s: 120,
+      value: { token: row.token, in_usd: flow.in_usd, out_usd: flow.out_usd, net_usd: flow.in_usd - flow.out_usd,
+        legs: flow.legs, collecting_since: since, basis: 'estimated observed swap legs; sampled chain, not verified purchases' } }];
+  });
+}

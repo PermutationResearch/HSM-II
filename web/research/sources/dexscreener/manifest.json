@@ -1,0 +1,18 @@
+{
+  "schema": "research-source/v1",
+  "id": "dexscreener",
+  "title": "Dexscreener",
+  "module": "./dexscreener.mjs",
+  "provider": "https://api.dexscreener.com",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "solana_token",
+      "group": "onchain",
+      "label": "Checking the Solana token"
+    }
+  ],
+  "feeds": [],
+  "limits": "",
+  "terms": ""
+}

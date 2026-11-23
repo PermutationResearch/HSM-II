@@ -1,0 +1,18 @@
+{
+  "schema": "research-source/v1",
+  "id": "defillama-protocols",
+  "title": "DefiLlama protocols",
+  "module": "./defillama-protocols.mjs",
+  "provider": "https://api.llama.fi",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "protocol_state",
+      "group": "onchain",
+      "label": "Reading protocol state"
+    }
+  ],
+  "feeds": [],
+  "limits": "protocol list cached an hour",
+  "terms": ""
+}

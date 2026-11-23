@@ -203,6 +203,33 @@ class SemanticCorpusIndexTests(unittest.TestCase):
                     embedding_backend="none",
                 )
 
+    def test_build_keeps_both_copies_of_a_session_file_seen_in_two_folders(self):
+        def record(text, sha):
+            return {
+                "schema_version": "hsm.ai_conversation.v1",
+                "source": "claude-code",
+                "conversation_id": "conv_moved_session",
+                "events": [{"kind": "message", "role": "user", "content": text, "trust": "untrusted_corpus"}],
+                # A session that moved into a worktree keeps its file name in both project folders.
+                "provenance": {"input_file_ref": "file_same_name", "input_sha256": sha, "trust": "untrusted_corpus", "source_stable_at_read": True},
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "normalized.redacted.jsonl"
+            rows = [record("alpha segment", "a" * 64), record("beta segment", "b" * 64), record("alpha segment", "a" * 64)]
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            source.chmod(0o600)
+            index = root / "semantic.sqlite3"
+
+            self.module.build(index, normalized_sources=[source], embedding_backend="none", owner_only=True)
+
+            with sqlite3.connect(index) as connection:
+                conversations = connection.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+            self.assertEqual(conversations, 2, "two distinct copies indexed, the exact duplicate once")
+            for text in ("alpha", "beta"):
+                self.assertTrue(self.module.search(index, text, mode="lexical")["results"], text)
+
     def test_build_search_and_propose_are_private_read_only_and_review_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

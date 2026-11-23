@@ -1,0 +1,454 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+
+const workflowPath =
+  process.env.HSM_CI_FULL_SUITE_WORKFLOW ??
+  new URL("../.github/workflows/full-suite.yml", import.meta.url);
+const source = readFileSync(workflowPath, "utf8");
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) => !key.startsWith("GIT_") && key !== "NODE_TEST_CONTEXT" && key !== "NODE_OPTIONS",
+  ),
+);
+const parsed = spawnSync(
+  process.env.HSM_CI_BUN ?? "bun",
+  [
+    "-e",
+    'process.stdout.write(JSON.stringify(Bun.YAML.parse(require("node:fs").readFileSync(0,"utf8"))))',
+  ],
+  { input: source, env, encoding: "utf8" },
+);
+assert.ifError(parsed.error);
+assert.equal(parsed.status, 0, parsed.stderr);
+const workflow = JSON.parse(parsed.stdout);
+const { inventory, suites, gate } = workflow.jobs;
+const suiteSteps = suites.steps;
+const inventoryStep = inventory.steps.find((step) => step.id === "inventory");
+const runIndex = suiteSteps.findIndex((step) =>
+  /ci-suite-inventory\.mjs run\b/.test(step.run ?? ""),
+);
+const prepareIndex = suiteSteps.findIndex((step) => /ci-prepare-suite\.mjs/.test(step.run ?? ""));
+
+function evaluate(expression, context = {}) {
+  const body = expression
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+    .replace(/\.([A-Za-z_][\w-]*)/g, (original, key) =>
+      key.includes("-") ? `[${JSON.stringify(key)}]` : original,
+    );
+  return Function(...Object.keys(context), `return (${body});`)(...Object.values(context));
+}
+
+function template(value, context) {
+  return value.replace(/\$\{\{(.*?)\}\}/g, (_, expression) =>
+    String(evaluate(expression, context)),
+  );
+}
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "ci-full-suite-contract-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function shell(command, cwd, extra = {}) {
+  const child = spawnSync("bash", ["-e", "-o", "pipefail", "-c", command], {
+    cwd,
+    env: { ...env, ...extra },
+    encoding: "utf8",
+  });
+  assert.ifError(child.error);
+  return child;
+}
+
+function discover(t, payload) {
+  const root = fixture(t);
+  mkdirSync(join(root, "scripts"));
+  // Replace only the external inventory command's output. The workflow's
+  // actual shell and validation/output-producing JavaScript execute unchanged.
+  writeFileSync(
+    join(root, "scripts/ci-suite-inventory.mjs"),
+    `console.log(${JSON.stringify(JSON.stringify(payload))});\n`,
+  );
+  const output = join(root, "output");
+  writeFileSync(output, "");
+  const child = shell(inventoryStep.run, root, { GITHUB_OUTPUT: output });
+  return { ...child, output: readFileSync(output, "utf8") };
+}
+
+const payload = (entries, unassignedJavaScriptTests = []) => ({
+  suites: entries,
+  unassignedJavaScriptTests,
+  profiles: { scenario: [] },
+  gaps: [],
+});
+
+test("desktop-dependent suites fetch pinned private inputs before setup with an explicit read token", () => {
+  const index = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
+  assert.ok(index >= 0 && index < prepareIndex);
+  const step = suiteSteps[index];
+  assert.equal(step.with.token, "${{ secrets.CI_DESKTOP_READ_TOKEN }}");
+  const required = [
+    "node:console-orphans",
+    "node:scripts",
+    "package:web/company-console",
+    "package:integrations/company-os-openui",
+  ];
+  for (const id of [...required, "rust:workspace", "python:scripts"]) {
+    assert.equal(
+      evaluate(step.if, {
+        matrix: { suite: { id } },
+        contains: (items, value) => items.includes(value),
+        fromJSON: JSON.parse,
+      }),
+      required.includes(id),
+    );
+  }
+});
+
+test("main, merge queue and PR events reach the complete inventory without path selection", () => {
+  for (const event of ["pull_request", "push", "merge_group"]) {
+    assert.ok(Object.hasOwn(workflow.on, event), `${event} must start validation`);
+    const trigger = workflow.on[event] ?? {};
+    assert.equal(trigger.paths, undefined, `${event} cannot omit changed inputs`);
+    assert.equal(trigger["paths-ignore"], undefined);
+    if (event === "push") assert.ok(trigger.branches.includes("main"));
+  }
+  assert.equal(inventory.if, undefined, "inventory must run on every workflow event");
+  assert.equal(suites.if, undefined, "every inventory matrix entry must run");
+  for (const job of Object.values(workflow.jobs)) {
+    assert.ok(job["continue-on-error"] === undefined || job["continue-on-error"] === false);
+    for (const step of job.steps ?? []) {
+      assert.ok(step["continue-on-error"] === undefined || step["continue-on-error"] === false);
+      assert.doesNotMatch(
+        step.run ?? "",
+        /ci-select-tests|--changed\b|--affected\b|--test-name-pattern/,
+      );
+    }
+  }
+});
+
+test("the actual inventory shell includes every full profile entry and drives the matrix", (t) => {
+  const full = [
+    { id: "node:a", profile: "full" },
+    { id: "rust:b", profile: "full" },
+  ];
+  const discovered = discover(t, payload([...full, { id: "scenario:c", profile: "scenario" }]));
+  assert.equal(discovered.status, 0, discovered.stderr);
+  const emitted = JSON.parse(discovered.output.match(/^suites=(.+)$/m)?.[1] ?? "null");
+  assert.deepEqual(emitted, full);
+  assert.equal(suites.needs, "inventory");
+  const output = evaluate(inventory.outputs.suites, {
+    steps: { inventory: { outputs: { suites: JSON.stringify(emitted) } } },
+  });
+  assert.deepEqual(
+    evaluate(suites.strategy.matrix.suite, {
+      needs: { inventory: { outputs: { suites: output } } },
+      fromJSON: JSON.parse,
+    }),
+    full,
+  );
+  assert.equal(
+    suites.strategy["fail-fast"],
+    false,
+    "one failed suite must not cancel sibling evidence",
+  );
+});
+
+test("the actual inventory shell rejects empty full profiles and unassigned authored tests", (t) => {
+  for (const input of [
+    payload([]),
+    payload([{ id: "scenario:a", profile: "scenario" }]),
+    payload([{ id: "node:a", profile: "full" }], ["web/lost.test.mjs"]),
+  ]) {
+    const child = discover(t, input);
+    assert.notEqual(child.status, 0, child.stdout + child.stderr);
+    assert.equal(child.output, "", "invalid inventory cannot produce a successful matrix output");
+  }
+});
+
+test("the actual final gate shell accepts only successful inventory and suites", (t) => {
+  assert.deepEqual([...gate.needs].sort(), ["inventory", "suites"]);
+  for (const status of ["success", "failure", "cancelled"]) {
+    assert.equal(
+      evaluate(gate.if, {
+        always: () => true,
+        success: () => status === "success",
+        failure: () => status === "failure",
+        cancelled: () => status === "cancelled",
+      }),
+      true,
+      `gate must run after ${status}`,
+    );
+  }
+  const root = fixture(t);
+  for (const first of ["success", "failure", "cancelled", "skipped", ""]) {
+    for (const second of ["success", "failure", "cancelled", "skipped", ""]) {
+      const context = { needs: { inventory: { result: first }, suites: { result: second } } };
+      const values = Object.fromEntries(
+        Object.entries(gate.env).map(([key, value]) => [key, evaluate(value, context)]),
+      );
+      const child = shell(gate.steps.map((step) => step.run).join("\n"), root, values);
+      assert.equal(
+        child.status === 0,
+        first === "success" && second === "success",
+        `${first}/${second}`,
+      );
+    }
+  }
+});
+
+test("complete setup is under 30 seconds, tests have PR/full budgets and the job stays at three minutes", (t) => {
+  assert.equal(suites["timeout-minutes"], 3);
+  assert.ok(prepareIndex >= 0 && runIndex > prepareIndex);
+  assert.equal(suiteSteps[prepareIndex].if, undefined);
+  assert.match(suiteSteps[prepareIndex].run, /--phase setup\b/);
+  assert.match(suiteSteps[prepareIndex].run, /ci-budget\.mjs --seconds 30\b/);
+  const seconds = suiteSteps[runIndex].run.match(/ci-budget\.mjs --seconds (.*?) --label/)?.[1];
+  assert.ok(seconds, "the actual suite runner needs an explicit execution budget");
+  for (const [event_name, expected] of [
+    ["pull_request", 60],
+    ["push", 150],
+    ["merge_group", 150],
+  ]) {
+    assert.equal(
+      Number(evaluate(seconds.replace(/^(["'])(.*)\1$/, "$2"), { github: { event_name } })),
+      expected,
+      `${event_name}: wrong test execution budget`,
+    );
+  }
+  assert.equal(
+    suiteSteps[runIndex].if,
+    undefined,
+    "suite execution cannot be conditionally omitted",
+  );
+  const start = suiteSteps.findIndex((step) => /CI_SETUP_STARTED=/.test(step.run ?? ""));
+  const complete = suiteSteps.findIndex((step) => /Complete setup:/.test(step.run ?? ""));
+  const builds = suiteSteps
+    .map((step, index) => (/--phase build\b|\bbun run build\b/.test(step.run ?? "") ? index : -1))
+    .filter((index) => index >= 0);
+  const verify = suiteSteps.findIndex((step) =>
+    /ci-prepare-suite\.mjs.*--phase verify\b/.test(step.run ?? ""),
+  );
+  assert.equal(start, 0, "clock must include checkout and all setup actions");
+  assert.ok(complete > prepareIndex && complete < runIndex);
+  assert.ok(
+    builds.length &&
+      builds.every((index) => complete < index && index < verify) &&
+      verify < runIndex,
+    "setup ends before builds; artifact verification follows build and precedes tests",
+  );
+  assert.equal(suiteSteps[start].if, undefined);
+  assert.equal(suiteSteps[complete].if, undefined);
+  const root = fixture(t);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "date"), "#!/bin/sh\nprintf '1000\\n'\n");
+  chmodSync(join(bin, "date"), 0o755);
+  const fetchFixture = join(root, "github-jobs-fixture.mjs");
+  writeFileSync(
+    fetchFixture,
+    `
+import assert from "node:assert/strict";
+import { appendFileSync } from "node:fs";
+globalThis.fetch = async (url, options) => {
+  appendFileSync(process.env.CI_CLOCK_CALL_FILE, "fetch\\n");
+  assert.equal(String(url), "https://github-api-fixture.invalid/repos/fixture/repo/actions/runs/4294967301/attempts/1/jobs?per_page=100");
+  assert.equal(options.headers.Authorization, "Bearer fixture");
+  if (process.env.CI_CLOCK_BAD_RESPONSE) return { ok: false, status: 503 };
+  const matching = { name: "full / node:console-orphans", status: "in_progress", started_at: "1970-01-01T00:16:40.000Z" };
+  if (process.env.CI_CLOCK_INVALID_TIME) matching.started_at = "not a timestamp";
+  const jobs = [
+    { name: "full / node:other", status: "in_progress", started_at: "1970-01-01T00:00:01.000Z" },
+    { ...matching, status: "queued", started_at: "1970-01-01T00:00:02.000Z" },
+    matching
+  ];
+  if (process.env.CI_CLOCK_DUPLICATE) jobs.push(matching);
+  return { ok: true, json: async () => ({ jobs: process.env.CI_CLOCK_MISSING ? [] : jobs }) };
+};\n`,
+  );
+  const clockEnv = {
+    PATH: `${bin}:${env.PATH}`,
+    GITHUB_ENV: join(root, "environment"),
+    NODE_OPTIONS: `--import ${pathToFileURL(fetchFixture).href}`,
+    GH_TOKEN: "fixture",
+    GITHUB_API_URL: "https://github-api-fixture.invalid",
+    GITHUB_REPOSITORY: "fixture/repo",
+    GITHUB_RUN_ID: "4294967301",
+    GITHUB_RUN_ATTEMPT: "1",
+    CI_JOB_NAME: "full / node:console-orphans",
+    CI_CLOCK_CALL_FILE: join(root, "clock-calls"),
+  };
+  assert.equal(
+    workflow.permissions.actions,
+    "read",
+    "the job-start clock requires GitHub Jobs API read permission",
+  );
+  const setupClock = shell(suiteSteps[start].run, root, clockEnv);
+  assert.equal(setupClock.status, 0, setupClock.stderr);
+  assert.match(readFileSync(clockEnv.GITHUB_ENV, "utf8"), /^CI_SETUP_STARTED=1000$/m);
+  assert.match(readFileSync(clockEnv.GITHUB_ENV, "utf8"), /^CI_TEST_SEED=5$/m);
+  for (const failure of [
+    "CI_CLOCK_BAD_RESPONSE",
+    "CI_CLOCK_INVALID_TIME",
+    "CI_CLOCK_DUPLICATE",
+    "CI_CLOCK_MISSING",
+  ]) {
+    writeFileSync(clockEnv.CI_CLOCK_CALL_FILE, "");
+    const badClock = shell(suiteSteps[start].run, root, { ...clockEnv, [failure]: "1" });
+    assert.notEqual(badClock.status, 0, `${failure}: cannot fabricate a start timestamp`);
+    assert.equal(
+      readFileSync(clockEnv.CI_CLOCK_CALL_FILE, "utf8"),
+      "fetch\n",
+      `${failure}: job clock cannot retry`,
+    );
+  }
+  for (const elapsed of [29, 30, 31]) {
+    const child = shell(suiteSteps[complete].run, root, {
+      ...clockEnv,
+      CI_SETUP_STARTED: String(1000 - elapsed),
+    });
+    assert.equal(child.status === 0, elapsed < 30, `setup elapsed=${elapsed}`);
+  }
+  const runningStart = suiteSteps.findIndex((step) => /CI_RUNNING_STARTED=/.test(step.run ?? ""));
+  const runningEnd = suiteSteps.findIndex((step) => /Complete running:/.test(step.run ?? ""));
+  assert.ok(
+    complete < runningStart &&
+      builds.every((index) => runningStart < index) &&
+      runIndex < runningEnd,
+    "total running clock must cover build, artifact preparation and tests",
+  );
+  assert.equal(suiteSteps[runningStart].if, undefined);
+  assert.equal(suiteSteps[runningEnd].if, undefined);
+  const runningClock = shell(suiteSteps[runningStart].run, root, clockEnv);
+  assert.equal(runningClock.status, 0, runningClock.stderr);
+  assert.match(readFileSync(clockEnv.GITHUB_ENV, "utf8"), /^CI_RUNNING_STARTED=1000$/m);
+  for (const elapsed of [149, 150, 151]) {
+    const child = shell(suiteSteps[runningEnd].run, root, {
+      ...clockEnv,
+      CI_RUNNING_STARTED: String(1000 - elapsed),
+    });
+    assert.equal(child.status === 0, elapsed < 150, `total running elapsed=${elapsed}`);
+  }
+});
+
+test("dependency caches save complete prepared modules before tests and PRs only restore", () => {
+  const restoreIndex = suiteSteps.findIndex((step) =>
+    step.uses?.startsWith("actions/cache/restore@"),
+  );
+  const saveIndex = suiteSteps.findIndex((step) => step.uses?.startsWith("actions/cache/save@"));
+  assert.ok(
+    restoreIndex >= 0 &&
+      restoreIndex < prepareIndex &&
+      prepareIndex < saveIndex &&
+      saveIndex < runIndex,
+  );
+  const buildIndex = suiteSteps.findIndex((step) =>
+    /--phase build\b|\bbun run build\b/.test(step.run ?? ""),
+  );
+  assert.ok(
+    saveIndex < buildIndex,
+    "cache complete setup before build outputs can enter the payload",
+  );
+  const restore = suiteSteps[restoreIndex];
+  const save = suiteSteps[saveIndex];
+  assert.match(restore.with.path, /^\*\*\/node_modules$/m);
+  assert.equal(save.with.path, restore.with.path);
+  for (const [event_name, ref, hit, expected] of [
+    ["push", "refs/heads/main", "false", true],
+    ["push", "refs/heads/main", "", true],
+    ["push", "refs/heads/main", "true", false],
+    ["pull_request", "refs/pull/1/merge", "false", false],
+    ["merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "false", false],
+    ["push", "refs/heads/feature", "false", false],
+  ]) {
+    const steps = {
+      dependencies: { outputs: { "cache-hit": hit, "cache-primary-key": "restored-key" } },
+    };
+    for (const prepared of [true, false]) {
+      const explicitStatus = /\b(?:success|failure|cancelled|always)\(/.test(save.if);
+      const allowed =
+        evaluate(save.if, {
+          github: { event_name, ref },
+          steps,
+          success: () => prepared,
+          failure: () => !prepared,
+          cancelled: () => false,
+          always: () => true,
+        }) &&
+        (explicitStatus || prepared);
+      assert.equal(
+        allowed,
+        expected && prepared,
+        `${event_name} prepared=${prepared}: refuse partial payload saves`,
+      );
+    }
+    assert.equal(evaluate(save.with.key, { steps }), "restored-key");
+  }
+  const key = restore.with.key;
+  const configuredNode = suiteSteps.find((step) => step.uses?.startsWith("actions/setup-node@"));
+  const configuredBun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  assert.ok(configuredNode && configuredBun, "suite needs pinned Node and Bun setup");
+  assert.ok(key.includes(`node${configuredNode.with["node-version"]}`));
+  const bunVersion = readFileSync(
+    new URL(`../${configuredBun.with["bun-version-file"]}`, import.meta.url),
+    "utf8",
+  ).trim();
+  assert.ok(key.includes(`bun${bunVersion}`), "Bun upgrades must change dependency cache keys");
+  const keys = [];
+  const lockInputs = new Set();
+  for (const [os, arch, id, lock] of [
+    ["Linux", "X64", "node:a", "a"],
+    ["Linux", "ARM64", "node:a", "a"],
+    ["macOS", "X64", "node:a", "a"],
+    ["Linux", "X64", "node:b", "a"],
+    ["Linux", "X64", "node:a", "b"],
+  ]) {
+    keys.push(
+      template(key, {
+        runner: { os, arch },
+        matrix: { suite: { id } },
+        hashFiles: (...patterns) => {
+          for (const pattern of patterns) lockInputs.add(pattern);
+          return lock;
+        },
+      }),
+    );
+  }
+  assert.equal(
+    new Set(keys).size,
+    keys.length,
+    "platform, CPU, suite and lock payloads must not collide",
+  );
+  for (const lock of [
+    "**/package.json",
+    "**/package-lock.json",
+    "**/bun.lock",
+    "**/requirements*.txt",
+  ])
+    assert.ok(lockInputs.has(lock), lock);
+});
+
+test("Node suites report skips as failures and randomize order; each Rust matrix job owns its database", () => {
+  const nodeOptions = suiteSteps[runIndex].env.NODE_OPTIONS;
+  assert.match(nodeOptions, /--test-reporter=.*ci-no-skips-reporter\.mjs/);
+  assert.match(nodeOptions, /--test-randomize\b/);
+  const postgres = suites.services.postgres;
+  for (const kind of ["rust", "node", "python", "package"]) {
+    const image = evaluate(postgres.image, { matrix: { suite: { kind } } });
+    assert.equal(Boolean(image), kind === "rust", `${kind} service allocation`);
+    if (kind === "rust") assert.match(image, /^pgvector\/pgvector:/);
+  }
+  for (const key of ["DATABASE_URL", "HSM_COMPANY_OS_DATABASE_URL"]) {
+    assert.equal(
+      new URL(suites.env[key]).hostname,
+      "127.0.0.1",
+      "database must belong to this matrix job's service",
+    );
+  }
+  assert.equal(postgres.env.POSTGRES_DB, new URL(suites.env.DATABASE_URL).pathname.slice(1));
+});

@@ -1,0 +1,49 @@
+{
+  "schema": "research-source/v1",
+  "id": "hyperliquid-perps",
+  "title": "Hyperliquid perpetuals",
+  "module": "./hyperliquid-perps.mjs",
+  "provider": "https://api.hyperliquid.xyz",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "get_trades",
+      "group": "perps",
+      "label": "Reading recent perp trades"
+    },
+    {
+      "name": "get_funding",
+      "group": "perps",
+      "label": "Reading funding rates"
+    },
+    {
+      "name": "get_open_interest",
+      "group": "perps",
+      "label": "Reading open interest"
+    },
+    {
+      "name": "watch_feed",
+      "group": "perps",
+      "label": "Holding the live trade feed"
+    },
+    {
+      "name": "builder_perp_markets",
+      "group": "perps",
+      "label": "Reading the trade.xyz market board on Hyperliquid"
+    },
+    {
+      "name": "perp_funding_board",
+      "group": "perps",
+      "label": "Ranking funding across Hyperliquid perps"
+    }
+  ],
+  "feeds": [
+    "basis_check",
+    "true_cost",
+    "propose_ideas",
+    "market_pulse",
+    "create_watch"
+  ],
+  "limits": "1200 request weight a minute per IP",
+  "terms": ""
+}

@@ -1,0 +1,205 @@
+name: Full suite
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+# Selection remains disabled until the repository can enforce the full gate.
+concurrency:
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  inventory:
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 1
+    outputs:
+      suites: ${{ steps.inventory.outputs.suites }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - id: inventory
+        name: Discover every tracked test entrypoint
+        run: |
+          node scripts/ci-suite-inventory.mjs list > inventory.json
+          node --input-type=module <<'JS'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const inventory = JSON.parse(readFileSync('inventory.json', 'utf8'));
+          if (inventory.unassignedJavaScriptTests.length) throw new Error('Unassigned authored tests: ' + inventory.unassignedJavaScriptTests.join(', '));
+          const suites = inventory.suites.filter(s => s.profile === 'full');
+          if (!suites.length) throw new Error('Full suite selected zero entrypoints');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'suites=' + JSON.stringify(suites) + '\n');
+          console.log('Full entrypoints:', suites.length);
+          console.log('Separate deployment scenarios:', inventory.profiles.scenario);
+          console.log('Inventory limitations:', inventory.gaps);
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: full-suite-inventory
+          path: inventory.json
+          if-no-files-found: error
+
+  suites:
+    name: full / ${{ matrix.suite.id }}
+    needs: inventory
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.inventory.outputs.suites) }}
+    services:
+      postgres:
+        image: ${{ matrix.suite.kind == 'rust' && 'pgvector/pgvector:pg16' || '' }}
+        env:
+          POSTGRES_USER: hsm
+          POSTGRES_PASSWORD: hsm
+          POSTGRES_DB: hsm_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hsm -d hsm_ci"
+          --health-interval 1s
+          --health-timeout 1s
+          --health-retries 10
+    env:
+      RUST_MIN_STACK: "8388608"
+      CI_TIMING_FILE: ${{ github.workspace }}/timings.jsonl
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ci/playwright
+      PYTHONPATH: ${{ github.workspace }}/scripts/lib:${{ github.workspace }}
+      NODE_PATH: ${{ github.workspace }}/web/company-console/node_modules
+      DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_ci
+      HSM_COMPANY_OS_DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_ci
+    steps:
+      - name: Start setup clock from the actual job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_NAME: full / ${{ matrix.suite.id }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { availableParallelism } from 'node:os';
+          const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+          const jobs = (await response.json()).jobs.filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
+          if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
+          const started = Date.parse(jobs[0].started_at);
+          if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
+          appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nCI_TEST_SEED=${BigInt(process.env.GITHUB_RUN_ID) % 4294967296n}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\n`);
+          JS
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Fetch exact private desktop contract inputs
+        if: contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)
+        uses: ./.github/actions/desktop-source
+        with:
+          token: ${{ secrets.CI_DESKTOP_READ_TOKEN }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: matrix.suite.kind == 'python'
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings'
+        with:
+          shared-key: full-${{ matrix.suite.id }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: dependencies
+        with:
+          key: dependencies-v1-${{ runner.os }}-${{ runner.arch }}-node24.22.1-bun1.4.4-${{ matrix.suite.id }}-${{ hashFiles('**/package.json', '**/package-lock.json', '**/bun.lock', '**/requirements*.txt') }}
+          path: |
+            **/node_modules
+            .ci/playwright
+      - name: Prepare frozen dependencies and suite prerequisites
+        env:
+          CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
+        run: node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.dependencies.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.dependencies.outputs.cache-primary-key }}
+          path: |
+            **/node_modules
+            .ci/playwright
+      - name: Enforce complete setup budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
+          echo "Complete setup: ${elapsed}s / 30s"
+          test "$elapsed" -lt 30
+      - name: Start running clock
+        run: echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Build native suite prerequisites
+        run: node scripts/ci-budget.mjs --seconds 150 --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
+      - name: Company Console production build
+        if: matrix.suite.id == 'node:console-orphans'
+        working-directory: web/company-console
+        run: node ../../scripts/ci-budget.mjs --seconds 150 --label console-build -- bun run build
+      - name: Verify actual build prerequisites
+        run: node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase verify
+      - name: Company Console OSS package
+        if: matrix.suite.id == 'node:console-orphans'
+        working-directory: web/company-console
+        run: node scripts/package-oss-surface.mjs package
+      - name: Company Console OSS package verification
+        if: matrix.suite.id == 'node:console-orphans'
+        working-directory: web/company-console
+        run: bun run verify:oss
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: matrix.suite.id == 'node:console-orphans'
+        with:
+          name: company-os-console-oss
+          path: web/company-console/dist/company-os-console-oss/
+          if-no-files-found: error
+      - name: Run every test in this suite exactly once
+        env:
+          NODE_OPTIONS: --test-reporter=${{ github.workspace }}/scripts/ci-no-skips-reporter.mjs --test-randomize
+        run: node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
+      - name: Enforce total running budget
+        run: |
+          elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
+          echo "Complete running: ${elapsed}s / 150s"
+          test "$elapsed" -lt 150
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: timings-${{ strategy.job-index }}
+          path: timings.jsonl
+          if-no-files-found: warn
+
+  gate:
+    name: Full suite gate
+    if: always()
+    needs: [inventory, suites]
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 1
+    env:
+      INVENTORY_RESULT: ${{ needs.inventory.result }}
+      SUITES_RESULT: ${{ needs.suites.result }}
+    steps:
+      - name: Refuse failed, cancelled, skipped or empty validation
+        run: test "$INVENTORY_RESULT" = success && test "$SUITES_RESULT" = success

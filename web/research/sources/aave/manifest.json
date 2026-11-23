@@ -1,0 +1,14 @@
+{
+  "schema": "research-source/v1",
+  "id": "aave",
+  "title": "Aave v3",
+  "module": "./aave.mjs",
+  "provider": "https://api.v3.aave.com/graphql",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+    "compare_lending"
+  ],
+  "limits": "",
+  "terms": ""
+}

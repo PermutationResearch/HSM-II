@@ -4,21 +4,26 @@
 //   node harness-runner.mjs run [--until ISO]    loop every config.cycle_seconds
 //   node harness-runner.mjs report               scorecard from the store
 // Options: --store <path> (default: MARKET_DESK_STORE, else ~/.market-desk/harness.sqlite; see desk-home.mjs)
-import { dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveStorePath } from './desk-home.mjs';
+import { deskHome, resolveStorePath } from './desk-home.mjs';
 import { DEFAULT_HARNESS_CONFIG } from './harness-config.mjs';
 import { openHarnessStore } from './harness-store.mjs';
 import { etClock, session } from './harness-market.mjs';
-import { collectCatalog, collectQuotes, collectPools, collectFutures, collectMomentum, collectThelma, discoverUsdgPool, httpRpc } from './harness-collect.mjs';
+import { collectCatalog, collectQuotes, collectPools, collectStockFlow, collectFutures, collectMomentum, collectThelma, discoverUsdgPool, httpRpc } from './harness-collect.mjs';
 import { sundayReopen, afterHoursDropExit, momentumRebalance, entryGates, SIGNAL_REGISTRY } from './harness-signals.mjs';
 import { evaluateOrder } from './harness-risk.mjs';
 import { createPaperBroker } from './harness-paper.mjs';
+import { readPublicResearch } from './research-public.mjs';
+import { monitorResearch } from './research-forward.mjs';
+import { publishForward } from './research-forward-file.mjs';
+import { monitorCatalog } from './research-catalog-forward.mjs';
+import { openResearchPitStore } from './research-pit-store.mjs';
 
 const DAY = 86_400;
 
 export function createHarness({ config = DEFAULT_HARNESS_CONFIG, store, fetchImpl = (...a) => fetch(...a), rpc,
-  now = () => Date.now() / 1000, log = (...a) => console.log(...a), paceMs = 1200, sleep } = {}) {
+  now = () => Date.now() / 1000, log = (...a) => console.log(...a), paceMs = 1200, sleep, researchReportPath = null, researchCatalogPath = null, researchArchive = null } = {}) {
   rpc ??= httpRpc(config.rpc_url, fetchImpl);
   const broker = createPaperBroker(store, { startingCash: config.starting_cash_usd });
   let catalog = null, catalogAt = -Infinity;
@@ -35,6 +40,13 @@ export function createHarness({ config = DEFAULT_HARNESS_CONFIG, store, fetchImp
   };
   async function step(name, at, fn) {
     try { const r = await fn(); health(name, null, at); return r; } catch (failure) { health(name, failure, at); return null; }
+  }
+  function recordResearchObservations(observations, at) {
+    store.record(observations);
+    if (researchArchive) {
+      try { const result = researchArchive.record(observations); health('research_archive', result.rejected ? new Error(`${result.rejected} observations lacked valid timing or data`) : null, at); }
+      catch (failure) { health('research_archive', failure, at); }
+    }
   }
 
   async function collect(at) {
@@ -54,7 +66,7 @@ export function createHarness({ config = DEFAULT_HARNESS_CONFIG, store, fetchImp
       if (th) store.record(th);
       // Discovery must see the momentum rows fetched during this refresh, i.e. as of now, not the tick start.
       await step('pool_discovery', at, () => discoverPools(now()));
-      store.prune(['quote', 'pool'], at - config.retention_days * DAY);
+      store.prune(['quote', 'pool', 'stock_flow_15m'], at - config.retention_days * DAY);
       store.setState('last_daily_date', clock.date);
       if (!catalog || now() - catalogAt > 240) {
         const c = await step('catalog', at, () => collectCatalog({ fetchImpl, now, source: config.sources.assets }));
@@ -65,10 +77,14 @@ export function createHarness({ config = DEFAULT_HARNESS_CONFIG, store, fetchImp
     const symbols = [...new Set([...pools().map(p => p.symbol), ...held])];
     if (catalog) {
       const quotes = await step('quotes', at, () => collectQuotes({ fetchImpl, now, catalog, symbols }));
-      if (quotes) store.record(quotes);
+      if (quotes) recordResearchObservations(quotes, at);
     }
     const poolObs = await step('pools', at, () => collectPools({ rpc, pools: pools(), now }));
-    if (poolObs) store.record(poolObs);
+    if (poolObs) recordResearchObservations(poolObs, at);
+    if (config.sources.stock_flow) {
+      const flow = await step('stock_flow', at, () => collectStockFlow({ fetchImpl, now, source: config.sources.stock_flow, pools: pools() }));
+      if (flow?.length) recordResearchObservations(flow, at);
+    }
 
     const futuresWindow = (clock.dow === 5 && clock.minutes >= 15 * 60 + 30 && clock.minutes <= 20 * 60 + 30)
       || (clock.dow === 0 && clock.minutes >= 17 * 60 + 30 && clock.minutes <= 21 * 60);
@@ -179,6 +195,18 @@ export function createHarness({ config = DEFAULT_HARNESS_CONFIG, store, fetchImp
     if (at - store.getState('last_snapshot_at', -Infinity) >= 300 || results.some(r => r.status === 'filled')) {
       broker.snapshot(at, view); store.setState('last_snapshot_at', at);
     }
+    if (researchReportPath) {
+      try {
+        const report = readPublicResearch(researchReportPath, { now: at });
+        const candidates = report.catalog?.length ? report.catalog : report.selection ? [report.selection] : [];
+        const forward = candidates.map(selection => monitorResearch(store, { ...report, selection }, at)).filter(Boolean);
+        if (forward.length) publishForward(researchReportPath, forward);
+      } catch (failure) { log(`[harness] research monitor failed: ${failure.message}`); }
+    }
+    if (researchCatalogPath) {
+      try { monitorCatalog(store, researchCatalogPath, at); }
+      catch (failure) { log(`[harness] catalog monitor failed: ${failure.message}`); }
+    }
     return { at, session: session(at), equity: view.equity, cash: view.cash, positions: view.positions.size, results };
   }
 
@@ -223,8 +251,14 @@ async function main(argv) {
   try { storePath = resolveStorePath({ explicit: opt('store'), root: dirname(fileURLToPath(import.meta.url)) }); }
   catch (failure) { console.error(`[harness] ${failure.message}`); process.exitCode = 2; return; }
   const store = openHarnessStore(storePath);
-  const harness = createHarness({ store });
-  const stop = () => { store.close(); process.exit(0); };
+  const archivePath = process.env.MARKET_DESK_PIT_DB;
+  if (archivePath && resolve(archivePath) === resolve(storePath)) { console.error('[harness] Research archive must use a separate path.'); store.close(); process.exitCode = 2; return; }
+  const researchArchive = archivePath && ['tick', 'run'].includes(command) ? openResearchPitStore(resolve(archivePath)) : null;
+  const researchReportPath = process.env.MARKET_DESK_PUBLIC_RESEARCH || new URL("./runtime/research-public.json", import.meta.url);
+  const config = { ...DEFAULT_HARNESS_CONFIG, sources: { ...DEFAULT_HARNESS_CONFIG.sources,
+    stock_flow: process.env.MARKET_DESK_STOCK_FLOW_URL ?? 'http://127.0.0.1:8123/api/stocks/flow?hours=1' } };
+  const harness = createHarness({ store, researchReportPath, researchCatalogPath: join(deskHome(), 'research.sqlite'), researchArchive, config });
+  const stop = () => { researchArchive?.close(); store.close(); process.exit(0); };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   if (command === 'tick') console.log(JSON.stringify(await harness.tick(), null, 1));
   else if (command === 'run') {
@@ -238,7 +272,7 @@ async function main(argv) {
     }
   } else if (command === 'report') printReport(harness.report());
   else { console.error(`unknown command ${command}`); process.exitCode = 2; }
-  store.close();
+  researchArchive?.close(); store.close();
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main(process.argv.slice(2));

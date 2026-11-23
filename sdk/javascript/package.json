@@ -6,5 +6,5 @@
   "files": ["src", "README.md"],
   "repository": { "type": "git", "url": "https://github.com/cno/hyper-stigmergic-morphogenesisII.git" },
   "scripts": { "test": "node --test test/*.test.mjs" },
-  "license": "MIT"
+  "license": "SEE LICENSE IN LICENSE"
 }

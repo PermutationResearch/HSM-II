@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -8,6 +8,12 @@ const workflowDirectory = join(root, ".github", "workflows");
 const workflowFiles = readdirSync(workflowDirectory)
   .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
   .sort();
+const actionDirectory = join(root, ".github", "actions");
+const localActions = existsSync(actionDirectory)
+  ? readdirSync(actionDirectory, { recursive: true })
+      .filter((name) => /(?:^|\/)action\.ya?ml$/.test(name))
+      .map((name) => join(actionDirectory, name))
+  : [];
 
 function usesEntries(source) {
   return [...source.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map((match) => ({
@@ -19,8 +25,11 @@ function usesEntries(source) {
 test("every external GitHub Actions dependency is immutable", () => {
   const mutable = [];
 
-  for (const file of workflowFiles) {
-    const source = readFileSync(join(workflowDirectory, file), "utf8");
+  for (const file of [
+    ...workflowFiles.map((name) => join(workflowDirectory, name)),
+    ...localActions,
+  ]) {
+    const source = readFileSync(file, "utf8");
     for (const entry of usesEntries(source)) {
       if (entry.ref.startsWith("./")) continue;
 
@@ -37,18 +46,11 @@ test("every external GitHub Actions dependency is immutable", () => {
     }
   }
 
-  assert.deepEqual(
-    mutable,
-    [],
-    `mutable third-party action references:\n${mutable.join("\n")}`,
-  );
+  assert.deepEqual(mutable, [], `mutable third-party action references:\n${mutable.join("\n")}`);
 });
 
 test("the immutable-action contract runs whenever workflow definitions change", () => {
-  const workflow = readFileSync(
-    join(workflowDirectory, "company-os-workflow-pinning.yml"),
-    "utf8",
-  );
+  const workflow = readFileSync(join(workflowDirectory, "company-os-workflow-pinning.yml"), "utf8");
 
   assert.match(workflow, /- "\.github\/workflows\/\*\*"/);
   assert.match(workflow, /node --test scripts\/company-os-workflow-pinning\.test\.mjs/);

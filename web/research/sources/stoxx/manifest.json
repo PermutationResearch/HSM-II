@@ -1,0 +1,14 @@
+{
+  "schema": "research-source/v1",
+  "id": "stoxx",
+  "title": "STOXX index history",
+  "module": "./stoxx.mjs",
+  "provider": "https://www.stoxx.com",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+    "get_series"
+  ],
+  "limits": "one value a trading day from 1999-01-04; the whole history file is read each time",
+  "terms": "STOXX index data is licensed by STOXX Ltd.; personal research"
+}

@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {auditReplayOverlap} from '../research/ironflow-replay-audit.mjs';
+const coin='#10',market={coin},start=1000,end=2000;
+const fills=[{coin,timestamp:new Date(1200),tid:1,dir:'Buy',crossed:true,side:'buy',price:.4,size:10},{coin,timestamp:new Date(1200),tid:2,dir:'Buy',crossed:false,side:'buy',price:.4,size:10},{coin,timestamp:new Date(1300),tid:3,dir:'Settlement',crossed:true,side:'sell',price:1,size:10}];
+const events=[{type:'trade',market,trade:{time:1200,id:'1',side:'B',price:.4,size:10}},{type:'book',market,time:1250}];
+const a=auditReplayOverlap({coin,start,end,fills,events});assert.equal(a.source_taker_fills,1);assert.equal(a.matched_source_fills,1);assert.equal(a.book_events,1);assert.equal(a.price_mismatches,0);assert.equal(a.side_mismatches,0);
+const changed=structuredClone(events);changed[0].trade.size=9;assert.equal(auditReplayOverlap({coin,start,end,fills,events:changed}).size_mismatches,1);
+assert.equal(a.unmatched_recorded_unique,0);
+const coverage=auditReplayOverlap({coin,start,end,fills:[],events:[{type:'book',market,time:1100,book:{bid:.2,ask:.8,timestamp:1100}},{type:'book',market,time:1400,book:{bid:.9,ask:.2,timestamp:1400}},{type:'book',market,time:1600,book:{bid:.3,ask:.7,timestamp:1600}}]});
+assert.equal(coverage.book_coverage.valid_books,2);assert.equal(coverage.book_coverage.invalid_books,1);assert.equal(coverage.book_coverage.fresh_ms,700,'invalid books terminate the usable interval');
+const delayed=auditReplayOverlap({coin,start,end,fills,events:[{type:'trade',market,trade:{time:1201,id:'1',side:'B',price:.4,size:10}}]});
+assert.equal(delayed.unmatched_recorded_with_same_id,1,'same ID at a different timestamp is reported, not matched');
+const conversionFills=[{coin,timestamp:new Date(1300),tid:3,dir:'Split Outcome',crossed:true,side:'sell',price:.4,size:10},{coin,timestamp:new Date(1400),tid:4,dir:'Merge Outcome',crossed:true,side:'buy',price:.5,size:5}];
+const conversionEvents=[{type:'trade',market,trade:{time:1300,id:'3',side:'A',price:.4,size:10}},{type:'trade',market,trade:{time:1400,id:'4',side:'B',price:.5,size:5}},{type:'trade',market,trade:{time:1500,id:'5',side:'B',price:.5,size:5}}];
+const conversionAudit=auditReplayOverlap({coin,start,end,fills:conversionFills,events:conversionEvents});
+assert.deepEqual(conversionAudit.unmatched_classification,{split_outcome:1,merge_outcome:1,other_source_direction:0,ambiguous:0,not_in_source:1});
+assert.throws(()=>auditReplayOverlap({coin:'BTC',start,end,fills,events}));
+console.log('Ironflow replay audit: identity, taker filtering, book coverage and mismatch detection passed');

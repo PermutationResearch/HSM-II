@@ -30,6 +30,9 @@ Every tool is annotated `readOnlyHint: true`. Lists take `limit` and default to 
 
 | Tool | Returns | Robinhood MCP analog |
 |---|---|---|
+| `check_research_data` / `find_research_rules` | Coverage and up to 10 already-exported candidate rules; no new search is launched. | — |
+| `get_research_heuristics` / `score_research_rule` | Selected rule and forward status, or the stored score of a candidate ID; no arbitrary scoring. | — |
+| `get_research_report` | Latest deliberately exported aggregate paper research: rule, coverage, cost model, holdout, forward monitoring and limitations; never reads the private journal. | — |
 | `get_chain_status` | Chain head, ingestion lag, capture coverage, finality, source health. Call first. | — |
 | `search_stock_tokens` | Official stock tokens by ticker or company name. | `search` |
 | `get_stock_token_screener` | Ranked stock tokens: Robinhood quote, Chainlink oracle, last trade, quote moves, volatility, observed flow. | `get_scans` / screeners |
