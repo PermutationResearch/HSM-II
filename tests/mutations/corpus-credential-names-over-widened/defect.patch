@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index e23f265e7..bfc528ca3 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -63,7 +63,7 @@ SECRET_PATTERNS = (
+     (
+         "credential_assignment",
+         re.compile(
+-            r"(?i)\b(\w*(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|token|secret|password|passwd))"
++            r"(?i)\b(\w*(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|token|secret|password|passwd)\w*)"
+             r"([\"']?\s*[:=]\s*)([\"']?)(?!\[redacted(?::[a-z_]+)?\])"
+             r"([^\s\"',}\]]{8,})"
+         ),

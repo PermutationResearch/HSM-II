@@ -63,7 +63,7 @@ SECRET_PATTERNS = (
     (
         "credential_assignment",
         re.compile(
-            r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|secret)"
+            r"(?i)\b(\w*(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|token|secret|password|passwd))"
             r"([\"']?\s*[:=]\s*)([\"']?)(?!\[redacted(?::[a-z_]+)?\])"
             r"([^\s\"',}\]]{8,})"
         ),

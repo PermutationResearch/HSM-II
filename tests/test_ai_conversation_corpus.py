@@ -56,6 +56,39 @@ class ConversationCorpusTests(unittest.TestCase):
         self.assertGreaterEqual(report.total, 3)
         self.assertEqual(self.module.scan_text(json.dumps(value)), {})
 
+    def test_redacts_credentials_named_by_any_prefix(self):
+        fake_secret = "abcdefgh" + "12345678"
+        cases = {
+            "token={}": "token=[redacted]",
+            "GITHUB_TOKEN={}": "GITHUB_TOKEN=[redacted]",
+            'export REFRESH_TOKEN="{}"': 'export REFRESH_TOKEN="[redacted]"',
+            "CLIENT_SECRET={}": "CLIENT_SECRET=[redacted]",
+            '{{"client_secret": "{}"}}': '{"client_secret": "[redacted]"}',
+            "DATABASE_PASSWORD={}": "DATABASE_PASSWORD=[redacted]",
+            "STRIPE_API_KEY={}": "STRIPE_API_KEY=[redacted]",
+            "AWS_SECRET_ACCESS_KEY={}": "AWS_SECRET_ACCESS_KEY=[redacted]",
+        }
+        for template, expected in cases.items():
+            with self.subTest(template=template):
+                redacted = self.module.redact_text(
+                    template.format(fake_secret), self.module.RedactionReport()
+                )
+                self.assertEqual(redacted, expected, "credential value survived redaction")
+
+    def test_keeps_settings_whose_names_only_mention_tokens_or_secrets(self):
+        for text in (
+            "max_tokens=128000000",
+            '"token_count": 123456789',
+            "tokenizer=cl100k_base",
+            "password_reset_url=https://example.com/reset",
+        ):
+            with self.subTest(text=text):
+                report = self.module.RedactionReport()
+                self.assertEqual(
+                    self.module.redact_text(text, report), text, "a non-secret setting was redacted"
+                )
+                self.assertEqual(report.total, 0)
+
     def test_chatgpt_uses_active_branch_and_hashes_identifiers(self):
         export = [
             {
