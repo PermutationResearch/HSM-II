@@ -1,9 +1,10 @@
 // Model providers (2026-11-08): one call contract for every model the research chat can think with. A call takes
 // {messages, tools} (the agent's chat-style messages and function tools) and returns {role:'assistant', content,
 // tool_calls:[{function:{name, arguments}}]}. Codex and the Claude CLI keep their own adapters (streaming-models.mjs,
-// subscription logins); this module adds three more:
-//   anthropic  the Claude API through the official SDK (@anthropic-ai/sdk), loaded only if it is installed, so the
-//              research core keeps no dependency. Model RESEARCH_ANTHROPIC_MODEL (default claude-opus-5-5).
+// subscription logins); this module adds the others:
+//   anthropic  the Claude API (POST /v1/messages) on a person's key, ANTHROPIC_API_KEY; model RESEARCH_ANTHROPIC_MODEL
+//              (default claude-opus-5-5). Plain fetch since 2026-11-23: the optional @anthropic-ai/sdk it loaded before
+//              was installed on no desk, the live release included, so a saved Claude key could never answer.
 //   openai     any OpenAI-compatible chat-completions server: RESEARCH_OPENAI_BASE_URL, RESEARCH_OPENAI_MODEL, and
 //              RESEARCH_OPENAI_API_KEY when the server needs one.
 //   ollama     a local Ollama: RESEARCH_OLLAMA_MODEL, RESEARCH_OLLAMA_URL (default http://127.0.0.1:11434).
@@ -12,15 +13,18 @@
 //              flagships call tools only there and xAI's called Chat Completions its legacy endpoint. Keys
 //              OPENAI_API_KEY / XAI_API_KEY; model RESEARCH_GPT_MODEL / RESEARCH_GROK_MODEL, defaults read from their
 //              model pages that day. `store: false`, so neither provider keeps the conversation.
+// RESEARCH_ANTHROPIC_BASE_URL, RESEARCH_GPT_BASE_URL and RESEARCH_GROK_BASE_URL point a key provider at another address
+// (tests use a stand-in server). A refused key gets a fixed message, never the provider's text, which can quote the key.
 // Moved out of core/ on 2026-11-22 so core stays under its byte ceiling; core imports it.
 // The agent's messages name a tool result by tool_name, not by call id; the converters give each requested call an id
 // and pair results with calls in order, so every API sees results tied to the calls that asked for them.
 
 export const PROVIDER_INFO = Object.freeze({
   codex: { label: 'Codex', kind: 'subscription' }, codex2: { label: 'Codex (second account)', kind: 'subscription' }, claude: { label: 'Claude', kind: 'subscription' }, 'grok-cli': { label: 'Grok', kind: 'subscription' },
-  anthropic: { label: 'Claude API', kind: 'api' }, openai: { label: 'OpenAI-compatible', kind: 'api' },
-  gpt: { label: 'OpenAI API', kind: 'api', base: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY', modelEnv: 'RESEARCH_GPT_MODEL', model: 'gpt-6.2-sol' },
-  grok: { label: 'xAI API (Grok)', kind: 'api', base: 'https://api.x.ai/v1', keyEnv: 'XAI_API_KEY', modelEnv: 'RESEARCH_GROK_MODEL', model: 'grok-4.7' },
+  anthropic: { label: 'Claude API', kind: 'api', base: 'https://api.anthropic.com/v1', baseEnv: 'RESEARCH_ANTHROPIC_BASE_URL', keyEnv: 'ANTHROPIC_API_KEY', modelEnv: 'RESEARCH_ANTHROPIC_MODEL', model: 'claude-opus-5-5' },
+  openai: { label: 'OpenAI-compatible', kind: 'api' },
+  gpt: { label: 'OpenAI API', kind: 'api', base: 'https://api.openai.com/v1', baseEnv: 'RESEARCH_GPT_BASE_URL', keyEnv: 'OPENAI_API_KEY', modelEnv: 'RESEARCH_GPT_MODEL', model: 'gpt-6.2-sol' },
+  grok: { label: 'xAI API (Grok)', kind: 'api', base: 'https://api.x.ai/v1', baseEnv: 'RESEARCH_GROK_BASE_URL', keyEnv: 'XAI_API_KEY', modelEnv: 'RESEARCH_GROK_MODEL', model: 'grok-4.7' },
   ollama: { label: 'Ollama (local)', kind: 'local' },
 });
 /** The providers a host offers once their settings are present: every one that is not a subscription login. */
@@ -93,26 +97,29 @@ export function fromResponses(body) {
   const stop = body?.status === 'incomplete' ? body.incomplete_details?.reason || 'incomplete' : null;
   return { role: 'assistant', content: text, tool_calls: out.filter(o => o?.type === 'function_call').map(o => ({ function: { name: o.name, arguments: parseArgs(o.arguments) } })), ...(stop ? { _stop: stop } : {}) };
 }
+// Key-shaped text (the key itself, sk-…/xai-… tokens, masked ones like sk-…****abcd) is cut from provider error text.
+const scrub = (text, key) => String(text).split(key).join('[key]').replace(/\S*\*{3,}\S*|\b(?:sk|xai)-\S+/g, '[key]');
 // OpenAI-style usage counts the whole input and names the cached part in a details object; an absent count is left out.
 const cachedPart = details => (Number.isFinite(details?.cached_tokens) ? { cached_input_tokens: details.cached_tokens } : {});
 const fromChatMessage = (m, stop) => ({ role: 'assistant', content: m?.content || '', tool_calls: (m?.tool_calls || []).map(c => ({ function: { name: c.function?.name, arguments: parseArgs(c.function?.arguments) } })), ...(stop ? {_stop: stop} : {}) });
 
-export function createProviders({ env = process.env, fetchImpl = fetch, loadAnthropic = () => import('@anthropic-ai/sdk') } = {}) {
-  let sdk = null, sdkError = null;
-  async function anthropicClient() {
-    if (sdk) return sdk;
-    try { const mod = await loadAnthropic(); const Anthropic = mod.default ?? mod.Anthropic; sdk = new Anthropic(env.ANTHROPIC_API_KEY ? { apiKey: env.ANTHROPIC_API_KEY } : {}); return sdk; }
-    catch (e) { sdkError = e; throw new Error('The Claude API provider needs @anthropic-ai/sdk installed beside the research desk (npm install @anthropic-ai/sdk); it is not bundled'); }
-  }
+export function createProviders({ env = process.env, fetchImpl = fetch } = {}) {
   const effortFor = options => (['low', 'medium', 'high', 'xhigh', 'max'].includes(options?.effort) ? options.effort : 'medium');
 
-  async function responses(name, input, options = {}) {
+  /** One POST to a key provider's API; `auth(key)` gives its auth headers. Returns the parsed body of a 2xx reply. */
+  async function post(name, path, auth, body, signal) {
     const p = PROVIDER_INFO[name], key = env[p.keyEnv];
     if (!key) throw new Error(`${p.label} needs a key: save one under API keys, or set ${p.keyEnv}`);
-    const response = await fetchImpl(`${p.base}/responses`, { method: 'POST', signal: options.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body: JSON.stringify(toResponsesRequest(input, { model: env[p.modelEnv] || p.model, effort: effortFor(options) })) });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(`${p.label} returned HTTP ${response.status}: ${String(typeof body.error === 'string' ? body.error : body.error?.message || '').slice(0, 200)}`);
+    const response = await fetchImpl(`${String(env[p.baseEnv] || p.base).replace(/\/+$/, '')}${path}`, { method: 'POST', signal, headers: { 'content-type': 'application/json', ...auth(key) }, body: JSON.stringify(body) });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) throw new Error(`${p.label} refused the key (HTTP 401): check it under API keys, or in ${p.keyEnv}`);
+    if (!response.ok) throw new Error(`${p.label} returned HTTP ${response.status}: ${scrub(typeof data.error === 'string' ? data.error : data.error?.message || '', key).slice(0, 200)}`);
+    return data;
+  }
+
+  async function responses(name, input, options = {}) {
+    const p = PROVIDER_INFO[name];
+    const body = await post(name, '/responses', key => ({ authorization: `Bearer ${key}` }), toResponsesRequest(input, { model: env[p.modelEnv] || p.model, effort: effortFor(options) }), options.signal);
     if (body.usage) options.onUsage?.({ provider: name, input_tokens: body.usage.input_tokens, ...cachedPart(body.usage.input_tokens_details), output_tokens: body.usage.output_tokens });
     const reply = fromResponses(body);
     if (reply.content) options.onDelta?.(reply.content);
@@ -121,12 +128,11 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
 
   const calls = {
     async anthropic(input, options = {}) {
-      const client = await anthropicClient();
-      const body = toAnthropicRequest(input, { model: env.RESEARCH_ANTHROPIC_MODEL || 'claude-opus-5-5', effort: effortFor(options) });
+      const body = toAnthropicRequest(input, { model: env.RESEARCH_ANTHROPIC_MODEL || PROVIDER_INFO.anthropic.model, effort: effortFor(options) });
       // Server-side refusal fallback ("default" routing): a declined turn re-runs on the model Anthropic picks for that
       // category instead of stopping. Set RESEARCH_ANTHROPIC_FALLBACKS=0 to turn it off.
-      const fallback = env.RESEARCH_ANTHROPIC_FALLBACKS === '0' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
-      const response = await client.beta.messages.create({ ...body, ...fallback }, { signal: options.signal });
+      const fallback = env.RESEARCH_ANTHROPIC_FALLBACKS !== '0';
+      const response = await post('anthropic', '/messages', key => ({ 'x-api-key': key, 'anthropic-version': '2026-10-21', ...(fallback ? { 'anthropic-beta': 'server-side-fallback-2026-07-01' } : {}) }), fallback ? { ...body, fallbacks: 'default' } : body, options.signal);
       const u = response.usage, read = u?.cache_read_input_tokens ?? 0, wrote = u?.cache_creation_input_tokens ?? 0;
       // input_tokens counts only the uncached part; the record's input is the whole request, as for the Claude app.
       if (u) options.onUsage?.({ provider: 'anthropic', model: response.model ?? body.model, input_tokens: u.input_tokens + read + wrote, cached_input_tokens: read, cache_write_input_tokens: wrote, output_tokens: u.output_tokens });
@@ -166,14 +172,10 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
 
   /** Whether a provider is set up enough to offer; `why` says what is missing. Network is not touched. */
   async function configured(name) {
-    if (name === 'anthropic') {
-      try { await anthropicClient(); } catch (e) { return { ok: false, why: e.message }; }
-      return env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_PROFILE || env.RESEARCH_ANTHROPIC_ENABLE === '1' ? { ok: true } : { ok: false, why: 'No Anthropic credential in the environment (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_PROFILE; RESEARCH_ANTHROPIC_ENABLE=1 when an `ant auth login` profile is the default)' };
-    }
     if (name === 'openai') return env.RESEARCH_OPENAI_BASE_URL && env.RESEARCH_OPENAI_MODEL ? { ok: true } : { ok: false, why: 'Set RESEARCH_OPENAI_BASE_URL and RESEARCH_OPENAI_MODEL' };
     if (PROVIDER_INFO[name]?.base) return env[PROVIDER_INFO[name].keyEnv] ? { ok: true } : { ok: false, why: `Needs a key (${PROVIDER_INFO[name].keyEnv})` };
     if (name === 'ollama') return env.RESEARCH_OLLAMA_MODEL ? { ok: true } : { ok: false, why: 'Set RESEARCH_OLLAMA_MODEL (and RESEARCH_OLLAMA_URL if not on 127.0.0.1:11434)' };
     return { ok: false, why: 'not an API provider' };
   }
-  return { calls, configured, info: PROVIDER_INFO, sdkError: () => sdkError };
+  return { calls, configured, info: PROVIDER_INFO };
 }

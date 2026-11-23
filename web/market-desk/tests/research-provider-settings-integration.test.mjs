@@ -20,8 +20,10 @@ test('a saved key makes its provider ready at once, answers a question, and neve
   const model = createServer(async (req, res) => { let b = ''; for await (const c of req) b += c; seen.push({ path: req.url, authorization: req.headers.authorization, model: JSON.parse(b).model });
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify({ content: 'Nothing to report.', tool_calls: [] }) } }], usage: { prompt_tokens: 10, completion_tokens: 3 } })); });
   await new Promise(r => model.listen(0, '127.0.0.1', r));
-  const env = { ...process.env, RESEARCH_HOME: dir, MARKET_DESK_HOME: dir, MARKET_DESK_RESEARCH_STORE: join(dir, 'fixture.sqlite'), RESEARCH_WORKSPACE_PORT: '0', IRONFLOW_HIP4_RESEARCH_DATASET: '', RESEARCH_CODEX_BIN: join(dir, 'no-such-codex'), RESEARCH_CLAUDE_BIN: join(dir, 'no-such-claude'), RESEARCH_GROK_BIN: join(dir, 'no-such-grok') };
-  for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_PROFILE', 'RESEARCH_ANTHROPIC_ENABLE', 'RESEARCH_OPENAI_API_KEY', 'RESEARCH_OPENAI_BASE_URL', 'RESEARCH_OPENAI_MODEL', 'RESEARCH_OLLAMA_MODEL', 'RESEARCH_MEMORY_PROVIDER', 'RESEARCH_LOOP_PROVIDER']) delete env[name];
+  const env = { ...process.env, RESEARCH_HOME: dir, MARKET_DESK_HOME: dir, MARKET_DESK_RESEARCH_STORE: join(dir, 'fixture.sqlite'), RESEARCH_WORKSPACE_PORT: '0', IRONFLOW_HIP4_RESEARCH_DATASET: '', RESEARCH_CODEX_BIN: join(dir, 'no-such-codex'), RESEARCH_CLAUDE_BIN: join(dir, 'no-such-claude'), RESEARCH_GROK_BIN: join(dir, 'no-such-grok'),
+    // A closed local port: the Claude API key saved below is a test value and must never reach a real address.
+    RESEARCH_ANTHROPIC_BASE_URL: 'http://127.0.0.1:9/v1', RESEARCH_GPT_BASE_URL: 'http://127.0.0.1:9/v1', RESEARCH_GROK_BASE_URL: 'http://127.0.0.1:9/v1' };
+  for (const name of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'RESEARCH_ANTHROPIC_MODEL', 'RESEARCH_GPT_MODEL', 'RESEARCH_GROK_MODEL', 'RESEARCH_OPENAI_API_KEY', 'RESEARCH_OPENAI_BASE_URL', 'RESEARCH_OPENAI_MODEL', 'RESEARCH_OLLAMA_MODEL', 'RESEARCH_MEMORY_PROVIDER', 'RESEARCH_LOOP_PROVIDER']) delete env[name];
   const child = spawn(process.execPath, [SERVER], { cwd: new URL('..', import.meta.url), env, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
     let url, output = ''; for await (const chunk of child.stdout) { output += chunk; url = output.match(/http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\//)?.[0]; if (url) break; } assert.ok(url, 'fixture: the server started');
@@ -48,12 +50,10 @@ test('a saved key makes its provider ready at once, answers a question, and neve
     assert.equal(readFileSync(join(dir, 'provider-settings.json'), 'utf8').includes(TEST_KEY), false, 'nor the settings file');
     assert.ok((await (await fetch(url)).text()).includes('data-provider="openai"'), 'the page now offers the provider');
 
-    // The Claude API path: a key is accepted and kept, and the status says what is still missing on this machine.
+    // The Claude API path: a saved key alone makes it ready, with no package to install.
     const claude = of(await (await post('provider-settings', { provider: 'anthropic', key: TEST_KEY })).json(), 'anthropic');
-    assert.equal(claude.key, 'stored');
-    if (!claude.ready) assert.match(claude.why, /@anthropic-ai\/sdk/, 'without the SDK package the reason names it');
-    // Cleared before asking: with the SDK installed the Claude API would be ready and first in order, and the test key
-    // would go to Anthropic.
+    assert.deepEqual([claude.key, claude.ready], ['stored', true]);
+    // Cleared before asking: the Claude API comes before the OpenAI-compatible server in the default order.
     await post('provider-settings-clear', { provider: 'anthropic' });
 
     // A question with no provider named goes to the key provider, with the key in the header.

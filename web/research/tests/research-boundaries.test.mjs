@@ -24,11 +24,10 @@ test('nothing in the package reaches outside web/research/', () => {
   assert.deepEqual(outside, [], 'pass the host capability in as an argument instead');
 });
 
-test('core and the model providers have no package imports outside the visual catalog, and the Claude SDK stays optional', () => {
+test('core and the model providers have no package imports outside the visual catalog', () => {
   const found = code.filter(f => (f.startsWith(join(PKG, 'core/')) && !f.includes('/json-runtime/')) || f.startsWith(join(PKG, 'models/')))
     .flatMap(f => bareSpecs(readFileSync(f, 'utf8')).map(s => `${relative(PKG, f)}: ${s}`));
-  assert.deepEqual(found, ['models/providers.mjs: @anthropic-ai/sdk'], 'core and models use Node built-ins; dependencies belong to json-runtime/');
-  assert.match(readFileSync(join(PKG, 'models/providers.mjs'), 'utf8'), /loadAnthropic = \(\) => import\('@anthropic-ai\/sdk'\)/, 'the SDK is loaded only when the anthropic provider is used');
+  assert.deepEqual(found, [], 'core and models use Node built-ins; dependencies belong to json-runtime/');
 });
 
 test('a source is one folder: manifest, a Node-only module beside it, under 20 KB, importing no other source', () => {

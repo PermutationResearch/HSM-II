@@ -173,7 +173,7 @@ Each install can run on the person's own API key (`provider-settings.mjs`, 2026-
 - A variable set in the environment still wins over a stored value.
 - The picker lists only providers that can run: a subscription tool whose command is found, or an API provider whose settings are complete. Whether a subscription tool is signed in is not checked.
 - A call that names no provider (memory summaries, a turn started by a finished task) uses the provider last used in a chat when it is ready, else the first ready one in the order Codex, Claude, Claude API, OpenAI-compatible, Ollama. `RESEARCH_MEMORY_PROVIDER` and `RESEARCH_LOOP_PROVIDER` still override it.
-- The Claude API provider also needs the `@anthropic-ai/sdk` package, which is not installed or locked anywhere yet; the form says so when that is what is missing.
+- The Claude API, OpenAI API and xAI API need only a key (since 2026-11-23 the Claude API is called with `fetch`, not the optional SDK). Where keys live and how a provider shows as ready: [API_KEYS.md](API_KEYS.md).
 
 ### Instant lookups
 
