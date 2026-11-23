@@ -36,10 +36,25 @@ function post(origin, path, payload, { ca, expectedKey, authorization, signal })
   });
 }
 
-/** Host configuration and verifier are trusted code, never request data. */
-export function createOwnedSnpCall({ origin, ca, apiKey, model, policy, maxOutputTokens, verifierPath, verifyEvidence }) {
+function assertOrigin(origin) {
   const url = new URL(origin);
   if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw Error('Owned inference needs a trusted HTTPS origin');
+  return url;
+}
+
+/**
+ * Ask the guest for a quote over `nonce`. The TLS key hash is what this
+ * connection saw; the attestation and answer key are the server's claims and
+ * prove nothing until `verifySnpEvidence` accepts them.
+ */
+export async function fetchOwnedSnpEvidence({ origin, ca, nonce, signal }) {
+  const attested = await post(assertOrigin(origin), '/v1/attestation', JSON.stringify({ nonce }), { ca, signal });
+  return { key: attested.key, evidence: { attestation: attested.body?.attestation, nonce, tls_key_sha256: attested.key.toString('hex'), answer_key: attested.body?.answer_key } };
+}
+
+/** Host configuration and verifier are trusted code, never request data. */
+export function createOwnedSnpCall({ origin, ca, apiKey, model, policy, maxOutputTokens, verifierPath, verifyEvidence }) {
+  const url = assertOrigin(origin);
   if (typeof verifierPath !== 'string' || !isAbsolute(verifierPath) || typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey) || !/^[\w.-]{1,100}$/.test(model || '')) throw Error('Owned inference needs a verifier, credential and model');
   assertPolicy(policy);
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1) throw Error('Owned inference needs a positive output token bound');
@@ -47,14 +62,12 @@ export function createOwnedSnpCall({ origin, ca, apiKey, model, policy, maxOutpu
     if (!Array.isArray(input?.messages) || !input.messages.length || input.tools?.length || input.messages.some(m => !['system', 'user', 'assistant'].includes(m?.role) || typeof m.content !== 'string')) throw Error('Owned inference accepts text messages without tools');
     signal = signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000);
     const nonce = randomBytes(32).toString('hex');
-    const attested = await post(url, '/v1/attestation', JSON.stringify({ nonce }), { ca, signal });
-    // The answer key is the server's claim until the quote is shown to bind it.
-    const evidence = { attestation: attested.body?.attestation, nonce, tls_key_sha256: attested.key.toString('hex'), answer_key: attested.body?.answer_key };
+    const { key, evidence } = await fetchOwnedSnpEvidence({ origin, ca, nonce, signal });
     await verifySnpEvidence({ evidence, policy, verifierPath, verifyEvidence, signal });
     const messages = input.messages.map(({ role, content }) => ({ role, content }));
     // The challenge rides in the request, so a signed answer belongs to this call alone.
     const payload = JSON.stringify({ model, messages, max_tokens: maxOutputTokens, stream: false, nonce });
-    const answer = await post(url, '/v1/chat/completions', payload, { ca, expectedKey: attested.key, authorization: `Bearer ${apiKey}`, signal });
+    const answer = await post(url, '/v1/chat/completions', payload, { ca, expectedKey: key, authorization: `Bearer ${apiKey}`, signal });
     const choice = answer.body?.choices?.[0];
     const content = choice?.message?.content;
     if (typeof content !== 'string' || !content.trim() || choice.message.tool_calls?.length || (choice.finish_reason && choice.finish_reason !== 'stop')) throw Error('Owned inference returned no complete text answer');

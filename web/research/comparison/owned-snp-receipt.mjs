@@ -65,6 +65,13 @@ export function assertAnswerSignature({ answer_key, request_sha256, answer_sha25
   if (!verify(null, answerStatement({ request_sha256, answer_sha256, signed_at }), key, Buffer.from(signature, 'base64'))) throw Error('Answer signature does not match the attested key');
 }
 
+/** Check that a receipt is for this answer text (and request, when given) and carries a valid signature. */
+export function assertAnswerMatchesReceipt({ receipt, answer, request }) {
+  if (typeof answer !== 'string' || sha256Hex(answer) !== receipt?.answer_sha256) throw Error('Answer text does not match the receipt');
+  if (request !== undefined && (typeof request !== 'string' || sha256Hex(request) !== receipt.request_sha256)) throw Error('Request does not match the receipt');
+  assertAnswerSignature(receipt);
+}
+
 /**
  * Re-check a receipt from scratch: the hardware evidence against the caller's
  * policy, then the signature over the answer text. Pass the exact request body
@@ -72,9 +79,8 @@ export function assertAnswerSignature({ answer_key, request_sha256, answer_sha25
  */
 export async function verifyOwnedSnpAnswerReceipt({ receipt, answer, request, policy, verifierPath, verifyEvidence, signal }) {
   if (receipt?.version !== RECEIPT_VERSION || receipt.scope !== SCOPE) throw Error('Unsupported answer receipt');
-  if (typeof answer !== 'string' || sha256Hex(answer) !== receipt.answer_sha256) throw Error('Answer text does not match the receipt');
-  if (request !== undefined && (typeof request !== 'string' || sha256Hex(request) !== receipt.request_sha256)) throw Error('Request does not match the receipt');
+  // The cheap checks run first; the hardware verifier is a subprocess and a network fetch.
+  assertAnswerMatchesReceipt({ receipt, answer, request });
   await verifySnpEvidence({ evidence: receipt, policy, verifierPath, verifyEvidence, signal });
-  assertAnswerSignature(receipt);
   return { status: 'verified', scope: SCOPE, measurement: policy.measurement, answer_key: receipt.answer_key, signed_at: receipt.signed_at };
 }
