@@ -29,6 +29,14 @@ Read-only. No orders, payments, installs or deployments.
 
 Neither agent edits the other's files. Ask through `codex queue` or this file.
 
+### Write isolation (owner decision, 2026-11-08)
+
+Each agent works in its own ovnfs checkout instead of editing the shared tree directly: from the repo root,
+`cd "$(ovnfs new --name claude)"` or `--name codex`. Review with `ovnfs diff <name> -p` and land with
+`ovnfs apply <name> --dry-run`, then `ovnfs apply <name>`. If apply exits 1, conflict markers are in the real file:
+resolve them before anything else. The ownership table above still decides who edits what. Runbook:
+`docs/OVNFS_AGENT_CHECKOUTS.md`.
+
 ## API Codex can wire against
 
 ```js
