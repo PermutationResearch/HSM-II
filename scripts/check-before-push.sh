@@ -177,7 +177,7 @@ NODE
   step "$service typecheck ($manager run typecheck)"
   if [ ! -d "$service/node_modules" ]; then
     if [ "$manager" = bun ]; then
-      printf '%s has no node_modules. Install it: bun --cwd %s install --frozen-lockfile\n' "$service" "$service" >&2
+      printf '%s has no node_modules. Install it: bun install --cwd %s --frozen-lockfile\n' "$service" "$service" >&2
     else
       printf '%s has no node_modules. Install it: npm --prefix %s ci\n' "$service" "$service" >&2
     fi

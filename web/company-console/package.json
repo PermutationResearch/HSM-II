@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:openui": "bun --cwd ../../integrations/company-os-openui run test && node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsx.mjs --test scripts/openui-markdown.test.mjs scripts/untrusted-markdown-rendered.test.mjs",
+    "test:openui": "bun run --cwd ../../integrations/company-os-openui test && node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsx.mjs --test scripts/openui-markdown.test.mjs scripts/untrusted-markdown-rendered.test.mjs",
     "test:openui:browser": "node --test scripts/openui-browser.test.mjs",
     "test:openui:assets": "node ../../integrations/company-os-openui/build.mjs --check",
     "test:openui:host": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/openui-route.test.mjs scripts/openui-server.test.mjs scripts/openui-surface-storage.test.mjs",

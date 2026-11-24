@@ -22,7 +22,7 @@ for (const input of process.argv.slice(2)) {
     const modules = join(directory, "node_modules");
     if (dependencies.length && (!existsSync(modules) || !statSync(modules).isDirectory())) {
       console.error(
-        `${input} has no node_modules. Install it: ${bun ? `bun --cwd ${input} install --frozen-lockfile` : `npm --prefix ${input} ci`}`,
+        `${input} has no node_modules. Install it: ${bun ? `bun install --cwd ${input} --frozen-lockfile` : `npm --prefix ${input} ci`}`,
       );
       status = 1;
       continue;
