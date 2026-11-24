@@ -1,23 +1,24 @@
-// What a hosted service may offer other people (hosted Research MCP plan M1, 2026-11-24): serving a source's data to
-// someone else's assistant is redistribution, so a tool is offered only when every source it reads is cleared for that.
+// What a hosted service may offer other people (hosted Research MCP plan M1, 2026-11-24): a tool is offered only when
+// every source it reads is one the service serves.
 //
 // A tool's sources are what the source manifests declare: the tools a source lists, and the tools it feeds. A tool no
 // manifest names has no declared source, so it is left out rather than guessed about. So are the owner's own tools
-// (hosted-desk.mjs) and every tool not marked read-only: M1 serves lookups only.
+// (hosted-desk.mjs) and every tool not marked read-only: lookups only here; research runs are offered by hosted-runs.mjs.
 //
-// The cleared list is the licence table's group A as read on 2026-11-23 (claudedocs/2026-11-23-research-chat-data-
-// licences.md): usable with a credit line or notice. RESEARCH_HOSTED_SOURCES replaces it once the owner clears more;
-// an owner-only or unknown source there stops the service starting.
+// Served sources (owner, 2026-11-24): every public source. The owner's own sources never are: a hosted service cannot
+// reach the owner's machine, and serving the owner's accounts would expose them. RESEARCH_HOSTED_SOURCES narrows the
+// list; an owner-only or unknown source there stops the service starting.
 
 import { SOURCE_MANIFESTS } from '../../research/sources/index.mjs';
 import { isOwnerTool, OWNER_SOURCES } from './hosted-desk.mjs';
 
-export const CLEARED_SOURCES = Object.freeze(['aave', 'bitview', 'bundesbank', 'frankfurter', 'nasdaq-halts', 'tftc-etf-flows']);
+/** Every source but the owner's own. */
+export const PUBLIC_SOURCES = Object.freeze(SOURCE_MANIFESTS.map(m => m.id).filter(id => !OWNER_SOURCES.includes(id)));
 
 /** The source ids a hosted service may serve. */
 export function hostedSourceIds(env = process.env) {
   const listed = String(env.RESEARCH_HOSTED_SOURCES ?? '').split(',').map(id => id.trim()).filter(Boolean);
-  if (!listed.length) return CLEARED_SOURCES;
+  if (!listed.length) return PUBLIC_SOURCES;
   const known = new Set(SOURCE_MANIFESTS.map(m => m.id));
   const unknown = listed.filter(id => !known.has(id)), owner = listed.filter(id => OWNER_SOURCES.includes(id));
   if (unknown.length || owner.length)
@@ -45,12 +46,12 @@ export function hostedRefusal(tool, sourceIds) {
   if (tool?.annotations?.readOnlyHint !== true) return 'writes';
   const sources = toolSources().get(tool.name);
   if (!sources) return 'undeclared';
-  return [...sources].every(id => sourceIds.includes(id)) ? null : 'unlicensed';
+  return [...sources].every(id => sourceIds.includes(id)) ? null : 'unlisted';
 }
 
 /** The tools a hosted service offers, and how many were left out for each reason. */
 export function hostedTools(tools, sourceIds) {
-  const offered = [], left = { owner: 0, writes: 0, undeclared: 0, unlicensed: 0 };
+  const offered = [], left = { owner: 0, writes: 0, undeclared: 0, unlisted: 0 };
   for (const tool of tools) {
     const why = hostedRefusal(tool, sourceIds);
     if (why) left[why] += 1; else offered.push(tool);

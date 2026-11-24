@@ -96,14 +96,18 @@ This folder is the desk's side of the research chat:
   here yet. Checks: `node --test tests/hosted-desk.test.mjs tests/research-hosted-desk-integration.test.mjs` and
   `node --test web/research/tests/api-key-providers.test.mjs`.
 
-- the hosted Research MCP (hosted Research MCP plan M1, 2026-11-24): `hosted-mcp-server.mjs` serves read-only lookups
-  to other people's assistants as one shared service behind Sentinel, the only caller (`Authorization: Bearer
-  <RESEARCH_MCP_GATEWAY_SECRET>` at `/mcp`, no Origin). No model runs here. `hosted-catalog.mjs` decides what is offered:
-  a tool must be read-only, not the owner's, and every source its manifests declare must be cleared for redistribution
-  (`CLEARED_SOURCES`, the licence table's group A, or `RESEARCH_HOSTED_SOURCES`, which refuses owner sources). A tool
-  no manifest names is left out, not guessed about. Stateless HTTP carries no list-change notices, so each message gets
-  a fresh starter session (`createStarterSession(..., { stream: false })`): no caller's loading reaches another.
-  Checks: `node --test tests/hosted-mcp.test.mjs tests/research-mcp-starter.test.mjs tests/research-hearth-mcp.test.mjs`.
+- the hosted Research MCP (hosted Research MCP plan M1 and M3, 2026-11-24): `hosted-mcp-server.mjs` serves lookups and
+  research runs to other people's assistants as one shared service behind Sentinel, the only caller (`Authorization:
+  Bearer <RESEARCH_MCP_GATEWAY_SECRET>` at `/mcp`, no Origin, the account in `x-research-account`). No model runs here.
+  Every public source is served (owner, 2026-11-24); the owner's own sources never are, because a hosted service cannot
+  reach the owner's machine and would expose the owner's accounts (`hosted-catalog.mjs`, `RESEARCH_HOSTED_SOURCES`
+  narrows). A lookup must be read-only, not the owner's, and read only served sources by its manifests; a tool no
+  manifest names is left out. Research runs are the explicit list in `hosted-runs.mjs` (free_crypto and polymarket
+  products through market-data), each with a price class (free, lookup, run) that Sentinel reads through
+  `research/tool_classes`; adding a run tool means adding it there with its class. Each account gets its own
+  `accounts/<id>/research.sqlite`; ids are plain names only. Stateless HTTP carries no list-change notices, so each
+  message gets a fresh starter session (`stream: false`, `call_tool` may run lookups and runs). Checks: `node --test
+  tests/hosted-mcp.test.mjs tests/research-mcp-starter.test.mjs tests/research-hearth-mcp.test.mjs`.
 
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.

@@ -13,7 +13,7 @@ import { MCP_PROTOCOL_VERSIONS, MCP_MAX_BODY_BYTES, validateArguments, handleMcp
 // The JSON-RPC core lives in research/mcp-rpc.mjs; these names stay importable from here.
 export { MCP_PROTOCOL_VERSIONS, MCP_MAX_BODY_BYTES, validateArguments, handleMcpMessage };
 
-/** `respond(message)` replaces the fixed `server` when each request needs its own reply logic (a per-request session). */
+/** `respond(message, request)` replaces the fixed `server` when each request needs its own reply logic (a per-request session). */
 export function createMcpHttpHandler({ server, originAllowed, maxBodyBytes = MCP_MAX_BODY_BYTES, respond = message => handleMcpMessage(message, server) }) {
   return async function handle(request, send) {
     if (request.method !== 'POST') { send(405, rpcError(null, INVALID_REQUEST, 'use POST; this server has no SSE stream'), { allow: 'POST' }); return; }
@@ -29,7 +29,7 @@ export function createMcpHttpHandler({ server, originAllowed, maxBodyBytes = MCP
     try { message = JSON.parse(text); }
     catch { send(400, rpcError(null, PARSE_ERROR, 'invalid JSON')); return; }
     let reply;
-    try { reply = await respond(message); }
+    try { reply = await respond(message, request); }
     catch (error) { send(500, rpcError(message?.id, INTERNAL_ERROR, String(error?.message || error))); return; }
     if (reply === null) { send(202, null); return; }
     send(200, reply, reply.result?.protocolVersion ? { 'mcp-protocol-version': reply.result.protocolVersion } : {});
