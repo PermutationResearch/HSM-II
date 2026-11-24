@@ -1033,6 +1033,106 @@ def normalize_codex(path, report):
             yield record
 
 
+def normalize_omp_file(path, report):
+    """Read native OMP/pi session trees without treating agent prompts as owner text."""
+    events = []
+    omitted = Counter()
+    identifier, title, created_at, updated_at = path.stem, None, None, None
+    snapshot = {}
+    with jsonl_snapshot_reader(path, snapshot) as handle:
+        for line_number, line in enumerate(handle, 1):
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                omitted["invalid_json"] += 1
+                continue
+            row_type = row.get("type")
+            timestamp = row.get("timestamp")
+            if row_type == "session":
+                identifier = row.get("id") or identifier
+                created_at = timestamp or created_at
+                title = row.get("title") or title
+                continue
+            if row_type in ("title", "title_change"):
+                title = row.get("title") or title
+                continue
+            if row_type in ("compaction", "branch_summary"):
+                message = {"role": "harness", "content": row.get("summary") or row.get("shortSummary") or ""}
+            elif row_type == "custom_message":
+                message = {"role": "harness", "content": row.get("content"), "attribution": row.get("attribution")}
+            elif row_type == "message":
+                message = row.get("message") or {}
+            elif row.get("recordType") == "message":
+                # OMP's worker/reviewer fallback transcripts contain dispatched prompts.
+                message = {**(row.get("message") or {}), "attribution": "agent"}
+            elif row.get("recordType") == "stderr":
+                message = {"role": "tool", "content": row.get("text") or ""}
+            else:
+                omitted[str(row_type or "unknown")] += 1
+                continue
+            role = message.get("role") or "unknown"
+            if message.get("attribution") == "agent":
+                role = "agent"
+            elif message.get("synthetic"):
+                role = "harness"
+            elif role == "human":
+                role = "user"
+            elif role in ("toolResult", "tool-result"):
+                role = "tool"
+            created_at = created_at or timestamp or message.get("timestamp")
+            updated_at = timestamp or message.get("timestamp") or updated_at
+            content = message.get("content")
+            blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+            for index, block in enumerate(blocks):
+                if not isinstance(block, dict):
+                    block = {"type": "text", "text": block}
+                block_type = block.get("type") or "text"
+                common = {
+                    "timestamp": timestamp or message.get("timestamp"),
+                    "source_event_id": "{}:{}".format(row.get("id") or line_number, index),
+                    "parent_event_id": row.get("parentId"),
+                    "model": message.get("model"),
+                }
+                if block_type == "image":
+                    events.append(event_record("attachment", role, "[image omitted]", report, media_type=block.get("mimeType"), **common))
+                    omitted["image_bytes"] += 1
+                elif role == "tool":
+                    events.append(event_record(
+                        "tool_result", "tool", block.get("text") or "", report,
+                        tool_name=message.get("toolName"),
+                        call_id=hash_ref("call", message.get("toolCallId")),
+                        is_error=message.get("isError"), **common,
+                    ))
+                elif block_type == "text":
+                    events.append(event_record("message", role, block.get("text") or "", report, **common))
+                elif block_type == "thinking":
+                    events.append(event_record(
+                        "reasoning", "assistant", block.get("thinking") or block.get("summary") or "", report, **common,
+                    ))
+                elif block_type == "toolCall":
+                    events.append(event_record(
+                        "tool_call", "assistant", block.get("arguments") or {}, report,
+                        tool_name=block.get("name"), call_id=hash_ref("call", block.get("id")), **common,
+                    ))
+                else:
+                    omitted[f"content_block:{block_type}"] += 1
+    if not events:
+        return None
+    return conversation_record(
+        "omp", identifier, title, created_at, updated_at, events, path, report,
+        omitted=omitted, snapshot=snapshot,
+    )
+
+
+def normalize_omp(path, report):
+    for candidate in source_files(path, "*.jsonl"):
+        if candidate.name.startswith("._"):
+            continue
+        record = normalize_omp_file(candidate, report)
+        if record:
+            yield record
+
+
 def normalize_pi_brain_file(path, report):
     """Stream @0xsero/pi-brain portable sessions into the canonical envelope."""
     flags = os.O_RDONLY
@@ -1172,6 +1272,7 @@ NORMALIZERS = {
     "claude-export": normalize_claude_export,
     "claude-code": normalize_claude_code,
     "codex": normalize_codex,
+    "omp": normalize_omp,
     "pi-brain": normalize_pi_brain,
 }
 

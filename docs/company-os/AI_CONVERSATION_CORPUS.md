@@ -11,6 +11,8 @@ Company OS memory, training, skills, or an external model.
 - Claude official conversation export (`--source claude-export`)
 - Claude Code JSONL session directory (`--source claude-code`)
 - Current Codex rollout JSONL directory (`--source codex`)
+- OMP/pi session JSONL directory, including worker fallback transcripts, which
+  are attributed to the agent rather than the owner (`--source omp`)
 - Privacy-filtered `@0xsero/pi-brain` portable `sessions.jsonl`
   (`--source pi-brain`)
 
