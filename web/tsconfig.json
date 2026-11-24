@@ -37,6 +37,9 @@
   "exclude": [
     "node_modules",
     "company-console",
-    "**/company-console/**"
+    "**/company-console/**",
+    "company-console-desktop",
+    "market-desk",
+    "remotion-company-console-ad"
   ]
 }
