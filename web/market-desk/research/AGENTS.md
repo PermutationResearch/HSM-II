@@ -96,5 +96,14 @@ This folder is the desk's side of the research chat:
   here yet. Checks: `node --test tests/hosted-desk.test.mjs tests/research-hosted-desk-integration.test.mjs` and
   `node --test web/research/tests/api-key-providers.test.mjs`.
 
+- the hosted Research MCP (hosted Research MCP plan M1, 2026-11-24): `hosted-mcp-server.mjs` serves read-only lookups
+  to other people's assistants as one shared service behind Sentinel, the only caller (`Authorization: Bearer
+  <RESEARCH_MCP_GATEWAY_SECRET>` at `/mcp`, no Origin). No model runs here. `hosted-catalog.mjs` decides what is offered:
+  a tool must be read-only, not the owner's, and every source its manifests declare must be cleared for redistribution
+  (`CLEARED_SOURCES`, the licence table's group A, or `RESEARCH_HOSTED_SOURCES`, which refuses owner sources). A tool
+  no manifest names is left out, not guessed about. Stateless HTTP carries no list-change notices, so each message gets
+  a fresh starter session (`createStarterSession(..., { stream: false })`): no caller's loading reaches another.
+  Checks: `node --test tests/hosted-mcp.test.mjs tests/research-mcp-starter.test.mjs tests/research-hearth-mcp.test.mjs`.
+
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.
