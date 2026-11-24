@@ -77,48 +77,71 @@ echo "[3/6] Resolving company/task context..."
 # binding; a task-only fixture is not an admissible release probe context.
 IFS=$'\x1f' read -r COMPANY_ID TASK_ID PERSONA ACTIVE_MODEL BINDING_SOURCE <<EOF
 $(BASE="$BASE" HSM_COMPANY_ID="${HSM_COMPANY_ID:-}" HSM_TASK_ID="${HSM_TASK_ID:-}" HSM_PERSONA="${HSM_PERSONA:-}" HSM_E2E_AUTH_HOME="$AUTH_HOME" HSM_E2E_ROOT="$ROOT" python3 - <<'PY'
-import json, os, urllib.request
+import json, os, sys, urllib.error, urllib.request
 base = os.environ["BASE"]
 bearer = (os.environ.get("HSM_E2E_API_BEARER") or "").strip()
 
-# The reply routes need a private principal binding for the company (resolved
-# below in bash from the auth-home tenant file or the repo's local binding).
-# Prefer companies that have one, otherwise the probe resolves a perfectly
-# good task on a company it cannot speak for and fails one step later.
+def fail(message):
+    print(f"error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+# The API lists companies only to the platform principal or to a principal
+# bound to one company; the transport bearer alone sees none (review R1,
+# 401 company_list_principal_required). The reply routes need a private
+# principal binding for the company anyway (resolved below in bash from the
+# auth-home tenant file or the repo's local binding), so the companies the
+# probe holds a binding for are its candidates. Like the bash reader, skip
+# symlinked binding files and files without a principal token.
 auth_home = os.environ.get("HSM_E2E_AUTH_HOME") or ""
 root = os.environ.get("HSM_E2E_ROOT") or ""
-def local_binding_company():
-    path = os.path.join(root, ".env.br-bv.local")
+tenant_dir = os.path.join(auth_home, "company-os-tenants")
+local_binding = os.path.join(root, ".env.br-bv.local")
+def binding_value(path, key):
+    if os.path.islink(path):
+        return ""
     try:
         with open(path) as handle:
             for line in handle:
-                if line.startswith("HSM_COMPANY_ID="):
-                    return line.split("=", 1)[1].strip().lower()
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip()
     except OSError:
         return ""
     return ""
-bound_locally = local_binding_company()
-def bindable(cid):
-    tenant_file = os.path.join(auth_home, "company-os-tenants", f"{cid}.env")
-    return os.path.isfile(tenant_file) or cid.lower() == bound_locally
+def bound_companies():
+    found = []
+    local_company = binding_value(local_binding, "HSM_COMPANY_ID").lower()
+    if local_company and binding_value(local_binding, "HSM_PRINCIPAL_TOKEN"):
+        found.append(local_company)
+    try:
+        names = sorted(os.listdir(tenant_dir))
+    except OSError:
+        names = []
+    for name in names:
+        cid = name[: -len(".env")].lower() if name.endswith(".env") else ""
+        if cid and cid not in found and binding_value(os.path.join(tenant_dir, name), "HSM_PRINCIPAL_TOKEN"):
+            found.append(cid)
+    return found
 company_id = (os.environ.get("HSM_COMPANY_ID") or "").strip()
 task_id = (os.environ.get("HSM_TASK_ID") or "").strip()
 persona_pinned = bool((os.environ.get("HSM_PERSONA") or "").strip())
 persona = (os.environ.get("HSM_PERSONA") or "operator").strip() or "operator"
 
-def api_json(url):
+def api_json(path):
     headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as r:
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=15) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        fail(f"GET {path} returned HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:500]}")
 
 def task_list(cid):
-    payload = api_json(f"{base}/api/company/companies/{cid}/tasks")
+    payload = api_json(f"/api/company/companies/{cid}/tasks")
     if isinstance(payload, list):
         return payload
     return payload.get("tasks") or payload.get("items") or []
 
 def active_model(cid):
-    payload = api_json(f"{base}/api/company/companies/{cid}/models/active")
+    payload = api_json(f"/api/company/companies/{cid}/models/active")
     value = payload.get("active_model") if isinstance(payload, dict) else None
     return value.strip() if isinstance(value, str) else ""
 
@@ -130,13 +153,17 @@ def active_model(cid):
 # the company's adopted model as an explicit Company-adopted fallback.
 harness_model = (os.environ.get("HSM_E2E_HOST_MODEL") or "").strip()
 
-# A pinned company is probed as given. Otherwise walk the companies in order
-# and take the first one that has a task (and, only when the harness brought
-# no model, an adopted model). The first company on a shared runtime is often
-# an empty fixture.
-candidates = [company_id] if company_id else [c["id"] for c in api_json(base + "/api/company/companies").get("companies", [])]
-if not company_id:
-    candidates = [cid for cid in candidates if bindable(cid)] + [cid for cid in candidates if not bindable(cid)]
+# A pinned company is probed as given. Otherwise walk the bound companies in
+# order and take the first one that has a task (and, only when the harness
+# brought no model, an adopted model). The first company on a shared runtime
+# is often an empty fixture.
+candidates = [company_id] if company_id else bound_companies()
+if not candidates:
+    fail(
+        f"no company principal binding found in {tenant_dir} or {local_binding}; "
+        "the transport bearer cannot list companies (company_list_principal_required). "
+        "Activate a company in Company Console, or set HSM_COMPANY_ID with HSM_E2E_PRINCIPAL_TOKEN"
+    )
 chosen_company = company_id
 chosen_task = None
 chosen_model = ""
@@ -166,7 +193,7 @@ EOF
 
 if [[ -z "${COMPANY_ID:-}" || -z "${TASK_ID:-}" || -z "${ACTIVE_MODEL:-}" ]]; then
   echo "error: unable to resolve company/task IDs for agent-chat probes" >&2
-  echo "hint: set HSM_E2E_HOST_MODEL to the model this harness runs with, or probe a company that has adopted one" >&2
+  echo "hint: if no error appears above, no bound company has a task and a model; set HSM_E2E_HOST_MODEL to the model this harness runs with, or probe a company that has adopted one" >&2
   exit 1
 fi
 echo "ok: company_id=$COMPANY_ID task_id=$TASK_ID persona=${PERSONA:-operator} model=$ACTIVE_MODEL binding=${BINDING_SOURCE:-company}"
