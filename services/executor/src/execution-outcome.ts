@@ -28,6 +28,7 @@ export function cleanupIsFinal(cleanup: CleanupStatus): boolean {
 export interface ToolResultRecord {
   readonly tool: string;
   readonly source: string;
+  readonly callId?: number;
   readonly outcome: ToolOutcome;
   readonly cleanup: CleanupStatus;
   /** Compatibility projection only; outcome is the authority. */
@@ -36,10 +37,11 @@ export interface ToolResultRecord {
 
 export function toolResult(
   tool: string, source: string, input: ToolOutcome | boolean, cleanup: CleanupStatus = 'unspecified',
+  callId?: number,
 ): ToolResultRecord {
   const outcome: ToolOutcome = Object.freeze(typeof input === 'boolean'
     ? { status: 'legacy_unverified', reported_success: input } : { ...input });
-  return Object.freeze({ tool, source, outcome, cleanup,
+  return Object.freeze({ tool, source, outcome, cleanup, ...(callId === undefined ? {} : { callId }),
     get success() { return outcome.status === 'succeeded'
       || (outcome.status === 'legacy_unverified' && outcome.reported_success); },
   });
@@ -83,13 +85,16 @@ export function normalizeToolEvidence(raw: unknown): ToolResultRecord {
   const validName = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && Array.from(value).length <= 256;
   const tool = validName(record.tool) ? record.tool : 'unresolved';
   const source = validName(record.source) ? record.source : 'unresolved';
+  const validCallId = record.callId === undefined ||
+    (Number.isSafeInteger(record.callId) && Number(record.callId) > 0);
+  const callId = validCallId ? record.callId as number | undefined : undefined;
   const outcome = readOutcome(record.outcome), cleanup = readCleanup(record.cleanup);
   if (!outcome || !cleanup) return toolResult(tool, source,
-    { status: 'legacy_unverified', reported_success: record.success === true }, 'unspecified');
-  const typed = toolResult(tool, source, outcome, cleanup);
-  if (!validName(record.tool) || !validName(record.source)
+    { status: 'legacy_unverified', reported_success: record.success === true }, 'unspecified', callId);
+  const typed = toolResult(tool, source, outcome, cleanup, callId);
+  if (!validName(record.tool) || !validName(record.source) || !validCallId
     || (record.success !== undefined && (typeof record.success !== 'boolean' || record.success !== typed.success))) {
-    return toolResult(tool, source, { status: 'unknown' }, cleanup);
+    return toolResult(tool, source, { status: 'unknown' }, cleanup, callId);
   }
   return typed;
 }
