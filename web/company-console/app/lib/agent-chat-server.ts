@@ -2622,6 +2622,35 @@ async function buildSystemPromptParts(
   return sink.parts;
 }
 
+/** A roster read that failed, kept apart from "no agent matched the persona". */
+export type RosterReadFailure = { status: number; code: string | null };
+
+// safeFetch turns every failure into null, which made a refused roster read
+// (for example an expired principal token) look like a persona missing from
+// the roster. Keep the status so callers can report the real cause.
+async function readCompanyRoster(
+  companyId: string,
+  timeoutMs: number,
+): Promise<{ data: JsonValue | null; failure: RosterReadFailure | null }> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`,
+      { signal: ctrl.signal },
+    );
+    const body = await readJsonCapped<JsonValue>(res).catch(() => null);
+    if (res.ok) return { data: body, failure: null };
+    const code = isRecordValue(body) ? body.code : null;
+    return { data: null, failure: { status: res.status, code: isStringValue(code) ? code : null } };
+  } catch {
+    // Timeout or transport failure: the roster could not be read at all.
+    return { data: null, failure: { status: 502, code: null } };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function resolveAgentForPersona(
   companyId: string,
   persona: string,
@@ -2630,12 +2659,13 @@ export async function resolveAgentForPersona(
   mySkillSlugs: string[];
   allKnownSlugs: string[];
   agentAdapterConfig: AgentAdapterConfig | null;
+  rosterFailure: RosterReadFailure | null;
 }> {
-  const [agentsData, skillsData] = await Promise.all([
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`, 2000),
+  const [roster, skillsData] = await Promise.all([
+    readCompanyRoster(companyId, 2000),
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`, 2000),
   ]);
-  const agents = parseAgentRecords(agentsData);
+  const agents = parseAgentRecords(roster.data);
   const me = matchAgentForPersona(agents, persona);
 
   const skills = parseSkillRecords(skillsData);
@@ -2645,6 +2675,7 @@ export async function resolveAgentForPersona(
     agentRegistryId: me?.id,
     mySkillSlugs,
     allKnownSlugs,
+    rosterFailure: roster.failure,
     agentAdapterConfig: (() => {
       const source = me?.adapter_config?.paperclip;
       if (!source) return null;

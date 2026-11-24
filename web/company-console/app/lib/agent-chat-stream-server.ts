@@ -2034,6 +2034,17 @@ export async function executeAgentChatTurnImplementation(
   let allKnownSlugs: string[] = [];
   if (companyId) {
     const agent = await resolveAgentForPersona(companyId, persona);
+    if (agent.rosterFailure) {
+      const { status, code } = agent.rosterFailure;
+      await write({
+        type: "error",
+        code: "company_roster_unreadable",
+        message: `Reading the company roster returned HTTP ${status}${code ? ` (${code})` : ""}, so the companion cannot be resolved.`,
+        // A refused principal belongs to the caller; anything else is an upstream fault.
+        http_status: status === 401 || status === 403 ? status : 502,
+      });
+      return;
+    }
     agentRegistryId = agent.agentRegistryId;
     agentAdapterConfig = isRecordValue(agent.agentAdapterConfig) ? agent.agentAdapterConfig : null;
     allKnownSlugs = agent.allKnownSlugs;
